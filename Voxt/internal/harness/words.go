@@ -24,7 +24,7 @@ func standing(cfg Config) string {
 	}
 	return "If this takes more than two steps, first write a short plan with the to-do tool, in the language of this request, and update it as you go. " +
 		"Write everything you say to me, from your first progress note to the final answer (questions and the plan too), in the language of this request, not the language of other text, of files or of web pages. " +
-		shownForm +
+		shownForm + resultForms +
 		"Do not offer further help at the end. " +
 		// dsh waits for a task in its background, and this one never ends.
 		"Start a service that has to stay up, such as a local web page, with nohup and &, not as a background task of yours. " +
@@ -85,3 +85,11 @@ const saidMark = "[用户在你工作的时候又说了一句话"
 // these words 0 of 80. They carry their own condition, because a turn
 // that ended at the user's "wait" looks the same.
 const goOn = "[如果你刚才停下，是因为用户让你停下、等一下、先放一放或者不用做了，那就什么都不要做，只回答“好的”。否则：你的计划里还有没做完的，接着把剩下的做完，做完再告诉我。]"
+
+// These are optional plain-text layouts, also readable outside the app.
+const resultForms = "For a short factual lookup only, use the matching line below with actual values in my language. Keep the symbol and spaced middle dots. Omit unavailable optional fields. " +
+	"Weather: ☀️ place and time · temperature with °C or °F · conditions (choose the matching weather symbol). " +
+	"Place: 📍 name · distance · travel mode and time. Calculation or conversion: 🧮 input · result with units. " +
+	"Search: 🔎 title. Calendar: 📅 event · date and time · location. " +
+	"Each item may have one short detail line and then a verified HTTP(S) source URL on its own line. Search items require a source URL. Repeat for up to five items of the same type. " +
+	"Do not invent locations, routes, forecasts, rates or URLs. If data is missing, the answer needs more space, or I request a specific format, use ordinary text instead. Never use these layouts for drafts, code or progress updates. "

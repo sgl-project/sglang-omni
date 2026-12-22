@@ -1,0 +1,61 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestTaskResultLayouts(t *testing.T) {
+	for _, tc := range []struct{ kind, text, focus string }{
+		{"weather", "☀️ 北京 · 26°C · 晴\n最高 29° · 最低 18°", "26°C"},
+		{"place", "📍 图书馆 · 620 米 · 步行 8 分钟\n东门入口\n📍 书店 · 1.2 公里 · 步行 16 分钟", "1.2 公里"},
+		{"number", "🧮 3.5 km · 3,500 m", "3,500 m"},
+		{"event", "📅 设计评审 · 周二 10:00 · 会议室 A", "周二 10:00"},
+		{"search", "🔎 Example\nDocumentation\nhttps://example.org/docs", "Documentation"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			a := taskAnswer(tc.text)
+			if a.Give != tc.text || a.Result == nil || a.Result.Kind != tc.kind {
+				t.Fatalf("unexpected answer %+v", a)
+			}
+			for _, width := range []int{268, 460} {
+				tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, nil, &a, tok(c.Theme()).Text, nil) }, width, 430)
+				frames(tt)
+				b, ok := tt.Find(tc.focus)
+				if !ok || b.W <= 0 || b.X < 0 || b.X+b.W > float32(width)+1 {
+					t.Fatalf("width %d, focus %+v, texts %q", width, b, tt.Texts())
+				}
+			}
+		})
+	}
+}
+
+func TestTaskResultFallback(t *testing.T) {
+	for _, s := range []string{"The forecast is 23°C", "📍 only a title", "☀️ Paris · sunny · calm", "🧮 20 · unknown", "📅 Party · 10:00\n📍 Park · 1 km", "🔎 Missing source", "🔎 Owner\nhttps://user@example.org/", "🔎 Source\nfile:///private", "📍 Station · 3 km\na\nb", "🧮 " + strings.Repeat("1", 120) + " · 2"} {
+		if a := taskAnswer(s); a.Result != nil || a.Give != s {
+			t.Fatalf("unexpected formatting of %q", s)
+		}
+	}
+	if a := taskAnswer("```text\n📍 Station · 3 km\n```"); !a.Code || a.Result != nil || a.Give != "📍 Station · 3 km" {
+		t.Fatalf("code %+v", a)
+	}
+}
+
+func TestTaskResultSource(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	var copied string
+	a.copyText = func(s string) error { copied = s; return nil }
+	const first = "https://example.org/a?x=1&y=2"
+	const second = "https://example.org/b"
+	answer := taskAnswer("🔎 First\n" + first + "\n🔎 Second\n" + second)
+	tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, a, &answer, tok(c.Theme()).Text, nil) }, 360, 310)
+	frames(tt)
+	click(t, tt, first)
+	openMenu(t, tt, second)
+	choose(t, tt, "Copy")
+	if urls := tt.OpenedURLs(); len(urls) != 1 || urls[0] != first || copied != second {
+		t.Fatalf("opened %q copied %q", urls, copied)
+	}
+}

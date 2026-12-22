@@ -29,10 +29,11 @@ func taskText(s string) string { return taskFileLink.ReplaceAllString(s, "$1$2")
 // taskAnswerViewState is an answer in its parts: what it gives to use
 // (Give), which Insert and Copy take, and the words before and after it.
 type taskAnswerViewState struct {
-	Lead string `json:"lead"`
-	Give string `json:"give"`
-	Code bool   `json:"code"` // Give is code
-	Rest string `json:"rest"`
+	Result *taskResult `json:"result,omitempty"`
+	Lead   string      `json:"lead"`
+	Give   string      `json:"give"`
+	Code   bool        `json:"code"` // Give is code
+	Rest   string      `json:"rest"`
 }
 
 // taskAnswer takes an answer apart. It gives the code of its first fence,
@@ -57,7 +58,8 @@ func taskAnswer(s string) taskAnswerViewState {
 		}
 	}
 	if fences == 0 || open {
-		return taskAnswerViewState{Give: strings.TrimSpace(taskText(s))}
+		text := strings.TrimSpace(taskText(s))
+		return taskAnswerViewState{Give: text, Result: parseTaskResult(text)}
 	}
 	words := func(lines []string) string { return strings.TrimSpace(taskText(strings.Join(lines, "\n"))) }
 	return taskAnswerViewState{Lead: words(lead), Give: strings.Join(give, "\n"), Code: true, Rest: words(rest)}
