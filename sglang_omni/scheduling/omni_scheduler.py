@@ -26,6 +26,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass
 from functools import partial
+from http import HTTPStatus
 from itertools import islice
 from typing import Any, Callable, Generic, Literal
 
@@ -3231,6 +3232,16 @@ class OmniScheduler(Generic[RequestDataT]):
                         num_retracted_output_tokens=sum(
                             len(request.output_ids) for request in retracted_requests
                         ),
+                    )
+                else:
+                    pass
+                num_unresumable = sum(
+                    request.to_finish.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+                    for request in reqs_to_abort
+                )
+                if self.metrics_reporter.enable_metrics and num_unresumable:
+                    self.metrics_reporter.metrics_collector.increment_retraction_aborts(
+                        num_unresumable
                     )
                 else:
                     pass
