@@ -53,3 +53,20 @@ func TestTaskVideoCoverNetwork(t *testing.T) {
 type taskCoverTransport func(*http.Request) (*http.Response, error)
 
 func (f taskCoverTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestTaskCoverRevocation(t *testing.T) {
+	const raw = "https://www.youtube.com/watch?v=jNQXAC9IVRw&token=demo#private"
+	step := harness.Step{Tool: "voxt_browser", Input: `{"action":"read","url":"` + raw + `"}`, Done: true}
+	s := harness.Snapshot{Result: "summary", Steps: []harness.Step{step}}
+	a := taskAnswerWithVideo(s)
+	if a.copyText() != "summary\n\nhttps://www.youtube.com/watch?v=jNQXAC9IVRw" || a.Result.Previews[0].URL != raw {
+		t.Fatal(a.copyText())
+	}
+	step.Denied = true
+	s.Steps = append(s.Steps, step)
+	for _, s.Result = range []string{"summary", raw} {
+		if len(approvedTaskCovers(s)) != 0 {
+			t.Fatal("revoked cover")
+		}
+	}
+}

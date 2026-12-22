@@ -62,22 +62,9 @@ func taskAnswerWithVideo(s harness.Snapshot) taskAnswerViewState {
 }
 
 func readVideoCover(s harness.Snapshot) string {
-	answer := taskAnswerWithVideo(s)
-	if answer.Result == nil || len(answer.Result.Previews) != 1 {
-		return ""
-	}
-	id := answer.Result.Previews[0].VideoID
-	if id == "" {
-		return ""
-	}
-	for _, step := range s.Steps {
-		if step.Tool != "voxt_browser" || !step.Done || step.Denied || step.Failed {
-			continue
-		}
-		args := stepArgs(step)
-		if args.Action == "read" && taskVideoID(taskSourceURL(args.URL)) == id {
-			return id
-		}
+	ids := approvedTaskCovers(s)
+	if len(ids) == 1 {
+		return ids[0]
 	}
 	return ""
 }
@@ -195,12 +182,19 @@ func approvedTaskCovers(s harness.Snapshot) []string {
 	}
 	approved := map[string]bool{}
 	for _, step := range s.Steps {
-		if step.Tool != "voxt_browser" || !step.Done || step.Failed || step.Denied {
+		if step.Tool != "voxt_browser" {
 			continue
 		}
 		args := stepArgs(step)
-		if args.Action == "read" {
-			approved[taskVideoID(taskSourceURL(args.URL))] = true
+		id := taskVideoID(taskSourceURL(args.URL))
+		if step.Denied || step.Failed {
+			if id == "" {
+				clear(approved)
+			} else {
+				delete(approved, id)
+			}
+		} else if step.Done && args.Action == "read" && id != "" {
+			approved[id] = true
 		}
 	}
 	var ids []string

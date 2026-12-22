@@ -486,12 +486,12 @@ func TestTaskComputerSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if !has(tt, "Set up permissions") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
+	if !has(tt, "Request permissions in order") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
 		t.Fatalf("missing system settings: %v", tt.Texts())
 	}
 	a.computerSetup = taskComputerSetup{Checked: true, Access: true, Screen: true}
 	frames(tt)
-	if !has(tt, "Allowed") || !has(tt, "Check again") || has(tt, "Set up permissions") || has(tt, "Open Accessibility") || has(tt, "Open Screen Recording") {
+	if !has(tt, "Allowed") || !has(tt, "Check again") || has(tt, "Request permissions in order") || has(tt, "Open Accessibility") || has(tt, "Open Screen Recording") {
 		t.Fatal(tt.Texts())
 	}
 	a.computerSetup = taskComputerSetup{Failed: true}
@@ -575,6 +575,21 @@ func TestTaskComputerSetupSkipsGranted(t *testing.T) {
 	} {
 		if got := tt.s.nextPane(); got != tt.want {
 			t.Errorf("%+v got %q want %q", tt.s, got, tt.want)
+		}
+	}
+}
+
+func TestTaskPermissionSequence(t *testing.T) {
+	for _, tc := range []struct {
+		access, screen bool
+		prev, want     string
+	}{
+		{false, false, "", privacyAccessibility}, {true, false, "", privacyScreenCapture},
+		{false, false, privacyAccessibility, ""}, {true, false, privacyAccessibility, privacyScreenCapture},
+		{true, true, privacyAccessibility, ""}, {true, false, privacyScreenCapture, ""}, {false, true, privacyScreenCapture, ""},
+	} {
+		if got := (taskComputerSetup{Checked: true, Access: tc.access, Screen: tc.screen}).nextAfter(tc.prev); got != tc.want {
+			t.Fatal(tc, got)
 		}
 	}
 }

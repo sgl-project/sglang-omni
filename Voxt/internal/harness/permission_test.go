@@ -100,6 +100,10 @@ func TestRequestedBrowserOpen(t *testing.T) {
 		label, words, action, raw string
 		auto                      bool
 	}{
+		{"loopback", "打开 https://127.0.0.1:8443", "open", "https://127.0.0.1:8443", false},
+		{"private", "打开 https://test.local", "open", "https://test.local", false},
+		{"sensitive", "打开 https://example.org/?token=demo", "open", "https://example.org/?token=demo", false},
+		{"fragment", "打开 https://example.org/#demo", "open", "https://example.org/#demo", false},
 		{"video", "请打开 " + link + "，播放视频", "open", link, true},
 		{"no space", "打开" + link, "open", link, true},
 		{"english", "Open " + link, "open", link, true},

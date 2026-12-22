@@ -91,7 +91,7 @@ func taskPermissionRows(c *ui.Context, setup *taskComputerSetup, actions setting
 	t := c.Theme()
 	settingRowNote(c, "tasks-computer-helper", i18n.T("Computer permissions"), i18n.T("In System Settings, enable DSH Computer Use. Background Chrome does not need these permissions."), func() {
 		if !setup.Checked || !setup.Access || !setup.Screen {
-			if ghostButton(c.Key("setup"), i18n.T("Set up permissions")).Disabled(setup.Checking).Clicked() {
+			if ghostButton(c.Key("setup"), i18n.T("Request permissions in order")).Tooltip(i18n.T("Return here after enabling Accessibility to continue to optional Screen Recording.")).Disabled(setup.Checking).Clicked() {
 				actions.showTaskComputerHelper()
 			}
 		}

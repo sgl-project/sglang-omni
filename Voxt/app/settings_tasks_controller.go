@@ -130,11 +130,31 @@ func (s taskComputerSetup) nextPane() string {
 
 func (a *app) showTaskComputerHelper() { a.checkTaskComputer(true) }
 
+// The helper owns these permissions. Only continue a user-started sequence
+// after returning from System Settings and verifying the previous grant.
+func (a *app) resumeTaskPermissions() {
+	pane := a.computerSetup.awaiting
+	a.computerSetup.awaiting = ""
+	if pane != "" && a.settingsOpen && a.shownPath() == tasksSettingsPath {
+		a.probeTaskComputer(true, pane)
+	}
+}
+
+func (s taskComputerSetup) nextAfter(previous string) string {
+	if previous != "" && (previous != privacyAccessibility || !s.Access) {
+		return ""
+	}
+	return s.nextPane()
+}
+
 // Passive checks must never bring Finder or System Settings to the front.
-func (a *app) checkTaskComputer(interactive bool) {
+func (a *app) checkTaskComputer(interactive bool) { a.probeTaskComputer(interactive, "") }
+
+func (a *app) probeTaskComputer(interactive bool, previous string) {
 	if a.computerSetup.Checking || !a.prefs.Features.TaskComputer {
 		return
 	}
+	a.computerSetup.awaiting = ""
 	a.computerSetup.serial++
 	serial := a.computerSetup.serial
 	a.computerSetup.Checking = true
@@ -151,19 +171,23 @@ func (a *app) checkTaskComputer(interactive bool) {
 				return
 			}
 			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording}
-			if !interactive {
+			if !interactive || !a.settingsOpen || a.shownPath() != tasksSettingsPath {
 				return
 			}
 			if err != nil {
 				a.toast(i18n.T("Could not verify the DeepSeek Harness helper. Check that the desktop app is installed."))
 				return
 			}
-			pane := a.computerSetup.nextPane()
+			pane := a.computerSetup.nextAfter(previous)
+			if pane == "" && (!status.Accessibility || !status.ScreenRecording) {
+				return
+			}
 			if pane == "" {
 				a.toast(i18n.T("The DeepSeek Harness helper has Accessibility and Screen Recording access."))
 				return
 			}
 			if a.win != nil && a.settingsOpen {
+				a.computerSetup.awaiting = pane
 				mygo.Shell.ShowItemInFolder(status.Path)
 				go mygo.Shell.OpenExternal(pane)
 			}

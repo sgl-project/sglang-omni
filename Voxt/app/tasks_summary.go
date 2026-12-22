@@ -67,7 +67,14 @@ func (a taskAnswerViewState) copyText() string {
 		}
 	}
 	if a.Result != nil && a.Result.Kind == "link" && len(a.Result.Previews) == 1 && !strings.Contains(a.Give, "://") {
-		return a.Give + "\n\n" + a.Result.Previews[0].URL
+		p := a.Result.Previews[0]
+		if p.VideoID != "" {
+			if id, ok := strings.CutPrefix(p.VideoID, taskBiliPrefix); ok {
+				return a.Give + "\n\nhttps://www.bilibili.com/video/" + id
+			}
+			return a.Give + "\n\nhttps://www.youtube.com/watch?v=" + p.VideoID
+		}
+		return a.Give
 	}
 	return a.pasteText()
 }

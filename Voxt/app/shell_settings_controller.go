@@ -225,6 +225,8 @@ func (a *app) openSettings(sub string) {
 // that read something when they show start it here.
 func (a *app) settingsShown(sub string) {
 	switch sub {
+	case "/tasks":
+		a.checkTaskComputer(false)
 	case "/models":
 		a.modelsShown() // models_memory.go
 	case "/appearance":
