@@ -56,8 +56,8 @@ func TestManualReview(t *testing.T) {
 func TestLearnBeforeSend(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct{ before, after, heard, term string }{
-		{"Luner 的问题", "Lunar的问题", "Luner", "Lunar"},
-		{"Cedar Lakes》的介绍", "Ceder Lake的介绍", "Cedar Lakes", "Ceder Lake"},
+		{"Wechart 的问题", "WeChat的问题", "Wechart", "WeChat"},
+		{"Go Host》的介绍", "GoHost的介绍", "Go Host", "GoHost"},
 	} {
 		for _, end := range []string{"open", "empty", "placeholder"} {
 			t.Run(tc.term+"/"+end, func(t *testing.T) {
@@ -87,14 +87,15 @@ func TestLearnBeforeSend(t *testing.T) {
 		}
 	}
 }
+
 func TestSendWithoutCompletedCorrection(t *testing.T) {
 	ctx := context.Background()
 	ins := insertion()
 	ins.ProfileID = "default"
-	ins.Text = "Luner 的问题"
+	ins.Text = "Wechart 的问题"
 	ins.At = 0
-	base, edit := saw(ins.Text), saw("Lunar的问题")
-	for _, seq := range [][]fieldRead{{base, saw("")}, {base, edit, base, saw("")}, {base, edit, fieldSecure}, {base, edit, saw("的问题"), saw("")}, {base, saw("Lun的问题"), saw("")}, {base, edit, {value: "", element: 2}, fieldSecure}} {
+	base, edit := saw(ins.Text), saw("WeChat的问题")
+	for _, seq := range [][]fieldRead{{base, saw("")}, {base, edit, base, saw("")}, {base, edit, fieldSecure}, {base, edit, saw("的问题"), saw("")}, {base, saw("WeCha的问题"), saw("")}, {base, edit, {value: "", element: 2}, fieldSecure}} {
 		lt := newLearnTest(t, seq...)
 		lt.Learn(ctx, ins)
 		if terms, err := lt.st.Dictionary().List(ctx, ""); err != nil || len(terms) != 0 {
@@ -153,5 +154,69 @@ func TestAutoAddRespectsExistingChoices(t *testing.T) {
 				t.Fatal("expected a suggestion")
 			}
 		})
+	}
+}
+
+func TestCapitalizedEditsStayInSuggestions(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"These", "Those"}, {"March", "Match"}, {"Since", "Science"}, {"Later", "Latter"},
+		{"Trail", "Trial"}, {"Brain", "Brian"}, {"Steven", "Stephen"}, {"Cedar Lakes", "Ceder Lake"}, {"Wechart", "WECHAT"},
+	} {
+		t.Run(pair[0], func(t *testing.T) {
+			ins := insertion()
+			ins.ProfileID = "default"
+			ins.Text = pair[0] + " example"
+			lt := newLearnTest(t, saw(inField(ins.Text)), saw(inField(pair[1]+" example")))
+			lt.Learn(t.Context(), ins)
+			terms, err := lt.st.Dictionary().List(t.Context(), "")
+			if err != nil || len(terms) != 0 {
+				t.Fatalf("unexpected auto-add: %+v, err %v", terms, err)
+			}
+			got := pending(t, lt.book)
+			if len(got) != 1 || got[0].Term != pair[1] {
+				t.Fatalf("suggestions: %+v", got)
+			}
+		})
+	}
+}
+
+// These extraction rules apply to Suggestions even when auto-add is off.
+func TestSuggestionsWithoutAutoAdd(t *testing.T) {
+	for _, tc := range []struct{ before, after, heard, term string }{
+		{"打开Wechart看看", "打开WeChat看看", "Wechart", "WeChat"},
+		{"Go Host", "GoHost", "Go Host", "GoHost"},
+		{"查看Go Host》的介绍", "查看GoHost的介绍", "Go Host", "GoHost"},
+		{"豆包", "DouBao", "豆包", "DouBao"},
+		{"查看Cedar Lakes》的介绍", "查看Ceder Lake的介绍", "Cedar Lakes", "Ceder Lake"},
+	} {
+		t.Run(tc.term, func(t *testing.T) {
+			ins := insertion()
+			ins.Text = tc.before
+			lt := newLearnTest(t, saw(inField(tc.before)), saw(inField(tc.after)))
+			lt.Learn(t.Context(), ins)
+			got := pending(t, lt.book)
+			if len(got) != 1 || got[0].Term != tc.term || len(got[0].Heard) != 1 || got[0].Heard[0] != tc.heard {
+				t.Fatalf("suggestions: %+v", got)
+			}
+			terms, err := lt.st.Dictionary().List(t.Context(), "")
+			if err != nil || len(terms) != 0 {
+				t.Fatalf("unexpected terms %+v, err %v", terms, err)
+			}
+		})
+	}
+}
+
+func TestAutoAddPollingBudget(t *testing.T) {
+	for _, tc := range []struct {
+		profile string
+		reads   int
+	}{{"", 31}, {"default", 43}} {
+		ins := insertion()
+		ins.ProfileID = tc.profile
+		lt := newLearnTest(t, saw(inField(ins.Text)))
+		lt.Learn(t.Context(), ins)
+		if got := len(lt.field.reads()); got != tc.reads {
+			t.Errorf("profile %q: %d reads in idle window, want %d", tc.profile, got, tc.reads)
+		}
 	}
 }

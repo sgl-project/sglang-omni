@@ -19,46 +19,14 @@ var (
 
 func confident(s Suggestion) bool {
 	heard := s.Heard[0]
-	if !spelling.MatchString(heard) || !spelling.MatchString(s.Term) {
+	if !spelling.MatchString(heard) || !product.MatchString(s.Term) || strings.ToUpper(s.Term) == s.Term {
 		return false
 	}
 	a, b := strings.ReplaceAll(fold(heard), " ", ""), strings.ReplaceAll(fold(s.Term), " ", "")
 	if len(a) < 4 || len(b) < 4 || len(b) > 24 || a[0] != b[0] || a != b && (strings.HasPrefix(b, a) || strings.HasPrefix(a, b)) {
 		return false
 	}
-	distance := levenshtein([]rune(a), []rune(b))
-	if product.MatchString(s.Term) && distance <= min(2, len(a)/4) {
-		return true
-	}
-	// Keep ordinary lower-case edits and unfinished prefixes in manual review.
-	if heard[0] < 'A' || heard[0] > 'Z' {
-		return false
-	}
-	oldWords, newWords := strings.Fields(heard), strings.Fields(s.Term)
-	if len(oldWords) != len(newWords) {
-		return false
-	}
-	if len(oldWords) == 1 {
-		return a[len(a)-1] == b[len(b)-1] && s.Term[0] >= 'A' && s.Term[0] <= 'Z' && min(len(a), len(b)) >= 5 && distance <= 2
-	}
-	// A spoken name may split at a different syllable. Require overlap in both words.
-	for i, word := range oldWords {
-		if word[0] < 'A' || word[0] > 'Z' || len(newWords[i]) < 3 {
-			return false
-		}
-		rest := fold(word)
-		matches := 0
-		for _, r := range fold(newWords[i]) {
-			if _, tail, ok := strings.Cut(rest, string(r)); ok {
-				matches++
-				rest = tail
-			}
-		}
-		if matches < 3 {
-			return false
-		}
-	}
-	return true
+	return levenshtein([]rune(a), []rune(b)) <= min(2, len(a)/4)
 }
 
 // Only create a new mapping. A previously learned alias that disappeared

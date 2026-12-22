@@ -302,7 +302,7 @@ func TestLearnSwitch(t *testing.T) {
 				if _, ok := tt.Find(name); !ok {
 					t.Fatalf("no switch: %q", tt.AccessLabels())
 				}
-				want := i18n.T("For %d seconds after inserting, Voxt checks nearby text for corrections locally. By default it suggests your spelling for review.", learn.WatchSeconds)
+				want := i18n.T("For %d seconds after inserting, Voxt checks for corrections locally. Surrounding text is never saved or sent. By default it suggests your spelling for review.", learn.WatchSeconds)
 				r, ok := tt.Find(want)
 				if !ok || !strings.Contains(want, fmt.Sprintf("For %d seconds", learn.WatchSeconds)) {
 					t.Fatalf("no ⓘ %q in %q", want, tt.AccessLabels())
