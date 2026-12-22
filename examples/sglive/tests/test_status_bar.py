@@ -504,3 +504,33 @@ def test_the_end_of_speech_is_announced() -> None:
         return [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
 
     assert asyncio.run(run()) == ["speech_started", "speech_stopped"]
+
+
+def speech_events(levels: list[int]) -> list[str]:
+    async def run() -> list[str]:
+        gateway = Gateway()
+        await gateway.http.aclose()
+        gateway.broadcast = AsyncMock()
+        gateway.handle_utterance = AsyncMock()
+        for level in levels:
+            await gateway.on_mic(array("h", [level] * 2048).tobytes())
+        return [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
+
+    return asyncio.run(run())
+
+
+def test_a_request_spoken_among_talking_people_ends() -> None:
+    """People talking nearby kept the utterance open: the request was not sent and the agent stayed paused."""
+    # Chunk levels of 16 background talkers after the browser's noise suppression.
+    talkers = [570, 780, 509, 619, 760, 1596, 1143, 1069, 671, 421]
+    talkers += [640, 494, 559, 576, 723, 998, 855, 635, 1037, 682]
+    before = speech_events(talkers * 5)
+    assert before[-1] == "speech_stopped"
+    events = speech_events(talkers * 5 + [6000] * 8 + talkers)
+    assert events[len(before) :] == ["speech_started", "speech_stopped"]
+
+
+def test_a_long_dictation_stays_one_utterance() -> None:
+    """The talker's own voice must not become the noise level that speech is compared with."""
+    levels = [2500, 1800, 900, 2600, 1200, 700, 150] * 60
+    assert speech_events(levels) == ["speech_started"]

@@ -68,7 +68,13 @@ MIC_RATE = 16000
 SESSION_LOG = ROOT / "results" / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 if not DESKTOP:
     SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
+# A microphone chunk at least this loud is speech in a quiet room.
 VAD_RMS = float(os.environ.get("VAD_RMS", "500"))
+# Note (Haoling Pu): people talking nearby pass VAD_RMS after the browser's noise suppression, and the utterance then never ended. So speech must also stand out from the noise, taken as the level of the quietest chunks of the last 8 s: a talker pauses that often, so their own voice does not count as noise. The ratios come from recordings with 8 to 20 background talkers; starting takes the higher one because a bystander's remark must not become a request.
+NOISE_WINDOW_CHUNKS = 62
+NOISE_QUIETEST_CHUNKS = 4
+SPEECH_START_TO_NOISE = 8
+SPEECH_END_TO_NOISE = 3
 VAD_SILENCE_S = 0.6
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
@@ -133,6 +139,9 @@ class Gateway:
         self.speech: list[bytes] = []
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)
         self.silence_s = 0.0
+        self.chunk_levels: collections.deque[float] = collections.deque(
+            [0.0] * NOISE_WINDOW_CHUNKS, maxlen=NOISE_WINDOW_CHUNKS
+        )
         self.speech_end: float | None = None
         # What was said and done so far, in words: the memory every new request starts from.
         self.memory = SessionMemory(
@@ -637,7 +646,10 @@ class Gateway:
         seconds = len(pcm) / 2 / MIC_RATE
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
-        is_speech = rms >= VAD_RMS
+        self.chunk_levels.append(rms)
+        noise_rms = sorted(self.chunk_levels)[NOISE_QUIETEST_CHUNKS - 1]
+        ratio = SPEECH_END_TO_NOISE if self.speech else SPEECH_START_TO_NOISE
+        is_speech = rms >= max(VAD_RMS, ratio * noise_rms)
         self.cancel_pending = self.cancel_pending and not is_speech
         if self.front:
             await self.front_send(
