@@ -69,6 +69,7 @@ from sglang_omni.scheduling.pd_utils import (
     DecodeKVReceiver,
     ReservedKV,
     SGLangKVLease,
+    build_kv_pool,
     req_from_continuation,
     serialize_kv_allocator,
 )
@@ -1118,6 +1119,15 @@ def test_pd_rejects_retained_session_adapter(
     scheduler.session_adapter = Mock()
     with pytest.raises(NotImplementedError, match="retained-state ownership"):
         validate_pd_runtime(scheduler)
+
+
+def test_pd_rejects_a_kv_pool_with_scales() -> None:
+    """Decode would read the transferred KV of such a pool with the scales of its own pool."""
+    kv_pool = MHATokenToKVPool(4, 1, torch.float32, 1, 8, 1, "cpu", False)
+    assert build_kv_pool(kv_pool, pool_id="prefill:kv").pool_id == "prefill:kv"
+    kv_pool.k_scale_buffer = [torch.ones(5, 1)]
+    with pytest.raises(NotImplementedError, match="scales of a quantized KV cache"):
+        build_kv_pool(kv_pool, pool_id="prefill:kv")
 
 
 def test_pd_rebuilt_request_releases_real_kv_once() -> None:
