@@ -1211,6 +1211,11 @@ async def index() -> FileResponse:
     return FileResponse(ROOT / "client" / "index.html")
 
 
+@app.get("/xpu")
+async def xpu_index() -> FileResponse:
+    return FileResponse(ROOT / "client_xpu" / "index.html")
+
+
 @app.get("/metrics")
 async def metrics() -> dict:
     return gateway.summary()

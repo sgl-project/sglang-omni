@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+import test_client_playback_clock
+from gateway import server
 
-CLIENT_HTML = Path(__file__).resolve().parent.parent / "client" / "index.html"
+CLIENT_HTML = Path(__file__).resolve().parent.parent / "client_xpu" / "index.html"
 HARNESS_JS = r"""
 const fs = require("fs");
 const vm = require("vm");
@@ -245,3 +249,16 @@ def test_closed_socket_reconnects(page):
     assert page["closed"] == ["Disconnected, retrying", "Disconnected", 1, 1000]
     assert page["sockets"] == 2
     assert page["reconnected"] == "Connected"
+
+
+class XpuPlaybackClockTest(test_client_playback_clock.ClientPlaybackClockTest):
+    def setUp(self) -> None:
+        patcher = patch.object(test_client_playback_clock, "CLIENT_HTML", CLIENT_HTML)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+def test_gateway_serves_both_pages() -> None:
+    original = CLIENT_HTML.parents[1] / "client" / "index.html"
+    assert Path(asyncio.run(server.index()).path).resolve() == original
+    assert Path(asyncio.run(server.xpu_index()).path).resolve() == CLIENT_HTML

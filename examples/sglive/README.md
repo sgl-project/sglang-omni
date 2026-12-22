@@ -47,7 +47,7 @@ Environment:
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
   mangle), `HEADED=1` to watch the browser window (with the status bar of [Desktop setup](#desktop-setup)), `DUMP_DIR` to keep screenshots and the action log, `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode).
-* `FRONT_VOICE_DIR`: a folder of voices for the front, offered in the page's voice selector. Each PCM16 WAV in it (8-48 kHz,
+* `FRONT_VOICE_DIR`: a folder of voices for the front, offered in the voice selector of the [Intel XPU web client](#intel-xpu-web-client). Each PCM16 WAV in it (8-48 kHz,
   more than 0 and at most 30 s, at most 1 MiB) is one voice named after its file; MiniCPM-o 4.5 ships some in its `assets/`
   folder. `FRONT_VOICE`: the WAV the front starts with. Unset, the front speaks in the model's own voice. A voice is sent as
   the session's `reference_audio`, to the front server only.
@@ -56,9 +56,9 @@ Environment:
 * Set `SPECULATE=1` to start the first screenshot step while the router decides. It acts only when the route is `look` on a finished utterance and is discarded otherwise, at the cost of one extra executor request per discarded utterance.
 * Set `LISTEN_AHEAD=1` (browser mode only) to draft the first step from partial transcripts while the user is still talking. The draft runs once the utterance ends if it still matches the final transcript and the page; a step that could submit, send or delete never runs from a draft. Use it together with `SPECULATE=1`: alone, the first action comes sooner but the whole task takes longer. It needs about 1.6x the model calls of `SPECULATE=1` per voice request, and a speech recognizer that serves requests concurrently: with one that takes them one at a time, a partial still running when the user stops delays the final transcript.
 
-## Web client
+## Intel XPU web client
 
-The page at `http://127.0.0.1:8900` shows only what the gateway reports.
+`client_xpu/index.html`, served at `http://127.0.0.1:8900/xpu`, shows only what the gateway reports. The original page, `client/index.html` at `http://127.0.0.1:8900`, is unchanged.
 
 * **Browser**: the selector lists the Playwright engines installed next to the gateway, plus attaching to a Chromium-based browser that you started with `--remote-debugging-port=9222`. Only Chromium was tested, launched and attached; Firefox and WebKit are listed when installed. Attaching is limited to an address on 127.0.0.1 and operates that browser's real profile, so use a dedicated one. `Connect` replaces the operated browser, `Go` opens an address in it, and a click on a tab brings that tab to the front. `Disconnect` closes a launched browser and only detaches from an attached one. Without a browser the voice conversation goes on, and spoken or typed tasks are not acted on; the page says so once. The page title, address and the time since the screen last changed sit under the picture; an unchanged screen is not sent again.
 * **Listening**: `Start listening` asks for the microphone and `Stop listening` releases it without ending the session; what you said before stopping is still acted on. The meter is the level of the captured audio, and the line under it says whether audio is reaching the gateway. A denied permission or a missing device is reported there.
@@ -123,13 +123,13 @@ Validated on Linux with six 24 GB Intel Arc Pro B60 cards (compute runtime 26.27
    cd $W/src/sglang-omni/examples/sglive
    pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic
    playwright install chromium
-   FRONT_WS=ws://127.0.0.1:28900/v1/realtime FRONT_VOICE_DIR=$W/models/MiniCPM-o-4_5/assets \
+   FRONT_WS=ws://127.0.0.1:28900/v1/realtime FRONT_VOICE_DIR=$W/models/MiniCPM-o-4_5/assets LIVE_CAPTION_S=1 \
      python -m uvicorn gateway.server:app --host 127.0.0.1 --port 8900
    ```
 
    Add `FRONT_VOICE=/path/to/voice.wav` to start in a voice of your own. The front serves one session, so run one gateway per front.
 
-6. Open `http://127.0.0.1:8900` and allow the microphone; browsers allow it on `127.0.0.1` without HTTPS. From another machine, forward the port first (`ssh -N -L 8900:127.0.0.1:8900 <xpu-host>`). The pills read `Connected: chromium`, `Voice replies: ready` and `In use`.
+6. Open `http://127.0.0.1:8900/xpu` and allow the microphone; browsers allow it on `127.0.0.1` without HTTPS. From another machine, forward the port first (`ssh -N -L 8900:127.0.0.1:8900 <xpu-host>`). The pills read `Connected: chromium`, `Voice replies: ready` and `In use`.
 
 7. Voice: choose one in the selector. The pill reads `Applying…`, then `In use`. `Use a recording…` takes a recording of one speaker. If the browser cannot decode the file, convert it first, for example `ffmpeg -i me.m4a -ac 1 -ar 16000 me.wav`. The recording goes only to the gateway and the front server.
 
