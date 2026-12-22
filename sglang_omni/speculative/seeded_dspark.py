@@ -48,7 +48,6 @@ from sglang_omni.sampling.speculative_noise import (
 from sglang_omni.speculative.dspark_sampling import (
     compiled_sample_draft_block,
     compiled_verify_draft_block,
-    filter_min_p,
     prepare_seeded_batch,
     sample_draft_block,
     verify_draft_block,
@@ -175,7 +174,7 @@ class SeededVerifyExecutor(TargetVerifyExecutor):
         seeds, positions = self.step_state
 
         facts = sampling_info.facts
-        if facts.need_top_k or facts.need_top_p:
+        if facts.truncates:
             probabilities = build_speculative_verify_target_probs(
                 next_token_logits=target_logits,
                 sampling_info=sampling_info,
@@ -190,13 +189,6 @@ class SeededVerifyExecutor(TargetVerifyExecutor):
                 temperatures=sampling_info.temperatures,
                 rows_per_request=self.verify_num_draft_tokens,
             ).view(bs, self.verify_num_draft_tokens, -1)
-        if facts.need_min_p:
-            probabilities = filter_min_p(
-                probabilities.view(bs, self.verify_num_draft_tokens, -1),
-                sampling_info.min_ps[:bs],
-            )
-        else:
-            pass
         uniforms, noise = seeded_verify_noise(
             seeds,
             positions,
@@ -361,11 +353,9 @@ class SeededDSparkWorker(DSparkWorkerV2):
             residual = torch.ones(
                 batch_size, head.vocab_size, device=self.device, dtype=torch.float32
             )
-            # note (IcyDesert): warm up both forms of target probabilities that verify_block receives: a view of flat softmax rows and a freshly allocated filtered distribution.
-            for target in (probabilities, probabilities.clone()):
-                self.seeded_verifier.verify_block(
-                    target, corrected, tokens, temperatures, uniforms, residual
-                )
+            self.seeded_verifier.verify_block(
+                probabilities, corrected, tokens, temperatures, uniforms, residual
+            )
         return result
 
     def forward_batch_generation(
@@ -382,12 +372,7 @@ class SeededDSparkWorker(DSparkWorkerV2):
             or batch.forward_mode.is_idle()
             or batch.sampling_info.facts.all_greedy
             or all(
-                request.sampling_params.sampling_seed is None
-                and (
-                    request.sampling_params.min_p == 0.0
-                    or request.sampling_params.top_k == 1
-                )
-                for request in batch.reqs
+                request.sampling_params.sampling_seed is None for request in batch.reqs
             )
         ):
             return super().forward_batch_generation(
