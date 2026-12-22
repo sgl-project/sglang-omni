@@ -26,8 +26,9 @@ final class CoreMLClean {
     /// tag, 2 the tag and then the start of the transcript. 0 is off. The output does not change.
     var tailDraft = 0
 
-    init(models: URL, gguf: String, reusePrefix: Bool = false, mode: CoreMLDecoder.Load = .both, draftK: Int = 0) throws {
-        decoder = try Self.decoder(models, mode: mode)
+    init(models: URL, gguf: String, reusePrefix: Bool = false, mode: CoreMLDecoder.Load = .both, draftK: Int = 0,
+         loaded: @escaping (Double) -> Void = { _ in }) throws {
+        decoder = try Self.decoder(models, mode: mode, loaded: loaded)
         guard draftK == 0 || (draftK < decoder.q && decoder.canVerify) else {
             throw LlamaClean.fail("draftK \(draftK) needs a tokens head and fewer than \(decoder.q) drafts")
         }
@@ -51,14 +52,14 @@ final class CoreMLClean {
     deinit { llama_model_free(vocabModel) }
 
     /// Core AI (iOS 27) when the folder holds its packages, else Core ML.
-    private static func decoder(_ models: URL, mode: CoreMLDecoder.Load) throws -> any CleanDecoder {
+    private static func decoder(_ models: URL, mode: CoreMLDecoder.Load, loaded: @escaping (Double) -> Void) throws -> any CleanDecoder {
         if FileManager.default.fileExists(atPath: models.appendingPathComponent("head.aimodel").path) {
             #if canImport(CoreAI)
-            if #available(iOS 27.0, macOS 27.0, *) { return try CoreAIDecoder(models: models, theta: 5_000_000) }
+            if #available(iOS 27.0, macOS 27.0, *) { return try CoreAIDecoder(models: models, theta: 5_000_000, loaded: loaded) }
             #endif
             throw LlamaClean.fail("these models need iOS 27")
         }
-        return try CoreMLDecoder(models: models, theta: 5_000_000, mode: mode)
+        return try CoreMLDecoder(models: models, theta: 5_000_000, mode: mode, loaded: loaded)
     }
 
     /// A bad compile loads and answers without an error, so the first load in a process compares the model's next tokens on

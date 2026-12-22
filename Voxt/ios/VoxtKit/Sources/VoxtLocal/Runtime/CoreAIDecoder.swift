@@ -43,11 +43,14 @@ final class CoreAIDecoder: CleanDecoder {
         }
     }
 
-    init(models: URL, theta: Double) throws {
-        let chunks = try CoreMLDecoder.spans(in: models, prefix: "chunk_", suffix: ".aimodel", inclusive: true).map {
-            try Self.load(models.appendingPathComponent($0))
+    init(models: URL, theta: Double, loaded: (Double) -> Void = { _ in }) throws {
+        let names = try CoreMLDecoder.spans(in: models, prefix: "chunk_", suffix: ".aimodel", inclusive: true)
+        let chunks = try names.enumerated().map { i, name in
+            defer { loaded(Double(i + 1) / Double(names.count + 1)) }
+            return try Self.load(models.appendingPathComponent(name))
         }
         let head = try Self.load(models.appendingPathComponent("head.aimodel"))
+        loaded(1)
         func sizes(_ f: [String: InferenceFunction]) -> [Int] { f.keys.compactMap { $0.hasPrefix("t") ? Int($0.dropFirst()) : nil }.sorted() }
         let all = sizes(chunks[0])
         guard let least = all.first, let q = sizes(head).last, all.contains(q), let f0 = chunks[0]["t\(least)"] else {

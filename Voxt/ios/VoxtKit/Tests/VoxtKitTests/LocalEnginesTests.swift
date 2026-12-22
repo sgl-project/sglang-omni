@@ -532,8 +532,26 @@ extension LocalEnginesTests {
         #expect(stage(R(asr: .ready, cleanup: .installing(0.5))) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: 0.5))
         #expect(stage(R(asr: .ready, cleanup: .loading)) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: nil))
         #expect(stage(R(asr: .ready, cleanup: .ready)) == .init(step: 4, text: L("Ready to use"), fraction: nil))
+        var turn = R(asr: .loading, cleanup: .loading)
+        turn.cleanupLoaded = 0.4
+        #expect(stage(turn) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: 0.4), "taking turns, the recognition is out meanwhile")
         #expect(stage(R(asr: .ready, cleanup: .failed("x", retryAt: nil))) == nil)
         #expect(stage(R(asr: .failed("x", retryAt: nil), cleanup: .loading)) == nil, "the 4B cannot be next while recognition failed")
+    }
+
+    /// The bar runs only during the 4B's first load: nothing else, a warm reload included, leaves or shows a share.
+    @Test func theFirstLoadOfThe4BShowsItsShare() {
+        let before = LocalEngines.readiness
+        defer { LocalEngines.update { $0 = before } }
+        let load = { LocalEngines.update { $0.cleanup = .loading }; LocalEngines.update { $0.cleanupLoaded = 0.5 } }
+        LocalEngines.update { $0.cleanup = .installing(nil) }
+        load()
+        #expect(LocalEngines.readiness.cleanupLoaded == 0.5)
+        LocalEngines.update { $0.cleanup = .failed("x", retryAt: nil) }
+        #expect(LocalEngines.readiness.cleanupLoaded == nil)
+        LocalEngines.update { $0.cleanup = .ready }
+        load()
+        #expect(LocalEngines.readiness.cleanupLoaded == nil && LocalEngines.readiness.restoringCleanup)
     }
 
     /// P0 UI: a 4B that is not ready says why it cannot be chosen; the prepare, repair or try-again entry fits the worst

@@ -65,7 +65,9 @@ public final class LocalModels: @unchecked Sendable {
     /// The Core ML 4B as the clean-up: prefill function only (on the phone the decode function does not fit beside it),
     /// 16 draft tokens per verify and a tail draft of 2.
     static func cleanup(_ clean: URL, vocab: String) throws -> CoreMLClean {
-        let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: 16)
+        let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: 16) { share in
+            LocalEngines.update { $0.cleanupLoaded = share }
+        }
         try c.selfCheck(once: clean)
         c.tailDraft = 2
         return c

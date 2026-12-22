@@ -37,7 +37,8 @@ final class CoreMLDecoder: CleanDecoder {
     /// The logits of the last call, when its head outputs them (nil after a `tokens` head). C6 reads the comma's.
     private(set) var lastLogits: MLMultiArray?
 
-    init(models: URL, theta: Double, units: MLComputeUnits = .cpuAndNeuralEngine, mode: Load = .both) throws {
+    init(models: URL, theta: Double, units: MLComputeUnits = .cpuAndNeuralEngine, mode: Load = .both,
+         loaded: @escaping (Double) -> Void = { _ in }) throws {
         func load(_ name: String, _ function: String) throws -> MLModel {
             let cfg = MLModelConfiguration()
             cfg.computeUnits = units
@@ -45,9 +46,10 @@ final class CoreMLDecoder: CleanDecoder {
             return try MLModel(contentsOf: models.appendingPathComponent(name), configuration: cfg)
         }
         let spans = try Self.spans(in: models, prefix: "dec_", suffix: ".mlmodelc")
-        self.load = { f in try spans.map { s in
+        self.load = { f in try spans.enumerated().map { i, s in
             let t0 = Date(); let m = try load(s, f)
             Self.trace?("load \(s) \(f) \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+            loaded(Double(i + 1) / Double(spans.count))
             return m
         } }
         self.mode = mode
