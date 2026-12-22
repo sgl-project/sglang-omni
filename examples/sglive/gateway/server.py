@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse
 from gateway.bar import BarProcess
 from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
 from gateway.memory import EventKind, SessionMemory
-from gateway.router import KEYS, route_request
+from gateway.router import KEYS, instant, route_request
 from playwright.async_api import async_playwright
 
 if MACOS:
@@ -92,6 +92,8 @@ HEADED = os.environ.get("HEADED") == "1"
 BAR_MODULE = "gateway.bar_macos" if sys.platform == "darwin" else "gateway.bar_windows"
 # What the bar's window is drawn with, on the platforms that have a bar. Desktop mode requires these; browser mode runs without them, and then without the bar.
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
+# Start the first screenshot step while the router decides; it acts only if the route is "look".
+SPECULATE = os.environ.get("SPECULATE") == "1"
 
 
 class Gateway:
@@ -134,6 +136,7 @@ class Gateway:
             "route_ms": [],
             "model_ms": [],
             "prompt_tokens": [],
+            "cached_tokens": [],
             "context_characters": [],
         }
 
@@ -201,6 +204,8 @@ class Gateway:
             self.record("model_ms", event["model_ms"])
             if event["prompt_tokens"]:
                 self.record("prompt_tokens", event["prompt_tokens"])
+            if event.get("cached_tokens") is not None:
+                self.record("cached_tokens", event["cached_tokens"])
             self.memory.record(
                 EventKind.ACTION,
                 " ".join(str(value) for value in event["action"].values())[:200],
@@ -299,7 +304,14 @@ class Gateway:
         final.set()
         self.pending = asyncio.create_task(self.handle_utterance(text, received, final))
 
-    async def begin_task(self, text: str, since: float | None, *, vision: bool) -> None:
+    async def begin_task(
+        self,
+        text: str,
+        since: float | None,
+        *,
+        vision: bool,
+        executor: Executor | None = None,
+    ) -> None:
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
         if self.task and not self.task.done():
@@ -310,12 +322,13 @@ class Gateway:
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.speech_end, self.last_action_t = since, None
-        self.executor = Executor(
+        self.executor = executor or Executor(
             EXECUTOR_URL,
             VISION_MODEL if vision else EXECUTOR_MODEL,
             self.tabs,
             self.on_executor_event,
             self.ask_confirm,
+            http=self.http,
         )
         self.executor.may_act.set()
 
@@ -362,39 +375,99 @@ class Gateway:
                 return
         if not await self.dictate(text, since, final):
             started = time.perf_counter()
-            route = await route_request(
-                self.http,
-                EXECUTOR_URL,
-                EXECUTOR_MODEL,
-                text,
-                self.memory.recent_lines(),
-                await self.tabs.describe(),
-                VOCABULARY,
-            )
-            # A late reply after cancellation must not wait for a discarded utterance.
-            if self.pending is not asyncio.current_task():
-                return
-            route_ms = (time.perf_counter() - started) * 1000
-            self.record("route_ms", route_ms)
-            # Nothing takes effect on a partial utterance: the user may still be talking.
-            await final.wait()
-            if route["action"] == "ignore":
-                await self.broadcast({"type": "ignored", "text": text})
-                return
-            await self.begin_task(text, since, vision=route["action"] == "look")
-            session = "\n".join(self.memory.lines())
-            self.record("context_characters", len(session))
-            self.memory.record(EventKind.INSTRUCTION, text)
-            await self.broadcast(
-                {"type": "task", "text": text, "route": route["action"]}
-            )
-            if route["action"] == "look":
-                session = session or "(nothing yet)"
-                task = f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {VOCABULARY}. If the new words revise or continue an earlier request, carry on from the current state of the screen.)'
-                if await self.executor.run(task) == IGNORED:
+            executor = run = None
+            # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
+            # failed 3/7 that way.
+            if (
+                SPECULATE
+                and instant(text) is None
+                and not (self.task and not self.task.done())
+            ):
+                # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
+                # adoption too, so a discarded run leaves no trace in the memory or the client.
+                adopted = asyncio.Event()
+
+                async def emit(event: dict) -> None:
+                    await adopted.wait()
+                    await self.on_executor_event(event)
+
+                executor = Executor(
+                    EXECUTOR_URL,
+                    VISION_MODEL,
+                    self.tabs,
+                    emit,
+                    self.ask_confirm,
+                    http=self.http,
+                )
+                run = asyncio.create_task(executor.run(self.look_task(text)))
+            try:
+                route = await route_request(
+                    self.http,
+                    EXECUTOR_URL,
+                    EXECUTOR_MODEL,
+                    text,
+                    self.memory.recent_lines(),
+                    await self.tabs.describe(),
+                    VOCABULARY,
+                )
+                # A late reply after cancellation must not wait for a discarded utterance.
+                if self.pending is not asyncio.current_task():
+                    return
+                route_ms = (time.perf_counter() - started) * 1000
+                self.record("route_ms", route_ms)
+                # Nothing takes effect on a partial utterance: the user may still be talking.
+                await final.wait()
+                if route["action"] == "ignore":
                     await self.broadcast({"type": "ignored", "text": text})
-            else:
-                await self.fast(route, route_ms)
+                    return
+                look = route["action"] == "look"
+                await self.begin_task(
+                    text, since, vision=look, executor=executor if look else None
+                )
+                if not run:
+                    task = self.look_task(text)
+                self.memory.record(EventKind.INSTRUCTION, text)
+                await self.broadcast(
+                    {"type": "task", "text": text, "route": route["action"]}
+                )
+                if look:
+                    if run:
+                        adopted.set()
+                    if await (run or self.executor.run(task)) == IGNORED:
+                        await self.broadcast({"type": "ignored", "text": text})
+                else:
+                    await self.fast(route, route_ms)
+            finally:
+                if run:
+                    if not run.done():
+                        executor.stopped.set()
+                        run.cancel()
+                    await asyncio.gather(run, return_exceptions=True)
+
+    def look_task(self, text: str) -> str:
+        session = "\n".join(self.memory.lines())
+        self.record("context_characters", len(session))
+        session = session or "(nothing yet)"
+        return f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {VOCABULARY}. {self.revision_note(session)})'
+
+    @staticmethod
+    def revision_note(session: str) -> str:
+        # Note (Jiaxin Deng): a first request keeps main's wording; with the new one Qwen clicked a dropdown's option
+        # instead of selecting it (s_track 0/3, from 3/3).
+        if session == "(nothing yet)":
+            return "If the new words revise or continue an earlier request, carry on from the current state of the screen."
+        # Note (Jiaxin Deng): stopped before its first search ran, the request was still dropped to "search vLLM" (0/6 with
+        # LISTEN_AHEAD) until the note named the request it revises.
+        earlier = [line for line in session.splitlines() if line.startswith('User: "')]
+        request = (
+            f"an earlier request ({earlier[-1][6:]})"
+            if earlier
+            else "an earlier request"
+        )
+        return (
+            f"If the new words revise {request}, do the revised request: keep every part of it the new words "
+            "do not change. If they continue one, carry on. Either way start from the current state of the screen."
+        )
 
     async def dictate(
         self, text: str, since: float | None, final: asyncio.Event
@@ -641,6 +714,10 @@ gateway = Gateway()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    if gateway.http.is_closed:
+        gateway.http = httpx.AsyncClient(timeout=60)
+    else:
+        pass
     if DESKTOP:
         loop = asyncio.get_running_loop()
 
@@ -724,10 +801,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        await gateway.close_bar()
-        frames.cancel()
-        await asyncio.gather(frames, return_exceptions=True)
-        await playwright.stop()
+        try:
+            await gateway.stop("shutdown")
+            await gateway.close_bar()
+            frames.cancel()
+            await asyncio.gather(frames, return_exceptions=True)
+            await gateway.close_front()
+            await playwright.stop()
+        finally:
+            await gateway.http.aclose()
 
 
 app = FastAPI(lifespan=lifespan)
