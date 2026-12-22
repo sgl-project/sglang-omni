@@ -294,3 +294,18 @@ def test_no_effect_click_elsewhere_keeps_the_plain_note(
 
     click = "click 900 900 empty space\n"
     run_script(monkeypatch, [click, click, "done"], check)
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        ("click 300, 324 Reply", ("click", 300, 324, "Reply")),
+        ("click 309,180 Reply, all", ("click", 309, 180, "Reply, all")),
+        ("double 5 6", ("double_click", 5, 6, "")),
+        ("select 10, 20 Paris, Texas", ("select", 10, 20, "Paris, Texas")),
+    ],
+)
+def test_a_comma_between_coordinates_is_read(line: str, expected: tuple) -> None:
+    action = executor.parse_action(line)
+    name = action["option" if action["action"] == "select" else "element"]
+    assert (action["action"], action["x"], action["y"], name) == expected

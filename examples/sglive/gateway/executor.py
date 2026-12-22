@@ -548,7 +548,7 @@ def parse_action(line: str) -> dict:
             "id": int(re.match(r"#(\d+)", rest).group(1)),
         }
     elif kind in ("click", "double"):
-        x, y, *name = rest.split(maxsplit=2)
+        x, y, *name = re.split(r"[,\s]+", rest, maxsplit=2)
         return {
             "action": {"click": "click", "double": "double_click"}[kind],
             "x": int(x),
@@ -574,7 +574,7 @@ def parse_action(line: str) -> dict:
     elif kind == "open":
         return {"action": "open_app", "name": rest}
     elif kind == "select":
-        x, y, option = rest.split(" ", 2)
+        x, y, option = re.split(r"[,\s]+", rest, maxsplit=2)
         return {"action": "select", "x": int(x), "y": int(y), "option": option.strip()}
     elif kind == "scroll":
         return {"action": "scroll", "dy": int(rest)}
