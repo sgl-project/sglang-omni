@@ -1,7 +1,7 @@
 """The screenshot executor's line commands, run against a local page with scripted model replies."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -370,7 +370,7 @@ def test_counter_advances_away_from_clicks(monkeypatch):
         assert await page.locator("output").text_content() == "8"
         assert "BATCH COUNT: 4 consecutive rounds" in texts[-1]
         for text in texts:
-            assert "NO EFFECT" not in text and "REPEATED CLICKS" not in text
+            assert "REPEATED CLICKS" not in text
 
     run_script(
         monkeypatch, ["click 250 500 A\nclick 750 500 B"] * 4 + ["done"], check, html
@@ -428,3 +428,61 @@ def test_count_reports_executed_rounds_without_truncating_reply(monkeypatch):
         assert "BATCH COUNT: 10 rounds of 2 clicks" in texts[3]
 
     run_script(monkeypatch, [pair * 2, pair * 2, pair * 6, "done"], check, html)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_blink_preserves_no_effect(monkeypatch, enabled):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", enabled)
+    batch = "click 250 500 A\nclick 750 500 B\n"
+    html = """<div style="width:12px;height:12px"></div><script>
+    let n = 0
+    document.onclick = () => {
+      document.querySelector('div').style.background = ++n % 4 ? 'black' : 'white'
+    }
+    </script>"""
+
+    async def check(page, runner, answer, texts):
+        for i, text in enumerate(texts[1:], 1):
+            assert text.count("NO EFFECT") == i
+            assert ("BATCH COUNT" in text) == (enabled and i >= 3)
+
+    run_script(monkeypatch, [batch] * 4 + ["done"], check, html)
+
+
+@pytest.mark.parametrize("switch_window", [False, True])
+def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    monkeypatch.setattr(executor, "DESKTOP", True)
+    monkeypatch.setattr(executor, "MACOS", True)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    page = Mock()
+    original = Mock(image_size=(1280, 800))
+    other = Mock(image_size=(1280, 800))
+    page.foreground.return_value = original
+    page.title = AsyncMock(return_value="Test")
+    page.act = AsyncMock()
+    page.screenshot = AsyncMock(return_value=b"same")
+    control = {"role": "button", "name": "Other"}
+    page.elements = AsyncMock(
+        side_effect=[[], [], [control], [control], [control], [control]]
+    )
+    prompts = []
+
+    async def deltas(self, *args):
+        prompts.append(args[-1])
+        if len(prompts) == 6:
+            yield "done"
+        else:
+            yield "click 250 500 A\nclick 750 500 B\n"
+            if switch_window and len(prompts) == 2:
+                page.foreground.return_value = other
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "looks_same", lambda *args: True)
+    actor = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    actor.may_act.set()
+    actor.allowed = AsyncMock(return_value=True)
+    asyncio.run(actor.run("repeat"))
+    assert page.act.await_count == 10
+    assert ("BATCH COUNT: 3" in prompts[3]) == (not switch_window)
+    assert f"BATCH COUNT: {3 if switch_window else 5} rounds" in prompts[-1]

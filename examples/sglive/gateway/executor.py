@@ -425,7 +425,7 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
 
 
 def sequence_feedback(
-    previous: ScreenSample,
+    previous: ScreenSample | None,
     current: ScreenSample,
     batch: list[tuple[int, int]],
     repetitions: int,
@@ -1294,11 +1294,6 @@ class Executor:
         repetitions: int,
     ) -> str:
         """Use the same action feedback for prefilling and the actual decision."""
-        if previous is not None and history and repetitions:
-            if repetitions >= REPEATED_BATCHES:
-                return sequence_feedback(previous, sample, last_batch, repetitions)
-            if sample is not previous:
-                return ""
         note = no_effect(sample, previous, history)
         if (
             note
@@ -1306,6 +1301,9 @@ class Executor:
             and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
         ):
             note += FIELD_NOTE
+        if history and repetitions >= REPEATED_BATCHES:
+            count = sequence_feedback(previous, sample, last_batch, repetitions)
+            return f"{note} {count}" if note else count
         return note
 
     async def settle(
@@ -1421,7 +1419,8 @@ class Executor:
                     if previous_shot is not None
                     else ScreenSample(shot)
                 )
-                if previous_shot is None or fence != last_fence:
+                # A refreshed accessibility table invalidates the screenshot, not the clicks already issued.
+                if fence != last_fence:
                     repetitions = 0
                 last_fence = fence
                 if note := await self.screen_note(
