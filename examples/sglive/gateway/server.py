@@ -19,12 +19,22 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import anthropic
 import httpx
 import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from gateway.bar import BarProcess
-from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
+from gateway.executor import (
+    DESKTOP,
+    IGNORED,
+    MACOS,
+    VIEWPORT,
+    Executor,
+    Tabs,
+    released_on_cancel,
+)
+from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.memory import EventKind, SessionMemory
 from gateway.router import KEYS, instant, route_request
 from playwright.async_api import async_playwright
@@ -82,7 +92,7 @@ FRONT_INSTRUCTIONS = (
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 # Rare names that speech recognition tends to mangle; the executor restores them.
-VOCABULARY = os.environ.get("VOCABULARY", "SGLang, vLLM")
+VOCABULARY = os.environ.get("VOCABULARY", "SGLang, SGLive, vLLM")
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
 MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
@@ -141,6 +151,8 @@ class Gateway:
             "cached_tokens": [],
             "context_characters": [],
         }
+        self.listen_ahead = ListenAhead(self) if LISTEN_AHEAD else None
+        self.partials = AsrPartials(self, self.listen_ahead) if LISTEN_AHEAD else None
 
     async def broadcast(self, event: dict) -> None:
         text = json.dumps(event, ensure_ascii=False, default=str)
@@ -275,6 +287,8 @@ class Gateway:
             self.speech.clear()
             self.preroll.clear()
             self.silence_s = 0.0
+            if self.listen_ahead:
+                self.listen_ahead.reset()
         if self.executor:
             self.executor.stopped.set()
         if self.pending_confirm and not self.pending_confirm.done():
@@ -291,6 +305,9 @@ class Gateway:
         for task in interrupted:
             task.cancel()
         await asyncio.gather(*interrupted, return_exceptions=True)
+        # A follow-up request may be about the page that is still opening.
+        if reason != "superseded" and self.executor and not DESKTOP:
+            await self.executor.stop_loading()
         if active in interrupted:
             self.record(
                 "interrupt_to_stop_ms",
@@ -332,6 +349,8 @@ class Gateway:
         self.speech.clear()
         self.preroll.clear()
         self.silence_s = 0.0
+        if self.listen_ahead:
+            self.listen_ahead.reset()
         final = asyncio.Event()
         final.set()
         self.pending = asyncio.create_task(self.handle_utterance(text, received, final))
@@ -343,6 +362,7 @@ class Gateway:
         *,
         vision: bool,
         executor: Executor | None = None,
+        draft=None,
     ) -> None:
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
@@ -350,6 +370,8 @@ class Gateway:
             await self.stop("superseded", since)
             if self.pending is not asyncio.current_task():
                 raise asyncio.CancelledError
+        if self.listen_ahead:
+            self.listen_ahead.reset(keep=draft)
         self.task, self.task_text = asyncio.current_task(), text
         self.task_target = self.input_target, self.input_focus
         self.pending = None
@@ -431,9 +453,13 @@ class Gateway:
                     self.ask_confirm,
                     http=self.http,
                 )
+                # Read first: if the front window cannot be read, no run has been started that nothing would end.
+                planned_on = self.tabs.page.foreground() if DESKTOP else None
+                if self.listen_ahead:
+                    executor.drafted = asyncio.get_running_loop().create_future()
                 run = asyncio.create_task(executor.run(self.look_task(text)))
             try:
-                route = await route_request(
+                routing = route_request(
                     self.http,
                     EXECUTOR_URL,
                     EXECUTOR_MODEL,
@@ -442,6 +468,11 @@ class Gateway:
                     await self.tabs.describe(),
                     VOCABULARY,
                 )
+                draft = None
+                if self.listen_ahead:
+                    draft, route = await self.listen_ahead.route(text, routing)
+                else:
+                    route = await routing
                 # A late reply after cancellation must not wait for a discarded utterance.
                 if self.pending is not asyncio.current_task():
                     return
@@ -453,19 +484,49 @@ class Gateway:
                     await self.broadcast({"type": "ignored", "text": text})
                     return
                 look = route["action"] == "look"
+                # A step planned on a window that is no longer in front would be cancelled; plan again instead.
+                if run and DESKTOP and self.tabs.page.foreground() != planned_on:
+                    executor.stopped.set()
+                    run.cancel()
+                    await asyncio.gather(run, return_exceptions=True)
+                    executor = run = None
                 await self.begin_task(
-                    text, since, vision=look, executor=executor if look else None
+                    text,
+                    since,
+                    vision=look,
+                    executor=executor if look else None,
+                    draft=draft,
                 )
-                if not run:
+                if not run or draft is not None:
                     task = self.look_task(text)
                 self.memory.record(EventKind.INSTRUCTION, text)
                 await self.broadcast(
                     {"type": "task", "text": text, "route": route["action"]}
                 )
                 if look:
+                    if draft is not None:
+                        note = await self.listen_ahead.perform(
+                            self.executor, draft, settle=not run
+                        )
+                        task += note
                     if run:
                         adopted.set()
-                    if await (run or self.executor.run(task)) == IGNORED:
+                        if executor.drafted:
+                            executor.drafted.set_result(
+                                draft.action if draft and draft.used else None
+                            )
+                    try:
+                        outcome = await (run or self.executor.run(task))
+                    except (httpx.HTTPError, anthropic.APIError, ValueError):
+                        if not (run and draft and draft.used) or executor.metrics:
+                            raise
+                        # Note (Jiaxin Deng): the speculative request failed after the draft had acted, so the rest
+                        # of the request is planned again instead of being lost.
+                        executor.drafted = executor.prefill = None
+                        executor.messages.clear()
+                        await executor.settle("", [], None, None)
+                        outcome = await executor.run(task)
+                    if outcome == IGNORED:
                         await self.broadcast({"type": "ignored", "text": text})
                 else:
                     await self.fast(route, route_ms)
@@ -547,7 +608,8 @@ class Gateway:
         elif kind == "type_text":
             await page.keyboard.type(action["text"])
         elif kind == "press_key":
-            await page.keyboard.press(action["key"])
+            async with released_on_cancel(page):
+                await page.keyboard.press(action["key"])
         elif kind == "open_app":
             await page.open_app(action["name"])
         elif kind == "switch_tab":
@@ -568,7 +630,7 @@ class Gateway:
             }
         )
 
-    async def transcribe(self, pcm: bytes) -> str:
+    async def transcribe(self, pcm: bytes, sample: str = "asr_ms") -> str:
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as wav:
             wav.setnchannels(1)
@@ -582,7 +644,7 @@ class Gateway:
             data={"model": ASR_MODEL},
         )
         text = reply.raise_for_status().json().get("text", "").strip()
-        self.record("asr_ms", (time.perf_counter() - started) * 1000)
+        self.record(sample, (time.perf_counter() - started) * 1000)
         return text
 
     async def on_mic(self, pcm: bytes) -> None:
@@ -612,6 +674,10 @@ class Gateway:
                 self.pending = None
             self.speech.append(pcm)
             self.silence_s = 0.0
+            if self.partials:
+                if starting:
+                    self.listen_ahead.reset()
+                self.partials.feed(self.speech, len(self.speech) * seconds)
             if starting:
                 await self.broadcast({"type": "speech_started"})
         elif not self.speech:
@@ -713,6 +779,10 @@ class Gateway:
             await asyncio.sleep(0.2)
             if not self.clients:
                 continue
+            if all(not task or task.done() for task in (self.task, self.pending)):
+                self.tabs.follow()
+            else:
+                pass
             try:
                 shot = await self.tabs.page.screenshot(
                     type="jpeg", quality=55, timeout=2000
@@ -803,6 +873,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pages.append(await context.new_page())
         await pages[-1].goto(url)
     gateway.tabs = Tabs(pages)
+    gateway.tabs.watch(context)
     await pages[0].bring_to_front()
     # Note (Yanchuan Tang): the page's own screenshots hold no other window, so the model does not see the bar here either.
     if (
