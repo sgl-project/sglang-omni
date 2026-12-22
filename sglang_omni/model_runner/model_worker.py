@@ -6,9 +6,19 @@ import os
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypedDict
+
+from sglang.srt.configs.model_execution import (
+    ModelRole,
+    model_role_scope,
+    resolve_model_execution_configs,
+    roles_with_models,
+)
+from sglang.srt.runtime_context import get_spec, install_model_execution_configs
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.model_runner.sglang_model_runner import (
     SGLModelRunner,
@@ -142,6 +152,7 @@ class ModelWorker:
             self.model_config, effective_quantization
         )
         register_omni_model()
+        self.init_model_execution_configs()
         self.init_model_runner()
         self.init_dllm_algorithm()
         self.prefill_cuda_graph_usage = PrefillCudaGraphUsage()
@@ -360,6 +371,26 @@ class ModelWorker:
 
     def get_pad_input_ids_func(self):
         return getattr(self.model_runner.model, "pad_input_ids", None)
+
+    def init_model_execution_configs(self) -> None:
+        """Install how the served model and its draft execute, and select the served model's entry for this process."""
+        from sglang.srt.configs.model_config import ModelConfig
+
+        spec = get_spec()
+        spec_algorithm = SpeculativeAlgorithm.from_string(spec.speculative_algorithm)
+        model_configs = {ModelRole.TARGET: self.model_config}
+        if ModelRole.DRAFT in roles_with_models(spec_algorithm):
+            model_configs[ModelRole.DRAFT] = ModelConfig.from_server_args(
+                self.server_args,
+                model_path=spec.speculative_draft_model_path,
+                model_revision=spec.speculative_draft_model_revision,
+                is_draft_model=True,
+            )
+        else:
+            pass
+        install_model_execution_configs(resolve_model_execution_configs(model_configs))
+        self.served_model_scope = ExitStack()
+        self.served_model_scope.enter_context(model_role_scope(ModelRole.TARGET))
 
     def init_model_runner(self):
         self.model_runner = SGLModelRunner(
