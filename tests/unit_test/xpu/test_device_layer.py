@@ -60,9 +60,8 @@ def test_a_device_this_host_cannot_serve_is_rejected_not_retargeted():
 
 
 def test_sglang_caps_xpu_free_memory_against_the_allocator(monkeypatch) -> None:
-    """Omni sizes the KV pool from this number. SGLang derives it from the
-    allocator, total device memory minus what this process has allocated, not
-    from a driver free-memory query that can over-report.
+    """Omni sizes the KV pool from this number. SGLang takes the smallest of the
+    driver's free memory, total minus allocated and total minus reserved.
     """
     from types import SimpleNamespace
 
@@ -71,17 +70,21 @@ def test_sglang_caps_xpu_free_memory_against_the_allocator(monkeypatch) -> None:
 
     total_bytes = 64 << 30
     allocated_bytes = 24 << 30
+    reserved_bytes = 30 << 30
+    driver_free_bytes = 36 << 30
     fake_xpu = SimpleNamespace(
         device_count=lambda: 1,
         current_device=lambda: 0,
         memory_allocated=lambda gpu_id: allocated_bytes,
+        memory_reserved=lambda gpu_id: reserved_bytes,
+        mem_get_info=lambda gpu_id: (driver_free_bytes, total_bytes),
         get_device_properties=lambda gpu_id: SimpleNamespace(total_memory=total_bytes),
     )
     monkeypatch.setattr(torch, "xpu", fake_xpu)
 
     free_gb = get_available_gpu_memory("xpu", 0, distributed=False, empty_cache=False)
 
-    assert free_gb == (total_bytes - allocated_bytes) / (1 << 30)
+    assert free_gb == (total_bytes - reserved_bytes) / (1 << 30)
 
 
 @pytest.mark.accelerator
