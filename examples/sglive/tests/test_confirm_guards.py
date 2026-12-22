@@ -7,6 +7,7 @@ import httpx
 import pytest
 from gateway import executor
 from gateway.executor import Executor, Tabs
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 MAIL = """<form onsubmit="event.preventDefault();document.title='sent '+(++window.n)">
@@ -387,6 +388,18 @@ def test_a_button_named_only_for_a_screen_reader_or_made_of_a_div_is_asked_about
         f'<div onclick="1"><p style="{PLACE}">Contact information</p></div>',
         f'<div onclick="1"><p style="{PLACE}">Contact</p>Delete old drafts, or send them later</div>',
         f'<div role=option style="{PLACE}">Re: please send the invoice to the supplier</div>',
+        *(
+            f'<div role={role} style="{PLACE}">Re: please send the invoice to the supplier</div>'
+            for role in ("link", "tab", "menuitem", "switch")
+        ),
+        f'<details><summary style="{PLACE}">Re: please send the invoice to the supplier</summary></details>',
+        # Another button inside the element is pressed by a click of its own, also when it only shows on hover.
+        f'<a href="#" style="{PLACE}">My chat <button aria-label="Delete chat" style="margin-left:99px">\u00d7</button></a>',
+        f'<a href="#" style="{PLACE}">My chat <button aria-label="Delete chat" style="visibility:hidden">\u00d7</button></a>',
+        f'<div tabindex=0 style="{PLACE}">My chat <span role=menuitem style="margin-left:99px"><i title="Delete chat">\u00d7</i></span></div>',
+        # The value of these is a number.
+        f'<progress value=0.5 style="{PLACE};cursor:pointer"></progress>',
+        f'<ul style="margin:0"><li value=3 onclick="1" style="{PLACE}"></li></ul>',
     ],
 )
 def test_text_that_is_not_a_label_is_not_asked_about(content: str) -> None:
@@ -415,3 +428,25 @@ def test_enter_in_a_field_is_judged_by_its_submit_button_not_by_what_is_around_i
         f"<div {around}>New message<form><input name=text><input type=submit value={label}></form></div>",
         check,
     )
+
+
+def test_a_frame_that_does_not_answer_is_asked_about() -> None:
+    async def check(page) -> None:
+        async def hang(reader, writer) -> None:
+            await asyncio.sleep(60)
+
+        web = await asyncio.start_server(hang, "127.0.0.1", 0)
+        src = f"http://127.0.0.1:{web.sockets[0].getsockname()[1]}/"
+        await page.evaluate(
+            "([src,style])=>{const f=document.createElement('iframe');f.style=style;f.src=src;document.body.append(f)}",
+            [src, PLACE],
+        )
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        click = runner.allowed({"action": "click", "x": 40, "y": 40}, None)
+        assert not await asyncio.wait_for(click, timeout=5)
+        select = runner.execute({"action": "select", "x": 40, "y": 40, "option": "A"})
+        with pytest.raises(PlaywrightError):
+            await asyncio.wait_for(select, timeout=5)
+
+    run_on_page("", check)

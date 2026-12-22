@@ -502,23 +502,30 @@ INNERMOST_JS = (
     "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
     "for(let h;e?.shadowRoot&&(h=find(e.shadowRoot))&&h!==e;)e=h;return e}"
 )
+# Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
+BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
+# Roles that scripts give to rows of a list too, so a long text in one is content, not a label.
+ROLES = "summary,[role=menuitem],[role=link],[role=tab],[role=switch],[role=option]"
 # up() is closest() through shadow roots: from an icon component to the button around it. The label of a button component
 # is in the page and only shown in its slot.
 PRESSED_JS = (
     "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)if(e.matches(s))return e;return null};"
     # An icon button says what it does only to a screen reader: aria-label, aria-labelledby, title, alt, the svg's title.
-    "const said=e=>[e,...e.querySelectorAll('[aria-label],[aria-labelledby],[title],[alt],title')].flatMap(n=>["
+    # A button inside the element has a name of its own.
+    f"const own=(e,n)=>{{const b=n.closest('{BUTTONS},{ROLES}');return !b||b===e||!e.contains(b)}};"
+    "const said=e=>[e,...e.querySelectorAll('[aria-label],[aria-labelledby],[title],[alt],title')]"
+    ".filter(n=>own(e,n)).flatMap(n=>["
     "n.getAttribute('aria-label'),n.getAttribute('title'),n.getAttribute('alt'),n.localName==='title'?n.textContent:'',"
     "...(n.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean).map(i=>n.getRootNode().getElementById(i)?.textContent)]);"
     "const t=e=>e?[...new Set([e.innerText||e.value||[...e.querySelectorAll('slot')]"
     ".flatMap(s=>s.assignedNodes({flatten:true})).map(n=>n.textContent).join(' '),...said(e)]"
-    ".map(s=>(s||'').trim()).filter(Boolean))].join(' '):'';"
+    ".map(s=>String(s||'').trim()).filter(Boolean))].join(' '):'';"
     # A div made into a button by a script shows it by onclick, by taking the focus or by a pointer cursor. Its text
     # counts as a label only while it is as short as one; a field holds what the user typed. An icon inside inherits the
     # cursor, so the search goes on until something has a name.
     "const made=e=>{if(!e||e.matches('input,textarea,select')||e.isContentEditable)return null;"
     "for(;e&&e.localName!=='body';e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
-    "if(e.matches('[onclick],[role=option],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){"
+    f"if(e.matches('{ROLES},[onclick],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){{"
     "if((e.innerText||'').trim().length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
 )
 FOCUSED_FIELD_JS = (
@@ -636,11 +643,6 @@ ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 
 # Note (Jiaxin Deng): no "never repeat it": deleting three mails with one toolbar button is three real presses.
-# Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
-BUTTONS = (
-    "button,a,summary,input[type=submit],input[type=button],input[type=image],input[type=reset],"
-    "[role=button],[role=menuitem],[role=link],[role=tab],[role=switch]"
-)
 SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"
 TEXT_INPUTS = (
     "input:not([type=checkbox]):not([type=radio]):not([type=reset]):not([type=button])"
@@ -1091,19 +1093,24 @@ class Executor:
 
     async def innermost(self, *point: float) -> ElementHandle | None:
         """The element at a point, or with the focus, inside shadow roots and frames, which may be another site's."""
-        frame = self.page
-        while True:
-            handle = await frame.evaluate_handle(INNERMOST_JS, list(point))
-            element = handle.as_element()
-            inner = element and await element.content_frame()
-            if not inner:
-                return element
-            if point:
-                left, top = await element.evaluate(
-                    "f=>{const r=f.getBoundingClientRect();return [r.x+f.clientLeft,r.y+f.clientTop]}"
-                )
-                point = (point[0] - left, point[1] - top)
-            frame = inner
+        try:
+            # A frame whose site has not answered yet can be read only once it has.
+            async with asyncio.timeout(1):
+                frame = self.page
+                while True:
+                    handle = await frame.evaluate_handle(INNERMOST_JS, list(point))
+                    element = handle.as_element()
+                    inner = element and await element.content_frame()
+                    if not inner:
+                        return element
+                    if point:
+                        left, top = await element.evaluate(
+                            "f=>{const r=f.getBoundingClientRect();return [r.x+f.clientLeft,r.y+f.clientTop]}"
+                        )
+                        point = (point[0] - left, point[1] - top)
+                    frame = inner
+        except TimeoutError:
+            raise PlaywrightError("The frame did not answer") from None
 
     async def read_pressed(self, script: str, *point: float) -> list:
         """What script reads from the element at a point, or the one with the focus."""
