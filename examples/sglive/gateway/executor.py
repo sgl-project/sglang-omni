@@ -719,6 +719,7 @@ class Executor:
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     prefill: FramePrefill | None = None
+    requested_clicks: int | None = None
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -1334,6 +1335,8 @@ class Executor:
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         history: list[str] = []
+        repeated_clicks = 0
+        first_click = None
         previous_shot = None
         clicked_at = None
         outcome = ""
@@ -1418,6 +1421,7 @@ class Executor:
                     len(history) >= 3
                     and len(set(history[-3:])) == 1
                     and "NO EFFECT" in history[-1]
+                    and repeated_clicks != len(history)
                 ):
                     # Note (Jiaxin Deng): this model does not recover from a no-op by itself; it repeated one click 20 times.
                     await self.emit(
@@ -1566,6 +1570,25 @@ class Executor:
                                 **metric.__dict__,
                             }
                         )
+                        # A count applies only to an uninterrupted run of identical, non-sensitive clicks.
+                        # Count dispatches, not steps or application effects.
+                        if (
+                            self.requested_clicks
+                            and len(history) == repeated_clicks + 1
+                            and action["action"] == "click"
+                            and not action.get("disabled")
+                            and not self.irreversible
+                            and "FAILED" not in history[-1]
+                        ):
+                            click = (self.page, fence, action)
+                            if first_click is None:
+                                first_click = click
+                            if click == first_click:
+                                repeated_clicks += 1
+                                if repeated_clicks == self.requested_clicks:
+                                    answer = f"Dispatched {repeated_clicks} clicks."
+                                    await self.emit({"type": "done", "answer": answer})
+                                    return answer
                         started = time.perf_counter()
                         # A failed call ends the step too: the calls after it were planned on its success.
                         if action["action"] in ENDS_STEP or "FAILED" in history[-1]:

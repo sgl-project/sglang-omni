@@ -47,6 +47,7 @@ Environment:
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
   mangle), `HEADED=1` to watch the browser window (with the status bar of [Desktop setup](#desktop-setup)), `DUMP_DIR` to keep screenshots and the action log.
 * `MEMORY_RECENT_EVENTS` (16) and `MEMORY_BUDGET_CHARACTERS` (2000): how many of the newest session events are kept word for word, which is all the router reads, and the size limit of the whole session context that the executor reads. A larger limit keeps more of a long session in view and makes the executor's prompt longer; see the session memory section of [docs/RESULTS.md](docs/RESULTS.md).
+* Set `EXPLICIT_CLICK_COUNT=1` to offer the router a repeat-click tool for an explicit total of 3 to `MAX_STEPS` identical single clicks. Off by default. The executor counts dispatched clicks, not application results. No clicks are generated automatically. Sequences and target quantities use normal routing. A mistaken count can stop clicks early or delay loop detection.
 * Set `SPECULATE=1` to start the first screenshot step while the router decides. It acts only when the route is `look` on a finished utterance and is discarded otherwise, at the cost of one extra executor request per discarded utterance.
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded

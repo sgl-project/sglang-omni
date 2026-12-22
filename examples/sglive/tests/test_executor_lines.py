@@ -22,7 +22,12 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def run_script(
-    monkeypatch: pytest.MonkeyPatch, replies: list[str], check, content: str = PAGE
+    monkeypatch: pytest.MonkeyPatch,
+    replies: list[str],
+    check,
+    content: str = PAGE,
+    *,
+    requested_clicks: int | None = None,
 ) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
@@ -48,6 +53,7 @@ def run_script(
                 events.append(event)
 
             runner = Executor("", "local", Tabs([page]), emit, lambda action: True)
+            runner.requested_clicks = requested_clicks
             runner.may_act.set()
             try:
                 answer = await asyncio.wait_for(runner.run("request"), timeout=30)
@@ -365,3 +371,68 @@ def test_a_line_whose_coordinates_can_be_read_two_ways_is_not_a_command(
 ) -> None:
     with pytest.raises(ValueError):
         executor.parse_action(line)
+
+
+@pytest.mark.parametrize(
+    "requested_clicks,prefix,batch,expected",
+    [(None, False, 1, 3), (7, False, 1, 7), (7, False, 4, 7), (7, True, 1, 4)],
+)
+def test_no_effect_only_exempts_the_requested_click(
+    monkeypatch: pytest.MonkeyPatch,
+    requested_clicks: int | None,
+    prefix: bool,
+    batch: int,
+    expected: int,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") == expected
+        if expected == 7:
+            assert answer == "Dispatched 7 clicks."
+            if batch == 1:
+                assert "NO EFFECT" in texts[3]
+        else:
+            assert answer is None
+            assert len(texts) == expected
+
+    click = "click 500 500 Pad\n"
+    replies = (["click 100 100 Pad\n"] if prefix else []) + [click * batch] * 8
+    run_script(
+        monkeypatch,
+        replies,
+        check,
+        "<body style='margin:0;height:100vh' onclick='window.presses++'><script>window.presses=0</script></body>",
+        requested_clicks=requested_clicks,
+    )
+
+
+def test_an_explicit_total_does_not_exempt_a_disabled_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer is None
+        assert 3 <= len(runner.metrics) < 7
+        assert all(metric.action["disabled"] for metric in runner.metrics)
+
+    run_script(
+        monkeypatch,
+        ["click 500 500 Pad\n"] * 8,
+        check,
+        '<button disabled style="position:absolute;inset:0">Pad</button>',
+        requested_clicks=7,
+    )
+
+
+def test_alternating_clicks_do_not_consume_a_single_target_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+        assert len(runner.metrics) == 8
+
+    run_script(
+        monkeypatch,
+        ["click 250 500 Left\nclick 750 500 Right\n"] * 4 + ["done finished"],
+        check,
+        '<body style="height:100vh"></body>',
+        requested_clicks=4,
+    )

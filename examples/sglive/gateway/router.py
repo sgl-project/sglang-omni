@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 import httpx
@@ -9,6 +10,7 @@ from gateway.executor import (
     COMPUTER,
     DESKTOP,
     MACOS,
+    MAX_STEPS,
     SHORTCUTS,
     executor_headers,
     parse_tool_call,
@@ -83,7 +85,15 @@ else:
         ),
     )
 
+EXPLICIT_CLICK_COUNT = os.environ.get("EXPLICIT_CLICK_COUNT") == "1"
+CLICK_COUNT_TOOL = tool(
+    "repeat_click",
+    "Only for an explicit total number of single clicks on the same target. "
+    "Use look for sequences, quantities, positions, conditions or uncertain counts.",
+    {"total": {"type": "string", "description": "Total clicks in decimal digits"}},
+)
 ROUTER_PARAMETERS = tool_parameters(ROUTER_TOOLS)
+CLICK_COUNT_PARAMETERS = tool_parameters([CLICK_COUNT_TOOL])
 
 # Instant commands, after Freefall's grammar: exact phrasings resolved with no model call. Anything longer or
 # vaguer falls through to the model.
@@ -257,7 +267,9 @@ async def route_request(
         "temperature": 0,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
-        "tools": ROUTER_TOOLS,
+        "tools": (
+            ROUTER_TOOLS + [CLICK_COUNT_TOOL] if EXPLICIT_CLICK_COUNT else ROUTER_TOOLS
+        ),
         "tool_choice": "auto",
         # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
         # 8 sessions from 0.30-0.72 s to 0.18-0.24 s; otherwise ignored unless --abort-on-priority-when-disabled.
@@ -298,7 +310,27 @@ async def route_request(
     elif len(calls) > 1:
         return {"action": "look"}
     else:
-        route = ToolCall.model_validate(calls[0]).action(ROUTER_PARAMETERS)
+        call = ToolCall.model_validate(calls[0])
+        if EXPLICIT_CLICK_COUNT and call.function.name == "repeat_click":
+            try:
+                route = call.action(CLICK_COUNT_PARAMETERS)
+            except ValueError:
+                return {"action": "look"}
+        else:
+            route = call.action(ROUTER_PARAMETERS)
+    if route["action"] == "repeat_click":
+        total = route.get("total", "")
+        if (
+            EXPLICIT_CLICK_COUNT
+            and set(route) == {"action", "total"}
+            and isinstance(total, str)
+            and len(total) <= len(str(MAX_STEPS))
+            and re.fullmatch(r"[1-9][0-9]*", total)
+            and 3 <= int(total) <= MAX_STEPS
+        ):
+            return {"action": "look", "requested_clicks": int(total)}
+        return {"action": "look"}
+    route.pop("requested_clicks", None)
     if route["action"] == "dictate":
         # Note (Jiaxin Deng): the typed text is cut from the transcript, never regenerated: this model miscopies
         # characters, and decoding a long dictation would cost about 13 ms a token.
