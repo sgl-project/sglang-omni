@@ -117,13 +117,12 @@ def resolve_language(value: object) -> str:
     return _LANGUAGE_ALIASES.get(language, language)
 
 
-def build_logit_bias(generation_config: GenerationConfig) -> dict[str, float] | None:
-    suppress_tokens = generation_config.suppress_tokens
-    if not suppress_tokens:
-        return None
-    else:
-        pass
-    return {str(int(token_id)): -1.0e9 for token_id in suppress_tokens if token_id >= 0}
+def suppressed_token_ids(generation_config: GenerationConfig) -> list[int]:
+    return [
+        int(token_id)
+        for token_id in generation_config.suppress_tokens or []
+        if token_id >= 0
+    ]
 
 
 def build_prefix_tokens(
@@ -240,12 +239,13 @@ def make_whisper_scheduler_adapters(
     Callable[[StagePayload], WhisperASRRequestData],
     Callable[[WhisperASRRequestData], StagePayload | DeferredResult],
 ]:
-    logit_bias = build_logit_bias(generation_config)
-    suppress_token_ids = [
-        int(token_id)
-        for token_id in generation_config.suppress_tokens or []
-        if token_id >= 0
-    ]
+    suppress_token_ids = suppressed_token_ids(generation_config)
+    # note (ratish): the model runner masks these for the whole batch; only a draft reads them from the request.
+    logit_bias = (
+        {str(token_id): -1.0e9 for token_id in suppress_token_ids}
+        if speculative_num_steps and suppress_token_ids
+        else None
+    )
     begin_suppress_token_ids = [
         int(token_id) for token_id in generation_config.begin_suppress_tokens or []
     ]
