@@ -1013,8 +1013,34 @@ CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
             "() => { t.firstElementChild.remove() }",
             False,
         ),
+        # From outside, what a frame or a shadow root shows cannot be told; neither can a picture with another source.
+        (
+            f'<div style="{BOX}" {CLICKED}><iframe id=t style="border:0;width:200px;height:60px"></iframe></div>',
+            "n => { t.contentDocument.body.innerHTML = '<button style=font-size:30px;width:100% onclick=parent.clicks=1>' + 'WiM'[n - 1].repeat(5) }",
+            False,
+        ),
+        (
+            f'<div style="{BOX}" {CLICKED}><div id=t></div></div>',
+            "n => { (t.shadowRoot || t.attachShadow({mode: 'open'})).innerHTML = '<b style=font-size:50px>' + 'WiM'[n - 1].repeat(5) }",
+            False,
+        ),
+        (
+            f'<img id=t style="{BOX}" {CLICKED}>',
+            """async n => { t.src = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><rect width='9' height='9' fill='"
+            + ['red', 'lime', 'blue'][n - 1] + "'/></svg>"; await t.decode() }""",
+            False,
+        ),
     ],
-    ids=["stopwatch", "price", "canvas", "another-item", "moved-up"],
+    ids=[
+        "stopwatch",
+        "price",
+        "canvas",
+        "another-item",
+        "moved-up",
+        "frame",
+        "shadow",
+        "picture",
+    ],
 )
 def test_what_is_not_a_control_is_clicked_on_the_look_after_a_skip(
     monkeypatch: pytest.MonkeyPatch, content: str, change: str, clicked: bool

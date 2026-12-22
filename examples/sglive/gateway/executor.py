@@ -514,7 +514,7 @@ CONTROL_JS = (
     f"const all=()=>[...document.querySelectorAll('{CONTROLS},[contenteditable],video,canvas')];"
     # An element that holds others is known by its row alone: its text is all of theirs.
     "const mark=e=>{const r=e.closest(ROWS);if(r&&!row.has(r))row.set(r,r.textContent);"
-    "return (e.childElementCount?'':own(e))+'|'+(r?row.get(r):'')};"
+    "return (e.childElementCount?'':own(e)+(e.currentSrc||''))+'|'+(r?row.get(r):'')};"
 )
 # seen: every element that was drawn, with its place and its text with its row's. What lies over a control, or is none
 # that is listed, is known by these.
@@ -538,7 +538,8 @@ IN_PLACE_JS = (
     f"([layout,points,eased])=>{{{CONTROL_JS}const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
     "const bare=t=>t.replace(/\\d+/g,'0');"
     "const found=points.map(([aim,land])=>{const cover=document.elementFromPoint(...land),before=layout.seen.get(cover);"
-    "const still=!!before&&on(before[0],...land)&&bare(mark(cover))===bare(before[1]);const [c,,old,opened,name]=layout.filter(([e,r])=>on(r,...aim)&&"
+    # What a frame or a shadow root shows cannot be read from here.
+    "const still=!!before&&!cover.shadowRoot&&!cover.matches('iframe,frame,object,embed')&&on(before[0],...land)&&bare(mark(cover))===bare(before[1]);const [c,,old,opened,name]=layout.filter(([e,r])=>on(r,...aim)&&"
     "(!e.matches('video,canvas')||e===document.elementFromPoint(...land)))"
     ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];if(!c)return still||null;"
     "const rect=e=>e.getBoundingClientRect();const was=new Map(layout.map(([e,,t])=>[e,t]));"
