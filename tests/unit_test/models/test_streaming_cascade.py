@@ -5361,6 +5361,9 @@ def test_tool_profiles_enable_history_warming_and_a_shorter_opening(
 ) -> None:
     graph = profile_config(profile).component_graph()
     assert graph.node("dialog").component.prefill_history
+    assert {
+        name for name, formats in graph.publish.items() if TEXT_DELTA in formats
+    } == {"tts"}
     tts = graph.node("tts").component
     assert (tts.min_cjk_clause_chars, tts.first_cjk_clause_chars) == (6, 3)
     assert tts.prefetch_next
