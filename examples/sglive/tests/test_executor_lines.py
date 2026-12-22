@@ -1083,15 +1083,48 @@ CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
             "() => { t.firstElementChild.remove() }",
             False,
         ),
-        # From outside, what a frame or a shadow root shows cannot be told; neither can a picture with another source.
+        # An opacity of 0 is how a page lays a click target over a canvas, too.
+        (
+            f'<canvas id=t style="{BOX}"></canvas><div style="{BOX};opacity:0" {CLICKED}>Play</div>',
+            "n => { const c = t.getContext('2d'); c.fillStyle = ['red', 'lime', 'blue'][n % 3]; c.fillRect(0, 0, 999, 999) }",
+            True,
+        ),
+        # A dialog that was there but hidden opens over Save after the skip: the click would press its Log out.
+        *(
+            (
+                f'<button style="{BOX}">Save</button><p id=t style="position:absolute;left:205px;top:110px;margin:0;font-size:30px">000</p>'
+                f'<div id=d style="position:absolute;inset:0;{hidden}"><div style="{BOX}" {CLICKED}>Log out</div></div>',
+                "n => { n === 1 ? t.textContent = '888' : d.style.cssText = 'position:absolute;inset:0;background:white' }",
+                False,
+            )
+            for hidden in ("visibility:hidden", "opacity:0;pointer-events:none")
+        ),
+        # What a frame or a shadow root shows cannot be told from outside: like a video, it is known by its place.
         (
             f'<div style="{BOX}" {CLICKED}><iframe id=t style="border:0;width:200px;height:60px"></iframe></div>',
             "n => { t.contentDocument.body.innerHTML = '<button style=font-size:30px;width:100% onclick=parent.clicks=1>' + 'WiM'[n - 1].repeat(5) }",
-            False,
+            True,
         ),
         (
             f'<div style="{BOX}" {CLICKED}><div id=t></div></div>',
             "n => { (t.shadowRoot || t.attachShadow({mode: 'open'})).innerHTML = '<b style=font-size:50px>' + 'WiM'[n - 1].repeat(5) }",
+            True,
+        ),
+        # Another frame or component is under the point each time.
+        (
+            '<div id=t style="position:absolute;left:100px;top:100px">'
+            + "".join(
+                f'<div {CLICKED}><iframe srcdoc="<body style=background:{color} onclick=parent.clicks=1>" '
+                'style="display:block;border:0;width:200px;height:60px"></iframe></div>'
+                for color in ("red", "lime", "blue", "gold", "pink")
+            )
+            + "</div>",
+            "() => { t.firstElementChild.remove() }",
+            False,
+        ),
+        (
+            f'<iframe id=t style="{BOX};border:0" onload="this.contentDocument.onclick = () => {{ window.clicks = 1 }}"></iframe>',
+            "n => { t.src = 'about:blank?' + 'abc'[n - 1]; t.style.background = ['red', 'lime', 'blue'][n - 1] }",
             False,
         ),
         (
@@ -1107,8 +1140,13 @@ CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
         "canvas",
         "another-item",
         "moved-up",
+        "transparent",
+        "hidden-dialog",
+        "faded-dialog",
         "frame",
         "shadow",
+        "another-frame",
+        "frame-of-another-page",
         "picture",
     ],
 )
