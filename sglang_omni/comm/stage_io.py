@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import pickle
+from contextlib import nullcontext
 from dataclasses import dataclass, fields, is_dataclass
 from multiprocessing.reduction import ForkingPickler
 from typing import Protocol, overload
@@ -28,7 +29,7 @@ from sglang_omni.proto.messages import (
     StreamChunkBatchMessage,
 )
 from sglang_omni.proto.session import SessionIdentityDict
-from sglang_omni.relay.base import Relay, RelayOperation
+from sglang_omni.relay.base import Relay, RelayOperation, SlotRelay
 from sglang_omni.relay.shm import ShmRelay
 
 
@@ -702,25 +703,38 @@ async def write_stream_chunk(
         object_id = f"{request_id}:stream:{from_stage}:{target_stage}:{chunk_id}"
     else:
         pass
-    data_ref, op = await write_tensor(
-        relay,
-        object_id,
-        data,
-        transport=transport,
-        kind=DataKind.STREAM_CHUNK,
-        request_id=request_id,
-        from_stage=from_stage,
-        to_stage=target_stage,
-    )
-    pending_ops = [op]
-    data_ref = await with_stream_metadata(
-        relay,
-        data_ref,
-        metadata,
-        transport,
-        pending_ops,
-        receiver_id=target_stage,
-    )
+    pending_ops: list[RelayOperation] = []
+    if metadata and isinstance(relay, SlotRelay):
+        metadata, tensors = extract_tensors(metadata)
+        guard = (
+            relay.prepare_stream(1 + len(tensors), pending_ops)
+            if tensors
+            else nullcontext()
+        )
+    else:
+        tensors = None
+        guard = nullcontext()
+    async with guard:
+        data_ref, op = await write_tensor(
+            relay,
+            object_id,
+            data,
+            transport=transport,
+            kind=DataKind.STREAM_CHUNK,
+            request_id=request_id,
+            from_stage=from_stage,
+            to_stage=target_stage,
+        )
+        pending_ops.append(op)
+        data_ref = await with_stream_metadata(
+            relay,
+            data_ref,
+            metadata,
+            transport,
+            pending_ops,
+            receiver_id=target_stage,
+            tensors=tensors,
+        )
     return data_ref, pending_ops
 
 
@@ -786,12 +800,14 @@ async def with_stream_metadata(
     pending_ops: list[RelayOperation],
     *,
     receiver_id: str | None = None,
+    tensors: dict[str, torch.Tensor] | None = None,
 ) -> DataRef:
     if metadata is None:
         return data_ref
+    elif tensors is None:
+        metadata, tensors = extract_tensors(metadata)
     else:
         pass
-    metadata_without_tensors, tensors = extract_tensors(metadata)
     tensor_refs = []
     for idx, (path, tensor) in enumerate(tensors.items()):
         ref, op = await write_tensor(
@@ -815,7 +831,7 @@ async def with_stream_metadata(
         dtype=data_ref.dtype,
         device=data_ref.device,
         offset=data_ref.offset,
-        metadata=metadata_without_tensors,
+        metadata=metadata,
         metadata_tensors=tuple(tensor_refs),
     )
 

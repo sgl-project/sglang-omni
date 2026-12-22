@@ -9,7 +9,7 @@ from typing import Callable
 
 import torch
 
-from .base import CreditAllocator, Relay, RelayOperation, register_relay
+from .base import CreditAllocator, RelayOperation, SlotRelay, register_relay
 
 logger = logging.getLogger(__name__)
 try:
@@ -364,7 +364,7 @@ class GetOperation(MooncakeOperation):
 
 
 @register_relay("mooncake")
-class MooncakeRelay(Relay):
+class MooncakeRelay(SlotRelay):
     """
     Mooncake Transfer Engine based Relay for high-performance data transfer.
 
@@ -402,6 +402,7 @@ class MooncakeRelay(Relay):
             protocol: Transfer protocol ("tcp", "rdma", "nvlink")
             device_name: RDMA device name (e.g., "mlx5_0")
         """
+        super().__init__(credits)
         self.engine_id = engine_id
         self.device = device
         self.torch_device = torch.device(device)
