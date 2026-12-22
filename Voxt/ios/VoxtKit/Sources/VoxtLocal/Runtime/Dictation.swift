@@ -27,6 +27,7 @@ enum Dictation {
         s = s.split(separator: "\n", omittingEmptySubsequences: false)
             .map { line in String(line.reversed().drop { $0 == " " || $0 == "\t" }.reversed()) }.joined(separator: "\n")
         if s.isEmpty { return (nil, "empty answer") }
+        s = Meaning.restoringQuestionMark(input: input, answer: s)
         let lost = DigitRuns.changed(input: input, answer: s)
         if !lost.isEmpty { return (nil, "digits changed: \(lost.joined(separator: ","))") }
         let extra = AddedNumbers.added(input: input, answer: s)
@@ -108,6 +109,23 @@ enum Meaning {
         }
         return n
     }
+    /// The answer kept the words of a question but closed it with "。": put the mark back instead of refusing.
+    /// Only when the answer has no question mark, and the end of the question stands in it once.
+    static func restoringQuestionMark(input: String, answer: String) -> String {
+        guard questions(input) > 0, !answer.contains("?"), !answer.contains("？") else { return answer }
+        var s = answer
+        for m in askedEnd.matches(in: input, range: NSRange(input.startIndex..., in: input)) {
+            guard let r = Range(m.range, in: input), let t = Range(m.range(at: 1), in: input),
+                  questions(String(input[t.lowerBound..<r.upperBound]) + input[r.upperBound...].prefix { $0 != "?" && $0 != "？" }) > 0 else { continue }
+            let ends = try! NSRegularExpression(pattern: "(?<=" + NSRegularExpression.escapedPattern(for: String(input[t])) + #")(?:。|(?=\s|$))"#)
+            let found = ends.matches(in: s, range: NSRange(s.startIndex..., in: s))
+            if found.count == 1, let at = Range(found[0].range, in: s) { s.replaceSubrange(at, with: String(input[r].last!)) }
+        }
+        return s
+    }
+    /// The last 3 to 6 Chinese characters before a question mark, with a question word in them: a bare "用户密码？" may
+    /// stand in the answer as a statement. shortcut: Chinese only, add English when answers are seen to lose its mark.
+    static let askedEnd = try! NSRegularExpression(pattern: #"((?=\p{Han}*(?:吗|呢|什么|怎么|如何|多少|几|谁|哪|还是|能不能|可不可以|是不是|要不要|行不行|好不好)\p{Han}*[?？])\p{Han}{3,6})[?？]"#)
     static func has(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
 
     /// QUAL-03 lane C: a negated change ("不改成六点，就五点") keeps the old value, so it counts; "不变" in the answer keeps it.

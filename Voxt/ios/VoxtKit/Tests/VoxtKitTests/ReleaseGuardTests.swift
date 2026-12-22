@@ -60,6 +60,20 @@ struct ReleaseGuardTests {
         #expect(Self.why(input, answer) == nil)
     }
 
+    /// A question that only lost its mark is repaired. One that lost its words, or was taken back, is not.
+    @Test(arguments: [
+        ("嗯，这个今天能上线吗？我等你消息。", "这个今天能上线吗。我等你消息。", "这个今天能上线吗？我等你消息。"),
+        ("密码是六位，还是八位？", "密码是六位，还是八位", "密码是六位，还是八位？"),
+        ("改一下用户密码。用户密码？可能行吧。", "改一下用户密码。可能行吧。", nil),
+        ("先别提交，改成 PATCH，行不行呢？", "先别提交，改成 PATCH。", nil),
+        ("明天能到吗？后天能到吗？", "明天能到吗。后天能到吗。", "明天能到吗？后天能到吗？"),
+        ("要两个星期？哦不对，三个星期。", "三个星期。", "三个星期。"),
+        ("要两个星期？哦不对，要三个星期。", "要两个星期。哦不对，要三个星期。", "要两个星期。哦不对，要三个星期。"),
+    ] as [(String, String, String?)])
+    func aLostQuestionMarkIsRestored(_ input: String, _ answer: String, _ want: String?) {
+        #expect(Dictation.insertText(answer, input: input, keepMeaning: true).0 == want)
+    }
+
     @Test func aSwapBetweenTwoGlossaryTermsIsRefused() {
         #expect(Self.why("这个接口用 POST 请求。", "这个接口用 PUT 请求。", known: "术语表：\n- POST\n- PUT") == "term changed: PUT")
         #expect(Self.why("delete接口先别上线。", "GitHub接口先别上线。", known: "术语表：\n- GitHub\n- DELETE") == "term changed: GitHub")
