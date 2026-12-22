@@ -9,6 +9,8 @@ import pytest
 from transformers import AutoConfig
 
 from sglang_omni.client.client import Client
+from sglang_omni.config.manager import ConfigManager
+from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.models.voxcpm2.config import VoxCPM2PipelineConfig
 from sglang_omni.models.voxcpm.config import VoxCPMPipelineConfig
@@ -82,7 +84,17 @@ def test_registry_resolves_voxcpm_architectures(architecture, expected):
     [(VoxCPMPipelineConfig, "voxcpm"), (VoxCPM2PipelineConfig, "voxcpm2")],
 )
 def test_pipeline_wiring(config_cls, variant):
-    config = config_cls(model_path="checkpoint")
+    config = ConfigManager(config_cls(model_path="checkpoint")).merge_config(
+        [
+            ("tts_engine.engine.max_running_requests", "4"),
+            ("tts_engine.engine.max_total_tokens", "8192"),
+        ]
+    )
+    overrides = resolve_stage_factory_args(config.stage_named("tts_engine"), config)[
+        "server_args_overrides"
+    ]
+    assert overrides["max_running_requests"] == 4
+    assert overrides["max_total_tokens"] == 8192
     assert [stage.name for stage in config.stages] == [
         "preprocessing",
         "tts_engine",

@@ -3,8 +3,12 @@
 
 from typing import ClassVar, Literal
 
-from sglang_omni.config import PipelineConfig, StageConfig
-from sglang_omni.config.schema import FactoryArgs
+from sglang_omni.config.schema import (
+    EngineStageConfig,
+    FactoryArgs,
+    PipelineConfig,
+    StageConfig,
+)
 
 MODEL_PACKAGE = "sglang_omni.models.voxcpm_common"
 
@@ -18,7 +22,7 @@ def default_stages(variant: Literal["voxcpm", "voxcpm2"]) -> list[StageConfig]:
             factory=FactoryArgs(variant=variant),
             next="tts_engine",
         ),
-        StageConfig(
+        EngineStageConfig(
             name="tts_engine",
             process="pipeline",
             factory_path=f"{MODEL_PACKAGE}.stages.create_voxcpm_tts_engine_executor",
@@ -30,6 +34,9 @@ def default_stages(variant: Literal["voxcpm", "voxcpm2"]) -> list[StageConfig]:
 
 
 class VoxCPMPipelineBase(PipelineConfig):
+    stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
+        "tts_engine": EngineStageConfig
+    }
     requires_model_capabilities: ClassVar[bool] = True
 
     @classmethod

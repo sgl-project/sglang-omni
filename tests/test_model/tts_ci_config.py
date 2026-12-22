@@ -7,6 +7,8 @@ import os
 from dataclasses import dataclass
 from typing import Literal
 
+from huggingface_hub import snapshot_download
+
 from tests.utils import apply_mos_slack, apply_slack, apply_wer_slack
 
 
@@ -24,6 +26,15 @@ class TtsCiModelPreset:
     # similarity stage has nothing to score.
     voice: str | None = None
     voice_clone: bool = True
+    revision: str | None = None
+
+    def resolved_model_path(self) -> str:
+        if self.revision is None:
+            return self.model_path
+        else:
+            return snapshot_download(
+                self.model_path, revision=self.revision, local_files_only=True
+            )
 
 
 @dataclass(frozen=True)
@@ -305,14 +316,23 @@ TTS_CI_PRESETS: dict[str, TtsCiPreset] = {
     **{
         name: TtsCiPreset(
             model=TtsCiModelPreset(
-                model_path=checkpoint, startup_timeout=300, gate_thresholds=False
+                model_path=checkpoint,
+                revision=revision,
+                startup_timeout=300,
+                gate_thresholds=False,
             ),
             thresholds=None,
         )
-        for name, checkpoint in {
-            "voxcpm1": "openbmb/VoxCPM-0.5B",
-            "voxcpm1-5": "OpenBMB/VoxCPM1.5",
-            "voxcpm2": "openbmb/VoxCPM2",
+        for name, (checkpoint, revision) in {
+            "voxcpm1": (
+                "openbmb/VoxCPM-0.5B",
+                "c4cc061e4d3cbde5b33ea7ee65608eb5ba6f2b10",
+            ),
+            "voxcpm1-5": (
+                "OpenBMB/VoxCPM1.5",
+                "cdaae72f8ca2d51971c93f0a02430c4209016f6b",
+            ),
+            "voxcpm2": ("openbmb/VoxCPM2", "7936080b41163874f38610f46f438e2c0757f9fd"),
         }.items()
     },
     "higgs": TtsCiPreset(

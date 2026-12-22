@@ -252,10 +252,6 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
     def post_cuda_graph_setup(
         self, model: VoxCPMModelBase, server_args: ServerArgs
     ) -> None:
-        if os.environ.get("SGLANG_VOXCPM_DISABLE_DIFFUSION_GRAPH") == "1":
-            return
-        else:
-            pass
         requested = list(get_exec().graph.cuda_graph_config.decode.bs)
         max_bs = max(requested)
         diffusion_buckets = [

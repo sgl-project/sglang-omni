@@ -2,7 +2,13 @@
 
 VoxCPM 1.0, 1.5 and 2 support text-to-speech and voice continuation on one GPU. VoxCPM2 also supports voice cloning without a transcript.
 
-The model output sample rates are 16,000 Hz for VoxCPM 1.0, 44,100 Hz for VoxCPM 1.5 and 48,000 Hz for VoxCPM2. Reference input is decoded and resampled according to the checkpoint generation's official preprocessing; it need not already match the output rate.
+| Version | Config path | Output sample rate | Cloning mode |
+| --- | --- | --- | --- |
+| VoxCPM 1.0 | `examples/configs/voxcpm1.yaml` | 16,000 Hz | Continuation |
+| VoxCPM 1.5 | `examples/configs/voxcpm.yaml` | 44,100 Hz | Continuation |
+| VoxCPM 2.0 | `examples/configs/voxcpm2.yaml` | 48,000 Hz | Reference only, continuation, or both |
+
+Reference input is decoded and resampled according to the checkpoint generation's official preprocessing; it need not already match the output rate.
 
 ## Single-GPU launch
 
@@ -39,7 +45,7 @@ For reference-conditioned synthesis, supply ref_audio as a supported audio data 
 }
 ```
 
-For VoxCPM2 dual conditioning, add `"reference_mode": "ref_continuation"` to the JSON above. This uses the same recording twice: as an isolated voice reference and as a continuation with its transcript. Omitting the field preserves the default continuation mode. See [#4006](https://github.com/sgl-project/sglang-omni/issues/4006#issuecomment-7901391637) for the offline cloning comparison.
+For VoxCPM2 dual conditioning, add `"reference_mode": "ref_continuation"` to the JSON above. This uses the same recording twice: as an isolated voice reference and as a continuation with its transcript. Omitting the field preserves the default continuation mode.
 
 `streaming_prefix_len` controls decoder history, not playback buffering. A value of 1 disables reference history in the decoder. VoxCPM2 always starts streaming without decoder history. The reference still conditions generation.
 
@@ -56,7 +62,12 @@ curl --no-buffer http://127.0.0.1:8000/v1/audio/speech \
 
 ## Generation and reproducibility
 
-`inference_timesteps` selects the number of CFM solver steps. `cfg_value` controls classifier-free guidance and accepts zero. `max_new_tokens` defaults to 4,096 acoustic patches for all versions, not text tokens or milliseconds. The effective cap is the smaller of the requested patch count and `6 * target_token_count + 10`. `min_len` uses a zero-based stop index, not a duration. For one- or two-patch previews, omit `min_len` so the default fits the requested budget. An explicit `min_len` must be below `max_new_tokens`.
+| Parameter | Meaning | Constraints |
+| --- | --- | --- |
+| `inference_timesteps` | Number of CFM solver steps | Counts other than the captured default run eagerly. |
+| `cfg_value` | Classifier-free guidance strength | Zero is valid. |
+| `max_new_tokens` | Maximum acoustic patches, not text tokens or milliseconds | Defaults to 4,096. Generation is also capped at `6 * target_token_count + 10`. |
+| `min_len` | Stopping requires a zero-based patch index greater than this value | Must be below `max_new_tokens`. Omit it for one- or two-patch previews. |
 
 The batch speech endpoint accepts `cfg_value`, `inference_timesteps`, `min_len` and `streaming_prefix_len` as shared defaults or per-item overrides. The speech WebSocket accepts the same controls in `session.config` and applies them to each sentence. Send numeric values, not booleans. Use integers for seeds, step counts and patch counts.
 

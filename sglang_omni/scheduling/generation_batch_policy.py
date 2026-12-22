@@ -248,13 +248,6 @@ def build_generation_batch_overrides(
     **stage_defaults: Unpack[GenerationStageDefaults],
 ) -> dict[str, object]:
     incoming = dict(server_args_overrides or {})
-    # Resolve explicit decode settings before generating legacy bucket defaults.
-    for legacy_name in ("cuda_graph_max_bs", "cuda_graph_bs"):
-        decode_name = f"{legacy_name}_decode"
-        if decode_name in incoming and legacy_name not in incoming:
-            incoming[legacy_name] = incoming.pop(decode_name)
-        else:
-            pass
     # note(ratish): the nested form wins in sglang; mirror its prefill
     # fields into the flat keys.
     nested_prefill = nested_prefill_overrides(incoming)

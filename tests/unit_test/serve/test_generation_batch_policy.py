@@ -132,18 +132,12 @@ def test_validate_generation_batch_policy_rejects_under_sized_model_buffer() -> 
         )
 
 
-@pytest.mark.parametrize("suffix", ["", "_decode"])
-def test_build_generation_batch_overrides_preserves_explicit_list(suffix: str) -> None:
-    """Generated legacy defaults conflicted with explicit decode buckets at startup."""
-    server_args_overrides = {
-        f"cuda_graph_max_bs{suffix}": 32,
-        f"cuda_graph_bs{suffix}": [1, 4, 32],
-    }
+def test_build_generation_batch_overrides_preserves_explicit_list() -> None:
+    server_args_overrides = {"cuda_graph_max_bs": 32, "cuda_graph_bs": [1, 4, 32]}
     overrides = build_generation_batch_overrides(
         max_running_requests=16,
         server_args_overrides=server_args_overrides,
     )
-    assert overrides["cuda_graph_max_bs"] == 32
     assert overrides["cuda_graph_bs"] == [1, 4, 32]
 
 

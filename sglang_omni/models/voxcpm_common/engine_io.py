@@ -17,7 +17,7 @@ import torch
 import torchaudio
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
-from transformers import AutoTokenizer, PretrainedConfig, PreTrainedTokenizerBase
+from transformers import LlamaTokenizerFast, PretrainedConfig, PreTrainedTokenizerBase
 
 from sglang_omni.models.voxcpm_common.audio_vae import AudioVAE, AudioVAEV2
 from sglang_omni.models.voxcpm_common.model import VoxCPMModelBase
@@ -60,7 +60,7 @@ def config_value(
 
 
 class CJKSplitTokenizer:
-    """AutoTokenizer adapter that splits pure multi-CJK vocabulary entries."""
+    """Tokenizer adapter that splits pure multi-CJK vocabulary entries."""
 
     def __init__(self, tokenizer: PreTrainedTokenizerBase) -> None:
         self.tokenizer = tokenizer
@@ -92,8 +92,9 @@ class CJKSplitTokenizer:
 
 
 def load_voxcpm_tokenizer(checkpoint_dir: str) -> CJKSplitTokenizer:
+    # note (koppx): VoxCPM2 advertises a custom tokenizer, but we already split CJK tokens locally.
     return CJKSplitTokenizer(
-        AutoTokenizer.from_pretrained(checkpoint_dir, trust_remote_code=True)
+        LlamaTokenizerFast.from_pretrained(checkpoint_dir, local_files_only=True)
     )
 
 

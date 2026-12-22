@@ -270,9 +270,9 @@ jobs:
             "${WHISPER_ASR_MODEL_PATH}"
 
           case "${TTS_CI_MODEL}" in
-            voxcpm1) voxcpm_checkpoint=openbmb/VoxCPM-0.5B ;;
-            voxcpm1-5) voxcpm_checkpoint=OpenBMB/VoxCPM1.5 ;;
-            voxcpm2) voxcpm_checkpoint=openbmb/VoxCPM2 ;;
+            voxcpm1) voxcpm_checkpoint=openbmb/VoxCPM-0.5B@c4cc061e4d3cbde5b33ea7ee65608eb5ba6f2b10 ;;
+            voxcpm1-5) voxcpm_checkpoint=OpenBMB/VoxCPM1.5@cdaae72f8ca2d51971c93f0a02430c4209016f6b ;;
+            voxcpm2) voxcpm_checkpoint=openbmb/VoxCPM2@7936080b41163874f38610f46f438e2c0757f9fd ;;
             *) voxcpm_checkpoint= ;;
           esac
           if [[ -n "${voxcpm_checkpoint}" ]]; then

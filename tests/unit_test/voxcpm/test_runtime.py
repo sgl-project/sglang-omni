@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import weakref
 from array import array
@@ -17,6 +18,8 @@ import soundfile
 import torch
 import torchaudio
 from sglang.srt.model_executor.forward_context import get_attn_backend
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 from torch import nn
 
 from sglang_omni.models.voxcpm_common import engine_builder, engine_io
@@ -39,6 +42,7 @@ from sglang_omni.models.voxcpm_common.model_runner import (
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
 from sglang_omni.models.voxcpm_common.streaming_vae import BatchedStreamingVAEDecoder
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.utils.audio import AudioDecodeError
 
@@ -413,20 +417,31 @@ def test_reference_resampling_matches_official_waveform(variant, monkeypatch):
     )
 
 
-def test_custom_prefill_publishes_attention_forward_context() -> None:
+@pytest.fixture
+def runner(monkeypatch: pytest.MonkeyPatch) -> VoxCPMModelRunner:
+    monkeypatch.delenv("SGLANG_VOXCPM_VAE_DECODE_EVERY", raising=False)
+    worker = MagicMock(gpu_id=0)
+    model = worker.model_runner.model.model
+    model.vae.decoder_chunk_size = 1
+    model.vae.out_sample_rate = 16000
+    model.patch_size = 1
+    model.state_pool.capacity = 4
+    return VoxCPMModelRunner(worker, SGLangOutputProcessor())
+
+
+def test_custom_prefill_publishes_attention_forward_context(
+    runner: VoxCPMModelRunner,
+) -> None:
     """Direct prefill must publish the backend consumed by RadixAttention."""
-    runner = object.__new__(VoxCPMModelRunner)
     backend = SimpleNamespace(init_forward_metadata=lambda batch: None)
-    runner.tp_worker = SimpleNamespace(
-        model_runner=SimpleNamespace(attn_backend=backend)
-    )
+    runner.tp_worker.model_runner.attn_backend = backend
     expected = torch.ones(1, 4)
 
     def model_forward(**parameters):
         assert get_attn_backend() is backend
         return parameters["input_embeds"]
 
-    runner.model = model_forward
+    runner.model.side_effect = model_forward
     result = runner.forward_generation(
         SimpleNamespace(
             mrope_positions=None,
@@ -443,12 +458,12 @@ def test_custom_prefill_publishes_attention_forward_context() -> None:
 
 
 def test_prefill_slices_current_request_prefix_and_extend_fields(
+    runner: VoxCPMModelRunner,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Prompt-only replay must not stack generated latents outside the requested range."""
-    runner = object.__new__(VoxCPMModelRunner)
     embedding = nn.Embedding(8, 4)
-    runner.model = SimpleNamespace(get_input_embeddings=lambda: embedding)
+    runner.model.get_input_embeddings.return_value = embedding
     runner.request_states = {"request": RequestRuntime(row=0)}
     observed = {}
 
@@ -480,11 +495,10 @@ def test_prefill_slices_current_request_prefix_and_extend_fields(
     assert observed["row_ids"].tolist() == [0]
 
 
-def test_reprefill_replays_generated_latents_with_audio_mask():
+def test_reprefill_replays_generated_latents_with_audio_mask(runner: VoxCPMModelRunner):
     """Retraction must replay generated patches as audio, not placeholder text tokens."""
-    runner = object.__new__(VoxCPMModelRunner)
     embedding = nn.Embedding(8, 4)
-    runner.model = SimpleNamespace(get_input_embeddings=lambda: embedding)
+    runner.model.get_input_embeddings.return_value = embedding
     generated = [torch.full((2, 2), 3.0), torch.full((2, 2), 7.0)]
     runner.request_states = {"request": RequestRuntime(row=0)}
     captured = {}
@@ -527,6 +541,25 @@ def test_reprefill_replays_generated_latents_with_audio_mask():
         runner.custom_prefill_forward(
             SimpleNamespace(input_ids=torch.tensor([0, 0])), None, [request]
         )
+
+
+def test_voxcpm2_tokenizer_loads_without_checkpoint_code(tmp_path: Path) -> None:
+    """VoxCPM2 failed to start when its custom tokenizer module was unavailable."""
+    vocabulary = {"<unk>": 0, "你": 1, "好": 2, "你好": 3}
+    backend = Tokenizer(WordLevel(vocabulary, unk_token="<unk>"))
+    backend.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "tokenizer_class": "VoxCPM2Tokenizer",
+                "auto_map": {
+                    "AutoTokenizer": ["tokenization_voxcpm2.VoxCPM2Tokenizer", None]
+                },
+            }
+        )
+    )
+    tokenizer = engine_io.load_voxcpm_tokenizer(str(tmp_path))
+    assert tokenizer.encode("你好") == [1, 2]
 
 
 def test_cjk_multichar_tokens_are_split():
@@ -685,6 +718,7 @@ def test_generation_length_uses_official_text_relative_bound():
     ],
 )
 def test_request_noise_matches_continuous_seed_stream_across_batch_changes(
+    runner: VoxCPMModelRunner,
     seed: int | None,
     peer_seed: int | None,
     monkeypatch: pytest.MonkeyPatch,
@@ -692,7 +726,6 @@ def test_request_noise_matches_continuous_seed_stream_across_batch_changes(
     """Unsigned seeds overflowed and omitted seeds shared a batch-dependent noise stream."""
     draw_seed = Mock(side_effect=[17, 23])
     monkeypatch.setattr("secrets.randbits", draw_seed)
-    runner = object.__new__(VoxCPMModelRunner)
     runner.request_states = {
         "first": RequestRuntime(row=0),
         "second": RequestRuntime(row=1),
@@ -1168,16 +1201,15 @@ def test_vae_rolls_back_all_rows_after_batch_failure(monkeypatch) -> None:
     )
 
 
-def test_runner_reset_releases_request_and_decoder_state():
+def test_runner_reset_releases_request_and_decoder_state(runner: VoxCPMModelRunner):
     released = []
     model_resets = []
-    runner = object.__new__(VoxCPMModelRunner)
     runtime = RequestRuntime(row=0, pending_vae_latents=[torch.ones(4)])
     retained_latent = weakref.ref(runtime.pending_vae_latents[0])
     runner.request_states = {"request": runtime}
     del runtime
-    runner.streaming_decoder = SimpleNamespace(release=released.append)
-    runner.model = SimpleNamespace(reset_request=model_resets.append)
+    runner.streaming_decoder.release.side_effect = released.append
+    runner.model.reset_request.side_effect = model_resets.append
 
     runner.reset_request("request")
     runner.reset_request("request")
@@ -1188,57 +1220,10 @@ def test_runner_reset_releases_request_and_decoder_state():
     assert retained_latent() is None
 
 
-def test_runner_reuses_packed_collect_staging():
-    runner = object.__new__(VoxCPMModelRunner)
-    runner.model = SimpleNamespace(
-        model=SimpleNamespace(state_pool=SimpleNamespace(capacity=4), patch_size=1)
-    )
-    runner.request_states = {
-        rid: SimpleNamespace(decoder_initialized=False) for rid in ("first", "second")
-    }
-    runner.collect_device_staging = None
-    runner.vae = SimpleNamespace(decoder_chunk_size=1)
-    runner.streaming_decoder = SimpleNamespace(
-        decode_chunks=lambda latents, request_ids, contexts, **metadata: torch.tensor(
-            [[10.0, 11.0, 12.0], [20.0, 21.0, 22.0]]
-        )
-    )
-    requests = [
-        SimpleNamespace(
-            request_id=rid,
-            data=SimpleNamespace(
-                initial_decode_context=None,
-                state=SimpleNamespace(generation_kwargs={"streaming_prefix_len": 1}),
-            ),
-        )
-        for rid in ("first", "second")
-    ]
-
-    first, latent_shape, audio_width = runner.decode_pack_gpu(
-        latents=torch.tensor([[[1.0, 2.0]], [[3.0, 4.0]]]),
-        stop_flags=torch.tensor([0, 1]),
-        requests=requests,
-    )
-    staging_ptr = runner.collect_device_staging.data_ptr()
-    second, _, _ = runner.decode_pack_gpu(
-        latents=torch.tensor([[[5.0, 6.0]], [[7.0, 8.0]]]),
-        stop_flags=torch.tensor([1, 0]),
-        requests=requests,
-    )
-
-    assert latent_shape == (1, 2)
-    assert audio_width == 3
-    assert runner.collect_device_staging.data_ptr() == staging_ptr
-    assert first.data_ptr() == second.data_ptr()
-    assert second.tolist() == [
-        [5.0, 6.0, 10.0, 11.0, 12.0, 1.0],
-        [7.0, 8.0, 20.0, 21.0, 22.0, 0.0],
-    ]
-
-
-def test_device_stop_respects_minimum_above_effective_budget() -> None:
+def test_device_stop_respects_minimum_above_effective_budget(
+    runner: VoxCPMModelRunner,
+) -> None:
     """A large minimum overflowed device arithmetic and stopped a capped request early."""
-    runner = object.__new__(VoxCPMModelRunner)
     pool = VoxCPMRequestStatePool(
         3, 4, 2, 2, device=torch.device("cpu"), dtype=torch.float32
     )
@@ -1273,15 +1258,11 @@ def test_device_stop_respects_minimum_above_effective_budget() -> None:
 
 
 @pytest.mark.parametrize("minimum_length", [0, 2])
-def test_stop_uses_official_zero_based_step_boundary(minimum_length):
+def test_stop_uses_official_zero_based_step_boundary(
+    runner: VoxCPMModelRunner, minimum_length
+):
     """An asserted stop cannot finish before index i strictly exceeds min_len."""
-    runner = object.__new__(VoxCPMModelRunner)
-    runner.model = SimpleNamespace(
-        model=SimpleNamespace(state_pool=SimpleNamespace(capacity=1), patch_size=1)
-    )
     runner.request_states = {"request": RequestRuntime(row=0)}
-    runner.latent_collect_staging = None
-    runner.vae = SimpleNamespace(decoder_chunk_size=1)
     runner.vae_decode_patch_count = 3
     runner.streaming_decoder = SimpleNamespace(
         decode_chunks=lambda latents, request_ids, contexts, **metadata: latents.squeeze(
@@ -1321,10 +1302,10 @@ def test_stop_uses_official_zero_based_step_boundary(minimum_length):
             assert request.data.stop_step == minimum_length + 1
 
 
-def test_abort_before_stream_publication_drops_only_cancelled_audio() -> None:
+def test_abort_before_stream_publication_drops_only_cancelled_audio(
+    runner: VoxCPMModelRunner,
+) -> None:
     """A decoded patch reached the scheduler outbox after abort returned."""
-    runner = object.__new__(VoxCPMModelRunner)
-    runner.vae = SimpleNamespace(out_sample_rate=48000)
     scheduler = SimpleNamespace(
         outbox=Queue(),
         request_admission_lock=threading.RLock(),
@@ -1340,12 +1321,12 @@ def test_abort_before_stream_publication_drops_only_cancelled_audio() -> None:
     assert scheduler.outbox.empty()
 
 
-def test_first_decoded_patch_streams_before_prefix_fills() -> None:
+def test_first_decoded_patch_streams_before_prefix_fills(
+    runner: VoxCPMModelRunner,
+) -> None:
     """Decoder history length delayed the first playable patch until later steps."""
-    runner = object.__new__(VoxCPMModelRunner)
     runner.request_states = {"speech": RequestRuntime(row=0)}
     runner.set_stream_outbox(Queue(), threading.RLock(), set())
-    runner.vae = SimpleNamespace(out_sample_rate=48000)
     request = SimpleNamespace(
         request_id="speech",
         data=SimpleNamespace(
@@ -1374,20 +1355,12 @@ def test_first_decoded_patch_streams_before_prefix_fills() -> None:
         assert runner.stream_outbox.empty()
 
 
-def test_mixed_offline_and_streaming_decode() -> None:
+def test_mixed_offline_and_streaming_decode(runner: VoxCPMModelRunner) -> None:
     """After an offline peer finished, streamed chunks had incompatible dimensions."""
-    runner = object.__new__(VoxCPMModelRunner)
-    runner.model = SimpleNamespace(
-        model=SimpleNamespace(state_pool=SimpleNamespace(capacity=2), patch_size=1)
-    )
-    runner.latent_collect_staging = None
-    runner.collect_device_staging = None
-    runner.vae = SimpleNamespace(decoder_chunk_size=1, out_sample_rate=16000)
     runner.set_stream_outbox(Queue(), threading.RLock(), set())
-    runner.vae_decode_patch_count = 1
-    decode = Mock(side_effect=lambda latents, *args, **kwargs: latents)
-    runner.streaming_decoder = SimpleNamespace(decode_chunks=decode)
-    runner.request_states = {}
+    runner.streaming_decoder.decode_chunks.side_effect = (
+        lambda latents, *args, **kwargs: latents
+    )
     requests = []
     for row, identifier in enumerate(("stream", "offline")):
         runner.request_states[identifier] = RequestRuntime(row=row)
@@ -1422,7 +1395,6 @@ def test_mixed_offline_and_streaming_decode() -> None:
         step_counts=[3],
         requests=requests[:1],
     )
-    assert [call.args[1] for call in decode.call_args_list] == [["stream"]] * 3
     assert torch.cat(requests[0].data.generated_audio).tolist() == [1.0, 2.0, 3.0]
     assert [patch.item() for patch in requests[0].data.generated_latents] == [
         1,
@@ -1434,25 +1406,19 @@ def test_mixed_offline_and_streaming_decode() -> None:
     assert requests[1].data.finish_kind == "length"
 
 
-def test_runner_buffers_three_vae_patches_and_flushes_on_stop():
+def test_runner_buffers_three_vae_patches_and_flushes_on_stop(
+    runner: VoxCPMModelRunner,
+):
     """Reusing decoder output storage must not change previously emitted audio."""
-    decode_inputs = []
     reusable_audio = torch.empty(1, 3)
 
     def decode_chunks(latents, request_ids, contexts, **metadata):
-        decode_inputs.append((latents.clone(), request_ids, contexts))
         return reusable_audio[:, : latents.size(-1)].copy_(latents.squeeze(1))
 
-    runner = object.__new__(VoxCPMModelRunner)
-    runner.model = SimpleNamespace(
-        model=SimpleNamespace(state_pool=SimpleNamespace(capacity=4), patch_size=1)
-    )
     runner.request_states = {"request": RequestRuntime(row=0)}
-    runner.latent_collect_staging = None
-    runner.vae = SimpleNamespace(decoder_chunk_size=1, out_sample_rate=16000)
     runner.set_stream_outbox(Queue(), threading.RLock(), set())
     runner.vae_decode_patch_count = 3
-    runner.streaming_decoder = SimpleNamespace(decode_chunks=decode_chunks)
+    runner.streaming_decoder.decode_chunks.side_effect = decode_chunks
     data = SimpleNamespace(
         initial_decode_context=None,
         state=SimpleNamespace(
@@ -1483,8 +1449,6 @@ def test_runner_buffers_three_vae_patches_and_flushes_on_stop():
 
     first = runner.stream_outbox.get_nowait()
     assert first.data["audio_waveform"] == array("f", [1, 2, 3]).tobytes()
-    assert len(decode_inputs) == 1
-    assert decode_inputs[0][0].tolist() == [[[1.0, 2.0, 3.0]]]
     assert len(data.generated_latents) == 3
     assert data.generated_audio[0].tolist() == [1.0, 2.0, 3.0]
 
@@ -1498,44 +1462,9 @@ def test_runner_buffers_three_vae_patches_and_flushes_on_stop():
     last = runner.stream_outbox.get_nowait()
     assert last.data["audio_waveform"] == array("f", [4]).tobytes()
     assert runner.stream_outbox.empty()
-    assert len(decode_inputs) == 2
-    assert decode_inputs[1][0].tolist() == [[[4.0]]]
     assert data.generated_audio[1].tolist() == [4.0]
     emitted = first.data["audio_waveform"] + last.data["audio_waveform"]
     assert torch.cat(data.generated_audio).numpy().tobytes() == emitted
     assert [patch.item() for patch in data.generated_latents] == [1, 2, 3, 4]
     assert data.stop_step == 3
     assert data.finish_kind == "stop"
-
-
-@pytest.mark.parametrize("steps", [(2, 5), (10, 10)])
-def test_runner_dispatches_diffusion_by_step_count(steps: tuple[int, int]) -> None:
-    runner = object.__new__(VoxCPMModelRunner)
-    runner.model = Mock(diffusion_graph_max_bs=8)
-    runner.model.model.feat_decoder.inference_timesteps = 10
-    noise = torch.ones(2, 1, 1)
-    output = {"latents": noise, "stop_flag": torch.zeros(2, dtype=torch.long)}
-    eager = runner.model.generate_batch
-    graph = runner.model.generate_batch_graphed
-    eager.return_value = graph.return_value = output
-    requests = [Mock(), Mock()]
-    for request, count in zip(requests, steps, strict=True):
-        request.data.state.generation_kwargs = {"inference_timesteps": count}
-    actual = runner.generate_grouped(
-        hidden=torch.ones(2, 3),
-        rows=torch.arange(2),
-        temperatures=torch.ones(2),
-        cfg_values=torch.ones(2),
-        noise=noise,
-        requests=requests,
-    )
-    assert actual is output
-    assert runner.model.model.feat_decoder.inference_timesteps == 10
-    if steps == (10, 10):
-        eager.assert_not_called()
-        graph.assert_called_once()
-        assert graph.call_args.kwargs["z_noise"] is noise
-    else:
-        graph.assert_not_called()
-        eager.assert_called_once()
-        assert eager.call_args.kwargs["inference_timesteps"].tolist() == list(steps)

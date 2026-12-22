@@ -382,7 +382,7 @@ def serving_run(
     try:
         with launch_managed_router(
             tmp_path_factory=tmp_path_factory,
-            model_path=MODEL_PATH,
+            model_path=MODEL_PRESET.resolved_model_path(),
             model_name=MODEL_PATH,
             worker_extra_args=shlex.join(worker_args),
             router_topology=CiRouterTopology.TTS_SERVING,
