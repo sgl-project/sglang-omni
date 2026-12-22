@@ -39,6 +39,8 @@ COMPUTER = "Mac" if MACOS else "Windows computer"
 SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
 VIEWPORT = {"width": 1280, "height": 800}
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
+# How many steps in a row may be skipped because the screen changed under them, before the request is given up.
+SKIPS_IN_A_ROW = 3
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
 DUMP_COUNTER = itertools.count(1)
@@ -1449,7 +1451,7 @@ class Executor:
             client_context = httpx.AsyncClient(timeout=60)
         async with client_context as client, self.prefilling(client):
             clicked = False
-            skipped_step = None
+            skipped_step, skips = None, 0
             for step in range(MAX_STEPS):
                 if clicked:
                     await self.settle(task, history, previous_shot, clicked_at)
@@ -1628,7 +1630,6 @@ class Executor:
                             # Note (Jiaxin Deng): DeepSeek often lands just beside what it names (the li around a link, the
                             # message box above Send).
                             await self.snap(action)
-                        # A control that never stops moving would be skipped forever, so no two steps in a row are.
                         # On a Mac, a listed control is checked as it is pressed, and a capture is too slow (60-120 ms) to
                         # take before every later action of a reply.
                         aimed = action["action"] in AIMED and "x" in action
@@ -1642,7 +1643,6 @@ class Executor:
                             ) or presses_focused(action)
                             recheck = not DESKTOP and (aimed or typed)
                         fresh_look = skipped_step == step - 1
-                        recheck = recheck and not fresh_look
                         if recheck and aimed and results:
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
@@ -1668,9 +1668,16 @@ class Executor:
                             return None
                         if moved:
                             # The step was planned on a screenshot the page no longer matches where it would click.
-                            skipped_step = step
                             if self.irreversible and self.irreversible[-1] is action:
                                 self.irreversible.pop()
+                            skips = skips + 1 if skipped_step == step - 1 else 1
+                            skipped_step = step
+                            if skips == SKIPS_IN_A_ROW:
+                                # Each new look was out of date in its turn, as on a list that keeps loading. Acting on
+                                # one of them anyway would press whatever is there by then.
+                                raise PlaywrightError(
+                                    f"The screen keeps changing where {planned} would land; it was not done"
+                                )
                             history.append(f"SKIPPED: the screen {changed}")
                             results.append(history[-1])
                             break
