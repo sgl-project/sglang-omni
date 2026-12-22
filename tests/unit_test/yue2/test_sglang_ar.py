@@ -341,9 +341,9 @@ def test_retracting_one_cfg_row_requeues_the_pair(
     rows = cfg_pair(builder, "b")
     retracted = [rows[index] for index in retraction_order]
     batch = SimpleNamespace(
-        reqs=[single] + [row for row in rows if all(row is not r for r in retracted)],
-        release_req=Mock(),
+        reqs=[single] + [row for row in rows if all(row is not r for r in retracted)]
     )
+    running_row_ids = [id(row) for row in batch.reqs[1:]]
 
     def filter_batch(keep_indices: list[int]) -> None:
         batch.reqs = [batch.reqs[index] for index in keep_indices]
@@ -364,11 +364,9 @@ def test_retracting_one_cfg_row_requeues_the_pair(
         )
     assert [id(req) for req in scheduler.waiting_queue] == [id(req) for req in rows]
     assert [id(req) for req in batch.reqs] == [id(single)]
-    assert batch.release_req.call_count == 2 - len(retracted)
-    assert all(
-        call.args[2] is scheduler.request_retirer
-        for call in batch.release_req.call_args_list
-    )
+    assert [
+        id(call.args[0]) for call in scheduler.request_retirer.retract.call_args_list
+    ] == running_row_ids
 
 
 @pytest.mark.parametrize("client_abort", [True, False])
@@ -378,7 +376,7 @@ def test_retracted_row_with_an_aborted_twin(
     guided, twin = cfg_pair(builder, "b")
     twin.to_finish = object()
     guided.to_finish = object() if client_abort else None
-    batch = SimpleNamespace(reqs=[twin] if client_abort else [], release_req=Mock())
+    batch = SimpleNamespace(reqs=[twin] if client_abort else [])
 
     def filter_batch(keep_indices: list[int]) -> None:
         batch.reqs = [batch.reqs[index] for index in keep_indices]

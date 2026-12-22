@@ -12,9 +12,9 @@ from sglang.srt.beam_search import batch_tail
 from sglang.srt.beam_search.beam_group import BeamResult
 from sglang.srt.beam_search.fork import collect_orphan_slots
 from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
-from sglang.srt.managers import schedule_policy
 from sglang.srt.managers import scheduler as upstream_scheduler
 from sglang.srt.managers.req import ReqKvInfo
+from sglang.srt.managers.scheduler_components import prefill_admission
 from sglang.srt.managers.scheduler_components.prefill_admission import PrefillAdder
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -1185,11 +1185,11 @@ def test_priority_preemption_skips_beam_leaders(
 ) -> None:
     """Priority preemption that releases a running beam leader leaves its member rows held and requeues a group that cannot be rebuilt."""
     monkeypatch.setattr(
-        schedule_policy,
+        prefill_admission,
         "get_schedule",
         lambda: SimpleNamespace(schedule_low_priority_values_first=False),
     )
-    released_indices: list[int] = []
+    retracted_requests: list[RunningRequest] = []
     # The newest request is preempted first, so the leader would be the first pick.
     leader = running_request(
         beam_group=SimpleNamespace(
@@ -1198,23 +1198,21 @@ def test_priority_preemption_skips_beam_leaders(
         wait_queue_entry_time=2.0,
     )
     greedy = running_request(beam_group=None, wait_queue_entry_time=1.0)
-    request_retirer = SimpleNamespace()
 
-    def release_req(index: int, remaining: int, retirer: SimpleNamespace) -> None:
-        assert retirer is request_retirer
-        released_indices.append(index)
+    def retract(
+        request: RunningRequest, *, evict_for_req_count: int, offload_kv: bool
+    ) -> bool:
+        retracted_requests.append(request)
+        return True
 
     def filter_batch(keep_indices: list[int]) -> None:
         running_batch.reqs = [running_batch.reqs[index] for index in keep_indices]
 
-    running_batch = SimpleNamespace(
-        reqs=[leader, greedy], release_req=release_req, filter_batch=filter_batch
-    )
+    running_batch = SimpleNamespace(reqs=[leader, greedy], filter_batch=filter_batch)
     adder = object.__new__(PrefillAdder)
     adder.chunked_req_waits = False
     adder.preempt_list = []
     adder.running_batch = running_batch
-    adder.request_retirer = request_retirer
     adder.token_to_kv_pool_allocator = SimpleNamespace(
         request_slot_reserve=lambda **kwargs: 0
     )
@@ -1230,9 +1228,9 @@ def test_priority_preemption_skips_beam_leaders(
         kv=SimpleNamespace(holds_kv=False, req_pool_idx=None),
     )
 
-    assert adder.preempt_to_schedule(urgent)
+    assert adder.preempt_to_schedule(urgent, SimpleNamespace(retract=retract))
 
-    assert released_indices == [1]
+    assert retracted_requests == [greedy]
     assert running_batch.reqs == [leader]
     assert adder.preempt_list == [greedy]
 

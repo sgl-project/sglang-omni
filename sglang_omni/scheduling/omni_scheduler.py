@@ -44,7 +44,12 @@ from sglang.srt.managers.io_struct import AbortReq
 from sglang.srt.managers.overlap_utils import resolve_forward_inputs
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.req_types import FINISH_ABORT
-from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch, retract_all
+from sglang.srt.managers.schedule_batch import (
+    NextBatchPlan,
+    ScheduleBatch,
+    decode_retraction_order,
+    retract_all,
+)
 from sglang.srt.managers.schedule_policies.planner import SchedulePlanner
 from sglang.srt.managers.scheduler import (
     TEST_RETRACT,
@@ -3177,16 +3182,13 @@ class OmniScheduler(Generic[RequestDataT]):
         with self.request_admission_lock:
             # Note (Akazaakane): Native retraction aborts the last row if its
             # next step cannot fit. Give it access to the parked KV first.
-            remaining_indices = batch._get_decode_retraction_order(  # noqa: leading-underscore  # native retraction order
-                batch.reqs
-            )
+            remaining_indices = decode_retraction_order(batch.reqs)
             retracted_requests: list[Req] = []
             while len(remaining_indices) > 1:
                 request_index = remaining_indices.pop()
-                batch.release_req(
-                    request_index,
-                    len(remaining_indices),
-                    self.request_retirer,
+                self.request_retirer.retract(
+                    batch.reqs[request_index],
+                    evict_for_req_count=len(remaining_indices),
                     offload_kv=False,
                 )
                 retracted_requests.append(batch.reqs[request_index])
@@ -3238,12 +3240,7 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def retract_parked_decode_requests(self, requests: list[Req]) -> list[Req]:
         """Retract the parked path's requests; return the ones to abort."""
-        reqs_to_abort = retract_all(
-            reqs=requests,
-            tree_cache=self.tree_cache,
-            request_retirer=self.request_retirer,
-            offload_kv=False,
-        )
+        reqs_to_abort = retract_all(reqs=requests, request_retirer=self.request_retirer)
         parked_path = "plain" if self.decode_path == "spec" else "spec"
         self.decode_batch_states[parked_path] = DecodeBatchState(
             running_batch=ScheduleBatch(reqs=[], batch_is_full=False),
@@ -5795,10 +5792,7 @@ class OmniScheduler(Generic[RequestDataT]):
         # Clearing reqs under an attached beam tail would fail the tail's row check at the next batch mutation.
         strip_encoder_beam_tail(self.running_batch)
         reqs_to_abort = retract_all(
-            reqs=retracted_requests,
-            tree_cache=self.tree_cache,
-            request_retirer=self.request_retirer,
-            offload_kv=False,
+            reqs=retracted_requests, request_retirer=self.request_retirer
         )
         self.running_batch.reqs = []
         self.running_batch.batch_is_full = False

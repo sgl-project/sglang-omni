@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import sglang.srt.managers.scheduler as sglang_scheduler_module
 import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.req import Req
@@ -857,7 +858,9 @@ def test_missing_binding_releases_before_comm_takes_ownership():
     asyncio.run(run())
 
 
-def test_memory_pressure_fails_one_request_without_upstream_rebootstrap():
+def test_memory_pressure_fails_one_request_without_upstream_rebootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+):
     scheduler = decode_scheduler()
     scheduler.disaggregation_mode = DisaggregationMode.DECODE
     scheduler.new_token_ratio_tracker = SimpleNamespace(current=0.5)
@@ -876,12 +879,12 @@ def test_memory_pressure_fails_one_request_without_upstream_rebootstrap():
         filter_batch=lambda *, reqs_to_exclude: None,
         is_empty=lambda: False,
         check_decode_mem=lambda: False,
-        retract_decode=lambda request_retirer: (
-            [SimpleNamespace(rid="full")],
-            0.5,
-            [],
-        ),
         prepare_for_decode=Mock(),
+    )
+    monkeypatch.setattr(
+        sglang_scheduler_module,
+        "retract_decode",
+        lambda *, batch, request_retirer: ([SimpleNamespace(rid="full")], 0.5, []),
     )
     scheduler.update_running_batch(batch)
     scheduler.abort.assert_called_once_with("full")

@@ -1189,13 +1189,9 @@ def retract_scheduler(
     def record_retract(
         *,
         reqs: list[SimpleNamespace],
-        tree_cache: Mock,
         request_retirer: RequestRetirer,
-        offload_kv: bool,
     ) -> list[SimpleNamespace]:
-        assert tree_cache is scheduler.tree_cache
         assert request_retirer is scheduler.request_retirer
-        assert not offload_kv
         released_batches.append(list(reqs))
         return []
 
@@ -1729,7 +1725,9 @@ def test_stage_request_build_payloads(
     assert stage_ids(scheduler.backlogged_request_build_payloads) == leftover_backlog
 
 
-def test_upstream_kv_exhaustion_abort_is_translated_to_omni_output() -> None:
+def test_upstream_kv_exhaustion_abort_is_translated_to_omni_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
     scheduler.is_entry_rank = True
@@ -1782,10 +1780,14 @@ def test_upstream_kv_exhaustion_abort_is_translated_to_omni_output() -> None:
         def check_decode_mem(self) -> bool:
             return False
 
-        def retract_decode(self, request_retirer: RequestRetirer):
-            self.reqs = []
-            return [], 0.5, [req]
+    def abort_last_request(
+        *, batch: ExhaustedBatch, request_retirer: RequestRetirer
+    ) -> tuple[list[Req], float, list[SimpleNamespace]]:
+        assert request_retirer is scheduler.request_retirer
+        batch.reqs = []
+        return [], 0.5, [req]
 
+    monkeypatch.setattr(sglang_scheduler_module, "retract_decode", abort_last_request)
     batch = ExhaustedBatch()
     result = omni_scheduler_module._Upstream.update_running_batch(
         scheduler, batch
@@ -3897,10 +3899,9 @@ def test_plain_fallback_retracts_active_rows_before_touching_parked_kv(
     active_batch.check_decode_mem = Mock(
         side_effect=[False, last_row_fits, last_row_fits]
     )
-    active_batch.release_req = Mock(return_value=True)
-    active_batch._get_decode_retraction_order = Mock(
-        return_value=[0, 1]
-    )  # noqa: leading-underscore  # native retraction order
+    monkeypatch.setattr(
+        omni_scheduler_module, "decode_retraction_order", lambda reqs: [0, 1]
+    )
     scheduler.new_token_ratio_tracker = Mock()
     scheduler.metrics_reporter = SimpleNamespace(
         num_retracted_reqs=0, enable_metrics=True, metrics_collector=Mock()
@@ -3909,6 +3910,7 @@ def test_plain_fallback_retracts_active_rows_before_touching_parked_kv(
     scheduler.token_to_kv_pool_allocator = Mock()
     scheduler.tree_cache = Mock()
     bind_request_retirer(scheduler)
+    scheduler.request_retirer.retract = Mock(return_value=True)
     scheduler.hisparse_coordinator = None
     release_parked_requests = Mock(return_value=[])
     monkeypatch.setattr(omni_scheduler_module, "retract_all", release_parked_requests)
@@ -3924,8 +3926,8 @@ def test_plain_fallback_retracts_active_rows_before_touching_parked_kv(
 
     assert scheduler.update_running_batch(active_batch) is active_batch
 
-    active_batch.release_req.assert_called_once_with(
-        1, 1, scheduler.request_retirer, offload_kv=False
+    scheduler.request_retirer.retract.assert_called_once_with(
+        retracted_request, evict_for_req_count=1, offload_kv=False
     )
     native_update.assert_called_once_with(scheduler, active_batch)
     assert active_batch.reqs == [request]

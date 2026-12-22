@@ -479,7 +479,11 @@ class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
             if index is None:
                 pass
             else:
-                batch.release_req(index, len(batch.reqs) - 1, self.request_retirer)
+                self.request_retirer.retract(
+                    batch.reqs[index],
+                    evict_for_req_count=len(batch.reqs) - 1,
+                    offload_kv=True,
+                )
                 batch.filter_batch(
                     keep_indices=[
                         position
