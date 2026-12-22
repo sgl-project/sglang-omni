@@ -246,6 +246,12 @@ public final class AppModel: ObservableObject {
                                acknowledged: setupAcknowledged)
     }
 
+    /// The 4B's offer in Speech models, whichever cleanup is chosen: declining it once is not for good.
+    var cleanupOffer: LocalSetup? {
+        guard settings.speech.engine == .local, let download else { return nil }
+        return LocalSetup.cleanupOffer(download, installed: modelsInstalled, readiness: localReadiness)
+    }
+
     func perform(_ action: LocalSetup.Action) {
         switch action {
         case .prepare:

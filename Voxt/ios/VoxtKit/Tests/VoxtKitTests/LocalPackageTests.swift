@@ -394,6 +394,79 @@ extension LocalEnginesTests {
         #expect(LocalInstall.killedLoads(dir) == nil && LocalInstall.unfinishedLoads(dir) == 0)
     }
 
+    /// Two launches of one Models folder, offline: with more memory the installed 4B may load; with little it is not this
+    /// build's small one, so it is left out and offered as not installed. The accepted small one replaces it and starts its own count of ended loads.
+    @Test func a4BInstalledWithMoreMemoryIsLeftOutWithLittle() async throws {
+        let fm = FileManager.default, root = scratchDirectory(), models = root.appendingPathComponent("Models"), src = root.appendingPathComponent("Small")
+        defer {
+            LocalEngines.oneModelAtATime = false
+            LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.forgetFailures = nil; LocalEngines.relieveMemory = nil
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? fm.removeItem(at: root)
+        }
+        func pack(_ dir: URL, embed: String) throws -> ModelsFixture {
+            try makeSplitPackage(dir)
+            try makeCleanupPackage(dir)
+            try Data(embed.utf8).write(to: dir.appendingPathComponent("coreml-4b-am/embed.f16"))
+            var files: [String: Data] = [:]
+            for case let p as String in fm.enumerator(atPath: dir.path)! where p != "manifest.json" {
+                if let data = fm.contents(atPath: dir.appendingPathComponent(p).path) { files[p] = data }
+            }
+            let fixture = try makeModelsFixture(root.appendingPathComponent(embed), files: files)
+            try ModelCatalog.manifest(fixture.catalog.files).write(to: dir.appendingPathComponent("manifest.json"))
+            return fixture
+        }
+        let full = try pack(models, embed: "full"), small = try pack(src, embed: "small")
+        func launch(little: Bool) throws -> ModelDownloader {
+            LocalEngines.oneModelAtATime = little
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [ChunkServer.self]
+            let downloader = try #require(ModelDownloader.forBuild(catalog: full.catalogData, smallCatalog: small.catalogData, baseURL: small.base.absoluteString,
+                                                                   models: models, root: root.appendingPathComponent("staging"), configuration: configuration))
+            LocalInstall.register(models: models, downloaded: downloader.readyFolder, refused: { downloader.refusedCleanup(in: models) })
+            return downloader
+        }
+        try launch(little: false).invalidate()
+        #expect(LocalEngines.readiness.cleanup == .released(.idle))
+        let downloader = try launch(little: true)
+        #expect(LocalEngines.readiness == LocalReadiness(asr: .released(.idle), cleanup: .notInstalled), "the recognition stays")
+        #expect(downloader.catalog.isInstalled(in: models) && downloader.snapshot.cleanupBytes > 0, "so the small one is offered")
+        #expect(small.site.requests.isEmpty)
+
+        try "2".write(to: LocalInstall.loadMark(models), atomically: true, encoding: .utf8)
+        #expect(downloader.addCleanup())
+        await waitFor(downloader) { $0.phase == .ready }
+        downloader.invalidate()
+        _ = LocalEngines.prepare?(AppSettings().speech)
+        await waitUntil(seconds: 5) { LocalEngines.readiness.cleanup == .released(.idle) }
+        #expect(LocalEngines.readiness.cleanup == .released(.idle) && LocalInstall.unfinishedLoads(models) == 0)
+        #expect(fm.contents(atPath: models.appendingPathComponent("coreml-4b-am/embed.f16").path) == Data("small".utf8))
+        try launch(little: true).invalidate()
+        #expect(LocalEngines.readiness.cleanup == .released(.idle), "the small one may load")
+    }
+
+    /// The same on real models: the 4B a launch with more memory loaded is never loaded by one with little, whose
+    /// recognition works.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func withLittleMemoryTheFull4BIsNeverLoaded() async throws {
+        let staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        let mark = LocalInstall.loadMark(staged)
+        defer {
+            LocalEngines.oneModelAtATime = false
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? FileManager.default.removeItem(at: mark)
+        }
+        for little in [false, true] {
+            LocalEngines.oneModelAtATime = little
+            let cache = LocalInstall.Cache(refused: { little ? .notInstalled : nil })
+            let models = try cache.models(folder: staged, cleanup: true)
+            for _ in 0..<12000 where LocalEngines.readiness.cleanup == .loading || cache.loadInFlight { try await Task.sleep(nanoseconds: 5_000_000) }
+            #expect(LocalEngines.readiness.asr == .ready && LocalEngines.readiness.cleanup == (little ? .notInstalled : .ready))
+            #expect(models.cleans == !little)
+            #expect(LocalInstall.unfinishedLoads(staged) == 0)
+        }
+    }
+
     /// The same on real models: a load marks itself while it runs and clears the mark when it returns, and a mark of two
     /// keeps the 4B out while recognition loads.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))

@@ -21,10 +21,12 @@ struct VoxtApp: App {
         #if canImport(VoxtLocal)
         // Experimental (project.local.yml): the local models, downloaded in the app (P0 UI), copied into Documents/Models
         // with the Files app, or (H3) into Documents/Import; they install checked, file by file.
-        AppDelegate.downloader = Self.modelDownloader(reuse: models)
+        let downloader = Self.modelDownloader(reuse: models)
+        AppDelegate.downloader = downloader
         LocalInstall.checkCompileCache(models: models)
         LocalInstall.register(models: models, incoming: models.deletingLastPathComponent().appendingPathComponent("Import", isDirectory: true),
-                              downloaded: AppDelegate.downloader?.readyFolder, compileCache: LocalInstall.compileCache)
+                              downloaded: downloader?.readyFolder, compileCache: LocalInstall.compileCache,
+                              refused: { [models] in downloader?.refusedCleanup(in: models) })
         #endif
     }
 

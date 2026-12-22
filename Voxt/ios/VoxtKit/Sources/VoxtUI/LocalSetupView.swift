@@ -5,9 +5,11 @@ import VoxtKit
 /// models. One button starts it; the download, the check, recognition and the 4B then get ready without another tap.
 struct LocalSetupCard: View {
     @ObservedObject var model: AppModel
+    /// Speech models: the 4B's offer stays there in Recognition only too.
+    var offersCleanup = false
 
     var body: some View {
-        if let setup = model.localSetup {
+        if let setup = offersCleanup ? model.cleanupOffer ?? model.localSetup : model.localSetup {
             VStack(alignment: .leading, spacing: 10) {
                 Text(L("Use Voxt on this iPhone"))
                     .font(.headline)
@@ -80,7 +82,10 @@ struct LocalSetup: Equatable {
     /// `acknowledged`: the user tapped Done on the ready card.
     static func make(download: DownloadState?, installed: Bool, started: Bool, shortfall: Int64,
                      readiness: LocalReadiness, speech: AppSettings.Speech, acknowledged: Bool = false) -> LocalSetup? {
-        let ready = readiness.asr == .ready && (readiness.cleanup == .ready || !speech.localCleanup)
+        // a 4B this iPhone cannot run is not waited for: Speech models says why
+        var cleans = speech.localCleanup
+        if case .unsupported = readiness.cleanup { cleans = false }
+        let ready = readiness.asr == .ready && (readiness.cleanup == .ready || !cleans)
         guard speech.engine == .local else {
             // an offer, until the user took it once: choosing another engine afterwards is their choice to keep
             guard download == nil || !(started || installed) else { return nil }
@@ -88,13 +93,8 @@ struct LocalSetup: Equatable {
         }
         var out = LocalSetup()
         if let download {
-            // the user asked for a download without the 4B: its size, and its risk on this iPhone, need their tap
-            if download.cleanupBytes > 0, installed || download.phase == .ready, speech.localCleanup,
-               readiness.asr == .ready, readiness.cleanup == .notInstalled {
-                return LocalSetup(lines: [L("You can add the 4B cleanup. Download: %@.", bytes(download.cleanupBytes))]
-                                      + (LocalEngines.oneModelAtATime ? [L("This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs.")] : []),
-                                  network: true, actions: [.prepare])
-            }
+            if speech.localCleanup, readiness.asr == .ready,
+               let offer = cleanupOffer(download, installed: installed, readiness: readiness) { return offer }
             // a download that ended in this run and its models ready: say so until Done, instead of the card vanishing
             if download.phase == .ready && ready {
                 return acknowledged ? nil : LocalSetup(lines: [L("Ready: use the Voxt keyboard in any app.")], actions: [.dismiss])
@@ -105,8 +105,17 @@ struct LocalSetup: Equatable {
         } else if readiness.asr == .notInstalled {
             out.lines = [L("Downloads are not available in this build.")]
         }
-        models(readiness, cleanup: speech.localCleanup, downloaded: download?.phase == .ready, into: &out)
+        models(readiness, cleanup: cleans, downloaded: download?.phase == .ready, into: &out)
         return out.lines.isEmpty && out.actions.isEmpty ? nil : out
+    }
+
+    /// The user asked for a download without the 4B: its size, and its risk on this iPhone, need their tap. nil while
+    /// there is none to add or the recognition is not downloaded yet.
+    static func cleanupOffer(_ download: DownloadState, installed: Bool, readiness: LocalReadiness) -> LocalSetup? {
+        guard download.cleanupBytes > 0, installed || download.phase == .ready, readiness.cleanup == .notInstalled else { return nil }
+        return LocalSetup(lines: [L("You can add the 4B cleanup. Download: %@.", bytes(download.cleanupBytes))]
+                              + (LocalEngines.oneModelAtATime ? [L("This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs.")] : []),
+                          network: true, actions: [.prepare])
     }
 
     /// Before the first tap: the exact download, the network and the room it needs.

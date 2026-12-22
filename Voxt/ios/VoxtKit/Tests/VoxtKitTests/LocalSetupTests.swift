@@ -51,6 +51,10 @@ import Testing
         #expect(make(download(.idle), installed: true, R(asr: .ready, cleanup: .ready), speech(.local)) == nil)
         #expect(make(download(.idle), installed: true, R(asr: .ready, cleanup: .released(.idle)), speech(.local, cleanup: false)) == nil)
         #expect(make(nil, R(asr: .ready, cleanup: .ready), speech(.local)) == nil)
+        // no 4B in this build fits the phone: nothing to wait for, and Speech models says why
+        let without = R(asr: .ready, cleanup: .unsupported("no small 4B"))
+        #expect(make(download(.idle), installed: true, without, speech(.local)) == nil)
+        #expect(SpeechSettings.advice(without)?.contains("4B") == true)
     }
 
     /// Phone run 12-20: the card vanished when setup finished. A download that ended in this run, with the models the
@@ -189,7 +193,8 @@ extension ModelDownloaderTests {
         #expect(downloader.snapshot.phase == .ready && fixture.site.requests.isEmpty, "every file came from Models")
     }
 
-    /// A phone that gives the app little memory downloads the build's smaller 4B, if it has one; every other phone the full one.
+    /// A phone that gives the app little memory downloads the build's smaller 4B, every other phone the full one. Without a
+    /// readable smaller one it gets the recognition alone: the full 4B is not offered in its place.
     @Test func aPhoneWithLittleMemoryDownloadsTheSmaller4B() throws {
         let dir = scratchDirectory()
         defer { LocalEngines.oneModelAtATime = false; try? FileManager.default.removeItem(at: dir) }
@@ -197,18 +202,27 @@ extension ModelDownloaderTests {
         smaller["q4b.gguf"] = Data("small".utf8)
         let full = try makeModelsFixture(dir.appendingPathComponent("full"), files: sampleModels)
         let small = try makeModelsFixture(dir.appendingPathComponent("small"), files: smaller)
-        func version(little: Bool, small: Data?) throws -> String {
+        func pack(little: Bool, small: Data?) throws -> (version: String, offered: Int64, refused: LocalReadiness.Model?) {
             LocalEngines.oneModelAtATime = little
             let downloader = try #require(ModelDownloader.forBuild(catalog: full.catalogData, smallCatalog: small, baseURL: "https://models.example/m",
                                                                    models: dir.appendingPathComponent("Models"), root: dir.appendingPathComponent("staging"),
                                                                    configuration: .ephemeral))
             defer { downloader.invalidate() }
-            return downloader.catalog.version
+            return (downloader.catalog.version, downloader.snapshot.cleanupBytes, downloader.refusedCleanup(in: dir.appendingPathComponent("Models")))
         }
         #expect(small.catalog.version != full.catalog.version)
-        #expect(try version(little: true, small: small.catalogData) == small.catalog.version)
-        #expect(try version(little: false, small: small.catalogData) == full.catalog.version)
-        #expect(try version(little: true, small: nil) == full.catalog.version)
+        #expect(try pack(little: true, small: small.catalogData) == (small.catalog.version, 17, .notInstalled))
+        #expect(try pack(little: false, small: small.catalogData) == (full.catalog.version, 0, nil))
+        #expect(try pack(little: false, small: nil) == (full.catalog.version, 0, nil))
+        for missing in [nil, Data("{}".utf8)] {
+            let left = try pack(little: true, small: missing)
+            #expect(left.offered == 0 && left.refused?.logKey == "unsupported")
+            LocalEngines.oneModelAtATime = true
+            let downloader = try #require(ModelDownloader.forBuild(catalog: full.catalogData, smallCatalog: missing, baseURL: "https://models.example/m",
+                                                                   models: dir, root: dir.appendingPathComponent("staging"), configuration: .ephemeral))
+            defer { downloader.invalidate() }
+            #expect(downloader.catalog.files == full.catalog.recognitionOnly.files, "the recognition still downloads")
+        }
     }
 
     #if os(macOS)
@@ -293,7 +307,7 @@ extension LocalEnginesTests {
         configuration.protocolClasses = [ChunkServer.self]
         func card(_ little: Bool, _ readiness: LocalReadiness) throws -> LocalSetup? {
             LocalEngines.oneModelAtATime = little
-            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: "https://models.example/m",
+            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, smallCatalog: fixture.catalogData, baseURL: "https://models.example/m",
                                                                    models: dir.appendingPathComponent("Models"),
                                                                    root: dir.appendingPathComponent("staging"), configuration: configuration))
             defer { downloader.invalidate() }
@@ -332,7 +346,7 @@ extension LocalEnginesTests {
             LocalEngines.oneModelAtATime = littleMemory
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChunkServer.self]
-            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: fixture.base.absoluteString,
+            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, smallCatalog: fixture.catalogData, baseURL: fixture.base.absoluteString,
                                                                    models: models, root: root, configuration: configuration))
             let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
                                saveDelay: .zero, channel: nil, microphoneAllowed: { true })
@@ -1087,3 +1101,54 @@ extension LocalEnginesTests {
     }
 }
 #endif
+
+extension LocalEnginesTests {
+    /// Recognition only is not for good: after declining the 4B and a relaunch, Speech models still offers it with its size.
+    /// Nothing of it is fetched before that tap, and the choice stays Recognition only until the user changes it.
+    @MainActor @Test func the4BCanBeAddedAfterChoosingRecognitionOnly() async throws {
+        let dir = scratchDirectory(), models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("staging")
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
+        LocalEngines.oneModelAtATime = true
+        defer {
+            LocalEngines.oneModelAtATime = false
+            LocalEngines.factory = nil
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let asr = Set(fixture.catalog.recognitionOnly.files.flatMap(\.chunks)), all = Set(fixture.catalog.files.flatMap(\.chunks))
+        func launch() throws -> (AppModel, ModelDownloader) {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [ChunkServer.self]
+            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, smallCatalog: fixture.catalogData,
+                                                                   baseURL: fixture.base.absoluteString, models: models, root: root, configuration: configuration))
+            let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
+                               saveDelay: .zero, channel: nil, microphoneAllowed: { true })
+            app.settings.speech.engine = .local
+            app.settings.speech.localCleanup = false  // declined
+            app.attach(downloader, models: models)
+            return (app, downloader)
+        }
+        let (first, one) = try launch()
+        #expect(first.cleanupOffer == nil, "the recognition comes first")
+        first.perform(.prepare)
+        await waitFor(one) { $0.phase == .ready }
+        one.invalidate()
+
+        let (app, two) = try launch()
+        await waitFor(two) { $0.phase == .ready }
+        LocalEngines.update { $0 = LocalReadiness(asr: .ready, cleanup: .notInstalled) }
+        await waitUntil(seconds: 5) { app.download == two.snapshot && app.cleanupOffer != nil }
+        #expect(app.cleanupOffer?.lines.first == L("You can add the 4B cleanup. Download: %@.", LocalSetup.bytes(21)))
+        #expect(app.cleanupOffer?.actions == [.prepare])
+        #expect(app.localSetup?.actions != [.prepare], "the Voice screen does not ask again")
+        #expect(Set(fixture.site.requests) == asr, "nothing of the 4B yet")
+
+        app.perform(.prepare)
+        await waitFor(two) { $0.phase == .ready && $0.bytesTotal == 37 }
+        #expect(Set(fixture.site.requests) == all && !app.settings.speech.localCleanup)
+        await waitUntil(seconds: 5) { app.cleanupOffer == nil }
+        #expect(app.cleanupOffer == nil)
+        two.invalidate()
+    }
+}

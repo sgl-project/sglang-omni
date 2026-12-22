@@ -343,13 +343,15 @@ public enum LocalInstall {
     /// import's manifest digest): a downloaded part replaces one of another release, but an installed ASR and 4B of
     /// one release are replaced only all at once, and `problem` keeps a 4B from loading beside an ASR or
     /// tokenizer of another release.
+    /// `refused`: why the installed 4B must not load on this launch (ModelDownloader.refusedCleanup), nil when it may.
     /// `compileCache` is deleted after an install (`clearAfterInstall`): the moved-in files have new inodes, so the
     /// entries of the files they replaced can never match again.
-    public static func register(models folder: URL, incoming: URL? = nil, downloaded: URL? = nil, compileCache: URL? = nil) {
-        let preparer = Preparer(), cache = Cache(installing: { preparer.progress != nil }), disk = status(folder)
+    public static func register(models folder: URL, incoming: URL? = nil, downloaded: URL? = nil, compileCache: URL? = nil,
+                                refused: @escaping @Sendable () -> LocalReadiness.Model? = { nil }) {
+        let preparer = Preparer(), cache = Cache(installing: { preparer.progress != nil }, refused: refused), disk = status(folder)
         LocalEngines.update {
             $0.asr = onDisk(disk, [asr])
-            $0.cleanup = onDisk(disk, cleanParts)
+            $0.cleanup = refused() ?? onDisk(disk, cleanParts)
             if $0.cleanup == .released(.idle), let why = killedLoads(folder) { $0.cleanup = .failed(why, retryAt: nil) }
         }
         LocalEngines.prepare = { s in
@@ -388,6 +390,7 @@ public enum LocalInstall {
                 }
             }) { left in
                 CoreMLDecoder.trace?(left.isEmpty ? "import installed: \(need)" : "import waits: \(left.prefix(5))")
+                if left.isEmpty, cleanupNeeded { try? FileManager.default.removeItem(at: loadMark(folder)) }  // it counted the replaced 4B's loads
                 if left.isEmpty, let compileCache { clearAfterInstall(compileCache, cache: cache) }
                 // a source file still copying or damaged stays in Import: the part it belongs to says so
                 func after(_ ps: [String]) -> LocalReadiness.Model {
@@ -396,7 +399,10 @@ public enum LocalInstall {
                 }
                 LocalEngines.update {
                     if asrNeeded { $0.asr = after([asr]) }
-                    if cleanupNeeded { $0.cleanup = after(cleanParts) }
+                    if cleanupNeeded {
+                        $0.cleanup = after(cleanParts)
+                        if $0.cleanup == .released(.idle), let why = refused() { $0.cleanup = why }
+                    }
                 }
                 guard left.isEmpty else { return }
                 Task { @MainActor in LocalEngines.retry(s, busy: LocalEngines.dictating?() ?? false) }
@@ -489,7 +495,12 @@ public enum LocalInstall {
         /// An install (Preparer) is moving files into Models: the 4B is neither judged nor loaded until it ends (its
         /// half-moved files are not damage), and its readiness stays the install's. The install's end loads it.
         private let installing: @Sendable () -> Bool
-        init(installing: @escaping @Sendable () -> Bool = { false }) { self.installing = installing }
+        /// `register`'s `refused`: a 4B not for this launch is never loaded, and its readiness says why.
+        private let refused: @Sendable () -> LocalReadiness.Model?
+        init(installing: @escaping @Sendable () -> Bool = { false }, refused: @escaping @Sendable () -> LocalReadiness.Model? = { nil }) {
+            self.installing = installing
+            self.refused = refused
+        }
         /// The models in memory, the fingerprint of every part when they were taken and of the ASR they were loaded from.
         private var loaded: (print: String, asr: String, models: LocalModels)?
         /// The 4B of `loaded`: out (not loaded, let go or failed), checked and loading on its own thread, attached, or
@@ -607,6 +618,11 @@ public enum LocalInstall {
                 CoreMLDecoder.trace?("4B load waits: an install runs")
                 return
             }
+            if let why = refused() {
+                CoreMLDecoder.trace?("4B not loaded: not for this launch's memory")
+                LocalEngines.update { $0.cleanup = why }
+                return
+            }
             if let rejected {  // the files on disk failed their check: do not load the 4B from them
                 LocalEngines.update { $0.cleanup = LocalReadiness.Model(problem: rejected.why) }
                 return
@@ -719,7 +735,7 @@ public enum LocalInstall {
                         if cleanup != .loading {
                             if cleanup == .attached { generation += 1; l.models.detach() }  // the new files load instead
                             cleanup = .out
-                            if !installing() { LocalEngines.update { $0.cleanup = LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts) } }
+                            if !installing() { LocalEngines.update { $0.cleanup = refused() ?? LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts) } }
                         }
                         if wanted { startCleanup(l.models, folder: folder) }
                         return l.models
@@ -737,7 +753,7 @@ public enum LocalInstall {
                     models.earlyMessages = { text in await LocalEngines.earlyParts?(text)?.last }
                     loaded = (print, asrPrint, models)
                     failure = nil
-                    let disk = installing() ? nil : LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts)
+                    let disk = installing() ? nil : refused() ?? LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts)
                     LocalEngines.update { $0.asr = .ready; if let disk { $0.cleanup = disk } }
                     if wanted { startCleanup(models, folder: folder) }
                     return models
