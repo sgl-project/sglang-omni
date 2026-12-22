@@ -50,8 +50,6 @@ public:
   Transcribe(const std::vector<float> &samples, const Cohere2Options &options,
              const std::atomic<bool> &cancel) const;
 
-  // The language code the prompt takes ("" for the model's detection).
-  static std::string LanguageCode(const std::string &language);
   // [decoder start, <|startofcontext|>, <|startoftranscript|>, <|pnc|>,
   // <|verbatim|> or <|clean|>, <|language|> or <|unklang|>], as the official
   // chat template writes it (always <|pnc|>); throws
@@ -64,17 +62,6 @@ public:
   const Cohere2Model &model() const { return model_; }
 
 private:
-  struct ChunkResult {
-    std::vector<int> token_ids;
-    bool reached_token_limit = false;
-  };
-
-  // Each chunk's generated ids, the chunks decoded as rows of one batch.
-  std::vector<ChunkResult>
-  TranscribeChunks(const std::vector<std::vector<float>> &chunks,
-                   const std::vector<int> &prompt_ids, int max_new_tokens,
-                   float temperature, bool stop_on_token_loop,
-                   const std::atomic<bool> &cancel) const;
   int TokenId(const std::string &content) const;
 
   Cohere2Model model_;

@@ -47,19 +47,8 @@ public:
              const std::atomic<bool> &cancel) const;
 
 private:
-  struct ChunkResult {
-    std::vector<int> token_ids;
-    bool reached_token_limit = false;
-  };
-
   // Text of generated ids: special ids dropped, SentencePiece pieces joined.
   std::string DecodeText(const std::vector<int> &token_ids) const;
-  // Each chunk's generated ids, the chunks decoded as rows of one batch.
-  std::vector<ChunkResult>
-  TranscribeChunks(const std::vector<std::vector<float>> &chunks,
-                   const std::vector<int> &prompt_ids, int max_new_tokens,
-                   float temperature, const std::atomic<bool> &cancel) const;
-
   CohereModel model_;
   swift_port::SentencePieceVocabulary vocabulary_;
   std::map<std::string, int> special_token_ids_;

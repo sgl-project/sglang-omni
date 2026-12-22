@@ -64,6 +64,8 @@ add_library(common STATIC
   src/common/audio_chunks.cpp
   src/common/campplus.cpp
   src/common/campplus_weights.cpp
+  src/common/chunk_decoder.cpp
+  src/common/cohere_language.cpp
   src/common/dflash_draft.cpp
   src/common/fastconformer.cpp
   src/common/form.cpp
