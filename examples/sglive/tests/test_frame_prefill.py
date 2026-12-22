@@ -2,10 +2,10 @@
 
 import asyncio
 import io
-import itertools
 import json
 import os
 import unittest
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -35,7 +35,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         *,
         prefill: bool,
         loads: httpx.Response = httpx.Response(404),
-        shots: itertools.cycle | None = None,
+        shots: Iterator[bytes] | None = None,
         **fields: str,
     ) -> tuple[list[dict], list]:
         page = MagicMock()
@@ -124,7 +124,8 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([metric.prefilled for metric in metrics], [None, None])
 
     async def test_moving_screen_costs_one_prefill_a_settle(self) -> None:
-        shots = itertools.cycle([jpeg(shade) for shade in range(0, 250, 25)])
+        # Each screen is seen by the step and again right before its click; the early frame between two is of neither.
+        shots = iter([jpeg(shade) for shade in (0, 0, 25, 50, 50, 75, 100)])
         bodies, metrics = await self.run_task(prefill=True, shots=shots)
         self.assertEqual([body["max_tokens"] for body in bodies], [300, 1, 300, 1, 300])
         self.assertEqual([metric.prefilled for metric in metrics], [False, False])
