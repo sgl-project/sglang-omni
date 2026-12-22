@@ -46,6 +46,7 @@ from sglang_omni.models.fun_cosyvoice3.dspark_worker import (
     ExactVerifyExecutor,
     FunCosyVoice3DSparkWorker,
     RequestHistories,
+    StaticFA3VerifyGraphRunner,
     build_step_sampling_state,
 )
 from sglang_omni.models.fun_cosyvoice3.engine_builder import FunCosyVoice3EngineBuilder
@@ -73,6 +74,139 @@ from sglang_omni.speculative.dspark_sampling import verify_draft_block
 REQUIRES_CUDA = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the seeded noise hashes with a CUDA kernel"
 )
+
+
+@pytest.mark.parametrize(
+    ("cuda", "mode", "overlap", "needs_cpu", "keep_lengths"),
+    [
+        (True, ForwardMode.DECODE, False, False, False),
+        (True, ForwardMode.EXTEND, False, False, True),
+        (True, ForwardMode.DECODE, True, False, True),
+        (True, ForwardMode.DECODE, False, True, True),
+        (False, ForwardMode.DECODE, False, False, True),
+    ],
+)
+def test_speculative_decode_only_discards_rebuilt_host_lengths(
+    monkeypatch: pytest.MonkeyPatch,
+    cuda: bool,
+    mode: ForwardMode,
+    overlap: bool,
+    needs_cpu: bool,
+    keep_lengths: bool,
+) -> None:
+    monkeypatch.setattr(dspark_worker.current_platform, "is_cuda", lambda: cuda)
+    runner = object.__new__(FunCosyVoice3ModelRunner)
+    backend = SimpleNamespace(needs_cpu_seq_lens=needs_cpu)
+    runner.tp_worker = SimpleNamespace(
+        model_runner=SimpleNamespace(attn_backend=backend)
+    )
+    lengths = torch.tensor([12])
+    host_lengths = lengths.clone()
+    batch = SimpleNamespace(
+        forward_mode=mode,
+        enable_overlap=overlap,
+        seq_lens=lengths,
+        seq_lens_cpu=host_lengths,
+        seq_lens_sum=12,
+    )
+    runner.after_speculative_step(
+        batch, is_prefill=mode.is_extend(), num_draft_tokens=VERIFY_TOKENS_PER_STEP
+    )
+    assert batch.seq_lens is lengths
+    assert batch.seq_lens_cpu is (host_lengths if keep_lengths else None)
+    assert batch.seq_lens_sum == (12 if keep_lengths else None)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    not dspark_worker.current_platform.is_cuda(), reason="requires NVIDIA CUDA"
+)
+def test_static_verify_graph_refreshes_pages_after_bucket_and_slot_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = object.__new__(dspark_worker.FlashAttentionBackend)
+    backend.fa_impl_ver = 3
+    backend.topk = 1
+    backend.is_encoder_decoder = backend.use_sliding_window_kv_pool = False
+    backend.has_local_attention = False
+    backend.runner_ids = SimpleNamespace(
+        is_translating=False, reads_are_translated=False
+    )
+    runner = SimpleNamespace(attn_backend=backend, lora_manager=None)
+    worker = object.__new__(FunCosyVoice3DSparkWorker)
+    worker._target_worker = SimpleNamespace(
+        model_runner=runner
+    )  # noqa: leading-underscore  # SGLang graph runner contract
+    worker.draft_model_runner = SimpleNamespace(attn_backend=None)
+    monkeypatch.setattr(dspark_worker.DSparkWorkerV2, "init_attention_backends", Mock())
+    worker.init_attention_backends()
+    assert (
+        runner._decode_cuda_graph_runner_cls() is StaticFA3VerifyGraphRunner
+    )  # noqa: leading-underscore  # SGLang graph runner contract
+    assert not hasattr(worker.draft_model_runner, "_decode_cuda_graph_runner_cls")
+
+    backend.max_num_pages = 64
+    backend.page_size = 1
+    backend.speculative_num_draft_tokens = VERIFY_TOKENS_PER_STEP
+    backend.req_to_token = torch.arange(4 * 64, device="cuda", dtype=torch.int32).view(
+        4, 64
+    )
+    metadata = SimpleNamespace(
+        cache_seqlens_int32=torch.zeros(2, device="cuda", dtype=torch.int32),
+        cu_seqlens_k=torch.zeros(3, device="cuda", dtype=torch.int32),
+        page_table=torch.zeros(2, 64, device="cuda", dtype=torch.int32),
+        swa_page_table=None,
+    )
+    backend.target_verify_metadata = {2: metadata}
+    batch = SimpleNamespace(
+        forward_mode=ForwardMode.TARGET_VERIFY,
+        batch_size=2,
+        ragged_verify_layout=None,
+        iteration_ids=None,
+        req_pool_indices=torch.tensor([1, 3], device="cuda"),
+        seq_lens=torch.tensor([8, 9], device="cuda"),
+    )
+    graph_runner = object.__new__(StaticFA3VerifyGraphRunner)
+    graph_runner.attn_backend = backend
+    graph_runner.backend = SimpleNamespace(supports_shared_read_events=False)
+    graph_runner._metadata_prep_fork_resolved = (
+        True  # noqa: leading-underscore  # SGLang graph runner contract
+    )
+    graph_runner._metadata_prep_fork = (
+        None  # noqa: leading-underscore  # SGLang graph runner contract
+    )
+    graph_runner._run_in_graph_metadata_prep(
+        backend, batch
+    )  # noqa: leading-underscore  # SGLang graph runner contract
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        graph_runner._run_in_graph_metadata_prep(
+            backend, batch
+        )  # noqa: leading-underscore  # SGLang graph runner contract
+
+    for slots, lengths in [([2, 0], [56, 1]), ([3, 1], [3, 19])]:
+        batch.req_pool_indices.copy_(torch.tensor(slots))
+        batch.seq_lens.copy_(torch.tensor(lengths))
+        backend.req_to_token.add_(1000)
+        backend.forward_metadata = None
+        graph_runner._init_replay_attn_metadata_from_view(  # noqa: leading-underscore  # SGLang graph runner contract
+            batch,
+            raw_bs=1 if slots[1] == 0 else 2,
+            bs=2,
+            num_tokens=16,
+            glue_key=None,
+            attention_variant=None,
+        )
+        graph.replay()
+        assert backend.forward_metadata is metadata
+        end = [length + VERIFY_TOKENS_PER_STEP for length in lengths]
+        assert metadata.cache_seqlens_int32.tolist() == end
+        assert metadata.cu_seqlens_k.tolist() == [0, end[0], sum(end)]
+        for row, slot in enumerate(slots):
+            assert torch.equal(
+                metadata.page_table[row, : end[row]],
+                backend.req_to_token[slot, : end[row]],
+            )
 
 
 @pytest.mark.accelerator

@@ -352,6 +352,8 @@ On CUDA the TTS engine replays prompt prefills from full CUDA graphs captured on
 
 On NVIDIA GPUs, unpadded graph loads skip the padding reset. With DSpark, the engine prepares the verify positions, cache locations and draft anchor together. The draft graph returns the complete verification block. The target graph reuses the token IDs and positions staged during planning and refreshes attention metadata for each step. To disable these optimizations individually, set `SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH`, `SGLANG_OPT_DSV41_DSPARK_PREPARE_INPUTS_ONCE`, `SGLANG_OPT_DSV41_DSPARK_MID_FOLD` or `SGLANG_OPT_DSV41_DSPARK_SKIP_PREFILLED_INPUTS` to `0` before starting the server.
 
+For fixed-width DSpark verification with ordinary FA3 KV pages, both model graphs refresh the page table and attention lengths at the start of each replay. On NVIDIA GPUs, synchronous decode skips the separate sequence-length readback when the attention backend needs no CPU lengths. The scheduler still waits for committed tokens and their accepted counts before streaming them. The next decode rebuilds host lengths from the committed KV counts.
+
 ### torch.compile for the DiT backbone
 
 `torch.compile` is on by default. It reduces DiT kernel-launch overhead for supported TTS execution paths, including streaming PackedDiT. Startup warmup covers varying batch sizes and mel lengths before serving. Existing CUDA Graph behavior is unchanged. Pass `enable_dit_torch_compile=false` to run the DiT eager.
