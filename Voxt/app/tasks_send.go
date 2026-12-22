@@ -225,6 +225,10 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 				a.startTaskScan(item, before, active)
 				item.context, item.files, item.services = context, nil, nil
 				item.undo = taskUndo{}
+				item.missingSource = false
+			} else if context != "" {
+				// Only the first message's context is available for a retry.
+				item.missingSource = true
 			}
 			// The last spoken to is the first of the page.
 			a.tasks.items = slices.DeleteFunc(a.tasks.items, func(other *taskItem) bool { return other == item })
@@ -297,7 +301,7 @@ func (a *app) continueTask(id string) {
 	if item.snap.State != harness.Failed && item.snap.State != harness.Stopped && item.snap.State != taskInterrupted {
 		return
 	}
-	if taskNeedsReview(item.snap) || item.currentMail() != nil {
+	if item.needsTaskSource() || taskNeedsReview(item.snap) || item.currentMail() != nil {
 		if !a.panelVisible() {
 			a.panelShowTask(id)
 		}

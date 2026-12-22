@@ -66,6 +66,7 @@ type taskItem struct {
 	// sessions are the conversations dsh keeps of it (tasks_forget.go).
 	sessions      []string
 	private       bool   // never save this conversation, even if history is turned back on
+	missingSource bool   // the original input cannot be replayed in full
 	context       string // sent with the first words of the last turn
 	followedSteps int    // steps already present when a follow-up was sent
 	// Insert needs both the app and the helper’s original field and selection.
@@ -521,7 +522,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{mailEdit: item.currentMail(), CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Executables: item.executables, Launching: item.launching, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{MissingSource: item.needsTaskSource(), mailEdit: item.currentMail(), CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Executables: item.executables, Launching: item.launching, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {

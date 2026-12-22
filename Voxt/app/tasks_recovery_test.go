@@ -201,3 +201,53 @@ func TestTaskRecoveryRequiresReviewAfterSubmission(t *testing.T) {
 		t.Fatal("retry replayed a submission or prefilled the original instruction")
 	}
 }
+
+func TestTaskRetryMissingSource(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	a.tasks.selection = taskSelection{Text: "private selection", files: &taskFiles{names: "private-file.csv", text: "private contents"}}
+	item := send(t, a, tt, "summarize this")
+	change(a, item, func(s *harness.Snapshot) {
+		s.State, s.Reason, s.Ended = harness.Failed, harness.ReasonNetwork, time.Now()
+	})
+	data, err := json.Marshal(item.saved(time.Now()))
+	if err != nil || bytes.Contains(data, []byte("private")) {
+		t.Fatalf("source leaked: %s %v", data, err)
+	}
+	var saved savedTask
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	a.leaveTaskRun(item)
+	restored := saved.item()
+	a.tasks.items = []*taskItem{restored}
+	a.continueTask(restored.id)
+	if len(*runs) != 1 || a.tasks.to != restored.id {
+		t.Fatal("retried without the source instead of opening the draft")
+	}
+	view := buildTaskViewState(i18n.CurrentTranslator(), a.taskInput(restored, time.Now()))
+	if view.CanContinue || view.Problem == nil || view.Problem.Button != "Add source again" {
+		t.Fatalf("missing source not explained: %+v", view.Problem)
+	}
+	a.tasks.selection.Text = "replacement text"
+	a.tasksUI.draft = "summarize this"
+	a.sendTask()
+	if len(*runs) != 2 || !bytes.Contains([]byte((*runs)[1].said[0].context), []byte("replacement text")) {
+		t.Fatal("explicit replacement was not delivered")
+	}
+}
+
+func TestTaskRetryWithAdditionalSource(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	item := send(t, a, tt, "compare the rows")
+	a.talkToTask(item.id)
+	a.tasks.selection.Text = "second set of rows"
+	a.tasksUI.draft = "include this too"
+	a.sendTask()
+	change(a, item, func(s *harness.Snapshot) {
+		s.State, s.Reason, s.Ended = harness.Failed, harness.ReasonNetwork, time.Now()
+	})
+	a.continueTask(item.id)
+	if len(*runs) != 1 || len((*runs)[0].said) != 2 || a.tasks.to != item.id {
+		t.Fatal("retried a combined request without its second source")
+	}
+}

@@ -7,6 +7,12 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
+// Only a turn that never started would replay the original words.
+func (item *taskItem) needsTaskSource() bool {
+	s := item.snap
+	return item.missingSource && (s.State == harness.Failed || s.State == harness.Stopped) && !taskBegan(s) && len(s.Words) > 0
+}
+
 // A tool can complete externally before its response arrives. In particular,
 // a failed click or a tool call missing its saved input is not proof that a
 // submission failed. Require new instructions rather than replaying a turn.
@@ -28,6 +34,14 @@ func taskReviewRecovery(translator *i18n.Translator, task *taskViewState, in tas
 		local := *e
 		task.Result = &taskResult{Kind: "mail", Mail: &local.draft, edit: &local}
 		task.Note = strings.TrimSpace(task.Note + " " + translator.T("Your edited draft is still here. The edits were not sent to the task model."))
+	}
+	if in.MissingSource {
+		task.CanContinue = false
+		task.Note = strings.TrimSpace(task.Note + " " + translator.T("Add the files or selected text again and repeat your request."))
+		if task.Problem != nil && task.Problem.Action == taskFixContinue {
+			task.Problem.Button = translator.T("Add source again")
+		}
+		return
 	}
 	if !taskNeedsReview(s) && in.mailEdit == nil {
 		return

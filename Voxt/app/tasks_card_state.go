@@ -99,6 +99,7 @@ type taskTurnViewState struct {
 }
 
 type taskStateInput struct {
+	MissingSource        bool
 	mailEdit             *taskMailEdit
 	CustomModel          bool
 	HasDraft             bool
