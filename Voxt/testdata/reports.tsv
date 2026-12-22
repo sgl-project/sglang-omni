@@ -131,3 +131,4 @@ report	fix	symptom	level	check
 #5289	#5289	Direct sends duplicate the conversation on the Tasks page	L	TestTaskListDirectSend
 #5289	#5289	Sending a voice follow-up after refusing an automatically opened approval hides Stop	L	TestTaskCardVoiceAfterRefusal
 #5474	#5476	Ending a meeting while its pause is still stopping the tracks fails with "meeting: not found" and leaves it paused	L	TestPauseAndFinishEndTheMergedStreamOnce
+#5473	#5478	Diff misses a link pointed at another target of the same length within one clock tick	L	TestDiff
