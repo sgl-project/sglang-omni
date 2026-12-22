@@ -162,6 +162,29 @@ def test_click_beside_a_named_link_snaps_onto_it(
     run_script(monkeypatch, ["click 80 30 Pricing link\n", "done"], check)
 
 
+def test_typing_replaces_and_appending_extends_the_field() -> None:
+    async def run() -> list[str]:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page()
+            await page.set_content("<textarea>one\ntwo</textarea>")
+            runner = Executor("", "local", Tabs([page]), None, None)
+            values = []
+            for action in ("append", "type"):
+                await page.evaluate(
+                    "()=>{const t=document.querySelector('textarea');t.focus();t.setSelectionRange(0,0)}"
+                )
+                await runner.execute({"action": action, "text": "!"})
+                values.append(await page.input_value("textarea"))
+            await browser.close()
+            return values
+
+    assert asyncio.run(run()) == ["one\ntwo!", "!"]
+
+
 def test_grid_sentence_is_replaceable() -> None:
     # The Claude prompt and bench/sts_steps.py swap this sentence for pixels; a reworded prompt would silently keep the grid.
     assert executor.GRID_COORDS in executor.SYSTEM_PROMPT
