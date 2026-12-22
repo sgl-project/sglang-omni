@@ -290,7 +290,7 @@ class ModelRunner(Generic[RequestDataInput]):
         *,
         realloc_on_grow: bool,
     ) -> torch.Tensor:
-        """Return one of two pinned host buffers, alternating slot each call.
+        """Alternate between two host buffers, pinned when the platform supports it.
 
         realloc_on_grow reallocates (and resets the slot) when the request
         outgrows the buffer or changes dtype; otherwise the pair is allocated
@@ -307,8 +307,9 @@ class ModelRunner(Generic[RequestDataInput]):
         else:
             pass
         if need_alloc:
+            pin_memory = is_pin_memory_available()
             bufs = [
-                torch.empty(shape, dtype=dtype, device="cpu", pin_memory=True)
+                torch.empty(shape, dtype=dtype, device="cpu", pin_memory=pin_memory)
                 for _ in range(2)
             ]
             setattr(self, bufs_attr, bufs)
