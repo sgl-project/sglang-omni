@@ -149,3 +149,35 @@ def test_a_page_that_answers_keeps_its_own_requests(
             assert await page.title() == "saved"
 
     asyncio.run(run())
+
+
+def test_a_stop_that_comes_too_late_is_not_sent_to_the_next_page() -> None:
+    sent: list[str] = []
+
+    class Session:
+        async def send(self, command: str) -> None:
+            sent.append(f"{command} on {page.url}")
+
+        async def detach(self) -> None:
+            sent.append("detached")
+
+    async def attach(page) -> Session:
+        # The browser is slow to answer, so the stop is ready only after stop_loading has given up.
+        await asyncio.sleep(0.4)
+        return Session()
+
+    async def never(script: str) -> None:
+        await asyncio.sleep(5)
+
+    page = AsyncMock(url="old", evaluate=never)
+    page.context.new_cdp_session = attach
+
+    async def scenario() -> None:
+        runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+        await runner.stop_loading()
+        # The next request opens another page.
+        page.url = "next"
+        await asyncio.sleep(0.3)
+
+    asyncio.run(scenario())
+    assert sent == ["detached"]

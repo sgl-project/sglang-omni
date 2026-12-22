@@ -722,16 +722,23 @@ class Executor:
         except PlaywrightError:
             return
 
+        late = False
+
         async def send() -> None:
             session = await page.context.new_cdp_session(page)
             try:
-                await session.send("Page.stopLoading")
+                # By now the next request may be opening a page, and the stop would cancel that.
+                if not late:
+                    await session.send("Page.stopLoading")
+                else:
+                    pass
             finally:
                 await session.detach()
 
-        await asyncio.wait(
-            [asyncio.gather(send(), return_exceptions=True)], timeout=0.25
-        )
+        sending = asyncio.ensure_future(send())
+        sending.add_done_callback(lambda done: done.cancelled() or done.exception())
+        await asyncio.wait([sending], timeout=0.25)
+        late = True
 
     async def screenshot(self) -> bytes:
         if MACOS:
