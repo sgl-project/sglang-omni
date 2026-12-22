@@ -20,6 +20,8 @@ from sglang_omni.models.irodori_tts.attention import (
 )
 from sglang_omni.models.irodori_tts.encoders import bucket
 from sglang_omni.models.irodori_tts.model import IrodoriModel
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import DeviceGraphPool, ReplayableGraph
 
 # note (XXXXRT666): rectified flow sampling starts just below t = 1, as in training; MeanFlow starts at 1
 RECTIFIED_FLOW_START = 0.999
@@ -57,6 +59,8 @@ GRAPH_ROW_BUCKETS = (1, 2, 4, 8, 16, 32, 64, 128)
 GRAPH_FRAME_BUCKETS = (128, 256, 512, 1024, 1500, 2048)
 GRAPH_WIDTH_BUCKETS = (256, 512, 1024, 2048, 4096)
 GRAPH_CACHE_ENTRIES = 128
+# note (siju-samuel): on an XPU B60 a replayed step took 0.28 to 0.60 of an eager one up to 256 packed tokens, 0.91 at 384 and 1.03 to 1.68 from 512, where padding sends attention to its masked fallback
+XPU_GRAPH_MAX_TOKENS = 256
 INITIAL_CONDITION_TOKENS_PER_REQUEST = 256
 INITIAL_FRAME_TOKENS_PER_REQUEST = 512
 MIN_CONDITION_CAPACITY = 16
@@ -154,13 +158,39 @@ class StepLayout:
     steps_left: int
     graph_key: GraphKey | None = None
     steps_taken: int = 0
-    graph: torch.cuda.CUDAGraph | None = None
+    graph: ReplayableGraph | None = None
+    combine_index: torch.Tensor | None = None
 
 
 @dataclass(kw_only=True)
 class FinishedRequest:
     request: FlowRequest
     latents: torch.Tensor
+
+
+def branch_combine_index(
+    rows: list[tuple[int, tuple[bool, ...], float]],
+    row_frames: np.ndarray,
+    query_starts: np.ndarray,
+    request_count: int,
+    token_count: int,
+) -> np.ndarray:
+    """Tokens summed into each packed token's slot, (1 + len(BRANCH_SEGMENTS), token_count): a conditioned frame's own token first, then its branch rows in packing order; token_count stands for nothing, so branch and padding tokens add zero."""
+    frames = int(query_starts[request_count])
+    combine = np.full(
+        (len(BRANCH_SEGMENTS) + 1, token_count), token_count, dtype=np.int64
+    )
+    combine[0, :frames] = np.arange(frames)
+    filled = np.ones(request_count, dtype=np.int64)
+    for row in range(request_count, len(rows)):
+        index = rows[row][0]
+        start = int(query_starts[index])
+        count = int(row_frames[row])
+        combine[filled[index], start : start + count] = query_starts[row] + np.arange(
+            count
+        )
+        filled[index] += 1
+    return combine
 
 
 def condition_offsets(request: FlowRequest, allowed: tuple[bool, ...]) -> np.ndarray:
@@ -192,8 +222,8 @@ class FlowBatcher:
     frame_capacity: int = 0
     free_spans: list[tuple[int, int]] = field(default_factory=list)
     layer_offsets: torch.Tensor | None = None
-    capture_stream: torch.cuda.Stream | None = None
-    graph_pool: tuple[int, int] | None = None
+    capture_stream: torch.Stream | None = None
+    graph_pool: DeviceGraphPool | None = None
     captures: OrderedDict[GraphKey, StepLayout] = field(default_factory=OrderedDict)
 
     def __post_init__(self) -> None:
@@ -435,7 +465,11 @@ class FlowBatcher:
     def resolve_graph_key(
         self, valid_tokens: int, row_count: int, max_frames: int, max_page_count: int
     ) -> GraphKey | None:
-        if self.device.type != "cuda" or valid_tokens > self.graph_max_row_frames:
+        if self.device.type == "xpu":
+            max_tokens = min(self.graph_max_row_frames, XPU_GRAPH_MAX_TOKENS)
+        else:
+            max_tokens = self.graph_max_row_frames
+        if self.device.type not in ("cuda", "xpu") or valid_tokens > max_tokens:
             return None
         else:
             token_bucket = bucket(valid_tokens, GRAPH_TOKEN_BUCKETS)
@@ -502,6 +536,15 @@ class FlowBatcher:
             table=self.table,
             steps_left=steps_left,
             graph_key=graph_key,
+            combine_index=(
+                torch.empty(
+                    (len(BRANCH_SEGMENTS) + 1, token_count),
+                    dtype=torch.long,
+                    device=self.device,
+                )
+                if self.device.type == "xpu"
+                else None
+            ),
         )
 
     def prepare_layout(
@@ -699,6 +742,17 @@ class FlowBatcher:
             + torch.where(is_condition[None], self.layer_offsets, 0)
         )
         layout.token_weight.copy_(row_weights_device[layout.context.token_rows.long()])
+        if layout.combine_index is not None:
+            layout.combine_index.copy_(
+                self.device_tensor(
+                    branch_combine_index(
+                        rows, row_frames, query_starts_host, len(requests), token_count
+                    ),
+                    torch.long,
+                )
+            )
+        else:
+            pass
         metadata = build_scheduler_metadata(
             layout.context, heads, head_dim, self.key_pool.dtype
         )
@@ -804,9 +858,7 @@ class FlowBatcher:
             self.step_layout(layout)
         layout.steps_taken += 1
 
-    def capture_and_store(
-        self, key: GraphKey, layout: StepLayout
-    ) -> torch.cuda.CUDAGraph:
+    def capture_and_store(self, key: GraphKey, layout: StepLayout) -> ReplayableGraph:
         """Keep a capture for later layouts of its key, dropping the least recently used entry past GRAPH_CACHE_ENTRIES."""
         layout.graph = self.capture(layout)
         self.captures[key] = layout
@@ -815,26 +867,27 @@ class FlowBatcher:
             self.captures.popitem(last=False)
         return layout.graph
 
-    def capture(self, layout: StepLayout) -> torch.cuda.CUDAGraph:
+    def capture(self, layout: StepLayout) -> ReplayableGraph:
         """Capture one packed step on a side stream; torch.cuda.graph would synchronize and empty the allocator cache on every capture."""
+        backend = torch.get_device_module(self.device)
         if self.capture_stream is None:
-            self.capture_stream = torch.cuda.Stream(device=self.device)
+            self.capture_stream = backend.Stream(device=self.device)
         else:
             pass
         if self.graph_pool is None or not self.captures:
-            self.graph_pool = torch.cuda.graph_pool_handle()
+            self.graph_pool = backend.graph_pool_handle()
         else:
             pass
-        graph = torch.cuda.CUDAGraph()
-        self.capture_stream.wait_stream(torch.cuda.current_stream(self.device))
-        with torch.cuda.stream(self.capture_stream):
-            # note (XXXXRT666): captures share one memory pool; a step keeps nothing it allocates, and steps replay one at a time on one stream
-            graph.capture_begin(pool=self.graph_pool, capture_error_mode="thread_local")
-            try:
-                self.step_layout(layout)
-            finally:
-                graph.capture_end()
-        torch.cuda.current_stream(self.device).wait_stream(self.capture_stream)
+        self.capture_stream.wait_stream(backend.current_stream(self.device))
+        # note (XXXXRT666): captures share one memory pool; a step keeps nothing it allocates, and steps replay one at a time on one stream
+        with current_platform.get_device_graph_backend(self.device).capture(
+            pool=self.graph_pool,
+            stream=self.capture_stream,
+            thread_local_errors=True,
+            reclaim_memory=False,
+        ) as graph:
+            self.step_layout(layout)
+        backend.current_stream(self.device).wait_stream(self.capture_stream)
         return graph
 
     def step_layout(self, layout: StepLayout) -> None:
@@ -844,7 +897,13 @@ class FlowBatcher:
         velocity = self.model.velocity(
             flat_slots[layout.token_slot], modulation, layout.context
         )
-        flat_slots.index_add_(
-            0, layout.token_slot, velocity * layout.token_weight[:, None]
-        )
+        weighted = velocity * layout.token_weight[:, None]
+        if layout.combine_index is None:
+            flat_slots.index_add_(0, layout.token_slot, weighted)
+        else:
+            # note (siju-samuel): XPU's index_add_ adds the CFG branch rows of a frame in a different order every run; summing them in a fixed order first keeps a seed reproducible
+            padded = torch.cat((weighted, weighted.new_zeros(1, weighted.shape[1])))
+            flat_slots.index_add_(
+                0, layout.token_slot, padded[layout.combine_index].sum(0)
+            )
         layout.table_index.add_(layout.table_step)

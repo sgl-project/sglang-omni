@@ -14,6 +14,7 @@ from sglang_omni.platforms.interface import JointRopeInplaceKernel, OmniPlatform
 logger = logging.getLogger(__name__)
 
 XPU_JOINT_ROTARY_DIMENSIONS = (64, 80, 96, 128, 256, 512)
+XPU_DEFAULT_STREAM_PRIORITY = 0
 
 if TYPE_CHECKING:
     from sglang.srt.configs.model_config import ModelConfig
@@ -123,6 +124,10 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
         # Note (siju): a host read inside a capture raises on XPU, which is what
         # the Mimi encoder's mask helper does.
         return False
+
+    def get_stream_priority(self, requested_priority: int) -> int:
+        # oneDNN ops segfault on a priority -1 stream and raise on a priority 1 stream.
+        return XPU_DEFAULT_STREAM_PRIORITY
 
     def apply_model_worker_backend_policy(
         self,

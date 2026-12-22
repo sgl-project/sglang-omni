@@ -28,7 +28,6 @@ from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
 )
 from sglang_omni.models.minicpm_o.native_stages import SpeechHooks
-from sglang_omni.platforms.device_graph import npu_graph_capture_stream, torch_npu
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.session import (
     SessionAppend,
@@ -617,40 +616,3 @@ def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_rep
     assert chunks[4].payload["pcm"] == fresh_chunks[0].payload["pcm"]
     assert [chunk.payload["delegates"] for chunk in chunks[:4]] == [[]] * 4
     assert chunks[4].payload["delegates"] == ["weather in Nanjing"]
-
-
-def test_default_flow_capture_uses_backend_stream() -> None:
-    with npu_graph_capture_stream(torch.device("cuda"), None) as stream:
-        assert stream is None
-
-
-@pytest.mark.accelerator
-def test_npu_flow_capture_stream_scope() -> None:
-    if torch_npu is None or not torch.npu.is_available():
-        pytest.skip("Requires Ascend")
-    else:
-        pass
-    device = torch.device("npu", torch.npu.current_device())
-    caller = torch.npu.current_stream(device)
-    limits = torch.npu.get_stream_limit(caller)
-    cores = limits["vector_core_num"]
-    if cores < 2:
-        pytest.skip("Requires at least two vector cores")
-    else:
-        pass
-    vector_cores = cores // 2
-    with npu_graph_capture_stream(device, vector_cores) as stream:
-        assert stream is not None
-        assert torch.npu.get_stream_limit(stream) == {
-            **limits,
-            "vector_core_num": vector_cores,
-        }
-        assert torch.npu.get_stream_limit(caller) == limits
-    assert torch.npu.get_stream_limit(stream) == limits
-    with pytest.raises(RuntimeError, match="capture aborted"):
-        with npu_graph_capture_stream(device, vector_cores) as interrupted:
-            raise RuntimeError("capture aborted")
-    assert torch.npu.get_stream_limit(interrupted) == limits
-    with pytest.raises(ValueError, match="vector core limit"):
-        with npu_graph_capture_stream(device, cores + 1):
-            pytest.fail("Invalid vector limit entered capture")

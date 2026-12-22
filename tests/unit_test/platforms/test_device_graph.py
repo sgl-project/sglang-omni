@@ -24,6 +24,7 @@ from sglang_omni.platforms.device_graph import (
     XpuDeviceGraphBackend,
     batch_capture,
     freeze_gc_for_capture,
+    npu_graph_capture_stream,
 )
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from tests.unit_test.fixtures.accelerator import require_device_streams
@@ -151,6 +152,43 @@ def test_npu_backend_records_into_an_npu_graph(
     assert module.calls == [expected]
     assert seen_internal_format == [False]
     assert module.config.allow_internal_format is initial_internal_format
+
+
+def test_default_graph_capture_uses_backend_stream() -> None:
+    with npu_graph_capture_stream(torch.device("cuda"), None) as stream:
+        assert stream is None
+
+
+@pytest.mark.accelerator
+def test_npu_graph_capture_stream_scope() -> None:
+    if device_graph_module.torch_npu is None or not torch.npu.is_available():
+        pytest.skip("Requires Ascend")
+    else:
+        pass
+    device = torch.device("npu", torch.npu.current_device())
+    caller = torch.npu.current_stream(device)
+    limits = torch.npu.get_stream_limit(caller)
+    cores = limits["vector_core_num"]
+    if cores < 2:
+        pytest.skip("Requires at least two vector cores")
+    else:
+        pass
+    vector_cores = cores // 2
+    with npu_graph_capture_stream(device, vector_cores) as stream:
+        assert stream is not None
+        assert torch.npu.get_stream_limit(stream) == {
+            **limits,
+            "vector_core_num": vector_cores,
+        }
+        assert torch.npu.get_stream_limit(caller) == limits
+    assert torch.npu.get_stream_limit(stream) == limits
+    with pytest.raises(RuntimeError, match="capture aborted"):
+        with npu_graph_capture_stream(device, vector_cores) as interrupted:
+            raise RuntimeError("capture aborted")
+    assert torch.npu.get_stream_limit(interrupted) == limits
+    with pytest.raises(ValueError, match="vector core limit"):
+        with npu_graph_capture_stream(device, cores + 1):
+            pytest.fail("Invalid vector limit entered capture")
 
 
 @pytest.mark.parametrize("initial_internal_format", [True, False])
