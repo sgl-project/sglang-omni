@@ -65,7 +65,7 @@ var taskMarkdownURL = regexp.MustCompile(`^\[([^\]\n]+)\]\((https?://[^\s]+)\)$`
 
 func taskPreview(u *url.URL, raw, title, summary string) *taskSourcePreview {
 	p := &taskSourcePreview{Host: u.Host, Path: u.EscapedPath(), Title: title, Summary: summary, URL: raw}
-	if id := taskYouTubeID(u); id != "" {
+	if id := taskVideoID(u); id != "" {
 		p.VideoID = id
 		p.Path = ""
 		if p.Title == "" {

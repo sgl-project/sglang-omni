@@ -38,7 +38,7 @@ func taskAnswerWithVideo(s harness.Snapshot) taskAnswerViewState {
 		if args.Action != "read" {
 			continue
 		}
-		video := taskYouTubeID(taskSourceURL(args.URL))
+		video := taskVideoID(taskSourceURL(args.URL))
 		if video == "" || id != "" && id != video {
 			return a
 		}
@@ -50,7 +50,7 @@ func taskAnswerWithVideo(s harness.Snapshot) taskAnswerViewState {
 		links := taskVideoAddress.FindAllString(strings.Join(s.Words, " "), 2)
 		if len(links) == 1 {
 			raw = links[0]
-			id = taskYouTubeID(taskSourceURL(raw))
+			id = taskVideoID(taskSourceURL(raw))
 		}
 	}
 	if id == "" {
@@ -75,14 +75,19 @@ func readVideoCover(s harness.Snapshot) string {
 			continue
 		}
 		args := stepArgs(step)
-		if args.Action == "read" && taskYouTubeID(taskSourceURL(args.URL)) == id {
+		if args.Action == "read" && taskVideoID(taskSourceURL(args.URL)) == id {
 			return id
 		}
 	}
 	return ""
 }
 
-type taskCover struct{ image *taskCoverBitmap }
+type taskCover struct {
+	image *taskCoverBitmap
+	title string
+}
+
+func (a *app) taskVideoTitle(id string) string { return a.covers[id].title }
 
 func (a *app) taskVideoCover(id string) (*taskCoverBitmap, bool) {
 	cover, ok := a.covers[id]
@@ -92,7 +97,7 @@ func (a *app) taskVideoCover(id string) (*taskCoverBitmap, bool) {
 // Loading is explicit. The thumbnail service receives only a validated video
 // ID, never the query string, session cookies or the words of the task.
 func (a *app) loadTaskVideoCover(id string) {
-	if !taskVideoIDPattern.MatchString(id) {
+	if taskVideoSite(id) == "" {
 		return
 	}
 	if _, ok := a.covers[id]; ok {
@@ -115,13 +120,13 @@ func (a *app) loadTaskVideoCover(id string) {
 	a.covers[id] = taskCover{}
 	client := a.networkFor(a.prefs).Client
 	a.async(func() {
-		bitmap := fetchTaskCover(client.Transport, id)
+		cover := fetchTaskCover(client.Transport, id)
 		a.post(func() {
-			if bitmap == nil {
+			if cover.image == nil {
 				delete(a.covers, id)
 				a.toast(i18n.T("Could not load the video thumbnail. You can still open the link."))
 			} else {
-				a.covers[id] = taskCover{image: bitmap}
+				a.covers[id] = cover
 			}
 			if w := a.panel.win.w; w != nil {
 				w.Invalidate()
@@ -130,39 +135,46 @@ func (a *app) loadTaskVideoCover(id string) {
 	})
 }
 
-func fetchTaskCover(transport http.RoundTripper, id string) *taskCoverBitmap {
-	if !taskVideoIDPattern.MatchString(id) {
-		return nil
+func fetchTaskCover(transport http.RoundTripper, id string) taskCover {
+	if taskVideoSite(id) == "" {
+		return taskCover{}
 	}
 	client := http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://i.ytimg.com/vi/"+id+"/mqdefault.jpg", nil)
+	address, title := "https://i.ytimg.com/vi/"+id+"/mqdefault.jpg", ""
+	if taskVideoSite(id) == "Bilibili" {
+		address, title = taskBiliMetadata(ctx, &client, id)
+		if address == "" {
+			return taskCover{}
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return nil
+		return taskCover{}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil
+		return taskCover{}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil
+		return taskCover{}
 	}
 	const limit = 512 << 10
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || len(data) > limit {
-		return nil
+		return taskCover{}
 	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width > 640 || cfg.Height > 480 {
-		return nil
+		return taskCover{}
 	}
 	img, err := jpeg.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil
+		return taskCover{}
 	}
-	return newTaskCoverBitmap(img)
+	return taskCover{image: newTaskCoverBitmap(img), title: title}
 }
 
 func (a *app) prefetchTaskCover(item *taskItem, snap harness.Snapshot) {

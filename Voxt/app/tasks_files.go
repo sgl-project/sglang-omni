@@ -114,6 +114,14 @@ func (a *app) taskFolderChanged(item *taskItem) {
 				return
 			}
 			item.files, item.undo, item.executables = files, undo, runs
+			if !item.private {
+				for _, file := range files[:min(taskFilesMax, len(files))] {
+					path := cmp.Or(file.To, file.Path)
+					if file.Kind != "deleted" && taskLocalVideo(path) && runs[path] == nil {
+						a.loadTaskLocalCover(item.id, path)
+					}
+				}
+			}
 			// A snapshot compares metadata inside this folder only. Never
 			// infer a successful or failed write from the answer or tool name.
 			item.noDiff = len(files) == 0 && taskGives(item.snap) &&

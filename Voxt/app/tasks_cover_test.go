@@ -42,7 +42,7 @@ func TestTaskVideoCoverNetwork(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(buf.Bytes()))}, nil
 	})
-	if fetchTaskCover(tr, "../unsafe") != nil || fetchTaskCover(tr, "jNQXAC9IVRw") == nil || calls != 1 {
+	if fetchTaskCover(tr, "../unsafe").image != nil || fetchTaskCover(tr, "jNQXAC9IVRw").image == nil || calls != 1 {
 		t.Fatal("unexpected thumbnail request")
 	}
 }

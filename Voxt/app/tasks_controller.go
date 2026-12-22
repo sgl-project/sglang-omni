@@ -117,6 +117,7 @@ func (item *taskItem) title() string {
 }
 
 type tasksState struct {
+	localCovers   map[taskLocalCoverKey]taskCover
 	covers        map[string]taskCover
 	computerSetup taskComputerSetup
 

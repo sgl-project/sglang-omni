@@ -13,6 +13,9 @@ import (
 
 // tasksActions is what the page and the task panel can do.
 type tasksActions interface {
+	taskVideoTitle(string) string
+	taskLocalCover(id, path string) (*taskCoverBitmap, bool)
+	loadTaskLocalCover(id, path string)
 	taskVideoCover(string) (*ui.Bitmap, bool)
 	loadTaskVideoCover(string)
 	// The draft.

@@ -25,6 +25,7 @@ const (
 )
 
 type taskViewState struct {
+	videos   map[string]string
 	HasDraft bool   `json:"has_draft,omitempty"`
 	ID       string `json:"id"`
 	// Title is what the user asked first; Turns are the earlier turns,
@@ -168,6 +169,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	addTaskProgress(translator, &task, in)
 	if !task.Running {
 		task.Files = in.Files
+		task.videos = taskLocalPaths(in.Dir, in.Home, in.Files)
 		task.executables, task.launching = in.Executables, in.Launching
 		task.Undo, task.UndoMessage, task.SavedFile = in.Undo.files, in.Undo.message, in.Undo.saved
 		task.HasVersions = s.HasVersions

@@ -2,6 +2,7 @@ package main
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -138,12 +139,12 @@ func taskSourceRows(c *ui.Context, links []*taskSourcePreview, actions tasksActi
 			}
 			row.Children(func() {
 				if p.VideoID != "" {
-					taskVideoThumbnail(c.Key("thumb"), p.VideoID, actions, k, true)
+					taskWebVideoThumbnail(c.Key("thumb"), p.VideoID, actions, k, true)
 				} else {
 					ui.Text(c, strconv.Itoa(i+1)).FontSize(12).TextColor(k.Text2).Width(23).Shrink(0)
 				}
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					ui.Text(c, taskSourceTitle(p)).FontSize(14).FontWeight(600).TextColor(k.Text).MinWidth(0)
+					ui.Text(c, taskSourceTitle(p, actions)).FontSize(14).FontWeight(600).TextColor(k.Text).MinWidth(0)
 					if p.Summary != "" {
 						ui.Text(c, p.Summary).FontSize(13).TextColor(k.Text2)
 					}
@@ -161,8 +162,14 @@ func taskSourceRows(c *ui.Context, links []*taskSourcePreview, actions tasksActi
 	})
 }
 
-func taskSourceTitle(p *taskSourcePreview) string {
+func taskSourceTitle(p *taskSourcePreview, actions tasksActions) string {
 	if p.VideoID != "" && p.Title == p.VideoID {
+		if strings.HasPrefix(p.VideoID, "bilibili:") {
+			if title := actions.taskVideoTitle(p.VideoID); title != "" {
+				return title
+			}
+			return i18n.T("Bilibili video") + " · " + strings.TrimPrefix(p.VideoID, "bilibili:")
+		}
 		return i18n.T("YouTube video") + " · " + p.VideoID
 	}
 	return p.Title
@@ -173,9 +180,13 @@ type taskCoverBitmap = ui.Bitmap
 var newTaskCoverBitmap = ui.NewBitmap
 
 // The cache lookup is memory-only. Only the dedicated button contacts
-// YouTube. Selecting the rest of the card opens the original link.
-func taskVideoThumbnail(c *ui.Context, id string, actions tasksActions, k *tokens, compact bool) {
+// the video host. Selecting the rest of the card opens the original link.
+func taskWebVideoThumbnail(c *ui.Context, id string, actions tasksActions, k *tokens, compact bool) {
 	bitmap, _ := actions.taskVideoCover(id)
+	taskVideoFace(c, bitmap, k, compact)
+}
+
+func taskVideoFace(c *ui.Context, bitmap *taskCoverBitmap, k *tokens, compact bool) {
 	face := ui.Box(c).Background(k.NavSelected).Radius(8).Center().Shrink(0)
 	size := float32(28)
 	if compact {
@@ -205,9 +216,9 @@ func taskVideoCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k 
 		card.Background(k.Hover).Border(1, k.Accent)
 	}
 	card.Children(func() {
-		taskVideoThumbnail(c.Key("thumb"), p.VideoID, actions, k, width > 0 && width < 300)
+		taskWebVideoThumbnail(c.Key("thumb"), p.VideoID, actions, k, width > 0 && width < 300)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text(c, taskSourceTitle(p)).FontSize(14).FontWeight(600).TextColor(k.Text).MinWidth(0)
+			ui.Text(c, taskSourceTitle(p, actions)).FontSize(14).FontWeight(600).TextColor(k.Text).MinWidth(0)
 			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 				ui.Text(c, p.URL).FontSize(12).TextColor(k.Text2).MinWidth(0).Grow(1).SingleLine().Ellipsis("…").Tooltip(p.URL)
 				taskCopyLink(c, p.URL, actions)
@@ -249,7 +260,7 @@ func taskSourceCard(c *ui.Context, p *taskSourcePreview, actions tasksActions, k
 			if p.Reference != "" && width == 0 {
 				ui.Text(c, p.Reference).FontSize(13).FontWeight(600).TextColor(k.AccentInk)
 			}
-			title := ui.Text(c, taskSourceTitle(p)).FontSize(16).FontWeight(600).TextColor(k.Text).MinWidth(0)
+			title := ui.Text(c, taskSourceTitle(p, actions)).FontSize(16).FontWeight(600).TextColor(k.Text).MinWidth(0)
 			if width > 0 {
 				title.FontSize(15)
 			}

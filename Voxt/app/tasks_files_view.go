@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -29,7 +30,35 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 				path := cmp.Or(file.To, file.Path)
 				target := task.executables[path]
 
+				video := file.Kind != "deleted" && target == nil && task.videos[path] != ""
+				if video {
+					row.Radius(12).Padding(9).Border(1, k.Line).Background(k.Subtle).Gap(10).AlignItems(ui.Center)
+				}
 				row.Children(func() {
+					if video {
+						bitmap, loading := actions.taskLocalCover(task.ID, path)
+						taskVideoFace(c.Key("thumb"), bitmap, k, false)
+						ui.Column(c).MinWidth(0).Grow(1).Gap(4).Children(func() {
+							name := path[strings.LastIndex(path, "/")+1:]
+							ui.Text(c, name).FontSize(14).FontWeight(600).TextColor(k.Text).SingleLine().Ellipsis("…").MinWidth(0)
+							ui.Text(c, task.videos[path]).FontSize(12).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(task.videos[path])
+							ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
+								ui.Text(c, taskFileKind(file.Kind)).FontSize(11).TextColor(k.Text2)
+								if bitmap == nil {
+									if loading {
+										ui.Text(c, i18n.T("Loading thumbnail…")).FontSize(11).TextColor(k.Text2)
+									} else if ghostButton(c.Key("thumb-load"), i18n.T("Load thumbnail")).Clicked() {
+										actions.loadTaskLocalCover(task.ID, path)
+									}
+								}
+							})
+						})
+						if iconButtonSized(c.Key("copy-video"), icons.Copy, i18n.T("Copy path"), 26, 15).Clicked() {
+							actions.copyTaskFilePath(task.ID, path, false)
+						}
+						return
+					}
+
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 						ui.Icon(c, icons.Notes.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
 						name := file.Path
