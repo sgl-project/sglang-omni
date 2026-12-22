@@ -373,3 +373,24 @@ def test_stereo_only_batch_emits_the_same_samples_as_a_mixed_batch():
         strict=True,
     ):
         assert np.array_equal(only_unit, mixed_unit)
+
+
+def test_priming_only_batch_does_not_reuse_the_shared_input_slot(hooks, monkeypatch):
+    """A priming-only batch skips D2H sync, so it must not reuse frame_input_slots that the next batch overwrites."""
+    ingest, generate = hooks
+    session = Session(ingest, generate, "a", {})
+    silence = bytes(FRAME_SAMPLES * 2)
+    step = generate.engine.step
+    reused_shared_slot: list[bool] = []
+    shared_storage = generate.frame_input_slots.untyped_storage().data_ptr()
+
+    def record_step(rows: list[int], waveform: torch.Tensor) -> torch.Tensor:
+        reused_shared_slot.append(
+            waveform.untyped_storage().data_ptr() == shared_storage
+        )
+        return step(rows, waveform)
+
+    monkeypatch.setattr(generate.engine, "step", record_step)
+    generate.append_batch([session.ingest_unit(silence)])
+    generate.append_batch([session.ingest_unit(silence)])
+    assert reused_shared_slot == [False, True]

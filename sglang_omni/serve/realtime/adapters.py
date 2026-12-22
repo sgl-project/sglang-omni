@@ -199,7 +199,7 @@ class CoordinatorAdapter(InteractionAdapter):
                         pass
                 elif self.defer_output_conversion:
                     # note (GitWJW): A buffered chunked unit is not committed to the reply until input_done.
-                    output_size_bytes = wire_size(output.payload)
+                    output_size_bytes = wire_size(output.to_dict())
                     if (
                         len(self.deferred_outputs) >= self.limits.max_output_chunks
                         or self.deferred_output_bytes + output_size_bytes

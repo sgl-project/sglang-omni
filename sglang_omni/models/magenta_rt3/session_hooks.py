@@ -311,6 +311,14 @@ class MagentaRT3Hooks(BatchedSessionHooks):
         else:
             pass
         frame_counts = [waveform.shape[0] for waveform in waveforms]
+        # Note (Yucheng Hu): Only batches that emit audio synchronize via D2H before returning; priming-only batches allocate a fresh pinned input so the next batch cannot overwrite an in-flight H2D copy.
+        will_emit_audio = any(
+            frame_count > 0
+            and self.states[append.context.session_identity].frames_stepped
+            + frame_count
+            > 1
+            for append, frame_count in zip(appends, frame_counts, strict=True)
+        )
         frame_outputs: list[list[torch.Tensor]] = [[] for _ in appends]
         for frame in range(max(frame_counts)):
             positions = [
@@ -318,7 +326,7 @@ class MagentaRT3Hooks(BatchedSessionHooks):
                 for position, frame_count in enumerate(frame_counts)
                 if frame_count > frame
             ]
-            if frame < self.frame_input_slots.shape[0]:
+            if will_emit_audio and frame < self.frame_input_slots.shape[0]:
                 frame_input = self.frame_input_slots[frame, : len(positions)]
                 for index, position in enumerate(positions):
                     frame_input[index].copy_(waveforms[position][frame])
