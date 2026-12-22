@@ -353,6 +353,10 @@ func (host *meetingDemoHost) regenerateMeetingSummary(id string) {
 }
 func (host *meetingDemoHost) openMeetingLanguageModels() { host.record("openMeetingLanguageModels") }
 func (host *meetingDemoHost) openMeetingSpeechModels()   { host.record("openMeetingSpeechModels") }
+func (host *meetingDemoHost) openMeetingDictionary() {
+	host.overlayUI.menu = meetingMenuNone
+	host.record("openMeetingDictionary")
+}
 func (host *meetingDemoHost) copyMeetingTranscript(id string) {
 	host.record("copyMeetingTranscript %s", id)
 }

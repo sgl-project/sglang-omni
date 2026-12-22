@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -13,7 +14,14 @@ import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
 from gateway import accessibility as ax
-from gateway.macos_input import InputMonitor, click, drag, keypress, scroll
+from gateway.macos_input import (
+    InputMonitor,
+    click,
+    drag,
+    keypress,
+    scroll,
+    type_characters,
+)
 from playwright.async_api import Error as PlaywrightError
 
 APP_IDS = {
@@ -35,6 +43,8 @@ SLOW_KEYS = ("enter", "return", "tab", "escape", "esc")
 # input, so Return opens nothing; a paste goes through its own editing path.
 # How long a cancelled paste keeps its text on the clipboard for a Command+V still in flight.
 PASTE_GRACE_S = 0.5
+# Letters stay out: outside a text field an app takes them as shortcuts. A space would press the focused button.
+ARITHMETIC = re.compile(r"[0-9+\-*/.=()]+")
 PASTE_ONLY_PREFIXES = (
     "com.google.Chrome",
     "com.microsoft.edgemac",
@@ -278,6 +288,9 @@ class DesktopPage:
     async def elements(self, target: Target) -> list[ax.Control]:
         return await asyncio.to_thread(ax.controls, target.pid, target.display)
 
+    def in_place(self, target: Target, control: ax.Control, action: dict) -> bool:
+        return ax.in_place(control, *target.point(action["x"], action["y"]))
+
     def focus(self, target: Target) -> AX.AXUIElementRef | None:
         return ax.focus(target.pid)
 
@@ -324,6 +337,11 @@ class DesktopPage:
         if not pastes_only(target.pid) and ax.insert(element, text):
             return
         before = ax.selection(element)
+        if before is None and ARITHMETIC.fullmatch(text):
+            # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
+            self.check(target)
+            type_characters(text)
+            return
         with ax.Paste(text):
             self.check(target)
             ax.check_input(element)

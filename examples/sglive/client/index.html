@@ -24,7 +24,7 @@
 <div id="stage"><img id="screen" alt=""><canvas id="overlay" width="1280" height="800"></canvas></div></div>
 <div id="side">
   <button id="stop">■ 急停 STOP (Esc)</button>
-  <div><button id="mic">🎤 开始对话</button> <span id="status">未连接</span></div>
+  <div><button id="mic" disabled>🎤 开始对话</button> <span id="status">未连接</span></div>
   <form id="textform"><input id="text" placeholder="或者输入文字指令后回车"></form>
   <div id="confirm"><div id="confirmText"></div><button id="yes">确认</button> <button id="no">取消</button></div>
   <div class="box"><b>任务</b> <span id="task">—</span></div>
@@ -84,8 +84,21 @@ function showMetrics(summary) {
   $("metrics").innerHTML = Object.entries(summary).filter(([, v]) => v).map(([k, v]) => `<tr><td>${k}</td><td>n=${v.n}</td><td>p50 ${v.p50}</td><td>p90 ${v.p90}</td></tr>`).join("");
 }
 
-ws.onclose = () => { $("status").textContent = "连接已关闭"; };
-ws.onopen = () => { $("status").textContent = "已连接"; };
+const mic = $("mic");
+let micStream, micCtx;
+function closeMic() {
+  micStream?.getTracks().forEach(track => track.stop());
+  micCtx?.close();
+  micStream = micCtx = null;
+  mic.disabled = ws.readyState !== WebSocket.OPEN;
+  mic.textContent = "🎤 开始对话";
+}
+// In desktop mode the gateway takes one page at a time and closes the others with code 4001.
+ws.onclose = (e) => {
+  closeMic();
+  $("status").textContent = e.code === 4001 ? "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉" : "连接已关闭";
+};
+ws.onopen = () => { mic.disabled = false; $("status").textContent = "已连接"; };
 ws.onmessage = (message) => {
   const e = JSON.parse(message.data);
   if (e.type === "frame") {
@@ -123,17 +136,35 @@ $("yes").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirm
 $("no").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirmationId, ok: false })); $("confirm").style.display = "none"; };
 $("textform").onsubmit = (e) => { e.preventDefault(); ws.send(JSON.stringify({ type: "text", text: $("text").value })); $("text").value = ""; };
 
-$("mic").onclick = async () => {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-  const ctx = new AudioContext({ sampleRate: 16000 });
-  const node = ctx.createScriptProcessor(2048, 1, 1);
-  node.onaudioprocess = (e) => {
-    const f = e.inputBuffer.getChannelData(0), pcm = new Int16Array(f.length);
-    for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
-    if (ws.readyState === 1) ws.send(pcm.buffer);
-  };
-  ctx.createMediaStreamSource(stream).connect(node); node.connect(ctx.destination);
-  $("mic").disabled = true; $("mic").textContent = "🎤 正在听";
+mic.onclick = async () => {
+  mic.disabled = true;
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+    if (ws.readyState !== WebSocket.OPEN) return closeMic();
+    micCtx = new AudioContext({ sampleRate: 16000 });
+    // The audio thread collects the samples: a ScriptProcessor ran on the page's thread and dropped audio whenever the
+    // computer was busy, which lost whole words.
+    const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
+      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; }
+      process(inputs) {
+        const f = inputs[0][0];
+        if (f) for (let i = 0; i < f.length; i++) {
+          this.buffer[this.filled++] = Math.max(-1, Math.min(1, f[i])) * 32767;
+          if (this.filled === this.buffer.length) { this.port.postMessage(this.buffer.buffer, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
+        }
+        return true;
+      }
+    });`;
+    await micCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], { type: "text/javascript" })));
+    if (ws.readyState !== WebSocket.OPEN) return closeMic();
+    const node = new AudioWorkletNode(micCtx, "mic");
+    node.port.onmessage = (e) => { if (ws.readyState === WebSocket.OPEN) ws.send(e.data); };
+    micCtx.createMediaStreamSource(micStream).connect(node);
+    mic.textContent = "🎤 正在听";
+  } catch {
+    closeMic();
+    if (!mic.disabled) $("status").textContent = "无法启动麦克风，请检查权限后重试";
+  }
 };
 </script>
 </html>
