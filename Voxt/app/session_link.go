@@ -418,7 +418,7 @@ func (a *app) sessionEnded(s session.Snapshot) {
 			}
 		}
 		if !a.taskVoiceCommand(s) {
-			a.taskSpoken(s.Result, s.Selection, s.Target, s.TaskField, a.tasks.heardFor)
+			a.taskSpoken(taskVoiceDraft(s.Raw, s.Result), s.Selection, s.Target, s.TaskField, a.tasks.heardFor)
 		}
 	}
 	if p := s.Problem; p != nil && s.State != session.Cancelled && !(s.Card && s.State == session.Failed) {

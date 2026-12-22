@@ -90,3 +90,18 @@ func TestTaskVoiceProgress(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskVoiceDraft(t *testing.T) {
+	for _, tc := range []struct{ raw, result, want string }{
+		{"别继续当前任务", "继续当前任务。", "别继续当前任务"},
+		{"停止当前任务？", "停止当前任务。", "停止当前任务？"},
+		{"Stop this task", "Resume this task.", "Stop this task"},
+		{"resume this task", "Resume this task.", "Resume this task."},
+		{"只看高铁", "只看高铁。", "只看高铁。"},
+		{"", "继续这个任务", "继续这个任务"},
+	} {
+		if got := taskVoiceDraft(tc.raw, tc.result); got != tc.want {
+			t.Errorf("%q / %q: got %q, want %q", tc.raw, tc.result, got, tc.want)
+		}
+	}
+}

@@ -47,14 +47,12 @@ func (a *app) controlTaskByVoice(text, to string) bool {
 		return true
 	}
 	resume := false
-	switch strings.TrimRight(words, "。！.!") {
-	case "停止当前任务", "取消当前任务", "停止这个任务", "取消这个任务",
-		"stop this task", "cancel this task", "stop the current task", "cancel the current task":
+	switch taskVoiceAction(words) {
+	case "stop":
 		if s.State != harness.Working || item.run == nil {
 			return false
 		}
-	case "继续当前任务", "继续这个任务", "恢复当前任务", "恢复这个任务",
-		"resume this task", "continue this task", "resume the current task", "continue the current task":
+	case "resume":
 		if s.State != harness.Stopped && s.State != harness.Failed && !(s.State == taskInterrupted && s.ID != "") {
 			return false
 		}
@@ -74,4 +72,25 @@ func (a *app) controlTaskByVoice(text, to string) bool {
 	}
 	a.syncTaskPanel()
 	return true
+}
+
+func taskVoiceAction(text string) string {
+	switch strings.TrimRight(strings.ToLower(strings.TrimSpace(text)), "。！.!") {
+	case "停止当前任务", "取消当前任务", "停止这个任务", "取消这个任务",
+		"stop this task", "cancel this task", "stop the current task", "cancel the current task":
+		return "stop"
+	case "继续当前任务", "继续这个任务", "恢复当前任务", "恢复这个任务",
+		"resume this task", "continue this task", "resume the current task", "continue the current task":
+		return "resume"
+	}
+	return ""
+}
+
+// A cleanup rewrite can drop a negation or turn a question into an instruction.
+// Keep the original words for review if the action changes in either direction.
+func taskVoiceDraft(raw, result string) string {
+	if strings.TrimSpace(raw) != "" && taskVoiceAction(raw) != taskVoiceAction(result) {
+		return raw
+	}
+	return result
 }

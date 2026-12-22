@@ -90,6 +90,9 @@ func TestTaskFocusedVoiceCommand(t *testing.T) {
 			a.speak()
 			tap(a, hotkey.Task, self)
 			a.pump("recognized command", func() bool { return a.sess.State.Ended() })
+			if tc.name == "cleanupChangedMeaning" && a.tasksUI.draft != tc.raw {
+				t.Fatalf("cleanup reversed the instruction in the draft: %q", a.tasksUI.draft)
+			}
 			run := (*runs)[0]
 			stopped := len(run.did) > 0 && run.did[len(run.did)-1] == "stop"
 			if stopped != tc.stop || len(run.said) != 1 || (a.tasksUI.draft == "") != tc.stop {
