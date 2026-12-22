@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Self-attention indices Cohere ASR v2 builds at the head of its decode CUDA graphs, and the self-attention plans the host keeps for them."""
+"""Self-attention indices built at the head of decode CUDA graphs and the plans the host keeps for them."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ GRAPH_INDEX_LOG_EVERY_REPLAYS = 50_000
 
 
 class DecodeAttentionWrapper(Protocol):
-    """The FlashInfer decode wrapper state Cohere ASR v2 reads and plans with; the underscored names are FlashInfer's own."""
+    """FlashInfer decode wrapper state used to build attention plans."""
 
     is_cuda_graph_enabled: bool
     _plan_info: list[int] | None
@@ -82,7 +82,7 @@ class HeldSelfAttentionPlan:
     max_tokens: int
 
 
-class CohereAsrV2DecodeGraphIndices:
+class DecodeGraphIndices:
     """Records the self-attention index build into decode graphs and plans that wrapper from host lengths."""
 
     def __init__(
@@ -256,16 +256,16 @@ class CohereAsrV2DecodeGraphIndices:
         self.graph_replays += 1
         if self.graph_replays % GRAPH_INDEX_LOG_EVERY_REPLAYS == 0:
             logger.info(
-                f"Cohere ASR v2 decode graph index builds: {self.graph_replays} "
+                f"Decode graph index builds: {self.graph_replays} "
                 f"replays, {self.reused_plans} kept self-attention plans"
             )
         else:
             pass
 
 
-def install_cohere_asr_v2_decode_graph_indices(
+def install_decode_graph_indices(
     sglang_runner: SGLModelRunner, *, model_name: str
-) -> CohereAsrV2DecodeGraphIndices | None:
+) -> DecodeGraphIndices | None:
     """Make the decode graphs build wrapper 0's indices, before they are captured, where the backend supports it."""
     attn_backend = sglang_runner.attn_backend
     if not isinstance(attn_backend, FlashInferAttnBackend):
@@ -291,7 +291,7 @@ def install_cohere_asr_v2_decode_graph_indices(
         pass
     # The kept plans rely on the CUDA-core decode plan; the tensor-core planner is a prefill plan with other inputs.
     reuse_plans = not attn_backend.decode_use_tensor_cores
-    graph_indices = CohereAsrV2DecodeGraphIndices(
+    graph_indices = DecodeGraphIndices(
         attn_backend, reuse_self_attention_plans=reuse_plans
     )
     wrapped_prep = attn_backend.init_forward_metadata_out_graph
@@ -314,7 +314,6 @@ def install_cohere_asr_v2_decode_graph_indices(
 
     attn_backend.init_forward_metadata_out_graph = init_forward_metadata_out_graph
     sglang_runner.capture_head_hooks.append(graph_indices.capture_head_hook)
-    # Nothing is captured yet: CohereAsrV2GreedyGraphIds logs the first step that takes the graph's greedy tokens after a kept self-attention plan was reused.
     logger.info(
         f"{model_name} decode graph captures add the self-attention index build"
         + (
