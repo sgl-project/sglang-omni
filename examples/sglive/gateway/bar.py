@@ -131,6 +131,10 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         description = f"{'输入' if chinese else 'type'} {action.get('text', '')}"
     elif kind in ("key", "press_key", "enter"):
         description = f"{'按下' if chinese else 'press'} {action.get('key', 'Enter')}"
+    elif kind == "hold":
+        description = (
+            f"{'按住' if chinese else 'hold'} {action['key']} {action['ms']} ms"
+        )
     elif kind == "open_app":
         description = (
             f"{'打开' if chinese else 'open'} {action.get('name', 'application')}"

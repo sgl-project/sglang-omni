@@ -39,7 +39,13 @@ def router_prompt(desktop: bool) -> str:
         "copied exactly, or an empty string.\n"
         "press_key: only when one key press is the whole request and nothing has to be selected or found first: a "
         "new line, undo, save, or a key the user names. Deleting or changing existing text is not a key press.\n"
-        "look: a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
+        "look: "
+        + (
+            ""
+            if desktop
+            else "a key to be kept down rather than pressed once (hold the up arrow, 按住上键), "
+        )
+        + "a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
         "move shouted while a game is on screen (for example 无懈可击, 出杀, 吃桃), and anything that needs the screen: clicking, filling a named field, reading, playing, or dictation when the "
         "cursor is not yet in the right place.\n"
         "ignore: not a request for the {target}: a remark, thanks, agreement, a filler or fragment such as 那个 or 嗯, or speech to someone else. "
@@ -140,9 +146,27 @@ DICTATE = re.compile(
     + r"(?:再|接着|继续)?(?:打字|输入|键入|写上|写下|写一句话?|打一句话?|写[，,:：\s])[，,:：\s]*(.+)$",
     re.DOTALL,
 )
+# "写上明天见，然后保存" and "Type hello and press Enter" ask for a key after the text. The router model types the whole
+# sentence, with its thinking off, so these go straight to the agent that sees the screen.
+TYPE_THEN_ACT = re.compile(
+    POLITE
+    + r"(?:再|接着|继续)?(?:打字|输入|键入|写[，,:：\s]|[写打记加](?:上|下|一?[句个])).+"
+    # A bare 再 or 并 before a send word is often part of the text: 写下请大家修改后再提交
+    + r"(?:(?:[，,。；;\s]|然后|接着)(?:并且?)?再?(?:按(?:一下|下)?)?(?:发送|发出去|提交|保存|存一下|换行|回车|关掉|关闭)"
+    + r"|并且?(?:按(?:一下|下)?)?(?:保存|存一下|换行|回车|关掉|关闭))"
+    + r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$",
+    re.DOTALL,
+)
+ENGLISH_TYPE_THEN_ACT = re.compile(
+    r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+\S.*(?:,|\band|\bthen)\s+"
+    r"(?:(?:press|hit)\s+(?:the\s+)?(?:enter|return|send|submit|save)(?:\s+(?:key|button))?"
+    r"|(?:save|send|submit|close)(?:\s+(?:it|this|(?:the|this)\s+(?:file|document|window|note|message)))?)"
+    r"(?:\s+for\s+me)?[.!\s]*$",
+    re.IGNORECASE | re.ASCII | re.DOTALL,
+)
 # Words that make a dictation's leading skip an instruction rather than part of the text
 INSTRUCTION_WORDS = re.compile(
-    r"打字|输入|写|记|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
+    r"打字|输入|写|记(?!得|录显示)|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
     re.IGNORECASE,
 )
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
@@ -293,6 +317,8 @@ def instant(text: str) -> dict[str, str | int] | None:
             "action": "switch_tab",
             "index": TAB_NUMBERS[match.group(1).lower()],
         }
+    elif TYPE_THEN_ACT.match(phrase) or ENGLISH_TYPE_THEN_ACT.match(phrase):
+        return {"action": "look"}
     elif DESKTOP and (match := DICTATE.match(text.strip())):
         # Only on the desktop, where typing goes to whatever has the cursor; a browser field has to be found first.
         return {"action": "type_text", "text": match.group(1)}

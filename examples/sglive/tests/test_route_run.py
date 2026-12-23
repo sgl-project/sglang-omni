@@ -1,4 +1,4 @@
-"""Unit tests for the router check script (tests/route_run.py)."""
+"""Check how the router and dictation scripts send requests and score replies without a live model."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ for path in (TESTS_DIR.parent, TESTS_DIR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+import dictation_route_run
 import route_run
 from gateway import router
 
@@ -52,6 +53,60 @@ def test_case_sets_are_split_have_english_cases_and_bypass_instant() -> None:
     )
     with pytest.raises(AssertionError, match="hits router.instant"):
         route_run.validate_no_instant_cases({"windows": [instant_case]})
+
+
+def test_dictation_check_sends_every_case_to_the_router(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Instant commands used to count as correct without ever reaching the model."""
+    monkeypatch.delenv("EXECUTOR_BASE_URL", raising=False)
+    monkeypatch.delenv("EXECUTOR_MODEL", raising=False)
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        call = {"function": {"name": "ignore"}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+
+    assert asyncio.run(dictation_route_run.main()) == 1
+    assert len(requests) == len(dictation_route_run.CASES)
+    assert str(requests[0].url) == f"{route_run.DEFAULT_EXECUTOR_URL}/chat/completions"
+    assert json.loads(requests[0].content)["model"] == route_run.DEFAULT_EXECUTOR_MODEL
+
+
+def test_dictation_check_uses_windows_tools_at_the_configured_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Notepad check sent browser tools to a fixed server and rejected open_app."""
+    monkeypatch.setenv("EXECUTOR_BASE_URL", "https://router.example/v1/")
+    monkeypatch.setenv("EXECUTOR_MODEL", "dictation-router")
+    monkeypatch.setenv("EXECUTOR_REASONING", "none")
+    monkeypatch.setenv("VOCABULARY", "Test vocabulary")
+    case = (dictation_route_run.TYPING, "切换到 Chrome", "open_app")
+    monkeypatch.setattr(dictation_route_run, "CASES", [case])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert str(request.url) == "https://router.example/v1/chat/completions"
+        assert payload["model"] == "dictation-router"
+        assert payload["reasoning_effort"] == "none"
+        prompt = payload["messages"][0]["content"]
+        assert "Windows computer" in prompt and "Test vocabulary" in prompt
+        tools = {tool["function"]["name"] for tool in payload["tools"]}
+        assert "open_app" in tools and "switch_tab" not in tools
+        call = {"function": {"name": "open_app", "arguments": {"name": "chrome"}}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    assert asyncio.run(dictation_route_run.main()) == 0
 
 
 def test_matches_expected_checks_action_and_key_arguments() -> None:
@@ -531,6 +586,66 @@ def test_fallback_look_fails_look_cases_and_reports_count(
     else:
         assert "[FAIL]" in joined
         assert "fallback look" in joined
+
+
+@pytest.mark.parametrize(
+    "text,typed",
+    [
+        ("写上明天见，然后保存", None),
+        ("输入你好，再按回车。", None),
+        ("打字今天下雨，然后换行", None),
+        ("帮我写下会议改到三点，保存一下", None),
+        ("写上明天见并保存", None),
+        ("输入密码提示，然后关掉窗口", None),
+        ("写上我到了，再发送", None),
+        ("写上我到了然后再发送", None),
+        ("写上我到了，并提交", None),
+        ("写下请大家修改后再提交", "请大家修改后再提交"),
+        ("写下请大家看完再保存", "请大家看完再保存"),
+        ("写下请大家检查并提交", "请大家检查并提交"),
+        ("写上明天见", "明天见"),
+        ("输入保存", "保存"),
+        ("帮我打字请大家及时保存", "请大家及时保存"),
+        ("写下我先备份，然后保存体力", "我先备份，然后保存体力"),
+        ("打字先洗菜，然后切菜", "先洗菜，然后切菜"),
+    ],
+)
+def test_dictation_that_ends_in_a_command_goes_to_the_agent(
+    monkeypatch: pytest.MonkeyPatch, text: str, typed: str | None
+) -> None:
+    """ "写上明天见，然后保存" typed "明天见，然后保存" and saved nothing."""
+    monkeypatch.setattr(router, "DESKTOP", True)
+    expected = (
+        {"action": "look"} if typed is None else {"action": "type_text", "text": typed}
+    )
+    assert router.instant(text) == expected
+
+
+@pytest.mark.parametrize("desktop", [True, False])
+@pytest.mark.parametrize(
+    ("text", "to_agent"),
+    [
+        ("Type see you tomorrow and save it.", True),
+        ("Please type buy milk and then save.", True),
+        ("Write hello, then press the Enter key.", True),
+        ("Write sounds good and hit send.", True),
+        ("输入 hello 然后换行", True),
+        ("写，明天见，然后保存", True),
+        ("记一句明天放假，然后保存", True),
+        ("Type see you tomorrow.", False),
+        ("Write we should send the invoice and close the deal.", False),
+        ("Type I pressed Enter and nothing happened.", False),
+        ("Please save your receipts and send them to finance.", False),
+        ("Then press Enter to confirm your order.", False),
+        ("记一句发送之前先检查", False),
+    ],
+)
+def test_text_followed_by_a_command_goes_to_the_agent(
+    monkeypatch: pytest.MonkeyPatch, desktop: bool, text: str, to_agent: bool
+) -> None:
+    """The router model typed "see you tomorrow and save it" and saved nothing."""
+    monkeypatch.setattr(router, "DESKTOP", desktop)
+    assert router.instant(text) == ({"action": "look"} if to_agent else None)
 
 
 @pytest.mark.parametrize(
