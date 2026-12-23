@@ -1460,16 +1460,6 @@ class Gateway:
         else:
             is_speech = rms >= VAD_RMS
         self.cancel_pending = self.cancel_pending and not is_speech
-        if self.front:
-            await self.front_send(
-                {
-                    "type": "input_audio_buffer.append",
-                    "audio": base64.b64encode(pcm).decode(),
-                    "sglang": {"seq": self.front_seq},
-                }
-            )
-            self.front_seq += 1
-        self.mic_ms += seconds * 1000
         if VAD_TRACE:
             trace(f"rms {rms:.0f}")
         if is_speech:
@@ -1549,6 +1539,17 @@ class Gateway:
                         self.pending = None
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
+
+        if self.front:
+            await self.front_send(
+                {
+                    "type": "input_audio_buffer.append",
+                    "audio": base64.b64encode(pcm).decode(),
+                    "sglang": {"seq": self.front_seq},
+                }
+            )
+            self.front_seq += 1
+        self.mic_ms += seconds * 1000
 
     async def front_send(self, event: dict) -> None:
         try:

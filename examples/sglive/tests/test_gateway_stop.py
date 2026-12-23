@@ -319,6 +319,77 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertFalse(self.started.is_set())
 
+    async def test_speech_holds_executor_while_front_audio_send_is_blocked(
+        self,
+    ) -> None:
+        """A blocked voice-front send left the executor free to take another action."""
+        gateway = self.gateway
+        gateway.executor = server.Executor(
+            "", "local", gateway.tabs, AsyncMock(), AsyncMock()
+        )
+        gateway.executor.may_act.set()
+        gateway.front = AsyncMock()
+        send_started = asyncio.Event()
+        allow_send = asyncio.Event()
+
+        async def send(message: str) -> None:
+            send_started.set()
+            await allow_send.wait()
+
+        gateway.front.send.side_effect = send
+        pcm = array("h", [2000] * 2048).tobytes()
+        audio = asyncio.create_task(gateway.on_mic(pcm))
+        try:
+            await asyncio.wait_for(send_started.wait(), timeout=5)
+            self.assertFalse(gateway.executor.may_act.is_set())
+            self.assertEqual(gateway.speech, [pcm])
+        finally:
+            allow_send.set()
+            await audio
+        self.assertFalse(gateway.executor.may_act.is_set())
+        payload = json.loads(gateway.front.send.await_args.args[0])
+        self.assertEqual(payload["type"], "input_audio_buffer.append")
+        self.assertEqual(payload["sglang"], {"seq": 0})
+        self.assertEqual(gateway.front_seq, 1)
+
+    async def test_silent_audio_is_forwarded_without_holding_executor(self) -> None:
+        """Forwarding quiet input must not pause a running task."""
+        gateway = self.gateway
+        gateway.executor = server.Executor(
+            "", "local", gateway.tabs, AsyncMock(), AsyncMock()
+        )
+        gateway.executor.may_act.set()
+        gateway.front = AsyncMock()
+        await gateway.on_mic(bytes(4096))
+        self.assertTrue(gateway.executor.may_act.is_set())
+        self.assertEqual(gateway.speech, [])
+        gateway.front.send.assert_awaited_once()
+
+    async def test_stop_during_blocked_front_send_does_not_restore_speech(self) -> None:
+        """An audio send returning after STOP must not recreate the stopped utterance."""
+        gateway = self.gateway
+        gateway.front = AsyncMock()
+        send_started = asyncio.Event()
+        allow_send = asyncio.Event()
+
+        async def send(message: str) -> None:
+            if json.loads(message)["type"] == "input_audio_buffer.append":
+                send_started.set()
+                await allow_send.wait()
+            else:
+                pass
+
+        gateway.front.send.side_effect = send
+        audio = asyncio.create_task(gateway.on_mic(array("h", [2000] * 2048).tobytes()))
+        try:
+            await asyncio.wait_for(send_started.wait(), timeout=5)
+            await gateway.stop("button")
+        finally:
+            allow_send.set()
+            await audio
+        self.assertEqual(gateway.speech, [])
+        self.assertIsNone(gateway.pending)
+
     async def test_stop_while_announcing_speech(self) -> None:
         """A slow client must not let the first chunk reappear after STOP."""
 
