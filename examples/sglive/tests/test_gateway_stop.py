@@ -40,14 +40,11 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         self.addAsyncCleanup(self.gateway.http.aclose)
 
-    async def send_text(self, text: str) -> None:
+    async def send(self, event: dict[str, str | int | bool]) -> None:
         socket = AsyncMock()
         socket.headers = {}
         socket.receive.side_effect = [
-            {
-                "type": "websocket.receive",
-                "text": json.dumps({"type": "text", "text": text}),
-            },
+            {"type": "websocket.receive", "text": json.dumps(event)},
             {"type": "websocket.disconnect"},
         ]
         with (
@@ -69,9 +66,16 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.gateway.samples["route_ms"], [15, 2, 8, 5])
 
+    async def test_session_memory_keeps_no_positions(self) -> None:
+        action = {"action": "drag", "x": 1, "y": 2, "to_x": 3, "to_y": 4, "name": "A"}
+        await self.gateway.on_executor_event(
+            {"type": "action", "model_ms": 1, "prompt_tokens": None, "action": action}
+        )
+        self.assertEqual(self.gateway.memory.lines(), ["  you: drag A"])
+
     async def test_stop_during_routing(self) -> None:
         """A late router response used to press a key after the stop acknowledgement."""
-        await self.send_text("press enter")
+        await self.send({"type": "text", "text": "press enter"})
         await asyncio.wait_for(self.started.wait(), timeout=5)
         request = self.gateway.pending
         await self.gateway.stop("button")
@@ -82,9 +86,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_before_route_starts(self) -> None:
         """A queued command could run after stop, but new commands must still work."""
-        await self.send_text("全选")
+        await self.send({"type": "text", "text": "全选"})
         await self.gateway.stop("button")
-        await self.send_text("换行")
+        await self.send({"type": "text", "text": "换行"})
         await asyncio.sleep(0)
         self.page.keyboard.press.assert_awaited_once_with("Enter")
 
@@ -132,7 +136,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.gateway.pending)
 
     async def test_voice_stop_never_awaits_itself(self) -> None:
-        await self.send_text("停下来")
+        await self.send({"type": "text", "text": "停下来"})
         await asyncio.wait_for(self.gateway.pending, timeout=5)
         self.assertIsNone(self.gateway.pending)
         self.assertEqual(self.gateway.broadcast.await_args.args[0]["type"], "stopped")
@@ -274,3 +278,169 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self.gateway.stop("button"), timeout=5)
             self.assertTrue(request.done())
             self.page.keyboard.press.assert_not_awaited()
+
+    async def test_click_on_a_stopped_confirmation(self) -> None:
+        """In browser mode a click on a confirmation that a stop had declined approved the next one."""
+        first = asyncio.create_task(self.gateway.ask_confirm({"action": "click"}))
+        await asyncio.sleep(0)
+        await self.gateway.stop("button")
+        self.assertFalse(await first)
+        second = asyncio.create_task(self.gateway.ask_confirm({"action": "click"}))
+        await asyncio.sleep(0)
+        await self.send({"type": "confirm", "id": 1, "ok": True})
+        await asyncio.sleep(0)
+        self.assertFalse(second.done())
+        await self.send({"type": "confirm", "id": 2, "ok": True})
+        self.assertTrue(await second)
+
+
+class CarriedUtteranceTest(unittest.IsolatedAsyncioTestCase):
+    async def test_new_sound_keeps_an_utterance_still_being_transcribed(self) -> None:
+        """A cough during transcription used to drop the sentence before it."""
+        gateway = server.Gateway()
+        await gateway.http.aclose()
+        gateway.broadcast = AsyncMock()
+        heard: list[int] = []
+        release = asyncio.Event()
+
+        async def transcribe(pcm: bytes) -> str:
+            heard.append(len(pcm))
+            await release.wait()
+            return ""
+
+        loud, silent = array("h", [2000] * 2048).tobytes(), bytes(4096)
+        with patch.object(gateway, "transcribe", transcribe):
+            await gateway.on_mic(loud)
+            for _ in range(5):
+                await gateway.on_mic(silent)
+            await asyncio.sleep(0)
+            first = heard[-1]
+            await gateway.on_mic(loud)
+            for _ in range(5):
+                await gateway.on_mic(silent)
+            for _ in range(3):
+                await asyncio.sleep(0)
+            self.assertGreater(max(heard), first + len(loud))
+            await gateway.stop("button")
+            self.assertEqual(gateway.carried, b"")
+            release.set()
+
+
+def test_vocabulary_read_back_is_dropped(monkeypatch) -> None:
+    monkeypatch.setattr(
+        server, "VOCABULARY", "SGLang, vLLM, Slay the Spire 2, Steam, Safari"
+    )
+    assert server.only_vocabulary("SGLang, vLLM, Slay the Spire 2, Steam, Safari.")
+    assert server.only_vocabulary("SGLang, vLLM.")
+    assert not server.only_vocabulary("SGLang, vLLM, press Enter.")
+    assert not server.only_vocabulary("Open Slay the Spire 2.")
+    assert not server.only_vocabulary("打开 Safari，搜索 SGLang，然后点第一个结果")
+
+
+def test_stop_phrases_stop_the_agent() -> None:
+    for text in (
+        "Okay, stop playing for me.",
+        "Stop playing.",
+        "停",
+        "别玩了",
+        "先停一下",
+        "Open the next level. Stop.",
+        "Okay, stop.",
+        "please stop",
+        "好，停",
+    ):
+        assert server.is_stop(text), text
+    for text in (
+        "Go to the next level.",
+        "停止播放音乐",
+        "不要停，继续玩",
+        "Don't stop playing",
+        "Stop playing music",
+        "输入停一下",
+        "停。改搜 vLLM。",
+        "等一下。先打开设置。",
+        "Stop. Open Safari instead.",
+    ):
+        assert not server.is_stop(text), text
+
+
+class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.gateway = server.Gateway()
+        await self.gateway.http.aclose()
+
+    async def held(self, audio: bytes) -> bytes:
+        self.gateway.pending = asyncio.create_task(asyncio.sleep(10))
+        self.gateway.pending_audio = audio
+        self.gateway.hold()
+        return self.gateway.carried
+
+    async def test_a_stop_after_carried_speech_is_heard_alone(self) -> None:
+        """Joined to the sentence before it, the stop came back after a comma and the task ran on."""
+        gateway, routed, cut = self.gateway, AsyncMock(), []
+
+        async def transcribe(pcm: bytes) -> str:
+            if len(pcm) < 8 * 4096:
+                await asyncio.sleep(0)
+                return "停。"
+            try:
+                await asyncio.sleep(10)
+            finally:
+                cut.append(True)
+            return "打开下一关，停。"
+
+        loud, silent = array("h", [2000] * 2048).tobytes(), bytes(4096)
+        gateway.broadcast = AsyncMock()
+        gateway.task = running = asyncio.create_task(asyncio.sleep(10))
+        with (
+            patch.object(gateway, "transcribe", transcribe),
+            patch.object(server, "route_request", routed),
+        ):
+            for chunk in [loud] * 8 + [silent] * 5 + [loud] + [silent] * 5:
+                await gateway.on_mic(chunk)
+                await asyncio.sleep(0)
+            for _ in range(20):
+                await asyncio.sleep(0)
+        self.assertTrue(running.cancelled())
+        routed.assert_not_awaited()
+        self.assertEqual(cut, [True, True])
+
+    async def test_leaving_mid_sentence_releases_the_running_task(self) -> None:
+        gateway = self.gateway
+        gateway.executor = AsyncMock(may_act=asyncio.Event())
+        gateway.speech = [b"\0" * 64]
+        gateway.pending = waiting = asyncio.create_task(asyncio.sleep(10))
+        socket = AsyncMock()
+        socket.headers = {}
+        socket.receive.side_effect = [{"type": "websocket.disconnect"}]
+        with (
+            patch.object(server, "gateway", gateway),
+            patch.object(server, "DESKTOP", False),
+            patch.object(server, "local_client", return_value=True),
+        ):
+            await server.client_socket(socket)
+        await asyncio.gather(waiting, return_exceptions=True)
+        self.assertTrue(waiting.cancelled())
+        self.assertTrue(gateway.executor.may_act.is_set())
+
+    async def test_steady_noise_cannot_grow_the_carried_audio(self) -> None:
+        self.assertEqual(await self.held(b"\0" * 64), b"\0" * 64)
+        self.assertEqual(await self.held(bytes(server.MAX_CARRIED_BYTES + 2)), b"")
+
+    async def test_the_last_client_leaving_drops_its_audio(self) -> None:
+        self.gateway.carried = self.gateway.pending_audio = b"old"
+        socket = AsyncMock()
+        socket.headers = {}
+        socket.receive.side_effect = [{"type": "websocket.disconnect"}]
+        with (
+            patch.object(server, "gateway", self.gateway),
+            patch.object(server, "DESKTOP", False),
+            patch.object(server, "local_client", return_value=True),
+        ):
+            await server.client_socket(socket)
+        self.assertEqual(self.gateway.carried + self.gateway.pending_audio, b"")
+
+
+def test_a_trace_that_cannot_be_written_is_ignored(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(server, "VAD_TRACE", str(tmp_path / "missing" / "vad.log"))
+    server.trace("asr '停'")
