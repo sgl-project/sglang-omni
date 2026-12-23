@@ -501,3 +501,131 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(outputs), 1)
         self.assertEqual(outputs[0]["call_id"], "call-dict")
         self.assertIn("dictation", outputs[0]["output"].lower())
+
+    async def test_cancelled_response_function_call_is_ignored(self) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        self.gateway.front_response_id = "resp-cancelled"
+        started_tasks: list[str] = []
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_tasks.append(prompt)
+            return None
+
+        with patch.object(server.Executor, "run", fake_run):
+            await self.gateway.stop("button")
+            self.gateway.handle_front_function_call(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "response_id": "resp-cancelled",
+                    "call_id": "call-stale",
+                    "name": server.DELEGATE_FUNCTION_NAME,
+                    "arguments": json.dumps({"task": "Click Submit"}),
+                }
+            )
+            await asyncio.sleep(0.02)
+
+        self.assertEqual(started_tasks, [])
+        self.assertIsNone(self.gateway.pending)
+        self.assertIsNone(self.gateway.task)
+
+    async def test_delegate_preserves_buffered_speech_stop_before_asr_starts(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        started_a = asyncio.Event()
+        gate_a = asyncio.Event()
+        asr_started = asyncio.Event()
+        release_asr = asyncio.Event()
+        started_tasks: list[str] = []
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_tasks.append(prompt)
+            if 'asks: "Task A"' in prompt:
+                started_a.set()
+                await gate_a.wait()
+            return None
+
+        async def slow_stop_asr(pcm: bytes) -> str:
+            asr_started.set()
+            await release_asr.wait()
+            return "停"
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(server.Executor, "run", fake_run),
+            patch.object(self.gateway, "transcribe", slow_stop_asr),
+        ):
+            self.gateway.start_delegated_task("call-a", "Task A", 0.0)
+            await asyncio.wait_for(started_a.wait(), timeout=5)
+
+            # User speaks "停" into buffered speech, and delegate arrives BEFORE ASR starts.
+            await self.gateway.on_mic(loud_pcm)
+            self.assertIsNone(self.gateway.pending)
+            self.gateway.start_delegated_task("call-b", "Task B", 0.0)
+
+            for _ in range(3):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.wait_for(asr_started.wait(), timeout=5)
+            release_asr.set()
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(len(started_tasks), 1)
+        self.assertIn("Task A", started_tasks[0])
+        self.assertIsNone(self.gateway.task)
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        by_id = {item["call_id"]: item["output"] for item in outputs}
+        self.assertIn("call-b", by_id)
+        self.assertIn("stopped", by_id["call-b"].lower())
+
+    async def test_delegate_runs_stop_check_on_buffered_speech_without_trailing_silence(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        started_a = asyncio.Event()
+        gate_a = asyncio.Event()
+        started_tasks: list[str] = []
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_tasks.append(prompt)
+            if 'asks: "Task A"' in prompt:
+                started_a.set()
+                await gate_a.wait()
+            return None
+
+        async def fast_stop_asr(pcm: bytes) -> str:
+            return "停"
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+
+        with (
+            patch.object(server.Executor, "run", fake_run),
+            patch.object(self.gateway, "transcribe", fast_stop_asr),
+            patch.object(server, "VAD_EARLY_S", 0.02),
+        ):
+            self.gateway.start_delegated_task("call-a", "Task A", 0.0)
+            await asyncio.wait_for(started_a.wait(), timeout=5)
+
+            await self.gateway.on_mic(loud_pcm)
+            self.gateway.start_delegated_task("call-b", "Task B", 0.0)
+            await asyncio.sleep(0.08)
+
+        self.assertEqual(len(started_tasks), 1)
+        self.assertIn("Task A", started_tasks[0])
+        self.assertIsNone(self.gateway.task)
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        by_id = {item["call_id"]: item["output"] for item in outputs}
+        self.assertIn("call-b", by_id)
+        self.assertIn("stopped", by_id["call-b"].lower())

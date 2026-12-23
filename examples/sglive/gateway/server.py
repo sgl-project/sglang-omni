@@ -259,8 +259,11 @@ class Gateway:
         self.front_delegate_ready = False
         self.delegate_call_id: str | None = None
         self.delegate_received_at: float | None = None
+        self.deferred_delegate: asyncio.Task | None = None
         self.confirm_declined = False
         self.stop_generation = 0
+        self.speech_generation = 0
+        self.speech_event = asyncio.Event()
         self.mic_ms = 0.0
         self.http = httpx.AsyncClient(timeout=60)
         self.speech: list[bytes] = []
@@ -461,6 +464,7 @@ class Gateway:
         if not active and not pending:
             had_speech = bool(self.speech)
             self.speech.clear()
+            self.notify_speech_change()
             self.preroll.clear()
             self.carried = self.pending_audio = b""
             self.carried_bytes = 0
@@ -787,6 +791,10 @@ class Gateway:
             }
         )
 
+    def notify_speech_change(self) -> None:
+        self.speech_event.set()
+        self.speech_event = asyncio.Event()
+
     def drop_speech(self) -> None:
         """Forget an utterance that is cut off."""
         if len(self.speech) > NOISE_WINDOW_CHUNKS - NOISE_QUIETEST_CHUNKS:
@@ -794,6 +802,7 @@ class Gateway:
         else:
             pass
         self.speech.clear()
+        self.notify_speech_change()
 
     def hold(self) -> None:
         if self.pending:
@@ -856,7 +865,8 @@ class Gateway:
         else:
             speech_end = self.last_speech_end
         self.last_speech_end = None
-        # Let an in-flight local speech transcription finish checking for a spoken stop before starting a delegated task.
+        # Let an in-flight local speech transcription (or buffered speech before ASR starts)
+        # finish checking for a spoken stop before starting a delegated task.
         pending_stop_check = (
             self.pending
             if (
@@ -867,15 +877,26 @@ class Gateway:
             )
             else None
         )
+        has_active_local_target = (
+            bool(self.task and not self.task.done())
+            or bool(self.pending_confirm and not self.pending_confirm.done())
+            or self.pending_question is not None
+        )
+        wait_for_speech = pending_stop_check is not None or (
+            bool(self.speech) and has_active_local_target
+        )
         stop_gen = self.stop_generation
-        if pending_stop_check is not None:
-            asyncio.create_task(
+        if wait_for_speech:
+            if self.deferred_delegate is not None and not self.deferred_delegate.done():
+                self.deferred_delegate.cancel()
+            self.deferred_delegate = asyncio.create_task(
                 self.run_delegated_task(
                     call_id,
                     task_text,
                     received,
                     speech_end,
                     pending_stop_check=pending_stop_check,
+                    wait_for_speech=True,
                     stop_gen=stop_gen,
                 )
             )
@@ -914,6 +935,63 @@ class Gateway:
         self.delegate_call_id = None
         await self.send_delegate_output(call_id, output)
 
+    async def wait_for_speech_stop_check(
+        self,
+        pending_stop_check: asyncio.Task | None,
+        stop_gen: int,
+        received: float,
+    ) -> bool:
+        """Preserve buffered speech and finish checking it for a spoken stop.
+
+        Returns True when a stop or dictation transition aborted the delegated task.
+        """
+        while True:
+            if self.stop_generation != stop_gen or self.dictating:
+                return True
+            task = pending_stop_check
+            pending_stop_check = None
+            if (
+                task is None
+                and self.pending is not None
+                and not self.pending.done()
+                and bool(self.pending_audio)
+                and self.pending_text is None
+            ):
+                task = self.pending
+            if task is not None:
+                audio_gen = self.speech_generation
+                await asyncio.gather(task, return_exceptions=True)
+                if self.stop_generation != stop_gen or self.dictating:
+                    return True
+                if not task.cancelled() and self.speech_generation == audio_gen:
+                    return False
+                continue
+            if not self.speech:
+                return False
+            event = self.speech_event
+            try:
+                await asyncio.wait_for(event.wait(), timeout=VAD_EARLY_S)
+            except asyncio.TimeoutError:
+                if self.stop_generation != stop_gen or self.dictating:
+                    return True
+                if self.pending is not None and not self.pending.done():
+                    continue
+                if not self.speech:
+                    return False
+                # No more mic frames arrived within VAD_EARLY_S; run the stop check on buffered speech now.
+                self.utterance_final = asyncio.Event()
+                self.utterance_final.set()
+                self.pending_audio = b"".join(self.speech)
+                self.pending = asyncio.create_task(
+                    self.handle_utterance(
+                        self.pending_audio,
+                        received - self.silence_s,
+                        self.utterance_final,
+                        self.carried_bytes,
+                        question_id=self.speech_question_id,
+                    )
+                )
+
     async def run_delegated_task(
         self,
         call_id: str,
@@ -922,15 +1000,17 @@ class Gateway:
         speech_end: float | None = None,
         *,
         pending_stop_check: asyncio.Task | None = None,
+        wait_for_speech: bool = False,
         stop_gen: int | None = None,
     ) -> None:
         task_started = False
         try:
-            if pending_stop_check is not None:
-                await asyncio.gather(pending_stop_check, return_exceptions=True)
-                if (
-                    stop_gen is not None and self.stop_generation != stop_gen
-                ) or self.dictating:
+            if wait_for_speech or pending_stop_check is not None:
+                check_stop_gen = self.stop_generation if stop_gen is None else stop_gen
+                aborted = await self.wait_for_speech_stop_check(
+                    pending_stop_check, check_stop_gen, received
+                )
+                if aborted:
                     outcome = (
                         "Dictation mode is active; ignored delegated task."
                         if self.dictating
@@ -947,6 +1027,8 @@ class Gateway:
                 if self.listen_ahead:
                     self.listen_ahead.reset()
                 self.pending = asyncio.current_task()
+                if self.deferred_delegate is asyncio.current_task():
+                    self.deferred_delegate = None
             await self.begin_task(task_text, speech_end, vision=True)
             self.delegate_call_id = call_id
             self.delegate_received_at = received
@@ -987,9 +1069,12 @@ class Gateway:
             if self.delegate_call_id == call_id:
                 await self.report_delegate_output(call_id, "Task was cancelled.")
             elif not task_started:
-                await self.send_delegate_output(
-                    call_id, "Task was cancelled before starting."
+                outcome = (
+                    "Task stopped (voice)."
+                    if stop_gen is not None and self.stop_generation != stop_gen
+                    else "Task was cancelled before starting."
                 )
+                await self.send_delegate_output(call_id, outcome)
             raise
         except Exception as exc:
             await self.broadcast(
@@ -1001,6 +1086,8 @@ class Gateway:
             elif not task_started:
                 await self.send_delegate_output(call_id, failure)
         finally:
+            if self.deferred_delegate is asyncio.current_task():
+                self.deferred_delegate = None
             if self.delegate_call_id == call_id:
                 self.delegate_call_id = None
             if self.pending is asyncio.current_task():
@@ -1590,8 +1677,10 @@ class Gateway:
                 self.pending.cancel()
                 self.pending = None
             self.speech.append(pcm)
+            self.speech_generation += 1
             self.silence_s = 0.0
             self.last_speech_end = None
+            self.notify_speech_change()
             if self.partials:
                 if starting:
                     self.listen_ahead.reset()
@@ -1651,6 +1740,7 @@ class Gateway:
                         self.pending = None
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
+            self.notify_speech_change()
 
     async def front_send(self, event: dict) -> None:
         try:
@@ -1742,7 +1832,9 @@ class Gateway:
                             await self.broadcast(
                                 {"type": "front_text", "text": event["delta"]}
                             )
-                        elif kind == "response.function_call_arguments.done":
+                        elif kind == "response.function_call_arguments.done" and (
+                            event.get("response_id") not in self.cancelled_response_ids
+                        ):
                             if self.front_delegate_ready:
                                 self.handle_front_function_call(event)
                         elif kind == "error" or kind.startswith("session.c"):
@@ -1762,7 +1854,11 @@ class Gateway:
             await asyncio.sleep(1)
 
     def handle_front_function_call(self, event: dict) -> None:
-        if not self.front_delegate_ready or event.get("name") != DELEGATE_FUNCTION_NAME:
+        if (
+            not self.front_delegate_ready
+            or event.get("name") != DELEGATE_FUNCTION_NAME
+            or event.get("response_id") in self.cancelled_response_ids
+        ):
             return
         call_id = event.get("call_id")
         if not isinstance(call_id, str) or not call_id.strip():
