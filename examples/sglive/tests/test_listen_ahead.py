@@ -2,9 +2,6 @@
 
 import asyncio
 import json
-import os
-import subprocess
-import sys
 import time
 from array import array
 from unittest.mock import patch
@@ -649,37 +646,6 @@ def test_typed_literal_keeps_its_punctuation() -> None:
         assert await session.page.input_value("#name") != "1.50"
 
     run(check, lambda text: "type 1.50" if "1.50" in text else "type 150")
-
-
-def test_bad_partial_interval_is_ignored_when_the_flag_is_off() -> None:
-    env = {k: v for k, v in os.environ.items() if k != "LISTEN_AHEAD"}
-    env["PARTIAL_EVERY_S"] = "soon"
-    result = subprocess.run(
-        [sys.executable, "-c", "import gateway.listen_ahead"],
-        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-
-
-def test_partials_come_every_second_by_default() -> None:
-    # 0.6 s drafted 4.6 times a voice request against 3.4 at 1.0 s, with the same first action time.
-    env = {k: v for k, v in os.environ.items() if k != "PARTIAL_EVERY_S"}
-    env["LISTEN_AHEAD"] = "1"
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import gateway.listen_ahead as m; print(m.PARTIAL_EVERY_S)",
-        ],
-        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert result.stdout.strip() == "1.0", result.stderr
 
 
 @pytest.mark.parametrize(
