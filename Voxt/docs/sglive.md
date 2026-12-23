@@ -82,11 +82,11 @@ A `text` with an id never approves an action, also if it says "yes" and if the c
 
 | `result` | Meaning | What the gateway does | Recording |
 |---|---|---|---|
-| `done` | It was done. `change` is `seen` if Voxt saw it. `checked` says how: `value` if the text reads back the same, `control` if only the field changed. | Goes on. Without `seen`, the action is `uncertain`. | `calls_dictation.txt` |
+| `done` | It was done. `change` is `seen` if Voxt saw it. `checked` is `value`: the text reads back the same. | Goes on. Without `seen`, the action is `uncertain`. | `calls_dictation.txt` |
 | `refused` | Voxt did not do it. `reason` is `stopped` or `user_spoke` if that was for the user. | After `user_spoke` it waits for the end of `composing` and calls once more. After `stopped`, and also `user_input` and `declined`, which Voxt does not send yet, it ends the request. Otherwise the action failed. | `calls_stopped.txt`, `calls_user_spoke.txt`, `calls_key.txt` |
 | `view_changed` | Not done: the user's field or selection is another one now. | The action failed. | `calls_view_changed.txt` |
 | `failed` | Tried, and certainly not done. | The action failed. | |
-| `unsure` | It may be done, for example because the field did not show the text. | The action is `uncertain`, and the request ends with an `error`. The gateway does not repeat it. | `calls_unsure.txt` |
+| `unsure` | It may be done, for example because the field did not show the text, or because Voxt could not read it back. | The action is `uncertain`, and the request ends with an `error`. The gateway does not repeat it. | `calls_unsure.txt` |
 
 Voxt does one act at a time, only for a request that goes on, and none while the user speaks or writes. Stop, `ended`, new words, and the end of the connection cancel an act that has not pasted yet. A paste that went out is still checked, and its real result is sent (`TestHandCancels`). The act of a new request waits for that (`TestHandWaitsForACancelledAct`). If the gateway no longer waits for a result, it ignores it.
 

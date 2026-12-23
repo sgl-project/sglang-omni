@@ -79,8 +79,8 @@ func (s *sgliveScreen) Type(ctx context.Context, text string) sglive.Result {
 	return result
 }
 
-// typed says what an insert came to. After a paste, only text that was seen to go
-// in counts as done.
+// typed says what an insert came to. After a paste, only text that reads back the
+// same counts as done.
 func typed(ctx context.Context, io familyText, text string, inserted deliver.Result) sglive.Result {
 	switch inserted.Reason {
 	case deliver.ReasonNone:
@@ -105,19 +105,18 @@ func typed(ctx context.Context, io familyText, text string, inserted deliver.Res
 	if inserted.Paste.Check != proto.CheckInserted {
 		return sglive.Result{Result: sglive.Unsure, Message: "The app does not tell whether the text went in."}
 	}
-	seen := sglive.Result{Result: sglive.Done, Change: "seen", Checked: "control"}
+	unread := sglive.Result{Result: sglive.Unsure, Message: "The field changed, but Voxt could not read the text back."}
 	landing, _ := inserted.Landing()
 	length := len(utf16.Encode([]rune(text)))
 	if landing.At < 0 || length > proto.MaxRead {
-		return seen
+		return unread
 	}
 	read, err := io.Read(ctx, proto.ReadParams{PID: inserted.To.PID, Range: proto.TextRange{Location: landing.At, Length: length}})
 	if err != nil || read.Error != "" {
-		return seen
+		return unread
 	}
 	if !strings.Contains(read.Text, text) { // the range can be wider
 		return sglive.Result{Result: sglive.Unsure, Message: "The field holds other text than what was typed."}
 	}
-	seen.Checked = "value"
-	return seen
+	return sglive.Result{Result: sglive.Done, Change: "seen", Checked: "value"}
 }

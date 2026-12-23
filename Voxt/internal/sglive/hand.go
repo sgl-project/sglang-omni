@@ -33,7 +33,7 @@ type Result struct {
 	Reason  string `json:"reason,omitempty"` // Refused for the user: stopped or user_spoke
 	Message string `json:"message,omitempty"`
 	Change  string `json:"change,omitempty"`  // Done: seen
-	Checked string `json:"checked,omitempty"` // Done: value or control, what showed the change
+	Checked string `json:"checked,omitempty"` // Done: value, the text reads back the same
 }
 
 // Screen is where the acts of one request go.

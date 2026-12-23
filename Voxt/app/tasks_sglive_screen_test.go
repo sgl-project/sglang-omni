@@ -38,8 +38,14 @@ func calls(t *testing.T) []string {
 // holding is a helper option: the user's field holds text after the paste.
 func holding(t *testing.T, text string) string {
 	t.Helper()
+	return reading(t, helpertest.Field{Value: strings.Repeat("x", 40) + text, Element: 1})
+}
+
+// reading is a helper option: what a read of the user's field after the paste gives.
+func reading(t *testing.T, field helpertest.Field) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "read.jsonl")
-	line, err := json.Marshal(helpertest.Field{Value: strings.Repeat("x", 40) + text, Element: 1})
+	line, err := json.Marshal(field)
 	if err == nil {
 		err = os.WriteFile(path, line, 0o600)
 	}
@@ -88,16 +94,22 @@ func waitForSGLive(t *testing.T, l *sgliveLink, what string, done func() bool) {
 // TestSGLiveDictatesHere: the gateway has no screen, so Voxt types the text into
 // the field where the user spoke, once, and says whether the field has it.
 func TestSGLiveDictatesHere(t *testing.T) {
-	for recording, tc := range map[string]struct {
-		field string
-		state harness.State
+	const otherText = "The field holds other text than what was typed." // in calls_unsure.txt
+	for name, tc := range map[string]struct {
+		recording, helper, message string
+		state                      harness.State
 	}{
-		"calls_dictation": {"今天天气不错", harness.Waiting},
-		"calls_unsure":    {"今天天气", harness.Failed},
+		"typed":      {"calls_dictation", holding(t, "今天天气不错"), otherText, harness.Waiting},
+		"other text": {"calls_unsure", holding(t, "今天天气"), otherText, harness.Failed},
+		"unreadable": {"calls_unsure", reading(t, helpertest.Field{Error: proto.ReadUnreadable}),
+			"The field changed, but Voxt could not read the text back.", harness.Failed},
 	} {
-		t.Run(recording, func(t *testing.T) {
-			lines := sglivetest.Lines(t, filepath.Join("internal", "sglive", "testdata", recording+".txt"))
-			a, item := speakToSGLive(t, sglivetest.Serve(t, lines), dictateHere, holding(t, tc.field))
+		t.Run(name, func(t *testing.T) {
+			lines := sglivetest.Lines(t, filepath.Join("internal", "sglive", "testdata", tc.recording+".txt"))
+			for i := range lines {
+				lines[i] = strings.ReplaceAll(lines[i], otherText, tc.message)
+			}
+			a, item := speakToSGLive(t, sglivetest.Serve(t, lines), dictateHere, tc.helper)
 			a.panel.keyed = true // the user pressed the card
 			a.pump("the end", func() bool { return !item.snap.State.Busy() })
 			got := pastes(t, a)
@@ -250,7 +262,7 @@ func TestSGLiveDictatesAgain(t *testing.T) {
 	}
 }
 
-// Only text that was seen to go in counts as typed.
+// Only text that reads back the same counts as typed (TestSGLiveDictatesHere).
 func TestSGLiveTyped(t *testing.T) {
 	front := proto.App{PID: 7}
 	for name, tc := range map[string]struct {
@@ -268,10 +280,10 @@ func TestSGLiveTyped(t *testing.T) {
 		"no change":              {deliver.Result{Reason: deliver.ReasonUnconfirmed, To: front}, sglive.Unsure},
 		"another app holds keys": {deliver.Result{Reason: deliver.ReasonSecureInput, To: front}, sglive.Unsure},
 		"a web page":             {deliver.Result{Inserted: true, To: front, Paste: proto.PasteResult{Check: proto.CheckUnchanged}}, sglive.Unsure},
-		"a field without a text": {deliver.Result{Inserted: true, To: front, Paste: proto.PasteResult{Check: proto.CheckInserted}}, sglive.Done},
+		"a field without a text": {deliver.Result{Inserted: true, To: front, Paste: proto.PasteResult{Check: proto.CheckInserted}}, sglive.Unsure},
 	} {
 		got := typed(t.Context(), familyText{}, "今天天气不错", tc.inserted)
-		if got.Result != tc.want || (got.Result == sglive.Done) != (got.Checked == "control") {
+		if got.Result != tc.want || got.Checked != "" {
 			t.Errorf("%s: %+v, want %s", name, got, tc.want)
 		}
 	}
