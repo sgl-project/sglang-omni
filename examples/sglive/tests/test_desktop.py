@@ -27,6 +27,9 @@ from playwright.async_api import Error as PlaywrightError
 if sys.platform == "darwin":
     from gateway import accessibility as ax
     from gateway import macos, macos_input
+elif sys.platform == "win32":
+    from gateway import desktop as windows_desktop
+    from gateway.desktop import on_physical_input
 
 
 @dataclass
@@ -388,6 +391,36 @@ def test_last_client_disconnect_clears_reported_process_id(
     asyncio.run(run())
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
+def test_capture_shares_timeout_between_callbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content, image = Mock(), Mock()
+    target = Mock(display_id=1, image_size=(100, 100))
+    display = Mock()
+    display.displayID.return_value = target.display_id
+    status_bar = Mock()
+    status_bar.owningApplication.return_value.processID.return_value = 42
+    shareable = Mock(displays=lambda: [display], windows=lambda: [status_bar])
+    content.result.return_value = (shareable, None)
+    image.result.side_effect = TimeoutError
+    monkeypatch.setattr(macos, "SC", Mock())
+    monkeypatch.setattr(macos, "Future", Mock(side_effect=[content, image]))
+    monkeypatch.setattr(macos, "time", Mock(monotonic=Mock(side_effect=[0, 0, 0.75])))
+
+    with pytest.raises(PlaywrightError, match="timed out"):
+        asyncio.run(
+            macos.DesktopPage.screenshot(
+                Mock(hidden_process_id=42), target=target, timeout=1000
+            )
+        )
+    macos.SC.SCContentFilter.alloc.return_value.initWithDisplay_excludingWindows_.assert_called_once_with(
+        display, [status_bar]
+    )
+    content.result.assert_called_once_with(timeout=1)
+    image.result.assert_called_once_with(timeout=0.25)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
 def test_retina_and_secondary_screen_mapping() -> None:
     displays = {1: (0, 0, 1470, 956), 2: (-1920, -100, 0, 980), 3: (0, -1440, 2560, 0)}
@@ -623,6 +656,119 @@ def test_hold_during_command_then_confirm_once(
         await gateway.http.aclose()
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+@pytest.mark.parametrize(
+    "message, virtual_key, expected",
+    [
+        pytest.param(0x100, 0x1B, [True], id="escape"),
+        pytest.param(0x104, 0x09, [False], id="alt-tab"),
+        pytest.param(0x105, 0x09, [], id="system-key-up"),
+        pytest.param(0x201, None, [False], id="left"),
+        pytest.param(0x204, None, [False], id="right"),
+        pytest.param(0x207, None, [False], id="middle"),
+        pytest.param(0x20B, None, [False], id="side"),
+        pytest.param(0x20A, None, [False], id="wheel"),
+        pytest.param(0x20E, None, [False], id="horizontal-wheel"),
+        pytest.param(0x200, None, [], id="move"),
+        pytest.param(0x208, None, [], id="middle-up"),
+    ],
+)
+def test_windows_physical_input(
+    message: int, virtual_key: int | None, expected: list[bool]
+) -> None:
+    interruptions: list[bool] = []
+    with (
+        patch("gateway.desktop.keyboard.Listener") as keyboard,
+        patch("gateway.desktop.mouse.Listener") as mouse,
+    ):
+        on_physical_input(interruptions.append)
+
+    listener = mouse if virtual_key is None else keyboard
+    injected = 0x01 if virtual_key is None else 0x10
+    event_filter = listener.call_args.kwargs["win32_event_filter"]
+    assert event_filter(message, Mock(flags=injected, vkCode=virtual_key))
+    assert interruptions == []
+    assert event_filter(message, Mock(flags=0, vkCode=virtual_key))
+    assert interruptions == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_click_releases_button_when_cancelled_during_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        controller = Mock()
+        monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+        monkeypatch.setattr(
+            windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1280, 720))
+        )
+        desktop_mouse = windows_desktop.DesktopMouse()
+
+        # Cancel during hover: the button was never pressed, so it must not be released.
+        hovering = asyncio.Event()
+
+        async def block_on_hover(_: float) -> None:
+            hovering.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(windows_desktop.asyncio, "sleep", block_on_hover)
+        task = asyncio.create_task(desktop_mouse.click(100, 100))
+        await asyncio.wait_for(hovering.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        controller.press.assert_not_called()
+        controller.release.assert_not_called()
+
+        # Cancel during hold: the pressed left button must be released.
+        holding = asyncio.Event()
+
+        async def block_on_hold(_: float) -> None:
+            if controller.press.called:
+                holding.set()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(windows_desktop.asyncio, "sleep", block_on_hold)
+        task = asyncio.create_task(desktop_mouse.click(100, 100))
+        await asyncio.wait_for(holding.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        controller.press.assert_called_once_with(windows_desktop.mouse.Button.left)
+        controller.release.assert_called_once_with(windows_desktop.mouse.Button.left)
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_keyboard_press_releases_modifiers_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, object]] = []
+
+    class FailingController:
+        def press(self, key: object) -> None:
+            if key == "a":
+                raise RuntimeError("injected key failure")
+            events.append(("press", key))
+
+        def release(self, key: object) -> None:
+            events.append(("release", key))
+
+    monkeypatch.setattr(
+        windows_desktop.keyboard, "Controller", lambda: FailingController()
+    )
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    with pytest.raises(RuntimeError, match="injected key failure"):
+        asyncio.run(desktop_keyboard.press("control+shift+a"))
+    assert events == [
+        ("press", windows_desktop.keyboard.Key.ctrl),
+        ("press", windows_desktop.keyboard.Key.shift),
+        ("release", windows_desktop.keyboard.Key.shift),
+        ("release", windows_desktop.keyboard.Key.ctrl),
+    ]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
@@ -2136,6 +2282,59 @@ def test_a_hit_on_the_container_of_a_control_is_not_a_cover(
     else:
         with pytest.raises(ax.ControlMoved, match="Control is covered by AX"):
             ax.press_control(control, 5, 5, False)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "layer,accepted",
+    [
+        ({}, True),  # what Chrome lays over its tab strip
+        ({"AXParent": "page"}, False),  # the backdrop of a dialog in a web page
+        ({"AXParent": "sheet"}, False),
+        ({"AXParent": "other window"}, False),
+        ({"AXChildren": ["item"]}, False),
+        ({"actions": ["AXPress"]}, False),
+        ({"label": "Tips"}, False),
+        ({"AXRole": "AXList"}, False),
+    ],
+)
+def test_an_empty_layer_of_the_browser_window_does_not_cover_a_tab(
+    monkeypatch: pytest.MonkeyPatch, layer: dict, accepted: bool
+) -> None:
+    tree = {
+        "tab": {"AXParent": "strip", "AXRole": "AXRadioButton", "label": "Answer"},
+        "strip": {"AXParent": "window", "AXRole": "AXTabGroup"},
+        "page": {"AXParent": "window", "AXRole": "AXWebArea"},
+        "sheet": {"AXParent": "window", "AXRole": "AXSheet"},
+        "window": {"AXRole": "AXWindow"},
+        "other window": {"AXRole": "AXWindow"},
+        "layer": {"AXParent": "window", "AXRole": "AXGroup", "actions": [], **layer},
+    }
+    tree["tab"].update(AXEnabled=True, actions=["AXPress"])
+    pressed = []
+    monkeypatch.setattr(ax, "hit", lambda x, y: "layer")
+    monkeypatch.setattr(ax, "attribute", lambda element, key: tree[element].get(key))
+    monkeypatch.setattr(ax, "label", lambda element: tree[element].get("label", ""))
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyActionNames",
+        lambda element, out: (0, tree[element].get("actions")),
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementPerformAction",
+        lambda element, name: pressed.append(element) or ax.AX.kAXErrorSuccess,
+    )
+    control = ax.Control(
+        element="tab", name="Answer", role="radio", rect=(0, 0, 9, 9), state=""
+    )
+    if accepted:
+        assert ax.press_control(control, 5, 5, False)
+        assert pressed == ["tab"]
+    else:
+        with pytest.raises(ax.ControlMoved, match="Control is covered by AX"):
+            ax.press_control(control, 5, 5, False)
+        assert pressed == []
 
 
 def test_keys_that_move_the_focus_do_not_cancel_the_typing_after_them(

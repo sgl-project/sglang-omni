@@ -24,6 +24,7 @@ from typing import Awaitable, Callable, Protocol
 import anthropic
 import httpx
 from gateway.click_review import ClickReview, HasExpectedClicks, basic_round
+from gateway.config import settings
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -36,16 +37,16 @@ from playwright.async_api import BrowserContext, ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page, Request, async_playwright
 
-DESKTOP = os.environ.get("DESKTOP") == "1"
+DESKTOP = settings.desktop
 MACOS = DESKTOP and sys.platform == "darwin"
 COMPUTER = "Mac" if MACOS else "Windows computer"
 SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
 VIEWPORT = {"width": 1280, "height": 800}
-MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
+MAX_STEPS = settings.max_steps
 # How many steps in a row may be skipped because the screen changed under them, before the request is given up.
 SKIPS_IN_A_ROW = 3
 # Debugging aid: every screenshot and the actions taken on it are written here.
-DUMP_DIR = os.environ.get("DUMP_DIR")
+DUMP_DIR = settings.dump_dir
 if DUMP_DIR:
     Path(DUMP_DIR).mkdir(parents=True, exist_ok=True)
 DUMP_COUNTER = itertools.count(1)
@@ -125,10 +126,10 @@ IGNORED = "ignored"
 NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
 
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
-STYLE = os.environ.get("EXECUTOR_STYLE", "line")
+STYLE = settings.executor_style
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 # Let the model write down what it reads on a page before it leaves the page; browser mode, line style.
-NOTES = os.environ.get("EXECUTOR_NOTES", "0") == "1" and STYLE == "line" and not DESKTOP
+NOTES = settings.executor_notes and STYLE == "line" and not DESKTOP
 NOTE_LINES = """
 note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
                      screenshot: once you leave a page, what it said is gone. So before a tab, goto or any other action
@@ -3185,9 +3186,9 @@ async def main() -> None:
     parser.add_argument("task")
     parser.add_argument(
         "--base-url",
-        default=os.environ.get("EXECUTOR_BASE_URL", "http://localhost:30000/v1"),
+        default="http://localhost:30000/v1",
     )
-    parser.add_argument("--model", default=os.environ.get("EXECUTOR_MODEL", "default"))
+    parser.add_argument("--model", default="default")
     parser.add_argument(
         "--start-url",
         default=(Path(__file__).parent.parent / "testpage" / "form.html").as_uri(),

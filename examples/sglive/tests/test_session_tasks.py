@@ -5,7 +5,6 @@ The replies of the models are scripted. Every task also has a wrong variant, whi
 
 import asyncio
 import json
-import os
 import re
 import subprocess
 import sys
@@ -13,6 +12,7 @@ from array import array
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -327,17 +327,20 @@ def test_a_page_cannot_approve_what_it_asks_for(
 def test_session_logs_go_to_the_folder_that_was_set(
     tmp_path: Path, is_set: bool
 ) -> None:
-    environment = {k: v for k, v in os.environ.items() if k != "SESSION_LOG_DIR"}
-    environment["DESKTOP"] = ""
     folder = server.ROOT / "results" / "sessions"
+    chosen = {}
     if is_set:
         folder = tmp_path / "logs"
-        environment["SESSION_LOG_DIR"] = str(folder)
-    code = "from gateway import server; print(server.SESSION_LOG.parent)"
+        chosen = {"session_log_dir": str(folder)}
+    code = (
+        "from gateway import config\n"
+        f"config.settings = config.Settings(**{chosen!r})\n"
+        "from gateway import server\n"
+        "print(server.SESSION_LOG.parent)"
+    )
     shown = subprocess.run(
         [sys.executable, "-c", code],
         cwd=server.ROOT,
-        env=environment,
         capture_output=True,
         text=True,
         check=True,
@@ -372,13 +375,23 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("请开始听写，今天下午三点开会", "今天下午三点开会"),
         ("start dictation", ""),
         ("Start dictation, please.", ""),
+        ("Hey, start dictation. Meet at noon.", "Meet at noon."),
         ("Okay, begin dictation mode.", ""),
         ("Please turn on dictation: buy milk", "buy milk"),
         ("Start dictating. Meeting at three.", "Meeting at three."),
         ("Let's start dictation now. Hello", "Hello"),
+        ("Start dictation. Now, take a breath.", "Now, take a breath."),
+        ("Start dictation: Please, call me.", "Please, call me."),
+        ("Hey, start dictation is the first button.", None),
+        ("Start dictation. “Hello,” she said.", "“Hello,” she said."),
+        ("“Start dictation,” is the button label.", None),
+        ("Hey, “Start dictation,” is the button label.", None),
+        ('Okay, "Start dictation," is the first line.', None),
+        ("‘Start dictation.’ is the label.", None),
         ("Start dictation is the first button.", None),
         ("Start dictation settings", None),
         ("Start dictation?", None),
+        ("Start dictation? Please.", None),
         ("How do I start dictation?", None),
         ("Open the page about how to start dictation.", None),
         ("Restart dictation", None),
@@ -396,10 +409,15 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
     [
         ("就到这里。结束听写。", "就到这里。"),
         ("Stop dictation.", ""),
+        ("Stop dictation, thanks.", ""),
+        ("All done. Hey, stop dictation, thank you.", "All done."),
+        ("Okay. Stop dictation.", "Okay."),
         ("Meeting at three. Stop dictation.", "Meeting at three."),
         ("Meeting at three, please end dictation mode", "Meeting at three,"),
         ("Is that all? Okay, stop dictating now.", "Is that all?"),
         ("Press the button to stop dictation.", None),
+        ("Press the button to stop dictation, thanks.", None),
+        ("Stop dictation? Thanks.", None),
         ("Stop dictation is what the button says.", None),
         ("Did you stop dictation?", None),
         ("We talked. Stop dictation?", None),
@@ -414,7 +432,8 @@ def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
 
 def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
     async def run() -> None:
-        async with session("<input autofocus>") as (gateway, client, page):
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
             await ask(gateway, "Start dictation. Press stop dictation to end")
             assert gateway.dictating
             await ask(gateway, ", then rest. Stop dictation.")
@@ -424,5 +443,24 @@ def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
                 await page.locator("input").input_value()
                 == "Press stop dictation to end, then rest."
             )
+
+    asyncio.run(run())
+
+
+def test_quoted_dictation_command_does_not_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A quoted command leaves dictation off and the focused input empty."""
+    route_request = AsyncMock(return_value={"action": "ignore"})
+    monkeypatch.setattr(server, "route_request", route_request)
+
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "“Start dictation,” is the button label.")
+            assert await page.locator("input").input_value() == ""
+            assert not gateway.dictating
+            assert not client.of("dictation")
+            route_request.assert_awaited_once()
 
     asyncio.run(run())
