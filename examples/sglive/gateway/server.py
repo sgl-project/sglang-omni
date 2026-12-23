@@ -74,6 +74,11 @@ SESSION_LOG = ROOT / "results" / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}
 if not DESKTOP:
     SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
 VAD_RMS = float(os.environ.get("VAD_RMS", "500"))
+# note (Haoling Pu): people talking nearby stay above VAD_RMS, so an utterance among them never ended. The window is 12 s of the page's 128 ms chunks, and its 6th quietest chunk falls between the user's own words. Both ratios were measured on recordings with 8 to 20 background talkers.
+NOISE_WINDOW_CHUNKS = 94
+NOISE_QUIETEST_CHUNKS = 6
+SPEECH_START_TO_NOISE_RATIO = 8
+SPEECH_CONTINUE_TO_NOISE_RATIO = 3
 VAD_SILENCE_S = 0.6
 VAD_TRACE = os.environ.get("VAD_TRACE")
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
@@ -193,6 +198,11 @@ class Gateway:
         self.speech: list[bytes] = []
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)
         self.silence_s = 0.0
+        # note (Haoling Pu): cleared by a pause, and when an utterance that fills the window is cut off, so that the user's own words do not count as noise for the next ones. After a shorter one, such as a spoken stop, the levels are mostly the room's and must keep the talkers out.
+        self.chunk_rms_levels: collections.deque[float] = collections.deque(
+            maxlen=NOISE_WINDOW_CHUNKS
+        )
+        self.quiet_s = 0.0
         self.speech_end: float | None = None
         # What was said and done so far, in words: the memory every new request starts from.
         self.memory = SessionMemory(
@@ -503,7 +513,7 @@ class Gateway:
             pending, self.pending = self.pending, None
             self.utterance_final = None
             self.carried = self.pending_audio = b""
-            self.speech.clear()
+            self.drop_speech()
             self.preroll.clear()
             self.silence_s = 0.0
             if self.listen_ahead:
@@ -552,6 +562,14 @@ class Gateway:
             }
         )
 
+    def drop_speech(self) -> None:
+        """Forget an utterance that is cut off."""
+        if len(self.speech) > NOISE_WINDOW_CHUNKS - NOISE_QUIETEST_CHUNKS:
+            self.chunk_rms_levels.clear()
+        else:
+            pass
+        self.speech.clear()
+
     def hold(self) -> None:
         if self.pending:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
@@ -583,7 +601,7 @@ class Gateway:
         self.cancel_pending = False
         self.hold()
         self.carried = self.pending_audio = b""
-        self.speech.clear()
+        self.drop_speech()
         self.preroll.clear()
         self.silence_s = 0.0
         if self.listen_ahead:
@@ -1003,7 +1021,21 @@ class Gateway:
         seconds = len(pcm) / 2 / MIC_RATE
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
-        is_speech = rms >= VAD_RMS
+        self.quiet_s = 0.0 if rms >= VAD_RMS else self.quiet_s + seconds
+        if self.quiet_s >= VAD_SILENCE_S:
+            self.chunk_rms_levels.clear()
+        else:
+            self.chunk_rms_levels.append(rms)
+        if len(self.chunk_rms_levels) == NOISE_WINDOW_CHUNKS:
+            noise_rms = sorted(self.chunk_rms_levels)[NOISE_QUIETEST_CHUNKS - 1]
+            speech_to_noise_ratio = (
+                SPEECH_CONTINUE_TO_NOISE_RATIO
+                if self.speech
+                else SPEECH_START_TO_NOISE_RATIO
+            )
+            is_speech = rms >= max(VAD_RMS, speech_to_noise_ratio * noise_rms)
+        else:
+            is_speech = rms >= VAD_RMS
         self.cancel_pending = self.cancel_pending and not is_speech
         if self.front:
             await self.front_send(
@@ -1448,7 +1480,7 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.carried = gateway.pending_audio = b""
             if gateway.speech:
                 # Cut off mid-sentence: a running task must not stay held for speech that will never end.
-                gateway.speech.clear()
+                gateway.drop_speech()
                 if gateway.pending:
                     gateway.pending.cancel()
                     gateway.pending = None
