@@ -68,7 +68,7 @@ FRONT_WS = os.environ.get("FRONT_WS", "off").removeprefix(
 START_URL = os.environ.get("START_URL", (ROOT / "testpage" / "form.html").as_uri())
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
-FRONT_FRAME_PERIOD_S = float(os.environ.get("FRONT_FRAME_PERIOD_S", "4"))
+FRONT_FRAME_PERIOD_S = 4
 MAX_CANCELLED_RESPONSES = 32
 MIC_RATE = 16000
 # A gateway inside a signed app must write outside the app: a new file in there breaks the signature.
@@ -142,8 +142,8 @@ FRONT_INSTRUCTIONS = (
 # Rare names that speech recognition tends to mangle; the executor restores them.
 VOCABULARY = os.environ.get("VOCABULARY", "SGLang, SGLive, vLLM")
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
-MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
-MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
+MEMORY_RECENT_EVENTS = 16
+MEMORY_BUDGET_CHARACTERS = 2000
 # Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
 STATUS_BAR = os.environ.get("STATUS_BAR", "1").casefold() not in ("0", "off")
 HEADED = os.environ.get("HEADED") == "1"
