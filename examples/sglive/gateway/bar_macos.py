@@ -339,6 +339,9 @@ def main() -> None:
         AppKit.NSBackingStoreBuffered,
         False,
     )
+    actual_origin = panel.frame().origin
+    placed = actual_origin.x, actual_origin.y
+    last_layout = width, 0.0, tracked_screen
     panel.setLevel_(AppKit.NSStatusWindowLevel)
     panel.setCollectionBehavior_(
         AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
@@ -469,7 +472,7 @@ def main() -> None:
     def resize_capsule(
         capsule_width: float, target_screen: AppKit.NSScreen | None = None
     ) -> None:
-        nonlocal width, placed
+        nonlocal width, placed, last_layout
         actual_origin = panel.frame().origin
         if (actual_origin.x, actual_origin.y) != placed:
             remember_position()
@@ -488,16 +491,23 @@ def main() -> None:
             card.setHidden_(False)
         else:
             card.setHidden_(True)
+        layout = width, card_height, screen_key(screen)
+        # State updates must leave a manually parked capsule where the user put it.
+        if layout == last_layout:
+            return
+        last_layout = layout
         placed, size = confirmation_panel_frame(
             anchor, width, card_height, screen_frame
         )
         frame = panel.frame()
-        if (frame.origin.x, frame.origin.y) == placed and (
+        if (frame.origin.x, frame.origin.y) != placed or (
             frame.size.width,
             frame.size.height,
-        ) == size:
-            return
-        panel.setFrame_display_((placed, size), True)
+        ) != size:
+            panel.setFrame_display_((placed, size), True)
+        # AppKit may align fractional coordinates to whole points; this is not a drag.
+        actual_origin = panel.frame().origin
+        placed = actual_origin.x, actual_origin.y
         bar.setFrameSize_((width, BAR_HEIGHT))
         bar_outline.setFrameSize_((width, BAR_HEIGHT))
         status_button.setFrame_(((12, 8), (width - ACTION_SIZE - 34, 28)))
@@ -619,6 +629,8 @@ def main() -> None:
                         anchor, (size.width, size.height), visible_frame(screen)
                     )
                     panel.setFrameOrigin_(placed)
+                    actual_origin = panel.frame().origin
+                    placed = actual_origin.x, actual_origin.y
             if pointer is not None:
                 pointer.refresh_display()
         while True:
