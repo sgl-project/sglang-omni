@@ -2175,7 +2175,7 @@ LIST = f"<div id=list style='{RIGHT}'>{TALL}</div>"
 LOCKED = "<!doctype html><style>body{margin:0;overflow:hidden}</style>"
 # The click lands at (128, 200).
 CLICK = "click 100 250 Menu"
-TRACK = "<script>mouse=[128,200];addEventListener('mousemove',e=>mouse=[e.clientX,e.clientY])</script>"
+MOUSE_TRACK = "<script>mouse=[128,200];addEventListener('mousemove',e=>mouse=[e.clientX,e.clientY])</script>"
 BACKDROP = "<div style='position:fixed;inset:0;background:#0008'></div>"
 # Its title is where the click lands.
 DIALOG = (
@@ -2404,7 +2404,7 @@ def test_scroll_leaves_the_mouse_where_the_wheel_works(
     monkeypatch: pytest.MonkeyPatch, content: str, dy: int, scrolled: str
 ) -> None:
     lines = [CLICK, f"scroll {dy}"]
-    scroll_after(monkeypatch, lines, content + TRACK, scrolled, [128, 200])
+    scroll_after(monkeypatch, lines, content + MOUSE_TRACK, scrolled, [128, 200])
 
 
 # Selecting text by a drag would scroll the lists as well.
@@ -2419,12 +2419,12 @@ SMALL_AND_LARGE = (
     [
         ["double 100 250 Menu"],
         ["drag 900 900 100 250 Card"],
-        [CLICK, f"goto data:text/html,{quote(SMALL_AND_LARGE + TRACK)}"],
+        [CLICK, f"goto data:text/html,{quote(SMALL_AND_LARGE + MOUSE_TRACK)}"],
     ],
     ids=["double click", "drag", "new page"],
 )
 def test_scroll_goes_by_where_the_mouse_was_left(
     monkeypatch: pytest.MonkeyPatch, lines: list[str]
 ) -> None:
-    content = SMALL_AND_LARGE + TRACK
+    content = SMALL_AND_LARGE + MOUSE_TRACK
     scroll_after(monkeypatch, [*lines, "scroll 600"], content, "side", [128, 200])
