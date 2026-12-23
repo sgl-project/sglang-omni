@@ -115,6 +115,78 @@ def test_a_window_that_never_finishes_loading_leaves_the_opener_usable(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("slow", ["/", "/image.png"])
+def test_the_model_is_told_that_a_window_is_still_opening(
+    monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    step_text, texts = Executor.step_text, []
+
+    async def seen(self, task: str, history: list[str]) -> str:
+        texts.append(await step_text(self, task, history))
+        return texts[-1]
+
+    monkeypatch.setattr(Executor, "step_text", seen)
+
+    async def scenario() -> None:
+        answer = asyncio.Event()
+
+        async def serve(reader, writer) -> None:
+            if (await reader.readline()).split()[1].decode() == slow:
+                await answer.wait()
+            body = b"<title>slow</title><img src=/image.png>"
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                + body
+            )
+            writer.close()
+
+        web = await asyncio.start_server(serve, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{web.sockets[0].getsockname()[1]}/"
+        async with browsing(monkeypatch) as (tabs, run):
+            await tabs.page.set_content(
+                f'<title>opener</title><a href="{url}" target="_blank" style="position:absolute;inset:0">Open</a>'
+            )
+
+            async def wait() -> str:
+                answer.set()
+                return "wait"
+
+            await run("click 250 125 Open", wait, "wait", "done ok")
+            assert "new tab is still opening" in texts[1]
+            assert await tabs.page.title() == "slow"
+            assert "still opening" not in texts[-1].splitlines()[-1]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("rel", ["noopener", "opener"])
+def test_a_link_that_downloads_a_file_leaves_no_window_opening(
+    monkeypatch: pytest.MonkeyPatch, rel: str
+) -> None:
+    async def scenario() -> None:
+        async def serve(reader, writer) -> None:
+            await reader.readline()
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                b"Content-Disposition: attachment; filename=a.bin\r\nConnection: close\r\n\r\nabc"
+            )
+            writer.close()
+
+        web = await asyncio.start_server(serve, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{web.sockets[0].getsockname()[1]}/"
+        async with browsing(monkeypatch) as (tabs, run):
+            await tabs.page.set_content(
+                f'<title>opener</title><a href="{url}" target="_blank" rel="{rel}">Get</a>'
+            )
+            async with tabs.page.context.expect_page():
+                await tabs.page.click("a")
+            await asyncio.sleep(0.2)
+            assert not tabs.opening
+            assert await tabs.titles() == ["opener", "second"]
+
+    asyncio.run(scenario())
+
+
 def test_the_client_sees_the_opener_once_the_window_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

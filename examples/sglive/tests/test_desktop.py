@@ -255,6 +255,7 @@ def test_only_the_gateway_page_may_connect(
         gateway = Gateway()
         monkeypatch.setattr(server, "gateway", gateway)
         monkeypatch.setattr(server, "DESKTOP", False)
+        monkeypatch.setattr(server, "MACOS", False)
         monkeypatch.setattr(server, "FRONT_WS", "")
         socket.accept, socket.close = AsyncMock(), AsyncMock()
         socket.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
@@ -1333,6 +1334,58 @@ def test_text_the_app_did_not_answer_for_may_have_been_typed(
         with pytest.raises(PlaywrightError) as caught:
             ax.insert(1, "hello")
         assert isinstance(caught.value, executor.Unanswered) == unsure
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("content", ["AXGroup", "AXWebArea"])
+def test_controls_with_the_same_name_are_numbered_top_to_bottom(
+    monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    """The prompt lists only #N, role and name, so two "Call mom" links must come in the order the screen shows."""
+    tree = {
+        "window": {"AXRole": "AXWindow", "AXChildren": ["toolbar", "content"]},
+        # The browser's own link is the highest, but a page's links are listed before it.
+        "toolbar": {
+            "AXRole": "AXLink",
+            "AXTitle": "Call mom",
+            "rect": (60, 8, 125, 26),
+        },
+        "content": {"AXRole": content, "AXChildren": ["top", "bottom"]},
+        # The top row wraps its link in a span, so a breadth-first walk reaches the bottom link first.
+        "top": {"AXRole": "AXGroup", "AXChildren": ["span"]},
+        "span": {"AXRole": "AXGroup", "AXChildren": ["link1"]},
+        "link1": {
+            "AXRole": "AXLink",
+            "AXTitle": "Call mom",
+            "rect": (60, 98, 125, 116),
+        },
+        "bottom": {"AXRole": "AXGroup", "AXChildren": ["link2"]},
+        "link2": {
+            "AXRole": "AXLink",
+            "AXTitle": "Call mom",
+            "rect": (60, 138, 125, 156),
+        },
+    }
+    for node in tree.values():
+        node.setdefault("AXEnabled", True)
+    monkeypatch.setattr(ax.AX, "AXUIElementCreateApplication", lambda pid: "app")
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, name: (
+            "window"
+            if (element, name) == ("app", "AXFocusedWindow")
+            else tree.get(element, {}).get(name)
+        ),
+    )
+    monkeypatch.setattr(ax, "bounds", lambda element: tree[element].get("rect"))
+    links = [
+        c["element"] for c in ax.controls(1, (0, 0, 800, 600)) if c["role"] == "link"
+    ]
+    if content == "AXWebArea":
+        assert links == ["link1", "link2", "toolbar"]
+    else:
+        assert links == ["toolbar", "link1", "link2"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
