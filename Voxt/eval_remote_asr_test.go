@@ -157,16 +157,18 @@ func runStreamClip(ctx context.Context, st asr.Streamer, c eval.Clip, lang strin
 	}()
 
 	const chunk = asr.SampleRate / 10 * 2 // 100 ms
+	interval := 15 * time.Millisecond
+	if paced {
+		interval = 100 * time.Millisecond
+	}
+	pace := time.NewTicker(interval)
+	defer pace.Stop()
 	start := time.Now()
 	for off := 0; off < len(c.PCM); off += chunk {
 		if err := s.Send(c.PCM[off:min(off+chunk, len(c.PCM))]); err != nil {
 			return "", 0, 0, err
 		}
-		if paced {
-			time.Sleep(100 * time.Millisecond)
-		} else {
-			time.Sleep(15 * time.Millisecond)
-		}
+		<-pace.C
 	}
 	finishAt := time.Now()
 	if err := s.Finish(); err != nil {
