@@ -1407,7 +1407,9 @@ class Gateway:
                             await self.broadcast(
                                 {"type": "front_audio", "pcm": event["delta"]}
                             )
-                        elif kind == "response.output_audio_transcript.delta":
+                        elif kind == "response.output_audio_transcript.delta" and (
+                            event.get("response_id") not in self.cancelled_response_ids
+                        ):
                             await self.broadcast(
                                 {"type": "front_text", "text": event["delta"]}
                             )
