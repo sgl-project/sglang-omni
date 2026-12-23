@@ -2113,6 +2113,55 @@ def test_a_hit_on_the_container_of_a_control_is_not_a_cover(
             ax.press_control(control, 5, 5, False)
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "layer,accepted",
+    [
+        ({}, True),  # what Chrome lays over its tab strip
+        ({"AXParent": "page"}, False),  # the backdrop of a dialog in a web page
+        ({"AXChildren": ["item"]}, False),
+        ({"actions": ["AXPress"]}, False),
+        ({"label": "Tips"}, False),
+        ({"AXRole": "AXList"}, False),
+    ],
+)
+def test_an_empty_layer_of_the_browser_window_does_not_cover_a_tab(
+    monkeypatch: pytest.MonkeyPatch, layer: dict, accepted: bool
+) -> None:
+    tree = {
+        "tab": {"AXParent": "strip", "AXRole": "AXRadioButton", "label": "Answer"},
+        "strip": {"AXParent": "window", "AXRole": "AXTabGroup"},
+        "page": {"AXParent": "window", "AXRole": "AXWebArea"},
+        "window": {"AXRole": "AXWindow"},
+        "layer": {"AXParent": "window", "AXRole": "AXGroup", "actions": [], **layer},
+    }
+    tree["tab"].update(AXEnabled=True, actions=["AXPress"])
+    pressed = []
+    monkeypatch.setattr(ax, "hit", lambda x, y: "layer")
+    monkeypatch.setattr(ax, "attribute", lambda element, key: tree[element].get(key))
+    monkeypatch.setattr(ax, "label", lambda element: tree[element].get("label", ""))
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyActionNames",
+        lambda element, out: (0, tree[element].get("actions")),
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementPerformAction",
+        lambda element, name: pressed.append(element) or ax.AX.kAXErrorSuccess,
+    )
+    control = ax.Control(
+        element="tab", name="Answer", role="radio", rect=(0, 0, 9, 9), state=""
+    )
+    if accepted:
+        assert ax.press_control(control, 5, 5, False)
+        assert pressed == ["tab"]
+    else:
+        with pytest.raises(ax.ControlMoved, match="Control is covered by AX"):
+            ax.press_control(control, 5, 5, False)
+        assert pressed == []
+
+
 def test_keys_that_move_the_focus_do_not_cancel_the_typing_after_them(
     desktop: Desktop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
