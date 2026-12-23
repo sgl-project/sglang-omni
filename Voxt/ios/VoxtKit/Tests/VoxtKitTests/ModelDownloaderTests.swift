@@ -48,8 +48,10 @@ final class ChunkServer: URLProtocol, @unchecked Sendable {
             return
         }
         if held { return }
-        let data = try? Data(contentsOf: site.objects.appendingPathComponent(chunk))
-        let response = HTTPURLResponse(url: url, statusCode: data == nil ? 404 : 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        var data = try? Data(contentsOf: site.objects.appendingPathComponent(chunk))
+        let range = request.value(forHTTPHeaderField: "Range")?.split { "=-".contains($0) }.dropFirst().compactMap { Int($0) }
+        if let range { data = data?.subdata(in: range[0]..<range[1] + 1) }
+        let response = HTTPURLResponse(url: url, statusCode: data == nil ? 404 : range == nil ? 200 : 206, httpVersion: "HTTP/1.1", headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         if var data {
             if corrupt { data[data.startIndex] ^= 0xff }

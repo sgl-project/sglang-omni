@@ -542,7 +542,9 @@ public final class AppModel: ObservableObject {
                 }
                 let busy: Bool
                 switch phase {
-                case .downloading, .compiling:
+                case .downloading(let state):
+                    busy = [.downloading, .verifying].contains(state.phase)  // not while it waits for a network
+                case .compiling:
                     busy = true
                 default:
                     busy = false

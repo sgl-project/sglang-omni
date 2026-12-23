@@ -125,9 +125,8 @@ struct LocalSetup: Equatable {
                    network: true, actions: [.prepare])
     }
 
-    private static func progress(_ d: DownloadState, _ phase: DownloadState.Phase) -> LocalSetup {
-        var out = LocalSetup()
-        let state: String? = switch phase {
+    static func text(_ phase: DownloadState.Phase) -> String? {
+        switch phase {
         case .downloading: L("Downloading")
         case .waitingForWiFi: L("Waiting for Wi-Fi")
         case .waitingForNetwork: L("Waiting for the network")
@@ -136,7 +135,11 @@ struct LocalSetup: Equatable {
         case .failed(let failure): failure.message
         case .idle, .ready: nil
         }
-        guard let state else { return out }
+    }
+
+    private static func progress(_ d: DownloadState, _ phase: DownloadState.Phase) -> LocalSetup {
+        var out = LocalSetup()
+        guard let state = text(phase) else { return out }
         out.lines = [state]
         if case .failed = phase {
             out.actions = [.retryDownload]

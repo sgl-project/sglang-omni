@@ -588,7 +588,7 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "कार्य आइटम की हर पंक्ति को रिमाइंडर इनबॉक्स में सहेजें।";
 "Replay setup guide" = "सेटअप गाइड फिर चलाएं";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "इसके लिए रिमोट स्पीच सेवा ज़रूरी है। ऑन-डिवाइस मॉडल के साथ Voxt बैकग्राउंड माइक का उपयोग करता है। कीबोर्ड बंद करने या स्क्रीन लॉक करने पर रिकॉर्डिंग रुक जाएगी।";
-"Requires at least 4.5 GB free storage to download and compile this model." = "इस मॉडल को डाउनलोड और कंपाइल करने के लिए कम से कम 4.5 GB खाली स्टोरेज चाहिए।";
+"Requires at least %@ free storage to download and compile this model." = "इस मॉडल को डाउनलोड और कंपाइल करने के लिए कम से कम %@ खाली स्टोरेज चाहिए।";
 "Requires iOS 27+" = "iOS 27+ आवश्यक";
 "Reset all data…" = "सभी डेटा रीसेट करें…";
 "Reset all voice data and milestones?" = "क्या सभी वॉइस डेटा और उपलब्धियाँ रीसेट करें?";

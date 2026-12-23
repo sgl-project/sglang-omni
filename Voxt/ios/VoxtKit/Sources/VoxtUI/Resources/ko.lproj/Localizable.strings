@@ -588,7 +588,7 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "실행 항목을 하나씩 반복하여 미리 알림 받은 편지함에 저장합니다.";
 "Replay setup guide" = "설정 가이드 다시 보기";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "원격 음성 인식 서비스가 필요합니다. 온디바이스 모델 사용 시 백그라운드 마이크가 대신 사용됩니다. 키보드를 닫거나 화면을 잠그면 녹음이 중지됩니다.";
-"Requires at least 4.5 GB free storage to download and compile this model." = "이 모델을 다운로드하고 컴파일하려면 최소 4.5 GB의 여유 저장 공간이 필요합니다.";
+"Requires at least %@ free storage to download and compile this model." = "이 모델을 다운로드하고 컴파일하려면 최소 %@의 여유 저장 공간이 필요합니다.";
 "Requires iOS 27+" = "iOS 27 이상 필요";
 "Reset all data…" = "모든 데이터 재설정…";
 "Reset all voice data and milestones?" = "모든 음성 데이터와 누적 기록을 재설정할까요?";

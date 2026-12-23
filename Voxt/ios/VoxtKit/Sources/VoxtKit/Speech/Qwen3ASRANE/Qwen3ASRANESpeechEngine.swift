@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import VoxtBridge
 #if os(iOS)
@@ -949,7 +950,8 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
 public final class Qwen3ASRANEModelManager: ObservableObject {
     public enum Phase: Equatable {
         case notDownloaded
-        case downloading(Qwen3ASRANEModelStore.DownloadProgress)
+        case downloading(DownloadState)
+        case downloadFailed(DownloadFailure)
         case downloaded
         case compiling(elapsedSeconds: Int)
         case ready(compileSeconds: Double?)
@@ -969,12 +971,55 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
     /// Set by the app: a dictation runs or another model loads, so a compile nobody tapped for waits.
     public var busy: () -> Bool = { false }
 
+    private let makeDownloader: (Qwen3ASRANEModelStore) -> ModelDownloader
+    /// Made at the first download, or at launch to go on with one.
+    public private(set) var downloader: ModelDownloader?
+    private var downloads: AnyCancellable?
+    private var inForeground: Bool?
     private var activeTask: Task<Void, Never>?
     private var compileTimerTask: Task<Void, Never>?
 
-    public init(engine: Qwen3ASRANESpeechEngine = .shared) {
+    public init(engine: Qwen3ASRANESpeechEngine = .shared,
+                downloader: @escaping (Qwen3ASRANEModelStore) -> ModelDownloader = Qwen3ASRANEModelStore.downloader) {
         self.engine = engine
+        makeDownloader = downloader
         refreshStatus()
+        if !store.isDownloaded, FileManager.default.fileExists(atPath: store.stagingDirectory.path) { follow().start() }
+    }
+
+    /// The app came to the front or is leaving it (ModelDownloader.setForeground).
+    public func setForeground(_ active: Bool) {
+        inForeground = active
+        downloader?.setForeground(active)
+    }
+
+    private func follow() -> ModelDownloader {
+        if let downloader { return downloader }
+        let made = makeDownloader(store)
+        made.setForeground(inForeground == true)
+        downloader = made
+        downloads = made.$state.sink { state in MainActor.assumeIsolated { [weak self] in self?.show(state, from: made.readyFolder) } }
+        return made
+    }
+
+    private func show(_ state: DownloadState, from ready: URL) {
+        switch state.phase {
+        case .downloading, .waitingForWiFi, .waitingForNetwork, .verifying:
+            phase = .downloading(state)
+        case .failed(let failure):
+            phase = .downloadFailed(failure)
+        case .paused:
+            if case .downloading = phase { phase = .notDownloaded }
+            refreshStatus()
+        case .ready where !store.isDownloaded:
+            do {
+                try store.install(from: ready)
+                phase = .downloaded
+                compileWhenIdle()
+            } catch { phase = .downloadFailed(.storage(error.localizedDescription)) }
+        case .ready, .idle:
+            break
+        }
     }
 
     public func refreshStatus() {
@@ -1006,32 +1051,12 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
 
     public func startDownload() {
         activeTask?.cancel()
-        let selectedMirror = mirror
-        let storeRef = store
-        phase = .downloading(Qwen3ASRANEModelStore.DownloadProgress(
-            downloadedBytes: storeRef.existingBytes(),
-            totalBytes: Qwen3ASRANEModelStore.totalBytes,
-            completedFiles: 0,
-            totalFiles: storeRef.files.count,
-            currentFile: ""
-        ))
-        activeTask = Task { [weak self] in
-            let progressHandler: @Sendable (Qwen3ASRANEModelStore.DownloadProgress) -> Void = { [weak self] progress in
-                Task { @MainActor in
-                    self?.phase = .downloading(progress)
-                }
-            }
-            do {
-                try await storeRef.downloadAll(mirror: selectedMirror, onProgress: progressHandler)
-                guard !Task.isCancelled else { return }
-                self?.phase = .downloaded
-                self?.compileWhenIdle()
-            } catch is CancellationError {
-                self?.refreshStatus()
-            } catch {
-                self?.phase = .failed(error.localizedDescription)
-            }
+        guard !store.isDownloaded else {
+            phase = .downloaded
+            return compileWhenIdle()
         }
+        try? store.deleteModel()  // files an older version left half done
+        follow().restart(from: mirror == .huggingFace ? 0 : 1)
     }
 
     public func cancelActiveOperation() {
@@ -1039,6 +1064,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         activeTask = nil
         compileTimerTask?.cancel()
         compileTimerTask = nil
+        if case .downloading = phase { downloader?.pause() }  // what is there is kept for the next try
         refreshStatus()
     }
 
@@ -1085,7 +1111,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
     private func compileWhenIdle() {
         activeTask?.cancel()
         activeTask = Task { [weak self] in
-            while self?.busy() == true, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
+            while self?.busy() == true || self?.inForeground == false, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
             guard !Task.isCancelled, let self, self.phase == .downloaded else { return }
             self.precompile()
         }

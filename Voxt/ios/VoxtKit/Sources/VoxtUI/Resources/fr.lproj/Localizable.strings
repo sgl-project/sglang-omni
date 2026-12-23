@@ -588,7 +588,7 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "Parcourez chaque action et enregistrez-la dans Rappels.";
 "Replay setup guide" = "Revoir le guide de configuration";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "Nécessite un service vocal à distance. Avec un modèle sur l’appareil, Voxt utilise le micro en arrière-plan. Fermer le clavier ou verrouiller l’écran arrête l’enregistrement.";
-"Requires at least 4.5 GB free storage to download and compile this model." = "Requiert au moins 4,5 Go d’espace libre pour télécharger et compiler ce modèle.";
+"Requires at least %@ free storage to download and compile this model." = "Requiert au moins %@ d’espace libre pour télécharger et compiler ce modèle.";
 "Requires iOS 27+" = "Requiert iOS 27+";
 "Reset all data…" = "Réinitialiser toutes les données…";
 "Reset all voice data and milestones?" = "Réinitialiser toutes les données vocales et statistiques ?";

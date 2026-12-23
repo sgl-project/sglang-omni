@@ -65,8 +65,9 @@ struct VoxtApp: App {
                 }
         }
         .onChange(of: phase, initial: true) { _, phase in
-            #if canImport(VoxtLocal)
             // not in front from .inactive on: iOS holds back transfers that start once the app is in the background
+            model.aneModelManager.setForeground(phase == .active)
+            #if canImport(VoxtLocal)
             AppDelegate.downloader?.setForeground(phase == .active)
             #endif
             if phase == .active {
@@ -103,7 +104,7 @@ struct VoxtApp: App {
     }
 }
 
-/// Hands the model download's background session events to its downloader.
+/// Hands a model download's background session events to its downloader.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     #if canImport(VoxtLocal)
     nonisolated(unsafe) static var downloader: ModelDownloader?
@@ -111,9 +112,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
-        #if canImport(VoxtLocal)
-        if let downloader = Self.downloader { return downloader.handleBackgroundEvents(completionHandler) }
-        #endif
-        completionHandler()
+        _ = VoxtSystemIntentBridge.shared.resolveOrCreateLiveModel()  // it makes the 1.7B's downloader
+        ModelDownloader.handleBackgroundEvents(of: identifier, completionHandler)
     }
 }

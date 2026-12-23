@@ -588,7 +588,7 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "アクションアイテムの各項目を繰り返し、リマインダーの受信箱に保存します。";
 "Replay setup guide" = "セットアップガイドを再表示";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "リモート音声認識サービスが必要です。オンデバイスモデル使用時はバックグラウンドマイクが使われます。キーボードを閉じるか画面をロックすると録音は停止します。";
-"Requires at least 4.5 GB free storage to download and compile this model." = "このモデルのダウンロードとコンパイルには、少なくとも 4.5 GB の空き容量が必要です。";
+"Requires at least %@ free storage to download and compile this model." = "このモデルのダウンロードとコンパイルには、少なくとも %@ の空き容量が必要です。";
 "Requires iOS 27+" = "iOS 27 以降が必要";
 "Reset all data…" = "すべてのデータをリセット…";
 "Reset all voice data and milestones?" = "すべての音声データと記録をリセットしますか？";
