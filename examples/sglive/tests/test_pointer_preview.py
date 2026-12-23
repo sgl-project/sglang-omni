@@ -17,7 +17,7 @@ const drawing = [];
 let nextFrame, socket, now = 0;
 function element(id) {
   if (!elements.has(id)) elements.set(id, {
-    style: {}, textContent: "", children: [],
+    style: {}, dataset: {}, textContent: "", children: [],
     prepend(child) { this.children.unshift(child); },
     appendChild(child) { this.children.push(child); },
     getContext() {
@@ -40,7 +40,7 @@ class FakeWebSocket {
   close(code = 1000) { this.readyState = 3; this.onclose({ code }); }
 }
 const sandbox = {
-  document: { getElementById: element, createElement: () => ({ textContent: "" }) },
+  document: { getElementById: element, createElement: () => element(Symbol()) },
   location: { host: "localhost:8900" },
   WebSocket: FakeWebSocket,
   addEventListener() {},

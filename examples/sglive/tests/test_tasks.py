@@ -146,6 +146,17 @@ class ScriptedMac:
         name = self.control(action["x"], action["y"]) if "x" in action else ""
         return (name, name) if name else None
 
+    async def action_hits(self, target: Target, action: dict) -> tuple:
+        hits = [self.hit(target, action)]
+        if action["action"] == "drag":
+            hits.append(
+                self.hit(
+                    target,
+                    {"action": "click", "x": action["to_x"], "y": action["to_y"]},
+                )
+            )
+        return tuple(hits)
+
     def in_place(self, target: Target, control: dict, action: dict) -> bool:
         return self.control(action["x"], action["y"]) == control["name"]
 
