@@ -248,6 +248,8 @@ public struct LocalOutcome: Codable, Equatable, Sendable {
     public var skip: CleanupSkip? = nil
     /// Diagnostics: the 4B's state when a chosen clean-up did not run (LocalReadiness.Model.logKey); nil otherwise.
     public var cleanup: String? = nil
+    /// Diagnostics: the rule or error of each part that was not cleaned, without the words it names.
+    public var why: String? = nil
 }
 
 /// H4: why a local Dictation kept (some of) the recognised text instead of the clean-up.
