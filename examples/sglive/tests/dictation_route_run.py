@@ -37,19 +37,25 @@ CASES = [
 ]
 
 
-async def main() -> None:
+async def main() -> int:
     wrong = 0
     async with httpx.AsyncClient(timeout=60) as http:
         for log, text, expected in CASES:
-            route = await route_request(
-                http,
-                "http://127.0.0.1:28900/v1",
-                "Qwen/Qwen3.8-27B",
-                text,
-                log,
-                WINDOW,
-                "SGLang, vLLM",
-            )
+            try:
+                route = await route_request(
+                    http,
+                    "http://127.0.0.1:28900/v1",
+                    "Qwen/Qwen3.8-27B",
+                    text,
+                    log,
+                    WINDOW,
+                    "SGLang, vLLM",
+                    raise_on_fallback=True,
+                )
+            except ValueError as error:
+                wrong += 1
+                print("BAD ", text, "->", str(error))
+                continue
             ok = route["action"] == expected
             wrong += not ok
             print(
@@ -60,6 +66,8 @@ async def main() -> None:
                 "" if ok else f"(expected {expected})",
             )
     print(f"{len(CASES) - wrong}/{len(CASES)}")
+    return int(wrong > 0)
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
