@@ -501,6 +501,8 @@ class ScreenSample:
 # On real 1280 px screenshots a counter's digit changed 22 pixels or more by this much, a fading menu bar dot at most 18.
 CHANGED_LEVELS = 20
 CHANGED_PIXELS = 20
+# A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
+SMALL_CHANGE_REPEATS = 10
 
 
 def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
@@ -566,9 +568,11 @@ def no_effect(
         return "NOTHING HAPPENED: it is your move"
     elif sample is not previous and (area := small_change(sample, previous)):
         # Worded for the DeepSeek vision model: told only to look there, it clicked a counter button up to 15 times.
+        # Told that the change may not be from its action, it clicked 9 to 23 times.
         return (
             f"SMALL CHANGE: this changed only the area from {area}. "
-            "Look there: if the request is finished, write done"
+            "Look there: if the request is finished, write done. "
+            "If that area has nothing to do with your action, the action had no effect"
         )
     else:
         return "NO EFFECT: the screen did not change"
@@ -2242,7 +2246,16 @@ class Executor:
                 else:
                     pass
                 previous_shot = sample
-                if (
+                repeats = history[-SMALL_CHANGE_REPEATS:]
+                only_small = (
+                    len(repeats) == SMALL_CHANGE_REPEATS
+                    and len({line.split("   ")[0] for line in repeats}) == 1
+                    and all(
+                        "   SMALL CHANGE:" in line or "   NO EFFECT:" in line
+                        for line in repeats
+                    )
+                )
+                if only_small or (
                     len(history) >= 3
                     and len(set(history[-3:])) == 1
                     and ("NO EFFECT" in history[-1] or STOPPED_NOTE in history[-1])
@@ -2256,7 +2269,11 @@ class Executor:
                             + (
                                 "opens a page that does not answer."
                                 if STOPPED_NOTE in history[-1]
-                                else "has no effect."
+                                else (
+                                    f"was done {SMALL_CHANGE_REPEATS} times and changed little on the screen."
+                                    if only_small
+                                    else "has no effect."
+                                )
                             ),
                         }
                     )

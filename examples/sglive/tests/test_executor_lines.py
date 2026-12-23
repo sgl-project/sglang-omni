@@ -1276,6 +1276,25 @@ def test_a_counter_that_changes_is_not_said_to_have_had_no_effect(
     assert seen.startswith(note) and bool(seen) == bool(note)
 
 
+@pytest.mark.parametrize("wanted", [8, 99])
+def test_a_dead_button_beside_a_clock_is_stuck_but_a_counter_is_not(
+    monkeypatch: pytest.MonkeyPatch, wanted: int
+) -> None:
+    html = """<button style="position:absolute;left:40%;top:40%">Add</button><b id=clock>0</b>
+    <script>window.clicks = 0; onclick = () => clicks++
+    let n = 0; setInterval(() => clock.textContent = ++n % 10, 100)</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        clicks = await page.evaluate("clicks")
+        stuck = wanted > executor.SMALL_CHANGE_REPEATS
+        assert clicks == (executor.SMALL_CHANGE_REPEATS if stuck else wanted)
+        assert ("changed little" in events[-1]["answer"]) == stuck
+
+    events: list[dict] = []
+    replies = ["click 420 420 Add"] * wanted + ["done"]
+    run_script(monkeypatch, replies, check, html, events=events)
+
+
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     data = io.BytesIO()
     Image.new("RGB", (64, 40)).save(data, "PNG")

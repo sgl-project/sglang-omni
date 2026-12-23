@@ -1372,7 +1372,7 @@ def test_text_the_app_did_not_answer_for_may_have_been_typed(
         ([(None, None)] * 2, None),  # the app does not say
     ],
 )
-def test_text_the_app_drops_is_a_failure(
+def test_text_that_does_not_appear_may_still_be_typed(
     quartz_page, monkeypatch: pytest.MonkeyPatch, states: list, error: str | None
 ) -> None:
     page, target, log = quartz_page
@@ -1383,7 +1383,7 @@ def test_text_the_app_drops_is_a_failure(
     monkeypatch.setattr(ax, "text_state", lambda element: next(answers))
     typing = page.act(target, {"action": "type", "text": "hello"})
     if error:
-        with pytest.raises(PlaywrightError, match=error):
+        with pytest.raises(executor.Unanswered, match=error):
             asyncio.run(typing)
     else:
         asyncio.run(typing)
@@ -1424,34 +1424,48 @@ def test_only_chromium_is_asked_for_its_page_and_waited_for_once(
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 @pytest.mark.parametrize(
-    "guess,then,chromium,same",
+    "guesses,then,chromium,same",
     [
-        ("button", "its text", True, True),
-        ("page", "button", True, True),
-        ("its text", "button", True, True),
-        ("button", "other button", True, False),
-        ("button", "its text", False, False),  # a native app does not guess
+        (["button"], "its text", True, True),
+        (["page"], "button", True, True),  # the page is only the first guess
+        (["its text"], "button", True, True),
+        (["button"], "other button", True, False),
+        (["button"], "its text", False, False),  # a native app does not guess
+        # A control that appears later was not checked for risk.
+        (["page"] * 6, "button", True, False),
+        (["button"], "page", True, False),
+        (["form"], "button", True, True),
+        (["form"], "Delete", True, False),
     ],
 )
 def test_the_first_guess_of_a_browser_is_not_a_changed_target(
     quartz_page,
     monkeypatch: pytest.MonkeyPatch,
-    guess: str,
+    guesses: list[str],
     then: str,
     chromium: bool,
     same: bool,
 ) -> None:
     page, target, log = quartz_page
     page.pointer_bar = None
-    parents = {"its text": "button", "button": "page", "other button": "page"}
-    answers = iter([guess])
+    parents = {
+        "its text": "button",
+        "button": "form",
+        "Delete": "form",
+        "form": "page",
+        "other button": "page",
+    }
+    answers = iter(guesses)
     monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
     monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, then))
-    monkeypatch.setattr(ax, "label", lambda element: "")
+    monkeypatch.setattr(
+        ax, "label", lambda element: element if element == "Delete" else ""
+    )
+    roles = {"page": "AXWebArea"}
     monkeypatch.setattr(
         ax,
         "attribute",
-        lambda element, name: parents.get(element) if name == "AXParent" else None,
+        lambda element, name: (parents if name == "AXParent" else roles).get(element),
     )
     click = {"action": "click", "x": 500, "y": 500}
 

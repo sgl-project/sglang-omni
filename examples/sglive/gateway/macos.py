@@ -17,6 +17,7 @@ import Quartz as Q
 import ScreenCaptureKit as SC
 from gateway import accessibility as ax
 from gateway.bar import BarProcess
+from gateway.executor import RISKY
 from gateway.macos_input import (
     InputMonitor,
     click,
@@ -520,18 +521,42 @@ class DesktopPage:
         finally:
             bar.unlock_pointer(pointer_id)
 
-    def same_hits(self, target: Target, before: tuple, after: tuple) -> bool:
+    async def settled_hits(
+        self, target: Target, entries: tuple[dict, ...]
+    ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
         """Chromium first guesses what is at a point of a page, often the button around a text or the whole page, and
-        answers with the text itself 5-35 ms later. There, one element inside the other is the same target.
+        answers with the text itself 5-35 ms later. The whole page says nothing about the target, so wait for more.
         """
+        hits = tuple(self.hit(target, entry) for entry in entries)
+        if is_chromium(target.pid):
+            for _ in range(5):
+                if not any(hit and self.is_page(hit) for hit in hits):
+                    break
+                await asyncio.sleep(0.01)
+                hits = tuple(self.hit(target, entry) for entry in entries)
+        return hits
+
+    @staticmethod
+    def is_page(hit: tuple[AX.AXUIElementRef, str]) -> bool:
+        return ax.attribute(hit[0], "AXRole") in ax.PAGE_ROLES
+
+    def same_hits(self, target: Target, before: tuple, after: tuple) -> bool:
+        """In Chromium, a button and the text in it are the same target. A page and a control in it are not, and
+        neither is a risky control that the check before did not see.
+        """
+
+        def is_same(a, b) -> bool:
+            if a == b:
+                return True
+            if not (a and b) or self.is_page(a) or self.is_page(b):
+                return False
+            if RISKY.search(b[1]) and not RISKY.search(a[1]):
+                return False
+            return ax.contains(a[0], b[0]) or ax.contains(b[0], a[0])
+
         return before == after or (
             is_chromium(target.pid)
-            and all(
-                a == b
-                or bool(a and b)
-                and (ax.contains(a[0], b[0]) or ax.contains(b[0], a[0]))
-                for a, b in zip(before, after, strict=True)
-            )
+            and all(is_same(a, b) for a, b in zip(before, after, strict=True))
         )
 
     async def action_hits(
@@ -543,7 +568,7 @@ class DesktopPage:
             else (action,)
         )
         async with self.pointer_guard(target, action):
-            return tuple(self.hit(target, entry) for entry in hit_actions)
+            return await self.settled_hits(target, hit_actions)
 
     async def act(
         self,
@@ -573,7 +598,7 @@ class DesktopPage:
                     if kind == "drag"
                     else (action,)
                 )
-                hits = tuple(self.hit(target, entry) for entry in hit_actions)
+                hits = await self.settled_hits(target, hit_actions)
                 if not self.same_hits(target, expected_hits, hits):
                     raise PlaywrightError("Action target changed before dispatch")
             # The checks above block the event loop. A stop that came in meanwhile is unread until the loop runs.

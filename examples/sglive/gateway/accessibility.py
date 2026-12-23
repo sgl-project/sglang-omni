@@ -35,6 +35,8 @@ UNNAMED = {
     "AXComboBox": "Dropdown",
     "AXPopUpButton": "Dropdown",
 }
+# What is around every control of a page.
+PAGE_ROLES = ("AXWebArea", "AXScrollArea", "AXWindow")
 MAX_CONTROLS = 60
 CONTAINERS = {
     "AXWebArea",
@@ -336,7 +338,8 @@ async def wait_for_insert(
         if text_state(element) != before:
             return
         await asyncio.sleep(0.025)
-    raise PlaywrightError("The app accepted the text but did not enter it")
+    # A slow app may still enter it.
+    raise Unanswered("The app accepted the text but did not enter it within 1 s")
 
 
 def text_state(
