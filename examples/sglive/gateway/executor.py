@@ -1395,6 +1395,9 @@ class Executor:
                     break
                 else:
                     data = json.loads(payload)
+                if data.get("error"):
+                    raise ValueError("Model returned an error in the tool call stream")
+                else:
                     self.usage = data.get("usage") or self.usage
                     choices = data.get("choices", [])
                 if not choices or choices[0].get("index", 0) != 0:
@@ -1691,6 +1694,8 @@ class Executor:
             return []
         else:
             data = json.loads(payload)
+        if data.get("error"):
+            raise ValueError("Model returned an error in the action stream")
         self.usage = data.get("usage") or self.usage
         return [
             choice["delta"].get("content") or "" for choice in data.get("choices", [])

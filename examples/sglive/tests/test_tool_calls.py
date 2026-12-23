@@ -554,6 +554,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         for tail in (
             "",
             event({}, "length"),
+            'data:{"error":{"message":"server error","code":500}}\n\ndata:[DONE]\n\n',
             event({"tool_calls": [partial]}) + "data: [DONE]\n\n",
         ):
             with self.subTest(tail=tail):
