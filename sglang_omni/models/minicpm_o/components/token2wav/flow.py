@@ -35,7 +35,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.conformer import (
 from sglang_omni.models.minicpm_o.components.token2wav.conformer_state import (
     ConformerState,
 )
-from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT, DiTState
+from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT, DiTState, npu_dit
 from sglang_omni.models.minicpm_o.components.token2wav.fixed_packed import (
     FixedPackedLayout,
     build_fixed_packed_layout,
@@ -363,6 +363,15 @@ class CausalConditionalCFM(torch.nn.Module):
         )
         if fuse_npu_dit:
             logger.info("Capturing Ascend Flow fused DiT transforms")
+            if (
+                npu_dit is not None
+                and any(count in (1, 2, 4) for count in stream_counts)
+                and any(count in (50, 54) for count in frame_counts)
+            ):
+                with device_module.device(device):
+                    npu_dit.warm_up_chunk_kernels(convolution_channels // 2)
+            else:
+                pass
         else:
             pass
         pool = backend.graph_pool_handle()

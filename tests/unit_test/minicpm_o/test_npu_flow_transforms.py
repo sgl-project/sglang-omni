@@ -17,6 +17,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.causal_conv import ConvSt
 from sglang_omni.models.minicpm_o.components.token2wav.dit import (
     ConvBlockState,
     DiTBlock,
+    npu_dit,
 )
 from sglang_omni.platforms.device_graph import torch_npu
 
@@ -53,6 +54,9 @@ def check_graph() -> None:
     torch.manual_seed(71)
     block = DiTBlock(512, 8, 64).eval().to(device)
     block.attn.enable_fused_qkv()
+    assert npu_dit is not None
+    npu_dit.warm_up_chunk_kernels(512)
+    captures = []
     for rows in (2, 4, 8):
         for frames in (50, 54):
             inputs = torch.randn(rows, frames, 512, device=device)
@@ -73,24 +77,34 @@ def check_graph() -> None:
             with torch.npu.graph(graph):
                 result, updated, _ = block(inputs, embedding, None, fused)
             assert updated is not None
-            for counts in (
-                [0, 1, 2, frames, 13, 24, 45, 17],
-                [frames, frames - 1, 1, 0, 2, 3, 4, 5],
-            ):
-                lengths.copy_(torch.tensor(counts[:rows], device=device))
-                inputs.neg_()
-                history.neg_()
-                embedding.neg_()
-                expected, reference, _ = block(inputs, embedding, None, state)
-                assert reference is not None
-                graph.replay()
-                torch.testing.assert_close(result, expected, rtol=0, atol=0)
-                torch.testing.assert_close(
-                    updated.first.history, reference.first.history, rtol=0, atol=0
-                )
-                torch.testing.assert_close(
-                    updated.second.history, reference.second.history, rtol=0, atol=0
-                )
+            captures.append(
+                (inputs, embedding, history, lengths, state, graph, result, updated)
+            )
+
+    # note (GitWJW): Alternate captures to check that shared binaries retain each graph's frame count.
+    for inputs, embedding, history, lengths, state, graph, result, updated in (
+        *captures,
+        *reversed(captures),
+    ):
+        rows, frames, _ = inputs.shape
+        for counts in (
+            [0, 1, 2, frames, 13, 24, 45, 17],
+            [frames, frames - 1, 1, 0, 2, 3, 4, 5],
+        ):
+            lengths.copy_(torch.tensor(counts[:rows], device=device))
+            inputs.neg_()
+            history.neg_()
+            embedding.neg_()
+            expected, reference, _ = block(inputs, embedding, None, state)
+            assert reference is not None
+            graph.replay()
+            torch.testing.assert_close(result, expected, rtol=0, atol=0)
+            torch.testing.assert_close(
+                updated.first.history, reference.first.history, rtol=0, atol=0
+            )
+            torch.testing.assert_close(
+                updated.second.history, reference.second.history, rtol=0, atol=0
+            )
 
 
 def test_non_npu_dit_uses_standard_transforms() -> None:
