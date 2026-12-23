@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 SILENCE_PREFIX_LENGTH = 3
 CODEC_CHUNK_SIZE = 25
+# note (GitWJW): Short single-stream tails had mixed timings, while the measured 80-code and longer tails consistently benefited from overlap.
+NPU_HIFT_SINGLE_STREAM_MIN_ROUNDS = 4
 # note (Junnan Li): A forward holds its streams' flow caches once more in its batch window and once more in the copies taken out of it.
 FORWARD_CACHE_COPIES = 2
 # note (Junnan Li): A graph replays a chunk forward's kernels in one launch, but wider forwards gain little and each graphed stream holds a static attention window.
@@ -104,11 +106,7 @@ class MiniCPMOVocoderRuntime:
         """Use only the batch widths covered by the captured Ascend graphs."""
         graphs = self.token2wav.flow.decoder.chunk_graphs
         self.overlap_width = max(graph.stream_count for graph in graphs)
-        if self.overlap_width > 1:
-            self.hift_stream = torch.npu.Stream(device=self.token2wav.device)
-            logger.info("Ascend Speech HiFT tail overlap enabled")
-        else:
-            pass
+        logger.info("Ascend Speech HiFT tail overlap enabled")
 
     def open_session(
         self, session_id: str, *, reference_audio: bytes
@@ -193,12 +191,12 @@ class MiniCPMOVocoderRuntime:
             width = self.streams_per_forward(speaking_states)
         else:
             width = 1
-        # note (GitWJW): Keep single-row batches serial for low-concurrency latency. A shorter row or a partial callback must still yield before longer rows finish.
+        # note (GitWJW): A shorter row or a partial callback must still yield before longer rows finish.
         if (
-            self.hift_stream is not None
-            and emit_audio_chunk is None
-            and 1 < len(plans) <= min(width, self.overlap_width)
+            emit_audio_chunk is None
+            and 0 < len(plans) <= min(width, self.overlap_width)
             and len(plans[0]) > 1
+            and (len(plans) > 1 or len(plans[0]) >= NPU_HIFT_SINGLE_STREAM_MIN_ROUNDS)
             and all(len(plan) == len(plans[0]) for plan in plans)
             and all(
                 request.is_input_end
@@ -208,6 +206,11 @@ class MiniCPMOVocoderRuntime:
             )
             and all(state.caches[1]["speech"].numel() > 0 for state in states)
         ):
+            # note (GitWJW): Creating the queue only for eligible tails keeps startup and earlier packets on the serial path.
+            if self.hift_stream is None:
+                self.hift_stream = torch.npu.Stream(device=self.token2wav.device)
+            else:
+                pass
             self.token2wav.render_npu_tails(
                 plans,
                 [state.speaker.prompt for state in states],

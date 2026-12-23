@@ -736,7 +736,18 @@ def test_sessions_decoded_together_match_each_session_alone() -> None:
 
 
 @pytest.mark.parametrize(
-    "mode", ["tail", "ragged", "turn", "start", "partial", "narrow", "empty", "single"]
+    "mode",
+    [
+        "tail",
+        "ragged",
+        "turn",
+        "start",
+        "partial",
+        "narrow",
+        "empty",
+        "single",
+        "long_single",
+    ],
 )
 def test_npu_hift_overlap_preserves_rounds_and_turn_reset(
     mode: str,
@@ -758,7 +769,7 @@ def test_npu_hift_overlap_preserves_rounds_and_turn_reset(
     monkeypatch.setattr(token2wav, "render_npu_tails", render)
 
     def run() -> tuple[list[int], list[bytes]]:
-        sessions = range(1 if mode == "single" else 2)
+        sessions = range(1 if mode in {"single", "long_single"} else 2)
         for i in sessions:
             runtime.open_session(str(i), reference_audio=str(i).encode())
         if mode != "empty":
@@ -769,9 +780,16 @@ def test_npu_hift_overlap_preserves_rounds_and_turn_reset(
             )
         else:
             pass
+        tail_codec_tokens = 90 if mode == "long_single" else 60
         tails = [
             replace(
-                unit(i, 1, 10 if mode == "ragged" and i else 60, mode == "start", True),
+                unit(
+                    i,
+                    1,
+                    10 if mode == "ragged" and i else tail_codec_tokens,
+                    mode == "start",
+                    True,
+                ),
                 is_input_end=mode != "turn",
             )
             for i in sessions
@@ -799,9 +817,14 @@ def test_npu_hift_overlap_preserves_rounds_and_turn_reset(
     runtime.hift_stream = side
     runtime.overlap_width = 1 if mode == "narrow" else 2
     assert run() == expected
-    assert render.call_count == (1 if mode == "tail" else 0)
-    if mode == "tail":
-        assert primary.wait_stream.call_count == side.wait_stream.call_count == 3
+    assert render.call_count == (1 if mode in {"tail", "long_single"} else 0)
+    if mode in {"tail", "long_single"}:
+        expected_rounds = 4 if mode == "long_single" else 3
+        assert (
+            primary.wait_stream.call_count
+            == side.wait_stream.call_count
+            == expected_rounds
+        )
         primary.wait_stream.assert_called_with(side)
         side.wait_stream.assert_called_with(primary)
     else:
@@ -850,14 +873,14 @@ def check_npu_hift_overlap_long_tail() -> None:
     )
     runtime.warm_up(b"0", chunk_graph_max_streams=4)
     runtime.enable_npu_hift_overlap()
-    hift_stream = runtime.hift_stream
+    assert runtime.hift_stream is None
+    overlap_width = runtime.overlap_width
     replay = Mock(wraps=token2wav.flow.decoder.replay_chunk)
     token2wav.flow.decoder.replay_chunk = replay
     render = Mock(wraps=token2wav.render_npu_tails)
     token2wav.render_npu_tails = render
-    full_round_count = 4
 
-    def run(stream_count: int) -> list[tuple[int, bytes]]:
+    def run(stream_count: int, full_round_count: int) -> list[tuple[int, bytes]]:
         sessions = range(stream_count)
         for index in sessions:
             runtime.open_session(str(index), reference_audio=str(index).encode())
@@ -893,14 +916,16 @@ def check_npu_hift_overlap_long_tail() -> None:
             runtime.close_session(str(index))
         return waveforms
 
-    for stream_count in (1, 2, 3, 4):
-        runtime.hift_stream = None
-        expected = run(stream_count)
+    for stream_count, full_round_count in ((1, 2), (1, 4), (2, 4), (3, 4), (4, 4)):
+        runtime.overlap_width = 0
+        expected = run(stream_count, full_round_count)
         render.assert_not_called()
-        runtime.hift_stream = hift_stream
-        actual = run(stream_count)
-        if stream_count == 1:
+        runtime.overlap_width = overlap_width
+        actual = run(stream_count, full_round_count)
+        if stream_count == 1 and full_round_count == 2:
             render.assert_not_called()
+            assert runtime.hift_stream is None
         else:
             render.assert_called_once()
+            assert runtime.hift_stream is not None
         assert actual == expected
