@@ -309,6 +309,12 @@ def run_command(argv: list[str] | None) -> int:
     ablation_parser.add_argument(
         "--match-decisions", type=Path, action="append", default=[]
     )
+    ablation_parser.add_argument(
+        "--duplicates",
+        type=Path,
+        help="JSON list of duplicate groups, as for views, applied to both arms; only "
+        "confirmed groups merge findings.",
+    )
     ablation_parser.add_argument("--allow-unverified-inputs", action="store_true")
     ablation_parser.add_argument("--output-directory", required=True, type=Path)
     visibility_parser = subcommands.add_parser("check-visibility")
@@ -1001,6 +1007,7 @@ def run_ablation_command(parsed: argparse.Namespace) -> int:
         decisions=decisions,
         allow_unverified_inputs=parsed.allow_unverified_inputs,
         replaced_decisions=replaced,
+        duplicate_groups=load_duplicate_groups(parsed.duplicates),
     )
     parsed.output_directory.mkdir(parents=True, exist_ok=True)
     (parsed.output_directory / "comparison.json").write_text(

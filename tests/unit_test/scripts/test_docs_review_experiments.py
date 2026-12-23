@@ -23,8 +23,14 @@ from scripts.docs_review.experiments import (
     manifest_from_run,
     render_comparison,
 )
-from scripts.docs_review.matching import EVIDENCE_V2, ReplacedDecision
+from scripts.docs_review.matching import (
+    EVIDENCE_V2,
+    LINES_V1,
+    ReplacedDecision,
+    finding_key,
+)
 from scripts.docs_review.replay import ReplayCase, dataset_fingerprint, dataset_version
+from scripts.docs_review.views import DuplicateGroup
 from scripts.review_docs import main
 from tests.unit_test.scripts.test_docs_review_views import (
     HEAD,
@@ -476,6 +482,121 @@ def test_the_ablation_command_reads_manifests_saved_with_a_byte_order_mark(
         )
         == 0
     )
+
+
+def test_the_ablation_command_merges_confirmed_duplicates_as_views_does(
+    tmp_path: Path,
+) -> None:
+    """ablation had no way to take confirmed duplicate groups: an arm scored a report 1 TP and 2 FP where views scored it 1 TP and 1 FP."""
+    case = make_case("s")
+    speedup = [
+        model("CLAIMS_HAVE_EVIDENCE", 3, "The 2x speedup has no benchmark."),
+        model("OTHER", 3, "The speedup claim is unsupported."),
+    ]
+    restart = [
+        model("OTHER", 9, "Restarting the server is never explained."),
+        model("CLAIMS_HAVE_EVIDENCE", 9, "No step says how to restart the server."),
+    ]
+    hit = model("DOCS_MATCH_CODE", 5, PORT_CLAIM)
+    runs = {
+        "base": write_run(tmp_path / "base", [(case, make_report([*speedup, hit]))]),
+        "cand": write_run(tmp_path / "cand", [(case, make_report([hit, *restart]))]),
+    }
+    # One file for both arms: a group names its findings by content.
+    groups = tmp_path / "groups.json"
+    groups.write_text(
+        json.dumps(
+            [
+                DuplicateGroup(
+                    group_id=name,
+                    sample_id="s",
+                    head_commit_sha=HEAD,
+                    finding_ids=[finding_key(f) for f in members],
+                    status="confirmed",
+                    decided_by="a person",
+                ).model_dump(mode="json")
+                for name, members in (("speedup", speedup), ("restart", restart))
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(json.dumps([case.model_dump(mode="json")]), encoding="utf-8")
+    expected = {}
+    for arm, run in runs.items():
+        (tmp_path / f"{arm}.json").write_text(
+            manifest_from_run(
+                run,
+                [case],
+                "exp",
+                arm,
+                LINES_V1,
+                "model_only",
+                dataset_version(cases_file, [case]),
+            ).model_dump_json(),
+            encoding="utf-8",
+        )
+        views = tmp_path / f"views-{arm}"
+        assert (
+            main(
+                [
+                    "views",
+                    "--cases",
+                    str(cases_file),
+                    "--run",
+                    str(run),
+                    "--duplicates",
+                    str(groups),
+                    "--output-directory",
+                    str(views),
+                ]
+            )
+            == 0
+        )
+        figures = json.loads((views / "views.json").read_text(encoding="utf-8"))
+        expected[arm] = next(
+            f
+            for f in figures["figures"]
+            if (f["view"], f["split"]) == ("model_only", "held_out")
+        )
+
+    assert (
+        main(
+            [
+                "ablation",
+                "--cases",
+                str(cases_file),
+                "--baseline-run",
+                str(runs["base"]),
+                "--candidate-run",
+                str(runs["cand"]),
+                "--baseline-manifest",
+                str(tmp_path / "base.json"),
+                "--candidate-manifest",
+                str(tmp_path / "cand.json"),
+                "--duplicates",
+                str(groups),
+                "--output-directory",
+                str(tmp_path / "out"),
+            ]
+        )
+        == 0
+    )
+    comparison = json.loads(
+        (tmp_path / "out" / "comparison.json").read_text(encoding="utf-8")
+    )
+    for role, arm in (("baseline", "base"), ("candidate", "cand")):
+        scored, view = comparison[role], expected[arm]
+        names = ("true_positive_count", "false_positive_count", "false_negative_count")
+        assert [scored[n] for n in names] == [view[n] for n in names] == [1, 1, 0]
+        assert scored["precision"] == view["precision"]["value"] == 0.5
+        assert scored["merged_duplicate_count"] == view["merged_duplicate_count"]
+        assert view["merged_duplicate_count"] == 1
+    assert comparison["duplicate_groups"] == {
+        "confirmed": 2,
+        "candidate": 0,
+        "rejected": 0,
+    }
 
 
 def test_incomplete_evidence_records_are_listed_apart_from_leakage(

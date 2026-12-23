@@ -11,8 +11,10 @@ difference is reported as a confound, so an arm that also edited the base
 prompt does not pass for a single-variable change.
 
 Two arms are compared only on the cases both completed, with the same
-labels, protocol and view. Figures a run did not record (tool calls,
-tokens) are reported as not recorded, never estimated.
+labels, protocol and view, and the duplicate groups views would apply, so
+each arm's figures are those views gives on the paired cases. Figures a run
+did not record (tool calls, tokens) are reported as not recorded, never
+estimated.
 
 Leakage checks: memory built from held-out pull requests, and evidence
 read after a case's cutoff or from another revision.
@@ -38,7 +40,7 @@ from scripts.docs_review.provenance import (
 )
 from scripts.docs_review.replay import ReplayCase, dataset_fingerprint
 from scripts.docs_review.sources import SourceRecords
-from scripts.docs_review.views import ViewName, score_views
+from scripts.docs_review.views import DuplicateGroup, ViewName, score_views
 
 EXPERIMENT_SCHEMA = "experiment-manifest/1"
 COMPARISON_SCHEMA = "ablation-comparison/1"
@@ -359,6 +361,8 @@ class ArmFigures(BaseModel):
     recall: float | Literal["not_computable"]
     f1: float | Literal["not_computable"]
     false_positives_per_case: float | Literal["not_computable"]
+    # Findings a confirmed duplicate group already counts, left out as views leaves them out.
+    merged_duplicate_count: int = 0
     median_latency_seconds: float | NotRecorded
     total_latency_seconds: float | NotRecorded
     model_requests: int | NotRecorded
@@ -382,6 +386,8 @@ class AblationComparison(BaseModel):
     view: ViewName
     scoring_protocol: ScoringProtocol
     scoring_sources: dict[str, str] = Field(default_factory=dict)
+    # Duplicate groups given, by status; only confirmed ones merge findings, in both arms.
+    duplicate_groups: dict[str, int] = Field(default_factory=dict)
     baseline: ArmFigures
     candidate: ArmFigures
     manifest_differences: list[ManifestDifference]
@@ -479,6 +485,9 @@ def arm_figures(
         recall=recall,
         f1=f1,
         false_positives_per_case=ratio(fp, len(paired)),
+        merged_duplicate_count=sum(
+            len(view_cases[s]["merged_duplicates"]) for s in paired  # type: ignore[arg-type]
+        ),
         median_latency_seconds=(
             round(float(statistics.median(latencies)), 3)  # type: ignore[arg-type]
             if has_latency
@@ -603,8 +612,14 @@ def compare_arms(
     decisions: dict[tuple[str, str], dict[str, str]] | None = None,
     allow_unverified_inputs: bool = False,
     replaced_decisions: list[ReplacedDecision] | None = None,
+    duplicate_groups: list[DuplicateGroup] | None = None,
 ) -> AblationComparison:
-    """Two arms on the cases both completed; every difference between them is named."""
+    """Two arms on the cases both completed; every difference between them is named.
+
+    duplicate_groups apply to both arms as views applies them: a group names
+    findings by content, so it merges only in the arm whose report has them.
+    """
+    groups = duplicate_groups or []
     differences = compare_manifests(baseline_manifest, candidate_manifest)
     view = baseline_manifest.evaluation_view
     scoring = baseline_manifest.scoring_protocol
@@ -632,6 +647,7 @@ def compare_arms(
             scoring,
             source_records=sources,
             decisions=decisions,
+            duplicate_groups=groups,
             allow_unverified_inputs=allow_unverified_inputs,
             scoring_origin="recorded in the arm manifests",
         )
@@ -733,6 +749,10 @@ def compare_arms(
         view=view,
         scoring_protocol=scoring,
         scoring_sources=scoring_sources,
+        duplicate_groups={
+            status: sum(1 for g in groups if g.status == status)
+            for status in ("confirmed", "candidate", "rejected")
+        },
         baseline=arm_figures(
             baseline_manifest.arm,
             baseline_run,
@@ -795,6 +815,7 @@ def render_comparison(comparison: AblationComparison) -> str:
         "recall",
         "f1",
         "false_positives_per_case",
+        "merged_duplicate_count",
         "median_latency_seconds",
         "total_latency_seconds",
         "model_requests",
