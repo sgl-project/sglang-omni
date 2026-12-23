@@ -5,7 +5,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
-- **Expand long notes** (#5106). The Notes list previews the first three lines of each long note. Open or collapse each one independently, and copy or edit its full text from either view.
 - **Tasks with DeepSeek Harness**: Turn on Tasks in Settings → Experimental to start a task by voice, check progress in the floating panel and insert the result in the original text field. Tasks are off by default.
 - **Clear all sessions** from the session row, menu bar or Dock. Voxt asks for confirmation before discarding drafts and keeps your saved history.
 - **Settings transfer and sync**. Export encrypted settings, review conflicts, apply selected changes or sync through a shared folder with `voxt-sync`. Undo preserves later edits. The Voxt command line also supports moving a single Rewrite prompt.
@@ -14,6 +13,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Meeting summaries**: If a speaker's number or name changes after Voxt has summarized part of a meeting, Voxt uses the final transcript to write a fresh summary.
 - **Optional voiceprint matching**: With your permission and a local CAM++ model, Voxt can match remote voices across parts of one meeting after transcription. This is off by default and turns off when you quit. Voxt does not save or upload voiceprints.
 - **Speaker names on retranscription**: When MOSS restarts numbering partway through a meeting, Voxt checks each part against earlier speaker turns before reusing a saved name.
+- **Expand long notes** (#5106). The Notes list previews the first three lines of each long note. Open or collapse each one independently, and copy or edit its full text from either view.
 - **Power-saving meeting mode** (experimental, Settings → Experimental → Power-saving meeting mode): meetings are recognised on the Neural Engine with Cohere Transcribe 2 (2B, 2.3 GB, recommended; or Nano, 0.5 GB) instead of the GPU speech model, and Nemotron 3 tells speakers apart in every mode with system audio, keeping their numbers across mode changes, without the dictionary; the switch cannot be changed during a meeting, and Reprocess with the speech model in a meeting's ••• menu recognises it again.
 
 ### Changed
@@ -35,7 +35,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
-- **长笔记支持展开和收起**（#5106）。笔记列表默认预览长笔记的前三行，每条可以单独展开或收起，在两种状态下都能复制和编辑全文。
 - **使用 DeepSeek Harness 执行任务**。在「设置 → 实验功能」中开启后，你可以用语音交代任务，在浮窗里查看进度，再把结果插回原来的输入框。此功能默认关闭。
 - **清空所有会话**。在会话栏、菜单栏或程序坞菜单中清空会话。确认后会丢弃未发送的草稿，保留已保存的历史记录。
 - **配置迁移与同步**。用 `voxt-sync` 导出加密配置，核对冲突后应用所选更改，或通过共享文件夹同步。撤销时保留后续编辑。Voxt 命令行也可单独迁移改写提示词。
@@ -44,6 +43,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **会议摘要**：如果已生成分段摘要的发言换了编号，或你给发言人改了名，Voxt 会根据最终转录稿重新生成摘要。
 - **可选的声纹匹配**：经你确认并选择本机的 CAM++ 模型后，Voxt 可以在转录完成后比对同一场会议中不同段落的远端声音。此功能默认关闭，退出后自动关闭。Voxt 不保存或上传声纹。
 - **重新转录时保留说话人姓名**：如果 MOSS 中途重新编号，Voxt 会逐段核对原来的发言时间，确认对应关系后再沿用已保存的姓名。
+- **长笔记支持展开和收起**（#5106）。笔记列表默认预览长笔记的前三行，每条可以单独展开或收起，在两种状态下都能复制和编辑全文。
 - **省电会议模式**（实验功能，设置 → 实验功能 → 省电会议模式）：会议改在神经网络引擎上用 Cohere Transcribe 2 识别（推荐 2B，2.3 GB；或 Nano，0.5 GB），不再在 GPU 上运行语音识别模型，有系统音频的模式都由 Nemotron 3 区分说话人，切换模式后编号不变，不使用词典；会议进行中不能切换，会议 ••• 菜单里的“用语音识别模型重新整理”可以重新识别。
 
 #### 变更
