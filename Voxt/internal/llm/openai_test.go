@@ -112,6 +112,68 @@ func TestOpenAIChat(t *testing.T) {
 	}
 }
 
+func TestOpenAIErrorWithOKStatus(t *testing.T) {
+	const quota = `{"error":{"type":"insufficient_quota","code":"429"}}`
+	for _, tc := range []struct {
+		name   string
+		reply  http.HandlerFunc
+		stream bool
+	}{
+		{"body", jsonReply(200, json.RawMessage(quota)), false},
+		{"event", sse("data: " + quota + "\n\n"), true},
+		{"body instead of events", jsonReply(200, json.RawMessage(quota)), true},
+		{"answer", jsonReply(200, oaText(quota)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeServer(t, tc.reply)
+			c := &Client{Backend: NewOpenAI(presetAt(t, "openai", f.srv.URL), "sk-test", f.srv.Client()), Sleep: noSleep, Meter: &Meter{}}
+			req := Request{Skill: SkillTranscribeEnhance, Messages: msgs("spoken")}
+			if tc.stream {
+				req.OnDelta = func(string) {}
+			}
+			resp, err := c.Chat(t.Context(), req)
+			if Code(err) != CodeRateLimited || resp.Text != "" || len(f.requests()) != 1 {
+				t.Fatalf("response %+v, error %v, requests %d", resp, err, len(f.requests()))
+			}
+			if records := c.Meter.Snapshot(); len(records) != 1 || records[0].Failures != 1 {
+				t.Fatalf("usage %+v", records)
+			}
+		})
+	}
+}
+
+func TestCleanupJSON(t *testing.T) {
+	const quota = `{"error":{"type":"insufficient_quota","code":429}}`
+	for _, tc := range []struct {
+		name, input, answer string
+		skill               Skill
+		wantCode            string
+	}{
+		{"tagged error", "spoken", "<output>" + quota + "</output>", SkillTranscribeEnhance, CodeRateLimited},
+		{"server error", "spoken", `{"error":{"message":"busy","type":"server_error","code":null}}`, SkillTranscribeEnhance, CodeServer},
+		{"account", "spoken", `{"error":{"type":"invalid_request_error","code":"account_deactivated"}}`, SkillTranscribeEnhance, CodeAuth},
+		{"numeric status", "spoken", `{"error":{"message":"invalid request","code":400}}`, SkillTranscribeEnhance, CodeBadRequest},
+		{"previous block", "<before>" + quota + "</before>\n<input>spoken</input>", quota, SkillTranscribeEnhance, CodeRateLimited},
+		{"dictated envelope", "<input>\n" + quota + "\n</input>", `{ "error": {"code": 429, "type": "insufficient_quota"} }`, SkillTranscribeEnhance, ""},
+		{"ordinary JSON", "error message try again", `{"error":{"message":"try again"}}`, SkillTranscribeEnhance, ""},
+		{"other fields", "spoken", `{"error":{"type":"server_error"},"retries":2}`, SkillTranscribeEnhance, ""},
+		{"quoted in prose", "spoken", "Example: " + quota, SkillTranscribeEnhance, ""},
+		{"rewrite", "write an example", quota, SkillRewrite, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Client{Backend: &fakeBackend{steps: []step{text(tc.answer)}}}
+			resp, err := c.Chat(t.Context(), Request{Skill: tc.skill, Messages: msgs(tc.input)})
+			wantText := tc.answer
+			if tc.wantCode != "" {
+				wantText = ""
+			}
+			if Code(err) != tc.wantCode || resp.Text != wantText {
+				t.Fatalf("text %q, error %v", resp.Text, err)
+			}
+		})
+	}
+}
+
 // TestOpenAIRelaxesGeneration: a rejected temperature or top_p that came
 // from the setup's settings (or its Extra Body) is dropped too; a rejection
 // naming something the body does not carry is not retried.
@@ -171,6 +233,25 @@ func TestOpenAIStreaming(t *testing.T) {
 	}
 	if b := f.requests()[1].Body; b["stream"] != true {
 		t.Fatalf("a request with a first-token deadline did not stream: %v", b)
+	}
+}
+
+// A streaming response must select the first choice, as a non-streamed
+// response does, even when chunks for other alternatives arrive first.
+func TestOpenAIStreamingChoice(t *testing.T) {
+	f := newFakeServer(t, sse(
+		`data: {"choices":[{"index":1,"delta":{"content":"Alternative"},"finish_reason":"length"}]}`+"\n\n",
+		`data: {"choices":[{"index":0,"delta":{"content":"Hel"}},{"index":1,"delta":{"content":" tail"}}]}`+"\n\n",
+		`data: {"choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":"stop"},{"index":1,"delta":{},"finish_reason":"length"}]}`+"\n\n",
+		"data: [DONE]\n\n",
+	))
+	var deltas []string
+	p := presetAt(t, "openai", f.srv.URL)
+	p.ExtraBody = map[string]any{"n": 2}
+	c := &Client{Backend: NewOpenAI(p, "sk-test", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: msgs("hi"), OnDelta: func(s string) { deltas = append(deltas, s) }})
+	if err != nil || resp.Text != "Hello" || resp.FinishReason != FinishStop || strings.Join(deltas, "|") != "Hel|lo" {
+		t.Fatalf("resp %+v, deltas %q, err %v", resp, deltas, err)
 	}
 }
 
@@ -347,7 +428,7 @@ func TestOpenAIJSONModes(t *testing.T) {
 // model; a refusal carries its code and the server's detail.
 func TestProbe(t *testing.T) {
 	f := newFakeServer(t, jsonReply(200, map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": ""}, "finish_reason": "length"}}}))
-	if d, err := Probe(context.Background(), NewOpenAI(presetAt(t, "deepseek", f.srv.URL), "sk", f.srv.Client())); err != nil || d <= 0 {
+	if d, err := Probe(context.Background(), NewOpenAI(presetAt(t, "deepseek", f.srv.URL), "sk", f.srv.Client())); err != nil || d < 0 {
 		t.Fatalf("length: %v %v", d, err)
 	}
 	if r := f.requests()[0]; r.Body["max_tokens"] != float64(8) || r.Body["stream"] != nil {

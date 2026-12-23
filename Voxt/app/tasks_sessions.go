@@ -1,0 +1,112 @@
+package main
+
+import (
+	"slices"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+)
+
+// Tasks share the session strip, not the lifetime of a Rewrite answer.
+// Keep the underlying box (including its draft) intact while a task shows.
+func (a *app) taskInFront() bool {
+	return a.prefs.Features.TasksOn && a.panel.selected && a.panel.open && !a.tasksWatched()
+}
+
+func (a *app) taskSessionChips(panel bool) []sessionChipViewState {
+	chips := a.sessionChips()
+	if len(chips) == 0 || !a.prefs.Features.TasksOn {
+		return chips
+	}
+	if panel {
+		for i := range chips {
+			chips[i].Current, chips[i].Renaming = false, false
+		}
+	}
+	add := func(id, title, tone string) {
+		// Negative scroll markers never enter the persisted session list.
+		chip := sessionChipViewState{ID: -len(chips), Task: true, TaskID: id, Tone: tone, Current: panel && a.panel.current == id}
+		chip.Title = cutTitle(oneLine(plainText(title)), sessionShortMax)
+		if chip.Title != title {
+			chip.Full = title
+		}
+		chips = append(chips, chip)
+	}
+	for _, item := range a.panelTasks() {
+		_, tone := taskStatus(i18n.CurrentTranslator(), item.snap)
+		add(item.id, item.title(), tone)
+	}
+	if a.panel.draft && a.tasks.to == "" {
+		add("", i18n.T("New task"), "")
+	}
+	return chips
+}
+
+// Session shortcuts follow the visible strip, including tasks. A task's
+// position can change, so only its stable ID is used beyond this point.
+func (a *app) sessionShortcut(n int, next bool) {
+	if !a.prefs.Features.TasksOn || !a.prefs.Features.SessionsOn || len(a.panel.ids) == 0 && !a.panel.draft {
+		list := a.sessions()
+		if next {
+			n = (a.slotIndex(a.slot) + 1) % len(list)
+		}
+		if n < len(list) {
+			a.showSession(list[n].id)
+		}
+		return
+	}
+	chips := a.taskSessionChips(a.panel.open && a.panelVisible())
+	if next {
+		current := slices.IndexFunc(chips, func(chip sessionChipViewState) bool { return chip.Current })
+		n = (current + 1) % len(chips)
+	}
+	if n >= len(chips) {
+		return
+	}
+	if chip := chips[n]; chip.Task {
+		a.switchTaskSession(chip.TaskID)
+	} else {
+		a.showSession(chip.ID)
+	}
+}
+
+func (a *app) switchTaskSession(id string) {
+	if a.prefs.Features.SessionsOn && !a.tasks.sending {
+		a.panelShowTask(id)
+	}
+}
+
+func (a *app) panelShowTask(id string) {
+	p := &a.panel
+	fromList := id != "" && a.shownPath() == tasksPath
+	if !a.prefs.Features.TasksOn || a.sess.State.Live() || a.answer.inserting || a.renaming {
+		return
+	}
+	if id == "" {
+		if !p.draft || a.tasks.to != "" {
+			return
+		}
+	} else if a.task(id) == nil || !fromList && !slices.Contains(p.ids, id) || fromList && a.tasks.sending {
+		return
+	}
+	if !a.tasks.sending && !a.switchTaskDraft(id) {
+		return
+	}
+	draft := p.draft && a.tasks.to == id || !a.tasks.sending && a.tasksUI.draft != ""
+	if !a.tasks.sending {
+		if id != a.tasks.to {
+			a.tasks.problem = nil
+		}
+		a.tasks.to = ""
+		if draft {
+			a.tasks.to = id
+		}
+	}
+	if fromList {
+		p.include(id)
+		p.fromList = true
+	}
+	p.selected, p.open, p.keyed = true, true, true
+	p.current, p.draft, p.question = id, draft, 0
+	a.tasksUI.focusDraft = draft
+	a.overlaySync()
+}

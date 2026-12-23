@@ -36,7 +36,7 @@ func TestLibraryReadFromMac(t *testing.T) {
 	st.Dictionary().Put(ctx, store.Term{ID: "b", Term: "Off", Enabled: false})
 	st.Close()
 	file := filepath.Join(t.TempDir(), "mac.voxtlibrary")
-	if err := datadir.ExportLibrary(ctx, mac, file); err != nil {
+	if err := datadir.ExportLibrary(ctx, mac, file, nil); err != nil {
 		t.Fatal(err)
 	}
 

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal, TypedDict
 
-from sglang_omni.scheduling.types import SpecTokensDetailsDict
+from sglang_omni.scheduling.types import SpecTokensDetailsDict, TranscriptWord
 
 
 class TokenUsageDict(TypedDict):
@@ -55,6 +55,7 @@ class TranscriptHypothesis:
     finish_reason: str
     token_ids: list[int] = field(default_factory=list)
     token_logprobs: list[float] = field(default_factory=list)
+    words: list[TranscriptWord] | None = None
 
 
 DiarizationOperation = Literal["open", "append", "finish", "close", "reset"]
@@ -179,6 +180,9 @@ class GenerateRequest:
 
     metadata: dict[str, object] = field(default_factory=dict)
 
+    # Replicas from Client.assign_replica_bindings, for requests that must share them.
+    replica_bindings: dict[str, int] | None = None
+
     def to_dict(self) -> dict[str, object]:
         return {
             "model": self.model,
@@ -198,6 +202,7 @@ class GenerateRequest:
             "output_modalities": self.output_modalities,
             "multimodal_train_inputs": self.multimodal_train_inputs,
             "metadata": dict(self.metadata),
+            "replica_bindings": self.replica_bindings,
         }
 
 
@@ -212,6 +217,8 @@ class GenerateChunk:
     logprobs: list[float] | None = None
     output_token_logprobs: list[list[float | int]] | None = None
     omni_rollout: dict[str, object] | None = None
+    # OpenAI-style per-token entries (token, token_id, logprob, top_logprobs) of a model that reports them in its result.
+    text_logprobs: list[dict[str, object]] | None = None
     finish_reason: str | None = None
     # note (Yucheng Hu): None preserves typed producers; empty marks a synthetic terminal reason.
     model_finish_reason: str | None = None
@@ -379,6 +386,7 @@ class CompletionResult:
     usage: UsageInfo | None = None
     output_token_logprobs: list[list[float | int]] | None = None
     omni_rollout: dict[str, object] | None = None
+    text_logprobs: list[dict[str, object]] | None = None
     weight_version: str | None = None
     spec_tokens_details: SpecTokensDetailsDict | None = None
     language: str | None = None
@@ -429,6 +437,7 @@ class SpeechResult:
     mime_type: str
     format: str
     sample_rate: int | None = None
+    duration_seconds: float | None = None
     usage: UsageInfo | None = None
     spec_tokens_details: SpecTokensDetailsDict | None = None
     finish_reason: str = UNKNOWN_FINISH_REASON

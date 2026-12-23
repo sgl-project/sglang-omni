@@ -31,8 +31,8 @@ func TestSelfHostedMTDSendsKeytermsWithoutOverwritingPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	// Pass 25 terms: self-hosted MTD must keep all 25 (up to 200) in keyterms
-	// and must NOT overwrite prompt with bare hotwords.
+	// Of 25 terms the server takes 20 (it answers 400 for more), and neither
+	// they nor a free prompt may replace the model's instruction.
 	hints := make([]string, 25)
 	for i := range hints {
 		hints[i] = "Term" + string(rune('A'+i))
@@ -42,13 +42,14 @@ func TestSelfHostedMTDSendsKeytermsWithoutOverwritingPrompt(t *testing.T) {
 		Format:     "pcm",
 		SampleRate: 16000,
 		Hints:      hints,
+		Prompt:     "Weekly sync",
 	})
 	if err != nil {
 		t.Fatalf("Transcribe: %v", err)
 	}
 	var parsed []string
-	if err := json.Unmarshal([]byte(gotKeyterms), &parsed); err != nil || len(parsed) != 25 {
-		t.Fatalf("self-hosted MTD keyterms = %q (len %d), want 25-item JSON array", gotKeyterms, len(parsed))
+	if err := json.Unmarshal([]byte(gotKeyterms), &parsed); err != nil || len(parsed) != 20 {
+		t.Fatalf("self-hosted MTD keyterms = %q (len %d), want 20-item JSON array", gotKeyterms, len(parsed))
 	}
 	if gotPrompt != "" {
 		t.Fatalf("self-hosted MTD prompt = %q, want empty (never overwrite instruction with bare hotwords)", gotPrompt)

@@ -59,8 +59,8 @@ def classify_file_at_revision(
     ):
         return "other"
     elif (
-        file_path.startswith("Voxt/")
-        and file_path.count("/") == 1
+        file_path.startswith("Voxt/app/")
+        and file_path.count("/") == 2
         and file_path.endswith(".go")
     ):
         command_result = command_runner(
