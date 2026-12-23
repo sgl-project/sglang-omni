@@ -384,6 +384,25 @@ extension LocalEnginesTests {
         #expect(app.settings.speech.engine == .onDevice && app.localSetup?.actions == [.prepare])
     }
 
+    /// A locked screen would move the download to iOS's slower background session: the screen stays on until it is done.
+    @MainActor @Test func theScreenStaysOnDuringTheDownload() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir); LocalEngines.factory = nil }
+        LocalEngines.factory = fakeLoader(cleanup: nil)
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        fixture.site.lock.withLock { fixture.site.held = Set(fixture.catalog.files.flatMap(\.chunks)) }
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(),
+                           saveDelay: .zero, microphoneAllowed: { true })
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        defer { downloader.invalidate() }
+        app.attach(downloader, models: dir.appendingPathComponent("Models"))
+        #expect(!app.keepsScreenAwake)
+        downloader.start()
+        try await require { app.keepsScreenAwake }
+        downloader.pause()
+        try await require { !app.keepsScreenAwake }
+    }
+
     /// Old users keep their choices: a launch neither switches the engine nor continues a download the user left for
     /// another engine (it only offers Resume), nor one whose version Models has; a download the user began goes on.
     @MainActor @Test func aLaunchKeepsTheUsersChoices() async throws {

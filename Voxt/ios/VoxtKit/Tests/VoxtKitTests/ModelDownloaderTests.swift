@@ -11,6 +11,7 @@ final class ChunkServer: URLProtocol, @unchecked Sendable {
         let lock = NSLock()
         var paths: [String] = []
         var cellularAllowed: [Bool] = []
+        var sessions: [String] = []
         var held: Set<String> = []
         var corruptOnce: Set<String> = []
         var offline = false
@@ -39,6 +40,7 @@ final class ChunkServer: URLProtocol, @unchecked Sendable {
         let (offline, held, corrupt) = site.lock.withLock {
             site.paths.append(url.path)
             site.cellularAllowed.append(request.allowsCellularAccess)
+            site.sessions.append(request.value(forHTTPHeaderField: "Session") ?? "")
             return (site.offline, site.held.contains(chunk), site.corruptOnce.remove(chunk) != nil)
         }
         if offline {
@@ -465,6 +467,38 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         try await Task.sleep(for: .milliseconds(50))
         #expect(fixture.site.requests.count == 3 && fixture.site.requests.filter { $0 == chunk }.count == 1, "\(fixture.site.requests)")
         #expect(running.state == .running)
+    }
+
+    /// In front, chunks come through the fast session; when the app leaves, the ones on their way start again in the
+    /// background session, and a chunk already verified is not fetched twice.
+    @Test func theAppInFrontDownloadsInTheForegroundSession() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels), all = Set(fixture.catalog.files.flatMap(\.chunks))
+        let last = try #require(fixture.catalog.files.flatMap(\.chunks).last)
+        fixture.site.lock.withLock { fixture.site.held = [last] }
+        func configuration(_ session: String) -> URLSessionConfiguration {
+            let c = URLSessionConfiguration.ephemeral
+            c.protocolClasses = [ChunkServer.self]
+            c.httpAdditionalHeaders = ["Session": session]
+            return c
+        }
+        let downloader = ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, root: dir.appendingPathComponent("staging"),
+                                         configuration: configuration("background"), foreground: configuration("front"), reserveBytes: 0,
+                                         freeBytes: { _ in .max })
+        defer { downloader.invalidate() }
+        let sessions = { fixture.site.lock.withLock { fixture.site.sessions } }
+        downloader.setForeground(true)
+        downloader.start()
+        await waitFor(downloader) { _ in fixture.site.requests.count == all.count && downloader.queue.sync { downloader.inflight.count == 1 } }
+        #expect(sessions() == Array(repeating: "front", count: all.count))
+        fixture.site.lock.withLock { fixture.site.held = [] }
+        downloader.setForeground(false)
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(sessions().dropFirst(all.count) == ["background"] && fixture.site.requests.last == last)
+        for (path, content) in sampleModels {
+            #expect(try Data(contentsOf: downloader.readyFolder.appendingPathComponent(path)) == content, "\(path)")
+        }
     }
 
     /// On cellular nothing is fetched until the user allows it; then requests may use cellular.

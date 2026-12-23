@@ -65,6 +65,10 @@ struct VoxtApp: App {
                 }
         }
         .onChange(of: phase, initial: true) { _, phase in
+            #if canImport(VoxtLocal)
+            // not in front from .inactive on: iOS holds back transfers that start once the app is in the background
+            AppDelegate.downloader?.setForeground(phase == .active)
+            #endif
             if phase == .active {
                 model.noteScenePhaseActive()
                 Task { await model.cameToForeground() } // the keyboard then works in other apps

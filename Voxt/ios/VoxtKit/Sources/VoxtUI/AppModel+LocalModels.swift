@@ -49,6 +49,8 @@ extension AppModel {
                 guard let self else { return }
                 let arrived = state.readyParts != self.download?.readyParts
                 self.download = state
+                // a locked screen would move it to the slower background session
+                self.screenAwakeCoordinator.setDownloading([.downloading, .verifying].contains(state.phase))
                 // P0 LOAD: a part that arrived installs now, the ASR first; a load waits for the take in progress
                 if arrived { LocalEngines.preload(self.preparedSpeech, busy: self.dictating) }
             }
