@@ -771,6 +771,52 @@ def test_windows_keyboard_press_releases_modifiers_on_failure(
     ]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+@pytest.mark.parametrize("combo", ["Insert", "PrintScreen", "Shift+F13"])
+def test_windows_keyboard_press_accepts_more_playwright_key_names(
+    monkeypatch: pytest.MonkeyPatch, combo: str
+) -> None:
+    events: list[tuple[str, object]] = []
+
+    class RecordingController:
+        def press(self, key: object) -> None:
+            events.append(("press", key))
+
+        def release(self, key: object) -> None:
+            events.append(("release", key))
+
+    expected = {
+        "Insert": [windows_desktop.keyboard.Key.insert],
+        "PrintScreen": [windows_desktop.keyboard.Key.print_screen],
+        "Shift+F13": [
+            windows_desktop.keyboard.Key.shift,
+            windows_desktop.keyboard.Key.f13,
+        ],
+    }[combo]
+    monkeypatch.setattr(
+        windows_desktop.keyboard, "Controller", lambda: RecordingController()
+    )
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    asyncio.run(desktop_keyboard.press(combo))
+    assert events == [
+        *[("press", key) for key in expected],
+        *[("release", key) for key in reversed(expected)],
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_keyboard_press_rejects_an_unknown_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = Mock()
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", lambda: controller)
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    with pytest.raises(PlaywrightError, match="unknown key"):
+        asyncio.run(desktop_keyboard.press("NotAKey"))
+    controller.press.assert_not_called()
+    controller.release.assert_not_called()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
 @pytest.mark.parametrize(
     "failure, expect_free",
