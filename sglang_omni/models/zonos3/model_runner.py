@@ -10,6 +10,7 @@ import secrets
 from dataclasses import dataclass
 
 import torch
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
@@ -166,9 +167,11 @@ class Zonos3ModelRunner(ModelRunner[Zonos3RequestData]):
         self.prefill_rows: torch.Tensor | None = None
         self.step_graphs: dict[int, DecodeStepGraph] = {}
         self.step_rows: torch.Tensor | None = None
+        # The step graph holds the attention metadata, whose state index check reads the device from the host.
         if (
             self.is_fused_embedding
             and model_worker.model_runner.decode_cuda_graph_capture_bs
+            and not envs.SGLANG_VALIDATE_MAMBA_REPLAY_STATE_INDICES.get()
         ):
             backend = current_platform.get_device_graph_backend(device)
             if backend is not None and backend.supports_non_reclaiming_capture():
