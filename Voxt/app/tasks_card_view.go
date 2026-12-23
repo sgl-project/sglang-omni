@@ -124,6 +124,16 @@ func taskAnswerBlock(c *ui.Context, actions tasksActions, answer *taskAnswerView
 	}
 	if answer.dev != nil {
 		developerBlock(c, answer.dev, actions, tools)
+	} else if answer.inline != nil {
+		ui.Row(c.Key("inline-reply")).AlignItems(ui.Start).Gap(6).Children(func() {
+			taskInlineView(c, answer.inline.parts, color, actions)
+			if answer.Result != nil && len(answer.Result.Previews) == 1 {
+				taskCopyLink(c, answer.Result.Previews[0].URL, actions)
+			}
+			if tools != nil {
+				tools()
+			}
+		})
 	} else if answer.Result != nil {
 		ui.Row(c.Key("result-row")).AlignItems(ui.Start).Gap(6).Children(func() {
 			taskResultView(c, answer.Result, color, actions)
