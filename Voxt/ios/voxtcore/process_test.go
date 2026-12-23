@@ -357,3 +357,36 @@ func TestTruncatedResponsesAreHandledExplicitly(t *testing.T) {
 		}
 	}
 }
+
+// The on-device rules (term check, restored case, growing parts) are
+// runLocal's only: a remote provider's dictation keeps its own behaviour.
+func TestRemoteTranscribeKeepsTheRemoteRules(t *testing.T) {
+	// A term taken back with a cue the local check does not know: the answer stays.
+	_, p := serveChat(t, "<output>用 Kafka</output>")
+	res, err := Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "用 Redis，改成 Kafka", MainLanguage: "zh", Feature: Feature{Cleanup: true},
+		Terms: []Term{{Term: "Redis"}}, Provider: p,
+	}, nil)
+	if err != nil || res.Text != "用 Kafka" || res.Degraded {
+		t.Errorf("term taken back: %+v, %v", res, err)
+	}
+	// The provider down: the speech is kept as recognised, its case untouched.
+	f := &fakeChat{t: t, answers: []fakeAnswer{{status: http.StatusInternalServerError}}}
+	res, err = Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "我今天 get 到了这个点", MainLanguage: "zh", Feature: Feature{Cleanup: true}, Provider: startChat(t, f),
+	}, nil)
+	if err != nil || res.Text != "我今天 get 到了这个点" || !res.Degraded {
+		t.Errorf("provider down: %+v, %v", res, err)
+	}
+	// A long dictation is asked in the parts its length gives, not in growing ones.
+	f, p = serveChat(t, "<output>Done.</output>")
+	text := strings.Repeat("we went over the plan and agreed to ship the first build next week. ", 29) // 406 words
+	if _, err := Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: text, MainLanguage: "en", Feature: Feature{Cleanup: true}, Provider: p,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.calls()); n != 2 {
+		t.Fatalf("%d requests for %d words, want 2", n, len(strings.Fields(text)))
+	}
+}

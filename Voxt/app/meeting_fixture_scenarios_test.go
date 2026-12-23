@@ -142,7 +142,10 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 		mutate func(*meetingsViewStateInput)
 	}{
 		{"page-loading", func(input *meetingsViewStateInput) { input.Read, input.Loading = false, true }},
-		{"page-empty", func(input *meetingsViewStateInput) { input.List, input.Active = nil, false }},
+		{"page-empty", func(input *meetingsViewStateInput) {
+			input.List, input.Active = nil, false
+			input.NextContext = "Roadmap review with Priya. Terms: SGLang, Voxt." // the field shows between meetings
+		}},
 		{"page-normal", func(input *meetingsViewStateInput) {}},
 		{"page-error", func(input *meetingsViewStateInput) { input.Error = "fixture read failed" }},
 		{"page-search-empty", func(input *meetingsViewStateInput) { input.Query, input.List = "missing", nil }},
@@ -178,6 +181,7 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 		{"detail-correcting", func(input *meetingsViewStateInput) {
 			input.Detail = meetingFixtureDetailInput()
 			input.Detail.Correcting = true
+			input.Detail.Meeting.Context = "Roadmap review with Priya. Terms: SGLang, Voxt." // its own context, unfolded in the demo
 		}},
 		{"detail-answering", func(input *meetingsViewStateInput) {
 			input.Detail = meetingFixtureDetailInput()

@@ -236,6 +236,25 @@ func TestOpenAIStreaming(t *testing.T) {
 	}
 }
 
+// A streaming response must select the first choice, as a non-streamed
+// response does, even when chunks for other alternatives arrive first.
+func TestOpenAIStreamingChoice(t *testing.T) {
+	f := newFakeServer(t, sse(
+		`data: {"choices":[{"index":1,"delta":{"content":"Alternative"},"finish_reason":"length"}]}`+"\n\n",
+		`data: {"choices":[{"index":0,"delta":{"content":"Hel"}},{"index":1,"delta":{"content":" tail"}}]}`+"\n\n",
+		`data: {"choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":"stop"},{"index":1,"delta":{},"finish_reason":"length"}]}`+"\n\n",
+		"data: [DONE]\n\n",
+	))
+	var deltas []string
+	p := presetAt(t, "openai", f.srv.URL)
+	p.ExtraBody = map[string]any{"n": 2}
+	c := &Client{Backend: NewOpenAI(p, "sk-test", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: msgs("hi"), OnDelta: func(s string) { deltas = append(deltas, s) }})
+	if err != nil || resp.Text != "Hello" || resp.FinishReason != FinishStop || strings.Join(deltas, "|") != "Hel|lo" {
+		t.Fatalf("resp %+v, deltas %q, err %v", resp, deltas, err)
+	}
+}
+
 // A streamed refusal with a normal stop reason has the same error as a
 // non-streamed refusal, and none of its explanation becomes answer text.
 func TestOpenAIStreamingRefusal(t *testing.T) {
@@ -255,6 +274,21 @@ func TestOpenAIStreamingRefusal(t *testing.T) {
 	resp, streamErr := c.Chat(context.Background(), Request{Messages: msgs("hi"), OnDelta: func(s string) { deltas = append(deltas, s) }})
 	if Code(plainErr) != CodeFiltered || Code(streamErr) != CodeFiltered || resp.Text != "" || len(deltas) != 0 {
 		t.Fatalf("plain %v, stream %v, resp %+v, deltas %q", plainErr, streamErr, resp, deltas)
+	}
+}
+
+func TestOpenAIStreamingIgnoresOtherChoiceRefusal(t *testing.T) {
+	f := newFakeServer(t, sse(
+		`data: {"choices":[{"index":1,"delta":{"refusal":"I cannot help."}}]}`+"\n\n",
+		`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\n",
+		"data: [DONE]\n\n",
+	))
+	p := presetAt(t, "openai", f.srv.URL)
+	p.ExtraBody = map[string]any{"n": 2}
+	c := &Client{Backend: NewOpenAI(p, "sk-test", f.srv.Client())}
+	_, err := c.Chat(context.Background(), Request{Messages: msgs("hi"), OnDelta: func(string) {}})
+	if Code(err) != CodeEmpty {
+		t.Fatalf("empty first choice: %v", err)
 	}
 }
 

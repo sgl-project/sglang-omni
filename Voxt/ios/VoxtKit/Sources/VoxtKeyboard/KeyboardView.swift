@@ -203,7 +203,13 @@ public struct KeyboardView: View {
     private var readyStage: some View {
         VStack(spacing: 10) {
             HStack(spacing: 18) {
-                if model.saved != nil {
+                if model.status == .waking {
+                    // A tap on the orb keeps the press: this is the way to give it up.
+                    roundControl(symbol: "xmark", prominent: false, label: K("Cancel")) {
+                        Haptics.key()
+                        model.cancel()
+                    }
+                } else if model.saved != nil {
                     if case .failed = model.status {
                         roundControl(symbol: "clock", prominent: false, label: K("History")) {
                             Haptics.key()
@@ -217,7 +223,9 @@ public struct KeyboardView: View {
                     }
                 }
                 heroOrb
-                if model.saved != nil {
+                if model.status == .waking {
+                    Color.clear.frame(width: 48, height: 48).accessibilityHidden(true)
+                } else if model.saved != nil {
                     if case .failed = model.status {
                         roundControl(symbol: "arrow.clockwise", prominent: true, label: K("Retry")) {
                             Haptics.key()
@@ -346,6 +354,11 @@ public struct KeyboardView: View {
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Color.secondary)
                 .frame(minHeight: 24)
+        case .waking:
+            Text(K("Waking Voxt…"))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Color.secondary)
+                .frame(minHeight: 24)
         }
     }
 
@@ -427,7 +440,7 @@ public struct KeyboardView: View {
                         HStack(spacing: 10) {
                             ProgressView()
                                 .tint(heroForeground)
-                            Text(translating ? K("Translating…") : K("Transcribing…"))
+                            Text(model.progressMessage.isEmpty ? (translating ? K("Translating…") : K("Transcribing…")) : model.progressMessage)
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(heroForeground)
                                 .lineLimit(1)
@@ -480,7 +493,7 @@ public struct KeyboardView: View {
                     .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(Color.secondary)
             }
-            Text(K("Open Voxt once to keep voice input ready in any app."))
+            Text(model.offMessage.isEmpty ? K("Open Voxt once to keep voice input ready in any app.") : model.offMessage)
                 .font(.system(size: 13))
                 .foregroundStyle(Color.secondary)
                 .multilineTextAlignment(.center)
