@@ -124,7 +124,7 @@ func Check(f settings.Features) []Problem {
 			}
 			trigger := h.Trigger
 			_, isSession := SessionSlot(feat)
-			if trigger == "" || feat == PasteLast || feat == Note || feat == Task || feat == CancelID || isSession {
+			if trigger == "" || feat == PasteLast || feat == Note || feat == CancelID || isSession {
 				trigger = settings.TriggerTap
 			}
 			clash := false

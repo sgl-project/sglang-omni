@@ -1,0 +1,395 @@
+"""A typed request with an id is named by its events, and ends with exactly one ended event."""
+
+import asyncio
+import json
+import re
+from array import array
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from gateway import server
+from gateway.executor import Executor, Tabs
+
+TYPE = {"action": "type", "text": "hello"}
+STOP = {"type": "stop"}
+
+
+def text(words: str, request: object = None) -> dict:
+    return {"type": "text", "text": words} | ({"id": request} if request else {})
+
+
+def composing(on: bool) -> dict:
+    return {"type": "composing", "on": on}
+
+
+class Socket:
+    """A connected client. Messages sent together arrive with no event loop step between them."""
+
+    def __init__(self) -> None:
+        self.headers: dict[str, str] = {}
+        self.inbox: asyncio.Queue[dict] = asyncio.Queue()
+        self.events: list[dict] = []
+        self.accept = AsyncMock()
+
+    def send(self, *messages: dict) -> None:
+        for message in messages:
+            self.inbox.put_nowait(
+                {"type": "websocket.receive", "text": json.dumps(message)}
+            )
+
+    def leave(self) -> None:
+        self.inbox.put_nowait({"type": "websocket.disconnect"})
+
+    async def receive(self) -> dict:
+        return await self.inbox.get()
+
+    async def send_text(self, line: str) -> None:
+        self.events.append(json.loads(line))
+
+    def of(self, kind: str) -> list[dict]:
+        return [event for event in self.events if event["type"] == kind]
+
+    def ended(self) -> list[str]:
+        return [event["request"] for event in self.of("ended")]
+
+
+async def until(condition: Callable[[], object]) -> None:
+    async def poll() -> None:
+        while not condition():
+            await asyncio.sleep(0.001)
+
+    await asyncio.wait_for(poll(), timeout=2)
+
+
+class Session:
+    """The real gateway behind a socket, with scripted routes and tasks. The task work acts once for each allowed step."""
+
+    def __init__(self) -> None:
+        self.gateway = server.Gateway()
+        self.socket = Socket()
+        self.steps = asyncio.Semaphore(0)
+        self.acted: list[str] = []
+
+    async def route(self, http, url, model, words: str, *context) -> dict:
+        if words == "route slowly":
+            await asyncio.Event().wait()
+        return {"action": "ignore" if words == "chat" else "look"}
+
+    async def run(self, agent: Executor, task: str) -> None:
+        name = re.search(r'now says: "(\w+)', task)[1]
+        if name == "fail":
+            raise ValueError("no such model")
+        if name == "ask":
+            assert await agent.ask("Which day?") == "Friday"
+        while name == "work":
+            await self.steps.acquire()
+            if not await agent.allowed(TYPE, None):
+                return
+            self.acted.append(name)
+        if not await agent.allowed({**TYPE, "risky": name == "send"}, None):
+            return
+        self.acted.append(name)
+        await agent.emit({"type": "done", "status": "completed", "answer": name})
+
+
+@asynccontextmanager
+async def connected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, speculate: bool = False
+) -> AsyncIterator[tuple[Session, Socket]]:
+    session = Session()
+    gateway, socket = session.gateway, session.socket
+    gateway.tabs = Tabs([AsyncMock()])
+
+    async def is_risky(agent: Executor, action: dict) -> bool:
+        return action.get("risky", False)
+
+    for name, value in {
+        "gateway": gateway,
+        "DESKTOP": False,
+        "MACOS": False,
+        "FRONT_WS": "",
+        "LISTEN_AHEAD": False,
+        "SPECULATE": speculate,
+        "SESSION_LOG": tmp_path / "session.jsonl",
+        "route_request": session.route,
+    }.items():
+        monkeypatch.setattr(server, name, value)
+    monkeypatch.setattr(Executor, "run", lambda agent, task: session.run(agent, task))
+    monkeypatch.setattr(Executor, "is_risky", is_risky)
+    serving = asyncio.create_task(server.client_socket(socket))
+    try:
+        yield session, socket
+    finally:
+        socket.leave()
+        await asyncio.wait_for(serving, timeout=2)
+        await gateway.stop("shutdown")
+        await gateway.http.aclose()
+
+
+@pytest.mark.parametrize("speculate", [False, True])
+def test_events_name_their_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, speculate: bool
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path, speculate) as (session, socket):
+            for request in ("a", "b"):
+                socket.send(text("open the form", request))
+                await until(lambda: request in socket.ended())
+            types = ["user_text", "phase", "task", "phase", "done", "ended"]
+            assert [(event["type"], event.get("request")) for event in socket.events] == [
+                ("ready", None),
+                *((kind, request) for request in ("a", "b") for kind in types),
+            ]  # fmt: skip
+
+    asyncio.run(run())
+
+
+def seen(kind: str) -> Callable[[Socket], object]:
+    return lambda socket: socket.of(kind)
+
+
+ROUTING = {"type": "phase", "phase": "routing", "request": "a"}
+ANSWER = {"type": "question_response", "id": 1, "text": "Friday"}
+# Each case lists what the client sends at once, what it waits for, what it then sends, and how the requests end.
+CASES = {
+    "done": ([text("open", "a")], None, [], {"a": "done"}),
+    "ignored": ([text("chat", "a")], None, [], {"a": "ignored"}),
+    "error": ([text("fail", "a")], None, [], {"a": "error"}),
+    "declined": (
+        [text("send", "a")],
+        seen("confirm_request"),
+        [{"type": "confirm", "id": 1, "ok": False}],
+        {"a": "declined"},
+    ),
+    "stop button": ([text("work", "a")], seen("task"), [STOP], {"a": None}),
+    "stop word": (
+        [text("work", "a")],
+        seen("task"),
+        [text("停", "b")],
+        {"a": None, "b": None},
+    ),
+    "dictation on": ([text("开始听写", "a")], None, [], {"a": "dictation"}),
+    "dictation off": (
+        [text("开始听写", "a")],
+        seen("ended"),
+        [text("结束听写", "b")],
+        {"a": "dictation", "b": "dictation"},
+    ),
+    "answer to a question": (
+        [text("ask", "a")],
+        seen("assistant_message"),
+        [text("Friday", "b")],
+        {"b": "question_answered", "a": "done"},
+    ),
+    "words as a question closes": (
+        [text("ask", "a")],
+        seen("assistant_message"),
+        [text("Monday", "b"), ANSWER],
+        {"b": None, "a": "done"},
+    ),
+    "replaced while running": (
+        [text("work", "a")],
+        seen("task"),
+        [text("open", "b")],
+        {"a": None, "b": "done"},
+    ),
+    "replaced while routed": (
+        [text("route slowly", "a")],
+        lambda socket: ROUTING in socket.events,
+        [text("open", "b")],
+        {"a": None, "b": "done"},
+    ),
+    "cancelled before its first step": (
+        [text("open", "a"), text("open", "b")],
+        None,
+        [],
+        {"a": None, "b": "done"},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_a_request_ends_exactly_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
+) -> None:
+    first, awaited, then, outcomes = CASES[case]
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(*first)
+            if awaited:
+                await until(lambda: awaited(socket))
+            socket.send(*then)
+            await until(lambda: set(socket.ended()) == set(outcomes))
+            await asyncio.sleep(0.02)
+        assert sorted(socket.ended()) == sorted(outcomes)
+        results = ("done", "ignored", "error", "declined", "dictation", "question_answered")  # fmt: skip
+        for request, outcome in outcomes.items():
+            own = [e["type"] for e in socket.events if e.get("request") == request]
+            assert own[-1] == "ended"
+            assert [kind for kind in own if kind in results] == (
+                [outcome] if outcome else []
+            )
+
+    asyncio.run(run())
+
+
+def test_a_stop_ends_only_the_request_before_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("work", "a"))
+            await until(lambda: socket.of("task"))
+            socket.send(STOP, text("work", "b"))
+            await until(lambda: len(socket.of("task")) == 2)
+            await asyncio.sleep(0.02)
+            assert socket.ended() == ["a"]
+            assert [event.get("request") for event in socket.of("stopped")] == [None]
+
+    asyncio.run(run())
+
+
+def test_an_ignored_follow_up_leaves_the_task_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("work", "a"))
+            await until(lambda: socket.of("task"))
+            socket.send(text("chat", "b"))
+            await until(lambda: socket.ended() == ["b"])
+            session.steps.release()
+            await until(lambda: session.acted == ["work"])
+            assert socket.ended() == ["b"]
+
+    asyncio.run(run())
+
+
+def test_speech_that_interrupts_a_routed_text_names_it_before_it_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("route slowly", "a"))
+            await until(lambda: session.gateway.pending)
+            await session.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+            await until(socket.ended)
+            named = [
+                (event["type"], event.get("reason"))
+                for event in socket.events
+                if event.get("request") == "a"
+            ]
+            assert named[-2:] == [("ignored", "interrupted_by_speech"), ("ended", None)]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("then", ["replaced", "resumed", "client left"])
+def test_composing_holds_the_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, then: str
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("work", "a"))
+            await until(lambda: socket.of("task"))
+            socket.send(composing(True))
+            await until(socket.inbox.empty)
+            session.steps.release()
+            await asyncio.sleep(0.02)
+            assert session.acted == []
+            if then == "replaced":
+                socket.send(text("open", "b"), composing(False))
+                await until(lambda: "b" in socket.ended())
+                assert session.acted == ["open"]
+                return
+            if then == "resumed":
+                socket.send(composing(False))
+            else:
+                socket.leave()
+            await until(lambda: session.acted == ["work"])
+            assert socket.ended() == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("leaves", [False, True])
+def test_the_hold_lasts_until_no_client_composes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, leaves: bool
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("work", "a"))
+            await until(lambda: socket.of("task"))
+            other = Socket()
+            serving = asyncio.create_task(server.client_socket(other))
+            for client in (socket, other):
+                client.send(composing(True))
+                await until(client.inbox.empty)
+            if not leaves:
+                other.send(composing(False))
+                await until(other.inbox.empty)
+            other.leave()
+            await asyncio.wait_for(serving, timeout=2)
+            session.steps.release()
+            await asyncio.sleep(0.02)
+            assert session.acted == []
+            socket.send(composing(False))
+            await until(lambda: session.acted == ["work"])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("request_id", [None, "", "x" * 65, 7, ["a"]])
+def test_a_request_without_a_valid_id_gets_the_events_it_always_got(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, request_id: object
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send({"type": "text", "text": "open", "id": request_id})
+            await until(lambda: socket.of("done"))
+            await asyncio.sleep(0.02)
+            assert socket.events == [
+                {"type": "ready", "screen": "browser"},
+                {"type": "user_text", "text": "open", "partial": False},
+                {"type": "phase", "phase": "routing"},
+                {"type": "task", "text": "open", "route": "look"},
+                {"type": "phase", "phase": "observing"},
+                {"type": "done", "status": "completed", "answer": "open"},
+            ]
+
+    asyncio.run(run())
+
+
+def test_a_closed_front_is_no_error_of_the_request_that_finds_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("work", "a"))
+            await until(lambda: socket.of("task"))
+            session.gateway.front = Mock(send=AsyncMock(side_effect=OSError("gone")))
+            socket.send(text("open", "b"))
+            await until(lambda: "b" in socket.ended())
+            assert socket.of("error") == [
+                {"type": "error", "message": "front closed: gone"}
+            ]
+            assert [event["request"] for event in socket.of("done")] == ["b"]
+
+    asyncio.run(run())
+
+
+def test_ready_is_the_first_message_on_the_desktop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            monkeypatch.setattr(server, "DESKTOP", True)
+            monkeypatch.setattr(server, "local_client", lambda socket: True)
+            await until(lambda: socket.of("mic_state"))
+            assert socket.events[0] == {"type": "ready", "screen": "desktop"}
+
+    asyncio.run(run())

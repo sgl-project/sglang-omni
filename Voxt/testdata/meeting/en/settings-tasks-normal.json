@@ -68,14 +68,31 @@
       }
     ],
     "tasks": {
-      "model": "DeepSeek · deepseek-v4-flash",
+      "model": "deepseek-flash",
       "models": [
         {
           "code": "",
-          "label": "DeepSeek · deepseek-v4-flash"
+          "label": "deepseek-flash"
         }
       ],
       "keys": "Off",
+      "recorder": {
+        "helper_records_keys": false,
+        "displayed_keys": "",
+        "typed": {
+          "valid": false,
+          "canonical_keys": "",
+          "formatted_keys": "",
+          "error_text": "Type the keys, as in Control+Option+Space."
+        },
+        "raw_keys": "",
+        "custom": false,
+        "typing": false,
+        "edited": false,
+        "unknown": false,
+        "record_denied": false,
+        "focused": false
+      },
       "key_options": [
         {
           "label": "Off",
@@ -120,6 +137,10 @@
         {
           "label": "⌃⌥Space",
           "keys": "Control+Option+Space"
+        },
+        {
+          "label": "Custom…",
+          "keys": ""
         }
       ],
       "problems": null,
