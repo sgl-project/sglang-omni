@@ -69,14 +69,14 @@ func taskCardStatus(c *ui.Context, task *taskViewState) {
 
 // taskTurns are the earlier turns, above what taskCardBody shows, which
 // begins at now (the previous frame's sizes).
-func taskTurns(c *ui.Context, task *taskViewState) (now float32) {
+func taskTurns(c *ui.Context, task *taskViewState, actions tasksActions) (now float32) {
 	if len(task.Turns) == 0 {
 		return 0
 	}
 	turns := ui.Column(c.Key("turns")).Gap(taskCardGap)
 	turns.Children(func() {
 		for i, turn := range task.Turns {
-			taskEarlier(c.Key("turn-"+strconv.Itoa(i)), &turn)
+			taskEarlier(c.Key("turn-"+strconv.Itoa(i)), &turn, actions)
 		}
 	})
 	return turns.Bounds().H + taskCardGap
@@ -100,7 +100,7 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 	if task.Note != "" {
 		ui.Text(c, task.Note).FontSize(12.5).TextColor(k.Text2).Selectable() // what is missing, above what it did
 	}
-	taskAnswerBlock(c, &task.taskAnswerViewState, k.Text, tools)
+	taskAnswerBlock(c, actions, &task.taskAnswerViewState, k.Text, tools)
 	taskFixLine(c, "problem", task.ID, task.Problem, actions)
 	if len(task.Asks) == 0 {
 		taskProgressBlock(c, task, local)
@@ -114,9 +114,9 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 
 // taskAnswerBlock is an answer: what it gives to use in a box of its own,
 // between the words around it.
-func taskAnswerBlock(c *ui.Context, answer *taskAnswerViewState, color ui.Color, tools func()) {
+func taskAnswerBlock(c *ui.Context, actions tasksActions, answer *taskAnswerViewState, color ui.Color, tools func()) {
 	if answer.Lead != "" {
-		ui.Text(c, answer.Lead).TextColor(color).Selectable()
+		taskReplyText(c, answer.Lead, actions).TextColor(color)
 	}
 	if answer.Give != "" {
 		reply := ui.Row(c.Key("reply")).AlignItems(ui.Start).Gap(6)
@@ -124,7 +124,13 @@ func taskAnswerBlock(c *ui.Context, answer *taskAnswerViewState, color ui.Color,
 			reply.Padding(10, 12).Radius(8).Background(tok(c.Theme()).Text3.Alpha(0.12))
 		}
 		reply.Children(func() {
-			give := ui.Text(c.Key("give"), answer.Give).Grow(1).MinWidth(0).Selectable()
+			var give ui.Element
+			if answer.Code {
+				give = ui.Text(c.Key("give"), answer.Give).Selectable()
+			} else {
+				give = taskReplyText(c.Key("give"), answer.Give, actions)
+			}
+			give.Grow(1).MinWidth(0)
 			if tools != nil {
 				give.FontSize(15).TextColor(color)
 			}
@@ -137,22 +143,19 @@ func taskAnswerBlock(c *ui.Context, answer *taskAnswerViewState, color ui.Color,
 		})
 	}
 	if answer.Rest != "" {
-		ui.Text(c, answer.Rest).TextColor(color).Selectable()
+		taskReplyText(c, answer.Rest, actions).TextColor(color)
 	}
 }
 
 // taskEarlier is an earlier turn of the conversation: what the user said,
 // and the answer they got.
-func taskEarlier(c *ui.Context, turn *taskTurnViewState) {
+func taskEarlier(c *ui.Context, turn *taskTurnViewState, actions tasksActions) {
 	k := tok(c.Theme())
 	ui.Column(c).Gap(6).Opacity(0.75).Children(func() {
 		for _, said := range turn.Words {
 			panelRequest(c, said, k)
 		}
-		if turn.Note != "" {
-			ui.Text(c, turn.Note).FontSize(12.5).TextColor(k.Text2).Selectable()
-		}
-		taskAnswerBlock(c, &turn.taskAnswerViewState, k.Text2, nil)
+		taskAnswerBlock(c, actions, &turn.taskAnswerViewState, k.Text2, nil)
 	})
 }
 
@@ -360,7 +363,7 @@ func disclosure(c *ui.Context, label string, local *tasksLocalUI, key string) bo
 
 // taskPermissionBlock is a request for a permission: what it would do,
 // where, and the command or what it writes a click away (open at once
-// when it has a warning).
+// for unrestricted commands and writes).
 func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocalUI) {
 	k := tok(c.Theme())
 	line := k.Accent
@@ -370,14 +373,20 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 	ui.Column(c.Key("ask-"+ask.ID)).Padding(12).Gap(8).Radius(10).Border(1, line.Alpha(0.7)).Background(line.Alpha(0.06)).Children(func() {
 		ui.Text(c, ask.Sentence).FontWeight(600).Selectable()
 		ui.Row(c.Key("where")).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icons.FolderOpen.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
+			icon := icons.FolderOpen
+			if ask.ToolDetails {
+				icon = icons.InfoCircle
+			}
+			ui.Icon(c, icon.Linear).Size(14, 14).TextColor(k.Text2).Shrink(0)
 			ui.Text(c, ask.Where).FontSize(12.5).TextColor(k.Text2).Grow(1).MinWidth(0).Selectable()
 		})
 		show := i18n.T("Show the command")
-		if ask.Writes != "" {
+		if ask.ToolDetails {
+			show = i18n.T("Show request details")
+		} else if ask.Writes != "" {
 			show = i18n.T("Show what it writes")
 		}
-		if ask.Warning != "" || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
+		if ask.ShowCommand || (ask.Warning != "" && !ask.ToolDetails) || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
 			what := ui.Text(c.Key("what"), ask.Writes+ask.Command).FontSize(12).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).MaxLines(12).Ellipsis("…").Selectable()
 			if ask.Writes == "" {
 				what.Font("monospace").FontSize(11.5)

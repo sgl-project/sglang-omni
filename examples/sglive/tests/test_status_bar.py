@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import importlib
 import io
 import json
 import queue
@@ -10,6 +12,9 @@ import subprocess
 import sys
 import threading
 from array import array
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
@@ -34,9 +39,16 @@ from gateway.bar import (
     read_views,
     wave_heights,
 )
-from gateway.bar_image import BarFonts, draw_base, draw_wave, drawable, fit
+from gateway.bar_image import (
+    BarFonts,
+    draw_base,
+    draw_wave,
+    drawable,
+    fit,
+    wrapped_lines,
+)
 from gateway.server import Gateway
-from PIL import ImageChops, ImageFont
+from PIL import ImageChops, ImageDraw, ImageFont
 
 LOOK = {"type": "task", "text": "send the mail", "route": "look"}
 CLICK = {
@@ -188,7 +200,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
         (
             [{"type": "dictation", "on": True}],
             Phase.DICTATING,
-            'Say "结束听写" to leave',
+            'Say "stop dictation" to leave',
         ),
         (
             [
@@ -443,6 +455,205 @@ def test_text_too_long_for_its_place_is_cut_to_fit() -> None:
     cut = fit("word " * 60, FONTS.body, 200)
     assert cut.endswith("…") and FONTS.body.getlength(cut) <= 200
     assert fit("short", FONTS.body, 200) == "short"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "i " + "l" * 174 + "W",
+        "需要哪一份报告？" * 30,
+        "e\u0301 " + "l" * 174 + "👩\u200d💻",
+    ],
+)
+def test_windows_wrap_rechecks_carried_word_before_adding_a_wide_cluster(
+    text: str,
+) -> None:
+    width = WIDTH - 28
+    lines = wrapped_lines(text, FONTS.body, width)
+    assert "".join(lines) == text
+    assert all(FONTS.body.getlength(line) <= width for line in lines)
+    assert not any(line.startswith(("\u0301", "\u200d", "💻")) for line in lines)
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.5])
+def test_windows_question_is_complete_wrapped_and_keeps_wave_in_bottom_bar(
+    monkeypatch: pytest.MonkeyPatch, scale: float
+) -> None:
+    fonts = BarFonts(
+        label=ImageFont.load_default(round(11 * scale)),
+        body=ImageFont.load_default(round(14 * scale)),
+    )
+    text = "Which report should I send? " * 5 + "最后一份报告？\n" + "unbroken" * 20
+    question = replace(
+        HEARD, assistant_kind="question", question_id=1, assistant_text=text
+    )
+    rendered = []
+    original = ImageDraw.ImageDraw.text
+
+    def capture(self, xy, text, *args, **kwargs):
+        rendered.append((xy, text))
+        return original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
+    picture = draw_base(question, scale, fonts, max_height=round(700 * scale))
+    lines = wrapped_lines(text, fonts.body, (WIDTH - 28) * scale)
+    assert "".join(lines) == text.replace("\n", "")
+    assert all(fonts.body.getlength(line) <= (WIDTH - 28) * scale for line in lines)
+    assert [line for _, line in rendered[: len(lines)]] == lines
+    assert HEARD.voice not in [line for _, line in rendered]
+    assert picture.height > round((CARD_HEIGHT + GAP + BAR_HEIGHT) * scale)
+    assert picture.height <= round(700 * scale)
+    changed = ImageChops.difference(
+        picture, draw_wave(picture, Phase.HEARING, 0.3, scale)
+    )
+    bounds = changed.convert("RGB").getbbox()
+    assert bounds and bounds[1] >= picture.height - round(BAR_HEIGHT * scale)
+    assert bounds[3] <= picture.height
+    assert draw_base(replace(question, assistant_kind=None), scale, fonts).size == (
+        round(WIDTH * scale),
+        round((CARD_HEIGHT + GAP + BAR_HEIGHT) * scale),
+    )
+
+
+def test_windows_extreme_question_has_visible_browser_fallback_and_ellipsis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    question = replace(
+        HEARD, assistant_kind="question", question_id=1, assistant_text="字" * 2000
+    )
+    rendered = []
+    original = ImageDraw.ImageDraw.text
+
+    def capture(self, xy, text, *args, **kwargs):
+        rendered.append((xy, text))
+        return original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
+    picture = draw_base(question, 1.0, FONTS, max_height=220)
+    assert picture.height <= 220
+    assert any(text.endswith("…") for _, text in rendered)
+    guidance = [
+        (xy, text)
+        for xy, text in rendered
+        if text.startswith("Full question and reply:")
+    ]
+    assert len(guidance) == 1 and "browser" in guidance[0][1]
+    assert (
+        guidance[0][0][1] + sum(FONTS.label.getmetrics())
+        <= picture.height - BAR_HEIGHT - GAP
+    )
+
+
+def test_windows_question_stays_visible_while_hearing_and_confirmation_takes_priority() -> (
+    None
+):
+    question = replace(
+        HEARD,
+        assistant_kind="question",
+        question_id=1,
+        assistant_text="Which report?",
+        phase=Phase.HEARING,
+    )
+    assert (
+        draw_base(question, 1.0, FONTS).tobytes()
+        == draw_base(replace(question, voice="different speech"), 1.0, FONTS).tobytes()
+    )
+    confirming = replace(question, confirming=True)
+    assert (
+        draw_base(confirming, 1.0, FONTS).tobytes()
+        == draw_base(replace(confirming, assistant_kind=None), 1.0, FONTS).tobytes()
+    )
+
+
+def test_windows_dynamic_bitmap_resize_releases_each_selected_gdi_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user, gdi, shcore = MagicMock(), MagicMock(), MagicMock()
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(user32=user, gdi32=gdi, shcore=shcore),
+        raising=False,
+    )
+    specification = importlib.util.spec_from_file_location(
+        "windows_bar_under_test", Path(server.__file__).with_name("bar_windows.py")
+    )
+    windows = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(windows)
+    root = Mock()
+    root.winfo_id.return_value = 1
+    user.GetForegroundWindow.return_value = 10
+    user.GetAncestor.return_value = 20
+    user.GetWindowLongW.return_value = 0
+
+    def work_area(action, unused, rectangle, flags):
+        rectangle._obj.right, rectangle._obj.bottom = 1280, 800
+
+    user.SystemParametersInfoW.side_effect = work_area
+    user.GetWindowDisplayAffinity.side_effect = lambda window, affinity: setattr(
+        affinity._obj, "value", windows.WDA_EXCLUDEFROMCAPTURE
+    )
+    shcore.GetDpiForMonitor.side_effect = lambda monitor, kind, x, y: setattr(
+        x._obj, "value", 96
+    )
+    monkeypatch.setattr(windows.tkinter, "Tk", lambda: root)
+    monkeypatch.setattr(
+        windows.ImageFont,
+        "truetype",
+        lambda name, size: FONTS.label if name == "consolab.ttf" else FONTS.body,
+    )
+    views = queue.Queue()
+    question = replace(
+        HEARD,
+        assistant_kind="question",
+        question_id=1,
+        assistant_text="Which report? " * 60,
+    )
+    views.put(question)
+    monkeypatch.setattr(windows, "start_reading", lambda: views)
+    callbacks = []
+    root.after.side_effect = lambda delay, callback: callbacks.append(callback)
+
+    def mainloop():
+        for view in (replace(question, assistant_text="Which?"), HEARD, None):
+            views.put(view)
+            callbacks.pop(0)()
+
+    root.mainloop.side_effect = mainloop
+    buffers, selected, deleted, sizes = [], [99], [], []
+
+    def create(memory, header, kind, pixels, section, offset):
+        width, height = header._obj.biWidth, -header._obj.biHeight
+        sizes.append((width, height))
+        buffers.append(ctypes.create_string_buffer(width * height * 4))
+        pixels._obj.value = ctypes.addressof(buffers[-1])
+        return 100 + len(buffers)
+
+    def select(memory, bitmap):
+        previous = selected[0]
+        selected[0] = bitmap
+        return previous
+
+    def delete(bitmap):
+        assert bitmap != selected[0]
+        deleted.append(bitmap)
+
+    gdi.CreateDIBSection.side_effect = create
+    gdi.SelectObject.side_effect = select
+    gdi.DeleteObject.side_effect = delete
+    windows.main()
+    assert len(sizes) == 3 and sizes[0][1] > sizes[1][1] > sizes[2][1]
+    assert sizes[-1] == (WIDTH, CARD_HEIGHT + GAP + BAR_HEIGHT)
+    assert deleted == [101, 102, 103] and selected == [99]
+    gdi.DeleteDC.assert_called_once()
+    user.ReleaseDC.assert_called_once()
+    user.SetForegroundWindow.assert_not_called()
+    assert (
+        user.SetWindowDisplayAffinity.call_args.args[1]
+        == windows.WDA_EXCLUDEFROMCAPTURE
+    )
+    style = user.SetWindowLongW.call_args.args[2]
+    assert style & windows.BAR_STYLE == windows.BAR_STYLE
 
 
 class Pipe:

@@ -12,7 +12,7 @@ import sys
 import threading
 from dataclasses import dataclass
 from enum import Enum
-from typing import BinaryIO, Protocol
+from typing import BinaryIO, Literal, Protocol
 
 LINE_CHARACTERS = 120
 # Events the gateway may have waiting for the bar, and how long the bar gets to leave by itself.
@@ -59,6 +59,10 @@ class BarView:
     phase: Phase
     confirming: bool = False
     confirmation_action: str = ""
+    assistant_text: str = ""
+    assistant_kind: Literal["progress", "question"] | None = None
+    question_id: int | None = None
+    assistant_revision: int = 0
     interactive: bool = True
     connected: bool = False
     mic_active: bool = False
@@ -127,6 +131,10 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         description = f"{'输入' if chinese else 'type'} {action.get('text', '')}"
     elif kind in ("key", "press_key", "enter"):
         description = f"{'按下' if chinese else 'press'} {action.get('key', 'Enter')}"
+    elif kind == "hold":
+        description = (
+            f"{'按住' if chinese else 'hold'} {action['key']} {action['ms']} ms"
+        )
     elif kind == "open_app":
         description = (
             f"{'打开' if chinese else 'open'} {action.get('name', 'application')}"
@@ -230,6 +238,10 @@ class Bar:
         self.status = "等待指令" if chinese else READY
         self.phase = Phase.IDLE
         self.confirmation_action = ""
+        self.assistant_text = ""
+        self.assistant_kind: Literal["progress", "question"] | None = None
+        self.question_id: int | None = None
+        self.assistant_revision = 0
         # A screen task ends with an event of its own; any other request is over once its one action is shown.
         self.is_looking = False
         self.is_dictating = False
@@ -245,7 +257,40 @@ class Bar:
         kind = event["type"]
         chinese = self.chinese
         press_count = 0
-        if kind == "pointer_lock":
+        if kind == "assistant_message":
+            message_kind, text = event.get("kind"), event.get("text")
+            question_id = event.get("id")
+            if (
+                self.phase is not Phase.CONFIRMING
+                and isinstance(text, str)
+                and text.strip()
+                and (
+                    (message_kind == "progress" and self.question_id is None)
+                    or (
+                        message_kind == "question"
+                        and type(question_id) is int
+                        and question_id > 0
+                    )
+                )
+            ):
+                self.assistant_text = text.encode("utf-8", "ignore").decode()
+                self.assistant_kind = message_kind
+                self.question_id = question_id if message_kind == "question" else None
+                self.assistant_revision += 1
+                if message_kind == "question":
+                    self.phase = Phase.WORKING
+                    self.status = "等待回复" if chinese else "Waiting for your reply"
+        elif kind == "question_answered":
+            if type(event.get("id")) is int and event["id"] == self.question_id:
+                self.assistant_text, self.assistant_kind, self.question_id = (
+                    "",
+                    None,
+                    None,
+                )
+                if self.phase is not Phase.CONFIRMING:
+                    self.phase = Phase.WORKING
+                    self.status = "继续执行…" if chinese else "Continuing…"
+        elif kind == "pointer_lock":
             lock_id = int(event["id"])
             if lock_id == self.pointer_lock_id:
                 return self.view(pointer_ack_id=lock_id)
@@ -350,6 +395,8 @@ class Bar:
                 f"{label} · {event['message']}" if event.get("message") else label
             )
         elif kind == "confirm_request":
+            if self.assistant_kind == "progress":
+                self.assistant_text, self.assistant_kind = "", None
             self.phase = Phase.CONFIRMING
             description = describe(event["action"], chinese)
             self.confirmation_action = description.encode("utf-8", "ignore").decode()
@@ -394,21 +441,47 @@ class Bar:
         elif kind == "dictation":
             self.is_dictating, self.is_looking = event["on"], False
             self.phase = Phase.IDLE
-            # The gateway leaves dictation on a Chinese phrase only, so that is the one to show.
             if event["on"]:
                 self.status = (
-                    "说“结束听写”退出" if chinese else 'Say "结束听写" to leave'
+                    "说“结束听写”退出" if chinese else 'Say "stop dictation" to leave'
                 )
             else:
                 self.status = "听写已结束" if chinese else "Dictation ended"
         elif kind == "error" and (
-            self.phase is not Phase.CONFIRMING or event.get("terminal")
+            (self.phase is not Phase.CONFIRMING and self.question_id is None)
+            or event.get("terminal")
         ):
             # Note (Yanchuan Tang): an error does not always end the screen task, for example when words said meanwhile fail to transcribe, and no event tells the two apart. The next step or the next request settles it.
             self.phase, self.status = Phase.FAILED, event["message"]
+            self.assistant_text, self.assistant_kind = "", None
         # Note (Jinyan): Speech can mask a pending confirmation without resolving it.
         if self.phase is not Phase.CONFIRMING:
             self.confirmation_action = ""
+        if (
+            kind in ("task", "stopped", "done")
+            or (kind == "session_state" and not self.connected)
+            or (kind == "error" and event.get("terminal"))
+        ):
+            self.assistant_text, self.assistant_kind, self.question_id = "", None, None
+            answer = (
+                event.get("answer")
+                if kind == "done" and event.get("status", "completed") == "completed"
+                else None
+            )
+            if (
+                isinstance(answer, str)
+                and answer.strip()
+                and not answer.startswith("Stuck:")
+                and answer
+                not in (
+                    "The model wrote no command for this request.",
+                    "The model stopped without completing the task.",
+                    "The action limit was reached before the task was completed.",
+                )
+            ):
+                self.assistant_text = answer.encode("utf-8", "ignore").decode()
+                self.assistant_kind = "progress"
+                self.assistant_revision += 1
         return self.view(pointer_press_count=press_count)
 
     def view(
@@ -427,6 +500,10 @@ class Bar:
             phase=phase,
             confirming=self.phase is Phase.CONFIRMING,
             confirmation_action=self.confirmation_action,
+            assistant_text=self.assistant_text,
+            assistant_kind=self.assistant_kind,
+            question_id=self.question_id,
+            assistant_revision=self.assistant_revision,
             interactive=self.connected and self.pointer_lock_id is None,
             connected=self.connected,
             mic_active=self.mic_active,
@@ -479,6 +556,11 @@ class BarExitHandler(Protocol):
         pass
 
 
+class BarReplyHandler(Protocol):
+    def __call__(self, question_id: int, text: str) -> None:
+        pass
+
+
 class BarProcess:
     """Write events on a separate thread so a slow overlay cannot delay desktop actions."""
 
@@ -490,6 +572,7 @@ class BarProcess:
         command: BarCommandHandler | None = None,
         text: BarCommandHandler | None = None,
         closed: BarExitHandler | None = None,
+        reply: BarReplyHandler | None = None,
     ) -> None:
         self.process = process
         self.lines: queue.Queue[bytes | None] = queue.Queue(maxsize=QUEUED_LINES)
@@ -498,11 +581,14 @@ class BarProcess:
         self.command = command
         self.text = text
         self.closed = closed
+        self.reply = reply
         self.pointer_id = 0
         self.pending_acks: dict[int, asyncio.Future[None]] = {}
         self.writer = threading.Thread(target=self.write_lines, daemon=True)
         self.writer.start()
-        if control_loop is not None and (command is not None or closed is not None):
+        if control_loop is not None and (
+            command is not None or closed is not None or reply is not None
+        ):
             self.reader = threading.Thread(target=self.read_lines, daemon=True)
             self.reader.start()
 
@@ -540,6 +626,17 @@ class BarProcess:
                 and self.command is not None
             ):
                 self.control_loop.call_soon_threadsafe(self.command, event["command"])
+            elif (
+                event.get("type") == "question_response"
+                and type(event.get("id")) is int
+                and event["id"] > 0
+                and isinstance(event.get("text"), str)
+                and 0 < len(event["text"].strip()) <= 10000
+                and self.reply is not None
+            ):
+                self.control_loop.call_soon_threadsafe(
+                    self.reply, event["id"], event["text"].strip()
+                )
             elif (
                 event.get("type") == "bar_text"
                 and isinstance(event.get("text"), str)

@@ -58,11 +58,11 @@ type taskRun interface {
 // taskItem is a task of the page: a conversation, with what it does now
 // or did last (snap) and its earlier turns.
 type taskItem struct {
-	id, dir string
-	model   settings.TaskModel
-	sglive  bool // the SGLive gateway does it, not DeepSeek Harness
-	turns   []taskTurn
-	snap    harness.Snapshot
+	id, dir, name string
+	model         settings.TaskModel
+	turns         []taskTurn
+	snap          harness.Snapshot
+	sglive        bool
 	// sessions are the conversations dsh keeps of it (tasks_forget.go).
 	sessions      []string
 	private       bool   // never save this conversation, even if history is turned back on
@@ -100,18 +100,6 @@ type taskTurn struct {
 	Words  []string `json:"words"`
 	Result string   `json:"result"`
 	NoDiff bool     `json:"no_diff,omitempty"`
-}
-
-// title is what the user asked first.
-func (item *taskItem) title() string {
-	words := item.snap.Words
-	if len(item.turns) > 0 {
-		words = item.turns[0].Words
-	}
-	if len(words) == 0 {
-		return ""
-	}
-	return words[0]
 }
 
 type tasksState struct {
@@ -174,12 +162,12 @@ func (a *app) taskKeyPressed() {
 }
 
 // taskListening is the task that words spoken now are for: the one whose
-// card or capsule is visible, then the chosen draft, a pending send, or the newest busy task.
+// card is active (even when folded), then the draft, pending send or newest busy task.
 func (a *app) taskListening() string {
 	if a.panel.draft && a.panelVisible() && !a.tasks.sending {
 		return a.tasks.to
 	}
-	if item := a.task(a.panel.current); item != nil && a.panelVisible() && (a.panel.open || !a.tasks.sending && a.tasksUI.draft == "") {
+	if item := a.task(a.panel.current); item != nil && a.panelAvailable() && (a.panel.open || !a.tasks.sending && a.tasksUI.draft == "") {
 		return item.id
 	}
 	if !a.tasks.sending && strings.TrimSpace(a.tasksUI.draft) != "" || a.tasksWatched() && a.task(a.tasks.to) != nil {
@@ -538,7 +526,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {
@@ -549,7 +537,7 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 		Query: a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
 		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, Setup: a.tasks.setup,
 		Sending: a.tasks.sending, Problem: a.tasks.problem, Now: now,
-		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
+		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Trigger: f.Task.Trigger, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
 		Draft: a.tasksUI.draft, To: a.tasks.to, NewDraft: a.tasks.newDraft != nil, Selection: a.tasks.selection,
 	}
 	a.taskModelInput(&input)

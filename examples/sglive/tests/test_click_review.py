@@ -20,18 +20,22 @@ def frame(shade: int) -> bytes:
 
 
 @pytest.mark.parametrize(
-    "proposal,enabled,expected",
+    "proposal,enabled,expected,progress_at",
     [
         (
             "click 250 500 Left\nclick 750 500 Right\nclick 900 900 Tail",
             True,
             [320, 960],
+            "",
         ),
-        ("click 750 500 Right", True, [320, 960]),
-        ("click 760 500 Nearby", True, [320, 960, 972.8]),
-        ("click 250 500 Left\nclick 750 500 Right", False, [320, 960, 320, 960]),
-        ("click 250 500 Left\nclick 850 500 Other", True, [320, 960, 320, 1088]),
-        ("click 250 500 Left", True, [320, 960, 320]),
+        ("click 750 500 Right", True, [320, 960], ""),
+        ("click 760 500 Nearby", True, [320, 960, 972.8], ""),
+        ("click 250 500 Left\nclick 750 500 Right", False, [320, 960, 320, 960], ""),
+        ("click 250 500 Left\nclick 850 500 Other", True, [320, 960, 320, 1088], ""),
+        ("click 250 500 Left", True, [320, 960, 320], ""),
+        ("click 250 500 Left\nclick 750 500 Right", True, [320, 960], "head"),
+        ("click 250 500 Left\nclick 750 500 Right", True, [320, 960], "middle"),
+        ("click 250 500 Left\nclick 750 500 Right", True, [320, 960], "tail"),
     ],
 )
 @pytest.mark.parametrize("trailer", ["", "\ndone placed", "\ndone"])
@@ -41,12 +45,18 @@ def test_hold_only_a_repeated_prefix(
     enabled: bool,
     expected: list[float],
     trailer: str,
+    progress_at: str,
 ) -> None:
     """A repeated selection and placement used to run before a model could check the placement."""
     bodies = []
-    replies = iter(
-        ["click 250 500 Left\nclick 750 500 Right" + trailer, proposal, "done checked"]
-    )
+    first = "click 250 500 Left\nclick 750 500 Right"
+    if progress_at:
+        position = {"head": 0, "middle": 1, "tail": 2}[progress_at]
+        first_lines, proposal_lines = first.splitlines(), proposal.splitlines()
+        first_lines.insert(position, "progress Checked the target")
+        proposal_lines.insert(position, "progress Checked the target")
+        first, proposal = "\n".join(first_lines), "\n".join(proposal_lines)
+    replies = iter([first + trailer, proposal, "done checked"])
 
     def respond(request: httpx.Request) -> httpx.Response:
         bodies.append(json.loads(request.content))
@@ -281,3 +291,164 @@ def test_review_whole_rounds(first, next_clicks, requested, held):
         assert review.proposal == [points[key] for key in held]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("requested", [False, True])
+@pytest.mark.parametrize("progress_at", [0, 1])
+def test_progress_preserves_the_requested_round_and_held_proposal_order(
+    requested: bool, progress_at: int
+) -> None:
+    """A progress update must neither release a repeat nor count as one of its clicks."""
+
+    async def run() -> None:
+        expected = ((100, 500, "Left"), (800, 500, "Right"))
+        review = executor.ClickReview(
+            b"", [(100, 500), (800, 500)], expected=expected if requested else ()
+        )
+        actions = [
+            ({"action": "click", "x": x, "y": y, "element": name}, name)
+            for x, y, name in expected
+        ]
+        actions.insert(
+            progress_at, ({"action": "progress", "text": "Checked"}, "progress")
+        )
+
+        async def stream():
+            for action in actions:
+                yield action
+
+        released = [
+            line async for _, line in review.filter_proposal(stream(), AsyncMock())
+        ]
+        assert released == ([line for _, line in actions] if requested else [])
+        assert review.proposal == ([] if requested else [(100, 500), (800, 500)])
+
+    asyncio.run(run())
+
+
+def test_question_is_a_hard_boundary_for_the_production_review_filter() -> None:
+    """Review must never consume a stale GUI action after a clarification question."""
+
+    async def run() -> None:
+        review = executor.ClickReview(b"", [(100, 500), (800, 500)])
+        reached_tail = MagicMock()
+
+        async def stream():
+            yield {"action": "click", "x": 100, "y": 500}, "Left"
+            yield {"action": "progress", "text": "Checked"}, "progress"
+            yield {"action": "question", "text": "Which?"}, "question"
+            reached_tail()
+            yield {"action": "key", "key": "Enter"}, "stale key"
+
+        released = [
+            line async for _, line in review.filter_proposal(stream(), AsyncMock())
+        ]
+        assert released == ["Left", "progress", "question"]
+        reached_tail.assert_not_called()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("progress_at", [0, 1])
+def test_requested_round_with_repeated_endpoint_ignores_progress_in_prefix_count(
+    progress_at: int,
+) -> None:
+    """Progress must not make the requested A-B-A prefix look like an unrequested suffix."""
+
+    async def run() -> None:
+        expected = ((100, 500, "Left"), (800, 500, "Right"), (100, 500, "Left"))
+        review = executor.ClickReview(
+            b"", [(x, y) for x, y, name in expected], expected=expected
+        )
+        actions = [
+            ({"action": "click", "x": x, "y": y, "element": name}, name)
+            for x, y, name in expected
+        ]
+        actions.insert(
+            progress_at, ({"action": "progress", "text": "Checked"}, "progress")
+        )
+
+        async def stream():
+            for action in actions:
+                yield action
+
+        released = [
+            line async for _, line in review.filter_proposal(stream(), AsyncMock())
+        ]
+        assert released == [line for _, line in actions] and not review.proposal
+
+    asyncio.run(run())
+
+
+def test_complete_repeat_before_question_is_held_without_reading_the_question() -> None:
+    """A question cannot release an already complete repeated click proposal."""
+
+    async def run() -> None:
+        review = executor.ClickReview(b"", [(100, 500), (800, 500)])
+        reached_question = MagicMock()
+
+        async def stream():
+            yield {"action": "click", "x": 100, "y": 500}, "Left"
+            yield {"action": "progress", "text": "Checked"}, "progress"
+            yield {"action": "click", "x": 800, "y": 500}, "Right"
+            reached_question()
+            yield {"action": "question", "text": "Which?"}, "question"
+            pytest.fail("Review consumed an action after the question")
+
+        released = [
+            line async for _, line in review.filter_proposal(stream(), AsyncMock())
+        ]
+        assert not released and review.proposal == [(100, 500), (800, 500)]
+        reached_question.assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_repeat_review_reports_proposed_clicks_in_pixels_for_deepseek(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In pixel mode, the repeat review prompt must report pixel coordinates, not 0-1000 grid numbers."""
+    bodies = []
+    replies = iter(["click 1000 600 Target", "click 1000 600 Target", "done checked"])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        chunk = {"choices": [{"delta": {"content": next(replies) + "\n"}}]}
+        return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\n")
+
+    async def run() -> None:
+        page = MagicMock()
+        page.url = "https://example.org"
+        page.screenshot = AsyncMock(
+            side_effect=lambda **kw: frame((0, 50, 200)[len(bodies)])
+        )
+        page.wait_for_load_state = AsyncMock()
+        page.mouse.click = AsyncMock()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            agent = Executor(
+                "https://example.org",
+                "deepseek-flash",
+                Tabs([page]),
+                AsyncMock(),
+                AsyncMock(),
+                http=client,
+            )
+            agent.may_act.set()
+            agent.laid_out = AsyncMock(return_value=None)
+            agent.read_focus = MagicMock(return_value=None)
+            agent.moved_on = AsyncMock(return_value=False)
+            with (
+                patch.object(agent, "snap", AsyncMock()),
+                patch.object(
+                    agent, "read_target", AsyncMock(return_value=("", False, False))
+                ),
+            ):
+                assert await agent.run("click target") == "checked"
+            assert page.mouse.click.await_count == 1
+
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+    asyncio.run(run())
+    review_text = bodies[-1]["messages"][-1]["content"][-1]["text"]
+    assert "Proposed clicks [(1000, 600)] have NOT been executed." in review_text
+    assert "(781, 750)" not in review_text

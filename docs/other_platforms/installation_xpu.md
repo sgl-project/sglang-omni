@@ -1312,6 +1312,20 @@ python examples/run_nemotron_voicechat.py \
 
 **Expected result:** Play `reply.wav` to hear the model’s spoken reply.
 
+**Full-duplex sessions over `/v1/realtime`**
+
+The `session` variant of the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat) uses the same two cards. Run perception and the codec in the talker's process, so the three stages sharing the first card do not time-slice it between processes:
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path /path/to/NVIDIA-NemotronLabs-VoiceChat-11B --variant session \
+  --enable-realtime --port 8000 \
+  --thinker.gpu 1 --thinker.engine.mem_fraction_static 0.90 \
+  --perception.process talker --code2wav.process talker
+```
+
+**Expected result:** `curl --fail http://localhost:8000/v1/realtime/capabilities` returns `"native_full_duplex":true`. The thinker and talker decode steps, the talker's code sampler, the codec and perception's encoder replay XPU graphs; perception's STFT runs eagerly before its graph, because XPU graphs cannot hold that FFT. On two Arc Pro B60 cards each 80 ms unit took about 125 ms against about 200 ms with the graphs off, so a conversation runs at about 0.64x real time: replies are complete, but they fall further behind the caller, about 4 s early in a 45 s call and 21 s by its end. A unit passes all four stages before the next one starts, and the thinker's step alone takes about 43 ms of it. With `--max_sessions 2`, two conversations each took about 112 ms per unit. That needs the two co-location flags above: with default processes the two conversations took about 290 ms per unit, slower than the 248 ms with the graphs off.
+
 ### AmphionLive-1.0 (native full-duplex speech-to-speech, two XPUs)
 
 Export a serving bundle as in the [AmphionLive cookbook](../cookbook/amphionlive.md#installation-and-model-bundle-export), with `--voices-dir` for the packaged voices. The XPU installation includes the `dots.tts` and Silero VAD packages it needs. Only the 1.7B checkpoint is validated, on two 24 GB Intel Arc Pro B60 cards. Perception and the Thinker share the first card and one process, and the Talker and vocoder use the second:
@@ -1825,8 +1839,8 @@ Health check for any of the above: `curl http://localhost:8000/v1/models`.
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
 > Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
-> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
+> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU**
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
 > Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;

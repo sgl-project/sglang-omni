@@ -64,7 +64,13 @@ class ClickReview:
         async with aclosing(stream):
             async for action, line in stream:
                 held.append((action, line))
-                if action["action"] == "click":
+                if action["action"] in ("progress", "note"):
+                    continue
+                elif action["action"] == "question":
+                    for item in held:
+                        yield item
+                    return
+                elif action["action"] == "click":
                     # Only preview a target. Released actions must still resolve against the live page.
                     click = action.copy()
                     await resolve(click)
@@ -73,13 +79,13 @@ class ClickReview:
                 if "x" in click and "y" in click:
                     point = (int(click["x"]), int(click["y"]))
                     proposed.append((*point, str(click.get("element", ""))))
-                    suffix = len(held) == 1 and near(point, previous[-1])
-                    prefix = near(point, previous[len(held) - 1])
+                    suffix = len(proposed) == 1 and near(point, previous[-1])
+                    prefix = near(point, previous[len(proposed) - 1])
                     # A requested A B A starts with the same click as its suffix.
-                    requested_prefix = tuple(proposed) == self.expected[: len(held)]
+                    requested_prefix = tuple(proposed) == self.expected[: len(proposed)]
                     if (
                         prefix
-                        and len(held) < len(previous)
+                        and len(proposed) < len(previous)
                         and (not suffix or requested_prefix)
                     ):
                         continue
@@ -97,6 +103,8 @@ class ClickReview:
                     yield item
                 async for item in stream:
                     yield item
+                    if item[0]["action"] == "question":
+                        return
                 return
             for item in held:
                 yield item

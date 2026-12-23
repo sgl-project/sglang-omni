@@ -14,6 +14,7 @@
   button:disabled, input:disabled { opacity: .5; cursor: not-allowed; }
   #main { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 20px; }
   .preview-header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; color: #a4b2c4; font-size: 12px; }
+  #preview { flex-shrink: 0; padding: 5px 10px; }
   #tabs { display: flex; gap: 6px; overflow: hidden; min-width: 0; }
   body:has(#side[hidden]) { grid-template-columns: minmax(0, 1fr); }
   #desktopSummary { margin-left: auto; color: #a4b2c4; overflow-wrap: anywhere; }
@@ -23,6 +24,10 @@
   #stage { position: relative; align-self: center; width: min(100%, 1280px); aspect-ratio: 1280 / 800; border-radius: 10px; overflow: hidden; background: #1b2027; border: 1px solid #353c47; }
   #screen, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
   #overlay { pointer-events: none; }
+  #subtitle { position: absolute; top: 12px; left: 12px; width: min(360px, calc(100% - 24px)); max-height: 60%; overflow: auto; border: 0; border-radius: 14px; padding: 12px 16px; color: #fff; background: #111e; box-shadow: 0 6px 24px #0005; }
+  #subtitle:not([data-kind="question"]) #subtitleLabel { display: none; }
+  #subtitleLabel { display: block; margin-bottom: 5px; font-size: 12px; color: #aaa; }
+  #subtitleText { margin: 0; font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
   #screenPlaceholder { display: grid; place-items: center; height: 100%; color: #98a7b8; }
   #side { padding: 20px; overflow: auto; border-left: 1px solid #2d353f; background: #171c22; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
   .heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
@@ -76,11 +81,11 @@
 </style>
 <main id="main">
   <div class="preview-header">
-    <span>屏幕预览</span><div id="tabs"></div>
+    <button id="preview" type="button" disabled>暂停预览</button><div id="tabs"></div>
     <span id="desktopSummary" role="status" hidden>桌面模式 · 已连接</span>
     <button id="desktopMicPrompt" hidden>开启麦克风</button>
   </div>
-  <div id="stage"><div id="screenPlaceholder">等待屏幕画面…</div><img id="screen" alt="实时屏幕画面" hidden><canvas id="overlay" width="1280" height="800"></canvas></div>
+  <div id="stage"><div id="screenPlaceholder">等待屏幕画面…</div><img id="screen" alt="实时屏幕画面" hidden><canvas id="overlay" width="1280" height="800"></canvas><section id="subtitle" role="status" aria-live="polite" aria-label="模型消息" hidden><span id="subtitleLabel"></span><p id="subtitleText"></p></section></div>
 </main>
 <aside id="side">
   <header class="heading"><h1>SGLive</h1><span id="status" class="connection" data-state="offline" role="status">正在连接…</span></header>
@@ -114,14 +119,28 @@ const overlay = $("overlay").getContext("2d");
 let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
 let playCtx = null, playAt = 0, confirmationId;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
-let taskActive = false, taskRoute = "", pendingAction = null;
+let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
+let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
+let draftQuestionId = null, draftBound = false;
 let nativeControls = false;
 const actionRows = new Map();
 const phaseLabels = { recognizing: "正在识别语音…", routing: "正在理解指令…", observing: "正在观察屏幕…", verifying: "正在检查结果…" };
 const statusLabels = { pending: "即将执行", waiting: "等待确认", succeeded: "已执行", failed: "失败", uncertain: "结果待确认", skipped: "已跳过", no_effect: "无明显变化", cancelled: "已取消" };
 const stopReasons = { button: "你点了急停", voice: "收到停止指令", key: "你按了急停键", "user input": "检测到你的操作", superseded: "收到新任务", disconnect: "会话已断开", shutdown: "服务已关闭" };
 
+let previewEnabled = true;
+$("preview").onclick = () => {
+  previewEnabled = !previewEnabled;
+  send({ type: "hello", frames: previewEnabled });
+  $("preview").textContent = previewEnabled ? "暂停预览" : "恢复预览";
+  $("tabs").textContent = "";
+  $("screen").hidden = true;
+  $("overlay").hidden = !previewEnabled;
+  $("screenPlaceholder").hidden = false;
+  $("screenPlaceholder").textContent = previewEnabled ? "等待屏幕画面…" : "预览已暂停，智能体仍可查看和操作屏幕";
+};
 $("screen").onload = () => {
+  if (!previewEnabled) return;
   const { naturalWidth: width, naturalHeight: height } = $("screen");
   if (!width || !height) return;
   $("screenPlaceholder").hidden = true;
@@ -156,6 +175,38 @@ function caption(text, cls) {
   $("captions").appendChild(line);
   while ($("captions").children.length > 40) $("captions").firstChild.remove();
 }
+function clearSubtitle() {
+  if (subtitleTimer !== null) clearTimeout(subtitleTimer);
+  subtitleTimer = null;
+  subtitleRevision++;
+  pendingQuestionId = null;
+  $("subtitle").hidden = true;
+  $("subtitleText").textContent = "";
+  $("text").placeholder = "输入文字指令";
+}
+function showSubtitle(text, kind, id = null) {
+  if (typeof text !== "string" || !text.trim() || ended) return;
+  if (kind !== "final" && (!taskActive || subtitlesBlocked || $("confirm").style.display === "block")) return;
+  if (pendingQuestionId !== null && kind !== "question") return;
+  if (kind === "question") {
+    if (!Number.isSafeInteger(id) || id < 1 || (id <= lastQuestionId && id !== pendingQuestionId)) return;
+    lastQuestionId = id;
+  }
+  if (subtitleTimer !== null) clearTimeout(subtitleTimer);
+  subtitleTimer = null;
+  const revision = ++subtitleRevision;
+  $("subtitle").hidden = false;
+  $("subtitle").dataset.kind = kind;
+  $("subtitleText").textContent = text;
+  $("subtitleLabel").textContent = kind === "question" ? "等待你的回答 · 可以说话或输入文字" : kind === "final" ? "任务结果" : "模型进展";
+  if (kind === "question") {
+    pendingQuestionId = id;
+    $("text").placeholder = "输入回答";
+    setTaskState("waiting", "等待你的回答");
+  } else {
+    subtitleTimer = setTimeout(() => { if (revision === subtitleRevision) clearSubtitle(); }, 8000);
+  }
+}
 function describe(action = {}) {
   const name = action.target || action.element || action.name || "";
   const text = value => `「${String(value || "").slice(0, 100)}」`;
@@ -167,6 +218,7 @@ function describe(action = {}) {
     case "type_text": return `输入 ${text(action.text)}`;
     case "key":
     case "press_key": return `按 ${action.key || "指定按键"}`;
+    case "hold": return `按住 ${action.key} ${action.ms} 毫秒`;
     case "enter": return "按 Return 确认";
     case "scroll": return `滚动屏幕${action.direction ? `（${action.direction}）` : ""}`;
     case "drag": return `拖动${target}`;
@@ -223,8 +275,11 @@ function finishPending(status, message) {
   pendingAction = null;
 }
 function startTask(e) {
+  clearSubtitle();
+  subtitlesBlocked = false;
   taskActive = true;
   taskRoute = e.route || "look";
+  taskFrom = requestedAt;
   pendingSpeech = false;
   $("voiceState").textContent = "指令已接收";
   if (e.text) $("heard").textContent = e.text;
@@ -236,7 +291,16 @@ function startTask(e) {
   actionRows.clear();
   pendingAction = null;
 }
+function completedLabel() {
+  const parts = ["任务完成"];
+  if (actionRows.size) parts.push(`${actionRows.size} 步`);
+  // A page that connected in the middle of a task does not know when it was asked.
+  if (taskFrom) parts.push(`${((performance.now() - taskFrom) / 1000).toFixed(1)} 秒`);
+  return parts.join(" · ");
+}
 function finishTask(state, label, result = "") {
+  clearSubtitle();
+  subtitlesBlocked = true;
   taskActive = false;
   pendingSpeech = false;
   finishPending("cancelled");
@@ -290,6 +354,25 @@ function draw() {
   overlay.clearRect(0, 0, width, height);
   const now = performance.now();
   const point = pointerPosition(now);
+  const subtitle = $("subtitle");
+  if (subtitle.hidden === false) {
+    const stage = $("stage");
+    const stageBounds = stage.getBoundingClientRect();
+    const canvasBounds = overlay.canvas.getBoundingClientRect();
+    const marginCssPixels = 12, gapCssPixels = 18;
+    const subtitleWidth = subtitle.offsetWidth, subtitleHeight = subtitle.offsetHeight;
+    let left = marginCssPixels, top = marginCssPixels;
+    if (point) {
+      const x = canvasBounds.left - stageBounds.left - stage.clientLeft + point[0] * canvasBounds.width / width;
+      const y = canvasBounds.top - stageBounds.top - stage.clientTop + point[1] * canvasBounds.height / height;
+      left = x + gapCssPixels;
+      top = y + gapCssPixels;
+      if (left + subtitleWidth > stage.clientWidth - marginCssPixels) left = x - gapCssPixels - subtitleWidth;
+      if (top + subtitleHeight > stage.clientHeight - marginCssPixels) top = y - gapCssPixels - subtitleHeight;
+    }
+    subtitle.style.left = Math.max(marginCssPixels, Math.min(left, stage.clientWidth - marginCssPixels - subtitleWidth)) + "px";
+    subtitle.style.top = Math.max(marginCssPixels, Math.min(top, stage.clientHeight - marginCssPixels - subtitleHeight)) + "px";
+  }
   if (point) {
     const scale = clientWidth ? width / clientWidth : 1;
     const [x, y] = point;
@@ -319,6 +402,8 @@ function stopPlayback() {
   playAt = 0;
 }
 function stopAll() {
+  clearSubtitle();
+  subtitlesBlocked = true;
   cancelPendingPointerMotion();
   send({ type: "stop" });
   stopPlayback();
@@ -354,7 +439,7 @@ function refreshControls() {
   $("mic").disabled = !online || micOpening;
   $("mic").textContent = micOpening ? "正在打开麦克风…" : mic ? "🎤 暂停监听" : "🎤 开始对话";
   $("mic").dataset.listening = mic && !micOpening ? "true" : "false";
-  for (const id of ["stop", "end", "text", "send"]) $(id).disabled = !online;
+  for (const id of ["stop", "end", "text", "send", "preview"]) $(id).disabled = !online;
 }
 function reportMicState(message = "") {
   if (!connected()) return;
@@ -380,6 +465,8 @@ function releaseMic(message = "") {
   reportMicState(message);
 }
 function disconnect() {
+  clearSubtitle();
+  subtitlesBlocked = true;
   clearAgentPoint();
   releaseMic();
   ended = true;
@@ -425,10 +512,18 @@ ws.onmessage = (message) => {
     refreshControls();
     reportMicState();
   }
-  if (e.type === "mic_state" && nativeControls) showDesktopMicState(e);
+  if (e.type === "mic_state") {
+    if (nativeControls) showDesktopMicState(e);
+    if (!e.active && !e.pending && pendingSpeech) {
+      pendingSpeech = false;
+      $("voiceState").textContent = "已暂停监听";
+      if ($("heard").textContent === "…") $("heard").textContent = "—";
+    }
+  }
   if (e.type === "mic_control" && nativeControls) return setMicActive(e.active === true);
   if (e.type === "session_end") { disconnect(); ws.close(); return; }
   if (e.type === "frame") {
+    if (!previewEnabled) return;
     $("screen").src = "data:image/jpeg;base64," + e.jpeg;
     $("tabs").textContent = "";
     (e.tabs || []).forEach((title, i) => { const tab = document.createElement("span"); tab.className = "tab" + (i === e.active ? " active" : ""); tab.textContent = title; $("tabs").appendChild(tab); });
@@ -437,6 +532,22 @@ ws.onmessage = (message) => {
   if (e.type === "front_audio") { playPcm(e.pcm); return; }
   log(JSON.stringify(e));
   if (e.type === "front_text") { caption(e.text, "front"); return; }
+  if (e.type === "assistant_message") {
+    if (e.kind === "progress" || e.kind === "question") {
+      showSubtitle(e.text, e.kind, e.id);
+      if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption("模型：" + e.text, "front");
+    }
+    return;
+  }
+  if (e.type === "question_answered") {
+    if (e.id === pendingQuestionId) {
+      clearSubtitle();
+      pendingSpeech = false;
+      $("voiceState").textContent = "回答已收到";
+      if (taskActive) setTaskState("working", "继续执行…");
+    }
+    return;
+  }
   if (e.type === "speech_started") {
     pendingSpeech = true;
     $("heard").textContent = "…";
@@ -446,11 +557,14 @@ ws.onmessage = (message) => {
   if (e.type === "user_text") {
     $("heard").textContent = e.text || "—";
     $("voiceState").textContent = e.partial ? "正在识别语音…" : "正在理解指令…";
-    if (!e.partial) caption("你：" + e.text, "you");
+    if (!e.partial) {
+      requestedAt = performance.now();
+      caption("你：" + e.text, "you");
+    }
   }
   if (e.type === "phase" && phaseLabels[e.phase]) {
     if (e.phase === "recognizing" || e.phase === "routing") $("voiceState").textContent = phaseLabels[e.phase];
-    else if (taskActive) setTaskState("working", phaseLabels[e.phase]);
+    else if (taskActive && pendingQuestionId === null) setTaskState("working", phaseLabels[e.phase]);
   }
   if (e.type === "task") startTask(e);
   if (e.type === "dictation") {
@@ -491,6 +605,7 @@ ws.onmessage = (message) => {
     if (taskActive) setTaskState("working", "正在重新观察屏幕…");
   }
   if (e.type === "confirm_request") {
+    clearSubtitle();
     confirmationId = e.id;
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
@@ -498,7 +613,7 @@ ws.onmessage = (message) => {
     if (pendingAction) setActionStatus(pendingAction, "waiting");
     setTaskState("working", "等待你的确认");
   }
-  if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
+  if (["declined", "stopped", "done", "action"].includes(e.type)) $("confirm").style.display = "none";
   if (e.type === "declined" || e.type === "stopped" || (e.type === "action_feedback" && e.status === "skipped")) cancelPendingPointerMotion();
   if (e.type === "declined") {
     finishPending("cancelled", "你取消了确认。");
@@ -506,10 +621,16 @@ ws.onmessage = (message) => {
   }
   if (e.type === "ignored") {
     pendingSpeech = false;
+    if (e.reason === "interrupted_by_speech") {
+      caption("麦克风输入打断了文字指令：" + e.text, "err");
+      return;
+    }
     $("voiceState").textContent = "未识别为操作指令";
     if (e.terminal || (!taskActive && !taskRoute)) finishTask("idle", "未执行操作", "没有识别到需要执行的任务。");
   }
   if (e.type === "stopped") {
+    clearSubtitle();
+    subtitlesBlocked = true;
     stopPlayback();
     if (taskActive || pendingSpeech) finishTask("stopped", "已停止", stopReasons[e.reason] || "当前操作已停止");
     $("voiceState").textContent = "等待指令";
@@ -521,14 +642,23 @@ ws.onmessage = (message) => {
     const status = e.status || inferredStatus;
     if (taskRoute !== "dictation") {
       const previousResult = $("taskResult").textContent;
-      finishTask(status, status === "completed" ? "任务完成" : status === "stuck" ? "遇到阻碍" : "任务未完成", answer || previousResult);
+      finishTask(status, status === "completed" ? completedLabel() : status === "stuck" ? "遇到阻碍" : "任务未完成", answer || previousResult);
     }
     if (answer) caption(answer, status === "completed" ? "front" : "err");
+    const failureAnswer = String(e.answer || "").startsWith("Stuck:") || ["The model wrote no command for this request.", "The action limit was reached before the task was completed.", "The model stopped without completing the task."].includes(e.answer);
+    if (status === "completed" && answer && !failureAnswer) showSubtitle(answer, "final");
+    else clearSubtitle();
   }
   if (e.type === "error") {
-    finishPending("failed", e.message);
+    const terminal = e.terminal === true;
+    const hasLiveWork = taskActive || pendingAction !== null || $("confirm").style.display === "block";
+    if (terminal) {
+      $("confirm").style.display = "none";
+      finishPending("failed", e.message);
+    }
+    if (terminal || pendingQuestionId === null) clearSubtitle();
     // A transcription error can occur while another task is still running.
-    if (!taskActive || e.terminal) finishTask("failed", "发生错误", friendlyMessage(e.message) || "请重试。");
+    if (terminal || !hasLiveWork) finishTask("failed", "发生错误", friendlyMessage(e.message) || "请重试。");
     else setResult("发生错误：" + friendlyMessage(e.message));
     $("voiceState").textContent = "出现错误";
     pendingSpeech = false;
@@ -540,12 +670,24 @@ $("stop").onclick = stopAll;
 addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
 $("yes").onclick = () => { send({ type: "confirm", id: confirmationId, ok: true }); $("confirm").style.display = "none"; };
 $("no").onclick = () => { send({ type: "confirm", id: confirmationId, ok: false }); $("confirm").style.display = "none"; };
+$("text").oninput = () => {
+  if (!$("text").value.trim()) { draftBound = false; draftQuestionId = null; }
+  else if (!draftBound || draftQuestionId !== pendingQuestionId) { draftBound = true; draftQuestionId = pendingQuestionId; }
+};
 $("textform").onsubmit = (e) => {
   e.preventDefault();
   const text = $("text").value.trim();
   if (!text || !connected()) return;
-  send({ type: "text", text });
+  const replyId = draftBound ? draftQuestionId : pendingQuestionId;
+  if (draftBound && replyId !== pendingQuestionId) {
+    $("voiceState").textContent = pendingQuestionId === null ? "问题已结束，输入已保留，请编辑后重新发送" : "问题已更新，输入已保留，请检查问题并编辑后发送";
+    return;
+  } else {
+    send(replyId === null ? { type: "text", text } : { type: "question_response", id: replyId, text });
+  }
   $("text").value = "";
+  draftBound = false;
+  draftQuestionId = null;
 };
 $("end").onclick = () => {
   stopAll();

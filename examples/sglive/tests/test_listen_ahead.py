@@ -1,10 +1,8 @@
 """Listen ahead on a local page: drafting from partial transcripts, the commit, and the irreversible guard."""
 
 import asyncio
+import io
 import json
-import os
-import subprocess
-import sys
 import time
 from array import array
 from unittest.mock import patch
@@ -14,6 +12,7 @@ import httpx
 import pytest
 from gateway import executor, listen_ahead, server
 from gateway.executor import Executor, Tabs
+from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
@@ -111,7 +110,11 @@ def run(check, script, listen_ahead: bool = True, deltas=None) -> None:
     """script(request text) is the executor's reply to a first step; later steps answer done."""
 
     async def reply(self, client, image: str, text: str):
-        yield (script(text) if text.endswith("Previous actions:\nnone") else "done ok")
+        yield (
+            script(text)
+            if text.endswith("Actions already done for what the user now says:\nnone")
+            else "done ok"
+        )
 
     async def main() -> None:
         async with async_playwright() as playwright:
@@ -201,6 +204,7 @@ def test_draft_is_performed_at_commit_without_the_router() -> None:
         assert time.perf_counter() - started < 5
         actions = session.of("action")
         assert actions[0].get("from_draft") is True
+        assert actions[0].get("status") == "succeeded"
         assert (await session.clicks())[0] == "name"
         assert session.calls["verify"] == 0
 
@@ -229,7 +233,12 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
         assert await session.page.input_value("#name") == ("Ada" if same else "")
         # The next request sees the draft's action as done, and there is no other first step.
         assert len(state["requests"]) == 2
-        assert "click" in state["requests"][1].split("Previous actions:")[1]
+        assert (
+            "click"
+            in state["requests"][1].split(
+                "Actions already done for what the user now says:"
+            )[1]
+        )
 
     def script(text: str) -> str:
         state["requests"].append(text)
@@ -238,7 +247,7 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
         return state["draft"]
 
     async def deltas(self, client, image: str, text: str):
-        if text.endswith("Previous actions:\nnone"):
+        if text.endswith("Actions already done for what the user now says:\nnone"):
             yield script(text)
         else:
             state["requests"].append(text)
@@ -251,7 +260,7 @@ def run_with_ada(check, state: dict) -> None:
     """The draft and the step both start by clicking the name field, and the step then types Ada."""
 
     async def deltas(self, client, image: str, text: str):
-        first = "Previous actions:\nnone" in text
+        first = "Actions already done for what the user now says:\nnone" in text
         if "with Ada" in text:
             state["requests"].append(text)
             if error := state.pop("fail", None):
@@ -651,37 +660,6 @@ def test_typed_literal_keeps_its_punctuation() -> None:
     run(check, lambda text: "type 1.50" if "1.50" in text else "type 150")
 
 
-def test_bad_partial_interval_is_ignored_when_the_flag_is_off() -> None:
-    env = {k: v for k, v in os.environ.items() if k != "LISTEN_AHEAD"}
-    env["PARTIAL_EVERY_S"] = "soon"
-    result = subprocess.run(
-        [sys.executable, "-c", "import gateway.listen_ahead"],
-        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-
-
-def test_partials_come_every_second_by_default() -> None:
-    # 0.6 s drafted 4.6 times a voice request against 3.4 at 1.0 s, with the same first action time.
-    env = {k: v for k, v in os.environ.items() if k != "PARTIAL_EVERY_S"}
-    env["LISTEN_AHEAD"] = "1"
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import gateway.listen_ahead as m; print(m.PARTIAL_EVERY_S)",
-        ],
-        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert result.stdout.strip() == "1.0", result.stderr
-
-
 @pytest.mark.parametrize(
     "said,final",
     [
@@ -799,3 +777,121 @@ def test_first_step_after_a_draft_click_waits_for_the_page() -> None:
         assert after and after[0] >= 380
 
     run(check, lambda text: "done ok" if "Already" in text else state["line"])
+
+
+@pytest.mark.parametrize(
+    ("model", "style", "expected"),
+    [
+        ("deepseek-chat", "line", "click 1050 620 Go"),
+        ("deepseek-chat", "tools", "click 1050 620 Go"),
+        ("Qwen/Qwen3.8-27B", "line", "click 820 775 Go"),
+    ],
+)
+def test_speculative_mismatch_records_early_click_in_model_coordinates(
+    model: str, style: str, expected: str
+) -> None:
+    """When step 0 differs from the draft click, history uses the model's coordinate space."""
+    buf = io.BytesIO()
+    Image.new("RGB", (1280, 800), (240, 240, 240)).save(buf, format="JPEG")
+    shot = buf.getvalue()
+
+    class StubPage:
+        url = "https://example.com"
+        viewport_size = {"width": 1280, "height": 800}
+
+        async def wait_for_load_state(self, *args, **kwargs) -> None:
+            return None
+
+        async def screenshot(self, **kwargs) -> bytes:
+            return shot
+
+        async def title(self) -> str:
+            return "Example"
+
+        async def evaluate(self, *args, **kwargs):
+            return None
+
+    class StubTabs:
+        page = StubPage()
+        index = 0
+
+        def follow(self) -> None:
+            return None
+
+        async def describe(self) -> str:
+            return "1. Example"
+
+    async def noop(*args, **kwargs) -> None:
+        return None
+
+    async def confirm(*args, **kwargs) -> bool:
+        return True
+
+    async def run_case() -> None:
+        ex = Executor(
+            tabs=StubTabs(),
+            model=model,
+            base_url="http://example.invalid",
+            key_variable="",
+            emit=noop,
+            confirm=confirm,
+        )
+        ex.image_size = (1280, 800)
+        done = (
+            ex.from_pixels({"action": "click", "x": 1050, "y": 620, "element": "Go"})
+            if ex.pixel_coordinates
+            else {"action": "click", "x": 820, "y": 775, "element": "Go"}
+        )
+        ex.drafted = asyncio.get_running_loop().create_future()
+        ex.drafted.set_result(done)
+
+        seen_prompts: list[str] = []
+        seen_outcomes: list[str] = []
+
+        async def fake_deltas(self, client, image: str, text: str):
+            seen_prompts.append(text)
+            yield "scroll 200" if len(seen_prompts) == 1 else "done ok"
+
+        async def fake_tools(self, client, task: str, outcome: str, image: str):
+            seen_outcomes.append(outcome)
+            if len(seen_outcomes) == 1:
+                yield (
+                    {"action": "scroll", "dy": 200},
+                    {
+                        "id": "c1",
+                        "function": {"name": "scroll", "arguments": '{"dy": 200}'},
+                    },
+                )
+            else:
+                yield (
+                    {"action": "done", "answer": "ok"},
+                    {
+                        "id": "c2",
+                        "function": {"name": "done", "arguments": '{"answer": "ok"}'},
+                    },
+                )
+
+        with (
+            patch.object(executor, "STYLE", style),
+            patch.object(Executor, "deltas", fake_deltas),
+            patch.object(Executor, "ask_tools_model", fake_tools),
+            patch.object(Executor, "settle", noop),
+            patch.object(Executor, "laid_out", noop),
+        ):
+            await ex.run("click Go")
+
+        assert done == {"action": "click", "x": 820, "y": 775, "element": "Go"}
+        if style == "line":
+            history = seen_prompts[1].split(
+                "Actions already done for what the user now says:"
+            )[1]
+            assert expected in history
+            if ex.pixel_coordinates:
+                assert "click 820 775" not in history
+        else:
+            assert (
+                seen_outcomes[1]
+                == f"scroll 200   SKIPPED: {expected} was done first, look again"
+            )
+
+    asyncio.run(run_case())

@@ -94,6 +94,9 @@ gdi32.CreateDIBSection.argtypes = [
 ]
 gdi32.SelectObject.restype = wintypes.HGDIOBJ
 gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
+user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
 user32.UpdateLayeredWindow.argtypes = [
     wintypes.HWND,
     wintypes.HDC,
@@ -153,24 +156,41 @@ def main() -> None:
     views = start_reading()
     screen = user32.GetDC(None)
     memory = gdi32.CreateCompatibleDC(screen)
-    # A negative height puts the first row at the top, as in the picture.
-    header = BITMAPINFOHEADER(
-        biSize=ctypes.sizeof(BITMAPINFOHEADER),
-        biWidth=width,
-        biHeight=-height,
-        biPlanes=1,
-        biBitCount=32,
-    )
     pixels = ctypes.c_void_p()
-    gdi32.SelectObject(
-        memory,
-        gdi32.CreateDIBSection(
-            memory, ctypes.byref(header), 0, ctypes.byref(pixels), None, 0
-        ),
-    )
+    bitmap = original_bitmap = None
+    bitmap_size = None
     opacity = BLENDFUNCTION(0, 0, 255, AC_SRC_ALPHA)
 
     def show(picture: Image.Image) -> None:
+        nonlocal bitmap, original_bitmap, bitmap_size, width, height, left, top
+        if bitmap_size != picture.size:
+            width, height = picture.size
+            # A negative height puts the first row at the top, as in the picture.
+            header = BITMAPINFOHEADER(
+                biSize=ctypes.sizeof(BITMAPINFOHEADER),
+                biWidth=width,
+                biHeight=-height,
+                biPlanes=1,
+                biBitCount=32,
+            )
+            replacement = gdi32.CreateDIBSection(
+                memory, ctypes.byref(header), 0, ctypes.byref(pixels), None, 0
+            )
+            if not replacement:
+                raise ctypes.WinError()
+            previous = gdi32.SelectObject(memory, replacement)
+            if not previous or previous == ctypes.c_void_p(-1).value:
+                gdi32.DeleteObject(replacement)
+                raise ctypes.WinError()
+            if bitmap is None:
+                original_bitmap = previous
+            else:
+                gdi32.DeleteObject(bitmap)
+            bitmap = replacement
+            bitmap_size = picture.size
+            left = work_area.left + (work_area.right - work_area.left - width) // 2
+            top = work_area.bottom - height - round(MARGIN * scale)
+            root.geometry(f"{width}x{height}+{left}+{top}")
         # Windows wants blue first, and every color already multiplied by its opacity.
         data = picture.convert("RGBa").tobytes("raw", "BGRa")
         ctypes.memmove(pixels, data, len(data))
@@ -216,14 +236,26 @@ def main() -> None:
                 return
             latest = view
         if latest is not None:
-            phase, base = latest.phase, draw_base(latest, scale, fonts)
+            phase, base = latest.phase, draw_base(
+                latest,
+                scale,
+                fonts,
+                max_height=work_area.bottom - work_area.top - round(2 * MARGIN * scale),
+            )
         # An idle wave stands still, so the window is left alone until the view changes.
         if base is not None and (latest is not None or phase is not Phase.IDLE):
             show(draw_wave(base, phase, time.monotonic(), scale))
         root.after(POLL_MILLISECONDS, refresh)
 
-    refresh()
-    root.mainloop()
+    try:
+        refresh()
+        root.mainloop()
+    finally:
+        if bitmap is not None:
+            gdi32.SelectObject(memory, original_bitmap)
+            gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(memory)
+        user32.ReleaseDC(None, screen)
 
 
 if __name__ == "__main__":

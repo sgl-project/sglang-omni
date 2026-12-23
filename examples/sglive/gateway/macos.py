@@ -1,4 +1,4 @@
-"""The foreground macOS display and its controls, behind DESKTOP=1."""
+"""The foreground macOS display and its controls, behind --desktop."""
 
 from __future__ import annotations
 
@@ -139,7 +139,22 @@ def front_window(
     )
 
 
-def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -> bytes:
+def screenshot(
+    target: Target, quality: int, *, hidden_process_id: int | None, timeout: float = 0
+) -> bytes:
+    deadline_seconds = time.monotonic() + timeout / 1000 if timeout > 0 else None
+
+    def wait(result: Future) -> tuple:
+        remaining_seconds = (
+            2
+            if deadline_seconds is None
+            else max(0, deadline_seconds - time.monotonic())
+        )
+        try:
+            return result.result(timeout=remaining_seconds)
+        except TimeoutError as exc:
+            raise PlaywrightError("Screen capture timed out") from exc
+
     with objc.autorelease_pool():
         content_result = Future()
         SC.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
@@ -147,7 +162,7 @@ def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -
             True,
             lambda content, error: content_result.set_result((content, error)),
         )
-        content, error = content_result.result(timeout=2)
+        content, error = wait(content_result)
         if error:
             raise PlaywrightError(str(error))
         display = next(
@@ -176,7 +191,7 @@ def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -
             config,
             lambda image, error: image_result.set_result((image, error)),
         )
-        image, error = image_result.result(timeout=2)
+        image, error = wait(image_result)
         if error or image is None:
             raise PlaywrightError(f"Screen capture failed: {error}")
         output = AppKit.NSMutableData.data()
@@ -327,6 +342,7 @@ class DesktopPage:
             target or self.foreground(),
             quality,
             hidden_process_id=self.hidden_process_id,
+            timeout=timeout,
         )
 
     async def elements(self, target: Target) -> list[ax.Control]:
@@ -384,7 +400,9 @@ class DesktopPage:
             return None
         if element is None:
             return None
-        return element, ax.label(element)
+        labels = ax.pressed_labels(element)
+        risky = (text for text in labels if RISKY.search(text))
+        return element, next(risky, labels[0] if labels else "")
 
     def check(self, target: Target) -> None:
         if (
@@ -583,11 +601,12 @@ class DesktopPage:
         kind = action["action"]
 
         async def still_ours() -> None:
-            if (
-                kind in ("click", "double_click")
-                and target.generation != self.monitor.generation
-            ):
-                raise PlaywrightError("User took control before click")
+            if target.generation != self.monitor.generation:
+                raise PlaywrightError(
+                    "User took control before click"
+                    if kind in ("click", "double_click")
+                    else "Action interrupted by user input"
+                )
             self.check(target)
             if expected_hits is not None:
                 hit_actions = (
@@ -646,7 +665,7 @@ class DesktopPage:
             elif kind == "drag":
                 start_x, start_y = target.point(action["x"], action["y"])
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
-                drag(start_x, start_y, end_x, end_y)
+                await drag(start_x, start_y, end_x, end_y, still_ours)
                 await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":

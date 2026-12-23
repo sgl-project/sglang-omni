@@ -37,6 +37,15 @@ UNNAMED = {
 }
 # What is around every control of a page.
 PAGE_ROLES = ("AXWebArea", "AXScrollArea", "AXWindow")
+# A press on anything inside one of these presses it.
+PRESSED_ROLES = (
+    "AXButton",
+    "AXLink",
+    "AXMenuItem",
+    "AXMenuBarItem",
+    "AXMenuButton",
+    "AXPopUpButton",
+)
 MAX_CONTROLS = 60
 CONTAINERS = {
     "AXWebArea",
@@ -87,6 +96,21 @@ def label(element: AXUIElementRef) -> str:
         "AXFullScreenButton": "Full screen",
         "AXMinimizeButton": "Minimize window",
     }.get(subrole) or UNNAMED.get(attribute(element, "AXRole"), "")
+
+
+def pressed_labels(element: AXUIElementRef) -> list[str]:
+    """The labels of an element and of the control around it. A page can answer a hit test with the text or the icon in a
+    button, which has no label of its own."""
+    labels = [label(element)]
+    for _ in range(MAX_DEPTH):
+        role = attribute(element, "AXRole")
+        if role in PRESSED_ROLES:
+            labels.append(label(element))
+            break
+        element = attribute(element, "AXParent")
+        if element is None or role in PAGE_ROLES:
+            break
+    return [text for text in labels if text]
 
 
 def bounds(element: AXUIElementRef) -> Rectangle | None:
@@ -235,6 +259,31 @@ def contains(ancestor: AXUIElementRef, element: AXUIElementRef) -> bool:
     return False
 
 
+def is_empty_layer(element: AXUIElementRef, control: AXUIElementRef) -> bool:
+    """Chrome answers a hit on any of its tabs with an empty group that spans the tab strip. In a web page the same group
+    can be the backdrop of a dialog, which does cover, and so does one in a sheet or in another window.
+    """
+    error, actions = AX.AXUIElementCopyActionNames(element, None)
+    if (
+        error
+        or actions
+        or attribute(element, "AXRole") != "AXGroup"
+        or attribute(element, "AXChildren")
+        or label(element)
+    ):
+        return False
+    for _ in range(MAX_DEPTH):
+        element = attribute(element, "AXParent")
+        if element is None:
+            return False
+        role = attribute(element, "AXRole")
+        if role in ("AXWebArea", "AXSheet"):
+            return False
+        if role == "AXWindow":
+            return contains(element, control)
+    return False
+
+
 def press_control(control: Control, x: float, y: float, double: bool) -> bool:
     """Only post a mouse click when the control does not provide a press action."""
     element = control["element"]
@@ -267,7 +316,9 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         and attribute(chain[0], "AXRole") not in CONTAINERS
         and contains(chain[0], element)
     )
-    if not (direct or labelled or around):
+    if not (
+        direct or labelled or around or (chain and is_empty_layer(chain[0], element))
+    ):
         cover = (
             f"{attribute(chain[0], 'AXRole')} {label(chain[0])!r}"
             if chain
