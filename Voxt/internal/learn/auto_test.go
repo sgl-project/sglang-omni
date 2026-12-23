@@ -55,9 +55,12 @@ func TestManualReview(t *testing.T) {
 
 func TestLearnBeforeSend(t *testing.T) {
 	ctx := context.Background()
-	for _, tc := range []struct{ before, after, heard, term string }{
-		{"Wechart 的问题", "WeChat的问题", "Wechart", "WeChat"},
-		{"Go Host》的介绍", "GoHost的介绍", "Go Host", "GoHost"},
+	for _, tc := range []struct {
+		before, after, heard, term string
+		auto                       bool
+	}{
+		{"Wechart 的问题", "WeChat的问题", "Wechart", "WeChat", true},
+		{"Go Host》的介绍", "GoHost的介绍", "Go Host", "GoHost", false},
 	} {
 		for _, end := range []string{"open", "empty", "placeholder"} {
 			t.Run(tc.term+"/"+end, func(t *testing.T) {
@@ -77,6 +80,13 @@ func TestLearnBeforeSend(t *testing.T) {
 				propose(t, lt.book, Suggestion{Term: tc.after, Heard: []string{tc.before}, Source: FromEdit})
 				lt.Learn(ctx, ins)
 				terms, err := lt.st.Dictionary().List(ctx, "")
+				if !tc.auto {
+					got := pending(t, lt.book)
+					if err != nil || len(terms) != 0 || len(got) != 2 || got[0].Term != tc.term || len(got[0].Heard) != 1 || got[0].Heard[0] != tc.heard || got[1].Term != tc.after {
+						t.Fatalf("terms %+v, err %v, pending %+v", terms, err, got)
+					}
+					return
+				}
 				if err != nil || len(terms) != 1 || terms[0].Term != tc.term || len(terms[0].Aliases) != 1 || terms[0].Aliases[0] != tc.heard || dict.Replace("use "+tc.heard, terms) != "use "+tc.term {
 					t.Fatalf("got %+v, err %v, pending %v, logs %v", terms, err, pending(t, lt.book), *lt.logs)
 				}
@@ -161,6 +171,7 @@ func TestCapitalizedEditsStayInSuggestions(t *testing.T) {
 	for _, pair := range [][2]string{
 		{"These", "Those"}, {"March", "Match"}, {"Since", "Science"}, {"Later", "Latter"},
 		{"Trail", "Trial"}, {"Brain", "Brian"}, {"Steven", "Stephen"}, {"Cedar Lakes", "Ceder Lake"}, {"Wechart", "WECHAT"},
+		{"linked in", "LinkedIn"}, {"DeepSeek", "DeepSpeed"}, {"Go Host", "GoHost"},
 	} {
 		t.Run(pair[0], func(t *testing.T) {
 			ins := insertion()
@@ -173,7 +184,7 @@ func TestCapitalizedEditsStayInSuggestions(t *testing.T) {
 				t.Fatalf("unexpected auto-add: %+v, err %v", terms, err)
 			}
 			got := pending(t, lt.book)
-			if len(got) != 1 || got[0].Term != pair[1] {
+			if len(got) != 1 || got[0].Term != pair[1] || len(got[0].Heard) != 1 || got[0].Heard[0] != pair[0] {
 				t.Fatalf("suggestions: %+v", got)
 			}
 		})

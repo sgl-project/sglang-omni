@@ -19,10 +19,15 @@ var (
 
 func confident(s Suggestion) bool {
 	heard := s.Heard[0]
-	if !spelling.MatchString(heard) || !product.MatchString(s.Term) || strings.ToUpper(s.Term) == s.Term {
+	// A phrase may be ordinary prose, and an internal capital can signal
+	// an existing name. Keep both eligible for manual suggestions.
+	if !spelling.MatchString(heard) || strings.Contains(heard, " ") || product.MatchString(heard) {
 		return false
 	}
-	a, b := strings.ReplaceAll(fold(heard), " ", ""), strings.ReplaceAll(fold(s.Term), " ", "")
+	if !product.MatchString(s.Term) || strings.ToUpper(s.Term) == s.Term {
+		return false
+	}
+	a, b := fold(heard), fold(s.Term)
 	if len(a) < 4 || len(b) < 4 || len(b) > 24 || a[0] != b[0] || a != b && (strings.HasPrefix(b, a) || strings.HasPrefix(a, b)) {
 		return false
 	}
