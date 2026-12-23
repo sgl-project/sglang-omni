@@ -147,7 +147,8 @@ test(
         assert.equal(outbox.length, 0);
         await fill(fields[0], draft.to);
         decision = 'allow';
-        await send();
+        assert.match(await send(), /Delivery unconfirmed/);
+        await assert.rejects(send(), /Do not send again/);
         for (let i = 0; i < 40 && !outbox.length; i++) await new Promise((r) => setTimeout(r, 25));
         assert.equal(reviews, 3);
         assert.deepEqual(outbox, [draft]);
@@ -179,5 +180,41 @@ test('only a confirmed mailbox handoff can use a saved profile', async () => {
             assert.deepEqual(profiles, [undefined]);
         }
         f.close();
+    }
+});
+
+test('an uncertain send blocks another click until the turn ends, even after reopening', async (t) => {
+    const url = 'https://example.invalid/';
+    const send = { action: 'click', url, element: '1', label: 'Send' };
+    for (const disconnect of [false, true]) {
+        let clicks = 0, approvals = 0;
+        const f = fixture(async () => ({
+            preview: async () => JSON.stringify({ to: 'user@example.invalid', body: 'test' }),
+            run: async ({ action }) => {
+                if (action !== 'click') return action;
+                clicks++;
+                if (disconnect) throw Error('Task browser closed');
+                return 'Clicked';
+            },
+            close() {},
+        }), (reason) => {
+            if (reason.startsWith('voxt-mail-send:')) approvals++;
+            return true;
+        });
+        t.after(f.close);
+        await f.run({ action: 'open', url });
+        if (disconnect) await assert.rejects(f.run(send), /Sent/);
+        else assert.match(await f.run(send), /Sent/);
+        await f.run({ action: 'open', url });
+        assert.equal(await f.run({ action: 'read', url }), 'read');
+        await assert.rejects(f.run({ ...send, label: '发送', element: '2' }), /Sent/);
+        assert.equal(clicks, 1);
+        assert.equal(approvals, 1);
+        f.close();
+        await f.run({ action: 'open', url });
+        if (disconnect) await assert.rejects(f.run(send), /Sent/);
+        else assert.match(await f.run(send), /Sent/);
+        assert.equal(clicks, 2);
+        assert.equal(approvals, 2);
     }
 });

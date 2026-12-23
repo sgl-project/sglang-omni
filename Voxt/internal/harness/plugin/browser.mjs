@@ -514,7 +514,7 @@ export async function launch(visible = false, selected, profile) {
                             ['button', 'submit', 'checkbox', 'radio'].includes(node.type)) &&
                         node.tagName !== 'A'
                     ) {
-                        if (review && globalThis.voxtControls.compose(node) !== review) throw Error();
+                        if (review && globalThis.voxtControls.compose(node) !== review) return false;
                         node.click();
                         return 'Clicked. Verify the result before reporting success.';
                     }
@@ -553,6 +553,8 @@ export async function launch(visible = false, selected, profile) {
     return { run, close, exited, preview, minimize, resume: (origin) => probeMailbox(request, origin) };
 }
 
+const uncertainSend = 'Delivery unconfirmed. Do not send again through any tool. Check Sent for duplicates and ask the user to verify if unclear.';
+
 export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, detect = findBrowser, run = promisify(execFile), mailRoot, siteRoot) {
     let savedOrigin, browser, selected, missing = false, busy = false;
     const close = () => {
@@ -560,11 +562,15 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
         browser = undefined;
         savedOrigin = undefined;
     };
+    // A click can produce multiple HTTP requests. Limit our own dispatches,
+    // including when Chrome closes before acknowledging the command.
+    let sendAttempted = false;
     // A turn can finish without the SDK aborting the pending tool call.
     let turn = new AbortController();
     const end = () => {
         turn.abort();
         turn = new AbortController();
+        sendAttempted = false;
         close();
         selected = undefined;
         missing = false;
@@ -657,14 +663,14 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             await approve('voxt-browser-missing');
                         }
                     }
-                    if (!browser && args.action !== 'open') throw Error('Open the task browser first');
-                    let review;
-                    if (
-                        args.action === 'click' &&
+                    const sending = args.action === 'click' &&
                         /^(?:send(?: mail| email| message)?|发送(?:邮件)?|寄出)(?:\s*[(（].*)?$/i.test(
                             args.label.trim(),
-                        )
-                    ) {
+                        );
+                    if (sending && sendAttempted) throw Error(uncertainSend);
+                    if (!browser && args.action !== 'open') throw Error('Open the task browser first');
+                    let review;
+                    if (sending) {
                         const timer = setTimeout(close, 25000);
                         signal.addEventListener('abort', close, { once: true });
                         try {
@@ -694,8 +700,17 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     }
                     try {
                         signal.throwIfAborted();
+                        if (review) sendAttempted = true;
                         const result = await browser.run(args, signal, review);
                         signal.throwIfAborted();
+                        if (review) {
+                            // Only a definite pre-click mismatch permits a fresh review.
+                            if (result === false) {
+                                sendAttempted = false;
+                                throw Error('Message changed before clicking. Read the page again.');
+                            }
+                            return 'Clicked. ' + uncertainSend;
+                        }
                         if (!result?.login) return result;
                         if (mailLogin(new URL(url.origin + '/'), url.origin, true) !== result.login)
                             throw Error('Unrecognized mailbox. Stop here.');
@@ -735,6 +750,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         }
                     } catch (error) {
                         if (signal.aborted || error.message === 'Task browser closed') close();
+                        if (review && sendAttempted && !signal.aborted) throw Error(uncertainSend);
                         throw error;
                     }
                 } finally {
