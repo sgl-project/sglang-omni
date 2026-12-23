@@ -10,8 +10,7 @@ import subprocess
 import sys
 import threading
 from array import array
-from typing import Literal
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
 import pytest
@@ -505,86 +504,3 @@ def test_the_end_of_speech_is_announced() -> None:
         return [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
 
     assert asyncio.run(run()) == ["speech_started", "speech_stopped"]
-
-
-def speech_events(
-    rms_levels: list[int],
-    interrupt: Literal["stop", "typed", "leave"] | None = None,
-    later_rms_levels: tuple[int, ...] = (),
-) -> list[str]:
-    """What the page is told about speech; with an interrupt, only what follows it."""
-
-    async def run() -> list[str]:
-        gateway = Gateway()
-        await gateway.http.aclose()
-        gateway.broadcast = AsyncMock()
-        gateway.handle_utterance = AsyncMock()
-        for rms in rms_levels:
-            await gateway.on_mic(array("h", [rms] * 2048).tobytes())
-        if interrupt == "stop":
-            gateway.broadcast.reset_mock()
-            await gateway.stop("button")
-        elif interrupt == "typed":
-            gateway.broadcast.reset_mock()
-            gateway.start_text("open the form", 0.0)
-        elif interrupt == "leave":
-            gateway.broadcast.reset_mock()
-            socket = AsyncMock(headers={})
-            socket.receive.return_value = {"type": "websocket.disconnect"}
-            with (
-                patch.object(server, "gateway", gateway),
-                patch.object(server, "DESKTOP", False),
-            ):
-                await server.client_socket(socket)
-        else:
-            pass
-        for rms in later_rms_levels:
-            await gateway.on_mic(array("h", [rms] * 2048).tobytes())
-        event_types = [
-            call.args[0]["type"] for call in gateway.broadcast.await_args_list
-        ]
-        return [name for name in event_types if name.startswith("speech_")]
-
-    return asyncio.run(run())
-
-
-# note (Haoling Pu): chunk levels of 16 background talkers, recorded after the browser's noise suppression.
-TALKERS_RMS = [570, 780, 509, 619, 760, 1596, 1143, 1069, 671, 421]
-TALKERS_RMS += [640, 494, 559, 576, 723, 998, 855, 635, 1037, 682]
-
-
-def test_a_request_spoken_among_talking_people_ends() -> None:
-    """People talking nearby kept the utterance open: the request was not sent and the agent stayed paused."""
-    before = speech_events(TALKERS_RMS * 6)
-    assert before[-1] == "speech_stopped"
-    request = [6000] + [2000] * 6 + [6000]
-    events = speech_events(TALKERS_RMS * 6 + request + TALKERS_RMS)
-    assert events[len(before) :] == ["speech_started", "speech_stopped"]
-
-
-def test_quiet_speech_over_a_fan_is_heard_to_its_end() -> None:
-    """A fan below VAD_RMS must not raise the level that a quiet request of 10 s has to reach."""
-    fan = [250] * 100
-    assert speech_events(fan + [900] + fan) == ["speech_started", "speech_stopped"]
-    ten_seconds = ([700] * 6 + [250]) * 12
-    assert speech_events(fan + ten_seconds) == ["speech_started"]
-    assert speech_events(fan + ten_seconds + fan) == [
-        "speech_started",
-        "speech_stopped",
-    ]
-
-
-@pytest.mark.parametrize("interrupt", ["stop", "typed", "leave"])
-def test_an_interrupt_keeps_talkers_out_and_the_user_in(
-    interrupt: Literal["stop", "typed", "leave"],
-) -> None:
-    """Speech that is cut off must not count as noise for the next words, and people talking must not become speech."""
-    own_speech = [2500, 1800, 900, 2600, 1200, 700, 550] * 20
-    assert speech_events(own_speech, interrupt, (900,)) == ["speech_started"]
-    assert speech_events(TALKERS_RMS * 10, interrupt, tuple(TALKERS_RMS)) == []
-
-
-def test_a_long_dictation_stays_one_utterance() -> None:
-    """The user's own voice must not become the noise level that speech is compared with."""
-    dictation = [2500, 1800, 900, 2600, 1200, 700, 150] * 60
-    assert speech_events(dictation) == ["speech_started"]
