@@ -713,7 +713,7 @@ def test_skipped_click_does_not_advance_a_partial_group(monkeypatch):
 
     async def check(page, runner, answer, texts):
         assert "SKIPPED" in texts[1]
-        assert "NOT CONFIRMED YET" in texts[2]
+        assert "NOT CONFIRMED YET: go through every part of the request" in texts[2]
         assert await page.evaluate("window.presses") == "ABAB"
         assert answer == "Dispatched 4 clicks."
 
