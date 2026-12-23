@@ -2485,6 +2485,9 @@ class ButtonDesktop(Desktop):
         ("drag #1 700 500", True, []),
         # A control from the list is checked by its accessibility element when it is clicked.
         ("click #1", True, ["Send"]),
+        # With a held key the pointer clicks the old place, so the window is checked first.
+        ("click Shift #1", False, ["Save"]),
+        ("click Shift #1", True, []),
     ],
 )
 def test_an_action_in_a_window_whose_content_changed_is_skipped(
@@ -2534,6 +2537,7 @@ class ListDesktop(ButtonDesktop):
     "reply,pressed",
     [
         ("click 500 500 Save\nclick 500 500 Save", 1),
+        ("click Shift #1\nclick Shift #1", 1),
         # No listed control there, so there is nothing to ask.
         ("click 500 500 Save\nclick 100 100 blank", 2),
     ],
@@ -3190,20 +3194,23 @@ def test_a_click_hovers_and_holds_so_a_game_sees_it(quartz_page) -> None:
 @pytest.mark.parametrize(
     "modifiers,held",
     [
-        ("Command", macos_input.Q.kCGEventFlagMaskCommand),
-        (
-            "Shift+Command",
-            macos_input.Q.kCGEventFlagMaskShift | macos_input.Q.kCGEventFlagMaskCommand,
-        ),
-        (None, 0),
+        ("Command", ["Command"]),
+        ("Shift+Command", ["Shift", "Command"]),
+        # A real Control-click is a right click on a Mac.
+        ("Control", ["Command"]),
+        (None, []),
     ],
 )
 def test_a_click_with_a_held_key_uses_the_pointer(
-    quartz_page, monkeypatch: pytest.MonkeyPatch, modifiers: str | None, held: int
+    quartz_page, monkeypatch: pytest.MonkeyPatch, modifiers: str | None, held: list[str]
 ) -> None:
     page, target, log = quartz_page
     quartz, flags, pressed = macos_input.Q, [], []
-    keys = quartz.kCGEventFlagMaskShift | quartz.kCGEventFlagMaskCommand
+    held = sum(getattr(quartz, f"kCGEventFlagMask{name}") for name in held)
+    keys = sum(
+        getattr(quartz, f"kCGEventFlagMask{name}")
+        for name in ("Shift", "Command", "Control")
+    )
     monkeypatch.setattr(
         quartz,
         "CGEventPost",

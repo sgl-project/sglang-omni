@@ -804,7 +804,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         # take before every later action of a reply.
                         aimed = action["action"] in AIMED and "x" in action
                         if MACOS:
-                            pressed = entry is not None and action["action"] != "drag"
+                            pressed = (
+                                entry is not None
+                                and action["action"] != "drag"
+                                and "modifiers" not in action
+                            )
                             recheck = (
                                 aimed
                                 and not pressed

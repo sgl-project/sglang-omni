@@ -694,7 +694,12 @@ class DesktopPage:
                 await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
             elif kind in ("click", "double_click"):
                 double = kind == "double_click"
-                held = action.get("modifiers", "").lower()
+                # Control means "add this one" as in the browser: a real Control-click is a right click on a Mac.
+                held = [
+                    "command" if key in ("control", "ctrl") else key
+                    for key in action.get("modifiers", "").lower().split("+")
+                    if key
+                ]
                 # An accessibility press cannot carry a held key.
                 if (
                     held
@@ -710,7 +715,7 @@ class DesktopPage:
                         *target.point(action["x"], action["y"]),
                         double,
                         still_ours,
-                        modifier_flags(held.split("+")) if held else 0,
+                        modifier_flags(held),
                     )
                     execution_method = "pointer"
                 else:
