@@ -1611,3 +1611,52 @@ def test_settle_without_click_history(monkeypatch):
     actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
     monkeypatch.setattr(executor, "SETTLE_S", 0)
     asyncio.run(actor.settle("", [], None, None))
+
+
+TRACK = (
+    '<label for=t>Track</label><select id=t aria-label="Course track" style="position:absolute;left:100px;top:100px;width:200px">'
+    "<option>Choose a track<option>Training<option>Agents<option value=none></option></select>"
+    "<label style='position:absolute;left:100px;top:300px'>Meal: <select id=m><option>None<option>Vegan</select></label>"
+)
+
+
+@pytest.mark.parametrize(
+    "option", ["Track Training", "track: Training.", "Course track Training"]
+)
+def test_select_drops_the_dropdowns_own_name_before_the_option(
+    monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("document.querySelector('#t').value") == "Training"
+        assert len(texts) == 2
+
+    line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}\n"
+    run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+def test_select_drops_the_text_of_a_label_around_the_dropdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("document.querySelector('#m').value") == "Vegan"
+
+    x, y = 170, 310
+    line = f"select {round(x / 1.28)} {round(y / 0.8)} Meal: Vegan\n"
+    run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+@pytest.mark.parametrize(
+    "option", ["Training Pro", "Advanced Training", "Meal Training", "Track"]
+)
+def test_select_does_not_guess_an_option_that_only_looks_alike(
+    monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert (
+            await page.evaluate("document.querySelector('#t').value")
+            == "Choose a track"
+        )
+        assert "the options are" in texts[1]
+
+    line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}\n"
+    run_script(monkeypatch, [line, "done"], check, TRACK)

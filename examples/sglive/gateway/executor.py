@@ -682,6 +682,12 @@ PRESSED_JS = (
     f"if(e.matches('{ROLES},[onclick],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){{"
     "if(shown(e).length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
 )
+# A label around its dropdown contains the text of every option too.
+OWN_NAMES_JS = (
+    "e=>[e.getAttribute('aria-label')||'',...[...e.labels].map(l=>{const c=l.cloneNode(true);"
+    "c.querySelectorAll('select').forEach(s=>s.remove());return c.textContent})]"
+    ".map(s=>s.replace(/\\s+/g,' ').replace(/^ | ?[:：*]* ?$/g,'')).filter(Boolean)"
+)
 FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
     "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
@@ -1851,8 +1857,18 @@ class Executor:
                 # Note (Jiaxin Deng): the transcript "赛道选Training。" made Qwen write "Training.", and it repeated
                 # that failed select until the run timed out.
                 bare = wanted.rstrip(".。")
+                # Note (Jiaxin Deng): Qwen also wrote the dropdown's label before the option ("Track Training") and repeated that failed select nine times.
+                names = await select.evaluate(OWN_NAMES_JS)
+                named = [
+                    bare.removeprefix(name.lower()).lstrip(" :：") for name in names
+                ]
                 match = next(
-                    (label for label in labels if label.lower().rstrip(".。") == bare),
+                    (
+                        label
+                        for option in [bare, *filter(None, named)]
+                        for label in labels
+                        if label.lower().rstrip(".。") == option
+                    ),
                     None,
                 )
             if match is None:
