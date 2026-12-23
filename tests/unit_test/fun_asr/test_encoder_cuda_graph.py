@@ -337,6 +337,7 @@ def test_compiled_graphs_cover_every_bucket_and_match_eager(monkeypatch) -> None
         min_free_gb=0.0,
     )
     runner.precapture(16)
+    assert runner.compiled_layers is not None
     assert set(runner.graphs) == {(1, 64), (2, 64), (3, 64)}
 
     features = torch.randn(3, 64, 16, device="cuda", dtype=torch.bfloat16)
