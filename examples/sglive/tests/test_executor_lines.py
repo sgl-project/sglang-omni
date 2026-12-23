@@ -3,6 +3,7 @@
 import asyncio
 import html
 import io
+from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -1635,6 +1636,20 @@ def test_a_comma_between_coordinates_is_read(line: str, expected: tuple) -> None
 
 
 @pytest.mark.parametrize(
+    "line,spaced",
+    [
+        ("drag 100, 200 300, 400 Card, blue", "drag 100 200 300 400 Card, blue"),
+        ("drag 100,200 to 300,400", "drag 100 200 300 400"),
+        ("drag 100, 200, 300, 400 Card", "drag 100 200 300 400 Card"),
+        ("drag #2 to 800, 500", "drag #2 800 500"),
+    ],
+)
+def test_a_comma_between_drag_coordinates_is_read(line: str, spaced: str) -> None:
+    assert executor.is_command(line)
+    assert executor.parse_action(line) == executor.parse_action(spaced)
+
+
+@pytest.mark.parametrize(
     "line,option", [("select 10 20 ,foo", ",foo"), ("select 10, 20 , ", ",")]
 )
 def test_a_comma_after_the_coordinates_belongs_to_the_option(
@@ -1656,6 +1671,9 @@ def test_a_comma_after_the_coordinates_belongs_to_the_option(
         "click ,10 20",
         "click 10,,20",
         "select 10, 20",
+        "drag 1,000 500 300 400",
+        "drag 500 500 1,000 400",
+        "drag #2 1,000 500",
     ],
 )
 def test_a_line_whose_coordinates_can_be_read_two_ways_is_not_a_command(
@@ -2110,6 +2128,53 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     asyncio.run(actor.run("type hello"))
     assert "Green" in prompts[0]
     assert actor.allowed.await_args_list[0].args[2] == "field"
+
+
+@pytest.mark.parametrize(
+    ("deltas", "expected"),
+    [
+        (["click 1 2 Next\n</thi", "nk>\n\ndone"], ["click"]),
+        (["click 1 2 Next</think>", "\ndone"], ["click"]),
+        (["type a\nb\n</think>\ndone"], ["type"]),
+        (["done 5 left\n", "</think>\nclick 1 2 Next"], ["done"]),
+        (["</think>\n\nclick 1 2 Next\n</think>\n\ndone"], ["click"]),
+        (["The button is on the right.\n</think>\n\nclick 1 2 Next\n"], ["click"]),
+        (["</think>", "\n\nclick 1 2 Next\ndone"], ["click", "done"]),
+    ],
+)
+def test_a_reply_ends_at_think_tag_only_after_an_action(
+    monkeypatch: pytest.MonkeyPatch, deltas: list[str], expected: list[str]
+) -> None:
+    async def reply(*args: object) -> AsyncIterator[str]:
+        for delta in deltas:
+            yield delta
+
+    async def read() -> list[dict]:
+        actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
+        monkeypatch.setattr(actor, "deltas", reply)
+        return [a async for a, _ in actor.ask_model(None, "t", [], "", b"")]
+
+    actions = asyncio.run(read())
+    assert [action["action"] for action in actions] == expected
+    assert "think" not in str(actions)
+
+
+def test_a_reply_with_a_reasoning_effort_is_read_past_the_think_tag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reply(*args: object) -> AsyncIterator[str]:
+        yield "type a\n</think>\nclick 1 2 Next\n"
+
+    async def read() -> list[str]:
+        actor = Executor(
+            "", "local", Tabs([Mock()]), AsyncMock(), AsyncMock(), reasoning="low"
+        )
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
+        monkeypatch.setattr(actor, "deltas", reply)
+        return [a["action"] async for a, _ in actor.ask_model(None, "t", [], "", b"")]
+
+    assert asyncio.run(read()) == ["type", "click"]
 
 
 def test_settle_without_click_history(monkeypatch):

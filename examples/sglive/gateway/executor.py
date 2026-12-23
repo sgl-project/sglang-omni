@@ -104,7 +104,8 @@ progress TEXT        a short, important update for the user, not routine clicks;
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
-A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
+A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn.
+In a game where a character runs while a key is down, write hold KEY MS (milliseconds, at most 3000): hold ArrowRight 800, or hold ArrowRight+d 800 for two characters at once."""
 DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
 open NAME            open or switch to an application, for example open {editor}
@@ -184,6 +185,8 @@ LOAD_COUNTS = (
 # Note (Jiaxin Deng): with EXECUTOR_PREFILL, the prefill writes its whole reply and a step sending the same request
 # uses it. Only a reply that ended with "stop" counts: the server also sends [DONE] after an error or an abort.
 DRAFT = os.environ.get("EXECUTOR_DRAFT", "0") == "1"
+MAX_HOLD_MS = 3000
+REQUEST = "Request: "
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -213,6 +216,7 @@ ENDS_STEP = (
     "enter",
     "scroll",
     "drag",
+    "hold",
     "open_app",
     "wait",
     "done",
@@ -267,8 +271,6 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     if reasoning:
         body.pop("chat_template_kwargs", None)
-        # A server without a reasoning parser sends the thinking as text, and the action comes after this tag.
-        body.pop("stop", None)
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
@@ -304,6 +306,17 @@ TOOLS = [
         "key",
         f"Press a key or a combination, for example Enter, Escape, ArrowLeft, {SHORTCUTS}",
         {"key": {"type": "string"}},
+    ),
+    tool(
+        "hold",
+        "Keep a key down, or several joined with + (ArrowRight+d), for example to run in a game",
+        {
+            "key": {"type": "string"},
+            "ms": {
+                "type": "integer",
+                "description": f"Milliseconds to hold, at most {MAX_HOLD_MS}",
+            },
+        },
     ),
     tool(
         "select",
@@ -462,7 +475,7 @@ def parse_tool_call(content: str) -> dict:
     if len(numbers) == 2:
         # Qwen sometimes writes the point as one list in x.
         arguments["x"], arguments["y"] = numbers
-    for key in ("x", "y", "to_x", "to_y", "dy", "index"):
+    for key in ("x", "y", "to_x", "to_y", "dy", "index", "ms"):
         if key in arguments:
             arguments[key] = parse_tool_integer(name, key, arguments[key])
     return tool_action(name, arguments)
@@ -480,8 +493,6 @@ def line_body(
         "model": model,
         "temperature": 0,
         "max_tokens": LINE_MAX_TOKENS,
-        # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for work it has not finished.
-        "stop": ["</think>"],
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": system},
@@ -545,6 +556,8 @@ class FramePrefill:
     )
     sent: int = 0
     replies: dict[bytes, list[str]] = field(default_factory=dict)
+    # Whether EXECUTOR_DRAFT lets a prefill write its whole reply.
+    drafts = True
 
     def warm(self, body: dict) -> None:
         key = request_key(body)
@@ -576,14 +589,14 @@ class FramePrefill:
             async with self.client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=body if DRAFT else {**body, "max_tokens": 1},
+                json=body if DRAFT and self.drafts else {**body, "max_tokens": 1},
                 headers=executor_headers(self.key_variable),
             ) as reply:
                 reply.raise_for_status()
                 async for raw in reply.aiter_lines():
                     lines.append(raw)
             self.warmed.append(key)
-            if DRAFT and finished(lines):
+            if DRAFT and self.drafts and finished(lines):
                 self.replies[key] = lines
         except httpx.HTTPError:
             pass
@@ -617,6 +630,34 @@ class FramePrefill:
         self.inflight.clear()
 
 
+@dataclass
+class ScreenPrefill(FramePrefill):
+    """Prefills the screen and the head of the request's text while the user is still saying the request."""
+
+    # Its request() gives the server settings step 0 will send.
+    camera: Executor | None = None
+    # Its requests end before the user's words, so a reply to them is never used.
+    drafts = False
+    # Note (Jiaxin Deng): the claim uses the head as last sent, not step 0's own: a superseded task adds a session line
+    # in between, and the step then still shares what comes before that line.
+    head: str = ""
+
+    def bodies(self, shot: bytes) -> list[dict]:
+        # Note (Jiaxin Deng): sglang may keep its state just past the shared text, where no other text can reuse it;
+        # a second request with a different ending makes it keep one before that.
+        return [
+            self.camera.request(
+                line_body(
+                    self.camera.model,
+                    data_url(shot),
+                    REQUEST + self.head + ending,
+                    self.camera.line_system_prompt(),
+                )
+            )
+            for ending in ("", "-")
+        ]
+
+
 LINE_COMMANDS = (
     "goto",
     "click",
@@ -630,6 +671,7 @@ LINE_COMMANDS = (
     "scroll",
     "tab",
     "key",
+    "hold",
     "wait",
     "done",
     "ignore",
@@ -638,12 +680,23 @@ LINE_COMMANDS = (
 )
 # The model sometimes copies the word NAME out of the action forms, alone or in front of the real label.
 COPIED_NAME = re.compile(r"^((?:click|double|drag)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)")
+# "1,000" may be one number with a thousands comma, so a drag never reads it as two.
+DRAG_NUMBER = r"(?!-?\d,\d{3}(?!\d))(-?\d+)"
+DRAG_POINT = rf"{DRAG_NUMBER}(?:\s*,\s*|\s+){DRAG_NUMBER}"
 DRAG_CONTROL_LINE = re.compile(
-    r"^#(\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+.*)?$", re.IGNORECASE
+    rf"^#(\d+)\s+(?:to\s+)?{DRAG_POINT}(?:\s+.*)?$", re.IGNORECASE
 )
 DRAG_COORDINATES_LINE = re.compile(
-    r"^(-?\d+)\s+(-?\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+(.*))?$", re.IGNORECASE
+    rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}(?:\s+(.*))?$",
+    re.IGNORECASE,
 )
+
+# Playwright knows these names only in this case, and the model writes them in lower case too.
+HOLD_NAMES = {
+    name.lower(): name for name in ("Space", "Enter", "Shift", "Control", "Alt", "Tab")
+} | {"ctrl": "Control"}
+HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join([*BROWSER_ARROWS, *HOLD_NAMES])})|\S)"
+HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
 
 
 @dataclass
@@ -760,6 +813,8 @@ def is_command(line: str, in_text: bool = False) -> bool:
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
         )
+    elif kind == "hold":
+        return not DESKTOP and bool(HOLD_LINE.match(rest.strip()))
     else:
         return kind in LINE_COMMANDS
 
@@ -1021,6 +1076,12 @@ def parse_action(line: str) -> dict:
     elif kind == "key":
         # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
         return {"action": "key", "key": re.sub(r"(?<=\w)[.。]$", "", rest)}
+    elif kind == "hold" and (hold_match := HOLD_LINE.match(rest)):
+        return {
+            "action": "hold",
+            "key": hold_match.group(1),
+            "ms": int(hold_match.group(2)),
+        }
     elif kind in ("progress", "question"):
         if kind == "question":
             rest = "\n".join([rest, *lines[1:]]).strip()
@@ -1063,6 +1124,8 @@ ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 
 def presses_focused(action: dict) -> bool:
+    if action["action"] == "hold":
+        return any(map(ACTIVATE_KEY.fullmatch, action["key"].split("+")))
     return action["action"] == "enter" or bool(
         action["action"] in ("key", "press_key")
         and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip(" ") or " ")
@@ -1321,6 +1384,7 @@ class Executor:
     approved_desktop_hits: tuple | None = None
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
+    screen: ScreenPrefill | None = None
     prefill: FramePrefill | None = None
     # What the model wrote down, each with its page's label; the history shows only its newest lines, every step all of these.
     notes: list[tuple[str, str]] = field(default_factory=list)
@@ -1422,14 +1486,17 @@ class Executor:
         late = True
         return sent
 
+    async def capture(self) -> bytes:
+        await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
+        return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
+
     async def screenshot(self) -> bytes:
         if MACOS:
             return await self.page.screenshot()
         # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.
         for _ in range(10):
             try:
-                await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
-                return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
+                return await self.capture()
             except PlaywrightError:
                 if self.page.is_closed():
                     self.tabs.follow()
@@ -1474,6 +1541,19 @@ class Executor:
             for axis in ("x", "y", "to_x", "to_y"):
                 if axis in shown and axis in raw:
                     shown[axis] = raw[axis]
+        return " ".join(str(value) for value in shown.values())
+
+    def action_line(self, action: dict) -> str:
+        """Format an internal action for history in the model's coordinate space."""
+        if not self.pixel_coordinates:
+            return " ".join(str(value) for value in action.values())
+        shown = action.copy()
+        if "x" in shown:
+            shown["x"] = round(shown["x"] * self.image_size[0] / 1000)
+            shown["y"] = round(shown["y"] * self.image_size[1] / 1000)
+        if "to_x" in shown:
+            shown["to_x"] = round(shown["to_x"] * self.image_size[0] / 1000)
+            shown["to_y"] = round(shown["to_y"] * self.image_size[1] / 1000)
         return " ".join(str(value) for value in shown.values())
 
     async def ask_tools_model(
@@ -1554,6 +1634,9 @@ class Executor:
                     break
                 else:
                     data = json.loads(payload)
+                if data.get("error"):
+                    raise ValueError("Model returned an error in the tool call stream")
+                else:
                     self.usage = data.get("usage") or self.usage
                     choices = data.get("choices", [])
                 if not choices or choices[0].get("index", 0) != 0:
@@ -1620,7 +1703,7 @@ class Executor:
                     yield action, call
             return
         text = await self.step_text(task, history) + note
-        pending, yielded, done = "", 0, None
+        pending, yielded, done, leaked = "", 0, None, False
         # A type or append line and the lines of its text after it, until the next command.
         held: list[str] = []
         question: list[str] = []
@@ -1655,6 +1738,14 @@ class Executor:
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
                     pending += delta
+                    while "</think>" in pending and not self.reasoning:
+                        # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
+                        # unfinished work. As a stop string it would also end a model that thinks before it acts.
+                        before, _, after = pending.partition("</think>")
+                        leaked = bool(yielded or done) or any(
+                            map(is_command, before.splitlines())
+                        )
+                        pending = before if leaked else after
                     while (
                         done is None
                         and "\n" in pending
@@ -1701,6 +1792,8 @@ class Executor:
                             yield self.read_action(line), line.strip()
                     if yielded == MAX_LINES and not held and not question:
                         return
+                    if leaked:
+                        break
         except (httpx.HTTPError, anthropic.APIError):
             # A reply cut off after its done line still has that answer.
             if done is None:
@@ -1771,7 +1864,7 @@ class Executor:
                 "in the same reply as the action that leaves it again\n"
             )
         return (
-            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe_for_executor()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor()}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(history[-12:]) or "none")
         )
@@ -1863,6 +1956,8 @@ class Executor:
             return []
         else:
             data = json.loads(payload)
+        if data.get("error"):
+            raise ValueError("Model returned an error in the action stream")
         self.usage = data.get("usage") or self.usage
         return [
             choice["delta"].get("content") or "" for choice in data.get("choices", [])
@@ -2038,10 +2133,8 @@ class Executor:
             )
         else:
             # Enter or Space presses a focused button; Enter in a text input also submits its form, through its submit button.
-            enter = (
-                "space" not in str(action.get("key", "enter")).lower()
-                and action.get("key") != " "
-            )
+            key = str(action.get("key", "enter")).lower()
+            enter = "enter" in key or "return" in key
             return await self.read_pressed(
                 f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
                 f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
@@ -2179,6 +2272,8 @@ class Executor:
 
     def listed_place(self, action: dict, target) -> bool | None:
         """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""
+        if not all(0 <= action[k] <= 1000 for k in ("x", "y")):
+            return None
         x, y = (action[k] / 1000 * size for k, size in zip("xy", target.size))
         under = [
             control
@@ -2358,6 +2453,12 @@ class Executor:
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
             await press_shortcut(self.page, action["key"])
+        elif kind == "hold":
+            keys = [
+                HOLD_NAMES.get(key.lower()) or normalize_shortcut(key, desktop=DESKTOP)
+                for key in action["key"].split("+")
+            ]
+            await self.hold(keys, action["ms"])
         elif kind == "wait":
             await self.wait_still()
         elif kind == "open_app":
@@ -2371,6 +2472,22 @@ class Executor:
             await self.page.bring_to_front()
         else:
             raise ValueError(f"unknown action {kind}")
+
+    async def hold(self, keys: list[str], ms: int) -> None:
+        if not 0 < ms <= MAX_HOLD_MS:
+            raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
+        keyboard, down = self.page.keyboard, []
+        try:
+            for key in keys:
+                down.append(key)
+                await keyboard.down(key)
+            await asyncio.sleep(ms / 1000)
+        finally:
+            # Sent but not waited for on a stop, as a page busy in a script must not hold it up.
+            releases = asyncio.gather(
+                *(keyboard.up(key) for key in down), return_exceptions=True
+            )
+        await asyncio.shield(releases)
 
     async def wait_still(self) -> None:
         """Waits until the screen stops moving (the opponent's turn is over), between 0.5 s and 3 s."""
@@ -2788,11 +2905,15 @@ class Executor:
                         self.unnoted[left_page] = left_label
                 started = time.perf_counter()
                 prefilled = (
-                    await self.prefill.claim(
-                        await self.step_request(task, history, shot)
+                    await self.screen.claim(self.screen.bodies(shot)[1])
+                    if step == 0 and self.screen
+                    else (
+                        await self.prefill.claim(
+                            await self.step_request(task, history, shot)
+                        )
+                        if self.prefill and not (review and review.proposal)
+                        else None
                     )
-                    if self.prefill and not (review and review.proposal)
-                    else None
                 )
                 calls, results = [], []
                 batch: list[tuple[int, int]] = []
@@ -2857,9 +2978,7 @@ class Executor:
                                     continue
                                 # Note (Jiaxin Deng): this step was planned without the draft's action, so nothing
                                 # of it runs and the next one looks at the screen the draft left.
-                                history.append(
-                                    " ".join(str(value) for value in done.values())
-                                )
+                                history.append(self.action_line(done))
                                 last_screen_history_index = len(history) - 1
                                 screen_action_history_indices.append(
                                     last_screen_history_index
