@@ -25,6 +25,10 @@ OPEN_APP_RULE = (
     "be done in it (search, type, calculate, play, go to a page), as in 打开记事本，写一句你好, call look: open_app would "
     "drop the rest. A game named with its launcher (在 Steam 打开 X) is opened by its own name.\n"
 )
+SWITCH_TAB_RULE = (
+    "switch_tab: only when switching to a tab is the whole request. When the words also ask for something to be done "
+    "there (play, read, click, search, write), as in 切到地图，搜一下机场, call look: switch_tab would drop the rest.\n"
+)
 
 
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
@@ -33,7 +37,7 @@ def router_prompt(desktop: bool) -> str:
     return (
         "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
         "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool.\n"
-        + (OPEN_APP_RULE if desktop else "")
+        + (OPEN_APP_RULE if desktop else SWITCH_TAB_RULE)
         + "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
         "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
         "copied exactly, or an empty string.\n"
@@ -140,7 +144,8 @@ DICTATE = re.compile(
     + r"(?:再|接着|继续)?(?:打字|输入|键入|写上|写下|写一句话?|打一句话?|写[，,:：\s])[，,:：\s]*(.+)$",
     re.DOTALL,
 )
-# "写上明天见，然后保存" asks for a key after the text, so the model has to split it.
+# "写上明天见，然后保存" asks for a key after the text. The router model types the whole sentence too, with its
+# thinking off, so this goes straight to the agent that sees the screen.
 DICTATE_THEN_ACT = re.compile(
     r"(?:[，,。；;\s]|然后|接着|再|并且?)(?:按(?:一下|下)?)?(?:保存|发送|发出去|提交|换行|回车|关掉|关闭)"
     r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$"
@@ -293,11 +298,9 @@ def instant(text: str) -> dict[str, str | int] | None:
             "action": "switch_tab",
             "index": TAB_NUMBERS[match.group(1).lower()],
         }
-    elif (
-        DESKTOP
-        and (match := DICTATE.match(text.strip()))
-        and not DICTATE_THEN_ACT.search(match.group(1))
-    ):
+    elif DESKTOP and (match := DICTATE.match(text.strip())):
+        if DICTATE_THEN_ACT.search(match.group(1)):
+            return {"action": "look"}
         # Only on the desktop, where typing goes to whatever has the cursor; a browser field has to be found first.
         return {"action": "type_text", "text": match.group(1)}
     else:

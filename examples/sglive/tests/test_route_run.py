@@ -339,6 +339,8 @@ def test_switch_tab_is_offered_only_for_a_plain_switch() -> None:
     )
     assert "the whole request" in switch_tab["description"]
     assert "look when" in switch_tab["description"]
+    assert router.SWITCH_TAB_RULE in router.router_prompt(desktop=False)
+    assert router.SWITCH_TAB_RULE not in router.router_prompt(desktop=True)
 
 
 @pytest.mark.parametrize(
@@ -357,10 +359,12 @@ def test_switch_tab_is_offered_only_for_a_plain_switch() -> None:
         ("打字先洗菜，然后切菜", "先洗菜，然后切菜"),
     ],
 )
-def test_dictation_that_ends_in_a_command_goes_to_the_model(
+def test_dictation_that_ends_in_a_command_goes_to_the_agent(
     monkeypatch: pytest.MonkeyPatch, text: str, typed: str | None
 ) -> None:
     """ "写上明天见，然后保存" typed "明天见，然后保存" and saved nothing."""
     monkeypatch.setattr(router, "DESKTOP", True)
-    expected = None if typed is None else {"action": "type_text", "text": typed}
+    expected = (
+        {"action": "look"} if typed is None else {"action": "type_text", "text": typed}
+    )
     assert router.instant(text) == expected
