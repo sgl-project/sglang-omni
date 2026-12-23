@@ -433,7 +433,7 @@ struct ActiveSpeechPickerSheet: View {
                                 selected: isAppleActive
                             )
                             if offersVoxt {
-                                localRow(title: "Qwen3-ASR 0.6B", subtitle: L("Offline multilingual"), engine: .local, selected: isVoxtActive)
+                                localRow(title: model.settings.speech.localRecognition.name, subtitle: L("Offline multilingual"), engine: .local, selected: isVoxtActive)
                             }
                             if hasQwen {
                                 localRow(
@@ -687,7 +687,7 @@ struct ActiveSpeechPickerSheet: View {
         if ref == "local::onDevice" {
             localRow(title: L("Apple Speech"), subtitle: L("On-device"), engine: .onDevice, selected: isAppleActive)
         } else if ref == "local::local" {
-            localRow(title: "Qwen3-ASR 0.6B", subtitle: L("On-device"), engine: .local, selected: isVoxtActive)
+            localRow(title: model.settings.speech.localRecognition.name, subtitle: L("On-device"), engine: .local, selected: isVoxtActive)
         } else if ref == "local::localANE" {
             localRow(title: L("Qwen3-ASR 1.7B"), subtitle: L("On-device"), engine: .localANE, selected: isQwenActive)
         } else if let parsed = AppModel.parseModelRefKey(ref),

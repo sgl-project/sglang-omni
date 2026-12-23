@@ -24,6 +24,10 @@ struct VoxtApp: App {
         #if canImport(VoxtLocal)
         // Experimental (project.local.yml): the local models, downloaded in the app, copied into Documents/Models with
         // the Files app, or into Documents/Import; they install checked, file by file.
+        TakeLog.shared = .forApp(documents: models.deletingLastPathComponent())
+        #if os(iOS)
+        UIDevice.current.isBatteryMonitoringEnabled = true  // the state is unknown right after turning it on
+        #endif
         let catalog = Bundle.main.url(forResource: "catalog", withExtension: "json").flatMap { try? Data(contentsOf: $0) }
         // nil without a catalog and a base URL: the app says downloads are not available in this build
         let downloader = ModelDownloader.forBuild(

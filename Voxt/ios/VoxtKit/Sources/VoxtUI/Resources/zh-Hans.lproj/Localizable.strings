@@ -975,7 +975,8 @@
 "Cleanup: %@" = "润色：%@";
 "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B 润色得更好；Qwen3.5-0.8B 更快，占用内存更少。";
 "Recognition only" = "仅识别";
-"Recognition: Qwen3-ASR 0.6B" = "识别：Qwen3-ASR 0.6B";
+"Recognition: %@" = "识别：%@";
+"Keep both loaded (not enough memory)" = "两个都常驻（内存不够）";
 "Voxt's models on this iPhone (experimental)" = "本机运行 Voxt 模型（实验）";
 "Memory" = "内存";
 "Keep both loaded" = "两个模型都留在内存里";

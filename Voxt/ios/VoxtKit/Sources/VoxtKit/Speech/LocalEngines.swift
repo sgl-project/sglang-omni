@@ -16,6 +16,16 @@ public enum LocalCleanupChoice: String, Codable, CaseIterable, Sendable {
     public var parts: [String] { self == .qwen3_4B ? [folder, vocab] : [folder] }
 }
 
+/// The recognition models that work with the on-device clean-up (engine .local).
+public enum LocalRecognitionChoice: String, Codable, CaseIterable, Sendable {
+    /// Core ML, the smaller one.
+    case qwen3_06B = "qwen3-asr-0.6b"
+    /// Qwen3ASRANESpeechEngine: a Core ML encoder and a Core AI decoder, more accurate and larger.
+    case qwen3_17B = "qwen3-asr-1.7b"
+
+    public var name: String { self == .qwen3_17B ? "Qwen3-ASR 1.7B" : "Qwen3-ASR 0.6B" }
+}
+
 /// How recognition and clean-up share the memory. The user's choice; Voxt only recommends one.
 public enum LocalMemoryMode: String, Codable, CaseIterable, Sendable {
     /// Both stay loaded: the clean-up starts at once.
@@ -389,6 +399,11 @@ struct LoadingSpeechEngine: StreamingSpeechEngine {
     func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
         guard let engine = try await loaded.value.speech as? StreamingSpeechEngine else { return nil }
         return try await engine.startStreaming(language: language, terms: terms)
+    }
+
+    func startStreaming(language: String?, languageHints: [String]?, terms: [Term], prompt: String?) async throws -> (any StreamingSpeechSession)? {
+        guard let engine = try await loaded.value.speech as? StreamingSpeechEngine else { return nil }
+        return try await engine.startStreaming(language: language, languageHints: languageHints, terms: terms, prompt: prompt)
     }
 }
 

@@ -128,7 +128,7 @@ public final class AppModel: ObservableObject {
                 || (oldValue.speech.engine == .onDevice && oldValue.speech.effectiveLocalModel == .qwen3ASR17BANE)
             let isANE = settings.speech.engine == .localANE
                 || (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
-            if wasANE && !isANE {
+            if wasANE && !settings.speech.uses17B {
                 aneModelManager.unloadWeightsNow()
             } else if !wasANE && isANE {
                 aneModelManager.prewarmIfCompiled()
@@ -2607,7 +2607,7 @@ public final class AppModel: ObservableObject {
             if snapshot.speech.engine == .onDevice {
                 return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
             }
-            if snapshot.speech.engine == .local { return "Qwen3-ASR 0.6B" }
+            if snapshot.speech.engine == .local { return snapshot.speech.localRecognition.name }
             let label = snapshot.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             return label.isEmpty ? snapshot.speech.preset : label
         }()
@@ -2866,7 +2866,7 @@ public final class AppModel: ObservableObject {
             if snapshot.speech.engine == .onDevice {
                 return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
             }
-            if snapshot.speech.engine == .local { return "Qwen3-ASR 0.6B" }
+            if snapshot.speech.engine == .local { return snapshot.speech.localRecognition.name }
             let label = snapshot.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             return label.isEmpty ? snapshot.speech.preset : label
         }()
@@ -3595,7 +3595,7 @@ public final class AppModel: ObservableObject {
         case .localANE:
             return L("Qwen3-ASR 1.7B (ANE)")
         case .local:
-            return "Qwen3-ASR 0.6B"
+            return settings.speech.localRecognition.name
         case .remote:
             let activeLabel = settings.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             if !activeLabel.isEmpty { return activeLabel }

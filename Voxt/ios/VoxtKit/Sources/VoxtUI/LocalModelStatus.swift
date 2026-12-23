@@ -38,6 +38,10 @@ struct LocalModelsSection: View {
         if LocalEngines.available {
             let readiness = model.localReadiness
             Section {
+                Picker(L("Recognition"), selection: $model.settings.speech.localRecognition) {
+                    ForEach(LocalRecognitionChoice.allCases, id: \.self) { Text(verbatim: $0.name).tag($0) }
+                }
+                .accessibilityIdentifier("speech.localRecognition")
                 Picker(L("Cleanup"), selection: Binding(get: { model.settings.speech.localCleanup ? model.settings.speech.localCleanupModel : nil },
                                                         set: choose)) {
                     Text(L("Recognition only")).tag(LocalCleanupChoice?.none)
@@ -46,13 +50,13 @@ struct LocalModelsSection: View {
                 .accessibilityIdentifier("speech.localCleanup")
                 if model.settings.speech.localCleanup {
                     Picker(L("Memory"), selection: Binding(get: { model.settings.speech.memoryMode }, set: { model.settings.speech.localMemory = $0 })) {
-                        ForEach(LocalMemoryMode.allCases, id: \.self) { Text(LocalModelStatus.name($0)).tag($0) }
+                        ForEach(LocalMemoryMode.allCases, id: \.self) { Text(LocalModelStatus.choice($0)).tag($0) }
                     }
                     .accessibilityIdentifier("speech.localMemory")
                 }
                 LocalSetupCard(model: model, offersCleanup: true)
                 LocalStageRow(readiness: readiness)
-                LabeledContent(L("Recognition: Qwen3-ASR 0.6B"), value: LocalModelStatus.describe(readiness.asr))
+                LabeledContent(L("Recognition: %@", model.settings.speech.localRecognition.name), value: LocalModelStatus.describe(readiness.asr))
                     .accessibilityIdentifier("speech.localASR")
                 LabeledContent(L("Cleanup: %@", model.settings.speech.localCleanupModel.name), value: LocalModelStatus.describe(readiness.cleanup))
                     .accessibilityIdentifier("speech.local4B")
@@ -113,6 +117,10 @@ enum LocalModelStatus {
     }
 
     static func name(_ mode: LocalMemoryMode) -> String { mode == .together ? L("Keep both loaded") : L("Load in turns") }
+    /// The choice in the picker: keeping both stays selectable where iOS gives too little memory, and says so.
+    static func choice(_ mode: LocalMemoryMode, little: Bool = LocalEngines.littleMemory) -> String {
+        mode == .together && little ? L("Keep both loaded (not enough memory)") : name(mode)
+    }
     static func effect(_ mode: LocalMemoryMode) -> String {
         mode == .together ? L("Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt.")
                           : L("In turns: uses less memory, but cleanup starts later.")

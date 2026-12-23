@@ -724,7 +724,7 @@ extension AppModel {
         guard let override = settings.speechLongOverride else {
             return L("Same as default")
         }
-        if override.engine == .local { return "Qwen3-ASR 0.6B" }
+        if override.engine == .local { return settings.speech.localRecognition.name }
         if override.engine != .remote {
             let local = override.engine == .localANE ? LocalSpeechModelID.qwen3ASR17BANE : override.localModel
             return local == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B") : L("Apple Speech")
