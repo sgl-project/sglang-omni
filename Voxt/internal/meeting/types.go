@@ -134,6 +134,8 @@ type StartRequest struct {
 	Lang          string
 	CaptionTarget string // empty keeps ordinary meeting translation manual
 	CaptionMain   string
+	// Context is the user's context for this meeting (store.Meeting.Context).
+	Context string
 }
 
 // Config wires a Manager to capture, storage, and settings.

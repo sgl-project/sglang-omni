@@ -1,0 +1,274 @@
+"""A step uses the finished reply its prefill drafted, against a mock model server."""
+
+import asyncio
+import itertools
+import json
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+from gateway import executor
+from gateway.executor import Executor, FramePrefill, Tabs
+from test_frame_prefill import jpeg
+
+DONE = b"data: [DONE]\n\n"
+FIRST = "click 10 10 field\n"
+
+
+ERROR = b'data: {"error": {"message": "CUDA out of memory", "code": 500}}\n\n'
+
+
+def chunk(text: str, finish: str | None = None) -> bytes:
+    choice = {"index": 0, "delta": {"content": text}, "finish_reason": finish}
+    return f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
+
+
+ENDS = {
+    "done": [chunk("", "stop"), DONE],
+    "length": [chunk("", "length"), DONE],
+    "abort": [chunk("", "abort"), DONE],
+    "error": [ERROR, DONE],
+    "late error": [chunk("", "stop"), ERROR, DONE],
+    "no marker": [chunk("", "stop")],
+}
+
+
+class Reply(httpx.AsyncByteStream):
+    """Sends the text, then hangs, breaks, or ends in one of ENDS."""
+
+    def __init__(self, text: str, end: str = "done") -> None:
+        self.text, self.end, self.closed = text, end, False
+
+    async def __aiter__(self):
+        await asyncio.sleep(0.01)
+        yield chunk(self.text)
+        if self.end == "hang":
+            await asyncio.Event().wait()
+        elif self.end == "cut":
+            raise httpx.ReadError("cut")
+        for data in ENDS[self.end]:
+            yield data
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class Run:
+    """One executor task on a mock page; replies answer in order, and draft answers any prefill."""
+
+    def __init__(
+        self, replies: list, *, draft=None, moving: bool = False, tabs: int = 1
+    ) -> None:
+        self.bodies: list[dict] = []
+        self.streams: list[Reply] = []
+        self.replies, self.draft, self.settling = replies, draft, False
+        self.shades = itertools.count(10, 20) if moving else itertools.repeat(200)
+        self.page = MagicMock()
+        self.page.screenshot = AsyncMock(side_effect=self.screenshot)
+        self.page.wait_for_load_state = AsyncMock()
+        self.page.evaluate = AsyncMock(side_effect=self.evaluate)
+        self.page.evaluate_handle = AsyncMock()
+        self.page.title = AsyncMock(return_value="Inbox")
+        self.page.mouse.click = AsyncMock()
+        self.page.keyboard.press = AsyncMock()
+        self.confirm = AsyncMock(return_value=False)
+        self.emit = AsyncMock()
+        self.agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([self.page] * tabs),
+            self.emit,
+            self.confirm,
+        )
+        self.agent.may_act.set()
+        self.real_settle, self.agent.settle = self.agent.settle, self.settle
+
+    async def settle(self, *args) -> None:
+        self.settling = True
+        await self.real_settle(*args)
+        self.settling = False
+
+    async def screenshot(self, **kwargs) -> bytes:
+        return jpeg(next(self.shades))
+
+    async def evaluate(self, script: str, *args):
+        if script.startswith("e=>e===document.activeElement"):
+            return True
+        reads_target = script.startswith(("([x,y])=>", "(enter)=>"))
+        return ["", False, False] if reads_target else None
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(404)
+        self.bodies.append(json.loads(request.content))
+        # The number of frames a settle sends depends on timing, so a draft is recognised by when it is sent.
+        if self.draft is not None and self.settling:
+            reply = self.draft
+        else:
+            reply = self.replies.pop(0)
+        if isinstance(reply, int):
+            return httpx.Response(reply)
+        self.streams.append(reply if isinstance(reply, Reply) else Reply(reply))
+        return httpx.Response(200, stream=self.streams[-1])
+
+    async def answer(self) -> str | None:
+        transport = httpx.MockTransport(self.handle)
+        async with httpx.AsyncClient(transport=transport) as client:
+            self.agent.http = client
+            answer = await asyncio.wait_for(self.agent.run("task"), 10)
+            # Note (Jiaxin Deng): checked before the loop shuts down, which would close any stream the step left open.
+            assert all(stream.closed for stream in self.streams)
+            return answer
+
+    @property
+    def clicks(self) -> int:
+        return self.page.mouse.click.await_count
+
+    @property
+    def actions(self) -> list[dict]:
+        return self.events("action")
+
+    def events(self, kind: str) -> list[dict]:
+        events = [call.args[0] for call in self.emit.await_args_list]
+        return [event for event in events if event["type"] == kind]
+
+
+@pytest.fixture(autouse=True)
+def flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(executor, "PREFILL", True)
+    monkeypatch.setattr(executor, "DRAFT", True)
+
+
+def test_same_request_uses_the_draft() -> None:
+    run = Run([FIRST, "done drafted"])
+    assert asyncio.run(run.answer()) == "drafted"
+    assert [body["max_tokens"] for body in run.bodies] == [300, 300]
+    assert [event["drafted"] for event in run.events("done")] == [True]
+
+
+def test_every_line_of_a_draft_runs_and_is_counted() -> None:
+    run = Run([FIRST, "click 90 90 a\nclick 80 80 b\n", "done ok"])
+    assert asyncio.run(run.answer()) == "ok"
+    assert run.clicks == 3
+    assert len(run.bodies) == 3
+    assert [event["drafted"] for event in run.actions] == [False, True, True]
+
+
+@pytest.mark.parametrize("end", ["done", "hang"])
+def test_changed_frame_gets_a_fresh_reply(end: str) -> None:
+    run = Run([FIRST, "done fresh"], draft=Reply("done stale", end), moving=True)
+    assert asyncio.run(run.answer()) == "fresh"
+    assert len(run.bodies) >= 3
+    assert [event["drafted"] for event in run.events("done")] == [False]
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        503,
+        Reply("click 90 90 bad\n", "cut"),
+        Reply("done half", "no marker"),
+        Reply("", "error"),
+        Reply("click 90 90 ba", "error"),
+        Reply("click 90 90 ba", "late error"),
+        Reply("click 90 90 ba", "abort"),
+        Reply("click 90 90 ba", "length"),
+    ],
+    ids=lambda draft: f"{draft.end}-{draft.text}" if isinstance(draft, Reply) else None,
+)
+def test_unfinished_draft_is_not_used(draft) -> None:
+    run = Run([FIRST, "done fresh"], draft=draft)
+    assert asyncio.run(run.answer()) == "fresh"
+    assert len(run.bodies) >= 3
+    assert run.clicks == 1
+
+
+def test_enter_ends_a_drafted_step() -> None:
+    run = Run([FIRST, "enter\nclick 90 90 z\n", "done ok"])
+    assert asyncio.run(run.answer()) == "ok"
+    run.page.keyboard.press.assert_awaited_once_with("Enter")
+    assert run.clicks == 1
+
+
+def test_drafted_send_still_asks() -> None:
+    run = Run([FIRST, "click 90 90 Send\n"])
+    assert asyncio.run(run.answer()) is None
+    assert run.confirm.await_args.args[0]["element"] == "Send"
+    assert run.clicks == 1
+    assert len(run.bodies) == 2
+
+
+def test_hold_during_settle_keeps_the_draft_from_acting() -> None:
+    async def check() -> None:
+        run = Run([FIRST, "click 90 90 next\n", "done ok"])
+        task = asyncio.create_task(run.answer())
+        while not run.settling:
+            await asyncio.sleep(0.01)
+        run.agent.may_act.clear()
+        await asyncio.sleep(1)
+        assert len(run.bodies) == 2
+        assert run.clicks == 1
+        run.agent.may_act.set()
+        assert await task == "ok"
+        assert run.clicks == 2
+        assert run.actions[1]["drafted"]
+
+    asyncio.run(check())
+
+
+def test_stop_during_settle_closes_the_draft() -> None:
+    async def check() -> None:
+        run = Run([FIRST, Reply("click 90 90 next\n", "hang")])
+        task = asyncio.create_task(run.answer())
+        while len(run.streams) < 2:
+            await asyncio.sleep(0.01)
+        assert not run.streams[1].closed
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert run.streams[1].closed
+        assert run.clicks == 1
+
+    asyncio.run(check())
+
+
+def test_title_change_after_the_claim_drops_the_draft(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = Run([FIRST, "done stale", "done fresh"], tabs=2)
+    claim = FramePrefill.claim
+
+    async def claimed(self, request: dict) -> bool:
+        found = await claim(self, request)
+        if len(run.bodies) == 2:
+            assert found and self.replies
+            run.page.title.return_value = "Sent"
+        return found
+
+    monkeypatch.setattr(FramePrefill, "claim", claimed)
+    assert asyncio.run(run.answer()) == "fresh"
+    text = [body["messages"][1]["content"][1]["text"] for body in run.bodies]
+    assert "Inbox" in text[1] and "Sent" in text[2]
+
+
+def test_off_only_prefills(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(executor, "DRAFT", False)
+    run = Run([FIRST, "x", "done ok"])
+    assert asyncio.run(run.answer()) == "ok"
+    assert [body["max_tokens"] for body in run.bodies] == [300, 1, 300]
+    assert "drafted" not in run.actions[0]
+    assert run.events("done") == [
+        {"type": "done", "status": "completed", "answer": "ok"}
+    ]
+
+
+def test_draft_without_prefill_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(executor, "PREFILL", False)
+    runs = []
+    for draft in (True, False):
+        monkeypatch.setattr(executor, "DRAFT", draft)
+        runs.append(Run([FIRST, "done ok"]))
+        assert asyncio.run(runs[-1].answer()) == "ok"
+    assert len(runs[0].bodies) == 2
+    assert runs[0].bodies == runs[1].bodies
+    assert "drafted" not in runs[0].actions[0]
