@@ -186,6 +186,16 @@ public enum LocalInstall {
                 try fm.createDirectory(at: folder.appendingPathComponent(part + "/" + p), withIntermediateDirectories: true)
             }
         }
+        // what the new version no longer has goes (dec_0-6.mlmodelc once the 4B is Core AI): left in, `sizes` refuses the part
+        for (part, files) in todo where files[""] == nil {
+            let dir = folder.appendingPathComponent(part), tops = Set(files.keys.map { String($0.split(separator: "/")[0]) })
+            for p in try fm.contentsOfDirectory(atPath: dir.path) where !p.hasPrefix(".") && !tops.contains(p) { try fm.removeItem(at: dir.appendingPathComponent(p)) }
+            let e = fm.enumerator(atPath: dir.path)
+            while let p = e?.nextObject() as? String {
+                guard e?.fileAttributes?[.type] as? FileAttributeType == .typeRegular, files[p] == nil, !p.split(separator: "/").contains(where: { $0.hasPrefix(".") }) else { continue }
+                try fm.removeItem(at: dir.appendingPathComponent(p))
+            }
+        }
         if let release { for (part, _) in todo { try record(part, release) } }
         try installManifest()
         if keepSource { return [] }
@@ -462,7 +472,7 @@ public enum LocalInstall {
 
     /// A Core ML folder is complete when every compiled model in it has its spec, program and weights, and the files a
     /// package needs are there: ASR enc + a decoder + prompt.json, vocab.bin, mel_filters.f32; the 4B six decoder
-    /// chunks and embed.f16. A file part (the tokenizer) must not be empty. Checksums stay with the package tool.
+    /// chunks and the embeddings, or for Core AI its chunks, head.aimodel and the embeddings. A file part (the tokenizer) must not be empty. Checksums stay with the package tool.
     static func check(_ url: URL) -> String {
         let fm = FileManager.default
         var dir: ObjCBool = false
@@ -471,10 +481,18 @@ public enum LocalInstall {
         let names = (try? fm.contentsOfDirectory(atPath: url.path)) ?? []
         let models = names.filter { $0.hasSuffix(".mlmodelc") }
         let whole = models.allSatisfy { m in ["coremldata.bin", "model.mil", "weights"].allSatisfy { fm.fileExists(atPath: url.appendingPathComponent(m).appendingPathComponent($0).path) } }
+        let embeds = EmbedTable.files.contains(where: names.contains)
+        if names.contains("head.aimodel") {
+            let packages = names.filter { $0.hasSuffix(".aimodel") }
+            let others = url.lastPathComponent.hasPrefix("qasr") ? ["enc.aimodel", "prompt.json", "vocab.bin", "mel_filters.f32"] : []
+            return embeds && others.allSatisfy(names.contains) && (try? CoreMLDecoder.spans(in: url, prefix: CoreMLClean.isSmall(url) ? "chunk_L" : "chunk_", suffix: ".aimodel", inclusive: true)) != nil
+                && packages.allSatisfy { m in ["main.hash", "main.mlirb", "metadata.json"].allSatisfy { fm.fileExists(atPath: url.appendingPathComponent(m).appendingPathComponent($0).path) } }
+                ? "ready" : "incomplete"
+        }
         let decs = models.filter { $0.hasPrefix("dec_") }.count
         let needs = url.lastPathComponent.hasPrefix("qasr")
             ? ["enc.mlmodelc", "prompt.json", "vocab.bin", "mel_filters.f32"].allSatisfy(names.contains) && decs >= 1
-            : names.contains("embed.f16") && decs == 6
+            : embeds && decs == 6
         return whole && needs ? "ready" : "incomplete"
     }
 
@@ -606,9 +624,10 @@ public enum LocalInstall {
         private func startCleanup(_ models: LocalModels, folder: URL) {
             if cleanup == .attached, !models.cleans {  // taking turns: its load failed in a take
                 cleanup = .out
-                let failure = (at: now(), count: (cleanupFailure?.count ?? 0) + 1, free: Int64?.none)
+                let why = models.turnFailure.map { "\($0.error)" } ?? "load failed in a take"
+                let failure = (at: now(), count: (cleanupFailure?.count ?? 0) + 1, free: PackageProblem(why) == .noSpace ? models.turnFailure?.free : nil)
                 cleanupFailure = failure
-                LocalEngines.update { $0.cleanup = .failed("load failed in a take", retryAt: Cache.retryAt(failure.at, failure.count, nil)) }
+                LocalEngines.update { $0.cleanup = .failed(why, retryAt: Cache.retryAt(failure.at, failure.count, failure.free)) }
             }
             guard cleanup == .out else { return }
             if loadInFlight {  // a load let go by shed() still runs: the next request after it ends loads again
@@ -704,6 +723,10 @@ public enum LocalInstall {
             try lock.withLock {
                 let print = LocalInstall.fingerprint(folder)  // a 4B that arrived since, or a replaced package, is looked at
                 let asrPrint = LocalInstall.fingerprint(folder, [LocalInstall.asr])  // only the ASR's own files reload it
+                if let full = loaded?.models.asrFull {  // taking turns: no recognition any more, so load as after a failed load
+                    (loaded, rejected, cleanup) = (nil, nil, .out)
+                    failure = (print, full.error, now(), 1, full.free)
+                }
                 if loaded?.print == print { rejected = nil }  // the files in use are back
                 if let loaded, loaded.print == print || rejected?.print == print {
                     if wanted { startCleanup(loaded.models, folder: folder) }

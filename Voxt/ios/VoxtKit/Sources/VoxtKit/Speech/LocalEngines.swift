@@ -61,6 +61,8 @@ public enum LocalEngines {
     /// ENG-014: the messages the final clean-up would send for `text`, prepared by the Go core with the settings of the
     /// moment, so an early clean-up while recording works on the same request. Set by LocalSwitchCore; nil: no early pass.
     nonisolated(unsafe) public static var earlyParts: (@Sendable (String) async -> [[CoreMessage]]?)?
+    /// The request before anything is heard, as if the speech were in the main language: the rules follow the speech's language.
+    nonisolated(unsafe) public static var firstParts: (@Sendable () async -> [[CoreMessage]]?)?
 
     /// What the local models can do now. The loader (`load` here and the factory a VoxtLocal build registers) is its
     /// only writer; the settings page and the request path read it. A request uses the 4B only when `cleanup` is ready.
@@ -82,6 +84,7 @@ public enum LocalEngines {
             var next = current
             change(&next)
             if next.cleanup == .ready { next.cleanupWasReady = true }
+            if next.cleanup != .loading || next.cleanupWasReady { next.cleanupLoaded = nil }  // a warm reload takes no bar
             if next.cleanup != .released(.memory) { next.cleanupRetryAt = nil }
             if next.asr == .released(.memory) && current.asr != next.asr { asrMemoryReleaseAt = ProcessInfo.processInfo.systemUptime }
             if case .installing = next.cleanup { next.cleanupWasReady = false }  // new files: their first load may compile
@@ -307,6 +310,8 @@ public struct LocalReadiness: Equatable, Sendable {
     public var cleanupRetryAt: Date?
     /// The 4B was ready before with these files (set by `LocalEngines.update`), so loading it again is a warm reload.
     public var cleanupWasReady = false
+    /// The share of the 4B's files loaded, during its first load with these files (minutes when iOS compiles them).
+    public var cleanupLoaded: Double?
     /// P0 LOAD: the 4B is loading back after a release. A take that chose it waits up to `LocalEngines.restoreWait`
     /// at its first clean-up, and the keyboard says "Restoring the cleanup" (the settings stage's text) meanwhile.
     public var restoringCleanup: Bool { cleanup == .loading && cleanupWasReady }
@@ -433,10 +438,12 @@ public struct LocalSwitchCore: CoreService {
     public init(base: CoreService & LocalProcessing, settings: @escaping @Sendable () -> AppSettings) {
         self.base = base
         self.settings = settings
-        LocalEngines.earlyParts = { text in
+        let parts: @Sendable (String) async -> [[CoreMessage]]? = { text in
             let req = VoiceSession.request(feature: .transcribe, speech: text, source: "", turns: [], settings: settings(), keys: NoKeys())
             return try? await base.prepare(req).parts
         }
+        LocalEngines.earlyParts = parts
+        LocalEngines.firstParts = { await parts(["zh", "yue"].contains { settings().mainLanguage().hasPrefix($0) } ? "今天下午开会。" : "The meeting is today.") }
     }
 
     /// APP-05: the speech settings the session snapshotted for this request; a change made while it is processing

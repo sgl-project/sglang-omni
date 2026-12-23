@@ -2,6 +2,26 @@ import Accelerate
 import CoreML
 import Foundation
 
+/// What CoreMLClean needs from the model: rows of embeddings in at a position, greedy tokens out, the KV kept inside.
+protocol CleanDecoder: AnyObject {
+    var maxLen: Int { get }  // KV positions
+    var q: Int { get }  // the most rows one `verify` takes
+    var hidden: Int { get }
+    var canVerify: Bool { get }
+    func prefill(_ rows: ArraySlice<[Float16]>, start: Int) throws -> Int
+    func decode(_ row: [Float16], pos: Int) throws -> Int
+    func verify(_ rows: ArraySlice<[Float16]>, start: Int) throws -> [Int]
+    func reset()
+    /// The most rows a `verify` at this position takes in one model call.
+    func room(at start: Int) -> Int
+    /// The last call's logits of these tokens after its last row; nil when its head does not output them.
+    func lastLogits(_ ids: [Int]) -> [Float]?
+}
+extension CleanDecoder {
+    func room(at start: Int) -> Int { q }
+    func lastLogits(_ ids: [Int]) -> [Float]? { nil }
+}
+
 // A Qwen3 text decoder on Core ML, split into layer chunks (convert_decoder.py + merge.py, compiled to .mlmodelc):
 //   dec_<a>-<b>.mlmodelc   layers a..<b with functions `prefill` (q tokens) and `decode` (1 token); the chunk that ends
 //                          the stack also has the final norm and lm_head and outputs `logits` (of the `select`ed row)
@@ -9,7 +29,7 @@ import Foundation
 // The KV cache lives in one MLState per chunk. Shared by Qwen3-ASR (QwenASR) and the cleanup model (CoreMLClean).
 // Each loaded function holds its own copy of the weights, so on iPhone the 4B cannot hold both (about 7 GB, the app
 // limit is 6.4 GB). `.prefillOnly` never loads `decode` and runs single tokens through the q-token function, padded.
-final class CoreMLDecoder {
+final class CoreMLDecoder: CleanDecoder {
     static let headDim = 128
     nonisolated(unsafe) static var trace: ((String) -> Void)?
     private var pre: [MLModel]?, dec: [MLModel]?
@@ -23,29 +43,27 @@ final class CoreMLDecoder {
     private var states: [MLState]?  // nil: make fresh ones from whichever function runs next
     var failLoads = 0  // tests: make the next n model loads throw
     /// The logits of the last call, when its head outputs them (nil after a `tokens` head). C6 reads the comma's.
-    private(set) var lastLogits: MLMultiArray?
+    private var lastLogits: MLMultiArray?
+    func lastLogits(_ ids: [Int]) -> [Float]? {
+        lastLogits.map { l in
+            let p = l.dataPointer.bindMemory(to: Float16.self, capacity: l.count)
+            return ids.map { Float(p[$0]) }
+        }
+    }
 
-    init(models: URL, theta: Double, units: MLComputeUnits = .cpuAndNeuralEngine, mode: Load = .both) throws {
+    init(models: URL, theta: Double, units: MLComputeUnits = .cpuAndNeuralEngine, mode: Load = .both,
+         loaded: @escaping (Double) -> Void = { _ in }) throws {
         func load(_ name: String, _ function: String) throws -> MLModel {
             let cfg = MLModelConfiguration()
             cfg.computeUnits = units
             cfg.functionName = function
             return try MLModel(contentsOf: models.appendingPathComponent(name), configuration: cfg)
         }
-        let names = try FileManager.default.contentsOfDirectory(atPath: models.path)
-            .filter { $0.hasPrefix("dec_") && $0.hasSuffix(".mlmodelc") }
-        let spans = try names.map { n -> (Int, Int, String) in
-            let ab = n.dropFirst(4).dropLast(9).split(separator: "-").compactMap { Int($0) }
-            guard ab.count == 2, ab[0] < ab[1] else { throw Self.fail("bad chunk name \(n)") }
-            return (ab[0], ab[1], n)
-        }.sorted { $0.0 < $1.0 }
-        guard let first = spans.first, first.0 == 0 else { throw Self.fail("no chunk starting at layer 0 in \(models.path)") }
-        for (x, y) in zip(spans, spans.dropFirst()) where x.1 != y.0 {
-            throw Self.fail("chunks \(x.2) and \(y.2) leave a gap or overlap")
-        }
-        self.load = { f in try spans.map { s in
-            let t0 = Date(); let m = try load(s.2, f)
-            Self.trace?("load \(s.2) \(f) \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+        let spans = try Self.spans(in: models, prefix: "dec_", suffix: ".mlmodelc")
+        self.load = { f in try spans.enumerated().map { i, s in
+            let t0 = Date(); let m = try load(s, f)
+            Self.trace?("load \(s) \(f) \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+            loaded(Double(i + 1) / Double(spans.count))
             return m
         } }
         self.mode = mode
@@ -55,7 +73,7 @@ final class CoreMLDecoder {
         for (i, m) in (dec ?? pre).enumerated() {
             let outs = m.modelDescription.outputDescriptionsByName
             guard (outs["logits"] != nil || outs["tokens"] != nil) == (i == spans.count - 1) else {
-                throw Self.fail("only the last chunk may output logits or tokens (\(spans[i].2))")
+                throw Self.fail("only the last chunk may output logits or tokens (\(spans[i]))")
             }
         }
         maxLen = ins["attention_mask"]!.multiArrayConstraint!.shape.last!.intValue
@@ -64,6 +82,23 @@ final class CoreMLDecoder {
         self.theta = theta
         self.dec = dec
         self.pre = pre
+    }
+
+    /// The chunk files `<prefix><a>-<b><suffix>` in layer order; throws unless they start at layer 0 and join up, with b
+    /// the first layer after the chunk, or its last one when `inclusive`.
+    static func spans(in models: URL, prefix: String, suffix: String, inclusive: Bool = false) throws -> [String] {
+        let spans = try FileManager.default.contentsOfDirectory(atPath: models.path)
+            .filter { $0.hasPrefix(prefix) && $0.hasSuffix(suffix) }
+            .map { n -> (Int, Int, String) in
+                let ab = n.dropFirst(prefix.count).dropLast(suffix.count).split(separator: "-").compactMap { Int($0) }
+                guard ab.count == 2, case let end = inclusive ? ab[1] + 1 : ab[1], ab[0] < end else { throw fail("bad chunk name \(n)") }
+                return (ab[0], end, n)
+            }.sorted { $0.0 < $1.0 }
+        guard let first = spans.first, first.0 == 0 else { throw fail("no chunk starting at layer 0 in \(models.path)") }
+        for (x, y) in zip(spans, spans.dropFirst()) where x.1 != y.0 {
+            throw fail("chunks \(x.2) and \(y.2) leave a gap or overlap")
+        }
+        return spans.map(\.2)
     }
 
     /// Whether `verify` works: the prefill function's head outputs every row's greedy token.

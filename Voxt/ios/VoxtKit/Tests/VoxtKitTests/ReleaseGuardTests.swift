@@ -31,6 +31,49 @@ struct ReleaseGuardTests {
         #expect(Self.why(input, answer) == want)
     }
 
+    /// Small clean-up models drop the letters of an ID, or leave a correction that contradicts itself.
+    @Test(arguments: [
+        ("The shipping ID is ship nine nine two eight three seven four one.", "The shipping ID is 99283741.", "code prefix dropped: ship"),
+        ("The code is S S S S five five two eight one.", "The code is SSS55281.", "term changed: SSS55281"),
+        ("预算写了三万块，不对，是五万块。", "预算写了五万块，不对，是五万块。", "correction repeats one value"),
+        ("下午去李园，不对，黎园，黎是黎明的黎。", "下午去李园，不对，黎是黎明的黎。", "correction dropped: 黎园"),
+        ("嗯，那个，就是说，帮我写个 data migration 脚本吧。", "帮我写个数据迁移脚本吧。", "term translated: data migration"),
+    ])
+    func brokenCodesAndCorrectionsAreRefused(_ input: String, _ answer: String, _ want: String) {
+        #expect(Self.why(input, answer) == want)
+    }
+
+    @Test(arguments: [
+        // the letters stay, run into the digits or spelled together
+        ("The shipping ID is ship nine nine two eight three seven four one.", "The shipping ID is SHIP99283741."),
+        ("My case number is C A S E five five two eight one seven three four.", "My case number is CASE 55281734."),
+        ("My reference number is T X three three four four five five one.", "My reference number is TX3344551."),
+        ("Call me at five five five one two three four.", "Call me at 5551234."),
+        // the correction carried out, or kept as spoken
+        ("预算写了三万块，不对，是五万块。", "预算写了五万块。"),
+        ("预算写了三万块，不对，是五万块。", "预算写了三万块，不对，是五万块。"),
+        ("下午去李园，不对，黎园，黎是黎明的黎。", "下午去黎园，黎是黎明的黎。"),
+        ("内存设成四 G，不对，八句，等等，错了，是十六句。", "内存设成四 G，八 G，错了，是十六 G。"),
+        ("嗯，那个，帮我写个 data migration 脚本吧。", "帮我写个 data migration 脚本吧。"),
+    ])
+    func completeCodesAndCorrectionsAreReleased(_ input: String, _ answer: String) {
+        #expect(Self.why(input, answer) == nil)
+    }
+
+    /// A question that only lost its mark is repaired. One that lost its words, or was taken back, is not.
+    @Test(arguments: [
+        ("嗯，这个今天能上线吗？我等你消息。", "这个今天能上线吗。我等你消息。", "这个今天能上线吗？我等你消息。"),
+        ("密码是六位，还是八位？", "密码是六位，还是八位", "密码是六位，还是八位？"),
+        ("改一下用户密码。用户密码？可能行吧。", "改一下用户密码。可能行吧。", nil),
+        ("先别提交，改成 PATCH，行不行呢？", "先别提交，改成 PATCH。", nil),
+        ("明天能到吗？后天能到吗？", "明天能到吗。后天能到吗。", "明天能到吗？后天能到吗？"),
+        ("要两个星期？哦不对，三个星期。", "三个星期。", "三个星期。"),
+        ("要两个星期？哦不对，要三个星期。", "要两个星期。哦不对，要三个星期。", "要两个星期。哦不对，要三个星期。"),
+    ] as [(String, String, String?)])
+    func aLostQuestionMarkIsRestored(_ input: String, _ answer: String, _ want: String?) {
+        #expect(Dictation.insertText(answer, input: input, keepMeaning: true).0 == want)
+    }
+
     @Test func aSwapBetweenTwoGlossaryTermsIsRefused() {
         #expect(Self.why("这个接口用 POST 请求。", "这个接口用 PUT 请求。", known: "术语表：\n- POST\n- PUT") == "term changed: PUT")
         #expect(Self.why("delete接口先别上线。", "GitHub接口先别上线。", known: "术语表：\n- GitHub\n- DELETE") == "term changed: GitHub")
@@ -87,6 +130,41 @@ struct ReleaseGuardTests {
         let user = "<input>\n提一个批阿\n</input>"
         #expect(LocalCleanupModel.release(a, user: user, keepMeaning: true, system: "术语表：\n- PR").error == nil)
         #expect(LocalCleanupModel.release(a, user: user, keepMeaning: true).error == "refused: term translated: PR")
+    }
+
+    /// Runs the clean-up with these answers in turn; what it released, and the messages and drafts it asked with.
+    static func ask(_ speech: String, _ answers: [String], reminds: Bool = true) throws -> (LocalAnswer, [String], [String?]) {
+        var asked: [String] = [], drafts: [String?] = []
+        let out = try LocalCleanupModel.answer([CoreMessage(role: "system", content: "Rules."), CoreMessage(role: "user", content: "<input>\n\(speech)\n</input>")],
+                                               reminds: reminds) { m, again in
+            asked.append(m[1].content); drafts.append(again)
+            guard asked.count <= answers.count else { throw LocalEngineError.unavailable("asked too often") }
+            return LocalAnswer(text: "<output>\(answers[asked.count - 1])</output>", finishReason: "stop")
+        }
+        return (out, asked, drafts)
+    }
+
+    @Test(arguments: [
+        ("我可能周五下午到公司，你先准备一下。", "我周五下午到公司，你先准备一下。", "我可能周五下午到公司，你先准备一下。", "注意：要保留“可能”"),
+        ("I'm not totally sure, but I think the courier threw it.", "I think the courier threw it.", "I'm not totally sure, but I think the courier threw it.", "Note: keep phrases"),
+        ("你能不能帮我看看高层还有没有房间？", "帮我看看高层的房间。", "你能不能帮我看看高层还有没有房间？", "注意：问句"),
+        ("单号是五五二八一七三，帮我查一下。", "单号是5528，帮我查一下。", "单号是5528173，帮我查一下。", "注意：数字"),
+    ])
+    func aRefusedAnswerIsAskedForOnceMoreWithAReminder(_ speech: String, _ bad: String, _ good: String, _ note: String) throws {
+        let (out, asked, drafts) = try Self.ask(speech, [bad, good])
+        #expect(out.error == nil && out.text.contains(good))
+        #expect(asked.count == 2 && asked[1].hasPrefix(asked[0] + "\n\n" + note))
+        #expect(drafts == [nil, "<output>\(bad)</output>"])
+        // Refused again: the part stays as recognised, for the first reason, and there is no third try.
+        let (still, twice, _) = try Self.ask(speech, [bad, "1234 " + bad])
+        #expect(still.error == (try Self.ask(speech, [bad], reminds: false)).0.error && still.error != nil && twice.count == 2)
+    }
+
+    @Test func otherAnswersAreAskedForOnce() throws {
+        #expect(try Self.ask("我可能周五到。", ["我可能周五到。"]).1.count == 1)
+        #expect(try Self.ask("我可能周五到。", ["我周五到。"], reminds: false).1.count == 1, "the 0.8B has no place for a note")
+        let (negation, asked, _) = try Self.ask("这个不是我们要的版本，先不要发。", ["这个是我们要的版本，发吧。"])
+        #expect(negation.error != nil && asked.count == 1, "a reminder does not bring a negation back")
     }
 }
 #endif

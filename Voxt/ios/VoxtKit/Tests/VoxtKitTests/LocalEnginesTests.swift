@@ -83,6 +83,18 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
         #expect(parts?.last?.first?.content == "x" && core.calls == ["prepare"])
     }
 
+    /// The prompt run ahead is the one a sentence in the main language gets.
+    @Test(arguments: [("en", "Please send the report tomorrow."), ("zh-Hans", "请明天把报告发给我。")])
+    func theFirstRequestHasTheRulesOfTheMainLanguage(main: String, speech: String) async throws {
+        var s = self.settings(.local)
+        s.general.mainLanguage = main
+        let settings = s
+        _ = LocalSwitchCore(base: VoxtCore(), settings: { settings })
+        let first = await LocalEngines.firstParts?()?.first?.first?.content
+        let real = await LocalEngines.earlyParts?(speech)?.first?.first?.content
+        #expect(first != nil && first == real)
+    }
+
     /// APP-05: the route is the session's snapshot; switching to local (or back) while a request processes does not move it.
     @Test func aSwitchWhileProcessingDoesNotRerouteTheRequest() async throws {
         LocalEngines.factory = nil
@@ -532,8 +544,26 @@ extension LocalEnginesTests {
         #expect(stage(R(asr: .ready, cleanup: .installing(0.5))) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: 0.5))
         #expect(stage(R(asr: .ready, cleanup: .loading)) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: nil))
         #expect(stage(R(asr: .ready, cleanup: .ready)) == .init(step: 4, text: L("Ready to use"), fraction: nil))
+        var turn = R(asr: .loading, cleanup: .loading)
+        turn.cleanupLoaded = 0.4
+        #expect(stage(turn) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: 0.4), "taking turns, the recognition is out meanwhile")
         #expect(stage(R(asr: .ready, cleanup: .failed("x", retryAt: nil))) == nil)
         #expect(stage(R(asr: .failed("x", retryAt: nil), cleanup: .loading)) == nil, "the 4B cannot be next while recognition failed")
+    }
+
+    /// The bar runs only during the 4B's first load: nothing else, a warm reload included, leaves or shows a share.
+    @Test func theFirstLoadOfThe4BShowsItsShare() {
+        let before = LocalEngines.readiness
+        defer { LocalEngines.update { $0 = before } }
+        let load = { LocalEngines.update { $0.cleanup = .loading }; LocalEngines.update { $0.cleanupLoaded = 0.5 } }
+        LocalEngines.update { $0.cleanup = .installing(nil) }
+        load()
+        #expect(LocalEngines.readiness.cleanupLoaded == 0.5)
+        LocalEngines.update { $0.cleanup = .failed("x", retryAt: nil) }
+        #expect(LocalEngines.readiness.cleanupLoaded == nil)
+        LocalEngines.update { $0.cleanup = .ready }
+        load()
+        #expect(LocalEngines.readiness.cleanupLoaded == nil && LocalEngines.readiness.restoringCleanup)
     }
 
     /// P0 UI: a 4B that is not ready says why it cannot be chosen; the prepare, repair or try-again entry fits the worst
@@ -808,7 +838,11 @@ struct NegatedChangeTests {
     #expect(Dictation.insertText("Your lead told you the ingress is fine, and you already ran the update. Can you help me check it?", input: input, keepMeaning: false).1 == "person flipped")
     #expect(Dictation.insertText("My lead told me the ingress is fine, and I ran the update. Can you help me check it?", input: input, keepMeaning: false).0 != nil)
     #expect(Dictation.insertText("你觉得你们可以先试。", input: "我觉得我们可以先试。", keepMeaning: false).1 == "person flipped")
+    #expect(Dictation.insertText("我在实验里先做了预训练，想问问您怎么调学习率。", input: "我想请教一下，您在实验里先做了预训练，想问问您怎么调学习率。", keepMeaning: false).1 == "person flipped")
+    #expect(Dictation.insertText("你在实验里先做了预训练，帮我检查一下。", input: "您在实验里先做了预训练，你检查一下，帮我检查一下。", keepMeaning: false).1 == nil)
     #expect(Dictation.insertText("我觉得可以先试。", input: "嗯，我觉得我们可以先试。", keepMeaning: false).0 != nil)
+    #expect(Dictation.insertText("你觉得怎么样？我觉得有点高。", input: "你觉得怎么样？然后我觉得有点高。", keepMeaning: false).1 == nil)
+    #expect(Dictation.insertText("我觉得怎么样？有点高。", input: "你觉得怎么样？然后有点高。", keepMeaning: false).1 == "person flipped")
 }
 
     /// QUAL-01: an answer that leaves out a whole name or expansion is refused; respacing one or keeping most of it is not.
@@ -987,6 +1021,30 @@ struct NegatedChangeTests {
         }
     }
 
+    /// A 4B whose load ran out of storage does not load again, whatever the time, until 2 GB more are free.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func a4BThatRanOutOfStorageWaitsForSpace() async throws {
+        let staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        let fm = FileManager.default, broken = scratchDirectory()
+        defer { try? fm.removeItem(at: broken); LocalEngines.freeStorage = { nil } }
+        try fm.createDirectory(at: broken, withIntermediateDirectories: true)
+        for p in [LocalInstall.asr, LocalInstall.cleanFolder] {
+            try fm.createSymbolicLink(at: broken.appendingPathComponent(p), withDestinationURL: staged.appendingPathComponent(p).resolvingSymlinksInPath())
+        }
+        try Data("not a gguf".utf8).write(to: broken.appendingPathComponent("q4b.gguf"))
+        let cache = LocalInstall.Cache(), t = Date(timeIntervalSince1970: 1_700_000_000)
+        func load(free: Int64, at: Date) async throws -> PackageProblem {
+            LocalEngines.freeStorage = { free }
+            cache.now = { at }
+            _ = try cache.models(folder: broken, cleanup: true)
+            for _ in 0..<2400 where LocalEngines.readiness.cleanup == .loading || cache.loadInFlight { try await Task.sleep(nanoseconds: 50_000_000) }
+            return PackageProblem(LocalEngines.readiness.cleanup.reason ?? "")
+        }
+        #expect(try await load(free: 300 << 20, at: t) == .noSpace)
+        #expect(try await load(free: 1536 << 20, at: t + 3600) == .noSpace, "not loaded: not 2 GB more")
+        #expect(try await load(free: (300 << 20) + (2 << 30), at: t + 3600) == .loadFailed, "2 GB more: loaded")
+    }
+
     /// P0 LOAD on real models: after a memory release (and its backoff) the next load brings the 4B back warm while
     /// readiness says it is restoring. Prints each release-to-ready time and their median.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
@@ -1159,6 +1217,7 @@ extension LocalEnginesTests {
             ("unit changed: km", .number), ("Chinese translated", .language), ("English translated", .language),
             ("term translated: POST", .language), ("term changed: GitHub", .term), ("name dropped: Ann", .name),
             ("correction reversed: wrote 3, said 4", .correction), ("taken-back words kept", .correction),
+            ("correction repeats one value", .correction), ("correction dropped: 李园", .correction), ("code prefix dropped: ship", .number),
             ("question dropped", .meaning), ("uncertainty dropped", .meaning), ("negation dropped", .meaning),
             ("negation added", .meaning), ("exclusion dropped: put", .meaning), ("designator dropped: B", .meaning), ("hedge dropped", .meaning), ("person flipped", .meaning), ("answer too short", .omission),
             ("last sentence dropped", .omission), ("empty answer", nil), ("no </output>", nil),
