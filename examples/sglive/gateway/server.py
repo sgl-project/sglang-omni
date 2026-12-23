@@ -41,7 +41,15 @@ from gateway.executor import (
 from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.memory import EventKind, SessionMemory
 from gateway.native_client import NativeDesktopClient
-from gateway.router import KEYS, instant, route_request
+from gateway.router import (
+    ENGLISH_NEWLINE,
+    ENGLISH_SELECT_ALL,
+    ENGLISH_UNDO,
+    KEYS,
+    instant,
+    route_request,
+    shortcut_key,
+)
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
@@ -1125,7 +1133,15 @@ class Gateway:
             )
         if text:
             # The few editing words that stay commands inside the mode; everything else is text.
-            key = KEYS.get(text.rstrip("。.!！ "))
+            phrase = text.strip().rstrip("。.!！ ")
+            if ENGLISH_UNDO.match(phrase):
+                key = shortcut_key("z")
+            elif ENGLISH_SELECT_ALL.match(phrase):
+                key = shortcut_key("a")
+            elif ENGLISH_NEWLINE.match(phrase):
+                key = "Enter"
+            else:
+                key = KEYS.get(phrase)
             if not entering:
                 await self.begin_task(text, since, vision=False)
             self.memory.record(EventKind.DICTATION, text)
