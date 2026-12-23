@@ -291,6 +291,7 @@ class Gateway:
         )
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
+        self.ready_models: tuple[str, ...] = ()
         self.utterance_final: asyncio.Event | None = None
         self.last_action_t: float | None = None
         self.samples: dict[str, list[float]] = {
@@ -1712,6 +1713,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         gateway.http = httpx.AsyncClient(timeout=60)
     else:
         pass
+    gateway.ready_models = ()
     warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
     if DESKTOP:
         loop = asyncio.get_running_loop()
@@ -1764,6 +1766,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 listener.stop()
             warming.cancel()
             await asyncio.gather(warming, return_exceptions=True)
+            gateway.ready_models = ()
             if native_client is not None:
                 native_client.cancel()
                 await asyncio.gather(native_client, return_exceptions=True)
@@ -1810,6 +1813,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             warming.cancel()
             await asyncio.gather(warming, return_exceptions=True)
+            gateway.ready_models = ()
             await gateway.stop("shutdown")
             await gateway.close_bar()
             frames.cancel()
@@ -1883,6 +1887,12 @@ async def client_socket(socket: WebSocket) -> None:
         await socket.accept()
         ready = {"type": "ready", "screen": "desktop" if DESKTOP else "browser"}
         await socket.send_text(json.dumps(ready))
+        sent_models: tuple[str, ...] = ()
+        while gateway.ready_models and gateway.ready_models != sent_models:
+            sent_models = gateway.ready_models
+            await socket.send_text(
+                json.dumps({"type": "models_ready", "models": list(sent_models)})
+            )
         gateway.clients.add(socket)
         if not DESKTOP:
             sender = BrowserSender(socket)
