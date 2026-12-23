@@ -97,6 +97,31 @@ def attribute(
     return value if error == AX.kAXErrorSuccess else None
 
 
+def read_attributes(element: AXUIElementRef, *names: str) -> list | None:
+    """Return values in request order, or None to retry with individual reads."""
+    if not isinstance(element, AXUIElementRef):
+        return None
+    error, values = AX.AXUIElementCopyMultipleAttributeValues(
+        element, list(names), 0, None
+    )
+    if error or values is None or len(values) != len(names):
+        return None
+    result = []
+    for value in values:
+        if isinstance(value, AppKit.NSNull):
+            value = None
+        elif (
+            isinstance(value, AX.AXValueRef)
+            and AX.AXValueGetType(value) == AX.kAXValueAXErrorType
+        ):
+            valid, error = AX.AXValueGetValue(value, AX.kAXValueAXErrorType, None)
+            if not valid or error not in OPTIONAL_ATTRIBUTE_ERRORS:
+                return None
+            value = None
+        result.append(value)
+    return result
+
+
 def label(element: AXUIElementRef) -> str:
     for name in ("AXTitle", "AXDescription", "AXPlaceholderValue"):
         text = attribute(element, name)
@@ -128,6 +153,12 @@ def pressed_labels(element: AXUIElementRef) -> list[str]:
 def bounds(element: AXUIElementRef) -> Rectangle | None:
     position = attribute(element, "AXPosition")
     size = attribute(element, "AXSize")
+    return rectangle(position, size)
+
+
+def rectangle(
+    position: AX.AXValueRef | None, size: AX.AXValueRef | None
+) -> Rectangle | None:
     if position is None or size is None:
         return None
     valid_point, point = AX.AXValueGetValue(position, AX.kAXValueCGPointType, None)
@@ -185,24 +216,39 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                 break
             in_page = bool(page)
             element = (page or queue).popleft()
-            if attribute(element, "AXHidden"):
+            names = (
+                "AXHidden",
+                "AXRole",
+                "AXVisibleChildren",
+                "AXEnabled",
+                "AXSubrole",
+            )
+            node = read_attributes(element, *names)
+            if node is None:
+                node = [attribute(element, key) for key in names]
+            hidden, raw_role, children, enabled, subrole = node
+            if hidden:
                 continue
-            children = attribute(element, "AXVisibleChildren")
             if children is None:
                 children = attribute(element, "AXChildren")
-            raw_role = attribute(element, "AXRole")
             if children:
                 target = page if in_page or raw_role == "AXWebArea" else queue
                 target.extend(children[: MAX_VISITS - len(target)])
             role = ROLES.get(raw_role)
-            if (
-                not role
-                or not attribute(element, "AXEnabled")
-                or attribute(element, "AXSubrole") == "AXSecureTextField"
-            ):
+            if raw_role in TEXT_ROLES and subrole is None:
+                ok, subrole = optional_attribute(element, "AXSubrole")
+                if not ok:
+                    continue
+            if not role or not enabled or subrole == "AXSecureTextField":
                 continue
-            name = label(element)
-            rect = bounds(element) if name else None
+            details = read_attributes(element, "AXTitle", "AXPosition", "AXSize")
+            if details is None:
+                name = label(element)
+                rect = bounds(element) if name else None
+            else:
+                title, position, size = details
+                name = " ".join(str(title).split())[:100] if title else label(element)
+                rect = rectangle(position, size) if name else None
             if rect is None:
                 continue
             x1, y1, x2, y2 = rect

@@ -2939,6 +2939,73 @@ def test_a_field_without_a_name_is_listed(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "provider", ["batch", "short", "unsupported", "timeout", "null"]
+)
+def test_control_reads_keep_the_secure_field_out_of_the_table(
+    monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    window, password, button = (
+        ax.AX.AXUIElementCreateApplication(pid) for pid in (1, 2, 3)
+    )
+    tree = {
+        window: {"AXRole": "AXWindow", "AXChildren": [password, button]},
+        password: {
+            "AXRole": "AXTextField",
+            "AXEnabled": True,
+            "AXSubrole": "AXSecureTextField",
+        },
+        button: {
+            "AXRole": "AXButton",
+            "AXEnabled": True,
+            "AXTitle": "  Open   file ",
+            "AXPosition": ax.AX.AXValueCreate(ax.AX.kAXValueCGPointType, (20, 30)),
+            "AXSize": ax.AX.AXValueCreate(ax.AX.kAXValueCGSizeType, (80, 40)),
+        },
+    }
+    missing = ax.AX.AXValueCreate(
+        ax.AX.kAXValueAXErrorType, ax.AX.kAXErrorAttributeUnsupported
+    )
+    timeout = ax.AX.AXValueCreate(
+        ax.AX.kAXValueAXErrorType, ax.AX.kAXErrorCannotComplete
+    )
+
+    def read(element, key):
+        if key == "AXFocusedWindow":
+            return window
+        assert element != password or key not in ("AXTitle", "AXValue")
+        if provider == "batch":
+            assert key == "AXChildren"
+        return tree[element].get(key)
+
+    def multiple(element, keys, options, out):
+        assert element != password or not {"AXTitle", "AXValue"}.intersection(keys)
+        if provider == "unsupported":
+            return ax.AX.kAXErrorNotImplemented, None
+        values = [tree[element].get(key, missing) for key in keys]
+        if provider == "short":
+            return 0, values[:-1]
+        if provider == "timeout" and element == password:
+            values[keys.index("AXSubrole")] = timeout
+        if provider == "null" and element == password:
+            values[keys.index("AXSubrole")] = AppKit.NSNull.null()
+        return 0, values
+
+    monkeypatch.setattr(ax.AX, "AXUIElementSetAttributeValue", lambda *args: 0)
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, key, out: (0, read(element, key)),
+    )
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyMultipleAttributeValues", multiple)
+    monkeypatch.setattr(ax, "attribute", read)
+    controls = ax.controls(1, (10, 10, 300, 200))
+    assert [(item["name"], item["rect"]) for item in controls] == [
+        ("Open file", (10, 20, 90, 60))
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize("content", ["AXGroup", "AXWebArea"])
 def test_controls_with_the_same_name_are_numbered_top_to_bottom(
     monkeypatch: pytest.MonkeyPatch, content: str
