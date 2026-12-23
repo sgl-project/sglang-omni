@@ -796,13 +796,20 @@ ZE_AFFINITY_MASK=0 sgl-omni serve \
   --host 0.0.0.0 --port 8000
 ```
 
-For base, use the same command with `--model-path dots-studio/dots.tts-base`. At the default 8 slots and 500 generation patches, the SOAR acoustic pools require 35.38 GiB on the fallback backend, plus 15% admission headroom; use a larger device or lower the slot count or generation length.
+For base, use the same command with `--model-path dots-studio/dots.tts-base`. At the default 8 slots and 500 generation patches, the SOAR acoustic pools require 28.34 GiB, plus 15% admission headroom; use a larger device or lower the slot count or generation length.
 
 The `disable_cuda_graph` and `cuda_graph_max_bs` config names also control
 SGLang backbone decode graphs on XPU. The configs enable them; use
 `--latent_engine.engine.disable_cuda_graph true` for eager backbone decode.
-The batched acoustic tail runs eager on XPU. Its memory admission precheck
-queries free XPU memory and rejects oversized pools before allocation.
+On XPU the batched acoustic tail uses the Triton cached attention and captures
+graphs for one request; batches of two or more run eager, because XPU tail
+graphs at batch 2 and 4 hung the card under four concurrent MF requests. The
+vocoder's incremental AudioVAE likewise captures graphs for one stream. Against
+the eager path, MF served 200 Seed-TTS EN requests at 4 concurrent at 0.273
+requests/s and 2.75% WER (eager: 0.255 and 2.56%), and SOAR 100 at 1 concurrent
+at 0.107 requests/s and 1.09% WER (eager: 0.105 and 1.09%). The tail's memory
+admission precheck queries free XPU memory and rejects oversized pools before
+allocation.
 Lower `max_running_requests` and/or
 `max_generate_length` explicitly; `mem_fraction_static` only budgets
 the backbone KV cache.
@@ -1304,6 +1311,40 @@ python examples/run_nemotron_voicechat.py \
 ```
 
 **Expected result:** Play `reply.wav` to hear the model’s spoken reply.
+
+### AmphionLive-1.0 (native full-duplex speech-to-speech, two XPUs)
+
+Export a serving bundle as in the [AmphionLive cookbook](../cookbook/amphionlive.md#installation-and-model-bundle-export), with `--voices-dir` for the packaged voices. The XPU installation includes the `dots.tts` and Silero VAD packages it needs. Only the 1.7B checkpoint is validated, on two 24 GB Intel Arc Pro B60 cards. Perception and the Thinker share the first card and one process, and the Talker and vocoder use the second:
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --config examples/configs/amphionlive_1_7b.yaml \
+  --model-path /path/to/exported-amphionlive-1.7b \
+  --enable-realtime --host 127.0.0.1 --port 8080 \
+  --perception.process thinker --perception.gpu 0 --thinker.gpu 0 \
+  --talker.gpu 1 --vocoder.gpu 1 \
+  --dit_patch_capacity 500
+```
+
+**Request**
+
+Check readiness and stream audio over `/v1/realtime` as in the [cookbook](../cookbook/amphionlive.md#connect-over-v1realtime).
+
+**Expected result:** `/v1/realtime/capabilities` reports `"native_full_duplex":true` and 48 kHz output. Asked "What is the capital of Australia?", the model answers "The capital of Australia is Canberra." in streamed speech.
+
+The `benchmark_duplex_serving sweep` with Full-Duplex-Bench v1.5, profile `amphionlive-v1`, four pairs per subset (32 sessions, 5,176 units) and one session gave the following means over two fresh servers:
+
+| Unit miss | Unit lag p50 / p90 / p99 (ms) | First audio p50 / p90 (ms) | Buffer needed p50 / p90 (ms) | Startup (s) | Peak memory, card 0 / card 1 (GiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.53% | 55 / 64 / 76 | 410 / 496 | 155 / 178 | 54 | 9.5 / 14.2 |
+
+The unit miss rate was 0.66% and 0.41% on the two servers, under the 1% target. A player that buffers 200 ms of each reply played all 88 replies without a gap. Replies take longer to start than on an A100, where first audio is about 50 ms.
+
+`--dit_patch_capacity 500` caches the Talker's DiT history for the longest reply. At the default of 128 patches, a reply longer than about 13 seconds recomputes the history at every step, which takes 520 to 590 ms per patch on Arc Pro B60, and its speech falls behind playback. The larger cache adds 4.7 GiB to the peak memory of the second card.
+
+On one card, the server answers correctly, but units lag 2.2 to 2.7 s at the median. Perception, the Thinker and the Talker run in separate processes, and processes that share an XPU run their kernels in turn.
 
 ### Audar-TTS-V1 Turbo (Arabic TTS with voice cloning, single XPU)
 
