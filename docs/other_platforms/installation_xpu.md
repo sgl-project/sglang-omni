@@ -676,6 +676,18 @@ AuK uses 32 sampling steps by default; AuK-Flash uses its fixed four-step recipe
 
 **Expected result:** Play `out.wav` to hear a 24 kHz recording of the input text.
 
+**Serial offload**
+
+`--stage-offload-components conditioning,dit,vae` keeps one AuK component on the card at a time. It needs `torch_memory_saver` built for XPU, as described for MiniMax Music 3 below:
+
+```bash
+ZE_AFFINITY_MASK=0 sgl-omni serve --model-path tencent/AuK --port 8000 \
+  --stage-offload-components conditioning,dit,vae \
+  --conditioning.factory.serial_offload_cache_dir /path/on/local/disk
+```
+
+On an Arc Pro B60, peak device memory falls from about 21 GiB to 16 GiB, and the DiT and VAE phases use under 5 GiB. Each request spends about 2.2 s bringing components back (1.4 s for the 13.9 GiB text encoder), so a 3-second clip takes about 3.4 s instead of 1.1 s. The audio is byte-identical to the resident server. The DiT step graph stays off under offload on XPU, for the same driver reason as MiniMax Music 3's AR graph.
+
 ### Fun-CosyVoice3 (text-to-speech, single XPU)
 
 Fun-CosyVoice3 needs the `[fun-cosyvoice3]` extra and the CosyVoice sources. Install the
@@ -1112,6 +1124,8 @@ ZE_AFFINITY_MASK=0 python examples/run_personaplex.py \
 
 **Expected result:** Play `reply.wav` to hear the model’s spoken reply.
 
+The backbone's decode step and the Depformer replay XPU graphs, captured in about 4 s at startup. With the `kyutai/moshiko-pytorch-bf16` backbone a 10 s recording took 5.9 to 6.1 s, against 8.8 to 10.6 s with `--lm.engine.disable_cuda_graph true`, and a seeded reply transcribed the same either way.
+
 ### MIBURI (speech-to-speech with body motion, single XPU)
 
 Follow the [MIBURI prerequisites](../cookbook/miburi.md#prerequisites) to accept the checkpoint licenses and download `m-hamza-mughal/miburi-release-checkpoints` and the `kyutai/moshiko-pytorch-bf16` speech backbone. MIBURI needs no XPU-specific configuration beyond the speech stage's memory budget, and its gesture frame captures an XPU graph on the stock defaults. Speech and gesture share one card, as on CUDA.
@@ -1137,7 +1151,17 @@ curl -fS http://127.0.0.1:8000/v1/realtime/capabilities
 
 **Expected result:** The response contains `"plugin_output_ports":[{"modality":"motion","format":"smplx_motion","params":{"fps":25}}]`, and the realtime playground in the [cookbook](../cookbook/miburi.md#talk-to-miburi) draws the body. At 0.70 the card held the 14.57 GiB of weights and a 4437-token KV cache (K and V 1.08 GB each), and the gesture stage added 0.86 GiB of weights, 0.91 GiB reserved once its frame graph is captured; the server was ready 37 to 45 s after launch over three starts.
 
-Streaming a 10 s recording through `benchmarks/eval/miburi_gesture_session.py` returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. The conversation does not yet keep up with its own clock on this card: the speech LM decodes eagerly, because PersonaPlex captures its decode graph on CUDA only, and the longest gap between consecutive reply frames was 382 to 408 ms over those starts against the 80 ms the frame clock allows, so the client's units were refused and resent until the session caught up. Treat MIBURI on XPU as usable for offline motion generation rather than live conversation until that decode graph lands.
+Streaming a 10 s recording through `benchmarks/eval/miburi_gesture_session.py` returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. The conversation does not keep up with its 80 ms frame clock on this card. Mimi encode, the speech LM and gesture run as three processes that time-slice the card: the gesture frame, 12 ms on an idle card, took 272 to 280 ms beside the other two, and consecutive reply frames arrived a median 390 to 451 ms apart over six sessions. Running Mimi encode and gesture in the speech LM's process brought the median to 134 to 147 ms (p95 144 to 161 ms) over four sessions, with a motion chunk on every reply frame and a 4203-token KV cache:
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path m-hamza-mughal/miburi-release-checkpoints \
+  --enable-realtime --port 8000 \
+  --lm.engine.mem_fraction_static 0.70 \
+  --mimi_encode.process lm --gesture.process lm
+```
+
+That is still slower than the frame clock, so the client's units are refused and resent until the session catches up. Treat MIBURI on XPU as usable for offline motion generation rather than live conversation.
 
 ### ELLSA 2 (body and face motion stage, single XPU)
 
@@ -1548,6 +1572,25 @@ curl -X POST http://localhost:8000/v1/audio/speech \
 
 **Expected result:** Play `rock_1.wav` to hear the generated music.
 
+**One XPU with serial offload**
+
+The AR backbone (17.2 GiB) and DIT/DAV (9.4 GiB) do not fit on one 24 GB card together. `--stage-offload-components ar,dit` keeps one of them on the card and swaps the other through host memory. It needs `torch_memory_saver` built for XPU; the Docker image ships it, and an existing environment builds it with `icpx` on `PATH`:
+
+```bash
+TMS_PLATFORM=xpu pip install --no-build-isolation --no-deps \
+  git+https://github.com/fzyzcjy/torch_memory_saver.git@v0.0.10
+ZE_AFFINITY_MASK=0 sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 --port 8000 \
+  --stage-offload-components ar,dit \
+  --minimax_music3_ar.engine.kv_cache_bytes 1073741824 \
+  --minimax_music3_ar.factory.serial_offload_cache_dir /path/on/local/disk
+```
+
+- Keep the KV budget at 1 GiB. A 750-frame request needs about 200 MB, and a 4 GiB budget leaves no device memory for the driver once AR is back, so requests fail with `UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY`.
+- The first launch writes a 27 GB runtime weight cache to the cache directory; later launches reuse it.
+- AR decodes eagerly under offload on XPU: the Level Zero driver faults replaying a graph whose weights were swapped out and back.
+- Each request brings DIT/DAV back in about 1.5 s and AR in about 2.7 s on an Arc Pro B60.
+- With deterministic inference on (the default), DIT/DAV shares the AR's process and SGLang's batch-invariant matmuls, which run about 7x slower on XPU. A 100-frame request takes about 128 s on one card against about 90 s on two. With `--minimax_music3_ar.engine.enable_deterministic_inference false` it takes about 20 s on one card against about 17 s on two, at the cost of batch invariance.
+
 ### YuE2 (text-to-music, single XPU)
 
 The AR stage runs the bf16 transformer on the SGLang engine with decode graphs, which capture on XPU and stay on by default, as on CUDA. Cross-process weight sharing reduces a tensor to an IPC handle only on CUDA, so here the acoustic stage loads its own copy of the AR weights instead: both stages together hold about 21 GB of a 24 GB card, so give the model an otherwise-idle card, move the acoustic stage to a second one with `--yue2_acoustic.gpu 1`, or shrink the 65,536-token KV cache with `--yue2_ar.engine.max_total_tokens`. The acoustic stage's `fused_kernels` option needs sgl-kernel's CUDA kernels and stays off; `fuse_projections` works.
@@ -1626,7 +1669,7 @@ curl -s -X POST http://localhost:8000/v1/chat/completions \
 ```
 **Expected result:** Check `choices[0].message.content` for a text reply to the chat request.
 
-Speech needs a voice preset, and the published checkpoint ships no `talker/data`. Register a short
+The published checkpoint ships no `talker/data`, so speech uses SGLang-Omni's bundled `DB30` preset by default. To use your own voice instead, register a short
 reference recording and its transcript in the downloaded checkpoint, then select it with
 `--talker.factory.voice`; the talker takes a second card:
 **Launch**
