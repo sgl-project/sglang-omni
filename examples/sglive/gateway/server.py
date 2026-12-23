@@ -42,6 +42,7 @@ from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.memory import EventKind, SessionMemory
 from gateway.native_client import NativeDesktopClient
 from gateway.router import KEYS, instant, route_request
+from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
 if MACOS:
@@ -1490,6 +1491,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         gateway.http = httpx.AsyncClient(timeout=60)
     else:
         pass
+    warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
     if DESKTOP:
         loop = asyncio.get_running_loop()
 
@@ -1539,6 +1541,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             for listener in listeners:
                 listener.stop()
+            warming.cancel()
+            await asyncio.gather(warming, return_exceptions=True)
             if native_client is not None:
                 native_client.cancel()
                 await asyncio.gather(native_client, return_exceptions=True)
@@ -1583,6 +1587,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         try:
+            warming.cancel()
+            await asyncio.gather(warming, return_exceptions=True)
             await gateway.stop("shutdown")
             await gateway.close_bar()
             frames.cancel()
