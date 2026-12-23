@@ -1060,51 +1060,54 @@ def test_paste_restores_only_its_own_contents(
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_shortcut_is_tagged_and_balanced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Short names such as Left must send the same keystroke as ArrowLeft."""
     quartz = macos_input.Q
     sent = []
     monkeypatch.setattr(quartz, "CGEventPost", lambda tap, event: sent.append(event))
-    macos_input.keypress("Command+Shift+z")
-    assert [quartz.CGEventGetType(event) for event in sent] == [
-        quartz.kCGEventKeyDown,
-        quartz.kCGEventKeyUp,
-    ]
-    # The key-up must not carry the modifiers: macOS would keep them held for the clicks that follow.
-    assert [quartz.CGEventGetFlags(event) for event in sent] == [
-        quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
-        0,
-    ]
-    for event in sent:
-        assert (
-            quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
-            == macos_input.MARKER
-        )
-    for alias, full_name in (
-        ("Left", "arrowleft"),
-        ("Right", "arrowright"),
-        ("Down", "arrowdown"),
-        ("Up", "arrowup"),
-    ):
-        before = len(sent)
-        macos_input.keypress(alias)
-        pair = sent[before:]
-        assert [quartz.CGEventGetType(event) for event in pair] == [
+
+    def check_shortcut(shortcut: str, key_code: int, flags: int = 0) -> None:
+        sent.clear()
+        macos_input.keypress(shortcut)
+        assert [quartz.CGEventGetType(event) for event in sent] == [
             quartz.kCGEventKeyDown,
             quartz.kCGEventKeyUp,
         ]
-        assert [
-            quartz.CGEventGetIntegerValueField(event, quartz.kCGKeyboardEventKeycode)
-            for event in pair
-        ] == [macos_input.KEYS[full_name]] * 2
-        assert all(
-            quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
-            == macos_input.MARKER
-            for event in pair
+        # The key-up must not carry the modifiers: macOS would keep them held for the clicks that follow.
+        assert [quartz.CGEventGetFlags(event) for event in sent] == [flags, 0]
+        for event in sent:
+            assert (
+                quartz.CGEventGetIntegerValueField(
+                    event, quartz.kCGKeyboardEventKeycode
+                )
+                == key_code
+            )
+            assert (
+                quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
+                == macos_input.MARKER
+            )
+
+    check_shortcut(
+        "Command+Shift+z",
+        6,
+        quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+    )
+    for direction, key_code in (
+        ("Left", 123),
+        ("Right", 124),
+        ("Down", 125),
+        ("Up", 126),
+    ):
+        check_shortcut(direction, key_code)
+        check_shortcut(f"Arrow{direction}", key_code)
+        check_shortcut(
+            f"Shift+{direction.lower()}", key_code, quartz.kCGEventFlagMaskShift
         )
-    expected_count = len(sent)
-    for unknown in ("not-a-modifier+q", "not-a-key", "Command+not-a-key"):
-        with pytest.raises(PlaywrightError):
+
+    sent.clear()
+    for unknown in ("not-a-modifier+q", "not-a-key", "Command+not-a-key", "ArrowHome"):
+        with pytest.raises(PlaywrightError, match="Unknown macOS shortcut"):
             macos_input.keypress(unknown)
-    assert len(sent) == expected_count
+    assert not sent
 
 
 @pytest.mark.parametrize("native_enabled", [True, False])
