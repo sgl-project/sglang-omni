@@ -578,8 +578,10 @@ extension LocalEnginesTests {
         #expect(try await models.run { stream.live.samples.count } == 80000)
         #expect(try await inMemory() == [true, false])
 
+        let storage = (LocalEngines.freeStorage, LocalEngines.purgeableStorage)
         LocalEngines.freeStorage = { 300 << 20 }
-        defer { LocalEngines.freeStorage = { nil } }
+        LocalEngines.purgeableStorage = { nil }
+        defer { (LocalEngines.freeStorage, LocalEngines.purgeableStorage) = storage }
         let away = folder.appendingPathComponent("away")
         try fm.moveItem(at: four, to: away)  // its next load fails
         #expect(try await loaded.cleanup?.answer(request).text.isEmpty == true)
@@ -626,7 +628,9 @@ extension LocalEnginesTests {
     /// time, until free storage has grown by 2 GB or Try again; other failures keep their backoff.
     @Test func aLoadThatRanOutOfStorageWaitsForSpace() throws {
         let dir = scratchDirectory(), t = Date(timeIntervalSince1970: 1_700_000_000)
-        defer { try? FileManager.default.removeItem(at: dir); LocalEngines.freeStorage = { nil } }
+        let storage = (LocalEngines.freeStorage, LocalEngines.purgeableStorage)
+        defer { try? FileManager.default.removeItem(at: dir); (LocalEngines.freeStorage, LocalEngines.purgeableStorage) = storage }
+        LocalEngines.purgeableStorage = { nil }
         try makeASRPackage(dir.appendingPathComponent("qasr06am"))  // passes the shape check, fails in Core ML
         let cache = LocalInstall.Cache()
         cache.now = { t }
@@ -639,12 +643,13 @@ extension LocalEnginesTests {
         }
         #expect(load(free: 300 << 20, at: t) == .noSpace)
         #expect(LocalEngines.readiness.asr == .failed(LocalEngines.readiness.asr.reason!, retryAt: nil), "no set time")
-        // 1.5 GB free is no longer noSpace (loadFailure's 1 GB): a load now would fail as loadFailed
-        #expect(load(free: 1536 << 20, at: t + 3600) == .noSpace, "not loaded: not 2 GB more")
+        #expect(load(free: 1536 << 20, at: t + 3600) == .noSpace)
+        #expect(LocalEngines.readiness.asr.reason?.contains("300 MB free") == true, "not loaded: not what it lacks more")
         #expect(load(free: (300 << 20) + (2 << 30), at: t + 3600) == .loadFailed, "2 GB more: loaded")
         #expect(load(free: 300 << 20, at: t + 7200) == .noSpace)
         cache.forgetFailures()  // Try again
-        #expect(load(free: 1536 << 20, at: t + 7200) == .loadFailed)
+        #expect(load(free: 1536 << 20, at: t + 7200) == .noSpace)
+        #expect(LocalEngines.readiness.asr.reason?.contains("1536 MB free") == true, "loaded again")
         cache.forgetFailures()
         #expect(load(free: 300 << 20, at: t + 7200) == .noSpace)
         #expect(load(free: nil, at: t + 9000) == .loadFailed, "free storage unreadable: the backoff applies, so the wait ends")

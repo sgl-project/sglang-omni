@@ -138,7 +138,7 @@ public enum LocalEngines {
             var next = current
             change(&next)
             if next.cleanup == .ready { next.cleanupWasReady = true }
-            if next.cleanup != .loading || next.cleanupWasReady { next.cleanupLoaded = nil }  // a warm reload takes no bar
+            if !next.preparingAgain, next.cleanup != .loading || next.cleanupWasReady { next.cleanupLoaded = nil }  // a warm reload takes no bar
             if next.cleanup != .released(.memory) { next.cleanupRetryAt = nil }
             if next.asr == .released(.memory) && current.asr != next.asr { asrMemoryReleaseAt = ProcessInfo.processInfo.systemUptime }
             if case .installing = next.cleanup { next.cleanupWasReady = false }  // new files: their first load may compile
@@ -250,10 +250,24 @@ public enum LocalEngines {
         }
     }
 
-    /// The free storage (bytes) the system would give an important task, nil when unknown; tests inject their own.
+    /// The storage (bytes) free right now, which is what a compile can use; nil when unknown. Tests inject their own.
     nonisolated(unsafe) public static var freeStorage: @Sendable () -> Int64? = {
+        (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity).map(Int64.init)
+    }
+    /// The same with everything iOS could delete to make room: 21 GB on an iPhone that had 1.9 GB free.
+    nonisolated(unsafe) public static var purgeableStorage: @Sendable () -> Int64? = {
         try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage
+    }
+
+    static func outOfStorage(_ error: Error, free: Int64) -> Bool { free < ("\(error)".contains("functionName") ? 4 << 30 : 1 << 30) }
+    /// The growth of free storage after which a load that ran out of it may run again.
+    public static let spaceToRetry: Int64 = 2 << 30
+    /// The free storage from which a load that ended with `error` waits for `spaceToRetry` more; nil when it did not run
+    /// out. One that lacks less waits for less: the user freed what the message asked for.
+    public static func freeWhenFull(_ error: Error) -> Int64? {
+        guard PackageProblem("\(error)") == .noSpace, let free = freeStorage() else { return nil }
+        return free - spaceToRetry + min(PackageProblem.shortage("\(error)")?.bytes ?? spaceToRetry, spaceToRetry)
     }
 
     /// RC3: a model load's error as the loader reports it. Core ML that cannot build its compile cache (the phone out of
@@ -263,7 +277,7 @@ public enum LocalEngines {
     public static func loadFailure(_ error: Error) -> LocalEngineError {
         if let error = error as? LocalEngineError { return error }
         let free = freeStorage()
-        let noSpace = free.map { $0 < ("\(error)".contains("functionName") ? 4 << 30 : 1 << 30) } == true
+        let noSpace = free.map { outOfStorage(error, free: $0) } == true
         let amount = free.map { "\($0 >> 20) MB free" } ?? "free storage unknown"
         return .unavailable("load failed\(noSpace ? ": not enough free storage" : "") (\(amount)): \(error)")
     }
@@ -391,6 +405,8 @@ public struct LocalReadiness: Equatable, Sendable {
     public var cleanupWasReady = false
     /// The share of the 4B's files loaded, during its first load with these files (minutes when iOS compiles them).
     public var cleanupLoaded: Double?
+    /// A model that this install had compiled is being compiled again, because iOS threw the result away (`ModelLoad`).
+    public var preparingAgain = false
     /// P0 LOAD: the 4B is loading back after a release. A take that chose it waits up to `LocalEngines.restoreWait`
     /// at its first clean-up, and the keyboard says "Restoring the cleanup" (the settings stage's text) meanwhile.
     public var restoringCleanup: Bool { cleanup == .loading && cleanupWasReady }

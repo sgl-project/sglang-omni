@@ -916,6 +916,8 @@
 "Kept your wording: the cleanup failed." = "जैसा पहचाना गया वैसा रखा गया: सुधार विफल हुआ।";
 "Kept your wording: the cleanup took too long." = "जैसा पहचाना गया वैसा रखा गया: सुधार में बहुत समय लगा।";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "स्पीच मॉडल तैयार करने के लिए पर्याप्त खाली स्टोरेज नहीं है। जगह खाली करें, फिर पुनः प्रयास करें।";
+"Not enough free storage to prepare %@. Free up %@ more, then try again." = "%@ तैयार करने के लिए पर्याप्त खाली स्टोरेज नहीं है। %@ और खाली करें, फिर पुनः प्रयास करें।";
+"Preparing the model again" = "मॉडल फिर से तैयार किया जा रहा है";
 "The model list (manifest.json) is damaged. Copy it again together with the models." = "मॉडल सूची (manifest.json) खराब है। इसे मॉडल के साथ फिर से कॉपी करें।";
 "The download server answered with error %d. Try again later." = "डाउनलोड सर्वर से त्रुटि %d मिली। बाद में पुनः प्रयास करें।";
 "Part of the download kept arriving damaged. Try again." = "डाउनलोड का कुछ हिस्सा बार-बार खराब पहुँचा। पुनः प्रयास करें।";

@@ -70,7 +70,7 @@ public final class LocalModels: @unchecked Sendable {
     /// takesTurns, mark: see there.
     public init(asr: URL, clean: URL?, vocab: String, takesTurns: Bool = false, mark: URL? = nil) throws {
         (asrFolder, outside, self.vocab, self.takesTurns, self.mark) = (asr, nil, vocab, takesTurns, mark)
-        self.asr = try QwenASR(models: asr, assets: asr)
+        self.asr = try Self.recognizer(asr)
         if let clean { _clean = try Self.cleanup(clean, vocab: vocab) }
     }
 
@@ -101,9 +101,17 @@ public final class LocalModels: @unchecked Sendable {
         TakeLog.shared?.event("recognition.load", ["ms": Int(Date().timeIntervalSince(started) * 1000)])
     }
 
+    private static func recognizer(_ folder: URL) throws -> QwenASR {
+        try ModelLoad.run(LocalRecognitionChoice.qwen3_06B) { try QwenASR(models: folder, assets: folder) }
+    }
+
     /// The Core ML 4B as the clean-up: prefill function only (on the phone the decode function does not fit beside it),
     /// a tail draft of 2. Core ML always computes 64 rows, so 63 drafts cost no more than one; Core AI takes as many as its largest call holds.
     static func cleanup(_ clean: URL, vocab: String) throws -> CoreMLClean {
+        try ModelLoad.run(LocalCleanupChoice.allCases.first { $0.folder == clean.lastPathComponent } ?? .qwen3_4B) { try load(clean, vocab: vocab) }
+    }
+
+    private static func load(_ clean: URL, vocab: String) throws -> CoreMLClean {
         let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: LocalEngines.off.contains("draft63") ? 16 : 63) { share in
             LocalEngines.update { $0.cleanupLoaded = share }
         }
@@ -128,13 +136,13 @@ public final class LocalModels: @unchecked Sendable {
         if clean != nil { LocalEngines.release { drop4B() } } else { drop4B() }
         do {
             let started = Date()
-            let back = try QwenASR(models: asrFolder, assets: asrFolder)
+            let back = try Self.recognizer(asrFolder)
             asr = back
             TakeLog.shared?.event("recognition.load", ["ms": Int(Date().timeIntervalSince(started) * 1000)])
             return back
         } catch {
-            let error = LocalEngines.loadFailure(error), free = LocalEngines.freeStorage()
-            if PackageProblem("\(error)") == .noSpace { cleanLock.withLock { _asrFull = (error, free) } }
+            let error = LocalEngines.loadFailure(error)
+            if let free = LocalEngines.freeWhenFull(error) { cleanLock.withLock { _asrFull = (error, free) } }
             throw error
         }
     }
@@ -149,7 +157,7 @@ public final class LocalModels: @unchecked Sendable {
         if let clean { return clean }
         guard let folder = cleanLock.withLock({ turnFolder }) else { throw LocalEngineError.unavailable("loaded for recognition only") }
         do { return try turn(folder) } catch {
-            let failure = (error: LocalEngines.loadFailure(error) as Error, free: LocalEngines.freeStorage())
+            let error = LocalEngines.loadFailure(error), failure = (error: error as Error, free: LocalEngines.freeWhenFull(error))
             cleanLock.withLock { (turnFolder, _turnFailure) = (nil, failure) }  // the loader checks it again and backs off (LocalInstall.Cache)
             throw error
         }
