@@ -243,6 +243,8 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         await waitFor(first) { $0.phase == .ready }
         let path = "coreml-4b-am/dec.mlmodelc/weight.bin", url = first.readyFolder.appendingPathComponent(path)
         let content = sampleModels[path]!
+        // the last two chunks can arrive together: .ready comes with the first, and the second still clears the partials
+        if !retry { first.invalidate() }
         try (change < 0 ? content.dropLast() : content + Data("x".utf8)).write(to: url)
         if partialThere {
             let partial = root.appendingPathComponent(fixture.catalog.version + ".partial/" + path)
@@ -255,7 +257,6 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
             downloader = first
             first.repair()
         } else {
-            first.invalidate()
             downloader = makeDownloader(fixture, root: root)
             downloader.start()
         }
