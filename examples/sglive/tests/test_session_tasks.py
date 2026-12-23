@@ -534,6 +534,24 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
     [
         ("就到这里。结束听写。", "就到这里。"),
         ("就到这里，听写完毕！", "就到这里，"),
+        ("请结束听写。", ""),
+        ("请你结束听写。", ""),
+        ("麻烦结束听写", ""),
+        ("那就结束听写。", ""),
+        ("好，结束听写。", ""),
+        ("嗯，结束听写。", ""),
+        ("好。结束听写。", "好。"),
+        ("就到这里。请结束听写。", "就到这里。"),
+        ("就到这里，帮我退出听写模式！", "就到这里，"),
+        ("买牛奶、买鸡蛋、结束听写。", "买牛奶、买鸡蛋、"),
+        ("他说：“好。”结束听写。", "他说：“好。”"),
+        ("就到这里 结束听写", "就到这里"),
+        ("就到这里……结束听写。", "就到这里……"),
+        ("我们今天不要结束听写。", None),
+        ("这个按钮用来关闭听写模式。", None),
+        ("结束听写？", None),
+        ("现在结束听写？", None),
+        ('按钮上写着"结束听写"。', None),
         ("按钮上写着『听写结束』。", None),
         ("Stop dictation.", ""),
         ("Stop dictation, thanks.", ""),
@@ -667,6 +685,50 @@ def test_quoted_chinese_stop_command_keeps_dictation_active() -> None:
             await ask(gateway, "结束听写")
             assert not gateway.dictating
             assert [event["on"] for event in client.of("dictation")] == [True, False]
+
+    asyncio.run(run())
+
+
+def test_chinese_dictation_keeps_mid_sentence_mention_and_strips_polite_stop() -> None:
+    """Mid-sentence Chinese stop words stay dictated text, and polite prefixes are not typed."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        typed: list[str] = []
+        events: list[dict] = []
+
+        async def noop(*args, **kwargs) -> None:
+            return None
+
+        async def record_broadcast(event: dict) -> None:
+            events.append(event)
+
+        async def record_fast(action: dict, route_ms: float) -> None:
+            if action["action"] == "type_text":
+                typed.append(action["text"])
+
+        gateway.commit_transcript = noop  # type: ignore[method-assign]
+        gateway.begin_task = noop  # type: ignore[method-assign]
+        gateway.broadcast = record_broadcast  # type: ignore[method-assign]
+        gateway.fast = record_fast  # type: ignore[method-assign]
+        try:
+            for utterance in (
+                "开始听写",
+                "我们今天不要结束听写。",
+                "请结束听写。",
+            ):
+                final = asyncio.Event()
+                final.set()
+                task = asyncio.create_task(gateway.dictate(utterance, 0.0, final))
+                gateway.pending = task
+                assert await task
+            assert not gateway.dictating
+            assert typed == ["我们今天不要结束听写。"]
+            assert [
+                event["on"] for event in events if event.get("type") == "dictation"
+            ] == [True, False]
+        finally:
+            await gateway.http.aclose()
 
     asyncio.run(run())
 

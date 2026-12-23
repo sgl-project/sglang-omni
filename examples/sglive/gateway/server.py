@@ -156,7 +156,10 @@ DICTATION_ON = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
-    rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕)){DICTATION_SEPARATOR}*$"
+    r"""(?:(?:^|(?<=[，,。.!！?？:：;；、…”’」』"'\n]))\s*|[ \t\u3000]+)"""
+    r"(?:(?:请你?|麻烦你?|帮我|我要|现在|那就|好[的了]?|嗯)[ \t,，]*){0,4}"
+    rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕))"
+    r"""[^\w?？"'“”‘’「」『』]*$"""
     rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.)(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE}){{0,3}}"
     rf"(?:(?:stop|end|finish|exit|leave|turn off){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating)"
     rf"""(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？"'“”‘’「」『』]*$""",
