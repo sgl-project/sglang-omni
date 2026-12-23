@@ -1067,7 +1067,16 @@ class Gateway:
         session = "\n".join(self.memory.lines())
         self.record("context_characters", len(session))
         session = session or "(nothing yet)"
-        return f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {VOCABULARY}. {self.revision_note(session)})'
+        names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
+        # The session also holds what the executor typed, and a name it got wrong must not count as heard.
+        said = [line for line in session.splitlines() if line.startswith("User")]
+        heard = [name for name in names if name in "\n".join([*said, text])]
+        examples = VOCABULARY
+        if heard:
+            # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
+            others = [name for name in names if name not in heard]
+            examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
+        return f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(session)})'
 
     @staticmethod
     def revision_note(session: str) -> str:
