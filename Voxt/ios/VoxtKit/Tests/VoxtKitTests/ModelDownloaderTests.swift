@@ -642,5 +642,34 @@ extension ModelDownloaderTests {
         #expect(try LocalInstall.prepare(from: downloader.readyFolder, to: models).isEmpty)
         #expect(LocalInstall.problem(models, [LocalInstall.asr]) == nil)
     }
+
+    /// An install that ended halfway (the app was closed) has moved files into Models that its manifest does not list yet,
+    /// of a new model or of a new version of one: the next launch fetches only what neither folder has.
+    @Test(arguments: [false, true]) func anInstallCutShortIsNotDownloadedAgain(replaces: Bool) async throws {
+        let dir = scratchDirectory(), models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("staging")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let moved = "coreml-4b-am/a.bin", lost = "coreml-4b-am/b.bin", old = Data("an old one".utf8)
+        try FileManager.default.createDirectory(at: models.appendingPathComponent("coreml-4b-am"), withIntermediateDirectories: true)
+        var listed: [String: [Any]] = ["qasr06am/vocab.bin": [3, "00"]]
+        if replaces {
+            try old.write(to: models.appendingPathComponent(moved))
+            listed[moved] = [old.count, sha256Hex(old)]
+        }
+        try JSONSerialization.data(withJSONObject: listed).write(to: models.appendingPathComponent("manifest.json"))
+        let fixture = try makeModelsFixture(dir, files: [moved: Data("moved in".utf8), lost: Data("not moved yet".utf8)])
+        let first = makeDownloader(fixture, root: root, reuseFolders: [models])
+        first.start()
+        await waitFor(first) { $0.phase == .ready }
+        try FileManager.default.removeItem(at: first.readyFolder.appendingPathComponent(lost))
+        #expect(try LocalInstall.prepare(from: first.readyFolder, to: models, keepSource: true) == [lost])
+        let before = fixture.site.requests.count
+
+        let second = makeDownloader(fixture, root: root, reuseFolders: [models])
+        second.start()
+        await waitFor(second) { $0.phase == .ready }
+        #expect(Set(fixture.site.requests.dropFirst(before)) == Set(fixture.chunks(lost)))
+        #expect(try LocalInstall.prepare(from: second.readyFolder, to: models, keepSource: true).isEmpty)
+        #expect(try Data(contentsOf: models.appendingPathComponent(moved)) == fixture.files[moved])
+    }
 }
 #endif
