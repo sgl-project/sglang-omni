@@ -929,6 +929,9 @@ class Gateway:
             "action": action.copy(),
         }
         await self.on_executor_event({"type": "action_started", **action_details})
+        if MACOS and focus is None and await page.page_ready(target):
+            # The browser had no focus to read when the user began to speak. Input since then changes the target.
+            focus = page.focus(target)
         if not await self.executor.allowed(action, target, focus):
             return
         started = time.perf_counter()

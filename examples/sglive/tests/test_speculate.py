@@ -61,11 +61,17 @@ class Desktop:
     async def screenshot(self, **kwargs) -> bytes:
         return jpeg()
 
+    async def page_ready(self, target) -> bool:
+        return False
+
     async def elements(self, target: Target | None = None) -> list:
         return []
 
     def hit(self, target: Target, action: dict) -> None:
         return None
+
+    def same_hits(self, target, before: tuple, after: tuple) -> bool:
+        return before == after
 
     async def action_hits(self, target: Target, action: dict) -> tuple:
         return (self.hit(target, action),)

@@ -421,6 +421,7 @@ def test_hit_inspection_waits_only_for_overlapping_panel_and_rechecks_gate(
         panel.unlock_pointer.side_effect = unlock
         page.hit = Mock(side_effect=hit)
         monkeypatch.setattr(macos, "window_frames", frames)
+        monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
         assert await page.action_hits(target, action) == ((1, "Delete"),)
         assert not hidden
         click = AsyncMock()

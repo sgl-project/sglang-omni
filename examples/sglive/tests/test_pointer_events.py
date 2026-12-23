@@ -29,6 +29,7 @@ def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> N
             foreground=Mock(return_value=target),
             focus=Mock(return_value=1),
             screenshot=AsyncMock(return_value=shot.getvalue()),
+            page_ready=AsyncMock(return_value=False),
             elements=AsyncMock(return_value=[]),
             pointer_position=Mock(return_value=(350, 500)),
             act=AsyncMock(

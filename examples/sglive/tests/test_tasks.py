@@ -146,6 +146,9 @@ class ScriptedMac:
         name = self.control(action["x"], action["y"]) if "x" in action else ""
         return (name, name) if name else None
 
+    def same_hits(self, target, before: tuple, after: tuple) -> bool:
+        return before == after
+
     async def action_hits(self, target: Target, action: dict) -> tuple:
         hits = [self.hit(target, action)]
         if action["action"] == "drag":
@@ -162,6 +165,9 @@ class ScriptedMac:
 
     async def title(self) -> str:
         return self.application
+
+    async def page_ready(self, target) -> bool:
+        return False
 
     async def elements(self, target: Target) -> list[dict]:
         return [
