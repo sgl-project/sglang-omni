@@ -411,6 +411,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         /// Both stay loaded because the user said so, not because Voxt recommends it.
         public var keepsBothModels: Bool { engine == .local && localMemory == .together }
 
+        /// A backup from another iPhone may choose models this one cannot run: the defaults run on every one.
+        public mutating func dropUnsupportedLocalModels(on device: Qwen3ASRANEDeviceCapability = Qwen3ASRANEModelStore.deviceCapability()) {
+            if !localRecognition.runs(on: device) { localRecognition = .qwen3_06B }
+            if !localCleanupModel.runs(on: device) { localCleanupModel = .qwen3_4B }
+        }
+
         /// The on-device model that cleans up this feature's text, nil when the chosen language model does (LocalSwitchCore).
         func localCleanupName(for feature: Feature) -> String? {
             engine == .local && feature == .transcribe ? (localCleanup ? localCleanupModel.name : "none") : nil

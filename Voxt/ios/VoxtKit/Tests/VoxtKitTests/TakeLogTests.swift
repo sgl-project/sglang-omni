@@ -77,4 +77,18 @@ extension LocalEnginesTests {
             #expect(line["batteryStart"] is Int && line["batteryEnd"] is Int && line["lowPower"] is Bool)
         }
     }
+
+    /// `-localEncoder gpu` moves the encoder of both recognition models, and the dictation's line says where it ran.
+    @Test func theEncoderRunsWhereTheLaunchArgumentSays() {
+        defer { LocalEngines.encoderUnits = .cpuAndNeuralEngine }
+        var speech = AppSettings().speech
+        speech.engine = .local
+        for (argument, name) in [(nil, "cpuAndNeuralEngine"), ("other", "cpuAndNeuralEngine"), ("gpu", "cpuAndGPU")] as [(String?, String)] {
+            LocalEngines.encoderUnits = LocalEngines.encoderUnits(argument)
+            for recognition in LocalRecognitionChoice.allCases {
+                speech.localRecognition = recognition
+                #expect(TakeLog.models(speech, feature: .transcribe)["asrEncoderUnits"] as? String == name)
+            }
+        }
+    }
 }

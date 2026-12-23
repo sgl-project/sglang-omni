@@ -106,6 +106,8 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var status: Status = .off
     /// A warning beside the last answer typed (the app's words).
     @Published public private(set) var note = ""
+    /// The local model the take being processed waits for, in the app's language; "" when none.
+    @Published public private(set) var waitingMessage = ""
     /// A completed transcript that arrived after the user moved to a different text field,
     /// offered as a one-tap Copy pill so it is never lost or typed into the wrong app.
     @Published public private(set) var recoveryText: String?
@@ -1583,6 +1585,8 @@ public final class KeyboardModel: ObservableObject {
                 language = preferredLanguage
             }
         }
+        let waiting = state.map { $0.phase == .processing && $0.isAlive(at: now) ? $0.message : "" } ?? ""
+        if waitingMessage != waiting { waitingMessage = waiting }
         guard let state else {
             if saved != nil { saved = nil }
             show(inKeyboardBackend?.isAvailable == true ? .ready : .off)

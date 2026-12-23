@@ -38,6 +38,8 @@ public final class DictationHost: ObservableObject {
     /// Optional check for whether another Main App recording session is actively using the mic.
     private let isExternalRecordingActive: @MainActor () -> Bool
     private var explicitMainAppRecording = false
+    /// The app's words for the local model a take waits for, "" when it waits for none.
+    public var waitingMessage: () -> String = { "" }
     /// How often the app tells the keyboard it is there, how long each beat
     /// counts, how long an idle held session stays open, and how long an
     /// unacknowledged answer stays on disk.
@@ -383,8 +385,17 @@ public final class DictationHost: ObservableObject {
             state.phase = .failed
         }
         if state.phase != .done && state.phase != .failed {
-            state.message = ""
+            state.message = state.phase == .ready ? "" : waitingMessage()
         }
+        publish()
+    }
+
+    /// A local model started or finished loading: the take in progress says so.
+    public func localReadinessChanged() {
+        guard active, state.phase == .recording || state.phase == .processing else { return }
+        let message = waitingMessage()
+        guard state.message != message else { return }
+        state.message = message
         publish()
     }
 

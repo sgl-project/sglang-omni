@@ -704,7 +704,7 @@ public struct KeyboardView: View {
 
     private func processingCapsule(translating: Bool, width: CGFloat) -> some View {
         VoxtVoiceCaptureCapsule(
-            mode: .processing(label: translating ? K("Translating…") : K("Transcribing…")),
+            mode: .processing(label: !model.waitingMessage.isEmpty ? model.waitingMessage : translating ? K("Translating…") : K("Transcribing…")),
             width: width,
             height: 54,
             accessibilityLabel: K("Tap to cancel")

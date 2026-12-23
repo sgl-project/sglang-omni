@@ -204,7 +204,7 @@ public struct ICloudSettingsSync: Sendable {
     /// - Dictionary terms and snippets are union-merged, respecting newer tombstones so
     ///   deletions propagate cleanly across devices without resurrection.
     /// - Scalar preferences use timestamp Last-Write-Wins, while preserving device-local state
-    ///   (keyboard background ready flag, diagnostics, and last-used feature).
+    ///   (keyboard background ready flag, diagnostics, last-used feature, and Voxt's own on-device models).
     public static func mergeWithTombstones(
         local: AppSettings,
         localUpdatedAt: Date,
@@ -223,7 +223,7 @@ public struct ICloudSettingsSync: Sendable {
         if remoteWinsScalars {
             merged.general = remote.general
             merged.languageModel = remote.languageModel
-            merged.speech = remote.speech
+            merged.speech = remote.speech.keepingLocalModels(of: local.speech)
             if let remoteLLMs = remote.savedLanguageModels {
                 merged.savedLanguageModels = remoteLLMs
                 merged.activeLanguageModelID = (remote.activeLanguageModelID?.isEmpty == false ? remote.activeLanguageModelID! : nil)
@@ -391,5 +391,19 @@ public struct ICloudSettingsSync: Sendable {
             out.append(item)
         }
         return out
+    }
+}
+
+private extension AppSettings.Speech {
+    /// These settings with this device's choice of Voxt's own on-device models: another device's may not be downloaded
+    /// here, its build may not have them, and its memory mode may not fit this one.
+    func keepingLocalModels(of device: Self) -> Self {
+        var speech = self
+        if engine == .local || device.engine == .local { speech.engine = device.engine }
+        speech.localCleanup = device.localCleanup
+        speech.localRecognition = device.localRecognition
+        speech.localCleanupModel = device.localCleanupModel
+        speech.localMemory = device.localMemory
+        return speech
     }
 }

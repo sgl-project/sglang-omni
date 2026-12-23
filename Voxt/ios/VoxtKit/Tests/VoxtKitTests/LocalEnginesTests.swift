@@ -1460,6 +1460,14 @@ extension LocalEnginesTests {
         r.asr = .ready
         UILanguage.current = "zh-Hans"
         #expect(LocalModelStatus.stage(r) == .init(step: 3, text: "正在恢复整理", fraction: nil))
+        var speech = AppSettings().speech
+        #expect(LocalModelStatus.waiting(r, speech) == "", "another engine waits for no local model")
+        speech.engine = .local
+        #expect(LocalModelStatus.waiting(r, speech) == "正在恢复整理")
+        speech.localCleanup = false
+        #expect(LocalModelStatus.waiting(r, speech) == "")
+        r.asr = .loading
+        #expect(LocalModelStatus.waiting(r, speech) == "准备识别")
         #expect(SessionProblem.cleanupSkipped(.restoring).message == "仅识别结果：整理还在恢复。")
         LocalEngines.update { $0.cleanup = .installing(0.5) }
         LocalEngines.update { $0.cleanup = .loading }

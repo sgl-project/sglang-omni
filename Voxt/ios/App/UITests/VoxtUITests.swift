@@ -56,6 +56,39 @@ final class VoxtUITests: XCTestCase {
         }
     }
 
+    /// Settings, Providers, On-device, in a build with the local models: each cleanup and memory choice can be made and is
+    /// still there after a relaunch, Memory shows only with a cleanup model, and a Core AI model cannot be chosen in a
+    /// simulator, which has no Core AI. Needs no model files.
+    func test0LocalModelChoicesAreKept() throws {
+        openLocalModels()
+        guard app.descendants(matching: .any)["speech.localRecognition"].firstMatch.exists else { throw XCTSkip("built without VoxtLocal") }
+        let only = t("Recognition only", "仅识别")
+        choose(only, in: "speech.localCleanup")
+        XCTAssertFalse(app.descendants(matching: .any)["speech.localMemory"].firstMatch.exists)
+        for (picker, name, chosen) in [("speech.localRecognition", "Qwen3-ASR 1.7B", "Qwen3-ASR 0.6B"), ("speech.localCleanup", "Qwen3.5-0.8B", only)] {
+            let row = app.descendants(matching: .any)[picker].firstMatch
+            swipeTo(row, in: app, named: picker)
+            row.tap()
+            let choice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 5))
+            snap("unsupported-\(name)")
+            XCTAssertFalse(choice.isEnabled, "\(name) needs Core AI")
+            app.buttons[chosen].firstMatch.tap() // closes the menu
+        }
+        choose("Qwen3-4B", in: "speech.localCleanup")
+        for memory in [t("Load in turns", "轮流加载"), t("Keep both loaded", "两个")] {
+            choose(memory, in: "speech.localMemory")
+            app.terminate()
+            app.launch()
+            openLocalModels()
+            snap("local-models-\(memory)")
+            for (id, name) in [("speech.localRecognition", "Qwen3-ASR 0.6B"), ("speech.localCleanup", "Qwen3-4B"), ("speech.localMemory", memory)] {
+                XCTAssertTrue(shows(name, id), "\(id) should still be \(name)")
+            }
+        }
+        choose(only, in: "speech.localCleanup")
+    }
+
     func test1LanguageModelConnectsToTheServer() {
         tab(2)
         app.buttons["settings.languageModels"].tap()
@@ -621,6 +654,31 @@ final class VoxtUITests: XCTestCase {
             record.tap()
         }
         XCTAssertTrue(app.staticTexts["voice.status"].waitForExistence(timeout: 5), "recording")
+    }
+
+    private func openLocalModels() {
+        tab(2)
+        for id in ["settings.providers", "providers.onDevice"] {
+            let row = app.buttons[id].firstMatch
+            swipeTo(row, in: app, named: id)
+            row.tap()
+        }
+        _ = app.descendants(matching: .any)["speech.localRecognition"].firstMatch.waitForExistence(timeout: 5)
+    }
+
+    private func choose(_ name: String, in picker: String) {
+        let row = app.descendants(matching: .any)[picker].firstMatch
+        swipeTo(row, in: app, named: picker)
+        row.tap()
+        let choice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 5), "\(picker) should offer \(name)")
+        choice.tap()
+        XCTAssertTrue(until(5) { shows(name, picker) }, "\(picker) should be \(name)")
+    }
+
+    private func shows(_ name: String, _ picker: String) -> Bool {
+        let row = app.descendants(matching: .any)[picker].firstMatch
+        return row.exists && "\(row.label) \(row.value ?? "")".contains(name)
     }
 
     private func tab(_ index: Int) {

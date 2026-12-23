@@ -39,13 +39,13 @@ struct LocalModelsSection: View {
             let readiness = model.localReadiness
             Section {
                 Picker(L("Recognition"), selection: $model.settings.speech.localRecognition) {
-                    ForEach(LocalRecognitionChoice.allCases, id: \.self) { Text(verbatim: $0.name).tag($0) }
+                    ForEach(LocalRecognitionChoice.allCases, id: \.self) { option($0.name, runs: $0.runs()).tag($0) }
                 }
                 .accessibilityIdentifier("speech.localRecognition")
                 Picker(L("Cleanup"), selection: Binding(get: { model.settings.speech.localCleanup ? model.settings.speech.localCleanupModel : nil },
                                                         set: choose)) {
                     Text(L("Recognition only")).tag(LocalCleanupChoice?.none)
-                    ForEach(LocalCleanupChoice.allCases, id: \.self) { Text(verbatim: $0.name).tag(LocalCleanupChoice?.some($0)) }
+                    ForEach(LocalCleanupChoice.allCases, id: \.self) { option($0.name, runs: $0.runs()).tag(LocalCleanupChoice?.some($0)) }
                 }
                 .accessibilityIdentifier("speech.localCleanup")
                 if model.settings.speech.localCleanup {
@@ -80,6 +80,10 @@ struct LocalModelsSection: View {
         }
     }
 
+    private func option(_ name: String, runs: Bool) -> some View {
+        Text(verbatim: runs ? name : "\(name) (\(L("Not supported on this iPhone")))").selectionDisabled(!runs)
+    }
+
     /// nil: recognition only; the model chosen before stays chosen for when cleanup is turned on again.
     private func choose(_ choice: LocalCleanupChoice?) {
         var speech = model.settings.speech
@@ -95,6 +99,13 @@ enum LocalModelStatus {
         var step: Int
         var text: String
         var fraction: Double?
+    }
+
+    /// What a take waits for, in words: recognition loading, or the cleanup coming back. "" when neither.
+    static func waiting(_ readiness: LocalReadiness, _ speech: AppSettings.Speech) -> String {
+        guard speech.engine == .local else { return "" }
+        if readiness.asr == .loading { return L("Preparing recognition") }
+        return speech.localCleanup && readiness.restoringCleanup ? L("Restoring the cleanup") : ""
     }
 
     /// Check the model files, prepare recognition, prepare the 4B cleanup, ready: the stage under way, or nil when
