@@ -372,13 +372,17 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("请开始听写，今天下午三点开会", "今天下午三点开会"),
         ("start dictation", ""),
         ("Start dictation, please.", ""),
+        ("Hey, start dictation. Meet at noon.", "Meet at noon."),
         ("Okay, begin dictation mode.", ""),
         ("Please turn on dictation: buy milk", "buy milk"),
         ("Start dictating. Meeting at three.", "Meeting at three."),
         ("Let's start dictation now. Hello", "Hello"),
+        ("Start dictation. Now, take a breath.", "Now, take a breath."),
+        ("Hey, start dictation is the first button.", None),
         ("Start dictation is the first button.", None),
         ("Start dictation settings", None),
         ("Start dictation?", None),
+        ("Start dictation? Please.", None),
         ("How do I start dictation?", None),
         ("Open the page about how to start dictation.", None),
         ("Restart dictation", None),
@@ -396,10 +400,15 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
     [
         ("就到这里。结束听写。", "就到这里。"),
         ("Stop dictation.", ""),
+        ("Stop dictation, thanks.", ""),
+        ("All done. Hey, stop dictation, thank you.", "All done."),
+        ("Okay. Stop dictation.", "Okay."),
         ("Meeting at three. Stop dictation.", "Meeting at three."),
         ("Meeting at three, please end dictation mode", "Meeting at three,"),
         ("Is that all? Okay, stop dictating now.", "Is that all?"),
         ("Press the button to stop dictation.", None),
+        ("Press the button to stop dictation, thanks.", None),
+        ("Stop dictation? Thanks.", None),
         ("Stop dictation is what the button says.", None),
         ("Did you stop dictation?", None),
         ("We talked. Stop dictation?", None),
@@ -414,7 +423,8 @@ def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
 
 def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
     async def run() -> None:
-        async with session("<input autofocus>") as (gateway, client, page):
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
             await ask(gateway, "Start dictation. Press stop dictation to end")
             assert gateway.dictating
             await ask(gateway, ", then rest. Stop dictation.")
