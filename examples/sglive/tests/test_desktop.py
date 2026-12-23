@@ -1100,9 +1100,46 @@ def test_windows_physical_input(
     listener = mouse if virtual_key is None else keyboard
     injected = 0x01 if virtual_key is None else 0x10
     event_filter = listener.call_args.kwargs["win32_event_filter"]
-    assert event_filter(message, Mock(flags=injected, vkCode=virtual_key))
+    assert event_filter(
+        message, Mock(flags=injected, vkCode=virtual_key, dwExtraInfo=None)
+    )
     assert interruptions == []
-    assert event_filter(message, Mock(flags=0, vkCode=virtual_key))
+    assert event_filter(message, Mock(flags=0, vkCode=virtual_key, dwExtraInfo=None))
+    assert interruptions == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+@pytest.mark.parametrize(
+    "message, extra_info, expected",
+    [
+        # Windows marks the mouse messages it promotes from a touch or pen contact with the 0xFF5157xx signature in
+        # the extra information (the low byte's top bit set for touch, clear for a pen); both arrive flagged
+        # injected. The values were seen on a ThinkPad X1 Yoga: 0xFF515789 for a finger, 0xFF51570A for a pen tip.
+        pytest.param(0x201, 0xFF515789, [False], id="touch-tap"),
+        pytest.param(0x204, 0xFF515789, [False], id="touch-press-and-hold"),
+        pytest.param(0x201, 0xFF51570A, [False], id="pen-tap"),
+        pytest.param(0x200, 0xFF515789, [], id="touch-move"),
+        pytest.param(0x202, 0xFF515789, [], id="touch-lift"),
+        # This program's own events through pynput carry no extra information; ctypes reads the null pointer as None.
+        pytest.param(0x201, None, [], id="own-click"),
+        pytest.param(0x20A, None, [], id="own-wheel"),
+        # Injected input from other software is still not the user.
+        pytest.param(0x201, 0x12345678, [], id="other-program"),
+        pytest.param(0x201, 0xFF515600, [], id="near-signature"),
+    ],
+)
+def test_windows_touch_and_pen_taps_count_as_the_user(
+    message: int, extra_info: int | None, expected: list[bool]
+) -> None:
+    interruptions: list[bool] = []
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener"),
+        patch("gateway.desktop.windows.mouse.Listener") as mouse,
+    ):
+        on_physical_input(interruptions.append)
+
+    event_filter = mouse.call_args.kwargs["win32_event_filter"]
+    assert event_filter(message, Mock(flags=0x01, vkCode=None, dwExtraInfo=extra_info))
     assert interruptions == expected
 
 

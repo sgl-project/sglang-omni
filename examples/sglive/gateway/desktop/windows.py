@@ -364,6 +364,11 @@ WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 LLKHF_INJECTED = 0x10
 LLMHF_INJECTED = 0x01
+# Windows promotes a touch or pen contact to mouse messages whose extra information carries this signature
+# (MI_WP_SIGNATURE in Microsoft's "System Events and Mouse Messages"). A touch or pen contact arrives flagged
+# injected, like this program's own clicks through pynput, whose extra information is 0.
+MI_WP_SIGNATURE = 0xFF515700
+SIGNATURE_MASK = 0xFFFFFF00
 MOUSE_INTERRUPTS = (
     mouse.Listener.WM_LBUTTONDOWN,
     mouse.Listener.WM_RBUTTONDOWN,
@@ -374,8 +379,16 @@ MOUSE_INTERRUPTS = (
 )
 
 
+def is_user_pointer(event) -> bool:
+    """Whether a mouse hook event is the user's: from a device, or a touch or pen contact, not other injected input."""
+    return (
+        not event.flags & LLMHF_INJECTED
+        or ((event.dwExtraInfo or 0) & SIGNATURE_MASK) == MI_WP_SIGNATURE
+    )
+
+
 def on_physical_input(callback) -> tuple:
-    """Call callback(is_escape) for physical key presses, mouse clicks and scrolling."""
+    """Call callback(is_escape) for physical key presses, mouse clicks, taps and scrolling."""
 
     def key_filter(message: int, data) -> bool:
         if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
@@ -385,7 +398,7 @@ def on_physical_input(callback) -> tuple:
         return True
 
     def mouse_filter(message: int, data) -> bool:
-        if message in MOUSE_INTERRUPTS and not data.flags & LLMHF_INJECTED:
+        if message in MOUSE_INTERRUPTS and is_user_pointer(data):
             callback(False)
         else:
             pass
