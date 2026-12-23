@@ -22,8 +22,9 @@ extension LocalRecognitionChoice: LocalModelChoice {
 /// when it threw the result away. The compiler writes into the storage that is free at that moment, and iOS deletes
 /// purgeable files only in reaction (5 to 15 s later on a full iPhone), so a compile can fail for want of space that is
 /// there a moment later.
-/// So a first compile that cannot fit even with everything purgeable deleted does not start; one that fits only then
+/// So a compile that cannot fit even with everything purgeable deleted does not start; one that fits only then
 /// makes iOS delete first. A load that runs out of storage all the same waits for room and runs once more.
+/// A model that worked here before an app or system update asks for less, so that an update rarely takes it away.
 public final class ModelLoad: @unchecked Sendable {
     /// Runs `work`, the load of `choice`. Running out of storage throws a LocalEngineError that names the model and what
     /// is missing (`PackageProblem.shortage`); any other error passes through.
@@ -61,6 +62,8 @@ public final class ModelLoad: @unchecked Sendable {
 
     /// What a compile leaves free for iOS and the other apps.
     public static let spaceLeft: Int64 = 2 << 30
+    /// The same for a model that this app has compiled before.
+    private static let spaceLeftAgain: Int64 = 1 << 30
     /// iOS deleted purgeable files when an iPhone had 1.0 to 1.5 GB free, and left them alone at 2 GB.
     private static let heldDownTo: Int64 = 1 << 30
     private static let pauses = 60
@@ -70,7 +73,9 @@ public final class ModelLoad: @unchecked Sendable {
         var store = fstore_t(fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE, fst_offset: 0, fst_length: bytes, fst_bytesalloc: 0)
         return fcntl(file, F_PREALLOCATE, &store) != -1
     }
-    nonisolated(unsafe) static var defaults = UserDefaults.standard
+    /// A file for each model compiled here, with the install that did it. Not in the settings, which a backup brings to
+    /// another iPhone: these files go when the app is deleted, and are in no backup.
+    nonisolated(unsafe) static var records = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CompiledModels")
     nonisolated(unsafe) static var caches = CoreAICompile.caches
     nonisolated(unsafe) static var pause = 0.5
     /// A model that was compiled loads in 2 s; one still loading after this is being compiled again.
@@ -86,31 +91,40 @@ public final class ModelLoad: @unchecked Sendable {
     private let lock = NSLock()
     private var over = false
 
-    private var key: String { "modelLoad.compiled.\(choice.rawValue)" }
     /// This install compiled it under this system. iOS may have thrown the result away since, which nothing tells us, so
     /// such a model is always tried.
-    private var compiledBefore: Bool { Self.defaults.string(forKey: key) == Qwen3ASRANEModelStore.currentInstall }
+    private let compiledBefore: Bool
+    /// What must be free before the compile starts.
+    private let space: Int64
+
+    /// The model's files were deleted: its next compile is a first one.
+    public static func forget(_ choice: some LocalModelChoice) {
+        try? FileManager.default.removeItem(at: records.appendingPathComponent(choice.rawValue))
+    }
 
     private init(_ choice: any LocalModelChoice) throws {
         self.choice = choice
+        let install = try? String(contentsOf: Self.records.appendingPathComponent(choice.rawValue), encoding: .utf8)
+        compiledBefore = install == Qwen3ASRANEModelStore.currentInstall
+        space = install == nil ? choice.compileSpace : choice.compilePeak + Self.spaceLeftAgain
         if compiledBefore {
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.again) { [weak self] in
                 self?.lock.withLock { if self?.over == false { LocalEngines.update { $0.preparingAgain = true } } }
             }
-        } else if let withPurgeable, withPurgeable < choice.compileSpace {
+        } else if let withPurgeable, withPurgeable < space {
             log(failed: true)
-            throw Self.full(choice, free: free, missing: choice.compileSpace - withPurgeable, "not started")
+            throw Self.full(choice, free: free, missing: space - withPurgeable, "not started")
         }
     }
 
     deinit { release() }
 
-    private var hasRoom: Bool { LocalEngines.freeStorage().map { $0 + claimed >= choice.compileSpace } == true }
+    private var hasRoom: Bool { LocalEngines.freeStorage().map { $0 + claimed >= space } == true }
 
     /// iOS deletes purgeable files only when the free storage gets low, so this makes it low.
     private func waitsForRoom() -> Bool {
         pausesLeft -= 1
-        guard pausesLeft >= 0, !hasRoom, let withPurgeable, withPurgeable >= choice.compileSpace else { return false }
+        guard pausesLeft >= 0, !hasRoom, let withPurgeable, withPurgeable >= space else { return false }
         if file < 0 {
             var path = Array((NSTemporaryDirectory() + "room.XXXXXX").utf8CString)
             file = mkstemp(&path)
@@ -137,7 +151,11 @@ public final class ModelLoad: @unchecked Sendable {
 
     private func ready<T>(_ model: T) -> T {
         end(failed: false)
-        Self.defaults.set(Qwen3ASRANEModelStore.currentInstall, forKey: key)
+        var folder = Self.records, values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? folder.setResourceValues(values)
+        try? Data(Qwen3ASRANEModelStore.currentInstall.utf8).write(to: folder.appendingPathComponent(choice.rawValue), options: .atomic)
         return model
     }
 
@@ -145,7 +163,7 @@ public final class ModelLoad: @unchecked Sendable {
         end(failed: true)
         guard !hasRoom, ranOut(error) else { return error }  // failed with room for it: not the storage
         let now = LocalEngines.freeStorage()
-        return Self.full(choice, free: now, missing: choice.compileSpace - (now ?? 0), "\(error)")
+        return Self.full(choice, free: now, missing: space - (now ?? 0), "\(error)")
     }
 
     private static func full(_ choice: any LocalModelChoice, free: Int64?, missing: Int64, _ why: String) -> LocalEngineError {
