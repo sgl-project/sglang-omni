@@ -1151,6 +1151,12 @@ def render_views(result: ViewsResult) -> str:
     def shown(m: Metric) -> str:
         return "n/c" if m.value == "not_computable" else f"{m.value:.2f}"
 
+    def excluded_of(f: ViewFigures) -> str:
+        return (
+            ", ".join(f"{reason} {n}" for reason, n in f.excluded_by_reason.items())
+            or "none"
+        )
+
     lines = [
         "# Evaluation views",
         "",
@@ -1200,22 +1206,59 @@ def render_views(result: ViewsResult) -> str:
             "",
             "## Effective samples",
             "",
-            "Declared: the dataset's cases, or audit_only's sampled cases. Effective: "
-            "the cases a view's figures count.",
+            "Declared: the dataset's cases. Effective: the cases a view's figures count.",
             "",
             "| view | split | effective/declared | coverage | excluded |",
             "| --- | --- | --- | --- | --- |",
         ]
     )
-    for f in result.figures:
-        excluded = (
-            ", ".join(f"{reason} {n}" for reason, n in f.excluded_by_reason.items())
-            or "none"
+    lines.extend(
+        f"| {f.view} | {f.split} | {f.effective_case_count}/{f.declared_case_count} "
+        f"| {shown(f.effective_coverage)} | {excluded_of(f)} |"
+        for f in result.figures
+        if f.audit_detail is None
+    )
+    audit_figures = [f for f in result.figures if f.audit_detail is not None]
+    if audit_figures:
+        lines.extend(
+            [
+                "",
+                "## audit_only: execution, labels and computability",
+                "",
+                "A sampled case counts only when the run proves the audit ran on it, and a label only when it is final. Every audit metric needs every sampled label, unless partial.",
+                "",
+                "| split | audit execution confirmed | excluded cases | final labels scored | metrics |",
+                "| --- | --- | --- | --- | --- |",
+            ]
         )
-        lines.append(
-            f"| {f.view} | {f.split} | {f.effective_case_count}/"
-            f"{f.declared_case_count} | {shown(f.effective_coverage)} | {excluded} |"
-        )
+        for f in audit_figures:
+            detail = f.audit_detail or {}
+            states = detail.get("execution_states")
+            executions = (
+                ", ".join(f"{state} {count}" for state, count in states.items())
+                if isinstance(states, dict) and states
+                else "none observed"
+            )
+            if (
+                f.precision.value == "not_computable"
+                and f.recall.value == "not_computable"
+            ):
+                metrics = "not computable: " + "; ".join(
+                    sorted({f.precision.reason, f.recall.reason})
+                )
+            else:
+                metrics = (
+                    f"precision {shown(f.precision)}, recall {shown(f.recall)}"
+                    + (" (partial)" if detail.get("partial") else "")
+                )
+            lines.append(
+                f"| {f.split} | {f.effective_case_count} of {f.declared_case_count} "
+                f"sampled cases ({executions}) | {excluded_of(f)} | "
+                f"{detail.get('valid_label_count')} of "
+                f"{detail.get('expected_label_count')} | {metrics} |"
+            )
+    else:
+        pass
     if result.common_sample:
         lines.extend(
             [

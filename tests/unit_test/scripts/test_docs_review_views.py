@@ -1026,6 +1026,44 @@ def test_a_missing_report_is_excluded_with_its_reason_and_partial_shows_coverage
     assert "audit_only (partial)" in render_views(result)
 
 
+def test_views_md_reports_audit_execution_apart_from_labels_that_are_not_final(
+    tmp_path: Path,
+) -> None:
+    """views.md once showed audit_only as fully covered (1/1, coverage 1.00, none excluded) while none of its labels was final."""
+    case = make_case("s")
+    run = write_run(tmp_path / "run", [(case, make_report([audit_cc(), audit_pe()]))])
+    labels = sample_audit_labels([case])
+    proposed = labels.model_copy(
+        update={
+            "labels": [
+                label.model_copy(update={"status": "proposed"})
+                for label in labels.labels
+            ]
+        }
+    )
+
+    text = render_views(
+        score_views(
+            [case],
+            run,
+            THRESHOLDS,
+            LINES_V1,
+            source_records=verified_sources(run, ["s"]),
+            audit_labels=proposed,
+        )
+    )
+
+    assert "| audit_only | held_out | 1/1 | 1.00 | none |" not in text
+    [row] = [
+        line for line in text.splitlines() if line.startswith("| held_out | 1 of 1")
+    ]
+    assert "1 of 1 sampled cases (executed_with_findings 1) | none | 0 of 2 |" in row
+    assert (
+        "not computable: 2 of 2 sampled case-rule labels are missing (label not final)"
+        in row
+    )
+
+
 def test_without_a_valid_label_a_partial_audit_is_still_not_computable(
     tmp_path: Path,
 ) -> None:
