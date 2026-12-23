@@ -219,6 +219,9 @@ KEYS: dict[str, str] = {
     "撤销一下": UNDO_KEY,
     "全选": SELECT_ALL_KEY,
 }
+ENGLISH_NEWLINE = re.compile(
+    r"^(?:please\s+)?(?:new\s+line|newline)$", re.IGNORECASE | re.ASCII
+)
 ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
 ENGLISH_SELECT_ALL = re.compile(
     r"^(?:please\s+)?select\s+all$", re.IGNORECASE | re.ASCII
@@ -269,6 +272,8 @@ def instant(text: str) -> dict[str, str | int] | None:
         return {"action": "press_key", "key": shortcut_key("z")}
     elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
         return {"action": "press_key", "key": shortcut_key("a")}
+    elif ENGLISH_NEWLINE.match(phrase):
+        return {"action": "press_key", "key": "Enter"}
     elif phrase in KEYS:
         return {"action": "press_key", "key": KEYS[phrase]}
     elif match := ARROW.match(phrase):
