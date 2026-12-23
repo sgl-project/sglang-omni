@@ -257,6 +257,36 @@ def test_request_error_preserves_completed_results(
     assert request_count == 2
 
 
+def test_request_error_keeps_previous_set_summary(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failure on the first request of a new set used to hide completed sets."""
+    first = route_run.RouteCase((), "", "Click the inbox.", "look", {})
+    second = route_run.RouteCase((), "", "Read the subject.", "look", {})
+    monkeypatch.setitem(route_run.CASE_SETS, "macos", [first])
+    monkeypatch.setitem(route_run.CASE_SETS, "browser", [second])
+
+    call = {"function": {"name": "look", "arguments": "{}"}}
+    reply = {"choices": [{"message": {"tool_calls": [call]}}]}
+    responses = iter([httpx.Response(200, json=reply), httpx.Response(503)])
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: next(responses))
+    )
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+
+    assert route_run.main(["macos", "browser", "windows"]) == 1
+    output = capsys.readouterr().out
+    assert (
+        output.index(first.text)
+        < output.index("Summary [macos]: 1/1 passed")
+        < output.index(f"[ERROR] {second.text}  ->  HTTP 503")
+    )
+    assert "Stopped [browser] after 0/1 cases." in output
+    assert "Summary [browser]" not in output
+    assert "=== windows" not in output
+    assert "Total:" not in output
+
+
 @pytest.mark.parametrize(
     "response_body, should_pass, expected_fallbacks",
     [
