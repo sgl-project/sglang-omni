@@ -192,7 +192,7 @@ class ListenAhead:
                 planner.ask_model(gateway.http, prompt, [], "", draft.shot)
             ) as stream:
                 async for action, call in stream:
-                    if action["action"] in ("progress", "question"):
+                    if action["action"] in ("progress", "question", "note"):
                         break
                     draft.action = action
                     draft.line = (

@@ -28,6 +28,7 @@ if sys.platform == "darwin":
     from gateway import accessibility as ax
     from gateway import macos, macos_input
 elif sys.platform == "win32":
+    from gateway import desktop as windows_desktop
     from gateway.desktop import on_physical_input
 
 
@@ -691,6 +692,186 @@ def test_windows_physical_input(
     assert interruptions == []
     assert event_filter(message, Mock(flags=0, vkCode=virtual_key))
     assert interruptions == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_click_releases_button_when_cancelled_during_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        controller = Mock()
+        monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+        monkeypatch.setattr(
+            windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1280, 720))
+        )
+        desktop_mouse = windows_desktop.DesktopMouse()
+
+        # Cancel during hover: the button was never pressed, so it must not be released.
+        hovering = asyncio.Event()
+
+        async def block_on_hover(_: float) -> None:
+            hovering.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(windows_desktop.asyncio, "sleep", block_on_hover)
+        task = asyncio.create_task(desktop_mouse.click(100, 100))
+        await asyncio.wait_for(hovering.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        controller.press.assert_not_called()
+        controller.release.assert_not_called()
+
+        # Cancel during hold: the pressed left button must be released.
+        holding = asyncio.Event()
+
+        async def block_on_hold(_: float) -> None:
+            if controller.press.called:
+                holding.set()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(windows_desktop.asyncio, "sleep", block_on_hold)
+        task = asyncio.create_task(desktop_mouse.click(100, 100))
+        await asyncio.wait_for(holding.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        controller.press.assert_called_once_with(windows_desktop.mouse.Button.left)
+        controller.release.assert_called_once_with(windows_desktop.mouse.Button.left)
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_keyboard_press_releases_modifiers_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, object]] = []
+
+    class FailingController:
+        def press(self, key: object) -> None:
+            if key == "a":
+                raise RuntimeError("injected key failure")
+            events.append(("press", key))
+
+        def release(self, key: object) -> None:
+            events.append(("release", key))
+
+    monkeypatch.setattr(
+        windows_desktop.keyboard, "Controller", lambda: FailingController()
+    )
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    with pytest.raises(RuntimeError, match="injected key failure"):
+        asyncio.run(desktop_keyboard.press("control+shift+a"))
+    assert events == [
+        ("press", windows_desktop.keyboard.Key.ctrl),
+        ("press", windows_desktop.keyboard.Key.shift),
+        ("release", windows_desktop.keyboard.Key.shift),
+        ("release", windows_desktop.keyboard.Key.ctrl),
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize(
+    "failure, expect_free",
+    [
+        pytest.param("empty", False, id="empty-clipboard-fails"),
+        pytest.param("alloc", False, id="global-alloc-fails"),
+        pytest.param("lock-write", True, id="global-lock-write-fails"),
+        pytest.param("set-data", True, id="set-clipboard-data-fails"),
+    ],
+)
+def test_windows_swap_clipboard_raises_and_frees_on_win32_failure(
+    monkeypatch: pytest.MonkeyPatch, failure: str, expect_free: bool
+) -> None:
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.return_value = 0
+    user32.EmptyClipboard.return_value = 0 if failure == "empty" else 1
+    user32.SetClipboardData.return_value = 0 if failure == "set-data" else 42
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.return_value = 0 if failure == "alloc" else 101
+    kernel32.GlobalLock.return_value = 0 if failure == "lock-write" else 202
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", Mock())
+
+    with pytest.raises(PlaywrightError):
+        windows_desktop.swap_clipboard("hello")
+
+    user32.CloseClipboard.assert_called_once_with()
+    if expect_free:
+        kernel32.GlobalFree.assert_called_once_with(101)
+    else:
+        kernel32.GlobalFree.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+def test_windows_swap_clipboard_skips_unreadable_previous_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.return_value = 99
+    user32.EmptyClipboard.return_value = 1
+    user32.SetClipboardData.return_value = 42
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.return_value = 101
+    # First lock (reading previous) fails; second lock (writing new text) succeeds.
+    kernel32.GlobalLock.side_effect = [0, 202]
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", Mock())
+
+    assert windows_desktop.swap_clipboard("hello") is None
+    kernel32.GlobalUnlock.assert_called_once_with(101)
+    kernel32.GlobalFree.assert_not_called()
+    user32.CloseClipboard.assert_called_once_with()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+@pytest.mark.parametrize(
+    "dx, dy, expected",
+    [
+        pytest.param(0, 1, (0, -1), id="minimum-down"),
+        pytest.param(0, -1, (0, 1), id="minimum-up"),
+        pytest.param(0, 99, (0, -1), id="below-one-step"),
+        pytest.param(0, 100, (0, -1), id="one-step"),
+        pytest.param(0, 199, (0, -1), id="below-two-steps"),
+        pytest.param(0, 200, (0, -2), id="two-steps"),
+        pytest.param(0, 50, (0, -1), id="small-down"),
+        pytest.param(0, -50, (0, 1), id="small-up"),
+        pytest.param(0, 300, (0, -3), id="large-down"),
+        pytest.param(50, 0, (1, 0), id="small-right"),
+        pytest.param(-250, 0, (-2, 0), id="large-left"),
+        pytest.param(120, -40, (1, 1), id="diagonal"),
+        pytest.param(0, 0, None, id="zero"),
+    ],
+)
+def test_windows_wheel_preserves_small_and_horizontal_scrolls(
+    monkeypatch: pytest.MonkeyPatch,
+    dx: float,
+    dy: float,
+    expected: tuple[int, int] | None,
+) -> None:
+    """Small deltas used to vanish, and horizontal input was ignored."""
+    controller = Mock()
+    monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1280, 720))
+    )
+    monkeypatch.setattr(windows_desktop, "SETTLE_S", 0)
+    desktop_mouse = windows_desktop.DesktopMouse()
+
+    asyncio.run(desktop_mouse.wheel(dx, dy))
+    if expected is None:
+        controller.scroll.assert_not_called()
+    else:
+        controller.scroll.assert_called_once_with(*expected)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")

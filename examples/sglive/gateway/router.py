@@ -42,7 +42,9 @@ def router_prompt(desktop: bool) -> str:
         "look: a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
         "move shouted while a game is on screen (for example 无懈可击, 出杀, 吃桃), and anything that needs the screen: clicking, filling a named field, reading, playing, or dictation when the "
         "cursor is not yet in the right place.\n"
-        "ignore: not a request for the {target}: a remark, thanks, agreement, a filler or fragment such as 那个 or 嗯, or speech to someone else."
+        "ignore: not a request for the {target}: a remark, thanks, agreement, a filler or fragment such as 那个 or 嗯, or speech to someone else. "
+        "You do not see the screen. A question that {page} could answer (a time, a price, an amount, a name, how something "
+        "is done) and a wish that {page} could carry out are requests even when they do not mention the {target}: call look."
         "\nA dictation runs on with no command words. When the last entries of the session are typed text and the "
         "window is one that takes text, whatever the user says next is more of it, however short or odd: a list "
         "marker (第一条), a fragment, a question, a remark, a sentence that merely mentions an app or a key. "
@@ -207,13 +209,18 @@ KEYS: dict[str, str] = {
     "撤销一下": UNDO_KEY,
     "全选": SELECT_ALL_KEY,
 }
+ENGLISH_NEWLINE = re.compile(
+    r"^(?:please\s+)?(?:new\s+line|newline)$", re.IGNORECASE | re.ASCII
+)
 ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
 ENGLISH_SELECT_ALL = re.compile(
     r"^(?:please\s+)?select\s+all$", re.IGNORECASE | re.ASCII
 )
 ARROW = re.compile(r"^(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$")
 ENGLISH_ARROW = re.compile(
-    r"^(?:please\s+)?arrow\s+(up|down|left|right)$", re.IGNORECASE | re.ASCII
+    r"^(?:please\s+)?(?:(?:press\s+(?:the\s+)?)?arrow\s+(up|down|left|right)"
+    r"|press\s+(?:the\s+)?(up|down|left|right)\s+arrow)(?:\s+key)?$",
+    re.IGNORECASE | re.ASCII,
 )
 ARROWS: dict[str, str] = {
     "上": "ArrowUp",
@@ -255,12 +262,15 @@ def instant(text: str) -> dict[str, str | int] | None:
         return {"action": "press_key", "key": shortcut_key("z")}
     elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
         return {"action": "press_key", "key": shortcut_key("a")}
+    elif ENGLISH_NEWLINE.match(phrase):
+        return {"action": "press_key", "key": "Enter"}
     elif phrase in KEYS:
         return {"action": "press_key", "key": KEYS[phrase]}
     elif match := ARROW.match(phrase):
         return {"action": "press_key", "key": ARROWS[match.group(1)]}
     elif match := ENGLISH_ARROW.match(phrase):
-        return {"action": "press_key", "key": ARROWS[match.group(1).lower()]}
+        direction = match.group(1) or match.group(2)
+        return {"action": "press_key", "key": ARROWS[direction.lower()]}
     elif (
         DESKTOP
         and (match := OPEN.match(phrase))
@@ -321,6 +331,7 @@ async def route_request(
                 "role": "system",
                 "content": ROUTER_PROMPT.format(
                     target=COMPUTER if DESKTOP else "web browser",
+                    page="the screen" if DESKTOP else "a page",
                     vocabulary=vocabulary,
                 ),
             },

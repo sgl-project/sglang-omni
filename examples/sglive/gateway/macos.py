@@ -1,4 +1,4 @@
-"""The foreground macOS display and its controls, behind DESKTOP=1."""
+"""The foreground macOS display and its controls, behind --desktop."""
 
 from __future__ import annotations
 

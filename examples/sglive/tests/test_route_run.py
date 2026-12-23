@@ -42,27 +42,31 @@ def test_matches_expected_checks_action_and_key_arguments() -> None:
         (), "Active window: Claude", "launch Slack", "open_app", {"name": ("Slack",)}
     )
     assert route_run.matches_expected(
-        {"action": "open_app", "name": "slack"}, open_case
+        {"action": "open_app", "name": "slack"}, open_case, "macos"
     )
     assert not route_run.matches_expected(
-        {"action": "open_app", "name": "Safari"}, open_case
+        {"action": "open_app", "name": "Safari"}, open_case, "macos"
     )
-    assert not route_run.matches_expected({"action": "look"}, open_case)
+    assert not route_run.matches_expected({"action": "look"}, open_case, "macos")
 
     key_case = route_run.RouteCase(
         (), "Active window: Editor", "Save", "press_key", {"key": ("Command+s",)}
     )
-    assert route_run.matches_expected({"action": "press_key", "key": "Cmd+S"}, key_case)
+    assert route_run.matches_expected(
+        {"action": "press_key", "key": "Cmd+S"}, key_case, "macos"
+    )
     assert not route_run.matches_expected(
-        {"action": "press_key", "key": "Control+s"}, key_case
+        {"action": "press_key", "key": "Control+s"}, key_case, "macos"
     )
 
     tab_case = route_run.RouteCase(
         (), "Tabs: [1] Mail  [2] 2048", "切换到 2048", "switch_tab", {"index": 2}
     )
-    assert route_run.matches_expected({"action": "switch_tab", "index": 2}, tab_case)
+    assert route_run.matches_expected(
+        {"action": "switch_tab", "index": 2}, tab_case, "browser"
+    )
     assert not route_run.matches_expected(
-        {"action": "switch_tab", "index": 1}, tab_case
+        {"action": "switch_tab", "index": 1}, tab_case, "browser"
     )
 
     text_case = route_run.RouteCase(
@@ -73,11 +77,52 @@ def test_matches_expected_checks_action_and_key_arguments() -> None:
         {"text": ("明天见",)},
     )
     assert route_run.matches_expected(
-        {"action": "type_text", "text": "明天见"}, text_case
+        {"action": "type_text", "text": "明天见"}, text_case, "macos"
     )
     assert not route_run.matches_expected(
-        {"action": "type_text", "text": "帮我打字明天见"}, text_case
+        {"action": "type_text", "text": "帮我打字明天见"}, text_case, "macos"
     )
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_key", "model_key", "should_pass"),
+    [
+        ("macos", "Command+s", "Cmd++S", False),
+        ("macos", "Option+Left", "Opt+Left", False),
+        ("macos", "Shift+ArrowLeft", "Shift+Left", True),
+        ("windows", "Alt+ArrowDown", "Alt+Down", True),
+        ("windows", "Win+Left", "Meta+ArrowLeft", True),
+        ("macos", "Shift+Left", "Shift+Right", False),
+        ("browser", "ArrowLeft", "Left", False),
+    ],
+)
+def test_shortcut_scoring_follows_target_keyboard(
+    mode: str, expected_key: str, model_key: str, should_pass: bool
+) -> None:
+    """Grade the emitted shortcut as the target keyboard would execute it."""
+    case = route_run.RouteCase(
+        (),
+        "Active editor",
+        "Use the shortcut once.",
+        "press_key",
+        {"key": expected_key},
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        call = {"function": {"name": "press_key", "arguments": {"key": model_key}}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            passed, count, _, _, lines = await route_run.run_set(
+                mode, [case], http=client
+            )
+        assert (passed, count) == (int(should_pass), 1)
+        assert ("[PASS]" if should_pass else "[FAIL]") in lines[1]
+
+    asyncio.run(run())
 
 
 def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
@@ -97,8 +142,8 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
             reply[field] = value[0] if isinstance(value, tuple) else value
         return reply
 
-    expected_by_mode_and_text = {
-        (mode, case.text): expected_reply(case)
+    expected_by_request = {
+        (mode, case.log, case.screen, case.text): expected_reply(case)
         for mode, cases in route_run.CASE_SETS.items()
         for case in cases
     }
@@ -119,7 +164,7 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
         mode = "macos" if router.MACOS else ("windows" if router.DESKTOP else "browser")
         tool_names = {entry["function"]["name"] for entry in router.ROUTER_TOOLS}
         seen_requests.append((mode, text, tool_names))
-        return expected_by_mode_and_text[(mode, text)]
+        return expected_by_request[(mode, tuple(log), screen, text)]
 
     ok, lines = asyncio.run(route_run.run_all(route_fn=fake_route))
     assert ok is True
@@ -283,3 +328,37 @@ def test_fallback_look_fails_look_cases_and_reports_count(
     else:
         assert "[FAIL]" in joined
         assert "fallback look" in joined
+
+
+def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A bad tab index must not prevent the next case from running."""
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail  [2] Calendar",
+        "Switch to Calendar.",
+        "switch_tab",
+        {"index": 2},
+    )
+    monkeypatch.setattr(route_run, "CASE_SETS", {"browser": [case, case]})
+    indices = iter(["invalid", 2])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        call = {
+            "function": {"name": "switch_tab", "arguments": {"index": next(indices)}}
+        }
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+
+    assert route_run.main(["browser"]) == 1
+    output = capsys.readouterr().out
+    assert output.index("[FAIL]") < output.index("[PASS]")
+    assert "Invalid integer for switch_tab.index" in output
+    assert "Summary [browser]: 1/2 passed" in output
+    assert "p50" in output
+    assert "Total: 1/2 passed" in output

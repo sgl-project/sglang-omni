@@ -216,7 +216,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(headers, [bearer, None, bearer, bearer, None])
 
     async def test_vision_executor_endpoint(self) -> None:
-        """Only the screenshot executor goes to VISION_BASE_URL with VISION_API_KEY."""
+        """Only the screenshot executor goes to --vision-base-url with VISION_API_KEY."""
         requests = []
 
         def respond(request: httpx.Request) -> httpx.Response:
@@ -288,6 +288,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     item
                     async for item in agent.ask_tools_model(client, "test", "", "image")
                 ]
+        # The line style ends a reply at a leaked </think>, but the action of a model that thinks comes after that tag.
+        stops = [body.pop("stop", None) for body in bodies]
+        self.assertEqual(stops, [["</think>"]] + [None] * 5)
         plain = bodies[:2]
         efforts = ("low", "low", "none", "none")
         for before, after, effort in zip(plain * 2, bodies[2:], efforts):
@@ -305,7 +308,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(after, expected)
 
     async def test_router_reasoning_effort(self) -> None:
-        """EXECUTOR_REASONING reaches the routing request; unset, that request is unchanged."""
+        """--executor-reasoning reaches the routing request; unset, that request is unchanged."""
         bodies = []
 
         def respond(request: httpx.Request) -> httpx.Response:
@@ -684,6 +687,35 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.keyboard.insert_text.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
 
+    async def test_fast_tab_switch_rejects_out_of_range_indices(self) -> None:
+        gateway = server.Gateway()
+        pages = [AsyncMock(), AsyncMock()]
+        gateway.tabs = Tabs(pages)
+        gateway.task_target = (None, None)
+        gateway.executor = MagicMock()
+        gateway.executor.allowed = AsyncMock(return_value=True)
+        gateway.on_executor_event = AsyncMock()
+        gateway.broadcast = AsyncMock()
+        try:
+            with patch.object(server, "MACOS", False):
+                for index in (0, 3, -1):
+                    with self.subTest(index=index):
+                        with self.assertRaisesRegex(ValueError, "no tab"):
+                            await gateway.fast(
+                                {"action": "switch_tab", "index": index}, 0
+                            )
+                        self.assertEqual(gateway.tabs.index, 0)
+                        self.assertEqual(
+                            gateway.broadcast.await_args.args[0]["status"], "failed"
+                        )
+                        for page in pages:
+                            page.bring_to_front.assert_not_awaited()
+                await gateway.fast({"action": "switch_tab", "index": 2}, 0)
+                self.assertEqual(gateway.tabs.index, 1)
+                pages[1].bring_to_front.assert_awaited_once()
+        finally:
+            await gateway.http.aclose()
+
     async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
         self,
     ) -> None:
@@ -768,6 +800,19 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     ("Open   Text   Edit", {"action": "open_app", "name": "TextEdit"}),
                     ("Please undo.", {"action": "press_key", "key": "Command+z"}),
                     ("全选", {"action": "press_key", "key": "Command+a"}),
+                    (
+                        "Press the left arrow key.",
+                        {"action": "press_key", "key": "ArrowLeft"},
+                    ),
+                    (
+                        "Please press right arrow.",
+                        {"action": "press_key", "key": "ArrowRight"},
+                    ),
+                    ("Press arrow up", {"action": "press_key", "key": "ArrowUp"}),
+                    (
+                        "Press the down arrow!",
+                        {"action": "press_key", "key": "ArrowDown"},
+                    ),
                 ):
                     with self.subTest(utterance=utterance):
                         actual_route = await route_request(
@@ -782,17 +827,23 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(actual_route, expected_route)
                 self.assertEqual(http_requests, [])
 
-                compound_open_route = await route_request(
-                    client,
-                    "https://example.org/v1",
-                    "test",
+                for fallback_utterance in (
                     "Open Safari and search SGLang",
-                    [],
-                    "",
-                    "",
-                )
-                self.assertEqual(compound_open_route, {"action": "look"})
-                self.assertEqual(len(http_requests), 1)
+                    "Press the left arrow key twice.",
+                    "Do not press the left arrow key.",
+                ):
+                    with self.subTest(fallback_utterance=fallback_utterance):
+                        fallback_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            fallback_utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(fallback_route, {"action": "look"})
+                self.assertEqual(len(http_requests), 3)
 
             http_requests.clear()
             with (
