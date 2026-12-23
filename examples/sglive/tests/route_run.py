@@ -20,7 +20,7 @@ import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gateway import router
-from gateway.executor import normalize_shortcut
+from gateway.executor.browser import normalize_shortcut
 from gateway.tool_calls import tool_parameters
 
 DEFAULT_EXECUTOR_URL = "http://127.0.0.1:28903/v1"

@@ -18,10 +18,16 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import websockets
-from gateway import executor, router, server
-from gateway.executor import Executor, Tabs
-from gateway.memory import EventKind, SessionMemory
-from gateway.server import Gateway
+from gateway import router
+from gateway.executor import browser as executor_browser
+from gateway.executor import options as executor_options
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session import gateway as session_gateway
+from gateway.session import options, phrases, routing, speech
+from gateway.session.gateway import Gateway
+from gateway.session.memory import EventKind, SessionMemory
+from patching import patch_all
 from playwright.async_api import Page, async_playwright
 
 BOTH = pytest.mark.parametrize("is_wrong", [False, True], ids=["right", "wrong"])
@@ -78,8 +84,8 @@ def offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
-    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
 
 
 @asynccontextmanager
@@ -91,7 +97,7 @@ async def session(
             browser = await playwright.chromium.launch()
         except Exception as exc:
             pytest.skip(f"no Chromium for Playwright: {exc}")
-        page = await browser.new_page(viewport=executor.VIEWPORT)
+        page = await browser.new_page(viewport=executor_options.VIEWPORT)
         await page.set_content(content)
         gateway = Gateway()
         gateway.tabs = Tabs([page])
@@ -121,7 +127,7 @@ def script_models(
         return {"action": (routes or {}).get(text, "look")}
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(server, "route_request", route_request)
+    monkeypatch.setattr(routing, "route_request", route_request)
 
 
 async def ask(gateway: Gateway, text: str) -> None:
@@ -131,9 +137,9 @@ async def ask(gateway: Gateway, text: str) -> None:
 
 async def hear(gateway: Gateway) -> None:
     """One loud chunk of speech, then silence until the gateway takes the utterance as finished."""
-    size = server.MIC_RATE // 10
+    size = speech.MIC_RATE // 10
     await gateway.on_mic(array("h", [20000] * size).tobytes())
-    for _ in range(int(server.VAD_SILENCE_S * 10) + 1):
+    for _ in range(int(speech.VAD_SILENCE_S * 10) + 1):
         await gateway.on_mic(array("h", [0] * size).tobytes())
 
 
@@ -152,7 +158,7 @@ async def front_server(
 
     async with websockets.serve(serve, "127.0.0.1", 0) as front:
         port = front.sockets[0].getsockname()[1]
-        monkeypatch.setattr(server, "FRONT_WS", f"ws://127.0.0.1:{port}")
+        patch_all(monkeypatch, "session", "FRONT_WS", f"ws://127.0.0.1:{port}")
         gateway.front_task = asyncio.create_task(gateway.front_loop())
         current = await asyncio.wait_for(fronts.get(), timeout=5)
 
@@ -331,7 +337,7 @@ def script_shortcut(monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str) 
 
     if fast:
         route = AsyncMock(return_value={"action": "press_key", "key": shortcut})
-        monkeypatch.setattr(server, "route_request", route)
+        monkeypatch.setattr(routing, "route_request", route)
     else:
         script_models(monkeypatch, reply)
 
@@ -413,7 +419,7 @@ onkeyup=e=>released.push(e.key);
 def test_session_logs_go_to_the_folder_that_was_set(
     tmp_path: Path, is_set: bool
 ) -> None:
-    folder = server.ROOT / "results" / "sessions"
+    folder = options.ROOT / "results" / "sessions"
     chosen = {}
     if is_set:
         folder = tmp_path / "logs"
@@ -421,12 +427,12 @@ def test_session_logs_go_to_the_folder_that_was_set(
     code = (
         "from gateway import config\n"
         f"config.settings = config.Settings(**{chosen!r})\n"
-        "from gateway import server\n"
-        "print(server.SESSION_LOG.parent)"
+        "from gateway.session import gateway\n"
+        "print(gateway.SESSION_LOG.parent)"
     )
     shown = subprocess.run(
         [sys.executable, "-c", code],
-        cwd=server.ROOT,
+        cwd=options.ROOT,
         capture_output=True,
         text=True,
         check=True,
@@ -525,7 +531,7 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
 def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
     text: str, rest: str | None
 ) -> None:
-    entering = server.DICTATION_ON.match(text)
+    entering = phrases.DICTATION_ON.match(text)
     assert (entering.group(1) if entering else None) == rest
 
 
@@ -591,7 +597,7 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
 def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
     text: str, kept: str | None
 ) -> None:
-    leaving = server.DICTATION_OFF.search(text)
+    leaving = phrases.DICTATION_OFF.search(text)
     assert (text[: leaving.start()] if leaving else None) == kept
 
 
@@ -741,7 +747,7 @@ def test_quoted_dictation_command_does_not_type(
 ) -> None:
     """A quoted command leaves dictation off and the focused input empty."""
     route_request = AsyncMock(return_value={"action": "ignore"})
-    monkeypatch.setattr(server, "route_request", route_request)
+    monkeypatch.setattr(routing, "route_request", route_request)
 
     async def run() -> None:
         async with session("<input>") as (gateway, client, page):

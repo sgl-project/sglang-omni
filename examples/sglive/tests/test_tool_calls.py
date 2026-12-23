@@ -9,9 +9,20 @@ from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-from gateway import executor, router, server
-from gateway.executor import Executor, Tabs
+from gateway import router, server
+from gateway.executor import actions as executor_actions
+from gateway.executor import browser as executor_browser
+from gateway.executor import checks, executor
+from gateway.executor import model as executor_model
+from gateway.executor import prompts
+from gateway.executor import requests as executor_requests
+from gateway.executor import screen
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
 from gateway.router import route_request
+from gateway.session import options, routing
+from gateway.session.gateway import Gateway
+from patching import patched
 from PIL import Image
 from pydantic import JsonValue
 
@@ -39,7 +50,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     AsyncMock(),
                 )
                 with (
-                    patch.object(executor, "DESKTOP", True),
+                    patched("executor", "DESKTOP", True),
                     patch.object(agent, "screenshot", side_effect=frames) as capture,
                     patch.object(executor.asyncio, "sleep", new_callable=AsyncMock),
                     patch.object(Image, "open", wraps=Image.open) as decode,
@@ -121,7 +132,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_click_count_belongs_to_one_adopted_request(self) -> None:
         for speculate in (False, True):
-            gateway = server.Gateway()
+            gateway = Gateway()
             gateway.tabs = Tabs([AsyncMock()])
             gateway.broadcast = AsyncMock()
             counts = []
@@ -139,8 +150,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             try:
                 with (
                     self.subTest(speculate=speculate),
-                    patch.object(server, "SPECULATE", speculate),
-                    patch.object(server, "route_request", route),
+                    patch.object(routing, "SPECULATE", speculate),
+                    patch.object(routing, "route_request", route),
                     patch.object(Executor, "run", capture),
                 ):
                     for text in (
@@ -223,18 +234,18 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             requests.append((str(request.url), request.headers.get("authorization")))
             return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
 
-        gateway = server.Gateway()
+        gateway = Gateway()
         await gateway.http.aclose()
         gateway.tabs = Tabs([AsyncMock()])
         with (
             patch.dict(
                 os.environ, EXECUTOR_API_KEY="executor-key", VISION_API_KEY="vision-key"
             ),
-            patch.object(server, "VISION_URL", "https://vision.example.org/v1"),
-            patch.object(server, "VISION_REASONING", "low"),
-            patch.object(server, "EXECUTOR_REASONING", "none"),
-            patch.object(server, "EXECUTOR_MODEL", "test"),
-            patch.object(server, "VISION_MODEL", "test"),
+            patched("session", "VISION_URL", "https://vision.example.org/v1"),
+            patch.object(routing, "VISION_REASONING", "low"),
+            patched("session", "EXECUTOR_REASONING", "none"),
+            patched("session", "EXECUTOR_MODEL", "test"),
+            patched("session", "VISION_MODEL", "test"),
         ):
             for vision in (True, False):
                 gateway.pending = asyncio.create_task(
@@ -253,7 +264,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     "https://vision.example.org/v1/chat/completions",
                     "Bearer vision-key",
                 ),
-                (f"{server.EXECUTOR_URL}/chat/completions", "Bearer executor-key"),
+                (f"{options.EXECUTOR_URL}/chat/completions", "Bearer executor-key"),
             ],
         )
 
@@ -329,7 +340,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             }
             expected.update(
                 reasoning_effort=effort,
-                max_tokens=before["max_tokens"] + executor.REASONING_TOKENS,
+                max_tokens=before["max_tokens"] + executor_requests.REASONING_TOKENS,
             )
             self.assertEqual(after, expected)
 
@@ -343,14 +354,14 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"choices": [{"message": message}]})
 
         for reasoning in (None, "none", "low"):
-            gateway = server.Gateway()
+            gateway = Gateway()
             await gateway.http.aclose()
             gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
             gateway.tabs = Tabs([AsyncMock()])
             final = asyncio.Event()
             final.set()
             with (
-                patch.object(server, "EXECUTOR_REASONING", reasoning),
+                patched("session", "EXECUTOR_REASONING", reasoning),
                 patch.object(gateway, "begin_task", AsyncMock()),
             ):
                 await gateway.route_utterance("compare these", None, final)
@@ -359,7 +370,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("reasoning_effort", plain)
         self.assertEqual(plain.pop("chat_template_kwargs"), {"enable_thinking": False})
         self.assertEqual(off, plain | {"reasoning_effort": "none"})
-        limit = plain["max_tokens"] + executor.REASONING_TOKENS
+        limit = plain["max_tokens"] + executor_requests.REASONING_TOKENS
         self.assertEqual(low, plain | {"reasoning_effort": "low", "max_tokens": limit})
 
     async def test_thinking_is_sent_back_with_its_tool_call(self) -> None:
@@ -396,11 +407,11 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             agent.may_act.set()
             client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
             with (
-                patch.object(executor, "STYLE", "tools"),
-                patch.object(executor, "DESKTOP", False),
+                patched("executor", "STYLE", "tools"),
+                patched("executor", "DESKTOP", False),
                 patch.object(httpx, "AsyncClient", return_value=client),
                 patch.object(agent, "screenshot", side_effect=[b"first", b"second"]),
-                patch.object(executor, "looks_same", return_value=False),
+                patched("executor", "looks_same", return_value=False),
             ):
                 self.assertEqual(await agent.run("Move left"), "finished")
             self.assertEqual(len(replies), 1)
@@ -523,7 +534,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     }
                     with (
                         self.subTest(name=name, arguments=arguments),
-                        patch.object(executor, "EXECUTOR_PARAMETERS", {name: fields}),
+                        patch.object(
+                            executor_model, "EXECUTOR_PARAMETERS", {name: fields}
+                        ),
                     ):
                         actions = await self.stream_actions(
                             event({"tool_calls": [call]}, "tool_calls")
@@ -636,7 +649,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             }
             for i, key in enumerate(("ArrowLeft", "ArrowRight"))
         ]
-        with patch.object(executor, "CALLS_PER_STEP", 1):
+        with patch.object(executor_model, "CALLS_PER_STEP", 1):
             actions = await self.stream_actions(
                 event({"tool_calls": calls}, "tool_calls")
             )
@@ -703,11 +716,11 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         with (
-            patch.object(executor, "STYLE", "tools"),
-            patch.object(executor, "DESKTOP", False),
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
             patch.object(httpx, "AsyncClient", return_value=client),
             patch.object(agent, "screenshot", side_effect=[b"first", b"second"]),
-            patch.object(executor, "looks_same", return_value=False),
+            patched("executor", "looks_same", return_value=False),
         ):
             result = await agent.run("Edit the field")
         self.assertEqual(result, "finished")
@@ -715,7 +728,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.keyboard.press.assert_awaited_with("ArrowLeft")
 
     async def test_fast_tab_switch_rejects_out_of_range_indices(self) -> None:
-        gateway = server.Gateway()
+        gateway = Gateway()
         pages = [AsyncMock(), AsyncMock()]
         gateway.tabs = Tabs(pages)
         gateway.task_target = (None, None)
@@ -724,7 +737,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         gateway.on_executor_event = AsyncMock()
         gateway.broadcast = AsyncMock()
         try:
-            with patch.object(server, "MACOS", False):
+            with patched("session", "MACOS", False):
                 for index in (0, 3, -1):
                     with self.subTest(index=index):
                         with self.assertRaisesRegex(ValueError, "no tab"):
@@ -937,18 +950,18 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         )
 
         with (
-            patch.object(executor, "DESKTOP", False),
-            patch.object(executor, "SETTLE_S", 0),
+            patched("executor", "DESKTOP", False),
+            patch.object(executor_browser, "SETTLE_S", 0),
             patch.object(httpx, "AsyncClient", return_value=client),
             patch.object(agent, "screenshot", return_value=shot.getvalue()),
-            patch.object(executor, "looks_same", return_value=False),
+            patched("executor", "looks_same", return_value=False),
         ):
             result = await agent.run("Move Lunch")
 
         self.assertEqual(result, "moved")
-        self.assertFalse(executor.is_command("drag the slider to the right"))
+        self.assertFalse(executor_actions.is_command("drag the slider to the right"))
         self.assertEqual(
-            executor.parse_action("drag 250 500 500 250 Lunch"),
+            executor_actions.parse_action("drag 250 500 500 250 Lunch"),
             {
                 "action": "drag",
                 "x": 250,
@@ -959,7 +972,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.assertEqual(
-            executor.parse_action("drag #3 to 700 300 Move card"),
+            executor_actions.parse_action("drag #3 to 700 300 Move card"),
             {"action": "drag", "id": 3, "to_x": 700, "to_y": 300},
         )
         page.mouse.down.assert_awaited_once()
@@ -1024,7 +1037,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     + "data: [DONE]\n\n",
                 )
 
-        test_gateway = server.Gateway()
+        test_gateway = Gateway()
         await test_gateway.http.aclose()
         test_gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         self.addAsyncCleanup(test_gateway.http.aclose)
@@ -1038,7 +1051,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             assert test_gateway.executor is not None
             return await test_gateway.executor.run(prompt)
 
-        with patch.object(executor, "DESKTOP", False):
+        with patched("executor", "DESKTOP", False):
             first_task = asyncio.create_task(run_look("First request"))
             test_gateway.pending = first_task
             await asyncio.wait_for(mid_stream.wait(), timeout=2)
@@ -1056,7 +1069,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
     async def test_browser_lifespan_stops_active_task_closes_http_and_reopens_on_reentry(
         self,
     ) -> None:
-        browser_gateway = server.Gateway()
+        browser_gateway = Gateway()
         browser_gateway.broadcast = AsyncMock()
         playwright_driver = AsyncMock()
         browser = AsyncMock()
@@ -1082,7 +1095,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 raise
 
         with (
-            patch.object(server, "DESKTOP", False),
+            patched("session", "DESKTOP", False),
             patch.object(server, "gateway", browser_gateway),
             patch.object(server, "async_playwright", return_value=playwright_manager),
         ):
@@ -1211,7 +1224,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         # Module-level default tools remain untouched on the 0-1000 grid.
         default_click = next(
             t["function"]["parameters"]["properties"]
-            for t in executor.TOOLS
+            for t in prompts.TOOLS
             if t["function"]["name"] == "click"
         )
         self.assertIn("[0, 1000]", default_click["x"]["description"])
@@ -1336,13 +1349,13 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent.may_act.set()
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         with (
-            patch.object(executor, "STYLE", "tools"),
-            patch.object(executor, "DESKTOP", True),
-            patch.object(executor, "MACOS", True),
-            patch.object(executor, "SETTLE_S", 0),
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", True),
+            patched("executor", "MACOS", True),
+            patch.object(executor_browser, "SETTLE_S", 0),
             patch.object(httpx, "AsyncClient", return_value=client),
-            patch.object(executor, "looks_same", return_value=False),
-            patch.object(executor, "changed_under", return_value=False),
+            patched("executor", "looks_same", return_value=False),
+            patch.object(checks, "changed_under", return_value=False),
         ):
             result = await agent.run("Click GitHub then Customize Chrome")
 
@@ -1363,20 +1376,20 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("45 97", tool_messages[0]["content"])
 
     async def test_pixel_to_grid_preserves_out_of_bounds_coordinates(self) -> None:
-        self.assertLess(executor.pixel_to_grid(-1, 2560), 0)
-        self.assertGreater(executor.pixel_to_grid(2561, 2560), 1000)
-        self.assertEqual(executor.pixel_to_grid(0, 1280), 0)
-        self.assertEqual(executor.pixel_to_grid(1280, 1280), 1000)
-        self.assertEqual(executor.pixel_to_grid(57, 1280), 45)
-        self.assertEqual(executor.pixel_to_grid(70, 720), 97)
+        self.assertLess(executor_model.pixel_to_grid(-1, 2560), 0)
+        self.assertGreater(executor_model.pixel_to_grid(2561, 2560), 1000)
+        self.assertEqual(executor_model.pixel_to_grid(0, 1280), 0)
+        self.assertEqual(executor_model.pixel_to_grid(1280, 1280), 1000)
+        self.assertEqual(executor_model.pixel_to_grid(57, 1280), 45)
+        self.assertEqual(executor_model.pixel_to_grid(70, 720), 97)
         for model in (
             "claude-sonnet-5-5",
             "deepseek-flash",
             "deepseek-ai/DeepSeek-V4",
         ):
-            self.assertTrue(executor.uses_pixel_coordinates(model))
+            self.assertTrue(prompts.uses_pixel_coordinates(model))
         for model in ("Qwen/Qwen3.8-27B", "Hcompany/Holo4-27B", "test"):
-            self.assertFalse(executor.uses_pixel_coordinates(model))
+            self.assertFalse(prompts.uses_pixel_coordinates(model))
 
         first = Image.new("RGB", (1280, 720), (255, 255, 255))
         second = first.copy()
@@ -1386,13 +1399,13 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         buf_a, buf_b = io.BytesIO(), io.BytesIO()
         first.save(buf_a, "PNG")
         second.save(buf_b, "PNG")
-        sample_a = executor.ScreenSample(buf_a.getvalue())
-        sample_b = executor.ScreenSample(buf_b.getvalue())
+        sample_a = screen.ScreenSample(buf_a.getvalue())
+        sample_b = screen.ScreenSample(buf_b.getvalue())
         self.assertEqual(
-            executor.small_change(sample_a, sample_b, pixels=False), "39 90 to 46 104"
+            screen.small_change(sample_a, sample_b, pixels=False), "39 90 to 46 104"
         )
         self.assertEqual(
-            executor.small_change(sample_a, sample_b, pixels=True), "50 65 to 60 75"
+            screen.small_change(sample_a, sample_b, pixels=True), "50 65 to 60 75"
         )
 
     async def test_deepseek_line_mode_uses_pixel_coordinates_by_default(self) -> None:
@@ -1421,4 +1434,4 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         )
         system = bodies[0]["messages"][0]["content"]
         self.assertIn("1280x720", system)
-        self.assertNotIn(executor.GRID_COORDS, system)
+        self.assertNotIn(prompts.GRID_COORDS, system)

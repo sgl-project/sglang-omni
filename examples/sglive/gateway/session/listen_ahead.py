@@ -15,17 +15,12 @@ from contextlib import aclosing
 from dataclasses import dataclass
 
 import httpx
-from gateway.executor import (
-    DESKTOP,
-    RISKY,
-    STYLE,
-    Executor,
-    ScreenSample,
-    executor_headers,
-    looks_same,
-    released_on_cancel,
-    with_reasoning,
-)
+from gateway.executor.actions import RISKY
+from gateway.executor.browser import released_on_cancel
+from gateway.executor.executor import Executor
+from gateway.executor.options import DESKTOP, STYLE
+from gateway.executor.requests import executor_headers, with_reasoning
+from gateway.executor.screen import ScreenSample, looks_same
 from playwright.async_api import Error as PlaywrightError
 
 LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
@@ -137,10 +132,10 @@ class ListenAhead:
         return None
 
     async def partial(self, text: str) -> None:
-        from gateway import server
+        from gateway.session import phrases
 
         gateway = self.gateway
-        if server.is_stop(text):
+        if phrases.is_stop(text):
             self.reset()
             # Note (Jiaxin Deng): "等等" opens corrections too ("等等，改搜 vLLM"), so a partial only holds the task;
             # the final transcript decides between stop and correction, as without listen ahead.
@@ -149,7 +144,7 @@ class ListenAhead:
             return
         if (
             gateway.dictating
-            or server.DICTATION_ON.match(text)
+            or phrases.DICTATION_ON.match(text)
             or (gateway.pending_confirm and not gateway.pending_confirm.done())
             or (gateway.pending_question and not gateway.pending_question.done())
             or len(norm(text)) < MIN_PARTIAL_CHARS
@@ -251,7 +246,7 @@ class ListenAhead:
         return draft if ok else None
 
     async def verify(self, draft: Draft, text: str) -> tuple[bool, str]:
-        from gateway import server
+        from gateway.session import options
 
         action = draft.action
         if action["action"] not in SAFE_KINDS:
@@ -274,7 +269,7 @@ class ListenAhead:
         ):
             return True, "continuation"
         body = {
-            "model": server.EXECUTOR_MODEL,
+            "model": options.EXECUTOR_MODEL,
             "temperature": 0,
             "max_tokens": 2,
             "chat_template_kwargs": {"enable_thinking": False},
@@ -288,8 +283,8 @@ class ListenAhead:
         }
         try:
             reply = await self.gateway.http.post(
-                f"{server.EXECUTOR_URL}/chat/completions",
-                json=with_reasoning(body, server.EXECUTOR_REASONING),
+                f"{options.EXECUTOR_URL}/chat/completions",
+                json=with_reasoning(body, options.EXECUTOR_REASONING),
                 headers=executor_headers(),
             )
             answer = reply.raise_for_status().json()["choices"][0]["message"]

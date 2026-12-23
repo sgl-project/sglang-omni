@@ -202,7 +202,7 @@ the desktop (implemented, never exercised), the risky-action confirmation on the
 
 ## UI Automation control table on the desktop (2026-12-16)
 
-`gateway/uia.py` reads the named, enabled, on-screen controls of the foreground window (one cached `FindAll`, at most
+`gateway/desktop/uia.py` reads the named, enabled, on-screen controls of the foreground window (one cached `FindAll`, at most
 60 controls) and the executor lists them next to the screenshot; `click #N` lands on the control's own centre and the
 confirmation check reads the control's own name. Needs `comtypes`.
 
@@ -282,7 +282,7 @@ fast route, so it should not matter).
 
 ## Session memory replay (2026-12-17)
 
-`python -m bench.memory_replay` replays seeded synthetic sessions through the plain log tail and through the session memory (`gateway/memory.py`) at the same size limit, and builds the context before every request as the executor gets it. The log tail is the raw lines the gateway kept before, the newest that fit. No model is called and no GPU is used. A session mixes screen tasks of 1 to 20 actions (one in five interrupted), single key presses and dictation runs. Retention is the share of earlier, uninterrupted instructions that are still in the context, by how many requests back they were given.
+`python -m bench.memory_replay` replays seeded synthetic sessions through the plain log tail and through the session memory (`gateway/session/memory.py`) at the same size limit, and builds the context before every request as the executor gets it. The log tail is the raw lines the gateway kept before, the newest that fit. No model is called and no GPU is used. A session mixes screen tasks of 1 to 20 actions (one in five interrupted), single key presses and dictation runs. Retention is the share of earlier, uninterrupted instructions that are still in the context, by how many requests back they were given.
 
 200 sessions of 60 requests:
 
