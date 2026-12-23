@@ -152,6 +152,7 @@ class ListenAhead:
             gateway.dictating
             or server.DICTATION_ON.match(text)
             or (gateway.pending_confirm and not gateway.pending_confirm.done())
+            or (gateway.pending_question and not gateway.pending_question.done())
             or len(norm(text)) < MIN_PARTIAL_CHARS
             or (self.job and not self.job.done())
             or (self.drafts and norm(self.drafts[-1].text) == norm(text))
@@ -192,6 +193,8 @@ class ListenAhead:
                 planner.ask_model(gateway.http, prompt, [], "", draft.shot)
             ) as stream:
                 async for action, call in stream:
+                    if action["action"] in ("progress", "question"):
+                        break
                     draft.action = action
                     draft.line = (
                         " ".join(str(value) for value in action.values())

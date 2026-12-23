@@ -47,16 +47,23 @@ class ConfirmationContent:
         self.scroll_view.setDocumentView_(self.action_view)
         self.view.addSubview_(self.guidance)
         self.view.addSubview_(self.scroll_view)
-        self.content: tuple[str, float, float] | None = None
+        self.content: tuple[str, float, float, str] | None = None
         self.height_points = 0.0
 
     def layout(
-        self, action: str, width_points: float, maximum_height_points: float
+        self,
+        action: str,
+        width_points: float,
+        maximum_height_points: float,
+        *,
+        guidance: str = "请说“确认”或“取消”",
     ) -> float:
-        content = action, width_points, maximum_height_points
+        content = action, width_points, maximum_height_points, guidance
         if content == self.content:
             return self.height_points
         self.content = content
+        self.guidance.setStringValue_(guidance)
+        self.guidance.setHidden_(not guidance)
         text_width_points = max(1, width_points - 2 * PADDING_POINTS)
         self.action_view.setString_(action)
         self.action_view.setAccessibilityLabel_(action)
@@ -68,8 +75,8 @@ class ConfirmationContent:
         text_height_points = max(
             1, math.ceil(manager.usedRectForTextContainer_(container).size.height)
         )
-        inset_height_points = (
-            2 * PADDING_POINTS + GUIDANCE_HEIGHT_POINTS + GUIDANCE_GAP_POINTS
+        inset_height_points = 2 * PADDING_POINTS + (
+            GUIDANCE_HEIGHT_POINTS + GUIDANCE_GAP_POINTS if guidance else 0
         )
         self.height_points = min(
             maximum_height_points, text_height_points + inset_height_points

@@ -341,6 +341,53 @@ def test_only_the_gateway_page_may_connect(
     asyncio.run(run())
 
 
+def test_last_client_disconnect_clears_reported_process_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hello must not leave its process exempt from input after the last page closes."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        monkeypatch.setattr(server, "gateway", gateway)
+        monkeypatch.setattr(server, "DESKTOP", False)
+        monkeypatch.setattr(server, "MACOS", False)
+        monkeypatch.setattr(server, "FRONT_WS", "")
+        monkeypatch.setattr(server, "own_page", lambda socket: True)
+        inboxes = [asyncio.Queue(), asyncio.Queue()]
+        clients = []
+        for inbox, pid in zip(inboxes, (77, 88)):
+            ready = asyncio.Event()
+            inbox.put_nowait(
+                {
+                    "type": "websocket.receive",
+                    "text": json.dumps({"type": "hello", "pid": pid}),
+                }
+            )
+
+            async def receive(inbox=inbox, ready=ready) -> dict:
+                if inbox.empty():
+                    ready.set()
+                else:
+                    pass
+                return await inbox.get()
+
+            client = asyncio.create_task(
+                server.client_socket(AsyncMock(receive=receive))
+            )
+            clients.append(client)
+            await asyncio.wait_for(ready.wait(), 1)
+            assert gateway.client_process_id == pid
+        inboxes[0].put_nowait({"type": "websocket.disconnect"})
+        await clients[0]
+        assert gateway.client_process_id == 88
+        inboxes[1].put_nowait({"type": "websocket.disconnect"})
+        await clients[1]
+        assert gateway.client_process_id is None
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
 def test_retina_and_secondary_screen_mapping() -> None:
     displays = {1: (0, 0, 1470, 956), 2: (-1920, -100, 0, 980), 3: (0, -1440, 2560, 0)}
@@ -637,6 +684,7 @@ def test_only_input_on_the_client_answers_a_confirmation(
 
         monkeypatch.setattr(gateway, "broadcast", record)
         monkeypatch.setattr(server, "gateway", gateway)
+        monkeypatch.setattr(server, "DESKTOP", True)
         monkeypatch.setattr(server, "MACOS", True)
         monkeypatch.setattr(server, "FRONT_WS", "")
         monkeypatch.setattr(server, "own_page", lambda socket: True)
@@ -1590,6 +1638,8 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
 def test_a_click_on_the_text_in_a_risky_button_asks_first(
     quartz_page, monkeypatch: pytest.MonkeyPatch, point: str, asks: bool
 ) -> None:
+    monkeypatch.setattr(executor, "DESKTOP", True)
+    monkeypatch.setattr(executor, "MACOS", True)
     page, target, _ = quartz_page
     page.pointer_bar = None
     tree = {
