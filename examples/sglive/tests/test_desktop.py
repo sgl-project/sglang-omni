@@ -32,6 +32,7 @@ class Desktop:
     window: int = 1
     editable: int = 2
     actions: list[str] = field(default_factory=list)
+    monitor: Mock = field(default_factory=lambda: Mock(generation=0))
 
     def foreground(self) -> int:
         return self.window
@@ -516,6 +517,98 @@ def test_hold_during_command_then_confirm_once(
         assert desktop.actions == ["press_key"]
         assert events.count("confirm_request") == 1
         assert gateway.pending_confirm is None
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
+@pytest.mark.parametrize(
+    "pid,kind,target,acts",
+    [
+        (77, "LeftMouseDown", 77, True),
+        (77, "LeftMouseDown", 78, False),
+        (77, "ScrollWheel", 78, False),
+        (77, "KeyDown", 77, True),
+        (77, "KeyDown", 78, False),
+        (77, "Escape", 77, False),
+        (None, "LeftMouseDown", 77, False),
+        ("77", "LeftMouseDown", 77, False),
+    ],
+)
+def test_only_input_on_the_client_answers_a_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+    pid: int | str | None,
+    kind: str,
+    target: int,
+    acts: bool,
+) -> None:
+    """Other input during the question stops the task, so a yes cannot act on what the user changed meanwhile."""
+    q = macos_input.Q
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.generation = 0
+    monitor.composing = False
+    monitor.ignored_process_id = monitor.client_process_id = None
+
+    class CountingDesktop(Desktop):
+        def foreground(self) -> tuple[int, int]:
+            return self.window, self.monitor.generation
+
+    page = CountingDesktop(monitor=monitor)
+    escape = kind == "Escape"
+    fields = {
+        q.kCGEventSourceUserData: 0,
+        q.kCGKeyboardEventKeycode: macos_input.KEYS["escape" if escape else "a"],
+        q.kCGEventTargetUnixProcessID: target,
+    }
+    monkeypatch.setattr(q, "CGEventGetIntegerValueField", lambda _, key: fields[key])
+    monkeypatch.setattr(macos_input, "process_at", lambda x, y: target)
+    event_kind = getattr(q, "kCGEvent" + ("KeyDown" if escape else kind))
+    monkeypatch.setattr(q, "CGEventGetLocation", lambda _: Mock(x=1, y=1))
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([page])
+        monitor.callback = gateway.on_input
+        inbox: asyncio.Queue[dict] = asyncio.Queue()
+        asked, finished = asyncio.Event(), asyncio.Event()
+
+        async def record(event: dict) -> None:
+            if event["type"] == "confirm_request":
+                asked.set()
+            elif event["type"] in ("action", "stopped"):
+                finished.set()
+
+        monkeypatch.setattr(gateway, "broadcast", record)
+        monkeypatch.setattr(server, "gateway", gateway)
+        monkeypatch.setattr(server, "MACOS", True)
+        monkeypatch.setattr(server, "FRONT_WS", "")
+        monkeypatch.setattr(server, "own_page", lambda socket: True)
+        monkeypatch.setattr(server, "local_client", lambda socket: True)
+        monkeypatch.setattr(
+            server,
+            "route_request",
+            AsyncMock(return_value={"action": "press_key", "key": "Command+w"}),
+        )
+
+        def send(**event) -> None:
+            inbox.put_nowait({"type": "websocket.receive", "text": json.dumps(event)})
+
+        client = asyncio.create_task(
+            server.client_socket(AsyncMock(receive=AsyncMock(side_effect=inbox.get)))
+        )
+        send(type="hello", pid=pid)
+        send(type="text", text="close the window")
+        await asyncio.wait_for(asked.wait(), 1)
+        monitor.receive(None, event_kind, None, None)
+        await asyncio.sleep(0)
+        send(type="confirm", id=gateway.confirmation_id, ok=True)
+        await asyncio.wait_for(finished.wait(), 1)
+        assert page.actions == (["press_key"] if acts else [])
+        assert monitor.client_process_id is None
+        inbox.put_nowait({"type": "websocket.disconnect"})
+        await client
+        assert gateway.client_process_id is None
         await gateway.http.aclose()
 
     asyncio.run(run())
