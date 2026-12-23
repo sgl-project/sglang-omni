@@ -209,6 +209,16 @@ def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
+def with_reasoning(body: dict, reasoning: str | None) -> dict:
+    """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
+    if reasoning:
+        body.pop("chat_template_kwargs", None)
+        body["reasoning_effort"] = reasoning
+        if reasoning != "none":
+            body["max_tokens"] += REASONING_TOKENS
+    return body
+
+
 def tool(
     name: str, description: str, properties: dict[str, dict[str, str]]
 ) -> ToolDefinition:
@@ -1027,13 +1037,7 @@ class Executor:
             self.claude = anthropic.AsyncAnthropic()
 
     def request(self, body: dict) -> dict:
-        if self.reasoning:
-            body.pop("chat_template_kwargs", None)
-            body.update(
-                reasoning_effort=self.reasoning,
-                max_tokens=body["max_tokens"] + REASONING_TOKENS,
-            )
-        return body
+        return with_reasoning(body, self.reasoning)
 
     @property
     def page(self) -> Page:
