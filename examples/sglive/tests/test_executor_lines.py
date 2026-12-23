@@ -318,6 +318,26 @@ def test_grid_sentence_is_replaceable() -> None:
     assert executor.GRID_COORDS in executor.SYSTEM_PROMPT
 
 
+def test_the_request_names_the_size_of_its_own_screenshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Without the size DeepSeek mixes pixels into the 0-1000 grid.
+    runner = Executor("", "local", Tabs([Mock()]), None, None)
+    monkeypatch.setattr(runner, "step_text", AsyncMock(return_value="text"))
+    for size, words in (
+        ((1280, 720), "X = pixel x * 1000 / 1280, Y = pixel y * 1000 / 720."),
+        ((1280, 800), "X = pixel x * 1000 / 1280, Y = pixel y * 1000 / 800."),
+    ):
+        runner.image_size = size
+        body = asyncio.run(runner.step_request("task", [], b"shot"))
+        system = body["messages"][0]["content"]
+        assert (
+            f"{executor.GRID_COORDS} The screenshot is {size[0]}x{size[1]} pixels"
+            in system
+        )
+        assert words in system
+
+
 def test_snap_needs_every_word_of_the_name() -> None:
     # A miss named "Save draft" used to land on the nearer "Delete draft", which shares one word.
     target = {"tag": "button", "control": True, "text": "x"}

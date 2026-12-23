@@ -350,8 +350,17 @@ def parse_tool_call(content: str) -> dict:
 LineImages = str | tuple[str, str, str]
 
 
-def line_body(model: str, image: LineImages, text: str) -> dict:
+def line_body(
+    model: str, image: LineImages, text: str, image_size: tuple[int, int]
+) -> dict:
     """The request of one line-style step."""
+    width, height = image_size
+    # DeepSeek reads its own image in pixels and mixes them into the grid unless the prompt names the size.
+    system = SYSTEM_PROMPT.replace(
+        GRID_COORDS,
+        f"{GRID_COORDS} The screenshot is {width}x{height} pixels, but never write pixels: "
+        f"X = pixel x * 1000 / {width}, Y = pixel y * 1000 / {height}.",
+    )
     images = [image] if isinstance(image, str) else image
     return {
         "model": model,
@@ -359,7 +368,7 @@ def line_body(model: str, image: LineImages, text: str) -> dict:
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system},
             {
                 "role": "user",
                 "content": [
@@ -1512,7 +1521,9 @@ class Executor:
     async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
         """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
         text = await self.step_text(task, history)
-        return self.request(line_body(self.model, data_url(shot), text))
+        return self.request(
+            line_body(self.model, data_url(shot), text, self.image_size)
+        )
 
     async def deltas(
         self,
@@ -1570,7 +1581,7 @@ class Executor:
                     if started or attempt == 2:
                         raise
                     await asyncio.sleep(0.5)
-        body = self.request(line_body(self.model, image, text))
+        body = self.request(line_body(self.model, image, text, self.image_size))
         if DRAFT and self.prefill:
             draft = self.prefill.take(body)
             self.used_draft = bool(draft)

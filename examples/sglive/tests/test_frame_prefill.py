@@ -21,7 +21,7 @@ def jpeg(shade: int) -> bytes:
 
 
 def body(shade: int) -> dict:
-    return line_body("test", executor.data_url(jpeg(shade)), "text")
+    return line_body("test", executor.data_url(jpeg(shade)), "text", (1280, 800))
 
 
 def reply(text: str) -> httpx.Response:
