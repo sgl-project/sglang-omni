@@ -173,9 +173,66 @@ func matchBack(folded []rune, end int, key []rune) (int, bool) {
 
 func latinWord(r rune) bool { return r < 0x2E80 && (unicode.IsLetter(r) || unicode.IsDigit(r)) }
 
-// trimEcho is a request's text without the context's terms echoed at
-// its end (echoTail; cutOff: the token budget ended the text). The
-// evidence is the same audio recognised without the context (plain):
+// secondLook is the evidence about one request's text: the same audio
+// recognised without the context, and whether the voice activity model
+// finds speech in it. Each is asked once, when a check first needs it.
+type secondLook struct {
+	a   *ASR
+	ctx context.Context
+	l   *lease
+	req finalRequest
+
+	asked bool
+	plain finalResult
+	err   error
+
+	listened, silent bool
+}
+
+// text is the request's audio recognised without the context.
+func (s *secondLook) text() (string, error) {
+	if !s.asked {
+		s.asked = true
+		plainReq := s.req
+		plainReq.context = ""
+		plainReq.known.guessAutoLanguage = false
+		s.plain, s.err = transcribe(s.ctx, s.l, plainReq, s.a.rt.cfg.StallTimeout)
+	}
+	return s.plain.text, s.err
+}
+
+// noSpeech says whether the voice activity model, at its own tuning,
+// finds no speech in the request's audio (ASR.noSpeech).
+func (s *secondLook) noSpeech() bool {
+	if !s.listened {
+		s.listened = true
+		s.silent = s.a.noSpeech(s.ctx, s.req.pcm)
+	}
+	return s.silent
+}
+
+// trimEcho is a request's text without what the model wrote of its
+// context at the end of it: the dictionary's terms (trimTerms) and the
+// Speech context (trimPrompt). cutOff: the token budget ended the text.
+// The two share their evidence (secondLook) and take turns for as long as
+// one of them finds something: the model may write the context's sentence
+// and then its terms, or the sentence over and over until the budget ends
+// it.
+func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text string, cutOff bool, b bias) string {
+	look := &secondLook{a: a, ctx: ctx, l: l, req: req}
+	for {
+		trimmed := a.trimPrompt(look, a.trimTerms(look, text, cutOff, b.terms), cutOff, b.prompt)
+		if trimmed == text {
+			return text
+		}
+		// What is left is shorter, and no longer ends where the budget did.
+		text, cutOff = trimmed, false
+	}
+}
+
+// trimTerms is text without the context's terms echoed at its end
+// (echoTail; cutOff: the token budget ended the text). The evidence is
+// the same audio recognised without the context (plain):
 //   - when plain writes one of the matched terms more often than the
 //     text before them does (the speech has it), the sentence starting
 //     the tail stays and any echoed term sentences after it are checked
@@ -184,27 +241,16 @@ func latinWord(r rune) bool { return r < 0x2E80 && (unicode.IsLetter(r) || unico
 //   - one that may be speech goes when plain holds fewer words than the
 //     text before the terms and half of theirs (it heard nothing more),
 //     or when the voice activity model finds no speech in the audio.
-func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text string, cutOff bool, terms []string) string {
+func (a *ASR) trimTerms(look *secondLook, text string, cutOff bool, terms []string) string {
 	cut, found, certain := echoTail(text, terms, cutOff)
 	if cut < 0 {
 		return text
 	}
-	plainReq := req
-	plainReq.context = ""
-	plainReq.known.guessAutoLanguage = false
-	plain, err := transcribe(ctx, l, plainReq, a.rt.cfg.StallTimeout)
-	noSpeechChecked, silent := false, false
-	isSilent := func() bool {
-		if !noSpeechChecked {
-			noSpeechChecked = true
-			silent = a.noSpeech(ctx, req.pcm)
-		}
-		return silent
-	}
+	plain, err := look.text()
 	for {
 		kept := strings.TrimSpace(text[:cut])
 		drop := certain
-		heard := err == nil && heardAgain(plain.text, kept, found)
+		heard := err == nil && heardAgain(plain, kept, found)
 		switch {
 		case err != nil:
 		case heard:
@@ -214,7 +260,7 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 			for _, f := range found {
 				said += spokenTokens(f)
 			}
-			drop = 2*spokenTokens(plain.text) < 2*spokenTokens(kept)+said || isSilent()
+			drop = 2*spokenTokens(plain) < 2*spokenTokens(kept)+said || look.noSpeech()
 		}
 		if drop {
 			a.rt.logf("info", "%s: dropped %d dictionary terms the model echoed after the speech", a.spec.ID, len(found))

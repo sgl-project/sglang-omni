@@ -45,6 +45,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **A pause in a long dictation no longer writes your Speech context into the text** (#5224): with a Speech context or a dictionary set, a long recording on a local Qwen3-ASR model could get that context written into the transcript wherever you paused, mid-way or before stopping; without one it could get words like "Okay." there. Voxt now leaves the stretches without speech out of recognition. Silero VAD decides what has no speech. With **Skip silence** off (Settings → Audio), dictation still recognises these stretches; meetings leave them out either way.
 - **Ending a meeting just after pausing it** (#5474): pressing End while the pause was still stopping the recording failed with “meeting: not found” and left the meeting paused. The meeting now ends.
 - **A meeting summary cut short is still read** (#5339): when the language model stopped at its output limit before the summary ended, the summary showed as raw JSON titled “Transcript Summary”. It now shows the title, the text and the to-dos as far as they came.
+- **A notification sound in a pause no longer writes your Speech context into the text** (#5558): with a Speech context set, a chime, a door closing or typing while you paused could come out as that context in a dictation on a local Qwen3-ASR model, in the middle of the text or at its end. When an answer is only your Speech context, Voxt now checks it against the audio and leaves it out when nobody said it; saying those words yourself still writes them. Words the model writes for such a sound when no Speech context is set (`Oh.`) are not covered.
 
 ### 中文
 
@@ -81,6 +82,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **长口述里的停顿不再把识别上下文写进文字**（#5224）：填了识别上下文或词典时，用本地的 Qwen3-ASR 识别长录音，会在你停顿的地方（中途或停止之前）把这段上下文写进转录稿；没填时可能多出“Okay.”之类的词。现在没有语音的那几段不再送去识别。有没有语音由 Silero VAD 判断。关掉“跳过静音”（设置 → 音频）后，口述照旧识别这几段，会议仍会跳过。
 - **暂停后马上结束会议**（#5474）：暂停还在停止录音时点“结束”，会提示“meeting: not found”，会议停在暂停状态。现在会议会正常结束。
 - **被截断的会议摘要也能读出**（#5339）：语言模型写到输出上限、摘要没写完就停下时，摘要会原样显示成 JSON，标题是“Transcript Summary”。现在显示已经写出的标题、正文和待办。
+- **停顿时的提示音不再把识别上下文写进文字**（#5558）：填了识别上下文时，用本地的 Qwen3-ASR 口述，停顿中的一声提示音、关门声或打字声，可能在文字中间或末尾变成这段上下文。现在如果一段结果只是识别上下文，Voxt 会对照这段音频核对，没人说过就不写进去；你自己说出这些词时照常写出。没填识别上下文时模型为这类声音写的词（“Oh.”）不在此列。
 
 ## [2.2.0] - 2026-12-09
 
