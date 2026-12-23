@@ -95,6 +95,11 @@ class Settings(BaseModel):
     )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
+    client_screen: bool = option(
+        False,
+        "screen",
+        "let the connected Voxt app read and operate its screen, in place of this process (experiment)",
+    )
     headed: bool = option(False, "screen", "show the browser window")
     start_url: str | None = option(
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"

@@ -130,6 +130,7 @@ The code is in `gateway/`:
 * `session/`: what one session does. Speech, spoken phrases, routing, questions, the status bar's buttons, the realtime voice, memory and listen-ahead each have a file.
 * `executor/`: what one task does. Prompts, action parsing, screenshot comparison, page scripts, model calls, checks before an action, and clicking and typing each have a file. `executor.py` has the loop.
 * `desktop/` and `bar/`: the parts for macOS and Windows.
+* `remote.py`: the screen of a connected Voxt app, with `--client-screen`.
 
 
 * **Router** (`gateway/router.py`): each utterance goes to ASR, then one text-only call decides: stop, chat, a fast

@@ -193,6 +193,11 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 				if a.prefs.Features.TaskBackup {
 					backupDir = a.taskBackupDir()
 				}
+				if draft != "" && (spoken || target.PID != 0) {
+					a.aimSGLive(item, target, field)
+				} else {
+					a.aimSGLive(item, item.target, item.field)
+				}
 				err = item.run.SayWithBackup(words, context, backupDir)
 			}
 			if err != nil {

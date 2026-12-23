@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Awaitable
 
 from gateway.executor.actions import RISKY, RISKY_KEY, presses_focused
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.page_scripts import (
     BUTTONS,
     DESCRIBE_JS,
@@ -208,6 +208,9 @@ class PageChecks:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
+        if CLIENT:
+            # Note (Jiaxin Deng): the client judges the risk, asks the user and checks the target.
+            return True
         hits = await self.page.action_hits(target, action) if MACOS else ()
         risky_hit = next(
             (entry for entry in hits if entry and RISKY.search(entry[1])), None

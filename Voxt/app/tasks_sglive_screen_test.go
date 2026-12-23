@@ -1,0 +1,206 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive/sglivetest"
+)
+
+const dictateHere = "开始听写，今天天气不错"
+
+// calls are the first lines of a recording: the gateway calls for the text of
+// dictateHere.
+func calls(t *testing.T) []string {
+	t.Helper()
+	lines := sglivetest.Lines(t, filepath.Join("internal", "sglive", "testdata", "calls_dictation.txt"))
+	for i, line := range lines {
+		if strings.Contains(line, `"type": "call"`) {
+			return lines[: i+1 : i+1]
+		}
+	}
+	t.Fatal("the recording has no call")
+	return nil
+}
+
+// holding is a helper option: the user's field holds text after the paste.
+func holding(t *testing.T, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "read.jsonl")
+	line, err := json.Marshal(helpertest.Field{Value: strings.Repeat("x", 40) + text, Element: 1})
+	if err == nil {
+		err = os.WriteFile(path, line, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return helpertest.Opt("read", path)
+}
+
+func pastes(t *testing.T, a *sessionApp) []proto.PasteParams {
+	t.Helper()
+	data, err := os.ReadFile(a.pasteLog)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	var all []proto.PasteParams
+	for line := range strings.Lines(string(data)) {
+		var p proto.PasteParams
+		if err := json.Unmarshal([]byte(line), &p); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, p)
+	}
+	return all
+}
+
+// waitForSGLive waits without running what was posted to the main thread, which
+// an action needs before it types.
+func waitForSGLive(t *testing.T, l *sgliveLink, what string, done func() bool) {
+	t.Helper()
+	for late := time.After(4 * time.Second); ; {
+		l.mu.Lock()
+		ok := done()
+		l.mu.Unlock()
+		if ok {
+			return
+		}
+		select {
+		case <-time.After(5 * time.Millisecond):
+		case <-late:
+			t.Fatalf("no %s", what)
+		}
+	}
+}
+
+// TestSGLiveDictatesHere: the gateway has no screen, so Voxt types the text into
+// the field where the user spoke, once, and says whether the field has it.
+func TestSGLiveDictatesHere(t *testing.T) {
+	for recording, tc := range map[string]struct {
+		field string
+		state harness.State
+	}{
+		"calls_dictation": {"今天天气不错", harness.Waiting},
+		"calls_unsure":    {"今天天气", harness.Failed},
+	} {
+		t.Run(recording, func(t *testing.T) {
+			lines := sglivetest.Lines(t, filepath.Join("internal", "sglive", "testdata", recording+".txt"))
+			a, item := speakToSGLive(t, sglivetest.Serve(t, lines), dictateHere, holding(t, tc.field))
+			a.panel.keyed = true // the user pressed the card
+			a.pump("the end", func() bool { return !item.snap.State.Busy() })
+			got := pastes(t, a)
+			if len(got) != 1 || got[0].Text != "今天天气不错" || !got[0].TargetOnly || got[0].TargetPID != item.target.PID || got[0].TaskField != "test-field" {
+				t.Fatalf("pasted %+v", got)
+			}
+			if item.snap.State != tc.state || len(item.snap.Steps) != 1 || item.field != "" || a.panel.keyed {
+				t.Errorf("state %s, steps %+v, field %q, keyboard on the panel %v", item.snap.State, item.snap.Steps, item.field, a.panel.keyed)
+			}
+		})
+	}
+}
+
+// Words that begin before the text is typed hold it back. The gateway hears of
+// them first, and asks once more when they are thrown away.
+func TestSGLiveDictationWaitsForTheUser(t *testing.T) {
+	lines := sglivetest.Lines(t, filepath.Join("internal", "sglive", "testdata", "calls_user_spoke.txt"))
+	// An event that the card shows tells the test that the answer went out.
+	i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, `"on":false`) })
+	lines = slices.Insert(lines, i, `< {"type": "action", "request": "r1", "action_id": 99, "action": {"action": "scroll"}}`)
+	a, item := speakToSGLive(t, sglivetest.Serve(t, lines), dictateHere, holding(t, "今天天气不错"))
+	link := item.run.(*sgliveRun).link
+	waitForSGLive(t, link, "text on its way", func() bool { return link.client != nil && link.queued == 0 })
+	a.tasksUI.draft = "wait"
+	a.syncTaskComposing()
+	a.pump("the answer to the gateway", func() bool { return len(item.snap.Steps) == 1 })
+	if got := pastes(t, a); len(got) != 0 || !a.taskPaused(item) {
+		t.Fatalf("pasted %+v while the user writes", got)
+	}
+	a.tasksUI.draft = ""
+	a.syncTaskComposing()
+	a.pump("the end", func() bool { return !item.snap.State.Busy() })
+	if got := pastes(t, a); len(got) != 1 || item.snap.State != harness.Waiting {
+		t.Fatalf("pasted %+v, state %s", got, item.snap.State)
+	}
+}
+
+// Without this order the gateway would call again at once, and be refused again.
+func TestSGLiveTellsOfTheWordsBeforeItsAnswer(t *testing.T) {
+	r := sgliveRunning("a")
+	r.link.endpoint = sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"composing","on":true}`,
+		`> {"type":"call_result","call_id":"c1","output":{"result":"refused"}}`, `< {"type": "ended", "request": "a"}`})
+	client, err := r.link.connect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.link.composing = true // and its message is not on its way yet
+	r.link.answer(client, "c1", sglive.Result{Result: sglive.Refused})
+	sgliveUntil(t, r, harness.Stopped)
+	_ = client.Close()
+}
+
+// After Stop nothing is typed, also if the gateway asks for it later.
+func TestSGLiveStopBeforeItTypes(t *testing.T) {
+	lines := calls(t)
+	call := lines[len(lines)-1]
+	lines = append(lines[:len(lines)-1], `> {"type":"stop"}`, call,
+		`> {"type":"call_result","call_id":"c1","output":{"result":"refused","reason":"stopped","message":"The task was stopped."}}`,
+		`< {"type": "ended", "request": "r1"}`)
+	a, item := speakToSGLive(t, sglivetest.Serve(t, lines), dictateHere)
+	link := item.run.(*sgliveRun).link
+	waitForSGLive(t, link, "text on its way", func() bool { return link.client != nil && link.queued == 0 })
+	a.stopTask(item.id)
+	a.pump("the end", func() bool { return !item.snap.State.Busy() })
+	if got := pastes(t, a); len(got) != 0 || item.snap.State != harness.Stopped {
+		t.Fatalf("pasted %+v, state %s", got, item.snap.State)
+	}
+}
+
+// A connection that breaks ends the action: nobody would hear what it came to.
+func TestSGLiveBreaksBeforeItTypes(t *testing.T) {
+	a, item := speakToSGLive(t, sglivetest.Serve(t, append(calls(t), sglivetest.Broken)), dictateHere)
+	link := item.run.(*sgliveRun).link
+	waitForSGLive(t, link, "end of the connection", func() bool { return link.client == nil && link.queued == 0 })
+	a.pump("the end", func() bool { return !item.snap.State.Busy() })
+	if got := pastes(t, a); len(got) != 0 || item.snap.Reason != reasonSGLiveAway {
+		t.Fatalf("pasted %+v, reason %s", got, item.snap.Reason)
+	}
+}
+
+// Only text that was seen to go in counts as typed.
+func TestSGLiveTyped(t *testing.T) {
+	front := proto.App{PID: 7}
+	for name, tc := range map[string]struct {
+		inserted deliver.Result
+		want     string
+	}{
+		"another field":          {deliver.Result{Reason: deliver.ReasonNotFront}, sglive.ViewChanged},
+		"no field":               {deliver.Result{Reason: deliver.ReasonNoTarget}, sglive.Refused},
+		"a button":               {deliver.Result{Reason: deliver.ReasonNotEditable}, sglive.Refused},
+		"a password field":       {deliver.Result{Reason: deliver.ReasonSecure}, sglive.Refused},
+		"no permission":          {deliver.Result{Reason: deliver.ReasonNoAccess}, sglive.Refused},
+		"no helper":              {deliver.Result{Reason: deliver.ReasonFailed, Err: errors.New("gone")}, sglive.Failed},
+		"stopped":                {deliver.Result{Reason: deliver.ReasonFailed, Err: context.Canceled, To: front}, sglive.Failed},
+		"the helper died":        {deliver.Result{Reason: deliver.ReasonFailed, Err: errors.New("gone"), To: front}, sglive.Unsure},
+		"no change":              {deliver.Result{Reason: deliver.ReasonUnconfirmed, To: front}, sglive.Unsure},
+		"another app holds keys": {deliver.Result{Reason: deliver.ReasonSecureInput, To: front}, sglive.Unsure},
+		"a web page":             {deliver.Result{Inserted: true, To: front, Paste: proto.PasteResult{Check: proto.CheckUnchanged}}, sglive.Unsure},
+		"a field without a text": {deliver.Result{Inserted: true, To: front, Paste: proto.PasteResult{Check: proto.CheckInserted}}, sglive.Done},
+	} {
+		got := typed(t.Context(), familyText{}, "今天天气不错", tc.inserted)
+		if got.Result != tc.want || (got.Result == sglive.Done) != (got.Checked == "control") {
+			t.Errorf("%s: %+v, want %s", name, got, tc.want)
+		}
+	}
+}

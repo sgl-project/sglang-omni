@@ -6,8 +6,11 @@ import sys
 
 from gateway.config import settings
 
-DESKTOP = settings.desktop
-MACOS = DESKTOP and sys.platform == "darwin"
+# Note (Jiaxin Deng): MACOS stays false with CLIENT, because the client touches the Mac and this process must not. Only
+# the words of the prompts and the names of the keys are those of a Mac.
+CLIENT = settings.client_screen
+DESKTOP = settings.desktop or CLIENT
+MACOS = DESKTOP and not CLIENT and sys.platform == "darwin"
 VIEWPORT = {"width": 1280, "height": 800}
 
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.

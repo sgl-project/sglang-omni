@@ -35,10 +35,10 @@ func sgliveEndpoint(t *testing.T, recording string) string {
 }
 
 // speakToSGLive presses the task shortcut, says words, and sends the draft.
-func speakToSGLive(t *testing.T, endpoint, words string) (*sessionApp, *taskItem) {
+func speakToSGLive(t *testing.T, endpoint, words string, options ...string) (*sessionApp, *taskItem) {
 	t.Helper()
 	_, keys, _ := fileSetup(t, words, &fakeChat{text: words})
-	a := newSessionApp(t, helpertest.Opt("selection", "please stop here")+","+script(t, hotkeyLine(0, hotkey.Task, proto.PhaseTrigger)), func(s *settings.Settings) {
+	a := newSessionApp(t, strings.Join(append(options, helpertest.Opt("selection", "please stop here"), script(t, hotkeyLine(0, hotkey.Task, proto.PhaseTrigger))), ","), func(s *settings.Settings) {
 		s.Audio.Sounds = false
 		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
 		s.Features.TasksOn, s.Features.TaskTold = true, true

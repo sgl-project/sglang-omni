@@ -21,7 +21,7 @@ from gateway.executor.browser import BrowserActions, released_on_cancel
 from gateway.executor.checks import PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import REQUEST, ModelCalls
-from gateway.executor.options import DESKTOP, MACOS, NOTES, STYLE, VIEWPORT
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE, VIEWPORT
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.prompts import NOTE_PLACE
 from gateway.executor.requests import data_url, line_body
@@ -162,6 +162,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
 
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
+        if CLIENT:
+            raise PlaywrightError("Reading the client's screen is not supported yet")
         dispatched = 0
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
