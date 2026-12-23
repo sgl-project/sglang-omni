@@ -75,8 +75,8 @@ COMMUNICATION_RULES = (
     "A question ends the turn. Do not plan more actions until the user replies. "
     "Clarification answers do not authorize sensitive actions; those still need the normal confirmation. "
 )
-# Note (Jiaxin Deng): the dialogue rules stay out of here. Next to the typing rules they made Qwen choose a dropdown's
-# placeholder and submit the form, or type a name with the sentence's period.
+# Note (Jiaxin Deng): the browser prompt has no dialogue rules in here. Next to the typing rules they made Qwen choose a
+# dropdown's placeholder and submit the form, or type a name with the sentence's period.
 LINE_RULES = """Each turn you get the request, your previous actions and a screenshot.
 Reply with action lines only, one action per line, nothing else. When an action moves what you would click next (a card leaves a hand and the others slide, a list reorders, a
 dialog opens), stop after it and look again; a card is played with two clicks, the card and then its target.
@@ -86,6 +86,8 @@ Write up to {calls} lines when the later ones do not need to see the result of t
 into it, click the next field, type into it); stop after anything that changes the screen a lot. You get a fresh
 screenshot afterwards. {coords} NAME is the control's label in a
 few words."""
+# Note (Jiaxin Deng): the desktop prompt keeps them. Without them, Qwen and DeepSeek guess a missing fact more often.
+DESKTOP_RULES = f"{LINE_RULES} {COMMUNICATION_RULES}A progress or question command ends the preceding type/append text. "
 BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
 {rules}
 goto URL
@@ -115,8 +117,8 @@ enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
-progress TEXT        a short, important update for the user, not routine clicks; then continue
-question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
+progress TEXT        give the user an important update, then continue
+question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
 Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
@@ -192,7 +194,10 @@ BATCH_RULE = (
 SYSTEM_PROMPT = (
     (DESKTOP_LINES if DESKTOP else BROWSER_LINES)
     .format(
-        rules=LINE_RULES.replace("{coords}", GRID_COORDS) + NOTE_RULE,
+        rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
+            "{coords}", GRID_COORDS
+        )
+        + NOTE_RULE,
         calls=CALLS_PER_STEP,
         computer=COMPUTER,
         editor="TextEdit" if MACOS else "notepad",
