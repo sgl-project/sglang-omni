@@ -75,8 +75,9 @@ COMMUNICATION_RULES = (
     "A question ends the turn. Do not plan more actions until the user replies. "
     "Clarification answers do not authorize sensitive actions; those still need the normal confirmation. "
 )
-LINE_RULES = (
-    """Each turn you get the request, your previous actions and a screenshot.
+# Note (Jiaxin Deng): the dialogue rules stay out of here. Next to the typing rules they made Qwen choose a dropdown's
+# placeholder and submit the form, or type a name with the sentence's period.
+LINE_RULES = """Each turn you get the request, your previous actions and a screenshot.
 Reply with action lines only, one action per line, nothing else. When an action moves what you would click next (a card leaves a hand and the others slide, a list reorders, a
 dialog opens), stop after it and look again; a card is played with two clicks, the card and then its target.
 Write done only when the screenshot shows the request finished; never claim what you cannot see. Never repeat a click or typed text that
@@ -84,10 +85,7 @@ already did what was asked: when those cover the request, write done. Keys in a 
 Write up to {calls} lines when the later ones do not need to see the result of the earlier ones (click a field, type
 into it, click the next field, type into it); stop after anything that changes the screen a lot. You get a fresh
 screenshot afterwards. {coords} NAME is the control's label in a
-few words. """
-    + COMMUNICATION_RULES
-    + "A progress or question command ends the preceding type/append text. "
-)
+few words."""
 BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
 {rules}
 goto URL
@@ -100,8 +98,8 @@ select X Y OPTION    for a dropdown; never click its options
 scroll DY
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
-progress TEXT        give the user an important update, then continue
-question TEXT        ask for missing information, then wait for the reply
+progress TEXT        a short, important update for the user, not routine clicks; then continue
+question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
 A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
@@ -117,8 +115,8 @@ enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
-progress TEXT        give the user an important update, then continue
-question TEXT        ask for missing information, then wait for the reply
+progress TEXT        a short, important update for the user, not routine clicks; then continue
+question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
 Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.

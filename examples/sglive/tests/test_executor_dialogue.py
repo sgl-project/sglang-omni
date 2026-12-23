@@ -98,6 +98,17 @@ def line_executor(
     return agent, prompts, closed
 
 
+@pytest.mark.parametrize("lines", [executor.BROWSER_LINES, executor.DESKTOP_LINES])
+def test_dialogue_rules_stay_on_their_command_lines(lines: str) -> None:
+    # Next to the typing rules, they made Qwen submit a form with its dropdown still on the placeholder.
+    for word in ("question", "progress", "clarification"):
+        assert word not in executor.LINE_RULES.lower()
+    commands = dict(line.split(" ", 1) for line in lines.splitlines() if " " in line)
+    assert "then continue" in commands["progress"]
+    assert "stop until the reply" in commands["question"]
+    assert "never replaces the confirmation" in commands["question"]
+
+
 def test_progress_is_not_a_screen_action_or_an_unverified_done(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
