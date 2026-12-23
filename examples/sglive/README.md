@@ -34,6 +34,10 @@ playwright install chromium
 python -m gateway      # then open http://127.0.0.1:8900
 ```
 
+Use **暂停预览** to pause this page's screen preview and **恢复预览** to resume it. Pausing the preview does not stop the agent or prevent it from reading the screen.
+
+WebSocket clients receive previews by default. Send `{"type":"hello","frames":false}` to opt out on this connection, or `true` to resume. A frame already in flight can still arrive. When nobody needs previews, the gateway skips preview screenshots and tab titles. The vision executor and the optional voice front still get the screenshots they need.
+
 If the models are on another machine, forward the ports first
 (`ssh -N -L 28900:127.0.0.1:28900 -L 28902:127.0.0.1:28902 -L 28903:127.0.0.1:28903 <box>`).
 
