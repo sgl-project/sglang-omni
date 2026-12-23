@@ -12,6 +12,7 @@ from array import array
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -382,6 +383,11 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Start dictation. Now, take a breath.", "Now, take a breath."),
         ("Start dictation: Please, call me.", "Please, call me."),
         ("Hey, start dictation is the first button.", None),
+        ("Start dictation. “Hello,” she said.", "“Hello,” she said."),
+        ("“Start dictation,” is the button label.", None),
+        ("Hey, “Start dictation,” is the button label.", None),
+        ('Okay, "Start dictation," is the first line.', None),
+        ("‘Start dictation.’ is the label.", None),
         ("Start dictation is the first button.", None),
         ("Start dictation settings", None),
         ("Start dictation?", None),
@@ -437,5 +443,24 @@ def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
                 await page.locator("input").input_value()
                 == "Press stop dictation to end, then rest."
             )
+
+    asyncio.run(run())
+
+
+def test_quoted_dictation_command_does_not_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A quoted command leaves dictation off and the focused input empty."""
+    route_request = AsyncMock(return_value={"action": "ignore"})
+    monkeypatch.setattr(server, "route_request", route_request)
+
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "“Start dictation,” is the button label.")
+            assert await page.locator("input").input_value() == ""
+            assert not gateway.dictating
+            assert not client.of("dictation")
+            route_request.assert_awaited_once()
 
     asyncio.run(run())
