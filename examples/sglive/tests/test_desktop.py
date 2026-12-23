@@ -2559,6 +2559,42 @@ def test_windows_desktop_overlaps_line_capture_checks_fence_and_skips_tools_uia(
     asyncio.run(verify())
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop")
+def test_a_select_line_on_the_windows_desktop_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The desktop prompt has no select, yet the line was accepted, and the error it ran into ended the task."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    page = Mock(spec=windows_desktop.DesktopPage)
+    page.foreground.return_value = 7
+    page.title = AsyncMock(return_value="Editor")
+    page.elements = AsyncMock(return_value=[])
+    page.screenshot = AsyncMock(return_value=white_frame())
+    page.wait_for_load_state = AsyncMock()
+    page.focused_label = AsyncMock(return_value="")
+    texts: list[str] = []
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        texts.append(text)
+        yield "select 500 300 Large\n" if len(texts) == 1 else "done fixed"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+
+    async def run() -> str | None:
+        runner = Executor(
+            "", "local", Tabs([page]), AsyncMock(), AsyncMock(return_value=True)
+        )
+        runner.may_act.set()
+        return await asyncio.wait_for(runner.run("request"), timeout=30)
+
+    assert asyncio.run(run()) == "fixed"
+    assert (
+        "select 500 300 Large   FAILED: there is no select on the desktop" in texts[1]
+    )
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Quartz drag")
 def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
     monkeypatch: pytest.MonkeyPatch,
