@@ -275,8 +275,8 @@ class Qwen3TTSModelRunner(ModelRunner):
         # Note: (Jiaxin Deng) per-row clones were a c32 decode-loop hot spot;
         # rows must stay views of a snapshot, never of the reused graph buffers.
         batch_size = len(scheduler_output.requests)
-        codes_snap = self.model.output_codes[:batch_size].detach().clone()
-        embeds_snap = self.model.output_embeds[:batch_size].detach().clone()
+        code_rows = self.model.output_codes[:batch_size].detach().clone().unbind(0)
+        embed_rows = self.model.output_embeds[:batch_size].detach().clone().unbind(0)
         codes_ready = None
         if self.codes_event_module is not None:
             codes_ready = self.codes_event_module.Event()
@@ -297,11 +297,11 @@ class Qwen3TTSModelRunner(ModelRunner):
                 continue
             else:
                 pass
-            code_chunk = codes_snap[row_idx]
+            code_chunk = code_rows[row_idx]
             sched_req.data.output_codes.append(code_chunk)
             sched_req.data.latest_stream_code_chunk = code_chunk
             sched_req.data.codes_ready_event = codes_ready
-            sched_req.data.pending_feedback_queue.append(embeds_snap[row_idx])
+            sched_req.data.pending_feedback_queue.append(embed_rows[row_idx])
 
     def finalize_skip_rids(self, scheduler_output: SchedulerOutput) -> set[str]:
         chunked_request = scheduler_output.chunked_request
@@ -373,10 +373,10 @@ class Qwen3TTSModelRunner(ModelRunner):
             target.add_(torch.stack(text_rows, dim=0))
             # note(ratish): the history outlives the buffer, a retracted request
             # replays it in its re-prefill.
-            history = target.detach().clone()
-        for row_idx, sched_req in enumerate(requests):
-            QwenTalkerModelRunner.append_decode_input_history(
-                sched_req.data, history[row_idx]
+            history_rows = target.detach().clone().unbind(0)
+        for sched_req, history_row in zip(requests, history_rows, strict=True):
+            QwenTalkerModelRunner.decode_input_history(sched_req.data).append(
+                history_row
             )
         # During graph decode, input_ids carries staged embedding row ids.
         input_ids[:batch_size].copy_(row_ids)
