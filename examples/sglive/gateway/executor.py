@@ -141,6 +141,12 @@ note TEXT            keeps TEXT and shows it to you at every later step, under N
                      that leaves a {NOTE_PLACE}, in the same reply, note the exact facts on it (names, numbers, rules) that the
                      request needs later. Do not note what is already under Notes. Write notes above any type or append
                      line: right after one, a note line is part of its text."""
+# On the desktop, with only the line above, the model often left a window and noted nothing.
+NOTE_RULE = (
+    "A window you leave without a note is lost: note its facts first. "
+    if DESKTOP and NOTES
+    else ""
+)
 # The notes on a dense page and the switch after them do not fit in 300.
 LINE_MAX_TOKENS = 600 if NOTES else 300
 SETTLE_S = 0.4
@@ -180,7 +186,7 @@ BATCH_RULE = (
 SYSTEM_PROMPT = (
     (DESKTOP_LINES if DESKTOP else BROWSER_LINES)
     .format(
-        rules=LINE_RULES.replace("{coords}", GRID_COORDS),
+        rules=LINE_RULES.replace("{coords}", GRID_COORDS) + NOTE_RULE,
         calls=CALLS_PER_STEP,
         computer=COMPUTER,
         editor="TextEdit" if MACOS else "notepad",
