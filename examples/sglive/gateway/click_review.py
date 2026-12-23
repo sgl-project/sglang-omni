@@ -64,7 +64,7 @@ class ClickReview:
         async with aclosing(stream):
             async for action, line in stream:
                 held.append((action, line))
-                if action["action"] == "progress":
+                if action["action"] in ("progress", "note"):
                     continue
                 elif action["action"] == "question":
                     for item in held:

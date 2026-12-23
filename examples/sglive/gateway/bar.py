@@ -437,10 +437,9 @@ class Bar:
         elif kind == "dictation":
             self.is_dictating, self.is_looking = event["on"], False
             self.phase = Phase.IDLE
-            # The gateway leaves dictation on a Chinese phrase only, so that is the one to show.
             if event["on"]:
                 self.status = (
-                    "说“结束听写”退出" if chinese else 'Say "结束听写" to leave'
+                    "说“结束听写”退出" if chinese else 'Say "stop dictation" to leave'
                 )
             else:
                 self.status = "听写已结束" if chinese else "Dictation ended"

@@ -172,10 +172,12 @@ func (host *meetingDemoHost) setSessionKeys(slot int, keys string) {
 	host.record("setSessionKeys %d %s", slot, keys)
 }
 
-func (host *meetingDemoHost) setTaskModel(id string)  { host.record("setTaskModel %s", id) }
-func (host *meetingDemoHost) setTaskKeys(keys string) { host.record("setTaskKeys %s", keys) }
-func (host *meetingDemoHost) chooseTasksFolder()      { host.record("chooseTasksFolder") }
-func (host *meetingDemoHost) setTaskBackup(on bool)   { host.record("setTaskBackup %t", on) }
+func (host *meetingDemoHost) setTaskModel(id string)     { host.record("setTaskModel %s", id) }
+func (host *meetingDemoHost) setTaskTrigger(trigger int) { host.record("setTaskTrigger %d", trigger) }
+func (host *meetingDemoHost) setTaskKeys(keys string)    { host.record("setTaskKeys %s", keys) }
+func (host *meetingDemoHost) chooseTasksFolder()         { host.record("chooseTasksFolder") }
+func (host *meetingDemoHost) setTaskCapsule(on bool)     { host.record("setTaskCapsule %t", on) }
+func (host *meetingDemoHost) setTaskBackup(on bool)      { host.record("setTaskBackup %t", on) }
 func (host *meetingDemoHost) showTaskBackups(versions bool) {
 	host.record("showTaskBackups %t", versions)
 }

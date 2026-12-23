@@ -11,7 +11,6 @@ from gateway.executor import (
     DESKTOP,
     MACOS,
     MAX_STEPS,
-    SHORTCUTS,
     executor_headers,
     parse_tool_call,
     tool,
@@ -27,73 +26,86 @@ OPEN_APP_RULE = (
     "drop the rest. A game named with its launcher (在 Steam 打开 X) is opened by its own name.\n"
 )
 
+
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
 # three times faster than a screenshot step; it also cannot be distracted by what is on the screen.
-ROUTER_PROMPT = (
-    "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
-    "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool.\n"
-    + (OPEN_APP_RULE if DESKTOP else "")
-    + "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
-    "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
-    "copied exactly, or an empty string.\n"
-    "press_key: only when one key press is the whole request and nothing has to be selected or found first: a "
-    "new line, undo, save, or a key the user names. Deleting or changing existing text is not a key press.\n"
-    "look: a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
-    "move shouted while a game is on screen (for example 无懈可击, 出杀, 吃桃), and anything that needs the screen: clicking, filling a named field, reading, playing, or dictation when the "
-    "cursor is not yet in the right place.\n"
-    "ignore: not a request for the {target}: a remark, thanks, agreement, a filler or fragment such as 那个 or 嗯, or speech to someone else."
-    "\nA dictation runs on with no command words. When the last entries of the session are typed text and the "
-    "window is one that takes text, whatever the user says next is more of it, however short or odd: a list "
-    "marker (第一条), a fragment, a question, a remark, a sentence that merely mentions an app or a key. "
-    "It stops being dictation only when the words tell the computer to do something: open or switch to an "
-    "app, click or find something, change or delete what is already written, save, send, play."
-)
-ROUTER_TOOLS = [
-    tool(
-        "dictate",
-        "Type the dictated transcript at the cursor",
-        {
-            "skip": {
-                "type": "string",
-                "description": "Leading instruction words to leave out",
-            }
-        },
-    ),
-    tool(
-        "press_key",
-        f"Press a key or a combination, for example Enter, Backspace, {SHORTCUTS}",
-        {"key": {"type": "string"}},
-    ),
-    tool("look", "Hand the request to the agent that sees the screen", {}),
-    tool("ignore", "The words are not a request", {}),
-]
-if DESKTOP:
-    ROUTER_TOOLS.insert(
-        0,
+def router_prompt(desktop: bool) -> str:
+    return (
+        "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
+        "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool.\n"
+        + (OPEN_APP_RULE if desktop else "")
+        + "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
+        "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
+        "copied exactly, or an empty string.\n"
+        "press_key: only when one key press is the whole request and nothing has to be selected or found first: a "
+        "new line, undo, save, or a key the user names. Deleting or changing existing text is not a key press.\n"
+        "look: a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
+        "move shouted while a game is on screen (for example 无懈可击, 出杀, 吃桃), and anything that needs the screen: clicking, filling a named field, reading, playing, or dictation when the "
+        "cursor is not yet in the right place.\n"
+        "ignore: not a request for the {target}: a remark, thanks, agreement, a filler or fragment such as 那个 or 嗯, or speech to someone else. "
+        "You do not see the screen. A question that {page} could answer (a time, a price, an amount, a name, how something "
+        "is done) and a wish that {page} could carry out are requests even when they do not mention the {target}: call look."
+        "\nA dictation runs on with no command words. When the last entries of the session are typed text and the "
+        "window is one that takes text, whatever the user says next is more of it, however short or odd: a list "
+        "marker (第一条), a fragment, a question, a remark, a sentence that merely mentions an app or a key. "
+        "It stops being dictation only when the words tell the computer to do something: open or switch to an "
+        "app, click or find something, change or delete what is already written, save, send, play."
+    )
+
+
+def router_tools(desktop: bool, macos: bool) -> list[dict]:
+    shortcuts = "Command+s, Command+w" if macos else "Control+s, Alt+F4"
+    tools = [
         tool(
-            "open_app",
-            "Open an application",
+            "dictate",
+            "Type the dictated transcript at the cursor",
             {
-                "name": {
+                "skip": {
                     "type": "string",
-                    "description": (
-                        "Mac application name, for example TextEdit, Notes, Calculator, Finder, Safari, or Slay the Spire 2 for 杀戮尖塔2"
-                        if MACOS
-                        else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome, or Slay the Spire 2 for 杀戮尖塔2"
-                    ),
+                    "description": "Leading instruction words to leave out",
                 }
             },
         ),
-    )
-else:
-    ROUTER_TOOLS.insert(
-        0,
         tool(
-            "switch_tab",
-            "Switch to another browser tab",
-            {"index": {"type": "integer", "description": "Tab number"}},
+            "press_key",
+            f"Press a key or a combination, for example Enter, Backspace, {shortcuts}",
+            {"key": {"type": "string"}},
         ),
-    )
+        tool("look", "Hand the request to the agent that sees the screen", {}),
+        tool("ignore", "The words are not a request", {}),
+    ]
+    if desktop:
+        tools.insert(
+            0,
+            tool(
+                "open_app",
+                "Open an application",
+                {
+                    "name": {
+                        "type": "string",
+                        "description": (
+                            "Mac application name, for example TextEdit, Notes, Calculator, Finder, Safari, or Slay the Spire 2 for 杀戮尖塔2"
+                            if macos
+                            else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome, or Slay the Spire 2 for 杀戮尖塔2"
+                        ),
+                    }
+                },
+            ),
+        )
+    else:
+        tools.insert(
+            0,
+            tool(
+                "switch_tab",
+                "Switch to another browser tab",
+                {"index": {"type": "integer", "description": "Tab number"}},
+            ),
+        )
+    return tools
+
+
+ROUTER_PROMPT = router_prompt(DESKTOP)
+ROUTER_TOOLS = router_tools(DESKTOP, MACOS)
 
 EXPLICIT_CLICK_COUNT = os.environ.get("EXPLICIT_CLICK_COUNT") == "1"
 CLICK_COUNT_TOOL = tool(
@@ -127,6 +139,11 @@ DICTATE = re.compile(
     POLITE
     + r"(?:再|接着|继续)?(?:打字|输入|键入|写上|写下|写一句话?|打一句话?|写[，,:：\s])[，,:：\s]*(.+)$",
     re.DOTALL,
+)
+# Words that make a dictation's leading skip an instruction rather than part of the text
+INSTRUCTION_WORDS = re.compile(
+    r"打字|输入|写|记|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
+    re.IGNORECASE,
 )
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
 ENGLISH_OPEN = re.compile(
@@ -192,13 +209,18 @@ KEYS: dict[str, str] = {
     "撤销一下": UNDO_KEY,
     "全选": SELECT_ALL_KEY,
 }
+ENGLISH_NEWLINE = re.compile(
+    r"^(?:please\s+)?(?:new\s+line|newline)$", re.IGNORECASE | re.ASCII
+)
 ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
 ENGLISH_SELECT_ALL = re.compile(
     r"^(?:please\s+)?select\s+all$", re.IGNORECASE | re.ASCII
 )
 ARROW = re.compile(r"^(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$")
 ENGLISH_ARROW = re.compile(
-    r"^(?:please\s+)?arrow\s+(up|down|left|right)$", re.IGNORECASE | re.ASCII
+    r"^(?:please\s+)?(?:(?:press\s+(?:the\s+)?)?arrow\s+(up|down|left|right)"
+    r"|press\s+(?:the\s+)?(up|down|left|right)\s+arrow)(?:\s+key)?$",
+    re.IGNORECASE | re.ASCII,
 )
 ARROWS: dict[str, str] = {
     "上": "ArrowUp",
@@ -240,12 +262,15 @@ def instant(text: str) -> dict[str, str | int] | None:
         return {"action": "press_key", "key": shortcut_key("z")}
     elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
         return {"action": "press_key", "key": shortcut_key("a")}
+    elif ENGLISH_NEWLINE.match(phrase):
+        return {"action": "press_key", "key": "Enter"}
     elif phrase in KEYS:
         return {"action": "press_key", "key": KEYS[phrase]}
     elif match := ARROW.match(phrase):
         return {"action": "press_key", "key": ARROWS[match.group(1)]}
     elif match := ENGLISH_ARROW.match(phrase):
-        return {"action": "press_key", "key": ARROWS[match.group(1).lower()]}
+        direction = match.group(1) or match.group(2)
+        return {"action": "press_key", "key": ARROWS[direction.lower()]}
     elif (
         DESKTOP
         and (match := OPEN.match(phrase))
@@ -306,6 +331,7 @@ async def route_request(
                 "role": "system",
                 "content": ROUTER_PROMPT.format(
                     target=COMPUTER if DESKTOP else "web browser",
+                    page="the screen" if DESKTOP else "a page",
                     vocabulary=vocabulary,
                 ),
             },
@@ -321,12 +347,16 @@ async def route_request(
         headers=executor_headers(),
     )
     reply = response.raise_for_status().json()
-    choice = reply["choices"][0]
+    choices = reply.get("choices") if isinstance(reply, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("Expected a routing choice")
+    choice = choices[0]
     if choice.get("finish_reason") == "length":
         return {"action": "look"}
-    else:
-        message = choice["message"]
-        calls = message.get("tool_calls")
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        raise ValueError("Expected a routing message")
+    calls = message.get("tool_calls")
     if calls is None or calls == []:
         try:
             route = parse_tool_call(message.get("content") or "")
@@ -373,11 +403,10 @@ async def route_request(
         skip = route.get("skip", "").strip(" ，,。:：")
         # Note (Jiaxin Deng): the model marked "D.M.V" and other content as instruction words; only a real
         # instruction phrase may be dropped.
-        if not re.search(r"打字|输入|写|记|帮我|请", skip):
+        if not INSTRUCTION_WORDS.search(skip):
             skip = ""
-        rest = (text[len(skip) :] if skip and text.startswith(skip) else text).lstrip(
-            " ，,。:："
-        )
+        starts = skip and text[: len(skip)].casefold() == skip.casefold()
+        rest = (text[len(skip) :] if starts else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.
         return {"action": "type_text", "text": rest or text}
     return route
