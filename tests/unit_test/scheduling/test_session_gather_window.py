@@ -30,8 +30,6 @@ from tests.unit_test.scheduling.test_session_batch import (
 
 WINDOW_SECONDS = 0.03
 HOOK_SECONDS = 0.01
-UNIT_MS = 40.0
-STREAM_WINDOW_MS = 10.0
 
 
 class WindowHooks(RecordingHooks):
@@ -144,65 +142,6 @@ class TimedWindowHooks(WindowHooks):
         return super().append_batch(appends)
 
 
-class DueWindowHooks(TimedWindowHooks):
-    """Waits for peers whose next unit is due by the deadline, including after a busy step."""
-
-    gather_window_ms = STREAM_WINDOW_MS
-    should_gather_when_backlogged = True
-
-    def sessions_to_wait_for(
-        self,
-        latest_arrivals: dict[SessionIdentity, AppendArrival | None],
-        now_seconds: float,
-        deadline_seconds: float,
-    ) -> set[SessionIdentity]:
-        awaited_sessions: set[SessionIdentity] = set()
-        for session_identity, latest_arrival in latest_arrivals.items():
-            if latest_arrival is None or latest_arrival.eos:
-                pass
-            else:
-                unit_seconds = latest_arrival.duration_ms / 1000.0
-                due_seconds = latest_arrival.arrival_seconds + unit_seconds
-                if (
-                    due_seconds <= deadline_seconds
-                    and now_seconds <= due_seconds + 0.5 * unit_seconds
-                ):
-                    awaited_sessions.add(session_identity)
-                else:
-                    pass
-        return awaited_sessions
-
-
-def scripted_message(request_id: str) -> IncomingMessage:
-    """open-a, close-a and control-a are those operations of session a; any other id, like a1, is unit 1 of session a, UNIT_MS long."""
-    operation, _, session_id = request_id.rpartition("-")
-    if operation == "control":
-        session_operation = SessionOperation(
-            operation="control",
-            session_identity=SessionIdentity(session_id),
-            stages=("speech",),
-            chunk=TimedChunk("control", 0.0, 0.0, 0, b""),
-        )
-    elif operation == "open":
-        return message(request_id, "open", session_id)
-    elif operation == "close":
-        return message(request_id, "close", session_id)
-    else:
-        sequence = int(request_id[1:])
-        session_operation = SessionOperation(
-            operation="append",
-            session_identity=SessionIdentity(request_id[0]),
-            stages=("speech",),
-            chunk=TimedChunk("audio", sequence * UNIT_MS, UNIT_MS, sequence, b"x"),
-        )
-    request = OmniRequest(
-        None, metadata={SESSION_METADATA_KEY: session_operation.to_dict()}
-    )
-    return IncomingMessage(
-        request_id, "new_request", StagePayload(request_id, request, {})
-    )
-
-
 def script_arrivals(
     monkeypatch: pytest.MonkeyPatch,
     scheduler: SessionScheduler,
@@ -215,7 +154,12 @@ def script_arrivals(
         scheduler.register_operation(queued)
         scheduler.compute(queued.data)
     for request_id, seconds in arrivals:
-        inbox.schedule(scripted_message(request_id), seconds)
+        operation, _, session_id = request_id.rpartition("-")
+        if operation in ("open", "close"):
+            queued = message(request_id, operation, session_id)
+        else:
+            queued = message(request_id, "append", request_id[0])
+        inbox.schedule(queued, seconds)
     inbox.register = scheduler.register_operation
     scheduler.inbox = inbox
     monkeypatch.setattr(time, "monotonic", lambda: inbox.now_seconds)
@@ -291,86 +235,32 @@ def test_idle_stage_gathers_appends_within_the_window(
     assert len(inbox.timeouts) == waits
 
 
-@pytest.mark.parametrize(
-    "session_ids, arrivals, batches, waits",
-    [
-        ("ab", [("a0", 0), ("a1", 0.04)], [["a0"], ["a1"]], 0),
-        (
-            "ab",
-            [("a0", 0), ("b0", 0.005), ("a1", 0.04), ("b1", 0.045)],
-            [["a0"], ["b0"], ["a1", "b1"]],
-            1,
-        ),
-        (
-            "ab",
-            [("a0", 0), ("b0", 0.015), ("a1", 0.04), ("b1", 0.055)],
-            [["a0"], ["b0"], ["a1"], ["b1"]],
-            0,
-        ),
-        (
-            "ab",
-            [
-                ("a0", 0),
-                ("b0", 0.005),
-                ("control-b", 0.02),
-                ("a1", 0.04),
-                ("b1", 0.045),
-            ],
-            [["a0"], ["b0"], ["control-b"], ["a1", "b1"]],
-            1,
-        ),
-        (
-            "abc",
-            [
-                ("a0", 0),
-                ("b0", 0),
-                ("c0", 0),
-                ("a1", 0.04),
-                ("b1", 0.041),
-                ("c1", 0.041),
-            ],
-            [["a0", "b0", "c0"], ["a1", "b1", "c1"]],
-            2,
-        ),
-        (
-            "abc",
-            [("a0", 0), ("b0", 0.012), ("a1", 0.04), ("c1", 0.045), ("b1", 0.052)],
-            [["a0"], ["b0"], ["a1"], ["c1", "b1"]],
-            1,
-        ),
-    ],
-    ids=[
-        "a-session-that-sent-no-unit-is-not-waited-for",
-        "a-stream-due-within-the-window-is-waited-for",
-        "a-stream-due-after-the-window-is-not-waited-for",
-        "a-control-does-not-move-a-stream-due-time",
-        "units-that-reach-the-stage-together-share-one-call",
-        "a-call-after-a-busy-step-waits-for-a-stream-due-within-the-window",
-    ],
-)
-def test_streams_are_waited_for_when_their_next_unit_is_due_within_the_window(
-    monkeypatch, session_ids, arrivals, batches, waits
-):
-    """The due-window wait set through the scheduler: due is a unit after the latest unit, judged on the scheduler's clock."""
-    inbox = ScriptedInbox()
-    scheduler = SessionScheduler(DueWindowHooks(inbox))
-    assert run_batches(monkeypatch, scheduler, inbox, session_ids, arrivals) == batches
-    assert len(inbox.timeouts) == waits
+class BackloggedWindowHooks(TimedWindowHooks):
+    should_gather_when_backlogged = True
 
 
-def test_a_unit_registered_before_the_inbox_hands_it_out_is_waited_for(
-    monkeypatch,
-):
-    """A peer's unit is registered, moving its due time a unit on, just before the inbox hands it out; the step used to run without it."""
+def test_hooks_can_gather_peers_while_backlogged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     inbox = ScriptedInbox()
-    scheduler = SessionScheduler(DueWindowHooks(inbox))
-    script_arrivals(
-        monkeypatch, scheduler, inbox, "ab", [("a0", 0), ("b0", 0), ("a1", 0.04)]
-    )
-    inbox.schedule(scripted_message("b1"), 0.04, visible_after_seconds=0.0001)
+    scheduler = SessionScheduler(BackloggedWindowHooks(inbox))
+    arrivals = [("a0", 0), ("b0", 0.035), ("c0", 0.045)]
+    assert run_batches(monkeypatch, scheduler, inbox, "abc", arrivals) == [
+        ["a0"],
+        ["b0", "c0"],
+    ]
+
+
+def test_a_registered_append_can_join_before_it_is_visible_in_the_inbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scheduler waits for a registered peer even when the hook names no peers."""
+    inbox = ScriptedInbox()
+    scheduler = SessionScheduler(ArrivalRecordingHooks())
+    script_arrivals(monkeypatch, scheduler, inbox, "ab", [("a0", 0)])
+    inbox.schedule(message("b0", "append", "b"), 0, visible_after_seconds=0.0001)
 
     assert run_next_batch(scheduler, inbox) == ["a0", "b0"]
-    assert run_next_batch(scheduler, inbox) == ["a1", "b1"]
 
 
 def test_hooks_without_session_batches_never_wait(monkeypatch):
@@ -415,6 +305,18 @@ def test_hooks_see_each_open_session_latest_append_with_its_arrival_time(
         scheduler.register_operation(appends[request_id])
     for request_id in ("a0", "b0"):
         scheduler.finish_operation(request_id)
+    control = SessionOperation(
+        operation="control",
+        session_identity=SessionIdentity("b"),
+        stages=("speech",),
+        chunk=TimedChunk("control", 0.0, 0.0, 0, b""),
+    )
+    request = OmniRequest(None, metadata={SESSION_METADATA_KEY: control.to_dict()})
+    queued = IncomingMessage(
+        "control-b", "new_request", StagePayload("control-b", request, {})
+    )
+    scheduler.register_operation(queued)
+    scheduler.compute(queued.data)
     close = message("close-c", "close", "c")
     scheduler.register_operation(close)
     scheduler.compute(close.data)

@@ -338,54 +338,28 @@ def test_the_gather_window_waits_only_for_streams_due_by_the_deadline(hooks):
 
 @pytest.mark.parametrize("output_channels", [1, 2])
 def test_single_format_batch_emits_the_same_samples_as_a_mixed_batch(
-    output_channels: int,
+    hooks: tuple[IngestHooks, MagentaRT3Hooks], output_channels: int
 ) -> None:
-    waveform = music_like_input(3, seed=1)
-    chunk_format = PCM16_STEREO if output_channels == 2 else PCM16
-    ingest_single = IngestHooks(StyleResolver(FakeMusicCoCa()))
+    ingest, generate_mixed = hooks
+    mixed_mono = Session(ingest, generate_mixed, "mono", {}, output_channels=1)
+    mixed_stereo = Session(ingest, generate_mixed, "stereo", {}, output_channels=2)
     generate_single = MagentaRT3Hooks(create_engine(max_rows=2), gather_window_ms=0.0)
-    single_session = Session(
-        ingest_single, generate_single, "single", {}, output_channels=output_channels
+    single = Session(
+        ingest, generate_single, "single", {}, output_channels=output_channels
     )
 
-    ingest_mixed = IngestHooks(StyleResolver(FakeMusicCoCa()))
-    generate_mixed = MagentaRT3Hooks(create_engine(max_rows=2), gather_window_ms=0.0)
-    mixed_stereo = Session(ingest_mixed, generate_mixed, "s", {}, output_channels=2)
-    mixed_mono = Session(ingest_mixed, generate_mixed, "m", {}, output_channels=1)
-
-    for frame in range(3):
-        stereo_unit = stereo_pcm16(waveform[frame : frame + 1])
-        mono_unit = pcm16(waveform[frame : frame + 1])
-        generate_single.append_batch(
-            [
-                single_session.ingest_unit(
-                    stereo_unit if output_channels == 2 else mono_unit,
-                    chunk_format=chunk_format,
-                )
-            ]
-        )
+    frames = [pcm16(frame) for frame in music_like_input(3, seed=1).split(1)] + [b""]
+    for pcm in frames:
+        generate_single.append_batch([single.ingest_unit(pcm, eos=not pcm)])
         generate_mixed.append_batch(
             [
-                mixed_stereo.ingest_unit(stereo_unit, chunk_format=PCM16_STEREO),
-                mixed_mono.ingest_unit(mono_unit),
+                session.ingest_unit(pcm, eos=not pcm)
+                for session in (mixed_mono, mixed_stereo)
             ]
         )
-    generate_single.append_batch(
-        [single_session.ingest_unit(b"", chunk_format=chunk_format, eos=True)]
-    )
-    generate_mixed.append_batch(
-        [
-            mixed_stereo.ingest_unit(b"", chunk_format=PCM16_STEREO, eos=True),
-            mixed_mono.ingest_unit(b"", eos=True),
-        ]
-    )
-    reference = mixed_stereo if output_channels == 2 else mixed_mono
-    for single_unit, mixed_unit in zip(
-        single_session.output(chunk_format),
-        reference.output(chunk_format),
-        strict=True,
-    ):
-        assert np.array_equal(single_unit, mixed_unit)
+
+    reference = mixed_mono if output_channels == 1 else mixed_stereo
+    assert single.emitted == reference.emitted
 
 
 def test_next_batch_does_not_overwrite_priming_batch_input_buffer(

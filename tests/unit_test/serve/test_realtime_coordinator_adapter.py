@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 from collections.abc import Iterable
 from unittest.mock import AsyncMock, Mock
@@ -29,7 +30,7 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TurnFailure,
 )
-from sglang_omni.serve.realtime.output_buffer import output_event_size_bytes
+from sglang_omni.serve.realtime.output_buffer import ENVELOPE_BYTES
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import OutputBudgetError, RuntimeLimits, Unit
 from tests.unit_test.fixtures.session_client import FakeSessionClient
@@ -339,101 +340,61 @@ async def test_coordinator_failure_without_pending_unit_fails_the_session_withou
 
 
 @pytest.mark.asyncio
-async def test_audio_delta_budget_uses_wire_size_not_repr_escaping() -> None:
-    """Binary PCM bytes count as base64 wire bytes plus envelope, not Python repr escaping."""
-    pcm = b"\x00" * 7680
-    expected = AudioDelta("resp", "item", pcm)
-    exact_budget = output_event_size_bytes(expected)
-    assert exact_budget < len(repr(expected).encode())
-
-    def convert_audio(output: OutputChunk) -> Iterable[OutputEvent]:
-        if isinstance(output.payload, bytes):
-            return [AudioDelta("resp", "item", output.payload)]
-        else:
-            return []
-
-    coordinator = SessionCoordinator([pcm])
-    sink = RecordingSink()
-    adapter = CoordinatorAdapter(
-        Client(coordinator),
-        request_builder=build_request,
-        output_converter=convert_audio,
-        input_sample_rate_hz=SAMPLE_RATE,
-        atomic_consumption=True,
-        limits=SessionLimits(max_output_bytes=exact_budget),
+@pytest.mark.parametrize(
+    "defer_output_conversion", [False, True], ids=["native", "deferred"]
+)
+@pytest.mark.parametrize("within_budget", [True, False], ids=["fits", "over-budget"])
+async def test_audio_output_budget(
+    defer_output_conversion: bool, within_budget: bool
+) -> None:
+    """Budget audio without counting repr escapes or rejecting structured payloads."""
+    pcm = bytes(1024)
+    payload = (
+        {"pcm": pcm, "text": "", "end_of_turn": False}
+        if defer_output_conversion
+        else pcm
     )
-    await adapter.open("sess_1", SESSION_CONFIG, sink)
-    unit = build_unit(0)
-    await adapter.process(unit)
-    await adapter.close()
-    assert sink.published == [(expected, unit)]
-
-    tight_coordinator = SessionCoordinator([pcm])
-    tight_sink = RecordingSink()
-    tight_adapter = CoordinatorAdapter(
-        Client(tight_coordinator),
-        request_builder=build_request,
-        output_converter=convert_audio,
-        input_sample_rate_hz=SAMPLE_RATE,
-        atomic_consumption=True,
-        limits=SessionLimits(max_output_bytes=exact_budget - 1),
-    )
-    await tight_adapter.open("sess_2", SESSION_CONFIG, tight_sink)
-    with pytest.raises(OutputBudgetError, match="output budget"):
-        await tight_adapter.process(build_unit(0))
-    await tight_adapter.close()
-    assert tight_sink.published == []
-
-
-@pytest.mark.asyncio
-async def test_deferred_conversion_sizes_dict_payloads_with_wire_size() -> None:
-    """Deferred conversion sizes chunk dicts with msgpack wire_size rather than repr escaping."""
-    pcm = b"\x00" * 1024
-    voice_payload: dict[str, object] = {"pcm": pcm, "text": "", "end_of_turn": False}
+    coordinator = SessionCoordinator([payload])
     expected = AudioDelta("resp", "item", pcm)
-    pass_budget = output_event_size_bytes(expected)
-    assert pass_budget < len(repr(voice_payload).encode())
-    converted_chunks: list[OutputChunk] = []
+    event_bytes = len(base64.b64encode(pcm)) + ENVELOPE_BYTES
+    if within_budget:
+        budget_bytes = event_bytes
+    elif defer_output_conversion:
+        chunk = OutputChunk(coordinator.identity, 0, 0, "text", 0, 0, payload)
+        budget_bytes = wire_size(chunk.to_dict()) - 1
+    else:
+        budget_bytes = event_bytes - 1
 
-    def convert_voice(output: OutputChunk) -> Iterable[OutputEvent]:
-        converted_chunks.append(output)
-        assert isinstance(output.payload, dict)
-        audio = output.payload["pcm"]
+    def convert_audio(output: OutputChunk) -> list[AudioDelta]:
+        audio = (
+            output.payload["pcm"]
+            if isinstance(output.payload, dict)
+            else output.payload
+        )
         assert isinstance(audio, bytes)
         return [AudioDelta("resp", "item", audio)]
 
-    coordinator = SessionCoordinator([voice_payload])
+    converter = Mock(side_effect=convert_audio)
     sink = RecordingSink()
     adapter = CoordinatorAdapter(
         Client(coordinator),
         request_builder=build_request,
-        output_converter=convert_voice,
+        output_converter=converter,
         atomic_consumption=True,
-        defer_output_conversion=True,
-        limits=SessionLimits(max_output_bytes=pass_budget),
+        defer_output_conversion=defer_output_conversion,
+        limits=SessionLimits(max_output_bytes=budget_bytes),
     )
     await adapter.open("sess_1", SESSION_CONFIG, sink)
     unit = build_unit(0)
-    await adapter.process(unit)
-    await adapter.close()
-    assert sink.published == [(expected, unit)]
-    assert len(converted_chunks) == 1
+    try:
+        if within_budget:
+            await adapter.process(unit)
+            assert sink.published == [(expected, unit)]
+        else:
+            with pytest.raises(OutputBudgetError, match="output budget"):
+                await adapter.process(unit)
+            assert sink.published == []
+    finally:
+        await adapter.close()
 
-    deferred_wire_bytes = wire_size(converted_chunks[0].to_dict())
-    assert deferred_wire_bytes < pass_budget
-    tight_coordinator = SessionCoordinator([voice_payload])
-    tight_sink = RecordingSink()
-    tight_adapter = CoordinatorAdapter(
-        Client(tight_coordinator),
-        request_builder=build_request,
-        output_converter=convert_voice,
-        atomic_consumption=True,
-        defer_output_conversion=True,
-        limits=SessionLimits(max_output_bytes=deferred_wire_bytes - 1),
-    )
-    await tight_adapter.open("sess_2", SESSION_CONFIG, tight_sink)
-    with pytest.raises(OutputBudgetError, match="output budget"):
-        await tight_adapter.process(build_unit(0))
-    await tight_adapter.close()
-    assert tight_sink.published == []
-    assert len(converted_chunks) == 1
+    assert converter.call_count == int(within_budget or not defer_output_conversion)
