@@ -455,14 +455,16 @@ def p50_ms(latencies_ms: list[float]) -> float:
 
 
 class _RecordingClient:
-    """Thin AsyncClient wrapper that records the latest Chat Completions JSON reply."""
+    """Track whether the server answered each case, even when the reply has no usable JSON."""
 
     def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
+        self.received_response = False
         self.last_reply: dict | None = None
 
     async def post(self, *args, **kwargs) -> httpx.Response:
         response = await self._client.post(*args, **kwargs)
+        self.received_response = True
         try:
             self.last_reply = response.json()
         except ValueError:
@@ -532,6 +534,7 @@ async def run_set(
                     raise AssertionError(
                         f"Case in {mode!r} hits router.instant(): {case.text!r}"
                     )
+                recording_client.received_response = False
                 recording_client.last_reply = None
                 started = time.perf_counter()
                 try:
@@ -554,7 +557,7 @@ async def run_set(
                     lines.append(f"  [ERROR] {case.text}  ->  {reason}")
                     break
                 except ValueError as error:
-                    if recording_client.last_reply is None or route_fn is not None:
+                    if not recording_client.received_response or route_fn is not None:
                         raise
                     else:
                         route = {"error": str(error)}
