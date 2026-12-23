@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import aclosing
 
 import anthropic
@@ -16,12 +17,17 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.click_review import ClickReview
-from gateway.executor.options import NOTES, STYLE
+from gateway.executor.options import DESKTOP, NOTES, STYLE
+from gateway.executor.page_scripts import OFFERS_JS
 from gateway.executor.prefill import DRAFT
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
+    DRAW_LINE_HELP,
+    DRAW_PROMPT,
     GRID_COORDS,
+    HOLD_WORDS,
     MAX_LINES,
+    MOUSE_HOLD_HELP,
     NO_ACTION_NOTE,
     SYSTEM_PROMPT,
     pixel_coords_sentence,
@@ -40,6 +46,7 @@ from gateway.executor.requests import (
     with_reasoning,
 )
 from gateway.tool_calls import ToolCall, ToolCallDelta
+from playwright.async_api import Error as PlaywrightError
 
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
@@ -56,6 +63,9 @@ def pixel_to_grid(value: int, span: int) -> int:
         return max(1001, round(value * 1000 / span))
     else:
         return round(value * 1000 / span)
+
+
+SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
 
 
 class ModelCalls:
@@ -82,18 +92,18 @@ class ModelCalls:
         return uses_pixel_coordinates(self.model)
 
     def line_system_prompt(self) -> str:
+        prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
+        prompt += self.hold_help
         if not self.pixel_coordinates:
-            return SYSTEM_PROMPT
+            return prompt
         elif self.model.startswith("claude-"):
             # Note (Jiaxin Deng): Claude places clicks far better in pixels than on a normalized grid.
-            return SYSTEM_PROMPT.replace(
+            return prompt.replace(
                 GRID_COORDS,
                 f"X and Y are pixel coordinates in the {self.image_size[0]}x{self.image_size[1]} screenshot.",
             )
         else:
-            return SYSTEM_PROMPT.replace(
-                GRID_COORDS, pixel_coords_sentence(self.image_size)
-            )
+            return prompt.replace(GRID_COORDS, pixel_coords_sentence(self.image_size))
 
     def tool_line(self, action: dict, call: dict | str) -> str:
         """Format a tool action for history in the same coordinate space the model emitted."""
@@ -417,6 +427,25 @@ class ModelCalls:
             if answered or self.stopped.is_set():
                 return
 
+    async def offers(self, task: str) -> tuple[str, str]:
+        """The help on draw and on holding the mouse button, each only where the page or the request calls for it."""
+        if DESKTOP:
+            return "", ""
+        try:
+            offered = str(
+                await asyncio.wait_for(
+                    self.page.evaluate(OFFERS_JS, HOLD_WORDS), timeout=0.5
+                )
+            )
+        except (PlaywrightError, asyncio.TimeoutError, IndexError):
+            # An IndexError is the warm-up, which has no page yet.
+            return "", ""
+        holds = "hold" in offered or re.search(HOLD_WORDS, task, re.IGNORECASE)
+        return (
+            DRAW_LINE_HELP if "draw" in offered else "",
+            MOUSE_HOLD_HELP if holds else "",
+        )
+
     async def step_text(self, task: str, history: list[str]) -> str:
         controls = "".join(
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
@@ -432,6 +461,7 @@ class ModelCalls:
                 f"NOT NOTED: you left {titles} without a note. If the request needs facts from there, go back and note them "
                 "in the same reply as the action that leaves it again\n"
             )
+        self.draw_help, self.hold_help = await self.offers(task)
         return (
             f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
@@ -450,14 +480,16 @@ class ModelCalls:
         client: httpx.AsyncClient,
         image: LineImages,
         text: str,
+        system: str = "",
+        max_tokens: int = LINE_MAX_TOKENS,
     ):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
+        system = system or self.line_system_prompt()
         if self.model.startswith("claude-"):
             assert isinstance(image, str)
-            system = self.line_system_prompt()
             params = dict(
                 model=self.model,
-                max_tokens=LINE_MAX_TOKENS,
+                max_tokens=max_tokens,
                 system=system,
                 messages=[
                     {
@@ -497,9 +529,7 @@ class ModelCalls:
                     if started or attempt == 2:
                         raise
                     await asyncio.sleep(0.5)
-        body = self.request(
-            line_body(self.model, image, text, self.line_system_prompt())
-        )
+        body = self.request(line_body(self.model, image, text, system, max_tokens))
         if DRAFT and self.prefill:
             draft = self.prefill.take(body)
             self.used_draft = bool(draft)
@@ -518,6 +548,22 @@ class ModelCalls:
             async for raw in reply.aiter_lines():
                 for content in self.read_chunk(raw):
                     yield content
+
+    async def drawing_path(
+        self, client: httpx.AsyncClient, task: str, what: str
+    ) -> str:
+        """Asks for a drawing as an SVG path, on the screen as it is now; empty when the reply has none."""
+        image = data_url(await self.screenshot())
+        text = f"Request: {self.clarified_task(task)}\nDraw: {what}"
+        reply = ""
+        async with aclosing(
+            self.deltas(client, image, text, DRAW_PROMPT, max_tokens=1000)
+        ) as deltas:
+            async for delta in deltas:
+                reply += delta
+        # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
+        answer = reply.split("</think>")[-1]
+        return " ".join(SVG_PATH.findall(answer) or SVG_PATH.findall(reply))
 
     def read_chunk(self, raw: str) -> list[str]:
         payload = sse_payload(raw)

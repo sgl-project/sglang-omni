@@ -17,6 +17,7 @@ from gateway.executor.page_scripts import (
     LAYOUT_JS,
     PRESSED_JS,
     SNAP_JS,
+    STROKES_JS,
     SUBMITS,
     TEXT_INPUTS,
 )
@@ -115,7 +116,9 @@ class PageChecks:
         if DESKTOP and (MACOS or not activates):
             return named
         elif (
-            action["action"] not in ("click", "double_click", "drag") and not activates
+            action["action"]
+            not in ("click", "double_click", "drag", "draw", "long_press")
+            and not activates
         ):
             return named
         try:
@@ -179,6 +182,10 @@ class PageChecks:
                         action["to_y"] / 1000 * self.image_size[1],
                     ]
                 )
+            elif action["action"] == "draw":
+                # Note (Jiaxin Deng): a small closed stroke on a button is a click on it, so every stroke is checked.
+                strokes = await self.page.evaluate(STROKES_JS, action["path"])
+                points = [stroke[0] for stroke in strokes] or points
             else:
                 pass
             targets = [

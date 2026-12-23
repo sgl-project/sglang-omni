@@ -136,8 +136,8 @@ class Speech:
                     shot = None
                 if shot and self.speech:
                     screen.head = self.look_head()
-                    for body in screen.bodies(shot):
-                        if not screen.inflight:
+                    for body in await screen.bodies(shot):
+                        if self.speech and not screen.inflight:
                             screen.warm(body)
             await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
 
