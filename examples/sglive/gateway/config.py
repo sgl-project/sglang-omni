@@ -146,7 +146,13 @@ def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
             )
         else:
             groups[group].add_argument(flag, help=text)
-    chosen = vars(parser.parse_args(arguments))
+    parsed, unknown = parser.parse_known_args(arguments)
+    if unknown:
+        # Only the names: the value can be a key.
+        names = [part.split("=")[0] for part in unknown if part.startswith("--")]
+        parser.error(f"unrecognized arguments: {' '.join(names) or 'extra values'}")
+    else:
+        chosen = vars(parsed)
     path = chosen.pop("config", None)
     try:
         return Settings.model_validate((read_file(path) if path else {}) | chosen)

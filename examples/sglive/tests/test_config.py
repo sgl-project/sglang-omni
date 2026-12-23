@@ -48,9 +48,23 @@ def test_a_bad_file_stops_the_start_without_showing_values(
     assert "hunter2" not in capsys.readouterr().err
 
 
-def test_a_shortened_argument_stops_the_start() -> None:
+@pytest.mark.parametrize(
+    ("arguments", "shown"),
+    [
+        (["--max-step", "3"], "--max-step"),
+        (["--executor-api-key", "hunter2"], "--executor-api-key"),
+        (["--executor-api-key=hunter2"], "--executor-api-key"),
+        (["hunter2"], "extra values"),
+    ],
+)
+def test_an_unknown_argument_stops_the_start_without_showing_its_value(
+    capsys: pytest.CaptureFixture[str], arguments: list[str], shown: str
+) -> None:
     with pytest.raises(SystemExit):
-        config.from_command_line(["--max-step", "3"])
+        config.from_command_line(arguments)
+    error = capsys.readouterr().err
+    assert error.endswith(f"unrecognized arguments: {shown}\n")
+    assert "hunter2" not in error
 
 
 @pytest.mark.parametrize(
