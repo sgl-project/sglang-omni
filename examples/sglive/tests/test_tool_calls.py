@@ -1331,7 +1331,14 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.title = AsyncMock(return_value="Google Chrome — New Tab")
 
         async def record_act(
-            fence, action, entry, *, may_act, stopped, expected_hits=None
+            fence,
+            action,
+            entry,
+            *,
+            may_act,
+            stopped,
+            expected_hits=None,
+            expected_text_focus=None,
         ):
             desktop_point = fence.point(action["x"], action["y"])
             dispatched.append((action.copy(), fence.image_point(desktop_point)))
