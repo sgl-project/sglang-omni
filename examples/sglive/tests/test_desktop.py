@@ -3027,8 +3027,13 @@ def run_desktop_replies(
         ("green_text_child", "button", "Green", True),
         ("recreated_green_button", "button", "Green", True),
         ("recreated_green_text", "button", "Green", True),
-        ("static_green_label", "button", "Green", False),
+        ("page_text", "radio", "Vacation policy", True),
+        ("page_image", "radio", "Whiteboard", True),
+        ("unnamed_row_text", "radio", "Vacation policy", True),
+        ("blue_text_child", "button", "Green", False),
+        ("blue_image_child", "button", "Green", False),
         ("green_group", "button", "Green", False),
+        ("green_heading", "button", "Green", False),
         ("blue_button", "button", "Green", False),
         ("call_mom_link", "checkbox", "Call mom", False),
     ],
@@ -3040,14 +3045,30 @@ def test_macos_hit_control_distinguishes_controls_children_and_backgrounds(
     expected_name: str,
     matched: bool,
 ) -> None:
-    """Only the listed control, its descendants, or a live interactive control with the same role and name count as a hit."""
+    """Accept a matching control or page text/image outside any listed control, while rejecting empty space or another control."""
     tree = {
         "web_area": {"AXRole": "AXWebArea", "label": "Green"},
         "green_group": {"AXRole": "AXGroup", "AXParent": "web_area", "label": "Green"},
-        "static_green_label": {
-            "AXRole": "AXStaticText",
+        "green_heading": {
+            "AXRole": "AXHeading",
             "AXParent": "green_group",
             "label": "Green",
+        },
+        "page_text": {
+            "AXRole": "AXStaticText",
+            "AXParent": "green_heading",
+            "label": "",
+        },
+        "page_image": {
+            "AXRole": "AXImage",
+            "AXParent": "green_group",
+            "label": "",
+        },
+        "unnamed_row": {"AXRole": "AXRow", "AXParent": "web_area", "label": ""},
+        "unnamed_row_text": {
+            "AXRole": "AXStaticText",
+            "AXParent": "unnamed_row",
+            "label": "",
         },
         "green_button": {
             "AXRole": "AXButton",
@@ -3070,6 +3091,16 @@ def test_macos_hit_control_distinguishes_controls_children_and_backgrounds(
             "label": "",
         },
         "blue_button": {"AXRole": "AXButton", "AXParent": "web_area", "label": "Blue"},
+        "blue_text_child": {
+            "AXRole": "AXStaticText",
+            "AXParent": "blue_button",
+            "label": "",
+        },
+        "blue_image_child": {
+            "AXRole": "AXImage",
+            "AXParent": "blue_button",
+            "label": "",
+        },
         "call_mom_link": {
             "AXRole": "AXLink",
             "AXParent": "web_area",
@@ -3088,7 +3119,11 @@ def test_macos_hit_control_distinguishes_controls_children_and_backgrounds(
             role=expected_role,
             name=expected_name,
             rect=(0, 0, 10, 10),
-            element="green_button" if expected_name == "Green" else "call_mom_checkbox",
+            element=(
+                "green_button"
+                if expected_name == "Green"
+                else f"{expected_name.lower().replace(' ', '_')}_control"
+            ),
             state="",
         )
     ]

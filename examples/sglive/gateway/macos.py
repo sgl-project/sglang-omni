@@ -61,6 +61,8 @@ CHROMIUM_PREFIXES = (
 PAGE_WAIT_S = 3
 # Long enough for the gateway to read a stop that is already in its socket.
 READ_STOP_S = 0.001
+# Unlisted page text, images, and canvases outside any listed control.
+CONTENT_HIT_ROLES = ("AXStaticText", "AXImage")
 
 
 @dataclass(frozen=True)
@@ -563,7 +565,7 @@ class DesktopPage:
         hit: tuple[AX.AXUIElementRef, str] | None,
         controls: Sequence[ax.Control],
     ) -> bool:
-        """Whether hit landed on one of controls or a live interactive control with the same role and name."""
+        """Whether hit landed on one of controls, a matching live control, or page text/image outside any control."""
         if hit is None or self.is_page(hit):
             return False
         else:
@@ -578,17 +580,20 @@ class DesktopPage:
             expected = {
                 (control["role"], control["name"].casefold()) for control in controls
             }
+            hit_role = ax.attribute(element, "AXRole")
             current = element
             for _ in range(ax.MAX_DEPTH):
                 role = ax.attribute(current, "AXRole")
-                if role in ax.ROLES:
+                if role in ax.ROLES and (
+                    role in ax.PRESSED_ROLES or bool(ax.label(current))
+                ):
                     return (ax.ROLES[role], ax.label(current).casefold()) in expected
                 elif role in ax.PAGE_ROLES:
-                    return False
+                    return hit_role in CONTENT_HIT_ROLES
                 else:
                     current = ax.attribute(current, "AXParent")
                     if current is None:
-                        return False
+                        return hit_role in CONTENT_HIT_ROLES
                     else:
                         pass
             return False
