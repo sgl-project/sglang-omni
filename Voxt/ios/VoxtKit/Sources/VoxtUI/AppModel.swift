@@ -75,6 +75,15 @@ public final class AppModel: ObservableObject {
         }
         didSet {
             guard settings != oldValue else { return }
+            snapshot.current = settings
+            if settings.speech.engine != oldValue.speech.engine {
+                wantsLocal = false  // an engine chosen, or the switch made: nothing waits to switch any more
+                if settings.speech.engine != .local, downloader?.wasStarted == true, !modelsInstalled {
+                    // another engine chosen while the local models download: their choice; the pause keeps it across a relaunch
+                    downloader?.pause()
+                }
+            }
+            if settings.speech != oldValue.speech { LocalEngines.preload(preparedSpeech, busy: dictating) }
             if settings.general.language != oldValue.general.language {
                 try? channel?.setLanguage(settings.general.language)
                 let chinese = showsChinese
@@ -325,9 +334,34 @@ public final class AppModel: ObservableObject {
     private let updateHintStore: AppUpdateHintStore?
     let takes: TakeStore
     /// The session that retries takes from History.
-    private let retrying: VoiceSession
+    let retrying: VoiceSession
     private var pendingSave: Task<Void, Never>?
     private let saveDelay: Duration
+
+    /// What the local models can do now, as their loader last said (LocalEngines.readiness).
+    @Published public private(set) var localReadiness = LocalEngines.readiness
+    /// P0 UI: the in-app download of the local models, as its downloader last said; nil when this build has none.
+    @Published public internal(set) var download: DownloadState?
+    var downloader: ModelDownloader?
+    /// The download's version is in Models already: listed, and each file there with its size (read at launch and on a retry).
+    var modelsInstalled = false
+    var models: URL?
+    /// The user asked for the local models and chose no other engine since: the engine they use stays until the local
+    /// ASR is ready, then becomes .local (switchWhenReady). Saved with the download's settings: a relaunch goes on
+    /// waiting only for this choice, never because an earlier download is on disk.
+    /// The user tapped Done on the card's ready state (this run only).
+    @Published var setupAcknowledged = false
+    @Published var wantsLocal = false {
+        didSet { if wantsLocal != oldValue { downloader?.switchWhenReady(wantsLocal) } }
+    }
+    /// The speech settings the local models load for: the user's, with engine .local while they wait for them.
+    var preparedSpeech: AppSettings.Speech {
+        var s = settings.speech
+        if wantsLocal { s.engine = .local }
+        return s
+    }
+    /// The settings for LocalSwitchCore, which answers off the main actor.
+    private let snapshot: SettingsSnapshot
 
     public init(core: CoreService, keys: KeyStore, recorder: AudioRecorder & MicrophoneHolder, directory: URL,
                 saveDelay: Duration = .milliseconds(500), channel: DictationChannel? = nil,
@@ -408,6 +442,11 @@ public final class AppModel: ObservableObject {
             _ = try? settingsStore.save(loaded)
         }
         settings = loaded
+        let snapshot = SettingsSnapshot(loaded)
+        self.snapshot = snapshot
+        // Dictation runs on the local models only while the settings choose them (engine .local).
+        let routed: CoreService = (wiredCore as? CoreService & LocalProcessing)
+            .map { LocalSwitchCore(base: $0, settings: { snapshot.current }) } ?? core
         let existingKey = keys.key(KeyAccount.languageModel(loaded.languageModel.preset)) ?? ""
         if syncOn && !existingKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             restoredCloud = true
@@ -423,7 +462,7 @@ public final class AppModel: ObservableObject {
         )
         featureOnboarding = FeatureOnboardingState.load(from: defaults)
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
-        var env = SessionEnvironment(core: wiredCore, recorder: recorder, keys: keys, history: historyStore,
+        var env = SessionEnvironment(core: routed, recorder: recorder, keys: keys, history: historyStore,
                                      speech: SessionEnvironment.speechEngine(core: wiredCore, scratch: scratch),
                                      microphoneAllowed: microphoneAllowed)
         env.takes = takes
@@ -494,6 +533,14 @@ public final class AppModel: ObservableObject {
                 self.channel?.setMainAppRecording(recordingActive)
             }
             .store(in: &liveActivityCancellables)
+        LocalEngines.dictating = { [weak self] in self?.dictating ?? false }
+        // the latest state, read on the main actor: hops from several loader threads may arrive out of order
+        LocalEngines.readinessChanged = { [weak self] _ in
+            Task { @MainActor in
+                self?.localReadiness = LocalEngines.readiness
+                self?.switchWhenReady()
+            }
+        }
         dictation?.onLearnedTerms = { [weak self] items in
             self?.ingestLearnedTerms(items)
         }
@@ -541,6 +588,7 @@ public final class AppModel: ObservableObject {
             DiagnosticsLog.shared.record(.app, "app.memory_warning")
             Task { @MainActor [weak self] in
                 self?.aneModelManager.unloadWeightsNow()
+                self?.memoryWarning()
             }
         }
         #endif
@@ -3530,6 +3578,8 @@ public final class AppModel: ObservableObject {
             }
         case .localANE:
             return L("Qwen3-ASR 1.7B (ANE)")
+        case .local:
+            return L("Voxt on this iPhone")
         case .remote:
             let activeLabel = settings.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             if !activeLabel.isEmpty { return activeLabel }

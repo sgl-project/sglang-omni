@@ -128,6 +128,33 @@ import Testing
         #expect(other.state == .failed(.microphoneDenied))
     }
 
+    /// APP-04: when a call or another app holds the microphone, the session says so instead of a raw OSStatus.
+    @Test func aMicrophoneTakenByAnotherAppSaysSo() async {
+        for code in [561_017_449, 560_557_684] {
+            let h = Harness()
+            h.recorder.startError = NSError(domain: NSOSStatusErrorDomain, code: code)
+            let session = h.session(.transcribe)
+            await session.start()
+            #expect(session.state == .failed(.microphoneInUse))
+        }
+        let h = Harness()
+        h.recorder.startError = NSError(domain: NSOSStatusErrorDomain, code: -50)
+        let session = h.session(.transcribe)
+        await session.start()
+        #expect(session.state == .failed(.microphoneUnavailable), "AU2: any other error asks for a retry; the system's words go to diagnostics")
+    }
+
+    /// H3: during a call the system often fails the microphone with a generic error, or loses it with none; that is the
+    /// call holding it, not a retry case.
+    @Test func aCallInProgressIsTheReasonTheMicrophoneFails() {
+        let generic = NSError(domain: NSOSStatusErrorDomain, code: -50)
+        #expect(VoiceSession.microphoneTaken(generic, inCall: true))
+        #expect(!VoiceSession.microphoneTaken(generic, inCall: false))
+        #expect(VoiceSession.microphoneTaken(nil, inCall: true))
+        #expect(!VoiceSession.microphoneTaken(nil, inCall: false))
+        #expect(VoiceSession.microphoneTaken(NSError(domain: NSOSStatusErrorDomain, code: 561_017_449), inCall: false))
+    }
+
     @Test func aSlowStartIgnoresASecondTapAndHonoursACancel() async {
         let h = Harness()
         h.recorder.holds = true

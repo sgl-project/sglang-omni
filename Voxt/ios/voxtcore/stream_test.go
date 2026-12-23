@@ -264,7 +264,7 @@ func TestShortTranscribeDisablesThinkingForLowLatency(t *testing.T) {
 		MainLanguage: "en",
 		Feature:      Feature{Cleanup: true},
 	}
-	res, err := transcribe(context.Background(), backend, nil, req)
+	res, err := transcribe(context.Background(), backend, nil, req, false)
 	if err != nil {
 		t.Fatalf("transcribe failed: %v", err)
 	}
@@ -288,7 +288,7 @@ func TestTranscribeUsesChinesePromptWhenSpeechIsPredominantlyChinese(t *testing.
 		MainLanguage: "en",
 		Feature:      Feature{Cleanup: true, Structure: true},
 	}
-	res, err := transcribe(context.Background(), backend, nil, req)
+	res, err := transcribe(context.Background(), backend, nil, req, false)
 	if err != nil {
 		t.Fatalf("transcribe failed: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestTranscribeStructureInjectsNaturalParagraphingGuidanceChineseAndEnglish(
 			Text:         text,
 			MainLanguage: mainLang,
 			Feature:      Feature{Cleanup: true, Structure: structure, Prompt: userRules},
-		})
+		}, false)
 		if err != nil {
 			t.Fatalf("transcribe failed: %v", err)
 		}
@@ -368,7 +368,7 @@ func TestTranscribeStructureSystemPromptIsCacheStableAcrossInputs(t *testing.T) 
 			Text:         sample,
 			MainLanguage: "zh",
 			Feature:      Feature{Cleanup: true, Structure: true},
-		})
+		}, false)
 		if err != nil {
 			t.Fatalf("transcribe failed: %v", err)
 		}

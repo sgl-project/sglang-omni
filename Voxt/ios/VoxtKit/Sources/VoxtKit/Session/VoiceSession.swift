@@ -2,6 +2,9 @@ import Combine
 import Foundation
 import KotoSessionKit
 import VoxtBridge
+#if os(iOS) && canImport(CallKit)
+import CallKit
+#endif
 #if os(iOS)
 import AVFoundation
 import UIKit
@@ -95,6 +98,12 @@ private final class TakeSpooler: @unchecked Sendable {
 public enum SessionProblem: Codable, Equatable, Sendable {
     case microphoneDenied
     case microphoneBusy
+    /// APP-04: another app holds the microphone (a call, a recording app); the system refused to share it.
+    case microphoneInUse
+    /// AU2: the microphone did not start (a format or engine error); a tap tries again. The system's error goes to diagnostics only.
+    case microphoneUnavailable
+    /// AU2: the microphone can only open again with Voxt on screen (a keyboard retry failed in the background).
+    case microphoneNeedsApp
     case speechNotAuthorized
     case noSpeech
     /// The device cannot recognise this language offline (its locale).
@@ -112,6 +121,10 @@ public enum SessionProblem: Codable, Equatable, Sendable {
     case emptyAnswer
     case noSource
     case other(String)
+    /// The local models cannot load, and what to do about it (the raw reason is in the trace).
+    case localModels(PackageProblem)
+    /// H4: a warning beside a local result: why it is not the full clean-up.
+    case cleanupSkipped(CleanupSkip)
 }
 
 /// A session's state, as the voice screen shows it.
@@ -283,6 +296,8 @@ public struct SessionEnvironment: Sendable {
                 }
             case .localANE:
                 return makeANEEngine()
+            case .local:
+                return LocalEngines.speech(settings.speech)
             case .remote:
                 let canonicalPreset = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
                 return RemoteSpeechEngine(core: core, preset: canonicalPreset, endpoint: settings.speech.endpoint,
@@ -324,6 +339,8 @@ public struct SessionEnvironment: Sendable {
 public final class VoiceSession: ObservableObject {
     @Published public private(set) var state = SessionState.idle {
         didSet {
+            // M2: a memory warning held back during the take lets go of the models once it ends, on every path.
+            if Self.busy(oldValue) && !isBusy { LocalEngines.takeEnded() }
             let awake = (state == .recording || state == .recognizing || state == .composing)
             if awake != screenAwakeActive {
                 screenAwakeActive = awake
@@ -365,6 +382,8 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var title = ""
     @Published public private(set) var warning = ""
     @Published public private(set) var warningField = ""
+    /// MEAS-05: the last result's local outcome (source and clean-up times); nil off the local path.
+    public private(set) var local: LocalOutcome?
     @Published public private(set) var turns: [CoreTurn] = []
     @Published public var feature: Feature
     /// The text Translate or Rewrite works on when it is typed or pasted.
@@ -616,7 +635,9 @@ public final class VoiceSession: ObservableObject {
         self.settings = settings
     }
 
-    public var isBusy: Bool {
+    public var isBusy: Bool { Self.busy(state) }
+
+    private static func busy(_ state: SessionState) -> Bool {
         switch state {
         case .starting, .recording, .paused, .recognizing, .composing: return true
         default: return false
@@ -753,9 +774,25 @@ public final class VoiceSession: ObservableObject {
             case .busy:
                 state = .failed(.microphoneBusy)
             default:
-                state = .failed(.other(error.localizedDescription))
+                state = .failed(Self.microphoneTaken(error) ? .microphoneInUse : .microphoneUnavailable)
             }
         }
+    }
+
+    /// APP-04: the audio session refused because another app has the microphone: insufficient priority ('!pri',
+    /// 561017449) or cannot interrupt others ('!int', 560557684). H3: or any failure, or a loss with no error, while a
+    /// phone or VoIP call is in progress: the system then often reports a generic engine error instead.
+    nonisolated static func microphoneTaken(_ error: Error?, inCall: Bool = callInProgress()) -> Bool {
+        guard let e = error.map({ $0 as NSError }) else { return inCall }
+        return inCall || e.domain == NSOSStatusErrorDomain && [561_017_449, 560_557_684].contains(e.code)
+    }
+
+    nonisolated static func callInProgress() -> Bool {
+        #if os(iOS) && canImport(CallKit)
+        CXCallObserver().calls.contains { !$0.hasEnded }
+        #else
+        false
+        #endif
     }
 
     /// Pauses an active recording without discarding audio, preserving captured samples
@@ -1572,6 +1609,7 @@ public final class VoiceSession: ObservableObject {
     /// Why the result was kept as recognised (the language model's step
     /// was skipped), nil when it was not.
     public var warningProblem: SessionProblem? {
+        if let skip = local?.skip { return .cleanupSkipped(skip) }  // the core's warning is raw ("piece 1 of 1 …")
         if !warningField.isEmpty {
             return .missing(warningField)
         }
@@ -1620,6 +1658,7 @@ public final class VoiceSession: ObservableObject {
         title = ""
         warning = ""
         warningField = ""
+        local = nil
         if !keepTurns {
             turns = []
         }
@@ -2090,7 +2129,7 @@ public final class VoiceSession: ObservableObject {
                     env.diagnostics.record(.headstart, "headstart.miss", fields: ["speech": text])
                 }
                 speculative?.cancelAll()
-                answer = try await env.core.process(request)
+                answer = try await LocalSwitchCore.$speech.withValue(settings.speech) { try await env.core.process(request) }
             }
             guard !Task.isCancelled else { return }
             if let rotated = answer.rotatedKey, !rotated.isEmpty {
@@ -2160,6 +2199,7 @@ public final class VoiceSession: ObservableObject {
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
             warningField = answer.degraded == true ? (answer.warningField ?? "") : ""
+            local = answer.local
 
             if shouldAutoSummarize || speakerCount >= 2 || !notesSnapshot.isEmpty {
                 meetingSummary = KotoMeetingSummary(
@@ -2236,7 +2276,7 @@ public final class VoiceSession: ObservableObject {
     private func keep(speech text: String, request: ProcessRequest, audioID: UUID? = nil, metrics: HistoryPerformanceMetrics? = nil, meeting: KotoMeetingSummary? = nil) -> Bool {
         let durationSeconds = latestRecordingSeconds ?? max(0, Date().timeIntervalSince(started))
         let entry = HistoryEntry(feature: feature, speech: text, source: feature == .transcribe ? "" : (request.typed == true || feature == .rewrite ? request.text : ""),
-                                 result: result, title: title, warning: warning, seconds: durationSeconds, audioID: audioID,
+                                 result: result, title: title, warning: warning, cleanupSkip: local?.skip, seconds: durationSeconds, audioID: audioID,
                                  noiseFloorDB: latestNoiseFloorDB, speechLevelDB: latestSpeechLevelDB, metrics: metrics, meeting: meeting)
         do {
             try env.history.add(entry)
@@ -2666,11 +2706,13 @@ public final class VoiceSession: ObservableObject {
         case SpeechError.unavailable(let locale): return .speech(locale)
         case let e as CoreError where e.code == CoreError.config: return .speechConfig(e.message)
         case let e as CoreError: return .speech(e.message)
+        case LocalEngineError.unavailable(let why): return .localModels(PackageProblem(why))
         default: return .speech(error.localizedDescription)
         }
     }
 
     nonisolated static func problem(core error: Error) -> SessionProblem {
+        if case LocalEngineError.unavailable(let why) = error { return .localModels(PackageProblem(why)) }
         guard let e = error as? CoreError else {
             return .other(error.localizedDescription)
         }
