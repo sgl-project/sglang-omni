@@ -34,7 +34,8 @@ func TestPromptTail(t *testing.T) {
 		{"twice, after a sentence with a dot in it", echoPrompt, "We use v2.2 now. " + twice, false, "We use v2.2 now."},
 		{"until the budget ended it", echoPrompt, twice + " Speaker is a softw", true, ""},
 		{"a part of a word when the budget did not end it", echoPrompt, twice + " Speaker is a softw", false, twice + " Speaker is a softw"},
-		{"a short context, whole", "Voxt notes", "Voxt notes.", false, ""},
+		{"a short context, whole", "Voxt notes", "Voxt notes.", false, "Voxt notes."},
+		{"a one-word context", "Voxt", "Voxt.", false, "Voxt."},
 		{"Chinese, in the other script", chinese, "说话人是软件工程师，正在讨论 SGLang Omni、Voxt 和 Apple Silicon 上的 MLX 推理。", false, ""},
 		{"Chinese, its second half", chinese, "SGLang Omni、Voxt 和 Apple Silicon 上的 MLX 推理。\n", false, ""},
 		{"four of its words", echoPrompt, "SGLang, Voxt, and MLX.", false, "SGLang, Voxt, and MLX."},
@@ -83,6 +84,16 @@ func TestSaidToo(t *testing.T) {
 	}
 	if names := echoWords("SGLang, Voxt, MLX."); !saidToo(names, "S. G. Lang, Vox, M. L. X.", "") {
 		t.Error("names spelled apart count as said")
+	}
+	if first := echoWords("I work on LLM serving."); !saidToo(first, "Work on LLM serving.", "") {
+		t.Error("a misheard single-letter first word does not match inside a later word and hide the rest")
+	}
+	prefix := "We discussed SGLang Omni Voxt and Apple Silicon MLX inference."
+	if suffix := echoWords("and Apple Silicon MLX inference."); saidToo(suffix, prefix, prefix) {
+		t.Error("when plain equals kept, kept's own tail does not corroborate an invented suffix")
+	}
+	if tail := echoWords("and Apple Silicon MLX inference."); !saidToo(tail, "We talked about in France. And Apple Silicon MLX inference.", "We talked about inference.") {
+		t.Error("an unmatched word in kept does not jump across the next sentence to consume it")
 	}
 }
 
@@ -177,6 +188,93 @@ func TestFinalPromptEcho(t *testing.T) {
 		r := transcribeWith(t, omnitest.Opts{Text: echoWritten, FailAt: 2}, true, speech)
 		if r.text != echoWritten || len(r.finals) != 2 {
 			t.Errorf("%q, %d Final requests, want the text kept: there is no evidence against it", r.text, len(r.finals))
+		}
+	})
+	t.Run("short context under five words is skipped", func(t *testing.T) {
+		f := newFake(t, omnitest.Opts{Text: "Voxt.", NoPromptText: "Walks."}, nil)
+		a := qwenWithVAD(t, f)
+		res, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: sound, Format: "pcm", SampleRate: sampleRate, Lang: "en", Prompt: "Voxt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Text != "Voxt." || len(f.records("final")) != 1 || len(f.records("vad-timestamps")) != 1 {
+			t.Errorf("%q, %d Final requests, %d VAD requests, want short context kept without checking", res.Text, len(f.records("final")), len(f.records("vad-timestamps")))
+		}
+	})
+	t.Run("short spoken context sentence before echoed context", func(t *testing.T) {
+		r := transcribeWith(t, omnitest.Opts{Text: "SGLang Omni. " + echoPrompt, NoPromptText: "SGLang Omni."}, true, speech)
+		if r.text != "SGLang Omni." || len(r.finals) != 2 {
+			t.Errorf("%q, %d Final requests, want the spoken sentence kept and the echo dropped", r.text, len(r.finals))
+		}
+	})
+	t.Run("spoken context repeated by model keeps confirmed copy", func(t *testing.T) {
+		repeated := strings.Join([]string{echoPrompt, echoPrompt, echoPrompt, echoPrompt, echoPrompt}, " ")
+		r := transcribeWith(t, omnitest.Opts{Text: repeated, NoPromptText: echoPrompt}, true, speech)
+		if r.text != echoPrompt || len(r.finals) != 2 {
+			t.Errorf("%q, %d Final requests, want one confirmed copy kept and repetitions dropped", r.text, len(r.finals))
+		}
+	})
+	t.Run("invented suffix matching kept tail when plain equals kept", func(t *testing.T) {
+		kept := "We discussed SGLang Omni Voxt and Apple Silicon MLX inference."
+		r := transcribeWith(t, omnitest.Opts{Text: kept + " And Apple Silicon MLX inference.", NoPromptText: kept}, true, speech)
+		if r.text != kept || len(r.finals) != 2 {
+			t.Errorf("%q, %d Final requests, want only kept", r.text, len(r.finals))
+		}
+	})
+	t.Run("misheard first word keeps spoken context sentence", func(t *testing.T) {
+		f := newFake(t, omnitest.Opts{Text: "I work on LLM serving.", NoPromptText: "Work on LLM serving."}, nil)
+		a := qwenWithVAD(t, f)
+		res, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: speech, Format: "pcm", SampleRate: sampleRate, Lang: "en", Prompt: "I work on LLM serving."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Text != "I work on LLM serving." || len(f.records("final")) != 2 {
+			t.Errorf("%q, %d Final requests, want spoken sentence kept", res.Text, len(f.records("final")))
+		}
+	})
+	t.Run("KeepSilence skips Silero-only drop and checks second recognition", func(t *testing.T) {
+		f := newFake(t, omnitest.Opts{Text: echoPrompt, NoPromptText: echoPrompt}, nil)
+		a := qwenWithVAD(t, f)
+		res, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: sound, Format: "pcm", SampleRate: sampleRate, Lang: "en", Prompt: echoPrompt, KeepSilence: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Text != echoPrompt || len(f.records("final")) != 2 || len(f.records("vad-timestamps")) != 0 {
+			t.Errorf("%q, %d Final requests, %d VAD requests, want straight to second recognition when KeepSilence is set", res.Text, len(f.records("final")), len(f.records("vad-timestamps")))
+		}
+	})
+	t.Run("when Silero does not answer", func(t *testing.T) {
+		gate := newPieceTestGate(t)
+		f := newFake(t, omnitest.Opts{Text: echoWritten, NoPromptText: "Oh.", GateURL: gate.server.URL}, nil)
+		a := qwenWithVAD(t, f)
+		type out struct {
+			text string
+			err  error
+		}
+		done := make(chan out, 1)
+		go func() {
+			res, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: sound, Format: "pcm", SampleRate: sampleRate, Lang: "en", Prompt: echoPrompt})
+			done <- out{res.Text, err}
+		}()
+		// First VAD check (speechFree) passes; first Final returns echoWritten.
+		if held := gate.next(t); held.eventKind != "vad" {
+			t.Fatalf("first request is %q, want vad", held.eventKind)
+		} else {
+			held.allow()
+		}
+		gate.waitForFinal(t).allow()
+		// Second VAD check (noSpeech) hangs until vad.ModelTimeout cancels it,
+		// then trimPrompt falls through to context-free recognition.
+		if held := gate.next(t); held.eventKind != "vad" {
+			t.Fatalf("third request is %q, want vad", held.eventKind)
+		}
+		gate.waitForCancellation(t, "vad")
+		gate.waitForFinal(t).allow()
+		if r := <-done; r.err != nil || r.text != "" {
+			t.Errorf("%q, %v, want echo dropped after Silero timeout falls through", r.text, r.err)
+		}
+		if finals := f.records("final"); len(finals) != 2 {
+			t.Errorf("%d Final requests, want 2", len(finals))
 		}
 	})
 }

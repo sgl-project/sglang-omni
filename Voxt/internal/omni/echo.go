@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 // listMarks and sentenceEnds may stand between echoed dictionary terms;
@@ -202,11 +203,15 @@ func (s *secondLook) text() (string, error) {
 }
 
 // noSpeech says whether the voice activity model, at its own tuning,
-// finds no speech in the request's audio (ASR.noSpeech).
+// finds no speech in the request's audio (ASR.noSpeech). Bounded by
+// vad.ModelTimeout so an unresponsive Silero never stalls a live piece
+// or Final; a timeout falls through to context-free recognition.
 func (s *secondLook) noSpeech() bool {
 	if !s.listened {
 		s.listened = true
-		s.silent = s.a.noSpeech(s.ctx, s.req.pcm)
+		vadContext, cancel := context.WithTimeout(s.ctx, vad.ModelTimeout)
+		s.silent = s.a.noSpeech(vadContext, s.req.pcm)
+		cancel()
 	}
 	return s.silent
 }
