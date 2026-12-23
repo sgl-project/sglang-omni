@@ -56,6 +56,12 @@ def resolve_fast_ar_attention_backend(*, gpu_id: int) -> str:
         return "triton"
     else:
         pass
+    if current_platform.is_rocm():
+        return current_platform.get_attention_defaults(gpu_id).get(
+            "attention_backend", "aiter"
+        )
+    else:
+        pass
 
     sm_version = get_visible_gpu_sm_version(gpu_id)
     if sm_version is None:
@@ -150,6 +156,20 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
             return {
                 "max_running_requests": 64,
                 "disable_cuda_graph": True,
+                "mem_fraction_static": 0.85,
+                "chunked_prefill_size": 8192,
+                "dtype": "bfloat16",
+                "enable_torch_compile": False,
+                "random_seed": int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF,
+            }
+        else:
+            pass
+
+        if current_platform.is_rocm():
+            # Keep torch.compile off on ROCm until compiled Fast-AR + HIP graph replay is validated.
+            return {
+                "max_running_requests": 64,
+                "disable_cuda_graph": False,
                 "mem_fraction_static": 0.85,
                 "chunked_prefill_size": 8192,
                 "dtype": "bfloat16",
