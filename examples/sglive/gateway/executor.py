@@ -1207,6 +1207,12 @@ class Tabs:
     async def titles(self) -> list[str]:
         return [await page.title() or page.url for page in self.pages]
 
+    async def describe_for_executor(self) -> str:
+        # The screenshot shows one display. Without this line the model guesses application names or asks where a window is.
+        apps = self.page.apps_on_other_screens() if MACOS else []
+        there = f"\nOn another screen, not in the screenshot: {', '.join(apps)}"
+        return await self.describe() + (there if apps else "")
+
     async def describe(self) -> str:
         if DESKTOP:
             return f"Active window: {await self.page.title()}"
@@ -1494,7 +1500,7 @@ class Executor:
                 "content": [
                     {
                         "type": "text",
-                        "text": f"<observation>\n{await self.tabs.describe()}\n",
+                        "text": f"<observation>\n{await self.tabs.describe_for_executor()}\n",
                     },
                     {"type": "image_url", "image_url": {"url": image}},
                     {"type": "text", "text": "\n</observation>"},
@@ -1765,7 +1771,7 @@ class Executor:
                 "in the same reply as the action that leaves it again\n"
             )
         return (
-            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe_for_executor()}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(history[-12:]) or "none")
         )

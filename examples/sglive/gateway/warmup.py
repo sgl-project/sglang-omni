@@ -28,6 +28,9 @@ class NoScreen(Tabs):
     async def describe(self) -> str:
         return ""
 
+    async def describe_for_executor(self) -> str:
+        return ""
+
 
 def is_own_server(url: str) -> bool:
     """Whether the address is a loopback or private one; anything else may be a hosted endpoint that charges for each request."""

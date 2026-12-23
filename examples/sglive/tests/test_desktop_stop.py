@@ -61,6 +61,9 @@ class Desktop:
     def focus(self, target: Target) -> None:
         return None
 
+    def apps_on_other_screens(self) -> list[str]:
+        return []
+
     async def title(self) -> str:
         return "Editor"
 
