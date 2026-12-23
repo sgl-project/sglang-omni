@@ -15,7 +15,7 @@ extension LocalEnginesTests {
         private let old = (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.defaults, ModelLoad.caches, ModelLoad.pause, ModelLoad.again, ModelLoad.claim)
         private let lock = NSLock()
         private var _free: Int64, claims: [(file: Int32, free: Int64)] = []
-        /// What iOS deletes (MB) when something claims free storage.
+        /// What iOS deletes (MB) each time something takes the free storage down to 1 GB.
         var purges: Int64 = 0
         /// iOS makes this much room once the free storage was read `reads` more times.
         var later: (reads: Int, free: Int64)?
@@ -41,7 +41,7 @@ extension LocalEnginesTests {
             (ModelLoad.defaults, ModelLoad.caches, ModelLoad.pause) = (UserDefaults(suiteName: suite)!, [cache], 0.01)
             LocalEngines.freeStorage = { [unowned self] in self.free << 20 }
             ModelLoad.claim = { [unowned self] file, bytes in
-                self.lock.withLock { self.claims.append((file, bytes >> 20)); self._free += self.purges - bytes >> 20 }
+                self.lock.withLock { self.claims.append((file, bytes >> 20)); self._free -= bytes >> 20; if self._free <= 1024 { self._free += self.purges } }
                 return true
             }
         }
