@@ -35,11 +35,8 @@ final class CoreMLClean {
          decoder given: (any CleanDecoder)? = nil, loaded: @escaping (Double) -> Void = { _ in }) throws {
         decoder = try given ?? Self.decoder(models, mode: mode, loaded: loaded)
         line = Self.isSmall(models)
-        let draftK = line ? min(draftK, decoder.q - 1) : draftK
-        guard draftK == 0 || (draftK < decoder.q && decoder.canVerify) else {
-            throw LlamaClean.fail("draftK \(draftK) needs a tokens head and fewer than \(decoder.q) drafts")
-        }
-        self.draftK = draftK
+        guard draftK == 0 || decoder.canVerify else { throw LlamaClean.fail("draftK \(draftK) needs a tokens head") }
+        self.draftK = min(draftK, decoder.q - 1)  // a call also reads the token before the drafts
         embed = try EmbedTable(models, hidden: decoder.hidden)
         let t0 = Date()
         tokenizer = try Tokenizer(gguf: gguf)

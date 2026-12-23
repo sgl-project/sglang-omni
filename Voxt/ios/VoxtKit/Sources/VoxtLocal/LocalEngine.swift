@@ -102,9 +102,9 @@ public final class LocalModels: @unchecked Sendable {
     }
 
     /// The Core ML 4B as the clean-up: prefill function only (on the phone the decode function does not fit beside it),
-    /// a tail draft of 2. Core ML always computes 64 rows, so 63 drafts cost no more than one; Core AI has smaller sizes.
+    /// a tail draft of 2. Core ML always computes 64 rows, so 63 drafts cost no more than one; Core AI takes as many as its largest call holds.
     static func cleanup(_ clean: URL, vocab: String) throws -> CoreMLClean {
-        let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: CoreMLClean.isCoreAI(clean) || LocalEngines.off.contains("draft63") ? 16 : 63) { share in
+        let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: LocalEngines.off.contains("draft63") ? 16 : 63) { share in
             LocalEngines.update { $0.cleanupLoaded = share }
         }
         try c.selfCheck(once: clean)
