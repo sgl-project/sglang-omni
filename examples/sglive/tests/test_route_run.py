@@ -368,3 +368,30 @@ def test_dictation_that_ends_in_a_command_goes_to_the_agent(
         {"action": "look"} if typed is None else {"action": "type_text", "text": typed}
     )
     assert router.instant(text) == expected
+
+
+@pytest.mark.parametrize("desktop", [True, False])
+@pytest.mark.parametrize(
+    ("text", "to_agent"),
+    [
+        ("Type see you tomorrow and save it.", True),
+        ("Please type buy milk and then save.", True),
+        ("Write hello, then press the Enter key.", True),
+        ("Write sounds good and hit send.", True),
+        ("输入 hello 然后换行", True),
+        ("写，明天见，然后保存", True),
+        ("记一句明天放假，然后保存", True),
+        ("Type see you tomorrow.", False),
+        ("Write we should send the invoice and close the deal.", False),
+        ("Type I pressed Enter and nothing happened.", False),
+        ("Please save your receipts and send them to finance.", False),
+        ("Then press Enter to confirm your order.", False),
+        ("记一句发送之前先检查", False),
+    ],
+)
+def test_text_followed_by_a_command_goes_to_the_agent(
+    monkeypatch: pytest.MonkeyPatch, desktop: bool, text: str, to_agent: bool
+) -> None:
+    """The router model typed "see you tomorrow and save it" and saved nothing."""
+    monkeypatch.setattr(router, "DESKTOP", desktop)
+    assert router.instant(text) == ({"action": "look"} if to_agent else None)
