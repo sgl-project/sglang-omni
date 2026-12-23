@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import string
 
 import httpx
 from gateway.executor import (
@@ -164,6 +165,7 @@ ENGLISH_TYPE_THEN_ACT = re.compile(
     r"(?:\s+for\s+me)?[.!\s]*$",
     re.IGNORECASE | re.ASCII | re.DOTALL,
 )
+ASCII_WORD_CHARS = string.ascii_letters + string.digits + "_"
 # Words that make a dictation's leading skip an instruction rather than part of the text
 INSTRUCTION_WORDS = re.compile(
     r"打字|输入|写|记(?!得|录显示)|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
@@ -427,6 +429,13 @@ async def route_request(
         # Note (Jiaxin Deng): the typed text is cut from the transcript, never regenerated: this model miscopies
         # characters, and decoding a long dictation would cost about 13 ms a token.
         skip = route.get("skip", "").strip(" ，,。:：")
+        # Note (Wang-Zhongwei): "Please type in" can cut into "information". Check the original prefix before shortening it.
+        if (
+            0 < len(skip) < len(text)
+            and text[len(skip)] in ASCII_WORD_CHARS
+            and text[: len(skip)].casefold() == skip.casefold()
+        ):
+            skip = skip.rstrip(ASCII_WORD_CHARS)
         # Note (Jiaxin Deng): the model marked "D.M.V" and other content as instruction words; only a real
         # instruction phrase may be dropped.
         if not INSTRUCTION_WORDS.search(skip):

@@ -47,6 +47,8 @@ def dictation(text: str, skip: str) -> dict:
         ("Can you write down eggs and flour.", "Can you write down", "eggs and flour."),
         ("帮忙记一下，下午开会", "帮忙记一下", "下午开会"),
         ("Please type in eggs and flour.", "Please type in", "eggs and flour."),
+        ("Please type information here.", "Please type in", "information here."),
+        ("Write download instructions.", "write down", "download instructions."),
         ("帮我记个事，明天交房租", "帮我记个事", "明天交房租"),
     ],
 )
@@ -57,6 +59,7 @@ def test_leaves_out_the_instruction_words(text, skip, typed):
 @pytest.mark.parametrize(
     ("text", "skip"),
     [
+        ("Type information here.", "Type it"),
         ("DMV oil change tomorrow", "DMV"),
         ("Bob said hi", "Bob said"),
         ("D.M.V换机油。", "D.M.V"),
