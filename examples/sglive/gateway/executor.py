@@ -649,11 +649,15 @@ LINE_COMMANDS = (
 )
 # The model sometimes copies the word NAME out of the action forms, alone or in front of the real label.
 COPIED_NAME = re.compile(r"^((?:click|double|drag)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)")
+# "1,000" may be one number with a thousands comma, so a drag never reads it as two.
+DRAG_NUMBER = r"(?!-?\d,\d{3}(?!\d))(-?\d+)"
+DRAG_POINT = rf"{DRAG_NUMBER}(?:\s*,\s*|\s+){DRAG_NUMBER}"
 DRAG_CONTROL_LINE = re.compile(
-    r"^#(\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+.*)?$", re.IGNORECASE
+    rf"^#(\d+)\s+(?:to\s+)?{DRAG_POINT}(?:\s+.*)?$", re.IGNORECASE
 )
 DRAG_COORDINATES_LINE = re.compile(
-    r"^(-?\d+)\s+(-?\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+(.*))?$", re.IGNORECASE
+    rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}(?:\s+(.*))?$",
+    re.IGNORECASE,
 )
 
 # Playwright knows these names only in this case, and the model writes them in lower case too.

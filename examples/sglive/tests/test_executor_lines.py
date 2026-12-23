@@ -1636,6 +1636,20 @@ def test_a_comma_between_coordinates_is_read(line: str, expected: tuple) -> None
 
 
 @pytest.mark.parametrize(
+    "line,spaced",
+    [
+        ("drag 100, 200 300, 400 Card, blue", "drag 100 200 300 400 Card, blue"),
+        ("drag 100,200 to 300,400", "drag 100 200 300 400"),
+        ("drag 100, 200, 300, 400 Card", "drag 100 200 300 400 Card"),
+        ("drag #2 to 800, 500", "drag #2 800 500"),
+    ],
+)
+def test_a_comma_between_drag_coordinates_is_read(line: str, spaced: str) -> None:
+    assert executor.is_command(line)
+    assert executor.parse_action(line) == executor.parse_action(spaced)
+
+
+@pytest.mark.parametrize(
     "line,option", [("select 10 20 ,foo", ",foo"), ("select 10, 20 , ", ",")]
 )
 def test_a_comma_after_the_coordinates_belongs_to_the_option(
@@ -1657,6 +1671,9 @@ def test_a_comma_after_the_coordinates_belongs_to_the_option(
         "click ,10 20",
         "click 10,,20",
         "select 10, 20",
+        "drag 1,000 500 300 400",
+        "drag 500 500 1,000 400",
+        "drag #2 1,000 500",
     ],
 )
 def test_a_line_whose_coordinates_can_be_read_two_ways_is_not_a_command(
