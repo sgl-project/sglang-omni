@@ -98,9 +98,12 @@ def test_shim_requires_the_lm_weights(tmp_path):
         shim_checkpoint_dir(tmp_path, context_length=4096)
 
 
-@pytest.mark.parametrize("is_cuda", [True, False])
-def test_generation_defaults_keep_the_runner_assumptions(monkeypatch, is_cuda):
+@pytest.mark.parametrize(
+    "is_cuda,is_xpu", [(True, False), (False, True), (False, False)]
+)
+def test_generation_defaults_keep_the_runner_assumptions(monkeypatch, is_cuda, is_xpu):
     monkeypatch.setattr(current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: is_xpu)
     defaults = PersonaPlexEngineBuilder(
         enable_async_decode=False,
         depformer_cuda_graph_batch_sizes=[],
@@ -109,22 +112,25 @@ def test_generation_defaults_keep_the_runner_assumptions(monkeypatch, is_cuda):
     assert defaults["max_running_requests"] == 1
     assert defaults["chunked_prefill_size"] == -1
     assert defaults["disable_overlap_schedule"] is True
-    assert defaults["disable_cuda_graph"] is not is_cuda
+    assert defaults["disable_cuda_graph"] is not (is_cuda or is_xpu)
     assert defaults["sampling_backend"] == "pytorch"
 
 
 @pytest.mark.parametrize(
-    "is_cuda,disable_cuda_graph,batch_sizes,should_capture",
+    "is_cuda,is_xpu,disable_cuda_graph,batch_sizes,should_capture",
     [
-        (True, False, [1, 2, 4, 8], True),
-        (False, False, [1, 2, 4, 8], False),
-        (True, True, [1, 2, 4, 8], False),
-        (True, False, [], False),
+        (True, False, False, [1, 2, 4, 8], True),
+        (False, True, False, [1, 2, 4, 8], True),
+        (False, False, False, [1, 2, 4, 8], False),
+        (True, False, True, [1, 2, 4, 8], False),
+        (False, True, True, [1, 2, 4, 8], False),
+        (True, False, False, [], False),
     ],
 )
 def test_depformer_graphs_capture_at_runner_build(
     monkeypatch: pytest.MonkeyPatch,
     is_cuda: bool,
+    is_xpu: bool,
     disable_cuda_graph: bool,
     batch_sizes: list[int],
     should_capture: bool,
@@ -138,6 +144,7 @@ def test_depformer_graphs_capture_at_runner_build(
     monkeypatch.setattr(f"{module}.PersonaPlexModelRunner", Mock(return_value=runner))
     monkeypatch.setattr(f"{module}.DepformerCudaGraphRunner", graph_runner_factory)
     monkeypatch.setattr(current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: is_xpu)
     model_worker = SimpleNamespace(
         server_args=SimpleNamespace(
             disable_cuda_graph=disable_cuda_graph, max_running_requests=4

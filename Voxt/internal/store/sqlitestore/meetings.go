@@ -23,7 +23,7 @@ var segmentSources = []store.SegmentSource{store.SegmentMic, store.SegmentSystem
 type meetingsRepo struct{ db *sqlite.DB }
 
 const meetingColumns = `seq, id, created_at, ended_at, status, mode, title, duration_ms, asr_model, diar_model, llm_model,
-speakers, summary, chat, audio, audio_until`
+speakers, summary, chat, audio, audio_until, context`
 
 const segmentColumns = `meeting_seq, idx, source, speaker, start_ms, end_ms, text, translation, final`
 
@@ -45,9 +45,9 @@ func (r *meetingsRepo) CreateMeeting(ctx context.Context, m store.Meeting) (stor
 	}
 	_, err := r.db.Execute(ctx,
 		`INSERT INTO meetings (id, created_at, ended_at, status, mode, title, duration_ms, asr_model, diar_model, llm_model,
-speakers, summary, chat, audio, audio_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+speakers, summary, chat, audio, audio_until, context) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.CreatedAt.UnixMilli(), ms(m.EndedAt), string(m.Status), string(m.Mode), m.Title, m.DurationMS,
-		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Summary, m.Chat, m.Audio, untilMS(m.AudioUntil))
+		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Summary, m.Chat, m.Audio, untilMS(m.AudioUntil), m.Context)
 	if err != nil {
 		return store.Meeting{}, wrap("meeting "+m.ID, err)
 	}
@@ -87,6 +87,19 @@ WHERE seq = ?`,
 	}
 	if res.Changes == 0 {
 		return fmt.Errorf("meeting %s: %w", m.ID, core.ErrNotFound)
+	}
+	return nil
+}
+
+// SetMeetingContext writes only the context: UpdateMeeting saves snapshots
+// read earlier (the end of a recording, a summary) and would undo an edit.
+func (r *meetingsRepo) SetMeetingContext(ctx context.Context, id, text string) error {
+	res, err := r.db.Execute(ctx, `UPDATE meetings SET context = ? WHERE id = ?`, text, id)
+	if err != nil {
+		return wrap("meeting context", err)
+	}
+	if res.Changes == 0 {
+		return fmt.Errorf("meeting %s: %w", id, core.ErrNotFound)
 	}
 	return nil
 }
@@ -294,6 +307,7 @@ func scanMeeting(row []any) store.Meeting {
 		Status: store.MeetingStatus(str(4)), Mode: store.MeetingMode(str(5)), Title: str(6),
 		DurationMS: asInt(row[7]), ASRModel: str(8), DiarModel: str(9), LLMModel: str(10),
 		Speakers: str(11), Summary: str(12), Chat: str(13), Audio: str(14), AudioUntil: untilTime(row[15]),
+		Context: str(16),
 	}
 }
 

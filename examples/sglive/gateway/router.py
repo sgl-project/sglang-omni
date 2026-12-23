@@ -13,15 +13,25 @@ from gateway.executor import (
     executor_headers,
     parse_tool_call,
     tool,
+    with_reasoning,
 )
 from gateway.tool_calls import ToolCall, tool_parameters
+
+# Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
+# dropped the rest of the request.
+OPEN_APP_RULE = (
+    "open_app: only when opening one application or game is the whole request. When the words also ask for something to "
+    "be done in it (search, type, calculate, play, go to a page), as in 打开记事本，写一句你好, call look: open_app would "
+    "drop the rest. A game named with its launcher (在 Steam 打开 X) is opened by its own name.\n"
+)
 
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
 # three times faster than a screenshot step; it also cannot be distracted by what is on the screen.
 ROUTER_PROMPT = (
     "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
     "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool.\n"
-    "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
+    + (OPEN_APP_RULE if DESKTOP else "")
+    + "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
     "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
     "copied exactly, or an empty string.\n"
     "press_key: only when one key press is the whole request and nothing has to be selected or found first: a "
@@ -65,9 +75,9 @@ if DESKTOP:
                 "name": {
                     "type": "string",
                     "description": (
-                        "Mac application name, for example TextEdit, Notes, Calculator, Finder, Safari"
+                        "Mac application name, for example TextEdit, Notes, Calculator, Finder, Safari, or Slay the Spire 2 for 杀戮尖塔2"
                         if MACOS
-                        else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome"
+                        else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome, or Slay the Spire 2 for 杀戮尖塔2"
                     ),
                 }
             },
@@ -248,20 +258,20 @@ async def route_request(
     log: list[str],
     screen: str,
     vocabulary: str,
+    reasoning: str | None = None,
 ) -> dict:
     if (route := instant(text)) is not None:
         return route
     session = "\n".join(log) or "(nothing yet)"
     body = {
         "model": model,
-        "temperature": 0,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
         "tools": ROUTER_TOOLS,
         "tool_choice": "auto",
         # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
         # 8 sessions from 0.30-0.72 s to 0.18-0.24 s; otherwise ignored unless --abort-on-priority-when-disabled.
-        "priority": 100,
+        **({} if model.startswith("claude-") else {"temperature": 0, "priority": 100}),
         "messages": [
             {
                 "role": "system",
@@ -277,7 +287,9 @@ async def route_request(
         ],
     }
     response = await http.post(
-        f"{base_url}/chat/completions", json=body, headers=executor_headers()
+        f"{base_url}/chat/completions",
+        json=with_reasoning(body, reasoning),
+        headers=executor_headers(),
     )
     reply = response.raise_for_status().json()
     choice = reply["choices"][0]

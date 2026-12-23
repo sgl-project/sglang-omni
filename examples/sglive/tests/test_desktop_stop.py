@@ -1,0 +1,230 @@
+"""Stop, hold and revision in desktop mode: an old request never reaches the desktop, a current one acts once."""
+
+import asyncio
+import contextlib
+import io
+from array import array
+from dataclasses import dataclass
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+from gateway import executor, server
+from gateway.executor import Executor, Tabs
+from PIL import Image
+from playwright.async_api import Error as PlaywrightError
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def reject(*args, **kwargs) -> None:
+        pytest.fail("Unit tests must not contact model services")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+    for module in (server, executor):
+        monkeypatch.setattr(module, "DESKTOP", True)
+        monkeypatch.setattr(
+            module, "MACOS", True
+        )  # the macOS desktop path, with a fake page: runs on any platform
+    monkeypatch.setattr(executor, "STYLE", "line")
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+
+
+@dataclass(frozen=True)
+class Target:
+    window: int
+    image_size: tuple = (1280, 800)
+    size: tuple = (2560, 1600)
+    display_id: int = 1  # on a display; the multi-display code reads it
+
+    def point(self, x: int, y: int) -> tuple[float, float]:
+        return x / 1000 * self.size[0], y / 1000 * self.size[1]
+
+    def image_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        return (
+            point[0] * self.image_size[0] / self.size[0],
+            point[1] * self.image_size[1] / self.size[1],
+        )
+
+
+class Desktop:
+    """One window at a time; records every input that reached it."""
+
+    url = "desktop://fake"
+
+    def __init__(self) -> None:
+        self.window, self.injected = 1, []
+
+    def foreground(self) -> Target:
+        return Target(self.window)
+
+    def focus(self, target: Target) -> None:
+        return None
+
+    async def title(self) -> str:
+        return "Editor"
+
+    async def wait_for_load_state(self, *args, **kwargs) -> None:
+        return None
+
+    async def screenshot(self, *, target: Target | None = None, **_) -> bytes:
+        out = io.BytesIO()
+        Image.new("RGB", (64, 40), (200, 200, 200)).save(out, "JPEG")
+        return out.getvalue()
+
+    async def elements(self, target: Target | None = None) -> list:
+        return []
+
+    def hit(self, target: Target, action: dict) -> None:
+        return None
+
+    async def action_hits(self, target: Target, action: dict) -> tuple:
+        return (self.hit(target, action),)
+
+    async def act(self, target: Target, action: dict, control=None, **kwargs) -> None:
+        self.injected.append((target.window, action["action"]))
+
+
+def scripted(line: str, gate: asyncio.Event | None = None, started: list | None = None):
+    class Scripted(Executor):
+        async def deltas(self, client, image: str, text: str):
+            if started is not None:
+                started.append(self)
+            if gate is not None and len(started or []) == 1 and started[0] is self:
+                await gate.wait()  # only the first task's reply is slow
+            yield f"{line}\n" if not self.metrics else "done ok\n"
+
+    return Scripted
+
+
+def gateway(desktop: Desktop, transcribe) -> server.Gateway:
+    g = server.Gateway()
+    g.tabs, g.broadcast, g.transcribe = Tabs([desktop]), AsyncMock(), transcribe
+    return g
+
+
+async def speak(g: server.Gateway) -> None:
+    await g.on_mic(array("h", [2000] * 2048).tobytes())
+    for _ in range(5):
+        await g.on_mic(bytes(4096))
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_transcript_that_arrives_after_stop_starts_no_task(
+    stopped: bool,
+) -> None:
+    async def scenario() -> None:
+        desktop, sent, late = Desktop(), asyncio.Event(), asyncio.Event()
+
+        async def transcribe(audio: bytes) -> str:
+            sent.set()
+            try:
+                await late.wait()
+            except asyncio.CancelledError:
+                pass  # a transport may still deliver its reply after cancellation
+            return "save the draft"
+
+        g = gateway(desktop, transcribe)
+        route = AsyncMock(return_value={"action": "look"})
+        with (
+            patch.object(server, "Executor", scripted("click 500 500 Save")),
+            patch.object(server, "route_request", route),
+        ):
+            await speak(g)
+            await asyncio.wait_for(sent.wait(), 5)
+            utterance = g.pending
+            if stopped:
+                await g.stop("button")
+            late.set()
+            await asyncio.wait_for(asyncio.gather(utterance, return_exceptions=True), 5)
+        await g.http.aclose()
+        if stopped:
+            assert desktop.injected == [] and route.await_count == 0
+        else:
+            assert desktop.injected == [(1, "click")]
+
+    asyncio.run(scenario())
+
+
+def test_a_reply_for_a_replaced_task_is_never_injected() -> None:
+    async def scenario() -> None:
+        desktop, gate, started = Desktop(), asyncio.Event(), []
+        g = gateway(desktop, AsyncMock(return_value="save the draft"))
+        route = AsyncMock(return_value={"action": "look"})
+        with (
+            patch.object(
+                server, "Executor", scripted("click 500 500 Save", gate, started)
+            ),
+            patch.object(server, "route_request", route),
+        ):
+            await speak(g)
+            for _ in range(300):
+                if started:
+                    break
+                await asyncio.sleep(0.01)
+            first = g.task
+            await speak(
+                g
+            )  # a second request replaces the first while its reply is still out
+            second = g.pending
+            gate.set()
+            await asyncio.wait_for(asyncio.gather(second, return_exceptions=True), 5)
+            await asyncio.wait_for(asyncio.gather(first, return_exceptions=True), 5)
+        await g.http.aclose()
+        assert started[0].stopped.is_set()
+        assert desktop.injected == [(1, "click")]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("switched", [False, True])
+def test_a_window_switch_while_confirming_cancels_the_click(
+    switched: bool,
+) -> None:
+    async def scenario() -> None:
+        desktop, asked = Desktop(), []
+
+        async def yes(action: dict) -> bool:
+            asked.append(action)
+            if switched:
+                desktop.window = 2  # a dialog took the front while the user answered
+            return True
+
+        agent = scripted("click 500 500 Send")(
+            "", "fake", Tabs([desktop]), AsyncMock(), yes
+        )
+        agent.may_act.set()
+        if switched:
+            # The request may end here or ask again about the new window; this yes must not click there.
+            with contextlib.suppress(PlaywrightError):
+                await asyncio.wait_for(agent.run("Send it"), 5)
+            assert len(desktop.injected) == len(asked) - 1
+        else:
+            await asyncio.wait_for(agent.run("Send it"), 5)
+            assert desktop.injected == [(1, "click")]
+
+    asyncio.run(scenario())
+
+
+def test_an_old_release_does_not_end_a_newer_hold() -> None:
+    async def scenario() -> None:
+        g = gateway(Desktop(), AsyncMock())
+        g.executor = Executor("", "fake", g.tabs, AsyncMock(), AsyncMock())
+        g.executor.may_act.set()
+        g.hold()
+        g.speech = [b"chunk"]  # the user is speaking again
+        g.release()
+        assert not g.executor.may_act.is_set()
+        g.speech = []
+        g.pending = asyncio.create_task(
+            asyncio.sleep(10)
+        )  # the new words are being transcribed
+        g.release()
+        assert not g.executor.may_act.is_set()
+        g.pending.cancel()
+        g.pending = None
+        g.release()
+        assert g.executor.may_act.is_set()
+        await g.http.aclose()
+
+    asyncio.run(scenario())
