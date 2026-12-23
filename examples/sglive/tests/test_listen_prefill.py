@@ -12,9 +12,13 @@ from array import array
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-from gateway import executor, server
-from gateway.executor import Tabs, data_url
-from gateway.memory import EventKind
+from gateway.executor import browser, executor, prompts
+from gateway.executor.requests import data_url
+from gateway.executor.tabs import Tabs
+from gateway.session import options, routing, speech
+from gateway.session.gateway import Gateway
+from gateway.session.memory import EventKind
+from patching import patched
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -46,9 +50,9 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
             "LISTEN_PREFILL_PERIOD_S": 0.005,
             "route_request": self.route_request,
         }.items():
-            self.patch(server, name, value)
-        self.patch(executor, "SETTLE_S", 0)
-        self.gateway = server.Gateway()
+            self.patch("session", name, value)
+        self.patch("executor", "SETTLE_S", 0)
+        self.gateway = Gateway()
         await self.gateway.http.aclose()
         self.page = AsyncMock()
         self.page.screenshot.return_value = jpeg(100)
@@ -79,10 +83,8 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.step_gate = asyncio.Event()
         self.step_gate.set()
 
-    def patch(self, target: object, name: str, value: object) -> None:
-        patcher = patch.object(target, name, value, create=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+    def patch(self, package: str, name: str, value: object) -> None:
+        self.enterContext(patched(package, name, value))
 
     async def route_request(self, *args: object) -> dict:
         await self.route_gate.wait()
@@ -168,7 +170,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.page.keyboard.type.assert_awaited_once_with("hello")
 
     async def test_drafting_does_not_write_replies_while_the_user_speaks(self) -> None:
-        self.patch(executor, "DRAFT", True)
+        self.patch("executor", "DRAFT", True)
         await self.gateway.on_mic(LOUD)
         await self.until(lambda: "end 1" in self.log or self.steps)
         self.assertEqual(self.steps, [])
@@ -192,7 +194,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.gateway.look_task('say "hi"'),
             'Session so far:\n(nothing yet)\nThe user now says: "say "hi""\n(Speech transcript; fix misheard names, '
-            f"for example {server.VOCABULARY}. If the new words revise or continue an earlier request, carry on from "
+            f"for example {options.VOCABULARY}. If the new words revise or continue an earlier request, carry on from "
             "the current state of the screen.)",
         )
         self.gateway.memory.record(EventKind.INSTRUCTION, "open the form")
@@ -200,7 +202,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             task,
             'Session so far:\nUser: "open the form"\nThe user now says: "no, the mail"\n(Speech transcript; fix '
-            f"misheard names, for example {server.VOCABULARY}. If the new words revise an earlier request "
+            f"misheard names, for example {options.VOCABULARY}. If the new words revise an earlier request "
             '("open the form"), do the revised request: keep every part of it the new words do not change. If they '
             "continue one, carry on. Either way start from the current state of the screen.)",
         )
@@ -235,7 +237,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_speculative_run_claims_the_screen(self) -> None:
         self.route_gate.clear()
-        with patch.object(server, "SPECULATE", True):
+        with patch.object(routing, "SPECULATE", True):
             await self.gateway.on_mic(LOUD)
             await self.until(lambda: "end 1" in self.log)
             finish = asyncio.create_task(self.finish())
@@ -362,7 +364,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         for prefill, second in ((False, None), (True, False)):
             with (
                 self.subTest(prefill=prefill),
-                patch.object(executor, "PREFILL", prefill),
+                patch.object(browser, "PREFILL", prefill),
             ):
                 self.log.clear()
                 self.warm.clear()
@@ -411,7 +413,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
                 await self.gateway.on_mic(LOUD)
                 await self.until(self.gateway.screen_task.done)
                 await asyncio.sleep(0.03)
-                self.assertEqual(len(self.warm), server.LISTEN_PREFILL_SENDS)
+                self.assertEqual(len(self.warm), speech.LISTEN_PREFILL_SENDS)
                 self.assertEqual(self.most_running, 1)
                 await self.gateway.stop("button")
 
@@ -497,7 +499,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
             ("VISION_MODEL", "claude-test"),
             ("VISION_URL", "https://vision.example.org/v1"),
         ):
-            with self.subTest(name=name), patch.object(server, name, value):
+            with self.subTest(name=name), patched("session", name, value):
                 await self.gateway.on_mic(LOUD)
                 await asyncio.sleep(0.03)
                 self.assertEqual(self.warm, [])
@@ -519,7 +521,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
             "VISION_URL": "http://10.0.0.2:8000/v1",
             "VISION_REASONING": "low",
         }.items():
-            self.patch(server, name, value)
+            self.patch("session", name, value)
         with patch.dict(
             os.environ, EXECUTOR_API_KEY="executor-key", VISION_API_KEY="vision-key"
         ):
@@ -533,12 +535,12 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.prefilled(), [True])
 
     async def test_a_pixel_coordinate_model_gets_its_own_system_prompt(self) -> None:
-        with patch.object(server, "VISION_MODEL", "deepseek-test"):
+        with patched("session", "VISION_MODEL", "deepseek-test"):
             await self.gateway.on_mic(LOUD)
             await self.until(lambda: "end 1" in self.log)
             await self.finish()
         self.assertNotEqual(
-            self.warm[0]["messages"][0]["content"], executor.SYSTEM_PROMPT
+            self.warm[0]["messages"][0]["content"], prompts.SYSTEM_PROMPT
         )
         self.assertEqual(self.steps[0]["messages"][0], self.warm[0]["messages"][0])
 
@@ -554,7 +556,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("cannot be used together", started.stderr)
 
     async def test_flag_off_sends_only_the_steps(self) -> None:
-        with patch.object(server, "LISTEN_PREFILL", False):
+        with patch.object(speech, "LISTEN_PREFILL", False):
             await self.gateway.on_mic(LOUD)
             await asyncio.sleep(0.03)
             self.page.screenshot.assert_not_awaited()

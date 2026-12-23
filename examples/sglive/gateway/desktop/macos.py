@@ -15,10 +15,9 @@ import ApplicationServices as AX
 import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
-from gateway import accessibility as ax
-from gateway.bar import BarProcess
-from gateway.executor import RISKY
-from gateway.macos_input import (
+from gateway.bar.state import BarProcess
+from gateway.desktop import accessibility as ax
+from gateway.desktop.macos_input import (
     InputMonitor,
     click,
     drag,
@@ -27,6 +26,7 @@ from gateway.macos_input import (
     type_characters,
     window_frames,
 )
+from gateway.executor.actions import RISKY
 from playwright.async_api import Error as PlaywrightError
 
 APP_IDS = {

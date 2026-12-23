@@ -4,9 +4,11 @@ import asyncio
 import time
 from unittest.mock import AsyncMock, patch
 
-from gateway import server
-from gateway.executor import Executor, Tabs
-from gateway.memory import EventKind
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session import routing
+from gateway.session.gateway import Gateway
+from gateway.session.memory import EventKind
 
 
 def test_revision_keeps_the_unchanged_part_of_the_earlier_request() -> None:
@@ -18,7 +20,7 @@ def test_revision_keeps_the_unchanged_part_of_the_earlier_request() -> None:
         tasks.append(task)
 
     async def body() -> None:
-        gateway = server.Gateway()
+        gateway = Gateway()
         gateway.tabs = Tabs([AsyncMock()])
         gateway.broadcast = AsyncMock()
         gateway.memory.record(
@@ -26,7 +28,7 @@ def test_revision_keeps_the_unchanged_part_of_the_earlier_request() -> None:
         )
         route = AsyncMock(return_value={"action": "look"})
         with (
-            patch.object(server, "route_request", route),
+            patch.object(routing, "route_request", route),
             patch.object(Executor, "run", run),
         ):
             gateway.start_text("等等，改搜 vLLM。", time.perf_counter())
@@ -42,7 +44,7 @@ def test_revision_keeps_the_unchanged_part_of_the_earlier_request() -> None:
 
 
 def test_first_request_keeps_the_old_wording() -> None:
-    note = server.Gateway.revision_note("(nothing yet)")
+    note = Gateway.revision_note("(nothing yet)")
     assert "carry on from the current state" in note and "keep every part" not in note
 
 
@@ -50,7 +52,7 @@ def test_actions_of_this_request_are_told_apart_from_the_session() -> None:
     # Under a plain "Previous actions", 1017 took its own click for one of an earlier request: from the second request on
     # "Press Green once" clicked 2 to 25 times.
     async def body() -> str:
-        gateway = server.Gateway()
+        gateway = Gateway()
         gateway.memory.record(EventKind.INSTRUCTION, "Press Green once")
         gateway.memory.record(EventKind.ACTION, "click Green")
         executor = Executor("", "local", Tabs([AsyncMock()]), None, None)

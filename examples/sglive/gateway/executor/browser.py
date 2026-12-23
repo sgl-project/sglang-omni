@@ -1,0 +1,388 @@
+"""Takes screenshots, and clicks and types in the page."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+
+import httpx
+from gateway.executor.options import DESKTOP, MACOS, NOTES, STYLE
+from gateway.executor.page_scripts import FOCUSED_FIELD_JS, MARK_JS, OWN_NAMES_JS
+from gateway.executor.prefill import PREFILL, PREFILL_AT_S, FramePrefill
+from gateway.executor.prompts import MAX_HOLD_MS
+from gateway.executor.screen import (
+    FIELD_NOTE,
+    OPEN_NOTE,
+    OPENING_NOTE,
+    REPEATED_BATCHES,
+    STOPPED_NOTE,
+    ScreenSample,
+    looks_same,
+    no_effect,
+    sequence_feedback,
+)
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
+
+BROWSER_ARROWS: dict[str, str] = {
+    "left": "ArrowLeft",
+    "right": "ArrowRight",
+    "up": "ArrowUp",
+    "down": "ArrowDown",
+}
+# Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
+CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
+SETTLE_S = 0.4
+
+# Playwright knows these names only in this case, and the model writes them in lower case too.
+HOLD_NAMES = {
+    name.lower(): name for name in ("Space", "Enter", "Shift", "Control", "Alt", "Tab")
+} | {"ctrl": "Control"}
+
+
+def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
+    if desktop:
+        return shortcut
+    else:
+        modifiers, separator, key_name = shortcut.rpartition("+")
+        return modifiers + separator + BROWSER_ARROWS.get(key_name.lower(), key_name)
+
+
+async def press_shortcut(page: Page, shortcut: str) -> None:
+    """Release keys Playwright pressed before it rejected an unknown key."""
+    try:
+        await page.keyboard.press(normalize_shortcut(shortcut, desktop=DESKTOP))
+    except PlaywrightError:
+        # Note (BreezyB1n): a leading + is a literal key. Key-up rejects the same unknown name, so stop there.
+        while not DESKTOP and (separator_index := shortcut.find("+", 1)) != -1:
+            try:
+                await page.keyboard.up(shortcut[:separator_index])
+            except PlaywrightError:
+                break
+            shortcut = shortcut[separator_index + 1 :]
+        raise
+
+
+@asynccontextmanager
+async def released_on_cancel(page: Page) -> AsyncIterator[None]:
+    """Playwright drops a cancelled press("Control+a") between its key events, so Control stays down for the next input."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        if not DESKTOP:
+            keys = ("Control", "Shift", "Alt", "Meta")
+            releases = asyncio.gather(
+                *(page.keyboard.up(key) for key in keys), return_exceptions=True
+            )
+            # A page busy in a script must not hold up the stop; the keys are released when it answers.
+            await asyncio.wait([releases], timeout=0.25)
+        raise
+
+
+class BrowserActions:
+    """The part of the executor that sees and acts."""
+
+    async def stop_loading(self) -> bool:
+        """The browser's own stop button; whether it was pressed. While a site does not answer, screenshots and page.evaluate wait for it."""
+        page = self.page
+        try:
+            await asyncio.wait_for(page.evaluate("1"), timeout=0.25)
+            # The page can be used, and stopping would cancel its own requests, such as a save.
+            return False
+        except asyncio.TimeoutError:
+            pass
+        except PlaywrightError:
+            return False
+
+        late = sent = False
+
+        async def send() -> None:
+            nonlocal sent
+            session = await page.context.new_cdp_session(page)
+            try:
+                # By now the next request may be opening a page, and the stop would cancel that.
+                if not late:
+                    # The reply may come after the wait below has ended.
+                    sent = True
+                    await session.send("Page.stopLoading")
+                else:
+                    pass
+            finally:
+                await session.detach()
+
+        sending = asyncio.ensure_future(send())
+        sending.add_done_callback(lambda done: done.cancelled() or done.exception())
+        await asyncio.wait([sending], timeout=0.25)
+        late = True
+        return sent
+
+    async def capture(self) -> bytes:
+        await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
+        return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
+
+    async def screenshot(self) -> bytes:
+        if MACOS:
+            return await self.page.screenshot()
+        # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.
+        for _ in range(10):
+            try:
+                return await self.capture()
+            except PlaywrightError:
+                if self.page.is_closed():
+                    self.tabs.follow()
+                else:
+                    await asyncio.sleep(0.2)
+        if await self.stop_loading():
+            self.load_stopped = True
+        else:
+            pass
+        return await self.page.screenshot(type="jpeg", quality=70)
+
+    async def enter_text(self, text: str) -> None:
+        if DESKTOP or "\n" not in text.rstrip():
+            await self.page.keyboard.type(text)
+        else:
+            # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
+            await self.page.keyboard.insert_text(text)
+
+    async def mark(self, point: tuple[float, float] | None) -> None:
+        try:
+            await self.page.evaluate(MARK_JS, list(point) if point else [None, None])
+        except PlaywrightError:
+            # The click may have started a navigation; the new page has no mark to clear or place.
+            pass
+
+    async def execute(self, action: dict) -> None:
+        kind = action["action"]
+        if CLICK_MARK:
+            await self.mark(None)
+        if kind == "goto":
+            before = self.page.url
+            try:
+                await self.page.goto(
+                    action["url"], wait_until="domcontentloaded", timeout=15000
+                )
+            except PlaywrightError:
+                if self.page.url == before:
+                    await self.stop_loading()
+                else:
+                    pass
+                raise
+        elif kind == "click":
+            await self.page.mouse.click(*self.pixel(action))
+            if CLICK_MARK:
+                await self.mark(self.pixel(action))
+        elif kind == "double_click":
+            await self.page.mouse.dblclick(*self.pixel(action))
+            if CLICK_MARK:
+                await self.mark(self.pixel(action))
+        elif kind == "drag":
+            start_x, start_y = self.pixel(action)
+            end_x = action["to_x"] / 1000 * self.image_size[0]
+            end_y = action["to_y"] / 1000 * self.image_size[1]
+            if DESKTOP:
+                await self.page.mouse.drag(start_x, start_y, end_x, end_y)
+            else:
+                step_x = 4 if end_x >= start_x else -4
+                step_y = 4 if end_y >= start_y else -4
+                await self.page.mouse.move(start_x, start_y)
+                try:
+                    await self.page.mouse.down()
+                    await self.page.mouse.move(
+                        start_x + step_x, start_y + step_y, steps=2
+                    )
+                    await self.page.mouse.move(end_x, end_y, steps=16)
+                except asyncio.CancelledError:
+                    # Sent but not waited for, as a page busy in a script must not hold up the stop.
+                    asyncio.gather(self.page.mouse.up(), return_exceptions=True)
+                    raise
+                except PlaywrightError:
+                    await self.page.mouse.up()
+                    raise
+                await self.page.mouse.up()
+        elif kind == "type":
+            if not DESKTOP:
+                await self.page.keyboard.press("ControlOrMeta+a")
+            await self.enter_text(action["text"])
+        elif kind == "append":
+            if DESKTOP:
+                await self.page.keyboard.press("Control+End")
+            else:
+                # Control+End does not move the caret on a Mac; ArrowRight leaves a selection at its end.
+                await self.page.keyboard.press("ControlOrMeta+a")
+                await self.page.keyboard.press("ArrowRight")
+            await self.enter_text(action["text"])
+        elif kind == "enter":
+            await self.page.keyboard.press("Enter")
+        elif kind == "select":
+            # Native dropdown popups are not part of a page screenshot, so the model cannot click an option.
+            x, y = self.pixel(action)
+            element = await self.innermost(x, y)
+            select = (
+                element
+                and (
+                    await element.evaluate_handle("e=>e.closest('select')")
+                ).as_element()
+            )
+            if select is None:
+                shown_x, shown_y = (
+                    (round(x), round(y))
+                    if self.pixel_coordinates
+                    else (action["x"], action["y"])
+                )
+                raise PlaywrightError(
+                    f"no dropdown at ({shown_x}, {shown_y}); use the position of the dropdown itself"
+                )
+            labels = await select.evaluate("e=>[...e.options].map(o=>o.label)")
+            wanted = action["option"].lower()
+            match = next((label for label in labels if label.lower() == wanted), None)
+            if match is None:
+                # Note (Jiaxin Deng): the transcript "赛道选Training。" made Qwen write "Training.", and it repeated
+                # that failed select until the run timed out.
+                bare = wanted.rstrip(".。")
+                # Note (Jiaxin Deng): Qwen also wrote the dropdown's label before the option ("Track Training") and repeated that failed select nine times.
+                names = await select.evaluate(OWN_NAMES_JS)
+                named = [
+                    bare.removeprefix(name.lower()).lstrip(" :：") for name in names
+                ]
+                match = next(
+                    (
+                        label
+                        for option in [bare, *filter(None, named)]
+                        for label in labels
+                        if label.lower().rstrip(".。") == option
+                    ),
+                    None,
+                )
+            if match is None:
+                raise PlaywrightError(
+                    f"no option {action['option']!r}; the options are {labels}"
+                )
+            await select.select_option(label=match)
+        elif kind == "scroll":
+            await self.page.mouse.wheel(0, action["dy"])
+        elif kind == "key":
+            await press_shortcut(self.page, action["key"])
+        elif kind == "hold":
+            keys = [
+                HOLD_NAMES.get(key.lower()) or normalize_shortcut(key, desktop=DESKTOP)
+                for key in action["key"].split("+")
+            ]
+            await self.hold(keys, action["ms"])
+        elif kind == "wait":
+            await self.wait_still()
+        elif kind == "open_app":
+            await self.page.open_app(action["name"])
+        elif kind == "tab":
+            if not 1 <= action["index"] <= len(self.tabs.pages):
+                raise PlaywrightError(
+                    f"no tab {action['index']}; {await self.tabs.describe()}"
+                )
+            self.tabs.index = action["index"] - 1
+            await self.page.bring_to_front()
+        else:
+            raise ValueError(f"unknown action {kind}")
+
+    async def hold(self, keys: list[str], ms: int) -> None:
+        if not 0 < ms <= MAX_HOLD_MS:
+            raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
+        keyboard, down = self.page.keyboard, []
+        try:
+            for key in keys:
+                down.append(key)
+                await keyboard.down(key)
+            await asyncio.sleep(ms / 1000)
+        finally:
+            # Sent but not waited for on a stop, as a page busy in a script must not hold it up.
+            releases = asyncio.gather(
+                *(keyboard.up(key) for key in down), return_exceptions=True
+            )
+        await asyncio.shield(releases)
+
+    async def wait_still(self) -> None:
+        """Waits until the screen stops moving (the opponent's turn is over), between 0.5 s and 3 s."""
+        if not DESKTOP:
+            await asyncio.sleep(1.5)
+            return
+        await asyncio.sleep(0.5)
+        last = ScreenSample(await self.screenshot())
+        for _ in range(10):
+            await asyncio.sleep(0.25)
+            shot = last.next_sample(await self.screenshot())
+            # Note (Jiaxin Deng): a fight's particles alone move 0.4-0.5 between two shots; an attack moves 2 or more.
+            if looks_same(shot, last, 1.5):
+                return
+            last = shot
+
+    @asynccontextmanager
+    async def prefilling(self, client: httpx.AsyncClient):
+        if PREFILL and STYLE == "line" and not DESKTOP and not self.claude:
+            self.prefill = FramePrefill(self.base_url, client, self.key_variable)
+        try:
+            yield
+        finally:
+            if self.prefill:
+                self.prefill.close()
+
+    async def screen_note(
+        self,
+        sample: ScreenSample,
+        previous: ScreenSample | None,
+        history: list[str],
+        clicked_at: tuple[int, int] | None,
+        last_batch: Sequence[tuple[int, int]],
+        repetitions: int,
+    ) -> str:
+        """no_effect's note, naming the focused text field when the no-effect click landed on it."""
+        if self.load_stopped and history:
+            return STOPPED_NOTE
+        note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
+        if note and not DESKTOP and self.tabs.opening:
+            return note.split(":")[0] + OPENING_NOTE
+        if (
+            note
+            and clicked_at
+            and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
+        ):
+            note += FIELD_NOTE
+        elif (
+            note
+            and DESKTOP
+            and NOTES
+            and self.metrics
+            and self.metrics[-1].action["action"] == "click"
+        ):
+            note += OPEN_NOTE
+        if history and repetitions >= REPEATED_BATCHES:
+            count = sequence_feedback(previous, sample, last_batch, repetitions)
+            return f"{note} {count}" if note else count
+        return note
+
+    async def settle(
+        self,
+        task: str,
+        history: list[str],
+        previous_shot: ScreenSample | None,
+        clicked_at: tuple[int, int] | None,
+        last_batch: Sequence[tuple[int, int]] = (),
+        repetitions: int = 0,
+    ) -> None:
+        """Waits SETTLE_S after a pointer action or browser submission, prefilling an early frame meanwhile."""
+        deadline = time.perf_counter() + SETTLE_S
+        if self.prefill:
+            await asyncio.sleep(PREFILL_AT_S)
+            shot = await self.screenshot()
+            sample = (
+                previous_shot.next_sample(shot)
+                if previous_shot is not None
+                else ScreenSample(shot)
+            )
+            note = await self.screen_note(
+                sample, previous_shot, history, clicked_at, last_batch, repetitions
+            )
+            seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
+            self.prefill.warm(await self.step_request(task, seen, shot))
+        await asyncio.sleep(max(0, deadline - time.perf_counter()))
