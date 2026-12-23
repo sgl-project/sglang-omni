@@ -264,6 +264,51 @@ func TestBoxShortcutStopSendsWithoutReview(t *testing.T) {
 	a.pump("the request, with no second Enter", func() bool { return len(chat.requests()) > 0 })
 }
 
+func TestBoxResendWaitsForPublishedWindowPreview(t *testing.T) {
+	chat := &fakeChat{text: "Shorter."}
+	set, keys, _ := fileSetup(t, "", chat)
+	a := newSessionApp(t, "", func(s *settings.Settings) {
+		set(s)
+		s.Features.Rewrite.ShowCard = true
+		s.Privacy.SendWindow = true
+	}, keys)
+	a.box = rewriteBox{open: true, shown: true, target: textEditApp, instruction: "make it shorter", selection: "the selected text"}
+	a.boxSend()
+	id := a.box.sending
+	if id == "" {
+		t.Fatal("resend did not start")
+	}
+	// Keep even the resend's first snapshot queued while the manager waits for review.
+	eventually(t, "the resend's window review", func() bool {
+		s := a.mgr.Current()
+		a.boxShare.mu.Lock()
+		defer a.boxShare.mu.Unlock()
+		return s.ID == id && s.ImagePreviewKind == "window" && len(s.ImagePreview) > 0 && a.boxShare.review != nil
+	})
+	if a.sess.ID == id || !a.box.shown || a.boxViewState().CanSend {
+		t.Fatal("expected a visible card without the resend's preview")
+	}
+	a.boxSend()
+	a.boxShare.mu.Lock()
+	approved := a.boxShare.reviewApproved || a.boxShare.review == nil
+	a.boxShare.mu.Unlock()
+	if approved || len(chat.requests()) != 0 {
+		t.Fatal("Enter confirmed an unpublished screenshot")
+	}
+
+	a.pump("the published preview", func() bool {
+		return a.sess.ID == id && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0
+	})
+	if !a.boxViewState().CanSend || len(chat.requests()) != 0 {
+		t.Fatal("the published screenshot should still be waiting for Enter")
+	}
+	a.boxSend()
+	a.pump("the resend's answer", func() bool { return a.sess.State.Ended() })
+	if a.sess.State != session.Done || a.answer.text != "Shorter." || len(chat.requests()) != 1 {
+		t.Fatalf("resend ended %s with %q, requests=%d", a.sess.State, a.answer.text, len(chat.requests()))
+	}
+}
+
 func TestBoxResendWindowPreviewCanBeConfirmed(t *testing.T) {
 	chat := &fakeChat{status: 400, delay: 100 * time.Millisecond}
 	set, keys, _ := fileSetup(t, "make it shorter", chat)

@@ -47,6 +47,7 @@ var fields = func() map[string]field {
 	add(Preferences, "text", 1, "features.endWord")
 	add(Preferences, "bool", 6, "features.transcribe.cleanAfterStop")
 	add(Preferences, "bool", 8, "features.transcribe.cleanByTurn", "features.rewrite.polishInstruction")
+	add(Preferences, "selectionAction", 8, "features.transcribe.selectionAction")
 	add(Preferences, "count", 6, "features.transcribe.recleanSentences")
 	add(Models, "model", 1, "features.translate.fallback")
 	add(Appearance, "theme", 1, "appearance.theme")

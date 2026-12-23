@@ -77,6 +77,8 @@ def fixture(root, name, source):
         settings["features"]["meeting"]["correctionStyle"] = marker + " 校正"
     if version >= 8:
         settings["features"]["transcribe"]["cleanByTurn"] = source
+        if source:
+            settings["features"]["transcribe"]["selectionAction"] = "rewrite"
     group = {
         "id": "g-" + marker,
         "name": "Work",
@@ -293,6 +295,11 @@ def verify_pair(cli, root, src, dst):
     require(
         bool(f["transcribe"].get("cleanByTurn")) == (min(version, out_version) >= 8),
         "v8 projection",
+    )
+    require(
+        (f["transcribe"].get("selectionAction", "") == "rewrite")
+        == (min(version, out_version) >= 8),
+        "selection action",
     )
     require(
         ("source 片段" in str(after.get("snippets:list")))

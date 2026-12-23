@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 )
 
@@ -415,6 +416,15 @@ func (b *builder) option(i, prev Item, c *Change) string {
 	}
 	if f.section == Prompts && f.typ == "text" && strings.TrimSpace(c.Current) != "" && b.needsChoice(i, prev, c, "different-prompt") {
 		return ""
+	}
+	if f.typ == "selectionAction" && as[string](i.Value) == settings.SelectionTranscribe {
+		if len(get(b.l.root, i.ID)) == 0 {
+			c.Action = ""
+			return ""
+		}
+		b.l.set(i.ID, nil)
+		c.Action, c.Incoming = Remove, ""
+		return i.Key()
 	}
 	b.l.set(i.ID, i.Value)
 	return i.Key()

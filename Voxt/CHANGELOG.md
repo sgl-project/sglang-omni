@@ -18,6 +18,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Cancel leaves Tasks off. Settings → Experimental opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
+- **The Transcribe shortcut now ignores selected text by default** (#5324, #4878). On fresh installs and in existing settings documents without a saved value, `""` (Start Transcribe) starts recording instead of silently adding short selections to the dictionary. To change this, set `features.transcribe.selectionAction` in the settings file only: `"dictionary"` restores the 1.x behavior while the dictionary is on; `"rewrite"` checks for selected text using Accessibility only, without touching the clipboard. If it finds text, Rewrite reads the selection again under its usual rules. If Rewrite is hidden or the check finds no text, Transcribe starts instead.
 - **Storage** warns about unencrypted history and meetings before a library export. On desktops with settings transfer, a separate panel shows what will change before you import, sync or undo settings.
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
 
@@ -64,6 +65,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「取消」则任务保持关闭。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验功能」打开对应的系统设置。
 
 #### 变更
+- **转录快捷键默认忽略选中文字**（#5324、#4878）。新安装和未保存此项的旧设置都默认使用 `""`（开始转录），直接录音，不再把选中的短词静默加入词典。此项只能在设置文件中修改：把 `features.transcribe.selectionAction` 设为 `"dictionary"`，可在词典开启时恢复 1.x 的短词入典行为；设为 `"rewrite"`，则先只用辅助功能快速探测选区，不动剪贴板。探测到文字后，改写会按常规规则重新读取选区。改写已隐藏或探测不到文字时照常转录。
 - **存储**页会在导出资料库前提示文件包含未加密的历史记录和会议内容。支持配置迁移的桌面端可在单独的面板中预览导入、同步或撤销将产生的改动。
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
 

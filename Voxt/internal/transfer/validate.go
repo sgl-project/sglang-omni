@@ -60,6 +60,8 @@ func validOption(r Item) bool {
 	switch fields[r.ID].typ {
 	case "text":
 		return len(s) <= 1<<20
+	case "selectionAction":
+		return s == settings.SelectionTranscribe || s == settings.SelectionRewrite || s == settings.SelectionDictionary
 	case "language", "interface":
 		return isLanguage(s)
 	case "theme":

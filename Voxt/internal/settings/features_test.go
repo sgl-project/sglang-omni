@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 )
@@ -79,5 +80,67 @@ func TestTaskApprovalDefaultAndOptOut(t *testing.T) {
 	got, err := Migrate(b)
 	if err != nil || got.Features.TaskAsk {
 		t.Fatalf("explicit opt-out lost: %v", err)
+	}
+}
+
+func TestTranscribeSelectionAction(t *testing.T) {
+	if got := Defaults().Features.Transcribe.SelectionAction; got != SelectionTranscribe {
+		t.Fatalf("default SelectionAction = %q, want %q", got, SelectionTranscribe)
+	}
+	for _, tc := range []struct{ in, want string }{
+		{"", SelectionTranscribe},
+		{"transcribe", SelectionTranscribe},
+		{" TRANSCRIBE ", SelectionTranscribe},
+		{"rewrite", SelectionRewrite},
+		{" Rewrite ", SelectionRewrite},
+		{"dictionary", SelectionDictionary},
+		{" DICTIONARY ", SelectionDictionary},
+		{"unknown", SelectionTranscribe},
+	} {
+		if got := NormalizeSelectionAction(tc.in); got != tc.want {
+			t.Errorf("NormalizeSelectionAction(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	for _, action := range []string{SelectionTranscribe, SelectionRewrite, SelectionDictionary} {
+		s := Defaults()
+		s.Features.Transcribe.SelectionAction = action
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := Migrate(data)
+		if err != nil || back.Features.Transcribe.SelectionAction != action {
+			t.Errorf("%q round-trip: %q (%v)", action, back.Features.Transcribe.SelectionAction, err)
+		}
+	}
+	for doc, want := range map[string]string{
+		`{"version":6}`: SelectionTranscribe,
+		`{"version":8,"features":{"transcribe":{"enhance":true}}}`:                  SelectionTranscribe,
+		`{"version":8,"features":{"transcribe":{"selectionAction":"transcribe"}}}`:  SelectionTranscribe,
+		`{"version":8,"features":{"transcribe":{"selectionAction":"rewrite"}}}`:     SelectionRewrite,
+		`{"version":8,"features":{"transcribe":{"selectionAction":"dictionary"}}}`:  SelectionDictionary,
+		`{"version":8,"features":{"transcribe":{"selectionAction":"bogus-value"}}}`: SelectionTranscribe,
+	} {
+		s, err := Migrate([]byte(doc))
+		if err != nil || s.Features.Transcribe.SelectionAction != want {
+			t.Errorf("%s: got %q, want %q (%v)", doc, s.Features.Transcribe.SelectionAction, want, err)
+		}
+	}
+	store := NewMemory()
+	if err := store.Update(context.Background(), func(s *Settings) {
+		s.Features.Transcribe.SelectionAction = " REWRITE "
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().Features.Transcribe.SelectionAction; got != SelectionRewrite {
+		t.Fatalf("Store.Update normalized to %q, want %q", got, SelectionRewrite)
+	}
+	if err := store.Update(context.Background(), func(s *Settings) {
+		s.Features.Transcribe.SelectionAction = "invalid"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().Features.Transcribe.SelectionAction; got != SelectionTranscribe {
+		t.Fatalf("Store.Update invalid normalized to %q, want %q", got, SelectionTranscribe)
 	}
 }

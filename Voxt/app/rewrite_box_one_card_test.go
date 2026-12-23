@@ -633,6 +633,38 @@ func TestRewriteCardEnterFollowsTheReturnSwitch(t *testing.T) {
 	}
 }
 
+func TestRewriteCardEnterRespectsReturnOffBeforeFirstSnapshot(t *testing.T) {
+	a := newBoxApp(t, "", &fakeChat{})
+	if !a.openBox(slackApp, session.StartRequest{Kind: store.KindRewrite, Target: slackApp}) {
+		t.Fatal("Rewrite did not start")
+	}
+	a.prefs.Features.ReturnFinishes = false
+	id := a.box.session
+	if cur := a.currentSession(); id == "" || cur.ID != id || cur.State != session.Recording || a.sess.ID == id {
+		t.Fatalf("expected unpublished recording: box=%q current=%q/%s published=%q", id, cur.ID, cur.State, a.sess.ID)
+	}
+	if state := a.boxViewState(); state.EnterSends || !state.CanSend || state.CanSpeak {
+		t.Fatalf("Return off: EnterSends=%v CanSend=%v CanSpeak=%v", state.EnterSends, state.CanSend, state.CanSpeak)
+	}
+	tt := hudTester(a.boxView, boxWinW, boxWinH)
+	frames(tt)
+	tt.Type("some text")
+	frames(tt)
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
+	if a.box.text != "some text\n" {
+		t.Fatalf("Return off: text %q after Enter, want a newline", a.box.text)
+	}
+	a.boxShare.mu.Lock()
+	approved := a.boxShare.reviewApproved
+	a.boxShare.mu.Unlock()
+	if cur := a.currentSession(); approved || a.box.sending != "" || cur.ID != id || cur.State != session.Recording {
+		t.Fatalf("Enter sent the recording: approved=%v sending=%q current=%q/%s", approved, a.box.sending, cur.ID, cur.State)
+	}
+	a.cancelSession()
+	a.pump("Rewrite cancelled", func() bool { return a.sess.ID == id && a.sess.State == session.Cancelled })
+}
+
 // TestRewriteCardWaitsForTheCopiedSelection: Notion item 141's lost Slack
 // selection. The card opens right after the session starts, before its
 // first snapshot reaches the app; it took the front then, so the ⌘C that

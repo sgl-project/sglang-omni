@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 type pair struct {
@@ -49,6 +51,42 @@ func mustHave(t *testing.T, db, key, value string) {
 	got := option(mustRead(t, db), key)
 	if got != string(marshal(value)) {
 		t.Fatalf("got %s, want %s", got, value)
+	}
+}
+
+func TestSyncSelectionAction(t *testing.T) {
+	p := devices(t)
+	p.req.Options.Sections = []string{Preferences}
+	for _, step := range []struct{ from, to, action string }{
+		{p.a, p.b, settings.SelectionRewrite},
+		{p.b, p.a, settings.SelectionDictionary},
+		{p.a, p.b, settings.SelectionTranscribe},
+	} {
+		edit(t, step.from, func(d *Data) {
+			s := as[settings.Settings]([]byte(d.Docs[settings.Key]))
+			s.Features.Transcribe.SelectionAction = step.action
+			d.Docs[settings.Key] = string(marshal(s))
+		})
+		sent := p.run(t, step.from)
+		if !sent.Published || step.action == settings.SelectionTranscribe && sent.Deletions != 1 {
+			t.Fatalf("publish %q: published=%v deletions=%d", step.action, sent.Published, sent.Deletions)
+		}
+		if received := p.run(t, step.to); !received.Changed || received.Pending != 0 {
+			t.Fatalf("receive %q: %+v", step.action, received.Changes)
+		}
+		p.run(t, step.from)
+		for _, db := range []string{step.to, step.from} {
+			if r := p.run(t, db); r.Published || r.Changed || r.Pending != 0 {
+				t.Fatalf("echo or conflict for %q: %+v", step.action, r.Changes)
+			}
+			want := ""
+			if step.action != "" {
+				want = string(marshal(step.action))
+			}
+			if got := option(mustRead(t, db), selectionAction); got != want {
+				t.Fatalf("sync %q: stored %q", step.action, got)
+			}
+		}
 	}
 }
 

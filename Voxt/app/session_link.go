@@ -51,6 +51,8 @@ type sessionState struct {
 	mgr *session.Manager
 	// sess is the current (or last) session, as its newest snapshot said.
 	sess session.Snapshot
+	// pendingSession is the foreground start awaiting its first snapshot.
+	pendingSession string
 	// wave plays sess's levels out for the waveform (overlayWave).
 	wave layout.WavePlay
 	// bgID is the backgrounded answer's session ("" for none) and bgSess
@@ -121,8 +123,9 @@ type sessionState struct {
 	carbon                  []string
 	// hotkeyGen numbers the hotkey.configure requests sent (1 on the
 	// first). The helper applies only a newer one and reports it on the
-	// events it decides under it; hotkeyFired drops the rest.
+	// events it decides under it. A hold can span a reconfiguration.
 	hotkeyGen int64
+	holdGen   int64 // generation of the press that started the hold
 	// keysListening: a shortcut field takes pressed keys (key_recorder.go),
 	// and the shortcuts are off meanwhile; keysHeard is this frame's.
 	keysListening, keysHeard bool
@@ -132,6 +135,12 @@ type sessionState struct {
 	// followUp is the answer card's session a running Rewrite follows up
 	// on ("" for none): its answer joins the card's conversation.
 	followUp string
+	// startFeatureSession and startFeature record the shortcut feature that
+	// started a session when it differs from the session's own kind (e.g.
+	// Transcribe routing selected text to Rewrite), so Strict shortcuts
+	// stops the recording with the shortcut that started it.
+	startFeatureSession string
+	startFeature        string
 }
 
 // answerCard is the answer card's state (overlay_card.go draws it).
@@ -281,6 +290,26 @@ func orderedModels(models []local.Model, order []string) []local.Model {
 	return out
 }
 
+func (a *app) startManager(req session.StartRequest) (string, error) {
+	id, err := a.mgr.Start(req)
+	if err == nil {
+		a.pendingSession = id
+	}
+	return id, err
+}
+
+// currentSession uses the published snapshot unless a new live foreground
+// session has started and its first snapshot has not reached sessionChanged.
+func (a *app) currentSession() session.Snapshot {
+	s := a.sess
+	if a.mgr != nil && a.pendingSession != "" {
+		if c := a.mgr.Current(); c.ID == a.pendingSession && c.State.Live() && c.Rev > s.Rev {
+			return c
+		}
+	}
+	return s
+}
+
 // sessionChanged takes a session's snapshot (the newest wins) and
 // updates the overlay, the shortcuts and the menu bar. The backgrounded
 // answer's snapshots go to its card (backgroundChanged).
@@ -294,6 +323,9 @@ func (a *app) sessionChanged(s session.Snapshot) {
 	}
 	was := a.sess
 	a.sess = s
+	if s.ID == a.pendingSession {
+		a.pendingSession = ""
+	}
 	a.wave.Feed(s.ID, s.Levels, s.LevelCount, time.Now())
 	if a.box.open {
 		if s.ID == a.box.session {
@@ -330,6 +362,12 @@ func (a *app) sessionChanged(s session.Snapshot) {
 // sessionEnded opens the answer card or shows a notice, and refreshes the
 // history.
 func (a *app) sessionEnded(s session.Snapshot) {
+	if a.selPress == nil && !a.currentSession().State.Live() {
+		a.holdGen = 0
+	}
+	if s.ID != "" && s.ID == a.startFeatureSession {
+		a.startFeatureSession, a.startFeature = "", ""
+	}
 	for _, fn := range a.onSessionEnd { // events.go: Home
 		fn(s)
 	}

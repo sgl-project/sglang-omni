@@ -84,6 +84,100 @@ func previewed(t *testing.T, d Data, doc Document, o Options) Plan {
 
 const rewrite = "features.rewrite.prompt"
 const meeting = "features.meeting.prompt"
+const selectionAction = "features.transcribe.selectionAction"
+
+func TestSelectionActionTransfer(t *testing.T) {
+	ctx := t.Context()
+	src := Source{Sections: []string{Preferences}}
+	opt := Options{Sections: src.Sections}
+	for _, action := range []string{settings.SelectionRewrite, settings.SelectionDictionary, settings.SelectionTranscribe} {
+		db := sampleDB(t)
+		source := mustRead(t, db)
+		if action != settings.SelectionTranscribe {
+			set(t, &source, selectionAction, action)
+		}
+		doc := exported(t, source, src)
+		item, ok := itemsByKey(doc)["option/"+selectionAction]
+		if action == settings.SelectionTranscribe {
+			if ok {
+				t.Fatal("default export would break older v8 clients")
+			}
+			changeText(t, db, selectionAction, settings.SelectionRewrite)
+			doc.Items = append(doc.Items, Item{Kind: "option", ID: selectionAction, Value: marshal(action)})
+		} else if !bytes.Equal(item.Value, marshal(action)) {
+			t.Fatalf("export %q: got %s", action, item.Value)
+		}
+		before := mustRead(t, db)
+		plan := previewed(t, before, doc, opt)
+		if action == settings.SelectionTranscribe && !slices.ContainsFunc(plan.Changes, func(c Change) bool {
+			return c.Key == "option/"+selectionAction && c.Action == Remove && c.Incoming == ""
+		}) {
+			t.Fatalf("missing reset preview: %+v", plan.Changes)
+		}
+		result, err := Commit(ctx, db, plan)
+		if err != nil || !result.Changed {
+			t.Fatal(action, result, err)
+		}
+		after := mustRead(t, db)
+		if got := option(after, selectionAction); got != option(source, selectionAction) {
+			t.Fatalf("import %q: stored %q", action, got)
+		}
+		if again := previewed(t, after, doc, opt); again.Changed() || len(again.Changes) != 0 {
+			t.Fatal("non-idempotent", again.Changes)
+		}
+		undo, err := RestorePlan(ctx, db, result.Backup, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Commit(ctx, db, undo); err != nil {
+			t.Fatal(err)
+		}
+		if option(mustRead(t, db), selectionAction) != option(before, selectionAction) {
+			t.Fatalf("undo failed for %q", action)
+		}
+	}
+}
+
+func TestSelectionActionWire(t *testing.T) {
+	d := mustRead(t, sampleDB(t))
+	src := Source{Sections: []string{Preferences}}
+	const key = "option/" + selectionAction
+	for local, want := range map[string]string{" REWRITE ": `"rewrite"`, "": "", "transcribe": "", "bogus": ""} {
+		set(t, &d, selectionAction, local)
+		doc := exported(t, d, src)
+		if got := string(itemsByKey(doc)[key].Value); got != want {
+			t.Fatalf("export %q: got %q, want %q", local, got, want)
+		}
+	}
+	set(t, &d, selectionAction, "rewrite")
+	doc := exported(t, d, src)
+	set(t, &d, "version", 6)
+	if _, ok := itemsByKey(exported(t, d, src))[key]; ok {
+		t.Fatal("v6 exported selectionAction")
+	}
+	p := previewed(t, d, doc, Options{Sections: src.Sections})
+	if !slices.ContainsFunc(p.Changes, func(c Change) bool {
+		return c.Key == key && c.Action == Skip && c.Reason == "requires-newer-version"
+	}) {
+		t.Fatalf("v6 import: %+v", p.Changes)
+	}
+	for value, want := range map[string]string{"": "", "rewrite": `"rewrite"`} {
+		doc.Items = []Item{{Kind: "option", ID: selectionAction, Value: marshal(value)}}
+		selected, err := Select(doc, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(itemsByKey(selected)[key].Value); got != want {
+			t.Fatalf("select %q: got %q, want %q", value, got, want)
+		}
+	}
+	for _, value := range []any{"bogus", " Rewrite ", "transcribe", 123, nil} {
+		doc.Items = []Item{{Kind: "option", ID: selectionAction, Value: marshal(value)}}
+		if err := doc.validate(); err == nil {
+			t.Errorf("accepted %v on the wire", value)
+		}
+	}
+}
 
 func exampleTerm(id, word string) TermRow {
 	return TermRow{Profile: "default", ID: id, Term: word, Enabled: true, Created: 100, Updated: 100}

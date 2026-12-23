@@ -52,6 +52,7 @@ Language model output limit and warm-up	L	TestOutputPerInput	none
 Language model output limit and warm-up	L	TestWarmUpPrefill	Whether a real service's prompt cache hits after the warm-up is not checked
 Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestFeatureCleanWhenChoices	none
 Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestHeadStartNothingEarly	none
+Transcribe: behavior when text is selected (Transcribe, Rewrite, Dictionary)	L	TestTranscribeSelectionActionModes	Real Accessibility selection reading and Rewrite card focus are checked on a Mac only
 Spoken translation	L	TestTranslateSpeechCard	none
 Selection translation, both directions	L	TestTranslateSelectionEndToEnd	No check that the result is in the target language
 Translation follow-up and fallback model	L	TestTranslateContinue	none

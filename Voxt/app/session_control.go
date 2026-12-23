@@ -126,7 +126,7 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 		a.setAside(req.Try)
 	}
 	a.notice = nil
-	id, err := a.mgr.Start(req)
+	id, err := a.startManager(req)
 	if err != nil {
 		a.resurface()  // no session took the card's place
 		return "", nil // a session runs already
@@ -142,15 +142,15 @@ func (a *app) startTry(kind store.Kind) (string, *sessionNotice) {
 // stopSession stops the recording (the shortcut, the menu bar).
 func (a *app) stopSession() {
 	a.closeLangMenu()
-	if a.mgr != nil && a.sess.State == session.Recording {
-		a.mgr.Stop(a.sess.ID)
+	if cur := a.currentSession(); a.mgr != nil && cur.State == session.Recording {
+		a.mgr.Stop(cur.ID)
 	}
 }
 
 // cancelSession cancels the session (the cancel shortcut, the answer card's Close).
 func (a *app) cancelSession() {
-	if a.mgr != nil && a.sess.State.Live() {
-		a.mgr.Cancel(a.sess.ID)
+	if cur := a.currentSession(); a.mgr != nil && cur.State.Live() {
+		a.mgr.Cancel(cur.ID)
 	}
 }
 

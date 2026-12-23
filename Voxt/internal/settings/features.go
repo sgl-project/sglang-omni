@@ -179,6 +179,35 @@ type Transcribe struct {
 	// Stop, so that what was said last can correct them; 0: only the text
 	// left (DefaultRecleanSentences, no page).
 	RecleanSentences int `json:"recleanSentences"`
+	// SelectionAction controls what the Transcribe shortcut does when text
+	// is selected in the app in front (no page): "" (SelectionTranscribe,
+	// default: ignore the selection and record), SelectionRewrite (route to Rewrite
+	// when Accessibility reads a selection, else record), or
+	// SelectionDictionary (Voxt 1.x: add short text to the dictionary while
+	// it is on, else record).
+	SelectionAction string `json:"selectionAction,omitempty"`
+}
+
+// What the Transcribe shortcut does when text is selected
+// (Transcribe.SelectionAction).
+const (
+	SelectionTranscribe = ""           // ignore the selection and start Transcribe (default)
+	SelectionRewrite    = "rewrite"    // start Rewrite with the selected text, else Transcribe
+	SelectionDictionary = "dictionary" // add short selected text to the dictionary, else Transcribe
+)
+
+// NormalizeSelectionAction canonicalizes Transcribe.SelectionAction:
+// known values normalize to their canonical spelling; "transcribe" and any
+// other value fall back to SelectionTranscribe.
+func NormalizeSelectionAction(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case SelectionRewrite:
+		return SelectionRewrite
+	case SelectionDictionary:
+		return SelectionDictionary
+	default:
+		return SelectionTranscribe
+	}
 }
 
 // The Transcribe page's "Clean up" choices (Transcribe.CleanWhen).

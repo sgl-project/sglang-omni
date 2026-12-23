@@ -83,12 +83,14 @@ func (a *app) boxViewState() rewriteBoxViewState {
 	}
 	selection := a.boxSelection()
 	resendReview := box.sending != "" && box.shown && a.sess.ID == box.sending && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0
-	recording := box.session != "" && a.sess.ID == box.session && a.sess.State == session.Recording
+	cur := a.currentSession()
+	recording := box.session != "" && cur.ID == box.session && cur.State == session.Recording
+	previewReview := box.session != "" && a.sess.ID == box.session && a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0
 	state := rewriteBoxViewState{
 		Sessions:  a.taskSessionChips(false),
 		Selection: selection, Conversation: a.boxConversing(), SelectionBlock: newBoxTextSegment(selection, selectionSource, true), Text: box.text, TextSegments: slices.Clone(box.textSegments),
 		Thumbnails: thumbnails, ImageInfo: imageInfo, ManualImages: len(box.images), VoiceLine: a.boxVoiceLine(), EditorPlaceholder: i18n.T("Or type here"), Subtitle: a.boxSubtitle(selection), SubtitleError: box.err != "",
-		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
+		CanSend: resendReview || box.sending == "" && (recording || previewReview || box.session == "" && box.instruction != ""),
 		Limit:   box.limit, FocusText: box.focusText, ShowTip: box.showTip,
 		cardVoiceState: a.cardVoice(recording), EnterSends: !recording || a.prefs.Features.ReturnFinishes,
 		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay), Palette: a.prefs.Appearance.Palette, ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font), DarkFace: a.prefs.Overlay.Dark,
@@ -102,12 +104,12 @@ func (a *app) boxViewState() rewriteBoxViewState {
 			state.Text, state.TextSegments = "", nil
 		}
 	}
-	if (a.boxAnswered() && box.instruction == "" || a.boxIdle()) && !a.sess.State.Live() && strings.TrimSpace(a.boxTextContent()) != "" {
+	if (a.boxAnswered() && box.instruction == "" || a.boxIdle()) && !cur.State.Live() && strings.TrimSpace(a.boxTextContent()) != "" {
 		state.CanSend = true // a typed follow-up, or a new session's first instruction
 	}
 	// The microphone asks for the next instruction by voice as the first
 	// one was asked; the Rewrite shortcut does the same.
-	state.CanSpeak = (a.boxAnswered() || a.boxIdle()) && !a.sess.State.Live()
+	state.CanSpeak = (a.boxAnswered() || a.boxIdle()) && !cur.State.Live()
 	if keys := a.prefs.Features.Rewrite.Hotkeys; len(keys) > 0 {
 		state.SpeakKeys = chordLabel(keys[0].Keys)
 	}

@@ -230,8 +230,12 @@ func (a *app) showBox(target proto.App, id string) {
 // cancelled. An answer moved to the background (wall 116) is no longer
 // the box's to cancel.
 func (a *app) closeBox() {
-	if id := a.boxSessionID(); id != "" && id != a.bgID && a.sess.State.Live() && a.sess.ID == id {
+	cur := a.currentSession()
+	if id := a.boxSessionID(); id != "" && id != a.bgID && cur.State.Live() && cur.ID == id {
 		a.cancelSession()
+		if a.pendingSession == id {
+			a.pendingSession = ""
+		}
 	}
 	a.dropBox()
 	a.boxSync()
@@ -324,15 +328,16 @@ func (a *app) boxSend() {
 		return
 	}
 	a.boxShare.clearError() // a failed conversion is confirmed by this send
-	if a.box.session != "" && a.sess.ID == a.box.session {
-		if a.sess.State == session.Recording {
+	cur := a.currentSession()
+	if a.box.session != "" && cur.ID == a.box.session {
+		if cur.State == session.Recording {
 			// The stop is the send (VX-141): the window picture taken
 			// next goes without waiting for another Enter.
 			a.boxShare.approveReview()
 			a.stopSession()
 			return
 		}
-		if a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0 {
+		if a.sess.ID == a.box.session && a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0 {
 			a.boxShare.approveReview()
 		}
 		return
@@ -344,14 +349,14 @@ func (a *app) boxSend() {
 		}
 		return
 	}
-	if a.box.instruction == "" && !a.sess.State.Live() && a.boxAnswered() {
+	if a.box.instruction == "" && !cur.State.Live() && a.boxAnswered() {
 		// The card holds an answer: what is typed is the follow-up.
 		if typed := strings.TrimSpace(a.boxTextContent()); typed != "" {
 			a.followUpTyped(typed)
 		}
 		return
 	}
-	if a.box.instruction == "" || a.sess.State.Live() {
+	if a.box.instruction == "" || cur.State.Live() {
 		return
 	}
 	a.boxShare.clearReview()

@@ -75,6 +75,15 @@ func Export(data Data, src Source) (Document, error) {
 		if len(v) == 0 || string(v) == "null" {
 			continue
 		}
+		if f.typ == "selectionAction" {
+			if s, err := strictValue[string](v); err == nil {
+				s = settings.NormalizeSelectionAction(s)
+				if s == settings.SelectionTranscribe {
+					continue // Older v8 clients reject this option even when empty.
+				}
+				v = marshal(s)
+			}
+		}
 		doc.Items = append(doc.Items, Item{Kind: "option", ID: k, Value: v})
 	}
 	if has(Dictionary) {
@@ -202,6 +211,9 @@ func Select(doc Document, src Source) (Document, error) {
 		if profile != "" && (item.Kind == "profile" && item.ID != profile ||
 			item.Kind == "term" && !strings.HasPrefix(item.ID, profile+"/")) {
 			continue
+		}
+		if item.Kind == "option" && fields[item.ID].typ == "selectionAction" && as[string](item.Value) == settings.SelectionTranscribe {
+			continue // Older v8 clients reject this option even when empty.
 		}
 		selection.Items = append(selection.Items, item)
 	}

@@ -160,7 +160,7 @@ func (a *app) retryAnswer(lang string) {
 		a.answer.msg = n.text
 		return
 	}
-	if _, err := a.mgr.Start(req); err == nil && len(req.Previous) == 0 {
+	if _, err := a.startManager(req); err == nil && len(req.Previous) == 0 {
 		a.answer = answerCard{}
 	}
 	a.syncHotkeys()
@@ -177,7 +177,7 @@ func (a *app) redoAnswer(req session.StartRequest) {
 		a.answer.msg = n.text
 		return
 	}
-	if id, err := a.mgr.Start(req); err == nil {
+	if id, err := a.startManager(req); err == nil {
 		a.answer.redo, a.answer.redoLang, a.answer.redoThink = id, req.TargetLanguage, req.Thinking
 	}
 	a.syncHotkeys()

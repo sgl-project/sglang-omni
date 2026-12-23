@@ -1,15 +1,15 @@
 package main
 
-// Selected short text to the dictionary, as Voxt 1.x's
-// addSelectedShortTextToDictionaryIfPossible: the transcribe shortcut,
-// pressed with no session going while a few words are selected in the app
-// in front, adds them to the dictionary instead of recording, and the
-// overlay says so. What counts is Voxt 1.x's rule
-// (SystemSelectionTextSupport.dictionaryCandidateTerm), then dict.Check.
-// The user chose the words: they go in as a term at once. The selection
-// is read with Accessibility only, never ⌘C, and for at most
-// selectionWait: the shortcut must start recording at once when nothing
-// is selected. With the dictionary off, the shortcut records.
+// Transcribe shortcut behavior when text is selected in the app in front
+// (Features.Transcribe.SelectionAction):
+//   - SelectionTranscribe (default): ignore the selection and record immediately.
+//   - SelectionRewrite: probe the selection with Accessibility only (never ⌘C,
+//     bounded by selectionWait); if non-empty text is selected, start Rewrite,
+//     otherwise fall back to Transcribe.
+//   - SelectionDictionary: Voxt 1.x's addSelectedShortTextToDictionaryIfPossible
+//     — probe with Accessibility only and add a short term (≤ 5 words, ≤ 10
+//     consecutive CJK characters, passing dict.Check) to the dictionary while
+//     the dictionary is on; otherwise record.
 
 import (
 	"context"
@@ -23,8 +23,10 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dict"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -38,7 +40,7 @@ const (
 // shortcut records.
 const selectionWait = 300 * time.Millisecond
 
-// selectionProbe is the dictionary's selection read: Accessibility only
+// selectionProbe is the fast selection read: Accessibility only
 // (never ⌘C) and no caret settle — the read must answer inside
 // selectionWait, and an omitted caretSettleMs is the helper's 600 ms
 // default, so the 0 goes on the wire explicitly (#4469 review).
@@ -54,6 +56,13 @@ var cjkRanges = [][2]rune{
 	{0x4E00, 0x9FFF}, {0x3400, 0x4DBF}, {0x20000, 0x2A6DF}, {0x2A700, 0x2B73F}, {0x2B740, 0x2B81F}, {0x2B820, 0x2CEAF},
 	{0x3040, 0x309F}, {0x30A0, 0x30FF}, {0x31F0, 0x31FF}, {0xFF66, 0xFF9F},
 	{0x1100, 0x11FF}, {0x3130, 0x318F}, {0xA960, 0xA97F}, {0xAC00, 0xD7AF}, {0xD7B0, 0xD7FF},
+}
+
+// hasSelectionText mirrors the helper's SelectionRead.hasText: a
+// selection of only whitespace or U+FFFC (an image-only block
+// selection) is not text.
+func hasSelectionText(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsSpace(r) && r != '\uFFFC' })
 }
 
 // dictionaryCandidate is the term selected text makes, "" when it is
@@ -98,6 +107,9 @@ func isCJK(r rune) bool {
 // a long press released, or the cancel shortcut, keeps it from recording.
 type selectionPress struct {
 	req                 session.StartRequest
+	mode                string
+	slot                int
+	answerID            string
 	released, cancelled bool
 }
 
@@ -117,27 +129,65 @@ func (a *app) pressDuringSelection(e proto.HotkeyEventParams) bool {
 	return true
 }
 
-// transcribeOrAddSelection starts the transcribe session req, unless the
-// app in front has a few words selected: they go to the dictionary.
-func (a *app) transcribeOrAddSelection(req session.StartRequest) {
-	if !a.prefs.Dictionary.Enabled || selectionSkipped[req.Target.BundleID] {
+// transcribeWithSelection runs the Transcribe shortcut according to
+// Features.Transcribe.SelectionAction.
+func (a *app) transcribeWithSelection(req session.StartRequest) {
+	mode := settings.NormalizeSelectionAction(a.prefs.Features.Transcribe.SelectionAction)
+	switch mode {
+	case settings.SelectionRewrite:
+		if selectionSkipped[req.Target.BundleID] || req.Target.PID == 0 || isSelf(req.Target) ||
+			a.prefs.Features.IsHidden(settings.HideRewrite) || a.hotkeyPhase() == hotkey.Composing {
+			a.startSession(req)
+			return
+		}
+	case settings.SelectionDictionary:
+		if !a.prefs.Dictionary.Enabled || selectionSkipped[req.Target.BundleID] {
+			a.startSession(req)
+			return
+		}
+	default:
 		a.startSession(req)
 		return
 	}
-	a.selPress = &selectionPress{req: req}
-	helperCall(a, proto.MethodTextSelection, selectionProbe, selectionWait, func(res proto.SelectionResult, err error) {
+	a.selPress = &selectionPress{req: req, mode: mode, slot: a.slot, answerID: a.answer.id}
+	a.syncHotkeys()
+	probe := selectionProbe
+	probe.PID = req.Target.PID
+	helperCall(a, proto.MethodTextSelection, probe, selectionWait, func(res proto.SelectionResult, err error) {
 		p := a.selPress
 		a.selPress = nil
-		term := ""
-		if err == nil {
-			term = dictionaryCandidate(res.Text)
+		defer a.syncHotkeys()
+		if p == nil {
+			return
 		}
-		switch {
-		case term != "":
-			a.addSelectedTerm(term)
-		case p.released, p.cancelled: // over before it could record
-		default:
-			a.startSession(p.req)
+		switch p.mode {
+		case settings.SelectionRewrite:
+			switch {
+			case p.released, p.cancelled, a.slot != p.slot || a.answer.id != p.answerID:
+			case err == nil && hasSelectionText(res.Text):
+				if a.currentSession().State.Live() || a.bgID != "" && a.bgSess.State.Live() {
+					a.startSession(p.req)
+				} else {
+					a.startRewrite(p.req, hotkey.Transcribe)
+				}
+			default:
+				a.startSession(p.req)
+			}
+		case settings.SelectionDictionary:
+			if p.cancelled {
+				return
+			}
+			term := ""
+			if err == nil {
+				term = dictionaryCandidate(res.Text)
+			}
+			switch {
+			case term != "":
+				a.addSelectedTerm(term)
+			case p.released: // over before it could record
+			default:
+				a.startSession(p.req)
+			}
 		}
 	})
 }
