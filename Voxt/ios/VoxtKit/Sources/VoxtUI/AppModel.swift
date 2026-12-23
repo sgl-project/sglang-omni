@@ -83,6 +83,7 @@ public final class AppModel: ObservableObject {
                     downloader?.pause()
                 }
             }
+            if settings.speech.localCleanupModel != oldValue.speech.localCleanupModel { cleanupModelChanged() }
             if settings.speech != oldValue.speech { LocalEngines.preload(preparedSpeech, busy: dictating) }
             if settings.general.language != oldValue.general.language {
                 try? channel?.setLanguage(settings.general.language)

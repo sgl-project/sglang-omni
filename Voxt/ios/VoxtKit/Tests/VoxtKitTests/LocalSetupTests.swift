@@ -277,7 +277,7 @@ extension LocalEnginesTests {
         #expect(try card(false, none)?.lines.first == L("Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@.", LocalSetup.bytes(37)))
         #expect(try card(true, none)?.lines.first == L("Voxt's speech recognition runs on this iPhone, with no API key. Download: %@.", LocalSetup.bytes(16)))
         let offer = try card(true, recognition)
-        #expect(offer?.lines == [L("You can add the 4B cleanup. Download: %@.", LocalSetup.bytes(21)),
+        #expect(offer?.lines == [L("You can add cleanup with %@. Download: %@.", "Qwen3-4B", LocalSetup.bytes(21)),
                                  L("This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs.")])
         #expect(offer?.actions == [.prepare])
         LocalEngines.update { $0.cleanup = .notInstalled }
@@ -331,7 +331,7 @@ extension LocalEnginesTests {
         #expect(app.download?.cleanupBytes == 21)
         let offer = LocalSetup.make(download: app.download, installed: false, started: true, shortfall: 0,
                                     readiness: LocalReadiness(asr: .ready, cleanup: .notInstalled), speech: app.settings.speech)
-        #expect(offer?.lines == [L("You can add the 4B cleanup. Download: %@.", LocalSetup.bytes(21))])
+        #expect(offer?.lines == [L("You can add cleanup with %@. Download: %@.", "Qwen3-4B", LocalSetup.bytes(21))])
         #expect(offer?.actions == [.prepare])
 
         // accepted, and the app ends before the 4B arrives: the next launch goes on without asking again
@@ -1096,7 +1096,7 @@ extension LocalEnginesTests {
         await waitFor(two) { $0.phase == .ready }
         LocalEngines.update { $0 = LocalReadiness(asr: .ready, cleanup: .notInstalled) }
         await waitUntil(seconds: 5) { app.download == two.snapshot && app.cleanupOffer != nil }
-        #expect(app.cleanupOffer?.lines.first == L("You can add the 4B cleanup. Download: %@.", LocalSetup.bytes(21)))
+        #expect(app.cleanupOffer?.lines.first == L("You can add cleanup with %@. Download: %@.", "Qwen3-4B", LocalSetup.bytes(21)))
         #expect(app.cleanupOffer?.actions == [.prepare])
         #expect(app.localSetup?.actions != [.prepare], "the Voice screen does not ask again")
         #expect(Set(fixture.site.requests) == asr, "nothing of the 4B yet")
@@ -1107,5 +1107,66 @@ extension LocalEnginesTests {
         await waitUntil(seconds: 5) { app.cleanupOffer == nil }
         #expect(app.cleanupOffer == nil)
         two.invalidate()
+    }
+}
+
+extension LocalEnginesTests {
+    /// A catalog with both clean-up models: only the chosen one is fetched. The other waits for the user's tap, stays
+    /// installed beside it, and a half-finished one goes on when it is chosen again, also after a relaunch.
+    @MainActor @Test func theOtherCleanupModelIsDownloadedOnlyWhenAccepted() async throws {
+        let dir = scratchDirectory(), models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("staging")
+        var files = sampleModels
+        files["coreai-08b/head.aimodel/main.bin"] = Data("small-model!".utf8)
+        files["coreai-08b/vocab.gguf"] = Data("SMALLGGUF".utf8)
+        let fixture = try makeModelsFixture(dir, files: files)
+        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
+        defer {
+            LocalEngines.factory = nil
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        func chunks(_ part: LocalCleanupChoice) -> Set<String> {
+            Set(fixture.catalog.files.filter { part.parts.contains($0.part) }.flatMap(\.chunks))
+        }
+        func launch(_ choice: LocalCleanupChoice) -> (AppModel, ModelDownloader) {
+            let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
+                               saveDelay: .zero, channel: nil, microphoneAllowed: { true })
+            app.settings.speech.engine = .local
+            app.settings.speech.localCleanupModel = choice
+            let downloader = makeDownloader(fixture, root: root, reuseFolders: [models])
+            app.attach(downloader, models: models)
+            return (app, downloader)
+        }
+        // the 4B's download is cut off after its first chunk
+        let big = fixture.catalog.files.first { $0.path == "coreml-4b-am/dec.mlmodelc/weight.bin" }!.chunks
+        fixture.site.lock.withLock { fixture.site.held = chunks(.qwen3_4B).subtracting([big[0]]) }
+        let (app, first) = launch(.qwen3_4B)
+        #expect(app.download?.bytesTotal == 37, "one clean-up model, not both")
+        app.perform(.prepare)
+        await waitUntil(seconds: 5) { first.snapshot.readyParts == ["qasr06am"] && fixture.site.requests.contains(big[0]) && first.snapshot.bytesDone >= 20 }
+
+        app.settings.speech.localCleanupModel = .qwen35_08B
+        await waitFor(first) { $0.phase == .ready }
+        #expect(Set(fixture.site.requests).isDisjoint(with: chunks(.qwen35_08B)), "nothing of the 0.8B before the tap")
+        LocalEngines.update { $0 = LocalReadiness(asr: .ready, cleanup: .notInstalled) }
+        await waitUntil(seconds: 5) { app.cleanupOffer != nil }
+        #expect(app.cleanupOffer?.lines.first == L("You can add cleanup with %@. Download: %@.", "Qwen3.5-0.8B", LocalSetup.bytes(21)))
+
+        // back to the 4B: accepted before, so it goes on, and its first chunk is not fetched again
+        fixture.site.lock.withLock { fixture.site.held = [] }
+        app.settings.speech.localCleanupModel = .qwen3_4B
+        await waitFor(first) { $0.phase == .ready && $0.bytesTotal == 37 }
+        #expect(fixture.site.requests.filter { $0 == big[0] }.count == 1)
+        first.invalidate()
+
+        let (again, second) = launch(.qwen35_08B)
+        await waitFor(second) { $0.phase == .ready }
+        #expect(second.snapshot.cleanupBytes == 21, "still asked for after a relaunch")
+        await waitUntil(seconds: 5) { again.download == second.snapshot }
+        again.perform(.prepare)
+        await waitFor(second) { $0.phase == .ready && $0.bytesTotal == 37 }
+        #expect(second.snapshot.readyParts == ["qasr06am", "coreai-08b"] && chunks(.qwen35_08B).isSubset(of: Set(fixture.site.requests)))
+        second.invalidate()
+        #expect(makeDownloader(fixture, root: root).snapshot.cleanupBytes == 0, "the 4B stays accepted")
     }
 }

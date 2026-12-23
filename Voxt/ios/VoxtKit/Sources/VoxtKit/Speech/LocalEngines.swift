@@ -9,6 +9,11 @@ public enum LocalCleanupChoice: String, Codable, CaseIterable, Sendable {
     case qwen3_4B = "qwen3-4b"
 
     public var name: String { self == .qwen3_4B ? "Qwen3-4B" : "Qwen3.5-0.8B" }
+    /// Its model folder in Models and in the catalog.
+    public var folder: String { self == .qwen3_4B ? "coreml-4b-am" : "coreai-08b" }
+    /// Its tokenizer: beside the 4B's folder, inside the 0.8B's.
+    public var vocab: String { self == .qwen3_4B ? "q4b.gguf" : "coreai-08b/vocab.gguf" }
+    public var parts: [String] { self == .qwen3_4B ? [folder, vocab] : [folder] }
 }
 
 /// Experimental, off by default: Voxt's own models on this iPhone. A build with VoxtLocal registers a factory at

@@ -106,11 +106,11 @@ struct LocalSetup: Equatable {
         return out.lines.isEmpty && out.actions.isEmpty ? nil : out
     }
 
-    /// The user asked for a download without the 4B: its size, and its risk on this iPhone, need their tap. nil while
+    /// The user asked for a download without the clean-up: its size, and its risk on this iPhone, need their tap. nil while
     /// there is none to add or the recognition is not downloaded yet.
     static func cleanupOffer(_ download: DownloadState, installed: Bool, readiness: LocalReadiness) -> LocalSetup? {
         guard download.cleanupBytes > 0, installed || download.phase == .ready, readiness.cleanup == .notInstalled else { return nil }
-        return LocalSetup(lines: [L("You can add the 4B cleanup. Download: %@.", bytes(download.cleanupBytes))]
+        return LocalSetup(lines: [L("You can add cleanup with %@. Download: %@.", download.cleanupModel.name, bytes(download.cleanupBytes))]
                               + (LocalEngines.oneModelAtATime ? [L("This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs.")] : []),
                           network: true, actions: [.prepare])
     }
