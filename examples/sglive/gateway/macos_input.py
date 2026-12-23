@@ -13,6 +13,7 @@ import Quartz as Q
 from playwright.async_api import Error as PlaywrightError
 
 # Virtual key codes are positions on the ANSI keyboard. Text bypasses the key map.
+ARROW_KEY_CODES = {"left": 123, "right": 124, "down": 125, "up": 126}
 KEYS = {
     **dict(zip("asdfhgzxcv", range(10))),
     **dict(zip("bqweryt123465=97-80]ou[ip", range(11, 36))),
@@ -31,14 +32,8 @@ KEYS = {
     "forwarddelete": 117,
     "end": 119,
     "pagedown": 121,
-    "arrowleft": 123,
-    "arrowright": 124,
-    "arrowdown": 125,
-    "arrowup": 126,
-    "left": 123,
-    "right": 124,
-    "down": 125,
-    "up": 126,
+    **ARROW_KEY_CODES,
+    **{f"arrow{direction}": code for direction, code in ARROW_KEY_CODES.items()},
     **{
         f"f{number}": code
         for number, code in enumerate(
