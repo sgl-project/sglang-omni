@@ -736,7 +736,7 @@ def test_sessions_decoded_together_match_each_session_alone() -> None:
 
 
 @pytest.mark.parametrize(
-    "mode", ["tail", "ragged", "turn", "start", "partial", "narrow", "empty"]
+    "mode", ["tail", "ragged", "turn", "start", "partial", "narrow", "empty", "single"]
 )
 def test_npu_hift_overlap_preserves_rounds_and_turn_reset(
     mode: str,
@@ -758,7 +758,7 @@ def test_npu_hift_overlap_preserves_rounds_and_turn_reset(
     monkeypatch.setattr(token2wav, "render_npu_tails", render)
 
     def run() -> tuple[list[int], list[bytes]]:
-        sessions = range(2)
+        sessions = range(1 if mode == "single" else 2)
         for i in sessions:
             runtime.open_session(str(i), reference_audio=str(i).encode())
         if mode != "empty":
@@ -899,5 +899,8 @@ def check_npu_hift_overlap_long_tail() -> None:
         render.assert_not_called()
         runtime.hift_stream = hift_stream
         actual = run(stream_count)
-        render.assert_called_once()
+        if stream_count == 1:
+            render.assert_not_called()
+        else:
+            render.assert_called_once()
         assert actual == expected

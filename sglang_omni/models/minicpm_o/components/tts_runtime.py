@@ -104,8 +104,11 @@ class MiniCPMOVocoderRuntime:
         """Use only the batch widths covered by the captured Ascend graphs."""
         graphs = self.token2wav.flow.decoder.chunk_graphs
         self.overlap_width = max(graph.stream_count for graph in graphs)
-        self.hift_stream = torch.npu.Stream(device=self.token2wav.device)
-        logger.info("Ascend Speech HiFT tail overlap enabled")
+        if self.overlap_width > 1:
+            self.hift_stream = torch.npu.Stream(device=self.token2wav.device)
+            logger.info("Ascend Speech HiFT tail overlap enabled")
+        else:
+            pass
 
     def open_session(
         self, session_id: str, *, reference_audio: bytes
@@ -190,12 +193,11 @@ class MiniCPMOVocoderRuntime:
             width = self.streams_per_forward(speaking_states)
         else:
             width = 1
-        # note (GitWJW): A shorter row must still yield before longer rows
-        # finish. Never delay the first packet or a partial audio callback.
+        # note (GitWJW): Keep single-row batches serial for low-concurrency latency. A shorter row or a partial callback must still yield before longer rows finish.
         if (
             self.hift_stream is not None
             and emit_audio_chunk is None
-            and 0 < len(plans) <= min(width, self.overlap_width)
+            and 1 < len(plans) <= min(width, self.overlap_width)
             and len(plans[0]) > 1
             and all(len(plan) == len(plans[0]) for plan in plans)
             and all(
