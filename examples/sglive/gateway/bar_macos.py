@@ -42,6 +42,10 @@ DRAG_THRESHOLD_POINTS = 4
 Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
+def capsule_width(view: BarView, editing: bool) -> int:
+    return EDITING_WIDTH if editing or view.confirming else WIDTH
+
+
 class PanelCallback(Protocol):
     def __call__(self) -> None:
         pass
@@ -495,7 +499,7 @@ def main() -> None:
         command_field.setHidden_(True)
         status_button.setHidden_(False)
         panel.resignKeyWindow()
-        resize_capsule(WIDTH)
+        resize_capsule(capsule_width(current_view, panel.editing))
         refresh_action()
         if submit and text:
             command_field.setStringValue_("")
@@ -508,7 +512,7 @@ def main() -> None:
             return
         send_command("compose")
         panel.editing = True
-        resize_capsule(EDITING_WIDTH)
+        resize_capsule(capsule_width(current_view, panel.editing))
         status_button.setHidden_(True)
         command_field.setHidden_(False)
         panel.makeKeyWindow()
@@ -566,6 +570,7 @@ def main() -> None:
                 continue
 
             current_view = view
+            resize_capsule(capsule_width(view, panel.editing))
             panel.setIgnoresMouseEvents_(not view.interactive)
             should_show = view.connected and view.interactive
             if should_show != panel_visible:
@@ -578,7 +583,7 @@ def main() -> None:
                 send_message({"type": "bar_ack", "id": view.pointer_ack_id})
             end_button.setEnabled_(view.connected)
             task_status = view.status
-            if view.phase is Phase.HEARING:
+            if view.phase is Phase.HEARING and not view.confirming:
                 task_status = "正在听取指令…"
             elif view.phase is Phase.IDLE and view.mic_message and not view.mic_active:
                 task_status = view.mic_message

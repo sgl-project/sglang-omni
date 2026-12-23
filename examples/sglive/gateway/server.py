@@ -238,16 +238,18 @@ class Gateway:
     def start_bar(self) -> None:
         args = [sys.executable, "-m", BAR_MODULE]
         if DESKTOP and MACOS:
+            process = subprocess.Popen(
+                [*args, "--controls"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                cwd=ROOT,
+            )
             self.bar = BarProcess(
-                subprocess.Popen(
-                    [*args, "--controls"],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    cwd=ROOT,
-                ),
+                process,
                 control_loop=asyncio.get_running_loop(),
                 command=self.schedule_bar_command,
                 text=self.submit_bar_text,
+                closed=lambda: self.schedule_bar_exit(process),
             )
         else:
             self.bar = BarProcess(
@@ -256,6 +258,21 @@ class Gateway:
 
     def bar_is_available(self) -> bool:
         return bool(self.bar and self.bar.is_open and self.bar.process.poll() is None)
+
+    def schedule_bar_exit(self, process: subprocess.Popen[bytes]) -> None:
+        asyncio.create_task(self.handle_bar_exit(process))
+
+    async def handle_bar_exit(self, process: subprocess.Popen[bytes]) -> None:
+        if (
+            not self.native_controls_active
+            or self.bar is None
+            or self.bar.process is not process
+        ):
+            return
+        await self.close_bar()
+        await self.broadcast(
+            {"type": "session_state", "connected": True, "native_controls": False}
+        )
 
     def set_composing(self, composing: bool) -> None:
         self.composing = composing

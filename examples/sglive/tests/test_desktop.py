@@ -56,6 +56,7 @@ class Desktop:
         self,
         target: int,
         action: dict,
+        control: dict | None = None,
         *,
         may_act=None,
         stopped=None,
@@ -653,6 +654,8 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         monkeypatch.setattr(server, "STATUS_BAR", native_enabled)
         bar = MagicMock(pid=4242)
         bar.poll.return_value = None
+        # Note (Jinyan): an empty mock stdout reports EOF, but this fixture represents a live bar.
+        monkeypatch.setattr(server.BarProcess, "read_lines", Mock())
         start_bar = Mock(return_value=bar)
         monkeypatch.setattr(subprocess, "Popen", start_bar)
 

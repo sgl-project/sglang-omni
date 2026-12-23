@@ -172,6 +172,7 @@ class NativeDesktopClient:
             if not self.stopping:
                 await self.capture_failed("麦克风已断开，请检查设备与系统麦克风权限。")
         except ConnectionClosed:
+            # Note (Jinyan): The session's final cleanup owns capture after disconnect.
             pass
 
     async def read_status(self) -> None:
@@ -198,6 +199,7 @@ class NativeDesktopClient:
             try:
                 self.process.terminate()
             except ProcessLookupError:
+                # Note (Jinyan): The helper can exit before its status reaches the loop.
                 pass
         if self.ready is not None and not self.ready.done():
             self.ready.set_exception(RuntimeError(message))
@@ -206,6 +208,7 @@ class NativeDesktopClient:
             try:
                 await self.report_mic(False, message[:160])
             except ConnectionClosed:
+                # Note (Jinyan): A disconnected session cannot receive capture errors.
                 pass
 
     async def start_capture(self) -> None:
@@ -270,12 +273,26 @@ class NativeDesktopClient:
                         process.terminate()
                 else:
                     process.terminate()
+        except asyncio.CancelledError:
+            # Note (Jinyan): Bar loss can cancel mute before the helper acknowledges stop.
+            if process is not None and process.returncode is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    # Note (Jinyan): An already-exited helper still needs to be reaped.
+                    pass
+            raise
+        finally:
+            if process is not None:
                 try:
                     await asyncio.wait_for(process.wait(), STOP_SECONDS)
                 except TimeoutError:
-                    process.kill()
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        # Note (Jinyan): Exit may race with the shutdown timeout.
+                        pass
                     await process.wait()
-        finally:
             for task in (self.reader, self.status_reader):
                 if task is not None:
                     task.cancel()
@@ -307,7 +324,12 @@ class NativeDesktopClient:
                 await self.report_mic(False)
         except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
             await self.stop_capture()
-            await self.report_mic(False, str(exc)[:160])
+            message = (
+                "麦克风启动超时，请检查系统麦克风权限后重试。"
+                if isinstance(exc, TimeoutError)
+                else str(exc)
+            )
+            await self.report_mic(False, message[:160])
 
     async def run(self) -> None:
         deadline = time.monotonic() + STARTUP_SECONDS
@@ -332,14 +354,19 @@ class NativeDesktopClient:
                     self.transition = asyncio.create_task(
                         self.set_microphone(event.get("active") is True)
                     )
-                elif event.get("type") == "session_end":
+                elif event.get("type") == "session_end" or (
+                    event.get("type") == "session_state"
+                    and event.get("native_controls") is False
+                ):
                     break
                 else:
                     pass
         except ConnectionClosed:
+            # Note (Jinyan): Normal disconnects use the same final capture cleanup.
             pass
         finally:
             if self.transition is not None:
+                # Note (Jinyan): Pending startup must not outlive capture cleanup.
                 self.transition.cancel()
                 await asyncio.gather(self.transition, return_exceptions=True)
             await self.stop_capture()

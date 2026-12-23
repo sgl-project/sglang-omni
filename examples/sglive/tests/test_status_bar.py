@@ -119,7 +119,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                 },
             ],
             Phase.CONFIRMING,
-            'Say "confirm" or "cancel": click Send',
+            'click Send · Say "confirm" or "cancel"',
         ),
         (
             [

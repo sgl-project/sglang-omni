@@ -57,6 +57,7 @@ class BarView:
     voice: str
     status: str
     phase: Phase
+    confirming: bool = False
     interactive: bool = True
     connected: bool = False
     mic_active: bool = False
@@ -256,8 +257,8 @@ class Bar:
             )
         elif kind == "confirm_request":
             self.phase = Phase.CONFIRMING
-            prompt = "请说“确认”或“取消”：" if chinese else 'Say "confirm" or "cancel":'
-            self.status = f"{prompt} {describe(event['action'], chinese)}"
+            prompt = "请说“确认”或“取消”" if chinese else 'Say "confirm" or "cancel"'
+            self.status = f"{describe(event['action'], chinese)} · {prompt}"
         elif kind == "declined":
             self.is_looking, self.phase = False, Phase.IDLE
             self.status = f"{'已取消：' if chinese else 'Cancelled:'} {describe(event['action'], chinese)}"
@@ -323,6 +324,7 @@ class Bar:
             voice=voice,
             status=one_line(self.status),
             phase=phase,
+            confirming=self.phase is Phase.CONFIRMING,
             interactive=self.connected and self.pointer_lock_id is None,
             connected=self.connected,
             mic_active=self.mic_active,
@@ -368,6 +370,11 @@ class BarCommandHandler(Protocol):
         pass
 
 
+class BarExitHandler(Protocol):
+    def __call__(self) -> None:
+        pass
+
+
 class BarProcess:
     """The gateway's end of the bar. A thread does the writing, so a bar that stops reading cannot hold up the gateway."""
 
@@ -378,6 +385,7 @@ class BarProcess:
         control_loop: asyncio.AbstractEventLoop | None = None,
         command: BarCommandHandler | None = None,
         text: BarCommandHandler | None = None,
+        closed: BarExitHandler | None = None,
     ) -> None:
         self.process = process
         self.lines: queue.Queue[bytes | None] = queue.Queue(maxsize=QUEUED_LINES)
@@ -385,11 +393,12 @@ class BarProcess:
         self.control_loop = control_loop
         self.command = command
         self.text = text
+        self.closed = closed
         self.pointer_id = 0
         self.pending_acks: dict[int, asyncio.Future[None]] = {}
         self.writer = threading.Thread(target=self.write_lines, daemon=True)
         self.writer.start()
-        if control_loop is not None and command is not None:
+        if control_loop is not None and (command is not None or closed is not None):
             self.reader = threading.Thread(target=self.read_lines, daemon=True)
             self.reader.start()
 
@@ -401,6 +410,14 @@ class BarProcess:
                     self.receive(line)
         except OSError:
             return
+        finally:
+            if self.closed is not None and self.control_loop is not None:
+                self.is_open = False
+                try:
+                    self.control_loop.call_soon_threadsafe(self.closed)
+                except RuntimeError:
+                    # Note (Jinyan): the gateway may close its loop before the bar finishes leaving.
+                    pass
 
     def receive(self, line: bytes) -> None:
         try:

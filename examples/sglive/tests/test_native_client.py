@@ -188,3 +188,32 @@ def test_native_microphone_failure_preserves_text_connection(
             await client.stop_capture()
 
     asyncio.run(run())
+
+
+def test_native_microphone_timeout_preserves_text_connection_with_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Startup timeout must report a useful error while text remains available."""
+
+    async def run() -> None:
+        helper = CaptureHelper()
+        monkeypatch.setenv("NATIVE_CAPTURE_HELPER", str(tmp_path / "capture-helper"))
+        monkeypatch.setattr(native_client, "STARTUP_SECONDS", 0)
+        monkeypatch.setattr(
+            native_client.asyncio,
+            "create_subprocess_exec",
+            AsyncMock(return_value=helper),
+        )
+        socket = AsyncMock()
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        client.socket = socket
+        await client.set_microphone(True)
+        state = json.loads(socket.send.await_args.args[0])
+        assert state["type"] == "mic_state" and state["active"] is False
+        assert "超时" in state["message"]
+        assert helper.returncode == 0 and helper.finished.is_set()
+        assert client.process is None and not client.mic_active
+        assert client.socket is socket
+        socket.close.assert_not_awaited()
+
+    asyncio.run(run())
