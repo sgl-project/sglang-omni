@@ -213,7 +213,9 @@ ENGLISH_SELECT_ALL = re.compile(
 )
 ARROW = re.compile(r"^(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$")
 ENGLISH_ARROW = re.compile(
-    r"^(?:please\s+)?arrow\s+(up|down|left|right)$", re.IGNORECASE | re.ASCII
+    r"^(?:please\s+)?(?:(?:press\s+(?:the\s+)?)?arrow\s+(up|down|left|right)"
+    r"|press\s+(?:the\s+)?(up|down|left|right)\s+arrow)(?:\s+key)?$",
+    re.IGNORECASE | re.ASCII,
 )
 ARROWS: dict[str, str] = {
     "上": "ArrowUp",
@@ -260,7 +262,8 @@ def instant(text: str) -> dict[str, str | int] | None:
     elif match := ARROW.match(phrase):
         return {"action": "press_key", "key": ARROWS[match.group(1)]}
     elif match := ENGLISH_ARROW.match(phrase):
-        return {"action": "press_key", "key": ARROWS[match.group(1).lower()]}
+        direction = match.group(1) or match.group(2)
+        return {"action": "press_key", "key": ARROWS[direction.lower()]}
     elif (
         DESKTOP
         and (match := OPEN.match(phrase))
