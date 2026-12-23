@@ -1,0 +1,21 @@
+> {"pid":1,"type":"hello"}
+> {"text":"start the long job","type":"text"}
+< {"type": "user_text", "text": "start the long job", "partial": false}
+< {"type": "phase", "phase": "routing"}
+< {"type": "task", "text": "start the long job", "route": "look"}
+< {"type": "phase", "phase": "observing"}
+< {"type": "action_started", "action_id": 1, "step": 0, "action": {"action": "wait"}, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"type": "action", "t": 1797993192.027777, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 211.2320829910459, "exec_ms": 1502.1217500034254, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "wait"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 6, "p50": 1014.9, "p90": 1737.6}, "action_interval_ms": {"n": 1, "p50": 3.4, "p90": 3.4}, "interrupt_to_stop_ms": {"n": 2, "p50": 1.2, "p90": 1.5}, "asr_ms": null, "route_ms": {"n": 10, "p50": 0.9, "p90": 16.8}, "model_ms": {"n": 7, "p50": 211.2, "p90": 212.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 8, "p50": 0.0, "p90": 0}}}
+< {"type": "phase", "phase": "verifying"}
+> {"text":"write Ada in the name box","type":"text"}
+< {"type": "user_text", "text": "write Ada in the name box", "partial": false}
+< {"type": "phase", "phase": "routing"}
+< {"type": "stopped", "reason": "superseded", "gateway_ms": 0.88, "summary": {"speech_end_to_first_action_ms": {"n": 6, "p50": 1014.9, "p90": 1737.6}, "action_interval_ms": {"n": 1, "p50": 3.4, "p90": 3.4}, "interrupt_to_stop_ms": {"n": 3, "p50": 1.5, "p90": 2.3}, "asr_ms": null, "route_ms": {"n": 11, "p50": 1.0, "p90": 2.3}, "model_ms": {"n": 7, "p50": 211.2, "p90": 212.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 8, "p50": 0.0, "p90": 0}}}
+< {"type": "task", "text": "write Ada in the name box", "route": "look"}
+< {"type": "phase", "phase": "observing"}
+< {"type": "action_started", "action_id": 1, "step": 0, "action": {"action": "click", "x": 500, "y": 147, "element": "Full name"}, "px": [640.0, 117.6], "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"type": "action", "t": 1797993192.269143, "px": [640.0, 117.6], "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 211.30866699968465, "exec_ms": 0.6647080008406192, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "click", "x": 500, "y": 147, "element": "Full name"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 7, "p50": 299.4, "p90": 1737.6}, "action_interval_ms": {"n": 1, "p50": 3.4, "p90": 3.4}, "interrupt_to_stop_ms": {"n": 3, "p50": 1.5, "p90": 2.3}, "asr_ms": null, "route_ms": {"n": 11, "p50": 1.0, "p90": 2.3}, "model_ms": {"n": 8, "p50": 211.2, "p90": 212.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 9, "p50": 0, "p90": 66}}}
+< {"type": "action_started", "action_id": 2, "step": 0, "action": {"action": "type", "text": "Ada"}, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"type": "action", "t": 1797993192.271625, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 2, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 0.20979200780857354, "exec_ms": 1.5271660086000338, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "type", "text": "Ada"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 7, "p50": 299.4, "p90": 1737.6}, "action_interval_ms": {"n": 2, "p50": 2.9, "p90": 3.4}, "interrupt_to_stop_ms": {"n": 3, "p50": 1.5, "p90": 2.3}, "asr_ms": null, "route_ms": {"n": 11, "p50": 1.0, "p90": 2.3}, "model_ms": {"n": 9, "p50": 211.2, "p90": 212.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 9, "p50": 0, "p90": 66}}}
+< {"type": "phase", "phase": "verifying"}
+< {"type": "done", "status": "completed", "answer": "The name is Ada."}

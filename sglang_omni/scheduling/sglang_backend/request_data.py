@@ -126,6 +126,9 @@ class SGLangARRequestData(ARRequestData):
     tts_pad_embed: torch.Tensor | None = None
     tts_eos_embed: torch.Tensor | None = None
     thinker_chunks_done: bool = True
+    # Rows that enter the waiting queue right behind this request, such as a guidance twin. A companion row only serves the request it follows: it streams nothing and sends no result.
+    companion_rows: tuple["SGLangARRequestData", ...] = ()
+    is_companion_row: bool = False
 
 
 class ThinkerRequest(Req):

@@ -55,7 +55,7 @@ confirmation, spoken change of plan and spoken stop, Wikipedia with a follow-up,
 
 ## Holo4-27B as the executor (one H200, gateway and browser on the node)
 
-`EXECUTOR_STYLE=tools` drives Hcompany/Holo4-27B (a GUI fine-tune of Qwen3.8-27B, weights CC BY-NC 4.0) the way its
+`--executor-style tools` drives Hcompany/Holo4-27B (a GUI fine-tune of Qwen3.8-27B, weights CC BY-NC 4.0) the way its
 documentation asks: function calling, screenshots in `<observation>` tags, a multi-turn history. Two deliberate
 deviations for speed: thinking is off (with thinking one step took 12 s) and one screenshot is kept instead of three.
 
@@ -185,7 +185,7 @@ Neither model batches calls in the function-call format, whatever the prompt say
 Same sequence, line format: a spoken revision while the send confirmation is pending declines the send and switches
 tab in 0.6 s; "换成只用右和上" mid-game changes the moves; "在正文后面再写一句谢谢" appends; "把主题改成月报" replaces.
 
-Real Windows desktop (DESKTOP=1), text requests, checked on a screenshot afterwards:
+Real Windows desktop (`--desktop`), text requests, checked on a screenshot afterwards:
 
 | request | path | time to action |
 |---|---|---|
@@ -209,7 +209,7 @@ confirmation check reads the control's own name. Needs `comtypes`.
 | window | controls read | read time |
 |---|---|---|
 | Notepad (Windows 11) | 22 | 40 to 72 ms |
-| WeChat | 0 (custom drawn, nothing exposed) | 11 to 29 ms |
+| a custom drawn chat app | 0 (nothing exposed) | 11 to 29 ms |
 
 Real desktop, Notepad, text requests: "点一下加粗按钮", "再点一下斜体按钮" and "点一下新建标签页的加号" each clicked the
 control of that name ("Bold (Ctrl+B)", "Italic (Ctrl+I)", "Add New Tab") in 1.5 to 1.7 s. The last one was clicked
@@ -231,14 +231,14 @@ board was checked afterwards (score 452, a 64 tile).
 Three things went wrong or differently from the plan:
 * A rule added against repeated clicks ("never repeat a previous action") made the model declare 2048 done after about
   4 s. The rule now excludes game keys; the numbers above are from the rerun.
-* Chrome was already running, so "打开浏览器" raised its existing window, which moved the session from the new virtual
-  desktop back to the old one, onto a second monitor. The executor's screenshot covers the primary monitor only, so
-  the model played 2048 without seeing the board.
-* Chrome showed its profile picker and the model clicked the user's own profile.
+* Chrome was already running, so "打开浏览器" raised its existing window outside the new virtual desktop, off the
+  primary monitor. The executor's screenshot covers the primary monitor only, so the model played 2048 without
+  seeing the board.
+* Chrome showed its profile picker and the model picked a profile without asking.
 
 ## Slay the Spire 2 with a Claude screenshot executor (2026-12-16)
 
-Routing stays on the self-served Qwen3.8-27B; only the screenshot executor changes (`VISION_MODEL`).
+Routing stays on the self-served Qwen3.8-27B; only the screenshot executor changes (`--vision-model`).
 
 Next-action bench (`bench/sts_steps.py`, 7 game states x 2 runs: play a card, 0 energy so end turn, enemy turn so
 wait, enemy just died, event choice, map node):

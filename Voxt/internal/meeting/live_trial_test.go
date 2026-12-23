@@ -14,7 +14,7 @@ import (
 func TestLiveReopensAnEndedStream(t *testing.T) {
 	fs := &liveFakeStreamer{}
 	clk := &tickingClock{t: time.Unix(0, 0)}
-	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil), ReopenEnded: true}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil)}
 	ctx := context.Background()
 	if err := live.Open(ctx); err != nil {
 		t.Fatal(err)
@@ -124,7 +124,7 @@ func TestFileTrackFollowsSpokenLanguageChange(t *testing.T) {
 func TestLiveWaitsBeforeReopeningAStreamThatEndsAtOnce(t *testing.T) {
 	fs := &liveFakeStreamer{endAll: true}
 	clk := &tickingClock{t: time.Unix(0, 0)}
-	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil), ReopenEnded: true}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil)}
 	ctx := context.Background()
 	if err := live.Open(ctx); err != nil {
 		t.Fatal(err)
@@ -171,12 +171,13 @@ func TestLiveAutomaticForgetsTheLastLanguage(t *testing.T) {
 	}
 }
 
-// An ordinary meeting is as before captions: its ended stream is not
-// opened again (ReopenEnded is the captions' only).
-func TestLiveOrdinaryMeetingKeepsItsEndedStream(t *testing.T) {
+// An ordinary meeting's stream that ended is opened again too: its track
+// showed audio and wrote no line for the rest of the meeting.
+func TestLiveOrdinaryMeetingReopensItsEndedStream(t *testing.T) {
 	fs := &liveFakeStreamer{endAll: true}
 	clk := &tickingClock{t: time.Unix(0, 0)}
-	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil)}
+	m := &Manager{}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil), LimitNow: m.currentCaptionLimit}
 	ctx := context.Background()
 	if err := live.Open(ctx); err != nil {
 		t.Fatal(err)
@@ -187,7 +188,7 @@ func TestLiveOrdinaryMeetingKeepsItsEndedStream(t *testing.T) {
 	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	if len(fs.streams) != 1 {
+	if len(fs.streams) < 2 {
 		t.Fatalf("an ordinary meeting opened %d streams", len(fs.streams))
 	}
 }
@@ -226,7 +227,7 @@ func TestCaptionCutKeepsTheRestOfTheSentence(t *testing.T) {
 func TestLiveWaitsWhileTheServerRefusesNewStreams(t *testing.T) {
 	fs := &liveFakeStreamer{refuse: true}
 	clk := &tickingClock{t: time.Unix(0, 0)}
-	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil), ReopenEnded: true}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil)}
 	ctx := context.Background()
 	if err := live.Open(ctx); err != nil {
 		t.Fatal(err)
@@ -259,7 +260,7 @@ func TestLiveReopensInTheLanguageChosenWhileDown(t *testing.T) {
 	clk := &tickingClock{t: time.Unix(0, 0)}
 	lang := "en"
 	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000, Lang: "en"}, Speech: NewSpeech(16000, nil),
-		ReopenEnded: true, LangNow: func() string { return lang }}
+		LangNow: func() string { return lang }}
 	ctx := context.Background()
 	if err := live.Open(ctx); err != nil {
 		t.Fatal(err)

@@ -176,15 +176,26 @@ func (r *run) listen() (string, bool) {
 		}
 		startOpen()
 	}
+	cancelRecording := func() {
+		if r.req.Task {
+			capCancel()
+			// The card can record again as soon as it sees Cancelled.
+			select {
+			case <-capDone:
+			case <-time.After(cfg.StopGrace):
+			}
+		}
+		r.endCancelled(stream)
+	}
 	for !recordDone {
 		select {
 		case <-r.ctx.Done():
-			r.endCancelled(stream)
+			cancelRecording()
 			return "", false
 		case s := <-svcDone:
 			svcDone = nil
 			if r.ctx.Err() != nil || r.cancelled.Load() {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			if s.err != nil {
@@ -200,7 +211,7 @@ func (r *run) listen() (string, bool) {
 		case result := <-r.init.asrDone:
 			r.init.asrDone = nil
 			if r.ctx.Err() != nil || r.cancelled.Load() {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			if result.Err != nil {
@@ -208,7 +219,7 @@ func (r *run) listen() (string, bool) {
 				return "", false
 			}
 			if !r.useASRReadiness(result) {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			if p := r.lacks(); p != nil {
@@ -219,7 +230,7 @@ func (r *run) listen() (string, bool) {
 		case terms := <-r.init.termsDone:
 			r.init.termsDone = nil
 			if r.ctx.Err() != nil || r.cancelled.Load() {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			r.useTerms(terms)
@@ -229,7 +240,7 @@ func (r *run) listen() (string, bool) {
 		case snippets := <-r.init.snippetsDone:
 			r.init.snippetsDone = nil
 			if r.ctx.Err() != nil || r.cancelled.Load() {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			r.useSnippets(snippets)
@@ -238,7 +249,7 @@ func (r *run) listen() (string, bool) {
 		case result := <-r.init.llmDone:
 			r.init.llmDone = nil
 			if !r.useLLMReadiness(result) {
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			maybeWarm()
@@ -253,7 +264,7 @@ func (r *run) listen() (string, bool) {
 				if o.st != nil {
 					o.st.Close()
 				}
-				r.endCancelled(stream)
+				cancelRecording()
 				return "", false
 			}
 			if o.err != nil {
@@ -495,10 +506,8 @@ func (r *run) listen() (string, bool) {
 			return "", true
 		}
 		if silent {
-			// The gate held the whole recording: no speech, nothing sent.
-			r.logf("info", "no speech in %v: nothing sent to %s", audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
+			r.logf("info", "no speech in %v: stopped %s without a final result", audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
 			r.recognitionFailed = true
-			r.m.update(r, func(s *Snapshot) { s.Timings.Sent = 0 })
 			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
 			return "", false
 		}
@@ -564,13 +573,6 @@ func (r *run) listen() (string, bool) {
 		return "", false
 	}
 	return raw, true
-}
-
-// isCancelled reports whether a capture error is the end of a job that
-// Stop discarded (cancelled after Config.StopGrace).
-func isCancelled(err error, stopped bool) bool {
-	var pe *proto.Error
-	return stopped && errors.As(err, &pe) && pe.Code == proto.CodeCancelled
 }
 
 // inScript writes recognised Chinese text in the script of dictation

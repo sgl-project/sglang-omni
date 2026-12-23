@@ -259,6 +259,9 @@ func (a *ASR) plainText(text string) string {
 }
 
 // stripTags is text without MOSS's tags.
+// mossCut is a tag the token budget ended before its bracket closed.
+var mossCut = regexp.MustCompile(`\[[S\d.,]*$`)
+
 func stripTags(text string) string {
 	return joinParts(mossTag.Split(mossTail.ReplaceAllString(text, ""), -1))
 }

@@ -409,3 +409,95 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             self.gateway.samples["speech_end_to_first_action_ms"][0],
             self.gateway.samples["delegate_to_first_action_ms"][-1],
         )
+
+    async def test_delegate_waits_for_in_flight_voice_stop_before_starting_task(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        started_a = asyncio.Event()
+        gate_a = asyncio.Event()
+        asr_started = asyncio.Event()
+        release_asr = asyncio.Event()
+        started_tasks: list[str] = []
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_tasks.append(prompt)
+            if 'asks: "Task A"' in prompt:
+                started_a.set()
+                await gate_a.wait()
+            return None
+
+        async def slow_stop_asr(pcm: bytes) -> str:
+            asr_started.set()
+            await release_asr.wait()
+            return "停"
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(server.Executor, "run", fake_run),
+            patch.object(self.gateway, "transcribe", slow_stop_asr),
+        ):
+            self.gateway.start_delegated_task("call-a", "Task A", 0.0)
+            await asyncio.wait_for(started_a.wait(), timeout=5)
+
+            # User says "停" and local ASR starts transcribing it.
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(3):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.wait_for(asr_started.wait(), timeout=5)
+
+            # Late delegate for Task B arrives while "停" is still being transcribed.
+            self.gateway.start_delegated_task("call-b", "Task B", 0.0)
+            release_asr.set()
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(len(started_tasks), 1)
+        self.assertIn("Task A", started_tasks[0])
+        self.assertIsNone(self.gateway.task)
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        by_id = {item["call_id"]: item["output"] for item in outputs}
+        self.assertIn("call-b", by_id)
+        self.assertIn("stopped", by_id["call-b"].lower())
+
+    async def test_start_delegated_task_clears_carried_and_pending_audio(self) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        self.gateway.carried = b"\x01\x02" * 100
+        self.gateway.pending_audio = b"\x03\x04" * 100
+
+        async def noop_run(executor_self: object, prompt: str) -> None:
+            return None
+
+        with patch.object(server.Executor, "run", noop_run):
+            self.gateway.start_delegated_task("call-clear", "Submit form", 0.0)
+            self.assertEqual(self.gateway.carried, b"")
+            self.assertEqual(self.gateway.pending_audio, b"")
+            await self.gateway.pending
+
+    async def test_delegate_during_dictation_is_ignored_without_losing_dictation(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        self.gateway.dictating = True
+
+        self.gateway.start_delegated_task("call-dict", "Open settings", 0.0)
+        await asyncio.sleep(0.02)
+
+        self.assertTrue(self.gateway.dictating)
+        self.assertIsNone(self.gateway.pending)
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        self.assertEqual(len(outputs), 1)
+        self.assertEqual(outputs[0]["call_id"], "call-dict")
+        self.assertIn("dictation", outputs[0]["output"].lower())
