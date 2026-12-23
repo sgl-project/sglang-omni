@@ -389,13 +389,7 @@ def pack_stream_chunk_batch(
 ) -> StreamChunkBatchMessage:
     tensor_bytes: list[bytes] = []
     for chunk in chunks:
-        # note (ratish): flattening first lets a 0-dim tensor take the byte view, which needs stride 1 and no lazy conjugate or negative bit, and contiguous() keeps both bits and any stride on a tensor of at most one element.
-        flat = chunk.data.contiguous().reshape(-1)
-        if flat.stride(0) != 1 or flat.is_conj() or flat.is_neg():
-            flat = flat.clone(memory_format=torch.contiguous_format)
-        else:
-            pass
-        tensor_bytes.append(flat.view(torch.uint8).numpy().tobytes())
+        tensor_bytes.append(flat_byte_view(chunk.data).numpy().tobytes())
     generations = [chunk.generation for chunk in chunks]
     return StreamChunkBatchMessage(
         from_stage=from_stage,
@@ -602,6 +596,26 @@ async def read_payload(
     )
 
 
+def flat_byte_view(tensor: torch.Tensor) -> torch.Tensor:
+    """The tensor's bytes in logical order, for any stride pattern.
+
+    contiguous() leaves a size-1 dimension's stride as it is (torch treats
+    size-1 dims as contiguous whatever their stride), so view(torch.uint8)
+    then rejects the non-unit last stride: a one-frame feature attention mask
+    is a [1, 1] tensor taken every 160 samples, with stride 160.
+    Flattening first turns the dtype-view rule into a 1-D check, and only then
+    copy; this also lets a 0-dim tensor take the byte view, which needs stride
+    1 and no lazy conjugate or negative bit, and keeps both bits and any stride
+    on a tensor of at most one element.
+    """
+    flat = tensor.contiguous().reshape(-1)
+    if flat.stride(0) != 1 or flat.is_conj() or flat.is_neg():
+        flat = flat.clone(memory_format=torch.contiguous_format)
+    else:
+        pass
+    return flat.view(torch.uint8)
+
+
 async def write_tensor(
     relay: Relay,
     object_id: str,
@@ -620,7 +634,7 @@ async def write_tensor(
     else:
         pass
     source_device = str(tensor.device)
-    packed = tensor.contiguous().view(torch.uint8).reshape(-1)
+    packed = flat_byte_view(tensor)
     target_device = torch.device(relay_device(relay))
     if packed.device != target_device:
         packed = packed.to(device=target_device)
@@ -829,7 +843,7 @@ def pack_tensor_chunks(
     target_device = torch.device(device)
     entries, chunks, offset = [], [], 0
     for path, tensor in tensors.items():
-        flat = tensor.contiguous().view(torch.uint8).reshape(-1)
+        flat = flat_byte_view(tensor)
         if flat.device != target_device:
             flat = flat.to(device=target_device)
         else:
