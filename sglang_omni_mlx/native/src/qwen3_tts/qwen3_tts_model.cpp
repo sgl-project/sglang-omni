@@ -320,7 +320,9 @@ mx::array Qwen3TtsModel::EmbedFrame(const mx::array &codes) const {
 omni_common::FinishReason Qwen3TtsModel::Generate(
     const SpeechPrompt &prompt, const SamplingConfig &sampling, int max_frames,
     const std::atomic<bool> &cancel,
-    const std::function<void(const mx::array &)> &on_frame) const {
+    const std::function<void(const mx::array &)> &on_frame,
+    const std::function<void(const std::function<void()> &)> &gpu_step_wrapper)
+    const {
   const mx::array text = EmbedText(prompt.text_ids);
   const mx::array special =
       EmbedText({tts_bos_token_id_, tts_eos_token_id_, tts_pad_token_id_});
@@ -441,6 +443,40 @@ omni_common::FinishReason Qwen3TtsModel::Generate(
     mx::async_eval({first_code, codes});
     return QueuedFrame{first_code, codes};
   };
+  if (gpu_step_wrapper) {
+    // Cooperative deadline-gated mode: execute each talker+code_predictor GPU
+    // step synchronously inside `gpu_step_wrapper` with zero hidden lookahead
+    // so Thinker never faces an unscheduled Talker frame in the Metal queue!
+    mx::array step_input = embeddings;
+    for (int frame = 0; frame < max_frames; ++frame) {
+      if (cancel.load()) {
+        throw omni_common::GenerationCancelled();
+      }
+      int32_t first_code_val = -1;
+      mx::array frame_codes = mx::zeros({1}, mx::int32);
+      gpu_step_wrapper([&]() {
+        QueuedFrame q = queue_frame(step_input);
+        mx::eval({q.first_code, q.codes});
+        first_code_val = q.first_code.item<int32_t>();
+        frame_codes = mx::reshape(q.codes, {-1});
+        if (first_code_val != codec_eos_id_ && frame + 1 < max_frames) {
+          step_input =
+              mx::add(frame < trailing_length ? Rows(trailing, frame, frame + 1)
+                                              : tts_pad,
+                      EmbedFrame(q.codes));
+        }
+      });
+      if (cancel.load()) {
+        throw omni_common::GenerationCancelled();
+      }
+      if (first_code_val == codec_eos_id_) {
+        return omni_common::FinishReason::kStop;
+      }
+      on_frame(frame_codes);
+    }
+    return omni_common::FinishReason::kLength;
+  }
+
   QueuedFrame current = queue_frame(embeddings);
   for (int frame = 0; frame < max_frames; ++frame) {
     if (cancel.load()) {

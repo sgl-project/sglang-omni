@@ -83,10 +83,16 @@ public:
   // Generates up to max_frames frames, passing each frame's evaluated int32
   // codes [codebooks] to on_frame. Stops at the end-of-speech code; throws
   // GenerationCancelled once cancel is set.
+  // Optional `gpu_step_wrapper` (when non-null) wraps each synchronous GPU
+  // frame step (disabling 1-frame lookahead pipelining) so real-time
+  // full-duplex hosts can schedule Talker slices strictly inside Thinker's idle
+  // GPU slack.
   omni_common::FinishReason
   Generate(const SpeechPrompt &prompt, const SamplingConfig &sampling,
            int max_frames, const std::atomic<bool> &cancel,
-           const std::function<void(const mlx::core::array &)> &on_frame) const;
+           const std::function<void(const mlx::core::array &)> &on_frame,
+           const std::function<void(const std::function<void()> &)>
+               &gpu_step_wrapper = nullptr) const;
 
 private:
   Qwen3TtsModel(const std::filesystem::path &model_directory,

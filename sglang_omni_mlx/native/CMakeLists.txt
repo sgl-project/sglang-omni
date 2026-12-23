@@ -24,10 +24,15 @@ endif()
 # Note (XXXXRT666): the version of the MLX commit scripts/build_runtime.sh pins;
 # MLX's version does not tell commits of its main branch apart.
 set(SGLANG_OMNI_MLX_VERSION 0.32.5)
+option(SGLANG_OMNI_MLX_ALLOW_NEWER "Allow MLX versions newer than pinned 0.32.5" OFF)
 if(NOT MLX_DIR OR NOT EXISTS "${MLX_DIR}/MLXConfig.cmake")
   message(FATAL_ERROR "Set MLX_DIR to <MLX ${SGLANG_OMNI_MLX_VERSION} install>/share/cmake/MLX: scripts/build_runtime.sh builds it")
 endif()
-find_package(MLX ${SGLANG_OMNI_MLX_VERSION} EXACT CONFIG REQUIRED PATHS "${MLX_DIR}" NO_DEFAULT_PATH)
+if(SGLANG_OMNI_MLX_ALLOW_NEWER)
+  find_package(MLX ${SGLANG_OMNI_MLX_VERSION} CONFIG REQUIRED PATHS "${MLX_DIR}" NO_DEFAULT_PATH)
+else()
+  find_package(MLX ${SGLANG_OMNI_MLX_VERSION} EXACT CONFIG REQUIRED PATHS "${MLX_DIR}" NO_DEFAULT_PATH)
+endif()
 
 # Note (Jiaxin Deng): civetweb and PCRE2 still declare pre-3.5 minimums.
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
@@ -684,6 +689,32 @@ install(FILES "${opencc_SOURCE_DIR}/deps/darts-clone-0.32h/COPYING.md"
   DESTINATION share/licenses/gpt_sovits RENAME darts-clone-BSD.md)
 install(FILES ../../LICENSE DESTINATION share/licenses/gpt_sovits RENAME Apache-2.0.txt)
 
+# AmphionLive-1.0: native 80 ms full-duplex spoken dialogue on /v1/realtime
+# (Nemotron-3.5-ASR-0.6B perception, Qwen3.5 9B hybrid / Qwen3 1.7B-4B Thinker,
+# pluggable Qwen3-TTS 0.6B / HTTP / none Talker).
+find_package(CURL REQUIRED)
+add_library(amphionlive STATIC
+  src/amphionlive/amphionlive_config.cpp
+  src/amphionlive/amphionlive_perception.cpp
+  src/amphionlive/amphionlive_heads.cpp
+  src/amphionlive/amphionlive_kernels.cpp
+  src/amphionlive/amphionlive_thinker.cpp
+  src/amphionlive/amphionlive_session.cpp
+  src/amphionlive/amphionlive_talker.cpp
+  src/amphionlive/amphionlive_realtime.cpp)
+target_link_libraries(amphionlive PUBLIC omni_service silero_vad qwen3_tts CURL::libcurl)
+target_compile_options(amphionlive PRIVATE -Wall -Wextra)
+add_executable(amphionlive_server src/amphionlive/amphionlive_server.cpp)
+target_link_libraries(amphionlive_server PRIVATE amphionlive asr_service)
+target_compile_options(amphionlive_server PRIVATE -Wall -Wextra)
+add_executable(amphionlive_probe tools/amphionlive_probe.cpp)
+target_link_libraries(amphionlive_probe PRIVATE amphionlive)
+target_compile_options(amphionlive_probe PRIVATE -Wall -Wextra)
+set_target_properties(amphionlive_server amphionlive_probe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
+  INSTALL_RPATH "@loader_path")
+install(TARGETS amphionlive_server amphionlive_probe RUNTIME DESTINATION bin)
+
 # The protocol tests' stand-in server (tests/stub_server.cpp); built only on
 # request and never installed.
 add_executable(stub_server EXCLUDE_FROM_ALL tests/stub_server.cpp)
@@ -768,4 +799,12 @@ add_executable(arkasr_probe EXCLUDE_FROM_ALL tests/arkasr_probe.cpp)
 target_link_libraries(arkasr_probe PRIVATE arkasr)
 target_compile_options(arkasr_probe PRIVATE ${OMNI_WARNINGS})
 set_target_properties(arkasr_probe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+# AmphionLive XML tool-call parser and custom Metal kernel parity tests;
+# checkpoint-free, built only on request and run by mac-ci's native job.
+add_executable(amphionlive_test EXCLUDE_FROM_ALL tests/amphionlive_test.cpp)
+target_link_libraries(amphionlive_test PRIVATE amphionlive)
+target_compile_options(amphionlive_test PRIVATE -Wall -Wextra)
+set_target_properties(amphionlive_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")

@@ -108,7 +108,7 @@ All three sizes default to one session on a single GPU for the 80 ms realtime SL
 - **Exported bundle layout.** The pipeline expects a verified export bundle containing `amphionlive.json`, `duplex_heads.safetensors` and `talker/` produced by `scripts/export_amphionlive.py`.
 - **Session length and KV budget.** The Thinker allocates `max(16384, max_sessions * 4096)` KV positions by default. At 12.5 Hz, the default 16,384-position limit holds about 21 minutes of audio. Prompts, replayed or inserted tokens, and generated bursts also consume positions. Set `--thinker.engine.context_length` to increase the token limit per call and `--thinker.engine.max_total_tokens` to size the shared KV pool across concurrent sessions.
 - **Vocoder tail.** At the end of a reply, the Talker releases the vocoder slot without flushing its tail to match the frame alignment of the AmphionLive reference decoder.
-- **CUDA backend.** The SGLang-backed Thinker CUDA graphs and streaming dots.tts Talker target Linux with NVIDIA CUDA GPUs.
+- **CUDA backend.** The SGLang-backed Thinker CUDA graphs and streaming dots.tts Talker target Linux with NVIDIA CUDA GPUs. For macOS with Apple Silicon, see [Apple Silicon](#apple-silicon).
 
 ## Validation and benchmark summary
 
@@ -144,6 +144,50 @@ The 9B Talker caches DiT keys and values for up to `dit_patch_capacity` history 
 | 200 | 28.146 | 173.737 | 33.3 | 10.377 | 66.203 |
 
 Each cache size ran in a fresh process on one A800-SXM4-80GB with the same seeded inputs, BF16 weights, nine slots, one active slot, 501 patches of total capacity, 10 Euler steps and guidance scale 1.2. Each median covers 11 synchronized calls to `DotsTtsAcousticTail.sample_patches` after three warmups. Peak memory is the CUDA allocator peak during sampling. Temporary memory is the increase over the pre-step allocation. The 500-patch cache replayed a CUDA graph at every tested length. The 128-patch cache replayed it through 128 history patches.
+
+## Apple Silicon
+
+`amphionlive_server` from the native MLX runtime (`sglang_omni_mlx/native`) runs AmphionLive-1.0 (`9B` hybrid Qwen3.5 and `4B`/`1.7B` dense Qwen3) on an Apple Silicon Mac as one C++ process without PyTorch or Python. It reads the published `AmphionLive/AmphionLive-1.0-{9B,4B,1.7B}-MLX-4bit` bundles, exported bundles, or raw Hugging Face checkpoints directly, and serves the same `/v1/realtime` and `/v1/realtime/capabilities` protocol.
+
+```bash
+sglang_omni_mlx/native/scripts/build_runtime.sh ~/omni-runtime
+
+hf download AmphionLive/AmphionLive-1.0-9B-MLX-4bit --local-dir models/amphionlive-9b-mlx4
+hf download nvidia/nemotron-3.5-asr-streaming-0.6b --local-dir models/nemotron-3.5-asr
+hf download mlx-community/silero-vad-v6 --local-dir models/silero-vad-v6
+hf download Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice --local-dir models/qwen3-tts-0.6b
+
+~/omni-runtime/bin/amphionlive_server \
+  --model-path models/amphionlive-9b-mlx4 \
+  --encoder-path models/nemotron-3.5-asr \
+  --vad-path models/silero-vad-v6 \
+  --talker-backend qwen3_tts \
+  --talker-model-path models/qwen3-tts-0.6b \
+  --speaker serena \
+  --port 8080
+```
+
+The native server differs from the CUDA server in that:
+
+- Speech synthesis is text-decoupled and skips `dots.tts`. `--talker-backend` selects `qwen3_tts` (reuses the native `Qwen3-TTS-12Hz-0.6B-CustomVoice` engine on the same GPU with deadline-aware scheduling), `http` (streams PCM from an OpenAI-compatible `/v1/audio/speech` endpoint via `--http-tts-url`, `--http-tts-model`, and `--http-tts-key-file`), or `none` (transcripts and tool calls only).
+- The Nemotron FastConformer encoder runs in float16 with 8-bit linear layers and precomputed steady-state relative position keys, and `DuplexHeads` uses an O(1) causal banded KV cache with 8-bit linear weights. Pass `--full-precision` to keep the encoder and heads in float32 without quantization.
+- By default the Thinker enables fused projections, custom Metal decode kernels (`FusedQ4LmHeadArgmax`, fused GDN pre/post and attention prep), two-stage exact closed-slot 3-row control `lm_head` pruning, T=6 speculative header co-prefill, T=2 dual-frame closed-slot lookahead, and lossless structural XML verification during tool bursts.
+- Clients that stream 20 ms PCM sub-blocks trigger Nemotron perception as soon as the 256-sample lookahead boundary arrives, hiding encoder compute behind the idle window before the 80 ms Thinker tick.
+- Requests run one session at a time on unified memory.
+
+Measured on an Apple M5 (10-core GPU, 32 GiB unified memory, macOS 26.5.1) with `amphionlive_probe` on four spoken-dialogue clips (`barge_in_en` 158 frames with 2 replies and 1 barge-in yield, `delegation_en` 72 frames with a `delegate` tool call, `qa_en` 69 frames, `qa_zh` 75 frames), comparing Standard MLX (`MACOSX_DEPLOYMENT_TARGET=15.0`) and Metal 4 NAX (`MACOSX_DEPLOYMENT_TARGET=26.2`, MLX 0.34.0):
+
+| Model and mode | Mean (ms) | p50 (ms) | p99 (ms) | Max (ms) | Miss >80 ms | Prefill (ms) | Peak MLX memory |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 9B-MLX-4bit baseline (Std MLX 15.0, FP32 enc, uncached) | 59.32 | 69.19 | 95.85 | 122.36 | 3/163 (1.84%) | — | 7.29 GiB |
+| 9B-MLX-4bit `barge_in_en` (Std MLX 15.0, 20 ms stream) | 30.15 | 40.86 | 54.15 | 58.15 | 0/158 (0.00%) | 144.8 | 5.57 GiB |
+| 9B-MLX-4bit `barge_in_en` (Metal 4 NAX 26.2, 20 ms stream) | 29.43 | 40.91 | 50.81 | 54.00 | 0/158 (0.00%) | 51.5 | 5.63 GiB |
+| 9B-MLX-4bit `qa_en` (Metal 4 NAX 26.2, 20 ms stream) | 25.25 | 39.51 | 46.08 | 49.38 | 0/69 (0.00%) | 50.7 | 5.63 GiB |
+| 9B-MLX-4bit `delegation_en` (Metal 4 NAX 26.2, 20 ms stream) | 31.94 | 39.42 | 206.05 | 578.71 | 1/72 (tool burst) | 248.2 | 5.68 GiB |
+| 9B-MLX-4bit + Qwen3-TTS-0.6B `barge_in_en` (80 ms paced, NAX) | 33.07 | 41.57 | 50.05 | 58.65 | 0/158 (0.00%) | 51.5 | 7.10 GiB |
+| 1.7B-MLX-4bit `barge_in_en` (Metal 4 NAX 26.2, 20 ms stream) | 8.92 | 12.21 | 14.74 | 16.96 | 0/158 (0.00%) | 12.9 | 1.72 GiB |
+
+Metal 4 NAX cuts `delegation_en` prompt prefill from 955.0 ms to 248.2 ms (3.85x) and `T=64` replay/tool-response prefill from 268.9 ms to 68.2 ms (3.94x) with exact output parity.
 
 ## Citation
 
