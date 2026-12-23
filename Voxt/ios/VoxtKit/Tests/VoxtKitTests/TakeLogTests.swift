@@ -46,6 +46,31 @@ extension LocalEnginesTests {
         #expect(lines[1]["event"] as? String == "recognition.load" && lines[2]["result"] as? String == "cancelled")
     }
 
+    /// The battery and the process's totals get a line of their own, also in the middle of a take, and the file stops
+    /// growing: the older half is kept next to it.
+    @MainActor @Test func theBatteryHasItsOwnLinesAndTheFileStaysSmall() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("dictations.jsonl"), old = dir.appendingPathComponent("dictations.old.jsonl")
+        let log = TakeLog(file: file, facts: [:], maxBytes: 2_000)
+        func lines(_ url: URL) throws -> [[String: Any]] {
+            try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map { try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
+        }
+        log.enter("record") { [:] }
+        log.status("timer")
+        log.end(["result": "done"])
+        let first = try lines(file)
+        #expect(first.count == 2 && first[0]["why"] as? String == "timer" && first[0]["taking"] as? Bool == true && first[1]["result"] as? String == "done")
+        for key in ["battery", "cpuMs", "gpuMs", "energyMJ", "footprintMB", "pid"] { #expect(first[0][key] is Int, "\(key)") }
+        #expect(first[0]["thermal"] is String && first[0]["power"] is String && first[0]["background"] is Bool)
+        for _ in 0..<40 { log.status("timer") }
+        #expect(try lines(old).count > 1)
+        for url in [file, old] where FileManager.default.fileExists(atPath: url.path) {
+            #expect(try #require(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize) < 3_000)
+        }
+    }
+
     /// A local clean-up that kept the recognised words says which rule or error it was, the audio's length and where the
     /// models ran, for every choice of models: these are what the comparison groups and explains lines by.
     @MainActor @Test func aLineSaysWhyTheCleanupWasNotUsed() throws {
