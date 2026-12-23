@@ -1,16 +1,30 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 import torch
 import torch.nn.functional as F
 
+from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.zonos3.backbone_kernels import store_and_mix_values
+from sglang_omni.models.zonos3.components.codec import (
+    CODEBOOK_COUNT,
+    EXTERNAL_SAMPLES_PER_FRAME,
+    HEAD_FRAMES_PER_CODE_FRAME,
+    Zonos3CodecDecoder,
+)
 from sglang_omni.models.zonos3.components.istft_head import (
     ISTFT_FFT_SIZES,
     ISTFT_HOP_SAMPLES,
     IstftHead,
 )
+from sglang_omni.models.zonos3.model_runner import Zonos3ModelRunner
+from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 
@@ -64,3 +78,99 @@ def test_padded_spectra_preserve_the_end_of_each_clip() -> None:
         )
         torch.testing.assert_close(waveforms[row, :sample_count], expected[0])
         assert not waveforms[row, sample_count:].count_nonzero()
+
+
+@pytest.mark.parametrize("captures_synthesis", [True, False])
+def test_decode_graphs_hold_the_synthesis_only_where_ffts_are_captured(
+    monkeypatch: pytest.MonkeyPatch, captures_synthesis: bool
+) -> None:
+    is_recording = False
+    recorded_synthesis: list[bool] = []
+
+    @contextlib.contextmanager
+    def capture(**_options: object) -> Iterator[Mock]:
+        nonlocal is_recording
+        is_recording = True
+        yield Mock()
+        is_recording = False
+
+    def synthesize(
+        hidden_states: torch.Tensor, frame_counts: torch.Tensor
+    ) -> torch.Tensor:
+        recorded_synthesis.append(is_recording)
+        frame_count = hidden_states.shape[-1] // HEAD_FRAMES_PER_CODE_FRAME
+        return torch.ones(len(frame_counts), frame_count * EXTERNAL_SAMPLES_PER_FRAME)
+
+    device_module = Mock()
+    device_module.stream.return_value = contextlib.nullcontext()
+    monkeypatch.setattr(torch, "get_device_module", lambda _device: device_module)
+    with torch.device("meta"):
+        decoder = Zonos3CodecDecoder()
+    decoder.to_external_kernel = torch.empty(0)
+    decoder.graph_backend = Mock(capture=capture)
+    decoder.captures_synthesis = captures_synthesis
+    decoder.decode_trunk = lambda codes: torch.zeros(
+        codes.shape[0], 1, codes.shape[-1] * HEAD_FRAMES_PER_CODE_FRAME
+    )
+    decoder.masked_waveforms = synthesize
+    codes = torch.zeros(1, CODEBOOK_COUNT, 11, dtype=torch.long)
+    # The second decode of a shape captures it.
+    for _ in range(2):
+        waveforms = decoder.decode_waveforms(codes, [11])
+        assert waveforms.shape == (1, 11 * EXTERNAL_SAMPLES_PER_FRAME)
+    assert list(decoder.decode_graphs) == [(1, 16)]
+    assert any(recorded_synthesis) is captures_synthesis
+    assert recorded_synthesis[-1] is captures_synthesis
+
+
+@pytest.mark.parametrize(
+    ("top_k", "use_graph"),
+    [(1, True), (80, True), (128, True), (129, False), (4096, False)],
+)
+def test_decode_uses_only_the_prepared_candidate_count(
+    monkeypatch: pytest.MonkeyPatch, top_k: int, use_graph: bool
+) -> None:
+    monkeypatch.setattr(
+        "sglang_omni.model_runner.base.current_platform.get_device",
+        lambda _device_id: torch.device("cpu"),
+    )
+    model = SimpleNamespace(
+        config=SimpleNamespace(
+            codebook_count=CODEBOOK_COUNT,
+            audio_pad_id=0,
+            codebook_size=8,
+            end_of_audio_id=1,
+            text_pad_id=2,
+        ),
+        decode_input_embedding=torch.nn.Embedding(3, 4, dtype=torch.bfloat16),
+        embedders=torch.nn.ModuleList(
+            torch.nn.Embedding(8, 4, dtype=torch.bfloat16)
+            for _ in range(CODEBOOK_COUNT + 1)
+        ),
+    )
+    worker = Mock(spec=ModelWorker)
+    worker.gpu_id = 0
+    worker.model_runner = SimpleNamespace(
+        model=model,
+        req_to_token_pool=SimpleNamespace(req_to_token=torch.zeros(3, 1)),
+    )
+    runner = Zonos3ModelRunner(worker, Mock(spec=SGLangOutputProcessor), model=model)
+    runner.step_graphs[1] = Mock()
+    monkeypatch.setattr(torch.cuda, "set_device", Mock())
+    ordinary = Mock(return_value=None)
+    monkeypatch.setattr(
+        "sglang_omni.model_runner.base.ModelRunner.build_forward_batch", ordinary
+    )
+    request = SimpleNamespace(
+        data=SimpleNamespace(generation_input=SimpleNamespace(top_k=top_k))
+    )
+    batch = SimpleNamespace(forward_mode=Mock())
+    batch.forward_mode.is_decode.return_value = True
+    output = SimpleNamespace(batch_data=batch, requests=[request])
+    result = runner.build_forward_batch(output)
+    if use_graph:
+        assert result == (None, batch, False)
+        ordinary.assert_not_called()
+    else:
+        ordinary.assert_called_once_with(output)
+    assert list(runner.step_graphs) == [1]

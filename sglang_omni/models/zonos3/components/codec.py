@@ -178,12 +178,12 @@ class SemanticResidualQuantizer(nn.Module):
 
 @dataclass(kw_only=True)
 class CodecDecodeGraph:
-    """A captured decode: replay reads right-padded codes and each row's frame count and writes waveforms in place."""
+    """A captured decode: replay reads right-padded codes and each row's frame count and writes outputs in place, the waveforms or, on a device whose graphs hold no FFT, the trunk states."""
 
     graph: ReplayableGraph
     codes: torch.Tensor
     frame_counts: torch.Tensor
-    waveforms: torch.Tensor
+    outputs: torch.Tensor
 
 
 class Zonos3CodecDecoder(nn.Module):
@@ -212,6 +212,7 @@ class Zonos3CodecDecoder(nn.Module):
         # The backend that records this decoder's graphs, or None for a
         # device whose platform records none; set when the weights land.
         self.graph_backend: DeviceGraphBackend | None = None
+        self.captures_synthesis: bool = False
 
     @classmethod
     def from_model_directory(
@@ -300,6 +301,7 @@ class Zonos3CodecDecoder(nn.Module):
             and graph_backend.supports_non_reclaiming_capture()
         ):
             decoder.graph_backend = graph_backend
+            decoder.captures_synthesis = current_platform.supports_graph_captured_fft()
         else:
             pass
         return decoder
@@ -383,12 +385,15 @@ class Zonos3CodecDecoder(nn.Module):
             thread_local_errors=True,
             reclaim_memory=False,
         ) as graph:
-            waveforms = self.decode_padded(static_codes, static_frame_counts)
+            if self.captures_synthesis:
+                outputs = self.decode_padded(static_codes, static_frame_counts)
+            else:
+                outputs = self.decode_trunk(static_codes)
         decode_graph = CodecDecodeGraph(
             graph=graph,
             codes=static_codes,
             frame_counts=static_frame_counts,
-            waveforms=waveforms,
+            outputs=outputs,
         )
         self.decode_graphs[(codes.shape[0], codes.shape[-1])] = decode_graph
         return decode_graph
@@ -457,7 +462,12 @@ class Zonos3CodecDecoder(nn.Module):
             decode_graph.codes.copy_(codes)
             decode_graph.frame_counts.copy_(host_frame_counts, non_blocking=True)
             decode_graph.graph.replay()
-            waveforms = decode_graph.waveforms
+            if self.captures_synthesis:
+                waveforms = decode_graph.outputs
+            else:
+                waveforms = self.masked_waveforms(
+                    decode_graph.outputs, decode_graph.frame_counts
+                )
         else:
             if is_graph_shape:
                 self.eager_shapes.add(trunk_shape)

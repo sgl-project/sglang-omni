@@ -238,10 +238,11 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
         )
 
     def encode_one(self, reference: ReferenceAudio) -> torch.Tensor:
-        """Host codes. On CUDA the clip goes to the GPU as decoded and is resampled, scaled and cut into lanes on the worker's stream, then encoded under the lock on the encoder's own stream; neither is the engine's stream, which is never synchronized."""
+        """Host codes. On CUDA the clip goes to the GPU as decoded and is resampled, scaled and cut into lanes on the worker's stream, then encoded under the lock on the encoder's own stream; neither is the engine's stream, which is never synchronized. Other devices prepare the lanes on the host."""
         device = self.encoder.input_conv.weight.device
         if device.type != "cuda":
-            return self.encoder.encode_lanes(self.reference_lanes(reference, device))
+            lanes = self.reference_lanes(reference, torch.device("cpu"))
+            return self.encoder.encode_lanes(lanes).cpu()
         else:
             pass
         # note (XXXXRT666): the CPU resampling (to 44.1 kHz, then each 20 s lane to the teacher's 16 kHz) took about a fifth of the four preprocessing workers' time at concurrency 64 on one H200; on the GPU it is a few float32 matmuls, kept out of the lock: inside it they took SeedTTS EN concurrency 64 from 87 to 73 requests/s.
