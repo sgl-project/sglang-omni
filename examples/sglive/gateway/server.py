@@ -205,6 +205,7 @@ class Gateway:
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
         self.pending: asyncio.Task | None = None
+        self.pending_text: str | None = None
         # The audio of the utterance self.pending handles, and that of one cut off before it started a task.
         self.pending_audio = b""
         self.carried = b""
@@ -673,6 +674,7 @@ class Gateway:
         else:
             self.dictating = False
             pending, self.pending = self.pending, None
+            self.pending_text = None
             self.utterance_final = None
             self.carried = self.pending_audio = b""
             self.drop_speech()
@@ -741,6 +743,7 @@ class Gateway:
             self.carried = self.pending_audio if keep else b""
             self.pending.cancel()
             self.pending = None
+            self.pending_text = None
         if DESKTOP:
             self.input_target = self.tabs.page.foreground()
             self.input_focus = (
@@ -769,6 +772,7 @@ class Gateway:
             self.listen_ahead.reset()
         final = asyncio.Event()
         final.set()
+        self.pending_text = text
         self.pending = asyncio.create_task(
             self.handle_utterance(
                 text, received, final, question_id=self.current_question_id()
@@ -833,6 +837,7 @@ class Gateway:
         self.task, self.task_text = asyncio.current_task(), text
         self.task_target = self.input_target, self.input_focus
         self.pending = None
+        self.pending_text = None
         self.speech_end, self.last_action_t = since, None
         self.executor = executor or self.make_executor(vision, self.on_executor_event)
         self.executor.click_count = click_count
@@ -869,6 +874,11 @@ class Gateway:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if isinstance(utterance, str) and asyncio.current_task() not in (
+                self.pending,
+                self.task,
+            ):
+                return
             # Note (Sh-Gao): a discarded partial will never get a final signal, even if its transport raises during cancellation.
             if not final.is_set():
                 if self.pending is not asyncio.current_task():
@@ -888,6 +898,7 @@ class Gateway:
         finally:
             if self.pending is asyncio.current_task() and final.is_set():
                 self.pending = None
+                self.pending_text = None
                 self.release()
 
     async def commit_transcript(self, text: str, partial: bool) -> None:
@@ -1002,6 +1013,7 @@ class Gateway:
                 if self.pending is not asyncio.current_task():
                     return
                 if route["action"] == "ignore":
+                    self.pending_text = None
                     await self.broadcast({"type": "ignored", "text": text})
                     return
                 look = route["action"] == "look"
@@ -1292,6 +1304,7 @@ class Gateway:
         if is_speech:
             starting = not self.speech
             if starting:
+                interrupted_text = self.pending_text
                 self.hold()
                 question_id = self.current_question_id()
                 if self.carried and self.speech_question_id != question_id:
@@ -1317,6 +1330,17 @@ class Gateway:
                     self.listen_ahead.reset()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
             if starting:
+                # Note (Sh-Gao): close only the unstarted text request, before the client starts tracking the new speech.
+                if interrupted_text is not None:
+                    await self.broadcast(
+                        {
+                            "type": "ignored",
+                            "text": interrupted_text,
+                            "reason": "interrupted_by_speech",
+                        }
+                    )
+                    if not self.speech:
+                        return
                 await self.broadcast({"type": "speech_started"})
         elif not self.speech:
             self.preroll.append(pcm)

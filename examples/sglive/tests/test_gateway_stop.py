@@ -132,6 +132,80 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.gateway.memory.lines(), ["  you: drag A"])
 
+    async def test_mic_interrupts_a_routing_text_before_empty_asr(self) -> None:
+        gateway = self.gateway
+        gateway.start_text("press enter", 0.0)
+        await asyncio.wait_for(self.started.wait(), timeout=5)
+        pending = gateway.pending
+        loud = array("h", [2000] * 2048).tobytes()
+        with patch.object(gateway, "transcribe", AsyncMock(return_value="")):
+            for chunk in [loud, loud] + [bytes(4096)] * 5:
+                await gateway.on_mic(chunk)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+        events = [call.args[0] for call in gateway.broadcast.await_args_list]
+        interrupted = {
+            "type": "ignored",
+            "text": "press enter",
+            "reason": "interrupted_by_speech",
+        }
+        self.assertEqual(
+            [event for event in events if event["type"] == "ignored"],
+            [interrupted, {"type": "ignored", "text": "", "reason": "no_speech"}],
+        )
+        self.assertLess(
+            events.index(interrupted), events.index({"type": "speech_started"})
+        )
+        self.assertTrue(pending.cancelled())
+        self.page.keyboard.press.assert_not_awaited()
+
+    async def test_mic_can_replace_a_queued_text_before_routing(self) -> None:
+        gateway = self.gateway
+        gateway.start_text("press enter", 0.0)
+        with patch.object(gateway, "transcribe", AsyncMock(return_value="换行")):
+            await gateway.on_mic(array("h", [2000] * 2048).tobytes())
+            for _ in range(5):
+                await gateway.on_mic(bytes(4096))
+            await asyncio.wait_for(gateway.pending, timeout=5)
+        events = [call.args[0] for call in gateway.broadcast.await_args_list]
+        self.assertEqual(
+            [e["text"] for e in events if e["type"] == "ignored"], ["press enter"]
+        )
+        self.assertEqual([e["text"] for e in events if e["type"] == "task"], ["换行"])
+        self.page.keyboard.press.assert_awaited_once_with("Enter")
+
+    async def test_mic_interrupts_only_the_pending_follow_up(self) -> None:
+        async def late_route(request: httpx.Request) -> httpx.Response:
+            self.started.set()
+            try:
+                await self.resume.wait()
+            except asyncio.CancelledError:
+                raise httpx.ReadError("router closed", request=request)
+            self.fail("The typed request was not cancelled")
+
+        gateway = self.gateway
+        running = asyncio.create_task(self.resume.wait())
+        gateway.task = running
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(late_route)
+            ) as http:
+                gateway.http = http
+                gateway.start_text("press enter", 0.0)
+                await asyncio.wait_for(self.started.wait(), timeout=5)
+                pending = gateway.pending
+                await gateway.on_mic(array("h", [2000] * 2048).tobytes())
+                await asyncio.wait_for(pending, timeout=5)
+            self.assertFalse(running.done())
+            events = [call.args[0] for call in gateway.broadcast.await_args_list]
+            self.assertEqual(
+                [e["type"] for e in events[-2:]], ["ignored", "speech_started"]
+            )
+            self.assertFalse(events[-2].get("terminal"))
+            self.assertEqual(self.errors(), [])
+        finally:
+            self.resume.set()
+            await running
+
     async def test_stop_during_routing(self) -> None:
         """A late router response used to press a key after the stop acknowledgement."""
         await self.send({"type": "text", "text": "press enter"})
@@ -456,6 +530,12 @@ class CarriedUtteranceTest(unittest.IsolatedAsyncioTestCase):
             for _ in range(3):
                 await asyncio.sleep(0)
             self.assertGreater(max(heard), first + len(loud))
+            self.assertFalse(
+                any(
+                    call.args[0]["type"] == "ignored"
+                    for call in gateway.broadcast.await_args_list
+                )
+            )
             await gateway.stop("button")
             self.assertEqual(gateway.carried, b"")
             release.set()

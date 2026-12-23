@@ -588,6 +588,10 @@ ws.onmessage = (message) => {
   }
   if (e.type === "ignored") {
     pendingSpeech = false;
+    if (e.reason === "interrupted_by_speech") {
+      caption("麦克风输入打断了文字指令：" + e.text, "err");
+      return;
+    }
     $("voiceState").textContent = "未识别为操作指令";
     if (e.terminal || (!taskActive && !taskRoute)) finishTask("idle", "未执行操作", "没有识别到需要执行的任务。");
   }

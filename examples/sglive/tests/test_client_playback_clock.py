@@ -315,6 +315,11 @@ async function run() {
   assert.equal(row(0).children[0].textContent, "点击「Open」");
   emit({ type: "ignored", text: "呃" });
   assert.equal(taskState(), "working");
+  emit({ type: "ignored", text: "打开日历", reason: "interrupted_by_speech" });
+  emit({ type: "speech_started" });
+  emit({ type: "ignored", text: "", reason: "no_speech" });
+  assert.match(getElement("captions").children.at(-1).textContent, /麦克风.*打开日历/);
+  assert.equal(taskState(), "working");
   emit({ type: "done", status: "stuck", answer: "Stuck: no effect" });
   assert.equal(taskState(), "stuck");
   assert.equal(getElement("task").textContent, "打开文档");
