@@ -2038,6 +2038,23 @@ def test_a_field_without_a_name_is_listed(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("enabled,listed", [(None, 1), (True, 1), (False, 0)])
+def test_only_a_control_that_says_so_is_disabled(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool | None, listed: int
+) -> None:
+    """The document in TextEdit is a text area without AXEnabled."""
+    tree = {
+        "app": {"AXFocusedWindow": "window"},
+        "window": {"AXRole": "AXWindow", "AXChildren": ["document"]},
+        "document": {"AXRole": "AXTextArea", "AXEnabled": enabled},
+    }
+    monkeypatch.setattr(ax.AX, "AXUIElementCreateApplication", lambda pid: "app")
+    monkeypatch.setattr(ax, "attribute", lambda element, name: tree[element].get(name))
+    monkeypatch.setattr(ax, "bounds", lambda element: (10, 10, 90, 90))
+    assert len(ax.controls(1, (0, 0, 800, 600))) == listed
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize("content", ["AXGroup", "AXWebArea"])
 def test_controls_with_the_same_name_are_numbered_top_to_bottom(
     monkeypatch: pytest.MonkeyPatch, content: str
