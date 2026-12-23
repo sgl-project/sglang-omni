@@ -64,7 +64,11 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The build's base URL, then its mirrors. A transfer that fails moves on to the next one; every chunk is checked
     /// against its SHA-256 whichever host served it.
     private let baseURLs: [URL]
-    private var baseIndex = 0
+    private var base: URL { baseURLs[(settings.base ?? 0) % baseURLs.count] }
+    /// The transfers and bytes at the last checkStall, and how many checks in a row found the same.
+    private var lastSeen: (ids: Set<Int>, bytes: Int64)?
+    private var stalledChecks = 0
+    private var stallTimer: DispatchSourceTimer?
     private let root: URL
     private let chunksFolder: URL
     private let incomingFolder: URL
@@ -76,7 +80,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     private let reuseFolders: [URL]
     private let freeBytes: @Sendable (URL) -> Int64
     private let after: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
-    private let queue = DispatchQueue(label: "voxt.model-download")
+    let queue = DispatchQueue(label: "voxt.model-download")
     private(set) var session: URLSession!
     /// Lists the session's tasks for adoption; tests hold it to put a network change before adoption ends.
     var listTasks: (URLSession, @escaping @Sendable ([URLSessionTask]) -> Void) -> Void = { $0.getAllTasks(completionHandler: $1) }
@@ -91,6 +95,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         var recognitionOnly: Bool?
         /// The clean-up models the user accepted (LocalCleanupChoice): the app asks before fetching another one.
         var cleanups: [String]?
+        /// Which of baseURLs served last: a launch in the background goes on with the host that works.
+        var base: Int?
     }
     private var current = DownloadState()
     private var settings = Settings()
@@ -103,7 +109,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     private var manifestParts: Set<String>?
     private var network = Network.unknown
     /// Task identifier -> chunk hash; a cancelled task's late completion finds nothing here and is ignored.
-    private var inflight: [Int: String] = [:]
+    private(set) var inflight: [Int: String] = [:]
     private var tasks: [Int: URLSessionDownloadTask] = [:]
     private var rejected: [Int: DownloadFailure] = [:]
     private var corruptArrivals: [String: Int] = [:]
@@ -167,6 +173,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
                                          root: root ?? support.appendingPathComponent("ModelDownload", isDirectory: true),
                                          configuration: configuration, asksForCleanup: asksForCleanup, reuseFolders: reuseFolders)
         downloader.monitorNetwork()
+        downloader.watchForStalls()
         return downloader
     }
 
@@ -403,6 +410,36 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         self.monitor = monitor
     }
 
+    /// A background session keeps trying a host it cannot reach and reports no error, so the mirror would never get its
+    /// turn: 30 s of the app running without one new byte moves on to it. Time spent suspended counts as one check.
+    private func watchForStalls() {
+        guard baseURLs.count > 1 else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 10, repeating: 10)
+        timer.setEventHandler { [weak self] in self?.checkStall() }
+        timer.resume()
+        stallTimer = timer
+    }
+
+    /// On `queue`.
+    func checkStall() {
+        let seen = (ids: Set(inflight.keys), bytes: tasks.values.reduce(0) { $0 + $1.countOfBytesReceived })
+        let same = lastSeen.map { $0 == seen } ?? false
+        lastSeen = seen
+        stalledChecks = same && !inflight.isEmpty && network != .offline ? stalledChecks + 1 : 0
+        guard stalledChecks >= 3 else { return }
+        stalledChecks = 0
+        useNextBase()
+        cancelTransfers()
+        schedule()
+    }
+
+    private func useNextBase() {
+        guard baseURLs.count > 1 else { return }
+        settings.base = ((settings.base ?? 0) + 1) % baseURLs.count
+        saveSettings()
+    }
+
     /// Ends the session without waiting for its tasks, as the app ending does; for tests.
     func invalidate() {
         queue.sync {
@@ -411,6 +448,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
             cancelTransfers()
         }
         monitor?.cancel()
+        stallTimer?.cancel()
         session.invalidateAndCancel()
     }
 
@@ -628,7 +666,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
                 }
             }
             for chunk in wanted.prefix(max(0, maximumConcurrentChunks - inflight.count)) {
-                var request = URLRequest(url: baseURLs[baseIndex].appendingPathComponent(chunk))
+                var request = URLRequest(url: base.appendingPathComponent(chunk))
                 request.allowsCellularAccess = settings.allowCellular
                 request.allowsExpensiveNetworkAccess = settings.allowCellular
                 let task = session.downloadTask(with: request)
@@ -794,7 +832,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         switch (error, rejection) {
         case (.some, _), (nil, .server(statusCode: 429)), (nil, .server(statusCode: 500..<600)):
             networkFailures += 1
-            baseIndex = (baseIndex + 1) % baseURLs.count
+            // transfers that fail together move on once
+            if task.originalRequest?.url?.host == base.host { useNextBase() }
             if !retryPending {
                 retryPending = true
                 let delay = min(pow(2, Double(networkFailures - 1)), Self.maximumBackoffSeconds), generation = retryGeneration

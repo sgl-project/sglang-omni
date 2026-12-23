@@ -382,6 +382,50 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         #expect(Set(mirror.requests) == Set(fixture.catalog.files.flatMap(\.chunks)))
     }
 
+    /// Two transfers that fail together move on to the mirror once, not there and back.
+    @Test func transfersThatFailTogetherMoveOnOnce() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        fixture.site.lock.withLock { fixture.site.offline = true }
+        let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
+        let backoff = ManualBackoff()
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"), concurrency: 2, backoff: backoff,
+                                        mirrors: [mirrorBase])
+        downloader.start()
+        await waitFor(downloader) { _ in fixture.site.requests.count == 2 && downloader.queue.sync { downloader.inflight.isEmpty } }
+        backoff.fire()
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(fixture.site.requests.count == 2)
+        #expect(Set(mirror.requests) == Set(fixture.catalog.files.flatMap(\.chunks)))
+    }
+
+    /// A background session never reports a host it cannot reach. Without new bytes the download moves to the mirror, and
+    /// the next launch starts there.
+    @Test func aHostThatNeverAnswersFallsBackToItsMirror() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels), all = Set(fixture.catalog.files.flatMap(\.chunks))
+        fixture.site.lock.withLock { fixture.site.held = all }
+        let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
+        mirror.lock.withLock { mirror.held = all }
+        let root = dir.appendingPathComponent("staging")
+        let first = makeDownloader(fixture, root: root, concurrency: 1, mirrors: [mirrorBase])
+        first.start()
+        await waitFor(first) { _ in fixture.site.requests.count == 1 }
+        for _ in 0..<3 { first.queue.sync { first.checkStall() } }
+        #expect(mirror.requests.isEmpty)
+        first.queue.sync { first.checkStall() }
+        await waitFor(first) { _ in mirror.requests.count == 1 }
+        first.invalidate()
+
+        mirror.lock.withLock { mirror.held = [] }
+        let second = makeDownloader(fixture, root: root, concurrency: 1, mirrors: [mirrorBase])
+        second.start()
+        await waitFor(second) { $0.phase == .ready }
+        #expect(fixture.site.requests.count == 1)
+    }
+
     /// A build that downloads from Hugging Face gets hf-mirror.com as its mirror, same path; any other host gets none.
     @Test func onlyAHuggingFaceBaseHasAMirror() {
         let base = URL(string: "https://huggingface.co/someone/models/resolve/0123abcd")!
