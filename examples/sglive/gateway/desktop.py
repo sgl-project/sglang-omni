@@ -1,4 +1,4 @@
-"""The real Windows desktop behind the subset of Playwright's Page API that the executor uses. Opt-in with DESKTOP=1."""
+"""The real Windows desktop behind the subset of Playwright's Page API that the executor uses. Opt-in with --desktop."""
 
 from __future__ import annotations
 
@@ -119,8 +119,10 @@ class DesktopMouse:
         # Slay the Spire left every skill card selected but unplayed. A hover and a held press make the click visible.
         await asyncio.sleep(HOVER_S)
         self.controller.press(mouse.Button.left)
-        await asyncio.sleep(HOLD_S)
-        self.controller.release(mouse.Button.left)
+        try:
+            await asyncio.sleep(HOLD_S)
+        finally:
+            self.controller.release(mouse.Button.left)
         await asyncio.sleep(CLICK_SETTLE_S)
 
     async def dblclick(self, x: float, y: float) -> None:
@@ -162,10 +164,14 @@ class DesktopKeyboard:
         if unknown:
             raise PlaywrightError(f"unknown key {unknown[0]!r}")
         keys = [KEYS.get(name, name) for name in names]
-        for key in keys:
-            self.controller.press(key)
-        for key in reversed(keys):
-            self.controller.release(key)
+        pressed = []
+        try:
+            for key in keys:
+                self.controller.press(key)
+                pressed.append(key)
+        finally:
+            for key in reversed(pressed):
+                self.controller.release(key)
         # A lone arrow or letter key opens nothing, so a game is not held to the pace of window animations.
         await asyncio.sleep(
             0.12
@@ -289,17 +295,35 @@ class DesktopPage:
         )
 
 
+WM_KEYDOWN = 0x0100
+WM_SYSKEYDOWN = 0x0104
+LLKHF_INJECTED = 0x10
+LLMHF_INJECTED = 0x01
+MOUSE_INTERRUPTS = (
+    mouse.Listener.WM_LBUTTONDOWN,
+    mouse.Listener.WM_RBUTTONDOWN,
+    mouse.Listener.WM_MBUTTONDOWN,
+    mouse.Listener.WM_XBUTTONDOWN,
+    mouse.Listener.WM_MOUSEWHEEL,
+    mouse.Listener.WM_MOUSEHWHEEL,
+)
+
+
 def on_physical_input(callback) -> tuple:
-    """Calls callback(is_escape) when the user (not this program) presses a key or a mouse button."""
+    """Call callback(is_escape) for physical key presses, mouse clicks and scrolling."""
 
     def key_filter(message: int, data) -> bool:
-        if message == 0x100 and not data.flags & 0x10:
+        if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
             callback(data.vkCode == 0x1B)
+        else:
+            pass
         return True
 
     def mouse_filter(message: int, data) -> bool:
-        if message in (0x201, 0x204) and not data.flags & 0x01:
+        if message in MOUSE_INTERRUPTS and not data.flags & LLMHF_INJECTED:
             callback(False)
+        else:
+            pass
         return True
 
     listeners = keyboard.Listener(win32_event_filter=key_filter), mouse.Listener(

@@ -63,7 +63,9 @@ def test_native_microphone_waits_for_ready_frames_audio_and_closes_capture(
         helper = CaptureHelper()
         spawn = AsyncMock(return_value=helper)
         monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
-        monkeypatch.setenv("NATIVE_CAPTURE_HELPER", str(tmp_path / "capture-helper"))
+        monkeypatch.setattr(
+            native_client, "NATIVE_CAPTURE_HELPER", str(tmp_path / "capture-helper")
+        )
         sent: list[str | bytes] = []
         frames_sent = asyncio.Event()
 
@@ -146,7 +148,9 @@ def test_native_microphone_failure_preserves_text_connection(
 
     async def run() -> None:
         helper = CaptureHelper()
-        monkeypatch.setenv("NATIVE_CAPTURE_HELPER", str(tmp_path / "capture-helper"))
+        monkeypatch.setattr(
+            native_client, "NATIVE_CAPTURE_HELPER", str(tmp_path / "capture-helper")
+        )
         monkeypatch.setattr(
             native_client.asyncio,
             "create_subprocess_exec",
@@ -197,7 +201,9 @@ def test_native_microphone_timeout_preserves_text_connection_with_error(
 
     async def run() -> None:
         helper = CaptureHelper()
-        monkeypatch.setenv("NATIVE_CAPTURE_HELPER", str(tmp_path / "capture-helper"))
+        monkeypatch.setattr(
+            native_client, "NATIVE_CAPTURE_HELPER", str(tmp_path / "capture-helper")
+        )
         monkeypatch.setattr(native_client, "STARTUP_SECONDS", 0)
         monkeypatch.setattr(
             native_client.asyncio,

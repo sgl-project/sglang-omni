@@ -34,7 +34,7 @@ git checkout mygo.json
 
 Both apps use the same data folder, and only one of them runs at a time. Sign with a fixed identity to keep the permissions after a rebuild ([development.md](development.md)).
 
-If the gateway runs from a folder that must not change, such as a signed app, set `SESSION_LOG_DIR` to a folder outside it.
+If the gateway runs from a folder that must not change, such as a signed app, pass `--session-log-dir` with a folder outside it.
 
 ## Try it in a terminal
 

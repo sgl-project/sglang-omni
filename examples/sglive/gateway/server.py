@@ -26,6 +26,7 @@ import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from gateway.bar import BarProcess
+from gateway.config import settings
 from gateway.executor import (
     DESKTOP,
     IGNORED,
@@ -49,23 +50,21 @@ if MACOS:
 elif DESKTOP and sys.platform == "win32":
     from gateway.desktop import DesktopPage, on_physical_input
 elif DESKTOP:
-    raise RuntimeError("DESKTOP=1 requires macOS or Windows")
+    raise RuntimeError("--desktop requires macOS or Windows")
 
 ROOT = Path(__file__).parent.parent
-EXECUTOR_URL = os.environ.get("EXECUTOR_BASE_URL", "http://127.0.0.1:28903/v1")
-EXECUTOR_MODEL = os.environ.get("EXECUTOR_MODEL", "Qwen/Qwen3.8-27B")
-EXECUTOR_REASONING = os.environ.get("EXECUTOR_REASONING") or None
+EXECUTOR_URL = settings.executor_base_url
+EXECUTOR_MODEL = settings.executor_model
+EXECUTOR_REASONING = settings.executor_reasoning or None
 # The screenshot executor can be a different model (for example claude-sonnet-5-5); the text router stays local.
-VISION_MODEL = os.environ.get("VISION_MODEL", EXECUTOR_MODEL)
-VISION_URL = os.environ.get("VISION_BASE_URL", EXECUTOR_URL)
-VISION_REASONING = os.environ.get("VISION_REASONING") or None
-ASR_URL = os.environ.get("ASR_BASE_URL", "http://127.0.0.1:28902/v1")
-ASR_MODEL = os.environ.get("ASR_MODEL", "Qwen/Qwen3-ASR-1.7B")
-FRONT_WS = os.environ.get("FRONT_WS", "off").removeprefix(
-    "off"
-)  # "off" or empty disables the front
+VISION_MODEL = settings.vision_model
+VISION_URL = settings.vision_base_url
+VISION_REASONING = settings.vision_reasoning or None
+ASR_URL = settings.asr_base_url
+ASR_MODEL = settings.asr_model
+FRONT_WS = settings.front_ws  # empty when the front is off
 # Comma-separated: one browser tab per URL.
-START_URL = os.environ.get("START_URL", (ROOT / "testpage" / "form.html").as_uri())
+START_URL = settings.start_url or (ROOT / "testpage" / "form.html").as_uri()
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
 FRONT_FRAME_PERIOD_S = 4
@@ -73,19 +72,19 @@ MAX_CANCELLED_RESPONSES = 32
 MIC_RATE = 16000
 # A gateway inside a signed app must write outside the app: a new file in there breaks the signature.
 SESSION_LOG = (
-    Path(os.environ.get("SESSION_LOG_DIR") or ROOT / "results" / "sessions")
+    Path(settings.session_log_dir or ROOT / "results" / "sessions")
     / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 )
 if not DESKTOP:
     SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
-VAD_RMS = float(os.environ.get("VAD_RMS", "500"))
+VAD_RMS = settings.vad_rms
 # note (Haoling Pu): people talking nearby stay above VAD_RMS, so an utterance among them never ended. The window is 12 s of the page's 128 ms chunks, and its 6th quietest chunk falls between the user's own words. Both ratios were measured on recordings with 8 to 20 background talkers.
 NOISE_WINDOW_CHUNKS = 94
 NOISE_QUIETEST_CHUNKS = 6
 SPEECH_START_TO_NOISE_RATIO = 8
 SPEECH_CONTINUE_TO_NOISE_RATIO = 3
 VAD_SILENCE_S = 0.6
-VAD_TRACE = os.environ.get("VAD_TRACE")
+VAD_TRACE = settings.vad_trace
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
@@ -119,20 +118,23 @@ QUESTION_REPLACEMENT = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
+DICTATION_PAUSE = r"[ \t,，]+"
+ENGLISH_DICTATION_PREFIX_SEPARATOR: str = r"""[^\w"'“”‘’]"""
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
 # to stop dictation" stay ordinary text.
 DICTATION_ON = re.compile(
-    rf"^\W*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
-    r"|(?:(?:ok(?:ay)?|please|now|can you|could you|let['’]s)\W+)*"
+    rf"^(?:\W*(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
+    rf"|{ENGLISH_DICTATION_PREFIX_SEPARATOR}*"
+    rf"(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){ENGLISH_DICTATION_PREFIX_SEPARATOR}+)*"
     r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
-    r"(?:\W+(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
+    rf"(?:{DICTATION_PAUSE}(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
     re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
     rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
-    r"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?:ok(?:ay)?|please|now)\W+)*"
+    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE})*"
     r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|stop\s+dictating)"
-    r"(?:\W+(?:now|please))*[^\w?？]*$",
+    rf"(?:{DICTATION_PAUSE}(?:now|please|thanks|thank you))*[^\w?？]*$",
     re.IGNORECASE,
 )
 FRONT_INSTRUCTIONS = (
@@ -140,14 +142,14 @@ FRONT_INSTRUCTIONS = (
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 # Rare names that speech recognition tends to mangle; the executor restores them.
-VOCABULARY = os.environ.get("VOCABULARY", "SGLang, SGLive, vLLM")
+VOCABULARY = settings.vocabulary
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = 16
 MEMORY_BUDGET_CHARACTERS = 2000
 # Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
-STATUS_BAR = os.environ.get("STATUS_BAR", "1").casefold() not in ("0", "off")
-HEADED = os.environ.get("HEADED") == "1"
-NATIVE_CLIENT = MACOS and os.environ.get("NATIVE_CLIENT") == "1"
+STATUS_BAR = settings.status_bar
+HEADED = settings.headed
+NATIVE_CLIENT = MACOS and settings.native_client
 BAR_MODULE = "gateway.bar_macos" if sys.platform == "darwin" else "gateway.bar_windows"
 # What the bar's window is drawn with, on the platforms that have a bar. Desktop mode requires these; browser mode runs without them, and then without the bar.
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
@@ -665,9 +667,11 @@ class Gateway:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         started = time.perf_counter()
         self.cancel_question()
+        stopped_dictation = self.dictating and reason != "superseded"
         if reason == "superseded":
             pending = None
         else:
+            self.dictating = False
             pending, self.pending = self.pending, None
             self.utterance_final = None
             self.carried = self.pending_audio = b""
@@ -701,8 +705,7 @@ class Gateway:
                 (time.perf_counter() - (since or started)) * 1000,
             )
             self.memory.record(EventKind.INTERRUPTION, reason)
-        if self.dictating and reason != "superseded":
-            self.dictating = False
+        if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:
             if self.front_response_id is None:
@@ -866,6 +869,11 @@ class Gateway:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            # Note (Sh-Gao): a discarded partial will never get a final signal, even if its transport raises during cancellation.
+            if not final.is_set():
+                if self.pending is not asyncio.current_task():
+                    return
+                await final.wait()
             await self.broadcast(
                 {
                     "type": "error",
@@ -1161,7 +1169,11 @@ class Gateway:
             elif kind == "open_app":
                 await page.open_app(action["name"])
             elif kind == "switch_tab":
-                self.tabs.index = max(1, min(len(self.tabs.pages), action["index"])) - 1
+                if not 1 <= action["index"] <= len(self.tabs.pages):
+                    raise ValueError(
+                        f"no tab {action['index']}; {await self.tabs.describe()}"
+                    )
+                self.tabs.index = action["index"] - 1
                 await self.tabs.page.bring_to_front()
             else:
                 raise ValueError(f"unknown route {kind}")
@@ -1407,7 +1419,9 @@ class Gateway:
                             await self.broadcast(
                                 {"type": "front_audio", "pcm": event["delta"]}
                             )
-                        elif kind == "response.output_audio_transcript.delta":
+                        elif kind == "response.output_audio_transcript.delta" and (
+                            event.get("response_id") not in self.cancelled_response_ids
+                        ):
                             await self.broadcast(
                                 {"type": "front_text", "text": event["delta"]}
                             )
@@ -1470,7 +1484,7 @@ gateway = Gateway()
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if NATIVE_CLIENT and FRONT_WS:
         raise RuntimeError(
-            "Native audio playback is unsupported; use FRONT_WS=off with NATIVE_CLIENT=1."
+            "Native audio playback is unsupported; use --front-ws off with --native-client."
         )
     if gateway.http.is_closed:
         gateway.http = httpx.AsyncClient(timeout=60)
@@ -1516,9 +1530,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             else None
         )
         native_client = (
-            asyncio.create_task(
-                NativeDesktopClient(os.environ["NATIVE_CLIENT_URL"]).run()
-            )
+            asyncio.create_task(NativeDesktopClient(settings.native_client_url).run())
             if NATIVE_CLIENT
             else None
         )
@@ -1540,11 +1552,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         return
     playwright = await async_playwright().start()
     # A fresh Chromium with an empty profile: nothing of the user's own browser or desktop is reachable.
-    # Note (Jiaxin Deng): CDP_PORT lets a demo recorder attach to this same page to capture it; off by default.
+    # Note (Jiaxin Deng): --cdp-port lets a demo recorder attach to this same page to capture it; off by default.
     debug = (
-        [f"--remote-debugging-port={os.environ['CDP_PORT']}"]
-        if os.environ.get("CDP_PORT")
-        else []
+        [f"--remote-debugging-port={settings.cdp_port}"] if settings.cdp_port else []
     )
     browser = await playwright.chromium.launch(headless=not HEADED, args=debug)
     context = await browser.new_context(viewport=VIEWPORT)
@@ -1716,7 +1726,7 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.set_composing(False)
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
-            if gateway.pending_question is not None:
+            if gateway.dictating or gateway.pending_question is not None:
                 await gateway.stop("disconnect")
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()
