@@ -255,6 +255,8 @@ public struct ICloudSettingsSync: Sendable {
             }
             if let remoteAccounts = remote.providerAccounts {
                 merged.providerAccounts = remoteAccounts
+            } else {
+                merged.reconcileProviderAccountsFromSavedProfiles()
             }
             merged.transcribe = remote.transcribe
             merged.translate = remote.translate

@@ -1037,6 +1037,35 @@ public extension AppSettings {
         return resolved
     }
 
+    /// Keeps existing `providerAccounts` endpoints (and non-empty `appID`) aligned with
+    /// `savedLanguageModels` / `savedSpeechServices` after import or older-peer sync,
+    /// because resolution helpers prefer `providerAccounts` overrides over saved profiles.
+    mutating func reconcileProviderAccountsFromSavedProfiles() {
+        for idx in providerAccounts.indices {
+            let providerID = providerAccounts[idx].providerID
+            let llmSlot: String?
+            let speechSlot: String?
+            if providerID == "custom" {
+                llmSlot = providerAccounts[idx].supportsLanguage ? providerAccounts[idx].id : nil
+                speechSlot = providerAccounts[idx].supportsSpeech ? providerAccounts[idx].id : nil
+            } else {
+                let canonicalLLM = providerID == "aliyun" ? "dashscope" : providerID
+                let canonicalSpeech = providerID == "volcengine" ? "doubao" : providerID
+                llmSlot = providerAccounts[idx].llmSlotID(canonicalLLMPreset: canonicalLLM)
+                speechSlot = providerAccounts[idx].speechSlotID(canonicalSpeechPreset: canonicalSpeech)
+            }
+            if let llmSlot, let saved = savedLanguageModels.first(where: { $0.id == llmSlot }) {
+                providerAccounts[idx].llmBaseURL = saved.endpoint
+            }
+            if let speechSlot, let saved = savedSpeechServices.first(where: { $0.id == speechSlot }) {
+                providerAccounts[idx].speechEndpoint = saved.endpoint
+                if !saved.appID.isEmpty {
+                    providerAccounts[idx].appID = saved.appID
+                }
+            }
+        }
+    }
+
     /// Resets developer tuning toggles and custom feature rules back to factory defaults
     /// without hiding the Developer section or clearing API keys/dictionary.
     mutating func resetDeveloperDefaults() {

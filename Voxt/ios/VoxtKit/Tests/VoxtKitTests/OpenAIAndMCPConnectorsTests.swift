@@ -432,4 +432,29 @@ final class OpenAIAndMCPConnectorsTests: XCTestCase {
         XCTAssertTrue(names.contains("mcp.send.start"))
         XCTAssertTrue(names.contains("mcp.send.ok"))
     }
+
+    func testSaveProviderAccountPreservesDistinctASRKeyWhenLLMKeyUnchanged() throws {
+        let keys = MemoryKeyStore()
+        let model = makeModel(core: FakeOpenAIMCPCore(), keys: keys)
+
+        model.settings.savedLanguageModels = [
+            SavedProviderProfile(id: "custom", preset: "custom", label: "Gateway", endpoint: "https://llm.example.test/v1", model: "gpt-4.1-mini")
+        ]
+        model.settings.savedSpeechServices = [
+            SavedProviderProfile(id: "custom", preset: "custom", label: "Gateway", endpoint: "https://asr.example.test/v1", model: "whisper-1")
+        ]
+        try keys.setKey("sk-llm", for: KeyAccount.languageModel("custom"))
+        try keys.setKey("sk-asr", for: KeyAccount.speech("custom"))
+
+        let hydrated = try XCTUnwrap(model.configuredProviderAccounts.first(where: { $0.id == "custom" }))
+        // Pressing Save in ProviderAccountDetailView without changing the shown LLM key must NOT clobber a distinct ASR key.
+        XCTAssertNil(model.saveProviderAccount(hydrated, apiKey: "sk-llm"))
+        XCTAssertEqual(keys.key(KeyAccount.languageModel("custom")), "sk-llm")
+        XCTAssertEqual(keys.key(KeyAccount.speech("custom")), "sk-asr")
+
+        // Explicitly entering a brand-new key still updates both slots.
+        XCTAssertNil(model.saveProviderAccount(hydrated, apiKey: "sk-new"))
+        XCTAssertEqual(keys.key(KeyAccount.languageModel("custom")), "sk-new")
+        XCTAssertEqual(keys.key(KeyAccount.speech("custom")), "sk-new")
+    }
 }

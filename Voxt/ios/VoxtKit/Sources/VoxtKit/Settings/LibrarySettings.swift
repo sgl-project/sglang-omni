@@ -283,6 +283,7 @@ public extension AppSettings {
         if hasMultiProvider || hasSpeechContext || hasNotes {
             dictionary.advancedEnabled = true
         }
+        reconcileProviderAccountsFromSavedProfiles()
 
         return result
     }

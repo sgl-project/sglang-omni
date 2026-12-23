@@ -239,4 +239,31 @@ private final class RecordingSyncKeyStore: SyncCapableKeyStore, @unchecked Senda
         model.saveNow()
         #expect(cloudSync.readRemote()?.deletedTerms?["removeme"] != nil)
     }
+
+    @Test func olderPeerWithoutProviderAccountsReconcilesLocalProviderAccounts() {
+        var local = AppSettings()
+        local.providerAccounts = [
+            ProviderAccount(
+                id: "openai",
+                providerID: "openai",
+                llmBaseURL: "https://stale.example/v1",
+                supportsSpeech: true,
+                supportsLanguage: true
+            )
+        ]
+
+        var remoteSettings = AppSettings()
+        remoteSettings.savedLanguageModels = [
+            SavedProviderProfile(id: "openai", endpoint: "https://synced.example/v1", model: "gpt-4.1")
+        ]
+        remoteSettings.providerAccounts = []
+
+        let tOld = Date(timeIntervalSince1970: 1_797_000_000)
+        let tNew = Date(timeIntervalSince1970: 1_797_001_000)
+        var payload = ICloudSettingsPayload(from: remoteSettings, updatedAt: tNew)
+        payload.providerAccounts = nil
+
+        let merged = ICloudSettingsSync.merge(local: local, localUpdatedAt: tOld, remote: payload)
+        #expect(merged.providerAccounts.first(where: { $0.id == "openai" })?.llmBaseURL == "https://synced.example/v1")
+    }
 }

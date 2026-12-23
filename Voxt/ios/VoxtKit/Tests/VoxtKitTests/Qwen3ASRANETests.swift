@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoxtBridge
 @testable import VoxtKit
 @testable import VoxtUI
 
@@ -987,6 +988,49 @@ struct Qwen3ASRANETests {
         #expect(emitted.reduce(0) { $0 + $1.count } == audio.count)
         let firstSec = Double(emitted[0].count) / Double(rate)
         #expect(firstSec >= 5.5 && firstSec <= 8.0)
+    }
+
+    @MainActor
+    @Test("noteScenePhaseBackground does not unload ANE weights while keyboard dictation is busy")
+    func backgroundANEUnloadSkipsWhileKeyboardDictationIsBusy() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteName = "voxt.ane.bg.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = Qwen3ASRANEModelStore(rootDirectory: dir.appendingPathComponent("ane", isDirectory: true))
+        let engine = Qwen3ASRANESpeechEngine(
+            store: store,
+            capabilityProvider: { .supported }
+        )
+        let manager = Qwen3ASRANEModelManager(engine: engine)
+        let channel = testChannel()
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir.appendingPathComponent("app", isDirectory: true),
+            channel: channel,
+            defaults: defaults,
+            aneModelManager: manager,
+            microphoneAllowed: { true }
+        )
+        model.backgroundANEUnloadDelay = .milliseconds(40)
+        await model.dictation?.activate()
+        try channel.send(DictationCommand(id: 1, action: .start))
+        model.dictation?.handleCommand()
+        for _ in 0..<60 where model.dictation?.isBusy != true {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.dictation?.isBusy == true)
+        #expect(!model.session.isBusy)
+
+        let beforeUnload = manager.unloadRequestCount
+        model.noteScenePhaseBackground()
+        try? await Task.sleep(for: .milliseconds(160))
+        #expect(manager.unloadRequestCount == beforeUnload)
+
+        model.dictation?.end()
     }
 }
 

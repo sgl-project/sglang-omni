@@ -321,6 +321,7 @@ public final class AppModel: ObservableObject {
     private var liveActivityCancellables: Set<AnyCancellable> = []
     private var didCleanupLiveActivityOrphans = false
     private var backgroundANEUnloadTask: Task<Void, Never>?
+    var backgroundANEUnloadDelay: Duration = .seconds(12)
     private let screenAwakeCoordinator = ScreenAwakeCoordinator()
     private let codexRotationBridge = CodexRotationBridge()
     private var isApplyingCloudUpdate = false
@@ -660,15 +661,20 @@ public final class AppModel: ObservableObject {
         _ = ensureLiveActivityStartedForActiveSession()
     }
 
+    private var isAnyVoiceSessionBusy: Bool {
+        session.isBusy || (dictation?.isBusy ?? false)
+    }
+
     public func noteScenePhaseBackground() {
         VoxtProcessLifecycle.shared.isBackground = true
         VoxtCrashRecorder.shared.markCleanBackground()
         DiagnosticsLog.shared.record(.app, "app.background")
         backgroundANEUnloadTask?.cancel()
-        if !session.isBusy {
+        if !isAnyVoiceSessionBusy {
+            let delay = backgroundANEUnloadDelay
             backgroundANEUnloadTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(12))
-                guard !Task.isCancelled, let self, !self.session.isBusy else { return }
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self, !self.isAnyVoiceSessionBusy else { return }
                 self.aneModelManager.unloadWeightsNow()
             }
         }
@@ -3742,14 +3748,36 @@ public final class AppModel: ObservableObject {
         var llmName: String?
         var llmDetail: String?
         var llmSkipped: String?
-        var protectedEndpoints = 0
+        var protectedLLMSlots = Set<String>()
+        var protectedSpeechSlots = Set<String>()
 
+        func effectiveLLMEndpoint(for preset: String) -> String {
+            if let saved = previewSettings.savedLanguageModels.first(where: { $0.id == preset }) {
+                return saved.endpoint
+            }
+            return preset == previewSettings.languageModel.preset ? previewSettings.languageModel.baseURL : ""
+        }
+        func effectiveSpeechEndpoint(for preset: String) -> String {
+            if let saved = previewSettings.savedSpeechServices.first(where: { $0.id == preset }) {
+                return saved.endpoint
+            }
+            return (previewSettings.speech.engine == .remote && preset == previewSettings.speech.preset)
+                ? previewSettings.speech.endpoint
+                : ""
+        }
+
+        for m in library.languageModels ?? [] where !m.preset.isEmpty {
+            let incomingBaseURL = m.baseURL ?? ""
+            if !incomingBaseURL.isEmpty && effectiveLLMEndpoint(for: m.preset) != incomingBaseURL {
+                protectedLLMSlots.insert(m.preset)
+            }
+        }
         if let m = library.languageModel {
             llmName = presets.first { $0.id == m.preset }?.name ?? m.preset
-            let endpoint = previewSettings.languageModel.baseURL
+            let endpoint = effectiveLLMEndpoint(for: m.preset)
             let incomingBaseURL = m.baseURL ?? ""
             if !incomingBaseURL.isEmpty && endpoint != incomingBaseURL {
-                protectedEndpoints += 1
+                protectedLLMSlots.insert(m.preset)
             }
             let addr = endpoint.isEmpty ? L("default address") : endpoint
             let modelName = m.model ?? ""
@@ -3765,12 +3793,18 @@ public final class AppModel: ObservableObject {
         var speechName: String?
         var speechDetail: String?
         var speechSkipped: String?
+        for s in library.speechProviders ?? [] where !s.preset.isEmpty {
+            let incomingEndpoint = s.endpoint ?? ""
+            if !incomingEndpoint.isEmpty && effectiveSpeechEndpoint(for: s.preset) != incomingEndpoint {
+                protectedSpeechSlots.insert(s.preset)
+            }
+        }
         if let s = library.speech {
             speechName = speechPresets.first { $0.id == s.preset }?.name ?? s.preset
-            let endpoint = previewSettings.speech.endpoint
+            let endpoint = effectiveSpeechEndpoint(for: s.preset)
             let incomingEndpoint = s.endpoint ?? ""
             if !incomingEndpoint.isEmpty && endpoint != incomingEndpoint {
-                protectedEndpoints += 1
+                protectedSpeechSlots.insert(s.preset)
             }
             let addr = endpoint.isEmpty ? L("default address") : endpoint
             let modelName = s.model ?? ""
@@ -3778,6 +3812,7 @@ public final class AppModel: ObservableObject {
         } else if library.skipped?.contains(Library.localSpeechModel) == true {
             speechSkipped = L("Mac uses an on-device speech model (kept your current setting)")
         }
+        let protectedEndpoints = protectedLLMSlots.count + protectedSpeechSlots.count
 
         let allowedAccounts = Set(Self.libraryAccounts(previewSettings))
         let fileKeys = (library.keys ?? [:]).filter { !$0.value.isEmpty && allowedAccounts.contains($0.key) }

@@ -252,12 +252,20 @@ extension AppModel {
         var firstError: OSStatus?
         if let apiKey {
             let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let existingLLM = llmSlot.flatMap { keys.key(KeyAccount.languageModel($0))?.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            let existingASR = speechSlot.flatMap { keys.key(KeyAccount.speech($0))?.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            let preserveDistinctASRKey = llmSlot != nil
+                && speechSlot != nil
+                && !existingLLM.isEmpty
+                && !existingASR.isEmpty
+                && existingLLM != existingASR
+                && trimmed == existingLLM
             if let llmSlot {
                 if let err = saveKey(trimmed, for: KeyAccount.languageModel(llmSlot)), firstError == nil {
                     firstError = err
                 }
             }
-            if let speechSlot {
+            if let speechSlot, !preserveDistinctASRKey {
                 if let err = saveKey(trimmed, for: KeyAccount.speech(speechSlot)), firstError == nil {
                     firstError = err
                 }
