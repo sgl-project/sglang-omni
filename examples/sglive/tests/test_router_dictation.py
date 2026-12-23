@@ -43,6 +43,11 @@ def dictation(text: str, skip: str) -> dict:
             "see you soon",
         ),
         ("麻烦记一下明天交报告", "麻烦记一下", "明天交报告"),
+        ("请记录，下午三点出发", "请记录", "下午三点出发"),
+        ("Can you write down eggs and flour.", "Can you write down", "eggs and flour."),
+        ("帮忙记一下，下午开会", "帮忙记一下", "下午开会"),
+        ("Please type in eggs and flour.", "Please type in", "eggs and flour."),
+        ("帮我记个事，明天交房租", "帮我记个事", "明天交房租"),
     ],
 )
 def test_leaves_out_the_instruction_words(text, skip, typed):
@@ -55,6 +60,8 @@ def test_leaves_out_the_instruction_words(text, skip, typed):
         ("DMV oil change tomorrow", "DMV"),
         ("Bob said hi", "Bob said"),
         ("D.M.V换机油。", "D.M.V"),
+        ("记得保存小票。", "记得"),
+        ("记录显示昨天有雨", "记录显示"),
     ],
 )
 def test_keeps_words_that_are_not_an_instruction(text, skip):

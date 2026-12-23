@@ -26,6 +26,7 @@ import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from gateway.bar import BarProcess
+from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor import (
     DESKTOP,
@@ -36,7 +37,7 @@ from gateway.executor import (
     Emit,
     Executor,
     Tabs,
-    normalize_shortcut,
+    press_shortcut,
     released_on_cancel,
 )
 from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
@@ -130,27 +131,30 @@ QUESTION_REPLACEMENT = re.compile(
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_PAUSE = r"[ \t,，]+"
 DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank[ \t]+you)"
+# note (CruxZhou): After a separator, a dot can start a word or number such as .NET or .5.
+DICTATION_START_PUNCTUATION = r"(?!(?<=[^\w.])\.[A-Za-z0-9_])[，,。.!！:：;；]"
 DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
 # to stop dictation" stay ordinary text. Comma-separated courtesies are only stripped at a sentence end so opening
 # dictated words like "please, don't forget." stay intact.
 DICTATION_ON = re.compile(
-    rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}[\s，,。.!！:：;；]*"
+    rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}(?:\s|{DICTATION_START_PUNCTUATION})*"
     rf"|(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){DICTATION_SEPARATOR}+)*"
     r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
     rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
     rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
     rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
-    rf"|(?=[ \t]*(?:[，,。.!！:：;；\r\n]|$)))"
-    rf"(?:[ \t，,。.!！:：;；]+{DICTATION_TAIL_WORDS}(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{0,2}}[ \t.。!！]*$"
-    rf"|[\s，,。.!！:：;；]*))(.*)$",
+    rf"|(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[，,。!！:：;；\r\n]|$)))"
+    rf"(?:(?:[ \t]|{DICTATION_START_PUNCTUATION})+{DICTATION_TAIL_WORDS}"
+    rf"(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{0,2}}[ \t.。!！]*$"
+    rf"|(?:\s|{DICTATION_START_PUNCTUATION})*))(.*)$",
     re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
     rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕)){DICTATION_SEPARATOR}*$"
     rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.)(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE}){{0,3}}"
     r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:stop|end|finish)\s+dictating)"
-    rf"(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？]*$",
+    rf"""(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？"'“”‘’「」『』]*$""",
     re.IGNORECASE,
 )
 FRONT_INSTRUCTIONS = (
@@ -209,6 +213,7 @@ class Gateway:
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
         self.without_frames: set[WebSocket] = set()
+        self.browser_senders: dict[WebSocket, BrowserSender] = {}
         self.desktop_connected = False
         self.desktop_ending = False
         self.mic_active = False
@@ -298,14 +303,26 @@ class Gateway:
                 log.write(f"{time.time():.3f} {text}\n")
         if self.bar and event["type"] not in ("frame", "front_audio"):
             self.bar.send(event)
+        blocked: list[asyncio.Event] = []
         for client in list(self.clients):
             if event["type"] == "frame" and client in self.without_frames:
+                continue
+            sender = self.browser_senders.get(client)
+            if sender is not None:
+                writable = sender.enqueue(event["type"], text)
+                if writable is not None:
+                    blocked.append(writable)
+                else:
+                    pass
                 continue
             try:
                 await client.send_text(text)
             except Exception:
                 self.clients.discard(client)
                 self.without_frames.discard(client)
+        # Note (Sh-Gao): queue the event for every browser before yielding so concurrent broadcasts keep the same order.
+        for writable in blocked:
+            await writable.wait()
 
     def start_bar(self) -> None:
         args = [sys.executable, "-m", BAR_MODULE]
@@ -1154,31 +1171,39 @@ class Gateway:
             await self.broadcast(
                 {"type": "dictation", "on": True, "typing": bool(text)}
             )
-        if text:
+        try:
+            if not text:
+                return True
+            elif not entering:
+                await self.begin_task(text, since, vision=False)
+            else:
+                pass
             # The few editing words that stay commands inside the mode; everything else is text.
             phrase = text.strip().rstrip("。.!！ ")
+            editing_key: str | None
             if ENGLISH_UNDO.match(phrase):
-                key = shortcut_key("z")
+                editing_key = shortcut_key("z")
             elif ENGLISH_SELECT_ALL.match(phrase):
-                key = shortcut_key("a")
+                editing_key = shortcut_key("a")
             elif ENGLISH_NEWLINE.match(phrase):
-                key = "Enter"
+                editing_key = "Enter"
             else:
-                key = KEYS.get(phrase)
-            if not entering:
-                await self.begin_task(text, since, vision=False)
+                editing_key = KEYS.get(phrase)
             self.memory.record(EventKind.DICTATION, text)
             await self.fast(
                 (
-                    {"action": "press_key", "key": key}
-                    if key
+                    {"action": "press_key", "key": editing_key}
+                    if editing_key
                     else {"action": "type_text", "text": text}
                 ),
                 0.0,
             )
-        if leaving:
-            self.dictating = False
-            await self.broadcast({"type": "dictation", "on": False})
+        finally:
+            if leaving and self.dictating:
+                self.dictating = False
+                await self.broadcast({"type": "dictation", "on": False})
+            else:
+                pass
         return True
 
     async def fast(self, action: dict, route_ms: float) -> None:
@@ -1214,9 +1239,7 @@ class Gateway:
                 await page.keyboard.type(action["text"])
             elif kind == "press_key":
                 async with released_on_cancel(page):
-                    await page.keyboard.press(
-                        normalize_shortcut(action["key"], desktop=DESKTOP)
-                    )
+                    await press_shortcut(page, action["key"])
             elif kind == "open_app":
                 await page.open_app(action["name"])
             elif kind == "switch_tab":
@@ -1726,9 +1749,13 @@ async def client_socket(socket: WebSocket) -> None:
         await socket.close(code=DUPLICATE_PAGE)
         return
     gateway.desktop_connected = DESKTOP
+    sender = None
     try:
         await socket.accept()
         gateway.clients.add(socket)
+        if not DESKTOP:
+            sender = BrowserSender(socket)
+            gateway.browser_senders[socket] = sender
         if DESKTOP:
             gateway.desktop_ending = False
             gateway.composing = False
@@ -1751,8 +1778,10 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.front_task = asyncio.create_task(gateway.front_loop())
         while True:
             message = await socket.receive()
-            if message["type"] == "websocket.disconnect" or (
-                DESKTOP and gateway.desktop_ending
+            if (
+                message["type"] == "websocket.disconnect"
+                or (DESKTOP and gateway.desktop_ending)
+                or (sender is not None and sender.closed)
             ):
                 break
             elif message.get("bytes") is not None:
@@ -1781,6 +1810,10 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.client_process_id = pid if type(pid) is int else None
                     if event.get("frames") is False:
                         gateway.without_frames.add(socket)
+                        if sender is not None:
+                            sender.preview = None
+                        else:
+                            pass
                     elif event.get("frames") is True:
                         gateway.without_frames.discard(socket)
                 elif event["type"] == "goto" and not DESKTOP:
@@ -1790,6 +1823,7 @@ async def client_socket(socket: WebSocket) -> None:
     finally:
         gateway.clients.discard(socket)
         gateway.without_frames.discard(socket)
+        gateway.browser_senders.pop(socket, None)
         if not gateway.clients:
             gateway.client_process_id = None
         else:
@@ -1820,3 +1854,7 @@ async def client_socket(socket: WebSocket) -> None:
                     gateway.pending.cancel()
                     gateway.pending = None
                 gateway.release()
+        if sender is not None:
+            await sender.stop()
+        else:
+            pass
