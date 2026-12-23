@@ -137,7 +137,6 @@ def test_the_first_request_finds_its_prompts_cached_and_an_untouched_page(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    """The first request after a model server start took 19.1 s to its first action, the next one 0.46 s."""
     start_page = tmp_path / "page.html"
     start_page.write_text(PAGE, encoding="utf-8")
     monkeypatch.setattr(server, "START_URL", start_page.as_uri())
