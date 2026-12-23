@@ -229,6 +229,10 @@ func (s *realtimeStream) Finish() error {
 
 	if needCommit {
 		s.writeMu.Lock()
+		// Before the write: the server's answer can arrive while Write is still returning.
+		s.mu.Lock()
+		s.commitSent = true
+		s.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err := s.conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input_audio_buffer.commit"}`))
 		cancel()
@@ -237,9 +241,6 @@ func (s *realtimeStream) Finish() error {
 			s.emitFinalAndClose()
 			return nil
 		}
-		s.mu.Lock()
-		s.commitSent = true
-		s.mu.Unlock()
 	} else if hasText && allDone {
 		// All speech was already committed and transcribed by server VAD during pauses!
 		s.emitFinalAndClose()
