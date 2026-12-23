@@ -116,7 +116,7 @@ drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
 type TEXT            types at the cursor of the focused window. TEXT may take several lines
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
-scroll DY
+scroll X Y DY        scrolls what is at X Y by DY pixels; no click is needed first
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
@@ -353,11 +353,15 @@ if DESKTOP:
             "Drag from (x, y) to (to_x, to_y) coordinates",
             {**ELEMENT, **XY, **DRAG_END_XY},
         ),
+        tool(
+            "scroll",
+            "Scroll what is at (x, y) vertically by dy pixels; no click is needed first",
+            {**XY, "dy": {"type": "integer"}},
+        ),
         *[
             entry
             for entry in TOOLS
-            if entry["function"]["name"]
-            in ("type", "key", "scroll", "answer", "ignore")
+            if entry["function"]["name"] in ("type", "key", "answer", "ignore")
         ],
     ]
     if MACOS:
@@ -659,6 +663,7 @@ DRAG_COORDINATES_LINE = re.compile(
     rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}(?:\s+(.*))?$",
     re.IGNORECASE,
 )
+SCROLL_AT_LINE = re.compile(rf"^{DRAG_POINT}(?:\s*,\s*|\s+)([+-]?\d+)(?:\s+.*)?$")
 
 # Playwright knows these names only in this case, and the model writes them in lower case too.
 HOLD_NAMES = {
@@ -1038,6 +1043,10 @@ def parse_action(line: str) -> dict:
             raise ValueError(f"no option: {line!r}")
         else:
             return {"action": "select", "x": int(x), "y": int(y), "option": option}
+    elif kind == "scroll" and DESKTOP and (scroll_match := SCROLL_AT_LINE.match(rest)):
+        # Note (Jiaxin Deng): a name after it is dropped. A scroll presses nothing, so "Buy" must not ask to confirm it.
+        x, y, dy = map(int, scroll_match.groups())
+        return {"action": "scroll", "x": x, "y": y, "dy": dy}
     elif kind == "scroll":
         return {"action": "scroll", "dy": int(rest)}
     elif kind == "tab":
@@ -2407,6 +2416,10 @@ class Executor:
                 )
             await select.select_option(label=match)
         elif kind == "scroll":
+            if "x" in action:
+                if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
+                    raise PlaywrightError("Scroll outside the captured display")
+                self.page.mouse.move(*self.pixel(action))
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
             await press_shortcut(self.page, action["key"])
@@ -3141,7 +3154,7 @@ class Executor:
                         else:
                             pass
                         if MACOS:
-                            if action["action"] == "scroll":
+                            if action["action"] == "scroll" and "x" not in action:
                                 desktop_point = self.page.pointer_position(fence)
                             else:
                                 pass
