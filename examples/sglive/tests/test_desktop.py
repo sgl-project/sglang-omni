@@ -833,6 +833,47 @@ def test_windows_swap_clipboard_skips_unreadable_previous_handle(
     user32.CloseClipboard.assert_called_once_with()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+@pytest.mark.parametrize(
+    "dx, dy, expected",
+    [
+        pytest.param(0, 1, (0, -1), id="minimum-down"),
+        pytest.param(0, -1, (0, 1), id="minimum-up"),
+        pytest.param(0, 99, (0, -1), id="below-one-step"),
+        pytest.param(0, 100, (0, -1), id="one-step"),
+        pytest.param(0, 199, (0, -1), id="below-two-steps"),
+        pytest.param(0, 200, (0, -2), id="two-steps"),
+        pytest.param(0, 50, (0, -1), id="small-down"),
+        pytest.param(0, -50, (0, 1), id="small-up"),
+        pytest.param(0, 300, (0, -3), id="large-down"),
+        pytest.param(50, 0, (1, 0), id="small-right"),
+        pytest.param(-250, 0, (-2, 0), id="large-left"),
+        pytest.param(120, -40, (1, 1), id="diagonal"),
+        pytest.param(0, 0, None, id="zero"),
+    ],
+)
+def test_windows_wheel_preserves_small_and_horizontal_scrolls(
+    monkeypatch: pytest.MonkeyPatch,
+    dx: float,
+    dy: float,
+    expected: tuple[int, int] | None,
+) -> None:
+    """Small deltas used to vanish, and horizontal input was ignored."""
+    controller = Mock()
+    monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1280, 720))
+    )
+    monkeypatch.setattr(windows_desktop, "SETTLE_S", 0)
+    desktop_mouse = windows_desktop.DesktopMouse()
+
+    asyncio.run(desktop_mouse.wheel(dx, dy))
+    if expected is None:
+        controller.scroll.assert_not_called()
+    else:
+        controller.scroll.assert_called_once_with(*expected)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
 @pytest.mark.parametrize(
     "pid,kind,target,acts",
