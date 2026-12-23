@@ -68,14 +68,15 @@ test('four saved sites require explicit permission, keep separate profiles and r
     });
     for (const host of ['github.com', 'x.com', 'www.youtube.com', 'www.linkedin.com']) {
         const origin = 'https://' + host;
+        const account = host === 'www.youtube.com' ? origin + '/feed/subscriptions' : origin;
         await mkdir(join(root, 'chrome-' + host), { mode: 0o700 });
         allow = false;
-        await assert.rejects(open(origin), /declined/);
+        await assert.rejects(open(account), /declined/);
         assert.equal(launches.length, 0);
         assert.equal(reasons.pop(), 'voxt-browser-site');
         allow = true;
         await assert.rejects(open(origin + '/login'), /manual/);
-        await open(origin);
+        await open(account);
         assert.deepEqual(launches.pop(), { root, origin });
         assert.equal(reasons.pop(), 'voxt-browser-site');
         await open(origin + '.evil.invalid/');
@@ -83,4 +84,43 @@ test('four saved sites require explicit permission, keep separate profiles and r
         assert.deepEqual(launches.splice(0), [undefined]);
         finish();
     }
+});
+
+test('public YouTube links use a temporary browser even with a locked site and mailbox', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'voxt-youtube-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const selected = { path: 'mock', privateFlag: '--incognito' };
+    for (const name of ['www.youtube.com', 'gmail']) {
+        const dir = join(root, 'chrome-' + name);
+        await mkdir(dir, { mode: 0o700 });
+        await symlink('test-' + process.pid, join(dir, 'SingletonLock'));
+    }
+    const youtube = 'https://www.youtube.com';
+    await assert.rejects(launch(false, selected, { root, origin: youtube }), /www\.youtube\.com is in use/);
+    await assert.rejects(launch(false, selected, { root, origin: 'https://mail.google.com' }), /Mailbox is in use/);
+    let tool;
+    const reasons = [], launches = [];
+    const finish = registerBrowser({
+        effect() {},
+        tools: { register(t) { tool = t; } },
+        waterfall: async (_, method, req) => {
+            reasons.push(req.reason);
+            return 'allowed-once';
+        },
+    }, x => x, x => x, async (_, target, profile) => {
+        launches.push(profile?.origin);
+        return { close() {}, run: async (args) => args.url };
+    }, async () => selected, undefined, root, root);
+    t.after(finish);
+    const open = url => tool.execute({ action: 'open', url }, {
+        agent: { session: { header: {} } }, callId: '1', signal: new AbortController().signal,
+    });
+    await open(youtube + '/feed/subscriptions');
+    assert.equal(reasons.pop(), 'voxt-browser-site');
+    for (const path of ['/', '/watch?v=jNQXAC9IVRw', '/shorts/jNQXAC9IVRw', '/results?search_query=music', '/@artist']) {
+        assert.equal(await open(youtube + path), youtube + path);
+        assert.equal(reasons.pop(), 'voxt-browser-action');
+    }
+    assert.deepEqual(launches, [youtube, undefined]);
+    await assert.rejects(open(youtube + '/account'), /manual/);
 });

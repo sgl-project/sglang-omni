@@ -35,6 +35,7 @@ fileasr historyapi
 fileasr meeting
 harness appbundle
 harness foldersnap
+harness macx
 helper core
 helper helper/proto
 helper/helpertest helper/proto

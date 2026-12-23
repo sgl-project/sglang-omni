@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 )
 
 // The plugin uses private APIs for interrupting a running turn.
@@ -236,7 +238,7 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 }
 
 // needed is what stays of the environment when it is Bare.
-var needed = []string{"PATH", "HOME", "LANG", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
+var needed = []string{"PATH", "HOME", "LANG", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"}
 
 // environ is the environment of dsh: its home, what it may do, and
 // Homebrew's commands, which an app opened from the Finder does not have
@@ -258,7 +260,7 @@ func environ(cfg Config) []string {
 			return strings.HasPrefix(kv, "DEEPSEEK_API_KEY=") || strings.HasPrefix(kv, CompatibleKeyEnv+"=")
 		})
 	}
-	env = append(env, cfg.Env...)
+	env = taskProxyEnv(append(env, cfg.Env...), macx.SystemProxies())
 	path := "/usr/bin:/bin:/usr/sbin:/sbin"
 	for _, kv := range env {
 		if value, ok := strings.CutPrefix(kv, "PATH="); ok {
