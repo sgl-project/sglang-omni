@@ -14,6 +14,7 @@ type Event struct {
 	Message string         `json:"message"` // error
 	Reason  string         `json:"reason"`  // stopped
 	On      bool           `json:"on"`      // dictation
+	Typing  bool           `json:"typing"`  // dictation: the request also has text to type
 	Status  string         `json:"status"`  // action: succeeded, failed or uncertain
 	// Terminal, of ignored and error: no task runs on. Without it, the task
 	// that ran before does.
@@ -47,6 +48,7 @@ type task struct {
 	phase       Phase
 	confirmID   int
 	confirmText string
+	end         *Event // what ended it while the request after it was Routing
 }
 
 // State is the client's view of the gateway. The gateway does not send it: the
@@ -57,6 +59,9 @@ type State struct {
 	ConfirmID   int    // of the open confirmation
 	ConfirmText string // what it asks about
 	Dictating   bool   // the gateway types what it is sent
+	// Before is what ended the task before the last request, when that request
+	// then did not start. Its answer or error is the newest result.
+	Before *Event
 
 	// earlier is the task that runs on while the last request is Routing. It
 	// ends when the request starts, and goes on when the request does not.
@@ -66,13 +71,13 @@ type State struct {
 }
 
 func (s *State) enter(t task) {
-	s.Phase, s.ConfirmID, s.ConfirmText, s.earlier = t.phase, t.confirmID, t.confirmText, task{}
+	s.Phase, s.ConfirmID, s.ConfirmText, s.Before, s.earlier = t.phase, t.confirmID, t.confirmText, t.end, task{}
 }
 
 func (s *State) sent() {
 	earlier := s.earlier
 	if s.Phase != Routing {
-		earlier = task{s.Phase, s.ConfirmID, s.ConfirmText}
+		earlier = task{phase: s.Phase, confirmID: s.ConfirmID, confirmText: s.ConfirmText}
 	}
 	s.enter(task{phase: Routing})
 	s.earlier = earlier
@@ -92,7 +97,7 @@ func (s *State) Apply(e Event) (ended bool) {
 	case "task":
 		s.enter(task{phase: Running})
 	case "confirm_request":
-		if asking := (task{Confirming, e.ID, e.ActionText()}); own {
+		if asking := (task{phase: Confirming, confirmID: e.ID, confirmText: e.ActionText()}); own {
 			s.enter(asking)
 		} else {
 			s.earlier = asking
@@ -101,7 +106,7 @@ func (s *State) Apply(e Event) (ended bool) {
 		if own {
 			s.enter(task{})
 		} else {
-			s.earlier = task{}
+			s.earlier = task{end: &e}
 		}
 	case "stopped":
 		stale := false
@@ -118,12 +123,16 @@ func (s *State) Apply(e Event) (ended bool) {
 		}
 	case "dictation":
 		s.Dictating = e.On
-		s.enter(task{})
+		if e.Typing {
+			s.enter(task{phase: Running})
+		} else {
+			s.enter(task{})
+		}
 	case "ignored", "error":
 		switch {
 		case before != Routing && !e.Terminal: // not about the running task
 		case before == Routing && e.Terminal && s.earlier.phase != Idle:
-			s.earlier = task{} // it is the earlier task that ended
+			s.earlier = task{end: &e} // it is the earlier task that ended
 		default:
 			s.enter(s.earlier)
 		}

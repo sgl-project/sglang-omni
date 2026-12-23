@@ -230,6 +230,42 @@ func TestSGLiveRequestThatDoesNotStart(t *testing.T) {
 	}
 }
 
+// A task can end while its follow-up is routed. If the follow-up is then refused,
+// its card still shows how the task ended; another card does not.
+func TestSGLiveTaskEndsBeforeItsRefusedFollowUp(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end     string
+		same    bool
+		want    harness.State
+		result  string
+		problem string
+	}{
+		"answer":               {`< {"type":"done","answer":"Sent."}`, true, harness.Waiting, "Sent.", ""},
+		"error":                {`< {"type":"error","message":"no quota","terminal":true}`, true, harness.Failed, "", "no quota"},
+		"answer, another card": {`< {"type":"done","answer":"Sent."}`, false, harness.Waiting, "SGLive did not take this as a request.", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, item := speakToSGLive(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"send the form"}`,
+				`< {"type":"task","text":"","route":"look"}`, `< {"type":"action","action":{"action":"type","text":"Ada"},"status":"succeeded"}`,
+				`> {"type":"text","text":"nice weather"}`, tc.end, `< {"type":"ignored","text":"nice weather"}`}), "send the form")
+			a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
+			a.tasksUI.draft, a.tasks.to = "nice weather", ""
+			if tc.same {
+				a.tasks.to = item.id
+			}
+			a.sendTask()
+			a.pump("the end", func() bool { return !a.tasks.sending && !a.tasks.items[0].snap.State.Busy() })
+			snap := a.tasks.items[0].snap
+			if snap.State != tc.want || snap.Result != tc.result || tc.problem != "" && (snap.Err == nil || snap.Err.Error() != tc.problem) {
+				t.Fatalf("state %s, result %q, error %v", snap.State, snap.Result, snap.Err)
+			}
+			if tc.same && len(snap.Said) != 1 {
+				t.Fatalf("said %+v, want why the follow-up did not start", snap.Said)
+			}
+		})
+	}
+}
+
 // A task goes on only with what began it, also after Voxt opens again.
 func TestSGLiveTaskKeepsItsBackend(t *testing.T) {
 	a := newSessionApp(t, "", func(*settings.Settings) {}, nil)
@@ -271,6 +307,13 @@ func TestSGLiveProblems(t *testing.T) {
 		a.pump("the failure", func() bool { return !item.snap.State.Busy() })
 		if card := sgliveCard(a, item); item.snap.State != harness.Failed || card.Problem == nil || !strings.Contains(card.Problem.Detail, "no such app") || !slices.Equal(card.Details, []string{"Step failed: open_app Foo"}) {
 			t.Fatalf("state %s, problem %+v, details %q", item.snap.State, card.Problem, card.Details)
+		}
+	})
+	t.Run("dictated text not typed", func(t *testing.T) {
+		a, item := speakToSGLive(t, sgliveEndpoint(t, "dictation_failed"), "开始听写，今天天气不错")
+		a.pump("the end", func() bool { return !item.snap.State.Busy() })
+		if card := sgliveCard(a, item); item.snap.State != harness.Failed || len(card.Details) != 1 || !strings.HasPrefix(card.Details[0], "Step failed: type_text") {
+			t.Fatalf("state %s, details %q", item.snap.State, card.Details)
 		}
 	})
 	t.Run("no gateway", func(t *testing.T) {

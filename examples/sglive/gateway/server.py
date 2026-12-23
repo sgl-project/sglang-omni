@@ -889,9 +889,12 @@ class Gateway:
             await self.begin_task(text, since, vision=False)
             self.dictating = True
             text = entering.group(1)
-            await self.broadcast({"type": "dictation", "on": True})
         leaving = DICTATION_OFF.search(text)
         text = (text[: leaving.start()] if leaving else text).strip()
+        if entering:
+            await self.broadcast(
+                {"type": "dictation", "on": True, "typing": bool(text)}
+            )
         if text:
             # The few editing words that stay commands inside the mode; everything else is text.
             key = KEYS.get(text.rstrip("。.!！ "))

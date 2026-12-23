@@ -55,6 +55,8 @@ func TestRecordedSessions(t *testing.T) {
 		"replaced":          {"done"},
 		"stop_then_send":    {"done"},
 		"dictation":         {"dictation", "done", "dictation"},
+		"dictation_text":    {"done", "dictation"},
+		"dictation_failed":  {"error"},
 		"failed":            {"done"},
 		"error":             {"error"},
 	} {
@@ -112,6 +114,11 @@ func TestConfirmationIsAnsweredByItsID(t *testing.T) {
 	if err := c.Confirm(t.Context(), id, true); !errors.Is(err, ErrNotConfirming) {
 		t.Errorf("a second answer: %v", err)
 	}
+	for u := range c.Updates() { // Serve fails when the client leaves early
+		if u.Event.Type == "done" {
+			break
+		}
+	}
 }
 
 func TestLateEventsOfAReplacedTask(t *testing.T) {
@@ -134,16 +141,18 @@ func TestARequestThatDoesNotStart(t *testing.T) {
 	for name, tc := range map[string]struct {
 		before, during []Event // the follow-up is sent between them
 		want           Phase
+		ended          string // the event that ended the earlier task
 	}{
-		"ignored":                    {[]Event{running}, []Event{{Type: "ignored"}}, Running},
-		"not routed":                 {[]Event{running}, []Event{failed}, Running},
-		"asked meanwhile":            {[]Event{running}, []Event{confirm, {Type: "ignored"}}, Confirming},
-		"nothing ran":                {nil, []Event{{Type: "ignored"}}, Idle},
-		"finished meanwhile":         {[]Event{running}, []Event{{Type: "done"}, {Type: "ignored"}}, Idle},
-		"failed meanwhile":           {[]Event{running}, []Event{{Type: "error", Terminal: true}}, Routing},
-		"both failed":                {[]Event{running}, []Event{{Type: "error", Terminal: true}, {Type: "error", Terminal: true}}, Idle},
-		"ignored by the task itself": {[]Event{running}, []Event{running, {Type: "ignored", Terminal: true}}, Idle},
-		"a sound during the task":    {[]Event{running}, []Event{running, {Type: "ignored"}}, Running},
+		"ignored":                    {[]Event{running}, []Event{{Type: "ignored"}}, Running, ""},
+		"not routed":                 {[]Event{running}, []Event{failed}, Running, ""},
+		"asked meanwhile":            {[]Event{running}, []Event{confirm, {Type: "ignored"}}, Confirming, ""},
+		"nothing ran":                {nil, []Event{{Type: "ignored"}}, Idle, ""},
+		"finished meanwhile":         {[]Event{running}, []Event{{Type: "done"}, {Type: "ignored"}}, Idle, "done"},
+		"broke meanwhile":            {[]Event{running}, []Event{{Type: "error", Terminal: true}, {Type: "ignored"}}, Idle, "error"},
+		"failed meanwhile":           {[]Event{running}, []Event{{Type: "error", Terminal: true}}, Routing, ""},
+		"both failed":                {[]Event{running}, []Event{{Type: "error", Terminal: true}, {Type: "error", Terminal: true}}, Idle, "error"},
+		"ignored by the task itself": {[]Event{running}, []Event{running, {Type: "ignored", Terminal: true}}, Idle, ""},
+		"a sound during the task":    {[]Event{running}, []Event{running, {Type: "ignored"}}, Running, ""},
 	} {
 		var s State
 		s.sent()
@@ -160,6 +169,9 @@ func TestARequestThatDoesNotStart(t *testing.T) {
 		}
 		if s.Phase != tc.want || ended != (tc.want == Idle) {
 			t.Errorf("%s: phase %v, ended %v, want phase %v", name, s.Phase, ended, tc.want)
+		}
+		if (s.Before == nil) != (tc.ended == "") || s.Before != nil && s.Before.Type != tc.ended {
+			t.Errorf("%s: the earlier task ended with %+v, want %q", name, s.Before, tc.ended)
 		}
 		if s.Phase == Confirming && (s.ConfirmID != 3 || s.ConfirmText != "click Submit") {
 			t.Errorf("%s: confirmation %d %q", name, s.ConfirmID, s.ConfirmText)

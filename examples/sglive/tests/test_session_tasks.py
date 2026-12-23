@@ -344,3 +344,16 @@ def test_session_logs_go_to_the_folder_that_was_set(
     )
     assert Path(shown.stdout.strip()) == folder
     assert folder.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("text", "typing"), [("开始听写", False), ("开始听写，今天天气不错", True)]
+)
+def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -> None:
+    async def run() -> None:
+        async with session("<input autofocus>") as (gateway, client, _):
+            await ask(gateway, text)
+            assert client.of("dictation")[0]["typing"] is typing
+            assert bool(client.of("done")) is typing
+
+    asyncio.run(run())

@@ -166,6 +166,9 @@ func (l *sgliveLink) take(client *sglive.Client, u sglive.Update) {
 		u.Ended, u.Resumed = true, false
 		go l.stopReplaced(client, l.run, l.run.turn)
 	} else if u.State.Phase != sglive.Routing {
+		if l.replaces { // the other card's result
+			u.State.Before = nil
+		}
 		l.replaces = false
 	}
 	l.run.take(u)
@@ -301,7 +304,7 @@ func (r *sgliveRun) take(u sglive.Update) {
 	case e.Type == "declined":
 		step.Denied = true
 		r.snap.Steps = append(slices.Clip(r.snap.Steps), step)
-	case u.Resumed:
+	case u.Resumed || u.State.Before != nil:
 		r.snap.Said = append(slices.Clip(r.snap.Said), harness.Said{Text: refusal(e), At: now, Reply: true})
 	}
 	// Also after a follow-up that did not start: the question was asked meanwhile.
@@ -313,6 +316,9 @@ func (r *sgliveRun) take(u sglive.Update) {
 	if !u.Ended {
 		r.touch()
 		return
+	}
+	if u.State.Before != nil { // the task ended while its follow-up was routed
+		e = *u.State.Before
 	}
 	switch e.Type {
 	case "error":
