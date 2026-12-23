@@ -77,6 +77,82 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 client, "https://example.org/v1", "test", "帮我写，Hello", [], "", ""
             )
 
+    async def test_repeat_click_is_bounded_and_opt_in(self) -> None:
+        for total in ("7", "2", "0", "-4", "3.5", "999999"):
+            function = {
+                "name": "repeat_click",
+                "arguments": json.dumps({"total": total}),
+            }
+            with (
+                self.subTest(total=total),
+                patch.object(router, "EXPLICIT_CLICK_COUNT", True),
+            ):
+                route = await self.route({"tool_calls": [{"function": function}]})
+                expected = (
+                    {"action": "look", "click_count": (int(total), 1)}
+                    if total in ("7", "2")
+                    else {"action": "look"}
+                )
+                self.assertEqual(route, expected)
+        function = {"name": "repeat_click", "arguments": '{"total":"7"}'}
+        with patch.object(router, "EXPLICIT_CLICK_COUNT", False):
+            with self.assertRaises(ValueError):
+                await self.route({"tool_calls": [{"function": function}]})
+
+    async def test_repeat_sequence_requires_both_counts(self) -> None:
+        for width in ("2", "1", "3.5", None):
+            function = {
+                "name": "repeat_sequence",
+                "arguments": json.dumps({"total": "3", "width": width}),
+            }
+            with (
+                self.subTest(width=width),
+                patch.object(router, "EXPLICIT_CLICK_COUNT", True),
+            ):
+                route = await self.route({"tool_calls": [{"function": function}]})
+                self.assertEqual(
+                    route,
+                    (
+                        {"action": "look", "click_count": (3, 2)}
+                        if width == "2"
+                        else {"action": "look"}
+                    ),
+                )
+
+    async def test_click_count_belongs_to_one_adopted_request(self) -> None:
+        for speculate in (False, True):
+            gateway = server.Gateway()
+            gateway.tabs = Tabs([AsyncMock()])
+            gateway.broadcast = AsyncMock()
+            counts = []
+
+            async def capture(agent: Executor, task: str) -> None:
+                await agent.may_act.wait()
+                counts.append(agent.click_count)
+
+            route = AsyncMock(
+                side_effect=[
+                    {"action": "look", "click_count": (7, 1)},
+                    {"action": "look"},
+                ]
+            )
+            try:
+                with (
+                    self.subTest(speculate=speculate),
+                    patch.object(server, "SPECULATE", speculate),
+                    patch.object(server, "route_request", route),
+                    patch.object(Executor, "run", capture),
+                ):
+                    for text in (
+                        "click the pad seven times",
+                        "click first then second",
+                    ):
+                        gateway.start_text(text, 0)
+                        await asyncio.wait_for(gateway.pending, 5)
+                    self.assertEqual(counts, [(7, 1), None])
+            finally:
+                await gateway.http.aclose()
+
     async def test_router_call_outranks_executor_steps(self) -> None:
         """Under load the router waited behind every queued screenshot step on the shared server."""
         bodies = []
