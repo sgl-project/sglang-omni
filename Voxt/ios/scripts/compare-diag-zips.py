@@ -29,7 +29,14 @@ from io import BytesIO
 from pathlib import Path
 
 ZERO_THRESHOLD = 1e-4
-NON_VPIO_PORTS = {"BluetoothHFP", "BluetoothLE", "BluetoothA2DP", "CarAudio", "HeadsetMic", "USBAudio"}
+NON_VPIO_PORTS = {
+    "BluetoothHFP",
+    "BluetoothLE",
+    "BluetoothA2DP",
+    "CarAudio",
+    "HeadsetMic",
+    "USBAudio",
+}
 EVENT_LINE_RE = re.compile(
     r"^\[(?P<ts>[^\]]+)\]\s+\[(?P<cat>[^\]]+)\]\s+(?P<name>\S+)(?:\s+\((?P<dur>\d+)ms\))?(?:\s+\|\s+(?P<rest>.*))?$"
 )
@@ -60,9 +67,19 @@ def analyze_wav_bytes(data: bytes) -> dict:
         nframes = wf.getnframes()
         raw = wf.readframes(nframes)
     if sw != 2 or nframes == 0 or sr <= 0:
-        return {"durSec": 0.0, "exactZeroPct": 0.0, "maxZeroRunMs": 0, "zeroGated": False, "clipped": 0}
+        return {
+            "durSec": 0.0,
+            "exactZeroPct": 0.0,
+            "maxZeroRunMs": 0,
+            "zeroGated": False,
+            "clipped": 0,
+        }
     ints = struct.unpack(f"<{nframes * ch}h", raw)
-    samples = [ints[i] / 32768.0 for i in range(0, len(ints), ch)] if ch > 1 else [x / 32768.0 for x in ints]
+    samples = (
+        [ints[i] / 32768.0 for i in range(0, len(ints), ch)]
+        if ch > 1
+        else [x / 32768.0 for x in ints]
+    )
     n = len(samples)
     zeros = sum(1 for s in samples if abs(s) < ZERO_THRESHOLD)
     clipped = sum(1 for s in samples if abs(s) >= 0.99)
@@ -297,19 +314,30 @@ def parse_zip(path: Path) -> dict:
     if mem_vals:
         summary["aneMaxMemPeakMB"] = round(max(mem_vals), 0)
     if stop_done_vals:
-        summary["sessionMedianStopToDoneMs"] = round(statistics.median(stop_done_vals), 0)
+        summary["sessionMedianStopToDoneMs"] = round(
+            statistics.median(stop_done_vals), 0
+        )
     if webkit_stop_vals:
-        summary["webkitMedianTotalStopMs"] = round(statistics.median(webkit_stop_vals), 0)
+        summary["webkitMedianTotalStopMs"] = round(
+            statistics.median(webkit_stop_vals), 0
+        )
 
     summary["thermalBefore"] = _worst_thermal(thermal_before_vals)
-    summary["thermalAfter"] = _worst_thermal(thermal_after_vals) or _worst_thermal(system_thermal_vals)
+    summary["thermalAfter"] = _worst_thermal(thermal_after_vals) or _worst_thermal(
+        system_thermal_vals
+    )
 
     if battery_before_vals:
         summary["batteryBeforePct"] = round(battery_before_vals[0], 1)
     if battery_after_vals:
         summary["batteryAfterPct"] = round(battery_after_vals[-1], 1)
-    if summary["batteryBeforePct"] is not None and summary["batteryAfterPct"] is not None:
-        summary["batteryDropPct"] = round(summary["batteryBeforePct"] - summary["batteryAfterPct"], 1)
+    if (
+        summary["batteryBeforePct"] is not None
+        and summary["batteryAfterPct"] is not None
+    ):
+        summary["batteryDropPct"] = round(
+            summary["batteryBeforePct"] - summary["batteryAfterPct"], 1
+        )
 
     if low_power_vals:
         summary["lowPowerMode"] = any(low_power_vals)
@@ -324,7 +352,10 @@ def parse_zip(path: Path) -> dict:
             f"Zero-gated audio detected ({summary['zeroGatedCount']}/{summary['wavCount']} WAVs, "
             f"maxZeroRunMs={summary['maxZeroRunMs']}ms, maxExactZeroPct={summary['maxExactZeroPct']}%)"
         )
-    if summary["aneMaxLoadMs"] is not None and summary["aneMaxLoadMs"] > MAX_ANE_LOAD_MS:
+    if (
+        summary["aneMaxLoadMs"] is not None
+        and summary["aneMaxLoadMs"] > MAX_ANE_LOAD_MS
+    ):
         summary["redlines"].append(
             f"ANE cold-load stall detected (max loadMs={summary['aneMaxLoadMs']:.0f}ms > {MAX_ANE_LOAD_MS:.0f}ms)"
         )
@@ -332,7 +363,10 @@ def parse_zip(path: Path) -> dict:
         summary["redlines"].append(
             f"Thermal redline breached (thermalAfter={summary['thermalAfter']}; must be nominal/fair)"
         )
-    if summary["aneMaxMemPeakMB"] is not None and summary["aneMaxMemPeakMB"] > MAX_ANE_MEM_PEAK_MB:
+    if (
+        summary["aneMaxMemPeakMB"] is not None
+        and summary["aneMaxMemPeakMB"] > MAX_ANE_MEM_PEAK_MB
+    ):
         summary["redlines"].append(
             f"ANE peak memory exceeded redline (aneMaxMemPeakMB={summary['aneMaxMemPeakMB']:.0f}MB > {MAX_ANE_MEM_PEAK_MB:.0f}MB)"
         )
@@ -352,7 +386,10 @@ def parse_zip(path: Path) -> dict:
             f"WebKit keyboard totalStopMs exceeded redline "
             f"(webkitMedianTotalStopMs={summary['webkitMedianTotalStopMs']:.0f}ms > {MAX_WEBKIT_TOTAL_STOP_MS:.0f}ms)"
         )
-    if summary["batteryDropPct"] is not None and summary["batteryDropPct"] > MAX_ABSOLUTE_BATTERY_DROP_PCT:
+    if (
+        summary["batteryDropPct"] is not None
+        and summary["batteryDropPct"] > MAX_ABSOLUTE_BATTERY_DROP_PCT
+    ):
         summary["redlines"].append(
             f"Excessive battery drain detected ({summary['batteryBeforePct']}% -> {summary['batteryAfterPct']}%, "
             f"drop={summary['batteryDropPct']}% > {MAX_ABSOLUTE_BATTERY_DROP_PCT:.0f}%)"
@@ -390,18 +427,27 @@ def compare(base: dict, cand: dict) -> list[str]:
                 f"ANE peak memory regressed ({base['aneMaxMemPeakMB']:.0f}MB -> {cand['aneMaxMemPeakMB']:.0f}MB)"
             )
 
-    if base["sessionMedianStopToDoneMs"] is not None and cand["sessionMedianStopToDoneMs"] is not None:
+    if (
+        base["sessionMedianStopToDoneMs"] is not None
+        and cand["sessionMedianStopToDoneMs"] is not None
+    ):
         if (
             cand["sessionMedianStopToDoneMs"] > base["sessionMedianStopToDoneMs"] * 1.25
-            and (cand["sessionMedianStopToDoneMs"] - base["sessionMedianStopToDoneMs"]) > 300.0
+            and (cand["sessionMedianStopToDoneMs"] - base["sessionMedianStopToDoneMs"])
+            > 300.0
         ):
             regressions.append(
                 f"Session stopToDoneMs regressed ({base['sessionMedianStopToDoneMs']:.0f}ms -> {cand['sessionMedianStopToDoneMs']:.0f}ms)"
             )
 
     if base["aneMedianRtf"] and cand["aneMedianRtf"]:
-        if cand["aneMedianRtf"] > base["aneMedianRtf"] * 1.25 and (cand["aneMedianRtf"] - base["aneMedianRtf"]) > 0.04:
-            regressions.append(f"ANE RTF regressed ({base['aneMedianRtf']} -> {cand['aneMedianRtf']})")
+        if (
+            cand["aneMedianRtf"] > base["aneMedianRtf"] * 1.25
+            and (cand["aneMedianRtf"] - base["aneMedianRtf"]) > 0.04
+        ):
+            regressions.append(
+                f"ANE RTF regressed ({base['aneMedianRtf']} -> {cand['aneMedianRtf']})"
+            )
 
     if base["aneMedianTokPerSec"] and cand["aneMedianTokPerSec"]:
         if cand["aneMedianTokPerSec"] < base["aneMedianTokPerSec"] * 0.80:
@@ -410,10 +456,15 @@ def compare(base: dict, cand: dict) -> list[str]:
             )
 
     if cand["zeroGatedCount"] > base["zeroGatedCount"]:
-        regressions.append(f"Zero-gated WAV count increased ({base['zeroGatedCount']} -> {cand['zeroGatedCount']})")
+        regressions.append(
+            f"Zero-gated WAV count increased ({base['zeroGatedCount']} -> {cand['zeroGatedCount']})"
+        )
 
     if base["batteryDropPct"] is not None and cand["batteryDropPct"] is not None:
-        if cand["batteryDropPct"] >= base["batteryDropPct"] + 5.0 and cand["batteryDropPct"] > max(base["batteryDropPct"], 0.0) * 1.5:
+        if (
+            cand["batteryDropPct"] >= base["batteryDropPct"] + 5.0
+            and cand["batteryDropPct"] > max(base["batteryDropPct"], 0.0) * 1.5
+        ):
             regressions.append(
                 f"Battery drain regressed (drop {base['batteryDropPct']}% -> {cand['batteryDropPct']}%)"
             )
@@ -422,10 +473,20 @@ def compare(base: dict, cand: dict) -> list[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Compare Voxt iOS diagnostics ZIPs against performance & audio redlines")
-    parser.add_argument("zips", nargs="+", help="1 zip (scorecard) or 2 zips (baseline.zip candidate.zip)")
+    parser = argparse.ArgumentParser(
+        description="Compare Voxt iOS diagnostics ZIPs against performance & audio redlines"
+    )
+    parser.add_argument(
+        "zips",
+        nargs="+",
+        help="1 zip (scorecard) or 2 zips (baseline.zip candidate.zip)",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON summary")
-    parser.add_argument("--no-fail", action="store_true", help="Always exit 0 even when redlines trigger")
+    parser.add_argument(
+        "--no-fail",
+        action="store_true",
+        help="Always exit 0 even when redlines trigger",
+    )
     args = parser.parse_args()
 
     if len(args.zips) not in (1, 2):
@@ -436,7 +497,9 @@ def main() -> int:
         if args.json:
             print(json.dumps(cand, indent=2))
         else:
-            print(f"=== Diagnostics Scorecard: {cand['appVersion']} ({cand['file']}) ===")
+            print(
+                f"=== Diagnostics Scorecard: {cand['appVersion']} ({cand['file']}) ==="
+            )
             print(f"  Bluetooth/Wired VPIO violations : {cand['btVpioViolations']}")
             print(
                 f"  WAV zero-gated clips            : {cand['zeroGatedCount']}/{cand['wavCount']} "
@@ -454,8 +517,12 @@ def main() -> int:
                 f"  ANE median TTFT / max memPeak   : {fmt(cand['aneMedianTtftMs'], 'ms')} / "
                 f"{fmt(cand['aneMaxMemPeakMB'], 'MB')}"
             )
-            print(f"  Session median stopToDoneMs     : {fmt(cand['sessionMedianStopToDoneMs'], 'ms')}")
-            print(f"  WebKit median totalStopMs       : {fmt(cand['webkitMedianTotalStopMs'], 'ms')}")
+            print(
+                f"  Session median stopToDoneMs     : {fmt(cand['sessionMedianStopToDoneMs'], 'ms')}"
+            )
+            print(
+                f"  WebKit median totalStopMs       : {fmt(cand['webkitMedianTotalStopMs'], 'ms')}"
+            )
             print(
                 f"  Thermal (before -> after)       : {fmt_pair(cand['thermalBefore'], cand['thermalAfter'])} "
                 f"(lowPowerMode={fmt_bool(cand['lowPowerMode'])})"
@@ -476,22 +543,67 @@ def main() -> int:
     cand = parse_zip(Path(args.zips[1]))
     regressions = compare(base, cand)
     if args.json:
-        print(json.dumps({"baseline": base, "candidate": cand, "regressions": regressions}, indent=2))
+        print(
+            json.dumps(
+                {"baseline": base, "candidate": cand, "regressions": regressions},
+                indent=2,
+            )
+        )
     else:
         rows = [
             ("App Build", base["appVersion"], cand["appVersion"]),
-            ("BT/Wired VPIO Violations", str(base["btVpioViolations"]), str(cand["btVpioViolations"])),
-            ("Zero-Gated WAVs", f"{base['zeroGatedCount']}/{base['wavCount']}", f"{cand['zeroGatedCount']}/{cand['wavCount']}"),
+            (
+                "BT/Wired VPIO Violations",
+                str(base["btVpioViolations"]),
+                str(cand["btVpioViolations"]),
+            ),
+            (
+                "Zero-Gated WAVs",
+                f"{base['zeroGatedCount']}/{base['wavCount']}",
+                f"{cand['zeroGatedCount']}/{cand['wavCount']}",
+            ),
             ("Max Zero Run", f"{base['maxZeroRunMs']}ms", f"{cand['maxZeroRunMs']}ms"),
-            ("ANE Max Load", fmt(base["aneMaxLoadMs"], "ms"), fmt(cand["aneMaxLoadMs"], "ms")),
+            (
+                "ANE Max Load",
+                fmt(base["aneMaxLoadMs"], "ms"),
+                fmt(cand["aneMaxLoadMs"], "ms"),
+            ),
             ("ANE Median RTF", fmt(base["aneMedianRtf"]), fmt(cand["aneMedianRtf"])),
-            ("ANE Decode Speed", fmt(base["aneMedianTokPerSec"], " tok/s"), fmt(cand["aneMedianTokPerSec"], " tok/s")),
-            ("ANE Max Mem Peak", fmt(base["aneMaxMemPeakMB"], "MB"), fmt(cand["aneMaxMemPeakMB"], "MB")),
-            ("Session Stop→Done", fmt(base["sessionMedianStopToDoneMs"], "ms"), fmt(cand["sessionMedianStopToDoneMs"], "ms")),
-            ("WebKit Total Stop", fmt(base["webkitMedianTotalStopMs"], "ms"), fmt(cand["webkitMedianTotalStopMs"], "ms")),
-            ("Thermal (Before→After)", fmt_pair(base["thermalBefore"], base["thermalAfter"]), fmt_pair(cand["thermalBefore"], cand["thermalAfter"])),
-            ("Battery (Before→After)", fmt_pair(base["batteryBeforePct"], base["batteryAfterPct"], "%"), fmt_pair(cand["batteryBeforePct"], cand["batteryAfterPct"], "%")),
-            ("Low Power Mode", fmt_bool(base["lowPowerMode"]), fmt_bool(cand["lowPowerMode"])),
+            (
+                "ANE Decode Speed",
+                fmt(base["aneMedianTokPerSec"], " tok/s"),
+                fmt(cand["aneMedianTokPerSec"], " tok/s"),
+            ),
+            (
+                "ANE Max Mem Peak",
+                fmt(base["aneMaxMemPeakMB"], "MB"),
+                fmt(cand["aneMaxMemPeakMB"], "MB"),
+            ),
+            (
+                "Session Stop→Done",
+                fmt(base["sessionMedianStopToDoneMs"], "ms"),
+                fmt(cand["sessionMedianStopToDoneMs"], "ms"),
+            ),
+            (
+                "WebKit Total Stop",
+                fmt(base["webkitMedianTotalStopMs"], "ms"),
+                fmt(cand["webkitMedianTotalStopMs"], "ms"),
+            ),
+            (
+                "Thermal (Before→After)",
+                fmt_pair(base["thermalBefore"], base["thermalAfter"]),
+                fmt_pair(cand["thermalBefore"], cand["thermalAfter"]),
+            ),
+            (
+                "Battery (Before→After)",
+                fmt_pair(base["batteryBeforePct"], base["batteryAfterPct"], "%"),
+                fmt_pair(cand["batteryBeforePct"], cand["batteryAfterPct"], "%"),
+            ),
+            (
+                "Low Power Mode",
+                fmt_bool(base["lowPowerMode"]),
+                fmt_bool(cand["lowPowerMode"]),
+            ),
         ]
         print(f"| {'Metric':26s} | {'Baseline':18s} | {'Candidate':18s} |")
         print(f"|{'-'*28}|{'-'*20}|{'-'*20}|")

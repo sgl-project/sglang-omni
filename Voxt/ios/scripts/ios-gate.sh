@@ -62,7 +62,7 @@ REMOTE_MODE="skipped"
 PRIVATE_CORPUS="skipped"
 
 echo "=== [1/9] Privacy audit (git diff HEAD + untracked files) ==="
-PRIVACY_RE='sk-[a-z0-9]{10,}|/Users/|/Volumes/|AuthKey_|BEGIN PRIVATE KEY'
+PRIVACY_RE='sk-[a-z0-9]{10,}|/Users/|/Volumes/|AuthKey_|BEGIN PRIVATE[ ]KEY'
 if git -C "$REPO_DIR" diff HEAD -- . ':(exclude)Voxt/ios/scripts/ios-gate.sh' | grep -E '^\+[^+]' | grep -E -i "$PRIVACY_RE" >/dev/null 2>&1; then
   echo "FAIL: privacy pattern detected in working diff (git diff HEAD)" >&2
   exit 1
