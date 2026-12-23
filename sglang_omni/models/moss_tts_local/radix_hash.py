@@ -8,17 +8,17 @@ must hash the full multi-channel row (text + RVQ codes) to keep a radix match
 implying identical audio content.
 
 Prompt rows are hashed once, off the decode hot path, by
-``moss_tts.request_builders.build_row_cache_key_ids`` (host-side blake2b); that
+moss_tts.request_builders.build_row_cache_key_ids (host-side blake2b); that
 call is fine to keep -- it never runs inside a CUDA-graph capture region. The
 *generated*-row key, by contrast, is computed every decode step on a tensor
 that the local-frame decode just produced on device. Hashing it host-side
-forces a GPU->CPU sync (``.cpu()``/``numpy``) every frame, which blocks
+forces a GPU->CPU sync (.cpu()/numpy) every frame, which blocks
 CUDA-graph capture and the async-decode lookahead (#734/#736). This module
 hashes the row tensor with a fixed-coefficient polynomial in one optional
 Triton kernel, with the original int64 Torch implementation retained as an
 exact fallback. Both paths stay on-device and are graph-capturable.
 
-See ``docs/design/gpu_radix_hash.md`` for the capture-safety argument, the
+See docs/design/gpu_radix_hash.md for the capture-safety argument, the
 collision analysis, and the two-layer verification rubric.
 """
 
@@ -35,7 +35,7 @@ except ImportError:  # pragma: no cover - depends on runtime image
 
 # <|endoftext|> = 151643 opens the special/control id band. Generated radix
 # keys fold strictly below it; the scheduler finishes any request whose
-# generated id crosses this boundary (``Req._check_vocab_boundary_finish``), so
+# generated id crosses this boundary (Req._check_vocab_boundary_finish), so
 # a real (continuing) audio frame must never land in or above the band.
 RADIX_HASH_SPACE = 151643
 
@@ -43,7 +43,7 @@ RADIX_HASH_SPACE = 151643
 #
 # _MOD is the Mersenne prime 2**31 - 1. With the accumulator and every channel
 # value reduced below _MOD (< 2**31) and _BASE < _MOD, each Horner step
-# ``acc * _BASE + v`` stays below 2**31 * 2**31 = 2**62, comfortably inside
+# acc * _BASE + v stays below 2**31 * 2**31 = 2**62, comfortably inside
 # signed int64 (max 2**63 - 1). So the int64 ops never overflow and the result
 # is bit-reproducible on CPU and GPU -- no implementation-defined wraparound.
 #
@@ -173,9 +173,9 @@ else:
 
 
 def poly_row_hash(rows: torch.Tensor) -> torch.Tensor:
-    """Fixed-coefficient polynomial hash of each row, in ``[0, _MOD)``.
+    """Fixed-coefficient polynomial hash of each row, in [0, _MOD).
 
-    ``rows`` is ``[B, C]`` integer. Returns ``[B]`` int64 on ``rows.device``.
+    rows is [B, C] integer. Returns [B] int64 on rows.device.
     Pure elementwise int64 torch ops (mul / add / remainder) over a static
     channel count -- no host sync, CUDA-graph capturable.
     """
@@ -203,10 +203,10 @@ def gpu_radix_row_hash(
 ) -> torch.Tensor:
     """Capture-safe radix token ids for a batch of generated frames.
 
-    ``rows`` is ``[B, C]`` int64 (text channel + RVQ codes); ``next_text`` is
-    ``[B]`` (the text-channel id, ``end_id`` for a stop frame). Continuing
-    frames get a key in ``[0, hash_space)``; EOS rows keep the raw ``end_id``
-    so the existing eos detection still fires. device/dtype follow ``rows``.
+    rows is [B, C] int64 (text channel + RVQ codes); next_text is
+    [B] (the text-channel id, end_id for a stop frame). Continuing
+    frames get a key in [0, hash_space); EOS rows keep the raw end_id
+    so the existing eos detection still fires. device/dtype follow rows.
     """
     if (
         radix_row_hash_kernel is not None
@@ -259,11 +259,11 @@ def build_rows_and_radix_token_ids(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Build a generated frame row and its radix id in one device pass.
 
-    ``stop_choice`` follows the local decoder convention: zero continues and
-    any nonzero value emits ``end_id``. The fused CUDA path writes the raw code
+    stop_choice follows the local decoder convention: zero continues and
+    any nonzero value emits end_id. The fused CUDA path writes the raw code
     row (needed by the embedding/history paths) while hashing the same values,
-    so it is behavior-equivalent to constructing ``rows`` and then calling
-    :func:`gpu_radix_row_hash` separately. Unsupported inputs use that exact
+    so it is behavior-equivalent to constructing rows and then calling
+    gpu_radix_row_hash separately. Unsupported inputs use that exact
     Torch sequence as a fallback.
     """
     if (

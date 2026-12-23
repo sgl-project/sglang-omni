@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Where every configuration value came from.
 
-The resolver records one :class:`ProvenanceEntry` per contributing patch, plus
+The resolver records one ProvenanceEntry per contributing patch, plus
 the baseline the patches were applied on top of. That is what makes
-``sgl-omni config explain <path>`` answerable::
+sgl-omni config explain <path> answerable::
 
     stages.thinker.engine.mem_fraction_static = 0.8
       0.87  <- model default (Qwen3OmniConfig)
@@ -11,8 +11,8 @@ the baseline the patches were applied on top of. That is what makes
       0.80  <- cli flag (--thinker-mem-fraction-static) [winner]
 
 Nothing here decides anything; precedence lives in
-:mod:`sglang_omni.config.patch` and is executed by
-:mod:`sglang_omni.config.resolver`.
+sglang_omni.config.patch and is executed by
+sglang_omni.config.resolver.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ BASELINE_SOURCE = ConfigSource(
 )
 
 _UNSET = object()
-"""Distinguishes "no resolved value recorded" from a recorded ``None``."""
+"""Distinguishes "no resolved value recorded" from a recorded None."""
 
 
 @dataclass(frozen=True)
@@ -131,7 +131,7 @@ class ProvenanceMap:
         validation may have rewritten what the winning source supplied. The
         winner's own line keeps the source's value, with the rewrite noted.
 
-        Callers ask :meth:`touched` first; an untouched path raises ``KeyError``.
+        Callers ask touched first; an untouched path raises KeyError.
         """
         history = self.entries[path]
         winner = self.winner(path)

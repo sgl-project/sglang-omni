@@ -39,9 +39,9 @@ logger = logging.getLogger(__name__)
 class AudioSpecialTokens(str, Enum):
     """Special tokens predicted by audio codebook heads.
 
-    These tokens are inserted by ``audio_tokens_with_pattern``.  They are not
+    These tokens are inserted by audio_tokens_with_pattern.  They are not
     part of the text vocabulary.  We offset the output audio tokens from the
-    quantizer by ``len(all_special_tokens)`` to avoid conflicts with text
+    quantizer by len(all_special_tokens) to avoid conflicts with text
     tokens.
     """
 

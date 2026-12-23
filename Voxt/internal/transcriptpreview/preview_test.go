@@ -14,7 +14,7 @@ import (
 )
 
 func TestPageKeepsPreviewDataInJSON(t *testing.T) {
-	html := Page(Update{HTML: `<p><script>attack()</script></p>`, Version: 7}, 13, 0, "#123456", "#123456", "#fafafa", false)
+	html := Page(Update{HTML: `<p><script>attack()</script></p>`, Version: 7}, 13, 0, "#123456", "#123456", "#fafafa", "", false)
 	if strings.Contains(html, "<script>attack()") || !strings.Contains(html, `\u003cscript\u003eattack()`) {
 		t.Fatal("transcript markup escaped the JSON data script")
 	}
@@ -23,11 +23,26 @@ func TestPageKeepsPreviewDataInJSON(t *testing.T) {
 	}
 }
 
+func TestPageReadingFont(t *testing.T) {
+	serif := Page(Update{HTML: "<p>hello</p>"}, 13, 0, "#111111", "#0000ee", "#ffffff", "Charter, Songti SC", false)
+	if !strings.Contains(serif, `--font:"Charter", "Songti SC", -apple-system, BlinkMacSystemFont, sans-serif;`) {
+		t.Fatalf("unexpected serif CSS font: %s", serif)
+	}
+	mono := Page(Update{HTML: "<p>hello</p>"}, 13, 0, "#111111", "#0000ee", "#ffffff", "monospace", false)
+	if !strings.Contains(mono, `--font:ui-monospace, SFMono-Regular, Menlo, monospace, -apple-system, BlinkMacSystemFont, sans-serif;`) {
+		t.Fatalf("unexpected mono CSS font: %s", mono)
+	}
+	unknown := Page(Update{HTML: "<p>hello</p>"}, 13, 0, "#111111", "#0000ee", "#ffffff", `Georgia;}</style><script>x()</script>`, false)
+	if !strings.Contains(unknown, `--font:`+defaultCSSFont+`;`) {
+		t.Fatalf("unknown font did not fall back to default CSS font: %s", unknown)
+	}
+}
+
 // TestPageAlwaysShowsItsThumb: a long answer in the page shows a thumb
 // while it streams and after, as the native card body does (wall 176:
 // WebKit's overlay scroller showed only while scrolling).
 func TestPageAlwaysShowsItsThumb(t *testing.T) {
-	html := Page(Update{HTML: "<p>text</p>", Streaming: true}, 13, 10, "#123456", "#123456", "#fafafa", false)
+	html := Page(Update{HTML: "<p>text</p>", Streaming: true}, 13, 10, "#123456", "#123456", "#fafafa", "", false)
 	if !strings.Contains(html, "::-webkit-scrollbar-thumb") || !strings.Contains(html, "overflow-y: scroll") {
 		t.Fatal("the page has no thumb of its own")
 	}
@@ -108,7 +123,7 @@ func TestPageSanitizesTranscriptInBrowser(t *testing.T) {
   document.documentElement.setAttribute("data-preview-test", encodeURIComponent(JSON.stringify({checks, text})));
 })();
 </script>`
-	page := Page(Update{HTML: markup, Version: 1}, 13, 10, "#111111", "#0000ee", "#f8edf4", false) + probe
+	page := Page(Update{HTML: markup, Version: 1}, 13, 10, "#111111", "#0000ee", "#f8edf4", "", false) + probe
 	dir := t.TempDir()
 	path := filepath.Join(dir, "preview.html")
 	if err := os.WriteFile(path, []byte(page), 0o600); err != nil {

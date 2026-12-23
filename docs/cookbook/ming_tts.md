@@ -183,14 +183,11 @@ With the Ming-TTS server running on port 8000, generate each scenario by
 substituting its language, flags, and output directory in this command:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --generate-only --use-existing-server \
-  --base-url http://127.0.0.1:8000 \
+python -m benchmarks run tts/seedtts-<lang> \
   --model ming-omni-tts \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
   --output-dir <output-directory> \
-  --lang <lang> --ref-format references \
-  --max-new-tokens 256 --max-concurrency 8 --warmup 8 \
+  --ref-format references \
+  --max-tokens 256 --concurrency 8 --warmup 8 \
   <scenario-flags>
 ```
 
@@ -203,19 +200,13 @@ sgl-omni serve \
   --port 8100
 ```
 
-Then transcribe each output directory with the same language and scenario
-flags used for generation:
+Then transcribe each output directory; `score` reads the language and
+scenario from the run's results:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --transcribe-only --use-existing-server \
-  --host 127.0.0.1 --port 8100 \
-  --model ming-omni-tts \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
-  --output-dir <output-directory> \
-  --lang <lang> --ref-format references \
-  --max-new-tokens 256 --max-concurrency 8 --asr-concurrency 1 \
-  <scenario-flags>
+python -m benchmarks score <output-directory> --metrics wer \
+  --asr-base-url http://127.0.0.1:8100 \
+  --asr-concurrency 1
 ```
 
 ## Benchmark Results

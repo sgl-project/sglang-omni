@@ -46,7 +46,7 @@ func TestReadPortableFromExport(t *testing.T) {
 	st.Close()
 	out := t.TempDir()
 	file := filepath.Join(out, "a.voxtlibrary")
-	if err := ExportLibrary(ctx, mac, file); err != nil {
+	if err := ExportLibrary(ctx, mac, file, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -90,7 +90,7 @@ func TestWritePortableRoundTrip(t *testing.T) {
 	if len(got.Terms) != 2 || got.Terms[0].ID == "" || got.Terms[0].ID == got.Terms[1].ID || len(got.Snippets) != 1 {
 		t.Fatalf("terms %+v snippets %+v", got.Terms, got.Snippets)
 	}
-	if err := StageImport(ctx, t.TempDir(), file); err != nil {
+	if err := StageImport(ctx, t.TempDir(), file, false); err != nil {
 		t.Fatalf("the whole-library import refused the phone's file: %v", err)
 	}
 	if got.Keys != nil {
@@ -116,7 +116,7 @@ func TestWritePortableKeys(t *testing.T) {
 
 	// Imported as a whole library, the file leaves its keys behind.
 	dir := t.TempDir()
-	if err := StageImport(ctx, dir, file); err != nil {
+	if err := StageImport(ctx, dir, file, false); err != nil {
 		t.Fatal(err)
 	}
 	files, _ := filepath.Glob(filepath.Join(dir, importedDB+"*")) // the database and any journal beside it

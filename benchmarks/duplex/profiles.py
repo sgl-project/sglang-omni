@@ -9,11 +9,12 @@ ProfileName = Literal[
     "minicpmo-native-pr2377",
     "qwen3-omni-half-duplex",
     "turn-based",
+    "amphionlive-v1",
 ]
 DEFAULT_PROFILE: ProfileName = "nemotron-voicechat-pr2188"
 # note (luojiaxuan): "native" is the full-duplex session protocol with sglang.*
-# receipts; "legacy" is the turn-based conversation protocol, with `modalities` and a
-# top-level `turn_detection`; "turn_based" is the session protocol with sglang.*
+# receipts; "legacy" is the turn-based conversation protocol, with modalities and a
+# top-level turn_detection; "turn_based" is the session protocol with sglang.*
 # receipts whose server takes turns by server VAD and answers each one.
 Protocol = Literal["native", "legacy", "turn_based"]
 
@@ -55,5 +56,12 @@ PROFILES: dict[ProfileName, DuplexProfile] = {
         stop_requires_eos=False,
         continuous_output=False,
         protocol="turn_based",
+    ),
+    "amphionlive-v1": DuplexProfile(
+        native_unit_ms=80,
+        output_sample_rate=48000,
+        stop_requires_eos=False,
+        continuous_output=False,
+        protocol="native",
     ),
 }

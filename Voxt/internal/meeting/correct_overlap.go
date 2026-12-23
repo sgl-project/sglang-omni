@@ -51,7 +51,7 @@ func (m *Manager) startCorrectOverlap(id string) *correctionOverlap {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	o := &correctionOverlap{meeting: id, ctx: ctx, fixed: map[string]string{},
-		sum: newLiveSummary(m.cfg.tuning(), m.cfg.Settings().Prompt, m.mainLanguage())}
+		sum: newLiveSummary(m.cfg.tuning(), m.cfg.Settings().Prompt, m.mainLanguage)}
 	o.cancel = func() {
 		cancel()
 		if s := o.takeSummary(); s != nil {
@@ -162,6 +162,7 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 		if cfg.Context != nil {
 			tc = cfg.Context(ctx)
 		}
+		tc = tc.withContext(cfg.ownContext(ctx, o.meeting))
 		c := &corrector{chat: chat, tc: tc, style: cfg.Settings().CorrectionStyle, tuning: cfg.tuning(), clean: cfg.clean(), together: cfg.together(), log: cfg.Log, now: cfg.clock()}
 		llm.Together(len(batches), c.at(), func(i int) {
 			got, err := c.batch(ctx, batches[i])

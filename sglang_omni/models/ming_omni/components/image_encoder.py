@@ -214,8 +214,8 @@ class MingImageEncoder(nn.Module):
 
         Returns:
             Dict with whichever of these keys apply:
-            - ``image_embeds``, ``image_grid_thw``, ``image_token_counts``
-            - ``video_embeds``, ``video_grid_thw``, ``video_token_counts``
+            - image_embeds, image_grid_thw, image_token_counts
+            - video_embeds, video_grid_thw, video_token_counts
         """
         result: dict[str, torch.Tensor] = {}
         if pixel_values is not None and image_grid_thw is not None:

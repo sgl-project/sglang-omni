@@ -53,6 +53,8 @@ SPECULATIVE_SERVER_ARGS: dict[str, dict[str, int]] = {
 }
 # Enough KV slots for one two-token turn of eight new tokens and too few for two.
 ONE_TURN_KV_SLOTS = 14
+# note (0xtoward): Allow for concurrent GPU allocations by other xdist workers.
+TINY_ENGINE_MEM_FRACTION_STATIC = 0.2
 
 
 class TinyTextAdapter(ARSessionAdapter):
@@ -268,7 +270,7 @@ def create_tiny_plain_scheduler(
         max_total_tokens=256,
         max_prefill_tokens=128,
         chunked_prefill_size=4,
-        mem_fraction_static=0.1,
+        mem_fraction_static=TINY_ENGINE_MEM_FRACTION_STATIC,
         dtype="bfloat16",
         attention_backend="fa3",
         sampling_backend="pytorch",
@@ -452,7 +454,7 @@ def create_tiny_session_scheduler(
         max_total_tokens=256,
         max_prefill_tokens=128,
         chunked_prefill_size=-1,
-        mem_fraction_static=0.1,
+        mem_fraction_static=TINY_ENGINE_MEM_FRACTION_STATIC,
         dtype="bfloat16",
         attention_backend="fa3",
         sampling_backend="pytorch",

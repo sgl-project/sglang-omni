@@ -404,10 +404,10 @@ def wav_bytes(pcm: bytes) -> bytes:
 
 
 def long_wav(seconds: int) -> bytes:
-    """A clip repeated to about seconds long, so a full decode takes several seconds."""
-    pcm = pcm16("0344_en_long")
-    repeated = pcm * (seconds * 32000 // len(pcm) + 1)
-    return wav_bytes(repeated[: seconds * 32000])
+    """Distinct long clips joined to seconds, so a full decode takes several seconds."""
+    pcm = b"".join(pcm16(f"{index:04d}_en_long") for index in range(344, 360))
+    assert len(pcm) >= seconds * 32000
+    return wav_bytes(pcm[: seconds * 32000])
 
 
 def test_repetition_penalty_ends_a_token_loop(server: Server) -> None:
@@ -456,9 +456,10 @@ def test_a_disconnected_stream_stops_its_decode(server: Server) -> None:
     )
     response = connection.getresponse()
     assert response.status == 200
-    # Note (Jiaxin Deng): cancellation is checked between generated tokens, so
-    # give the request time to get past encoding and prefill.
-    time.sleep(4.0)
+    # Note (evanderfan): disconnect at the first heartbeat. Cancellation is
+    # checked between generated tokens, so the deadline below also covers the
+    # rest of encoding and prefill.
+    assert response.readline() == b":\n"
     assert json.loads(server.request("GET", "/health")[1])["request_states"] == {
         "running": 1
     }
@@ -503,6 +504,17 @@ def request_states(server: Server) -> dict:
     return json.loads(server.request("GET", "/health")[1])["request_states"]
 
 
+# Streamed with the generation metadata, which counts the draft's rounds.
+STREAMED_WITH_METADATA = {"stream": "true", "include_generation_metadata": "true"}
+
+
+def streamed_transcript(response: tuple[int, bytes]) -> dict:
+    """The done event of a request sent with STREAMED_WITH_METADATA."""
+    status, body = response
+    assert status == 200, body
+    return sse_events(body)[0]
+
+
 def wait_for(condition, timeout_seconds: float, message: str) -> None:
     deadline = time.monotonic() + timeout_seconds
     while not condition():
@@ -510,14 +522,24 @@ def wait_for(condition, timeout_seconds: float, message: str) -> None:
         time.sleep(0.05)
 
 
-def test_concurrent_requests_decode_together_and_match_serial_output() -> None:
-    """Queued requests batch under --max-batch; each finishes on its own and a cancelled one leaves the rest intact."""
+@pytest.mark.parametrize("uses_draft", [False, True], ids=["plain", "draft"])
+def test_concurrent_requests_decode_together_and_match_serial_output(
+    uses_draft: bool,
+) -> None:
+    """Queued requests batch under --max-batch, with or without the draft; each finishes on its own and a cancelled one leaves the rest intact."""
     clip_ids = ["0006_en_short", "0007_en_short", "0008_en_short"]
-    server = Server(flags=("--max-batch", "4"))
+    draft_flags = (
+        ("--draft-model-path", str(model_directory(DRAFT_REPO))) if uses_draft else ()
+    )
+    server = Server(flags=("--max-batch", "4", *draft_flags))
     try:
         # Note: a request alone in the queue runs serially.
-        serial = {clip_id: server.post_form({}, clip(clip_id)) for clip_id in clip_ids}
-        assert all(status == 200 for status, _ in serial.values())
+        serial = {
+            clip_id: streamed_transcript(
+                server.post_form(STREAMED_WITH_METADATA, clip(clip_id))
+            )["text"]
+            for clip_id in clip_ids
+        }
         # The first request occupies the worker so the next four queue behind
         # it and are taken as one batch once it is cancelled.
         blocker = open_stream(server, long_wav(300))
@@ -528,7 +550,9 @@ def test_concurrent_requests_decode_together_and_match_serial_output() -> None:
         )
         with ThreadPoolExecutor(max_workers=4) as pool:
             short = {
-                clip_id: pool.submit(server.post_form, {}, clip(clip_id))
+                clip_id: pool.submit(
+                    server.post_form, STREAMED_WITH_METADATA, clip(clip_id)
+                )
                 for clip_id in clip_ids
             }
             # note (XXXXRT666): longer audio is decoded in chunks, outside the batch.
@@ -540,9 +564,19 @@ def test_concurrent_requests_decode_together_and_match_serial_output() -> None:
             )
             blocker.close()
             # The short requests answer while the long one is still decoding.
-            results = {clip_id: future.result(60) for clip_id, future in short.items()}
+            results = {
+                clip_id: streamed_transcript(future.result(60))
+                for clip_id, future in short.items()
+            }
             assert request_states(server) == {"running": 1}
-            assert results == serial
+            assert {
+                clip_id: result["text"] for clip_id, result in results.items()
+            } == serial
+            # A batch decodes with the draft when the server has one.
+            assert all(
+                ("verify_round_count" in result["generation_metadata"]) == uses_draft
+                for result in results.values()
+            )
             # Cancelling the long row ends only that row.
             canceled.result(10).close()
             wait_for(
@@ -550,7 +584,73 @@ def test_concurrent_requests_decode_together_and_match_serial_output() -> None:
                 3,
                 "the cancelled row kept decoding",
             )
-        assert server.post_form({}, clip(clip_ids[0])) == serial[clip_ids[0]]
+        assert (
+            streamed_transcript(
+                server.post_form(STREAMED_WITH_METADATA, clip(clip_ids[0]))
+            )["text"]
+            == serial[clip_ids[0]]
+        )
+    finally:
+        server.stop()
+
+
+def test_a_request_with_guesses_decodes_alone_on_a_batching_server() -> None:
+    """A request with guessed_text that queues among batchable ones decodes alone, so its guesses still save the draft's rounds."""
+    guessed_clip = "0344_en_long"
+    server = Server(
+        flags=(
+            "--max-batch",
+            "4",
+            "--draft-model-path",
+            str(model_directory(DRAFT_REPO)),
+        )
+    )
+    try:
+        text = streamed_transcript(
+            server.post_form(STREAMED_WITH_METADATA, clip(guessed_clip))
+        )["text"]
+        guessed_fields = {**STREAMED_WITH_METADATA, "guessed_text": text}
+        alone = streamed_transcript(
+            server.post_form(guessed_fields, clip(guessed_clip))
+        )
+        blocker = open_stream(server, long_wav(300))
+        wait_for(
+            lambda: request_states(server) == {"running": 1},
+            10,
+            "the blocking request never started",
+        )
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            # The guessed request queues between two batchable ones.
+            neighbours = [
+                pool.submit(
+                    server.post_form, STREAMED_WITH_METADATA, clip("0006_en_short")
+                )
+            ]
+            wait_for(
+                lambda: request_states(server).get("queued") == 1,
+                10,
+                "the requests did not queue in order",
+            )
+            guessed = pool.submit(server.post_form, guessed_fields, clip(guessed_clip))
+            wait_for(
+                lambda: request_states(server).get("queued") == 2,
+                10,
+                "the requests did not queue in order",
+            )
+            neighbours.append(
+                pool.submit(
+                    server.post_form, STREAMED_WITH_METADATA, clip("0007_en_short")
+                )
+            )
+            wait_for(
+                lambda: request_states(server).get("queued") == 3,
+                10,
+                "the requests did not queue in order",
+            )
+            blocker.close()
+            assert streamed_transcript(guessed.result(60)) == alone
+            for neighbour in neighbours:
+                streamed_transcript(neighbour.result(60))
     finally:
         server.stop()
 

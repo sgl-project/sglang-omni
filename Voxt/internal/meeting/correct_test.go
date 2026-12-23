@@ -105,6 +105,21 @@ func TestCorrectTranscript(t *testing.T) {
 			t.Fatalf("system prompt lacks %q:\n%s", want, sys)
 		}
 	}
+	// A meeting without a context of its own asks as before; one written
+	// after the meeting follows the speech context in the next correction.
+	if want, _ := correctSystem(m.cfg.Context(ctx), "", ""); sys != want {
+		t.Fatalf("system prompt without a meeting context changed:\n%s\nwant:\n%s", sys, want)
+	}
+	if err := repo.SetMeetingContext(ctx, "m", "Roadmap review with Priya"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CorrectTranscript(ctx, "m"); err != nil {
+		t.Fatal(err)
+	}
+	edited := chat.reqs[len(chat.reqs)-1].Messages[0].Content
+	if want := strings.Replace(sys, "A Voxt product meeting", "A Voxt product meeting\n\nRoadmap review with Priya", 1); edited != want {
+		t.Fatalf("system prompt after the meeting's context was written:\n%s\nwant:\n%s", edited, want)
+	}
 }
 
 func TestCorrectSystemBlankStyleUsesDefault(t *testing.T) {
@@ -266,7 +281,11 @@ func TestLiveTranslationFindsItsLine(t *testing.T) {
 	m.commitSegment(Segment{Source: SourceSystem, Text: "one"}, nil)
 	m.commitSegment(Segment{Source: SourceSystem, Start: time.Second, Text: "two"}, nil)
 	m.segWrites.Wait()
-	m.applyTranslation(1, "二")
+	m.mu.Lock()
+	m.initTranslator()
+	tr := m.translator
+	m.mu.Unlock()
+	m.applyTranslation(tr, tr.Gen(), 1, "二")
 	segs := m.Current().Segments
 	if len(segs) != 2 || segs[0].Translation != "" || segs[1].Translation != "二" {
 		t.Fatalf("%+v", segs)

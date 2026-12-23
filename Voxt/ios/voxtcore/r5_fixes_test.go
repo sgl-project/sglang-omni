@@ -69,13 +69,14 @@ func TestMCPOAuthCancelUnblocksWaitImmediately(t *testing.T) {
 		t.Fatalf("mcpOAuthStart: %v", err)
 	}
 
+	ctx := newWaitingContext()
 	errCh := make(chan error, 1)
 	go func() {
-		_, werr := mcpOAuthWait(context.Background(), MCPOAuthWaitRequest{SessionID: started.SessionID}, srv.Client())
+		_, werr := mcpOAuthWait(ctx, MCPOAuthWaitRequest{SessionID: started.SessionID}, srv.Client())
 		errCh <- werr
 	}()
 
-	time.Sleep(20 * time.Millisecond)
+	<-ctx.waiting
 	t0 := time.Now()
 	mcpOAuthCancel(MCPOAuthCancelRequest{SessionID: started.SessionID})
 
@@ -99,13 +100,14 @@ func TestCodexAuthCancelUnblocksWaitImmediately(t *testing.T) {
 		t.Fatalf("codexAuthStart: %v", err)
 	}
 
+	ctx := newWaitingContext()
 	errCh := make(chan error, 1)
 	go func() {
-		_, werr := codexAuthWait(context.Background(), CodexAuthWaitRequest{SessionID: started.SessionID}, nil)
+		_, werr := codexAuthWait(ctx, CodexAuthWaitRequest{SessionID: started.SessionID}, nil)
 		errCh <- werr
 	}()
 
-	time.Sleep(20 * time.Millisecond)
+	<-ctx.waiting
 	t0 := time.Now()
 	codexAuthCancel(CodexAuthCancelRequest{SessionID: started.SessionID})
 
@@ -129,13 +131,14 @@ func TestProviderAuthCancelUnblocksWaitImmediately(t *testing.T) {
 		t.Fatalf("providerAuthStart: %v", err)
 	}
 
+	ctx := newWaitingContext()
 	errCh := make(chan error, 1)
 	go func() {
-		_, werr := providerAuthWait(context.Background(), ProviderAuthWaitRequest{SessionID: started.SessionID}, nil)
+		_, werr := providerAuthWait(ctx, ProviderAuthWaitRequest{SessionID: started.SessionID}, nil)
 		errCh <- werr
 	}()
 
-	time.Sleep(20 * time.Millisecond)
+	<-ctx.waiting
 	t0 := time.Now()
 	providerAuthCancel(ProviderAuthCancelRequest{SessionID: started.SessionID})
 
@@ -658,18 +661,8 @@ func TestMCPErrorBodiesScrubbedAndClipped(t *testing.T) {
 }
 
 // R5-8: streamCancel must respect context timeout when a stuck ASR stream never closes Events().
-type stuckStream struct {
-	events chan asr.Event
-	closed atomic.Bool
-}
-
-func (s *stuckStream) Send([]byte) error        { return nil }
-func (s *stuckStream) Finish() error            { return nil }
-func (s *stuckStream) Close()                   { s.closed.Store(true) } // intentionally does NOT close events!
-func (s *stuckStream) Events() <-chan asr.Event { return s.events }
-
 func TestStreamCancelRespectsContextTimeout(t *testing.T) {
-	stuck := &stuckStream{events: make(chan asr.Event)}
+	stuck := &stuckStream{events: make(chan asr.Event), closing: make(chan struct{})}
 	defer close(stuck.events) // release background readLoop after test finishes
 
 	var calls Calls
@@ -685,14 +678,14 @@ func TestStreamCancelRespectsContextTimeout(t *testing.T) {
 		t.Fatalf("start failed: %+v %+v", startRes, startErr)
 	}
 
-	// Cancel the streamCancel RPC itself after 80ms; it must unblock instead of deadlocking forever.
+	// Cancel the streamCancel RPC itself once it waits for the stream; it must unblock instead of deadlocking forever.
 	cancelParams, _ := json.Marshal(StreamCancelRequest{StreamID: startRes.StreamID})
 	doneCh := make(chan []byte, 1)
 	t0 := time.Now()
 	go func() {
 		doneCh <- calls.Call("stuck-cancel", MethodStreamCancel, cancelParams)
 	}()
-	time.Sleep(80 * time.Millisecond)
+	<-stuck.closing
 	calls.Cancel("stuck-cancel")
 
 	select {

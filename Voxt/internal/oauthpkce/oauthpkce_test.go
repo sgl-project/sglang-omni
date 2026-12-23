@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -252,13 +253,14 @@ func TestLoopbackCloseUnblocksWaitImmediately(t *testing.T) {
 		t.Fatalf("StartLoopback: %v", err)
 	}
 
+	ctx := newWaitingContext()
 	errCh := make(chan error, 1)
 	go func() {
-		_, werr := srv.Wait(context.Background())
+		_, werr := srv.Wait(ctx)
 		errCh <- werr
 	}()
 
-	time.Sleep(15 * time.Millisecond)
+	<-ctx.waiting
 	start := time.Now()
 	srv.Close()
 
@@ -274,4 +276,20 @@ func TestLoopbackCloseUnblocksWaitImmediately(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 		t.Fatalf("Wait remained blocked >300ms after Close()")
 	}
+}
+
+// waitingContext closes waiting when a wait first asks for Done, so a test can cancel a wait that has begun.
+type waitingContext struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func newWaitingContext() *waitingContext {
+	return &waitingContext{Context: context.Background(), waiting: make(chan struct{})}
+}
+
+func (c *waitingContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
 }
