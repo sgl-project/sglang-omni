@@ -144,6 +144,123 @@ def test_shortcut_scoring_follows_target_keyboard(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("expected_key", "model_key", "should_pass"),
+    [
+        ("Ctrl+Shift+S", "Shift+Control+s", True),
+        ("Control+s", "Ctrl+Ctrl+s", True),
+        ("Shift+Win+S", "Meta+Shift+S", True),
+        ("Control+s", "s+Control", False),
+        ("Ctrl+K+C", "K+Ctrl+C", False),
+        ("Ctrl+K+C", "Ctrl+K+K+C", False),
+        ("Ctrl+Shift+K+C", "Shift+Control+K+C", True),
+    ],
+)
+def test_windows_shortcut_scoring_normalizes_modifier_order_and_duplicates(
+    expected_key: str, model_key: str, should_pass: bool
+) -> None:
+    """Windows modifier order and duplicate modifiers match the same shortcut."""
+    case = route_run.RouteCase(
+        (),
+        "Active window: Untitled - Notepad",
+        "Use the shortcut once.",
+        "press_key",
+        {"key": expected_key},
+    )
+    assert (
+        route_run.matches_expected(
+            {"action": "press_key", "key": model_key}, case, "windows"
+        )
+        is should_pass
+    )
+
+
+@pytest.mark.parametrize(
+    ("malformed_reply", "expected_error"),
+    [
+        ({}, "Expected a routing choice"),
+        ({"choices": []}, "Expected a routing choice"),
+        ({"choices": [None]}, "Expected a routing choice"),
+        ({"choices": ["bad"]}, "Expected a routing choice"),
+        ({"choices": [{"message": None}]}, "Expected a routing message"),
+        ({"choices": [{"message": "bad"}]}, "Expected a routing message"),
+        ({"choices": [{"message": ["bad"]}]}, "Expected a routing message"),
+    ],
+)
+def test_malformed_reply_fails_one_case_and_keeps_summary(
+    malformed_reply: dict, expected_error: str
+) -> None:
+    """Malformed choice or message payloads fail that case without aborting the run."""
+    assert route_run.is_fallback_look(malformed_reply) is False
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    valid_reply = {
+        "choices": [
+            {
+                "finish_reason": "tool_calls",
+                "message": {
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "look", "arguments": "{}"},
+                        }
+                    ]
+                },
+            }
+        ]
+    }
+    replies = iter([malformed_reply, valid_reply])
+
+    async def run() -> tuple[int, int, list[str]]:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json=next(replies))
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            passed, count, _, _, lines = await route_run.run_set(
+                "browser", [case, case], http=client
+            )
+            return passed, count, lines
+
+    passed, count, lines = asyncio.run(run())
+    assert (passed, count) == (1, 2)
+    assert "[FAIL]" in lines[1] and expected_error in lines[1]
+    assert "[PASS]" in lines[2]
+    assert "Summary [browser]: 1/2 passed" in lines[-1]
+    assert "fallbacks 0" in lines[-1]
+
+
+def test_length_finish_reason_without_message_counts_as_fallback_look() -> None:
+    """A truncated choice with message None still reports a fallback look."""
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    reply = {"choices": [{"finish_reason": "length", "message": None}]}
+
+    async def run() -> tuple[int, int, list[str]]:
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+        async with httpx.AsyncClient(transport=transport) as client:
+            passed, count, _, _, lines = await route_run.run_set(
+                "browser", [case], http=client
+            )
+            return passed, count, lines
+
+    passed, count, lines = asyncio.run(run())
+    assert (passed, count) == (0, 1)
+    assert "[FAIL]" in lines[1] and "fallback look" in lines[1]
+    assert "Summary [browser]: 0/1 passed" in lines[-1]
+    assert "fallbacks 1" in lines[-1]
+
+
 def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
