@@ -23,6 +23,7 @@ FIELD = (
     "<body>{}"
 )
 TYPE = "click 100 100\ntype Ada\n"
+WHOLE_PAGE = "style='position:absolute;inset:0;width:100%;height:100%'"
 # What a framework does: the value is written back into the attribute, so it equals the default.
 SYNCED = "<input oninput=\"setAttribute('value',value)\">"
 
@@ -68,7 +69,7 @@ def browse(
     pages: dict[str, str] | None = None,
     is_approved: bool = True,
 ) -> None:
-    """Opens a tab on each of starts, runs one request whose model turns are replies, then check(browsing)."""
+    """Opens a tab on each of starts, runs one request whose model turns are replies, then check(browsing). A click is always approved."""
 
     async def run() -> None:
         async with async_playwright() as playwright:
@@ -85,9 +86,16 @@ def browse(
                 path = route.request.url.removeprefix(SITE)
                 browsing.loads.append(path)
                 body = (pages or {}).get(path) or PAGE.format(path=path)
+                headers = {"content-type": "text/html"}
+                if path == "/slow":
+                    await asyncio.sleep(1)
+                elif path == "/file":
+                    headers["content-disposition"] = "attachment"
+                else:
+                    pass
                 # The second look at /hung is never answered.
                 if path != "/hung" or browsing.loads.count(path) == 1:
-                    await route.fulfill(content_type="text/html", body=body)
+                    await route.fulfill(headers=headers, body=body)
                 else:
                     pass
 
@@ -104,7 +112,7 @@ def browse(
 
             async def confirm(action: dict) -> bool:
                 browsing.questions.append(action)
-                return is_approved
+                return is_approved or action["action"] == "click"
 
             async def ignore(event: dict) -> None:
                 pass
@@ -149,15 +157,69 @@ def test_a_navigation_key_loads_the_page_settles_and_ends_the_step(
     browse(monkeypatch, ["/one /two"], replies, check)
 
 
-def test_a_reload_that_looks_the_same_is_not_reported_as_no_effect(
+def test_going_back_inside_a_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def check(browsing: Browsing) -> None:
+        assert "FAILED" not in browsing.texts[-1]
+        # The first key goes back in the frame only, the second one in the tab.
+        assert browsing.loads == ["/one", "/outer", "/in", "/in2", "/in", "/one"]
+
+    pages = {
+        "/outer": f"<iframe src=/in {WHOLE_PAGE}></iframe>",
+        "/in": f"<a href=/in2 {WHOLE_PAGE}>Next</a>",
+    }
+    replies = ["click 500 500 Next\n", "key Alt+ArrowLeft\n", "key Alt+ArrowLeft\n"]
+    browse(monkeypatch, ["/one /outer"], replies, check, pages)
+
+
+@pytest.mark.parametrize(
+    "replies,loads,is_asked",
+    [
+        ([], [], True),
+        # A download leaves the result of the form in the tab.
+        ([f"goto {SITE}/file\n"], ["/file"], True),
+        ([f"goto {SITE}/two\n"], ["/two", "/two"], False),
+        (
+            [f"goto {SITE}/two\n", "key Alt+ArrowLeft\n"],
+            ["/two", "/order"],
+            True,
+        ),
+    ],
+)
+def test_a_reload_that_sends_a_form_again_asks(
+    monkeypatch: pytest.MonkeyPatch,
+    replies: list[str],
+    loads: list[str],
+    is_asked: bool,
+) -> None:
+    async def check(browsing: Browsing) -> None:
+        # The first question is about the click.
+        asked = [question["key"] for question in browsing.questions[1:]]
+        assert asked == ["F5"] * is_asked
+        assert browsing.loads == ["/shop", "/order", *loads]
+
+    shop = f"<form method=post action=/order><button {WHOLE_PAGE}>Buy</button></form>"
+    browse(
+        monkeypatch,
+        ["/shop"],
+        ["click 500 500 Buy\n", *replies, "key F5\n"],
+        check,
+        {"/shop": shop},
+        is_approved=False,
+    )
+
+
+def test_a_key_that_worked_is_not_reported_as_no_effect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def check(browsing: Browsing) -> None:
-        assert "NO EFFECT" not in browsing.texts[1]
-        # Nothing to go back to: here the comparison does tell the model something.
-        assert "key Alt+ArrowRight   NO EFFECT" in browsing.texts[2]
+        assert "NO EFFECT" not in browsing.texts[2]
+        assert browsing.front == "/two"
+        # Nothing to go forward to: here the comparison does tell the model something.
+        assert "key Alt+ArrowRight   NO EFFECT" in browsing.texts[3]
 
-    browse(monkeypatch, ["/one"], ["key F5\n", "key Alt+ArrowRight\n"], check)
+    replies = ["key F5\n", "key Control+Tab\n", "key Alt+ArrowRight\n"]
+    pages = {"/one": "same", "/two": "same"}
+    browse(monkeypatch, ["/one", "/two"], replies, check, pages)
 
 
 def test_a_page_that_no_longer_answers_leaves_the_browser_usable(
@@ -226,6 +288,41 @@ def test_the_last_tab_stays_open(monkeypatch: pytest.MonkeyPatch) -> None:
     browse(monkeypatch, ["/form"], replies, check, pages)
 
 
+@pytest.mark.parametrize("key", ["Control+w", "Control+Shift+t"])
+def test_a_refused_key_does_not_stop_the_page_that_is_opening(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    async def check(browsing: Browsing) -> None:
+        assert f"key {key}   FAILED: " in browsing.texts[1]
+        assert browsing.front == "/slow"
+
+    link = f"<a href=/slow {WHOLE_PAGE}>Next</a>"
+    replies = [f"click 500 500 Next\nkey {key}\n", "wait\n"]
+    browse(monkeypatch, ["/link"], replies, check, {"/link": link})
+
+
+@pytest.mark.parametrize(
+    "starts,paths", [(["/opener"], ["/opener"]), (["/one", "/opener"], ["/one"])]
+)
+def test_a_window_that_closed_itself_does_not_count_as_a_tab(
+    monkeypatch: pytest.MonkeyPatch, starts: list[str], paths: list[str]
+) -> None:
+    async def check(browsing: Browsing) -> None:
+        assert browsing.paths == paths
+        assert not browsing.tabs.page.is_closed()
+        assert ("this is the only tab" in browsing.texts[-1]) == (starts == paths)
+
+    opener = f"<button {WHOLE_PAGE} onclick=\"window.w?w.close():w=window.open('/two')\">Preview</button>"
+    replies = [
+        "key Control+Shift+Tab\n",
+        "click 500 500 Preview\n",
+        "wait\n",
+        "key Control+Shift+Tab\n",
+        "click 500 500 Preview\nkey Control+w\n",
+    ]
+    browse(monkeypatch, starts, replies, check, {"/opener": opener})
+
+
 def test_a_window_outlives_the_tab_it_came_from(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -235,7 +332,7 @@ def test_a_window_outlives_the_tab_it_came_from(
         # A page that leads back to itself would keep follow() searching for ever once it closes.
         assert tabs.page not in tabs.openers
 
-    opener = "<button style='position:absolute;inset:0;width:100%' onclick=\"window.open('/two')\">Open</button>"
+    opener = f"<button {WHOLE_PAGE} onclick=\"window.open('/two')\">Open</button>"
     replies = ["click 500 500 Open\n", "wait\n", "key Control+Tab\n", "key Control+w\n"]
     browse(monkeypatch, ["/opener"], replies, check, {"/opener": opener})
 
@@ -245,6 +342,7 @@ def test_a_window_outlives_the_tab_it_came_from(
     [
         ("<input value=Bob>", TYPE, True),
         ("<div contenteditable></div>", TYPE, True),
+        ("<div contenteditable></div>", TYPE + "click 900 900\n", True),
         (
             "<iframe srcdoc='<input style=width:600px;height:300px>'></iframe>",
             TYPE,
@@ -254,6 +352,9 @@ def test_a_window_outlives_the_tab_it_came_from(
         (SYNCED, TYPE + "click 900 900\n", True),
         ("<select><option>1<option>2</select>", "select 100 100 2\n", True),
         ("<input type=checkbox>", "click 100 100\n", True),
+        ("<input type=checkbox>", "click 100 100\n" * 2, False),
+        ("<input type=submit value=Search>", "click 100 100\n", False),
+        ("<select><option>1</select>", "click 100 100\n", False),
         (
             "<input value=Bob><input type=color><input type=range><select><option>1<option selected>2</select>",
             "click 900 900\n",

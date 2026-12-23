@@ -30,9 +30,9 @@ MAC_COMMANDS: dict[str, BrowserCommand] = {
     "meta+shift+t": "reopen",
 }
 # Note (Jiaxin Deng): frameworks copy the value into the attribute that a reset goes back to, so a typed-in field may
-# look untouched; the focus, or :user-valid once it is left, gives it away.
+# look untouched; the focus, or :user-valid once it is left, gives it away. A rich-text box has no value to compare.
 EDITED_JS = """fields=>fields.some(field=>{
-if((field.value??field.innerText.trim())&&field.matches(':focus,:user-valid,:user-invalid'))return true;
+if((field.value??field.innerText.trim())&&field.matches(':read-write:is(:focus,:user-valid,:user-invalid,[contenteditable])'))return true;
 const form=document.createElement('form'),clean=field.cloneNode(true);form.append(clean);
 HTMLFormElement.prototype.reset.call(form);return field.value!==clean.value||field.checked!==clean.checked})"""
 
@@ -50,7 +50,7 @@ def browser_key(combination: str) -> BrowserCommand | None:
 async def has_edits(page: Page) -> bool:
     """Whether a field of the page, in any of its frames, holds something else than the page put there."""
     for frame in page.frames:
-        fields = frame.locator("input,textarea,select,[contenteditable]:focus")
+        fields = frame.locator("input,textarea,select,[contenteditable]")
         if await fields.evaluate_all(EDITED_JS):
             return True
         else:

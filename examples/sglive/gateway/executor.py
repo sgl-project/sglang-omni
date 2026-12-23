@@ -35,7 +35,9 @@ from gateway.tool_calls import (
 from PIL import Image, ImageChops, ImageStat
 from playwright.async_api import BrowserContext, ElementHandle
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import JSHandle, Page, Request, async_playwright
+from playwright.async_api import JSHandle, Page, Request, Response
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import async_playwright
 
 DESKTOP = os.environ.get("DESKTOP") == "1"
 MACOS = DESKTOP and sys.platform == "darwin"
@@ -921,15 +923,27 @@ class Tabs:
     openers: dict[Page, Page] = field(default_factory=dict, init=False)
     # The addresses of the tabs that close() closed, the last one at the end.
     closed: list[str] = field(default_factory=list, init=False)
+    # The tabs that show the result of a submitted form, which a reload would submit again.
+    submitted: set[Page] = field(default_factory=set, init=False)
 
     @property
     def page(self) -> Page:
         return self.pages[self.index]
 
+    @property
+    def others(self) -> list[Page]:
+        """The open tabs behind the one in front; a window that closed itself stays in pages until the next look."""
+        return [
+            page
+            for page in self.pages
+            if page is not self.page and not page.is_closed()
+        ]
+
     def watch(self, context: BrowserContext) -> None:
         context.on("page", self.add)
         context.on("request", self.expect)
         context.on("requestfinished", self.opening.discard)
+        context.on("requestfinished", self.track_form)
         context.on("requestfailed", self.opening.discard)
 
     def expect(self, request: Request) -> None:
@@ -940,6 +954,25 @@ class Tabs:
             request.frame
         except PlaywrightError:
             self.opening.add(request)
+        if request.method == "POST":
+            # Note (Jiaxin Deng): not only once it is loaded, as going back to a result that was not cached fails, and
+            # a reload of that error page submits the form.
+            self.track_form(request)
+        else:
+            pass
+
+    def track_form(self, request: Request) -> None:
+        try:
+            is_page = request.is_navigation_request() and not request.frame.parent_frame
+        except PlaywrightError:
+            # Note (Jiaxin Deng): a window that is not shown yet, or that closed before it was, has no frame to ask for.
+            return
+        if is_page and request.method == "POST":
+            self.submitted.add(request.frame.page)
+        elif is_page:
+            self.submitted.discard(request.frame.page)
+        else:
+            pass
 
     async def add(self, page: Page) -> None:
         # A window whose link downloaded a file has no address and never loads.
@@ -978,26 +1011,46 @@ class Tabs:
             front = page
         while front in self.openers and front.is_closed():
             front = self.openers[front]
-        self.pages = [
-            page
-            for page in self.pages
-            if page not in self.openers or not page.is_closed()
-        ]
-        for page in [page for page in self.openers if page.is_closed()]:
-            opener = self.openers.pop(page)
+        if front.is_closed():
+            index = self.pages.index(front)
+            nearest = self.pages[index + 1 :] + self.pages[:index][::-1]
+            front = next((page for page in nearest if not page.is_closed()), front)
+        else:
+            pass
+        for page in [page for page in self.pages if page.is_closed()]:
+            opener = self.openers.pop(page, None)
             # A window that the closed one opened goes back to where the closed one would have.
-            for child, parent in self.openers.items():
-                if parent is page:
+            for child, parent in list(self.openers.items()):
+                if parent is page and opener:
                     self.openers[child] = opener
+                elif parent is page:
+                    self.openers.pop(child)
                 else:
                     pass
+        self.pages = [
+            page for page in self.pages if page is front or not page.is_closed()
+        ]
         self.index = self.pages.index(front)
 
+    async def travel(self, going: Awaitable[Response | None]) -> None:
+        """Awaits going back or forward. Playwright waits for the tab itself to move, but the step may be one of a frame in it."""
+        moved = self.page.wait_for_event(
+            "framenavigated", lambda frame: frame.parent_frame is not None, timeout=0
+        )
+        waits = [asyncio.ensure_future(wait) for wait in (moved, going)]
+        try:
+            done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            for wait in done:
+                wait.result()
+        finally:
+            for wait in waits:
+                wait.cancel()
+
     async def back(self) -> None:
-        await self.page.go_back(**COMMITTED)
+        await self.travel(self.page.go_back(**COMMITTED))
 
     async def forward(self) -> None:
-        await self.page.go_forward(**COMMITTED)
+        await self.travel(self.page.go_forward(**COMMITTED))
 
     async def reload(self) -> None:
         await self.page.reload(**COMMITTED)
@@ -1008,25 +1061,12 @@ class Tabs:
 
     async def close(self) -> None:
         """Closes the tab in front. The one it was opened from comes to the front, or else the one next to it."""
-        if len(self.pages) == 1:
+        if not self.others:
             raise PlaywrightError("this is the only tab, so it was not closed")
         else:
-            page = self.page
-        if page not in self.openers:
-            following = (self.pages[self.index + 1 :] or self.pages[-2:])[0]
-            origin = following
-            while origin in self.openers:
-                origin = self.openers[origin]
-            # Note (Jiaxin Deng): a tab that came from this one must not lead back to it, or follow() never ends.
-            if origin is page:
-                self.openers.pop(following)
-            else:
-                pass
-            self.openers[page] = following
-        else:
             pass
-        self.closed.append(page.url)
-        await page.close()
+        self.closed.append(self.page.url)
+        await self.page.close()
         self.follow()
         await self.page.bring_to_front()
 
@@ -1590,12 +1630,18 @@ class Executor:
             )
 
     async def is_risky(self, action: dict) -> bool:
-        if browser_command(action) == "close":
+        command = browser_command(action)
+        if command in ("close", "reload"):
             # Note (Jiaxin Deng): without a target, closing a second tab would be asked about as a repeat of the first.
             action["target"] = self.page.url
+        else:
+            pass
+        if command == "reload":
+            return self.page in self.tabs.submitted
+        elif command == "close":
             try:
                 # Note (Jiaxin Deng): the only tab is not closed anyway, so there is nothing to ask.
-                return len(self.tabs.pages) > 1 and await self.answered(
+                return bool(self.tabs.others) and await self.answered(
                     has_edits(self.page)
                 )
             except PlaywrightError:
@@ -1991,7 +2037,7 @@ class Executor:
         elif kind == "key" and (command := browser_command(action)):
             try:
                 await getattr(self.tabs, command)()
-            except PlaywrightError:
+            except PlaywrightTimeoutError:
                 await self.stop_loading()
                 raise
         elif kind == "key":
@@ -2622,6 +2668,7 @@ class Executor:
                             break
                         started = time.perf_counter()
                         command = browser_command(action)
+                        front = self.page
                         clicked_at = None
                         status = "succeeded"
                         message = ""
@@ -2682,7 +2729,9 @@ class Executor:
                                 needs_settle = True
                             else:
                                 pass
-                            if command in ("reload", "reopen", "open_blank", "close"):
+                            if command == "reload" or (
+                                command and self.page is not front
+                            ):
                                 # Note (Jiaxin Deng): the new screen may look like the old one, and NO EFFECT would have the
                                 # model press the key again, which closes one more tab.
                                 previous_shot = None
