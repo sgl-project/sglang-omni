@@ -1,0 +1,181 @@
+"""The optional realtime voice, and the screen frames for it and the page."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import time
+from contextvars import ContextVar
+
+import websockets
+from gateway.session.options import FRONT_WS
+
+# Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
+FRONT_FRAME_PERIOD_S = 4
+MAX_CANCELLED_RESPONSES = 32
+FRONT_INSTRUCTIONS = (
+    "You are the voice of a browser assistant. A separate executor clicks and types for the user; you see the screen. "
+    "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
+)
+REQUEST_ID: ContextVar[str | None] = ContextVar("REQUEST_ID", default=None)
+
+
+class Front:
+    """The part of the gateway that talks to the realtime voice."""
+
+    def remember_cancelled_response(self, response_id: str) -> None:
+        self.cancelled_response_ids[response_id] = None
+        if len(self.cancelled_response_ids) > MAX_CANCELLED_RESPONSES:
+            self.cancelled_response_ids.pop(next(iter(self.cancelled_response_ids)))
+        else:
+            pass
+
+    async def front_send(self, event: dict) -> None:
+        try:
+            await self.front.send(
+                json.dumps({"event_id": f"gw-{time.monotonic_ns()}", **event})
+            )
+        except Exception as exc:
+            self.front = None
+            # Note (Jiaxin Deng): a request that replaces a task can find the front closed; that is not the request's error.
+            token = REQUEST_ID.set(None)
+            try:
+                await self.broadcast(
+                    {"type": "error", "message": f"front closed: {exc}"}
+                )
+            finally:
+                REQUEST_ID.reset(token)
+
+    async def close_front(self) -> None:
+        if self.front_task:
+            self.front_task.cancel()
+            await asyncio.gather(self.front_task, return_exceptions=True)
+            self.front_task = self.front = None
+            self.front_seq = 0
+            self.mic_ms = 0.0
+
+    async def front_loop(self) -> None:
+        # Note (Jiaxin Deng): exactly one loop per gateway. Two of them fight over the server's single session slot and the
+        # loser's cleanup used to drop the winner's connection.
+        while True:
+            if not self.clients:
+                await asyncio.sleep(1)
+                continue
+            try:
+                async with websockets.connect(FRONT_WS, max_size=None) as front:
+                    self.front_response_id = None
+                    self.cancelled_response_ids.clear()
+                    self.cancel_pending = False
+                    await front.send(
+                        json.dumps(
+                            {
+                                "type": "session.update",
+                                "event_id": "gw-cfg",
+                                "session": {
+                                    "instructions": FRONT_INSTRUCTIONS,
+                                    "sglang": {"max_slice_nums": 1},
+                                },
+                            }
+                        )
+                    )
+                    async for raw in front:
+                        event = json.loads(raw)
+                        kind = event.get("type", "")
+                        if kind == "session.updated":
+                            self.front = front
+                            await self.broadcast({"type": "front_ready"})
+                        elif kind == "response.created":
+                            self.front_response_id = (event.get("response") or {}).get(
+                                "id"
+                            )
+                            if (
+                                self.cancel_pending
+                                and self.front_response_id is not None
+                            ):
+                                self.remember_cancelled_response(self.front_response_id)
+                                self.cancel_pending = False
+                            else:
+                                pass
+                        elif (
+                            kind == "response.done"
+                            and (event.get("response") or {}).get("id")
+                            == self.front_response_id
+                        ):
+                            self.front_response_id = None
+                        elif kind == "response.output_audio.delta" and (
+                            event.get("response_id") not in self.cancelled_response_ids
+                        ):
+                            await self.broadcast(
+                                {"type": "front_audio", "pcm": event["delta"]}
+                            )
+                        elif kind == "response.output_audio_transcript.delta" and (
+                            event.get("response_id") not in self.cancelled_response_ids
+                        ):
+                            await self.broadcast(
+                                {"type": "front_text", "text": event["delta"]}
+                            )
+                        elif kind == "error" or kind.startswith("session.c"):
+                            await self.broadcast(
+                                {"type": "front_event", "event": event}
+                            )
+            except Exception as exc:
+                await self.broadcast(
+                    {"type": "error", "message": f"front: {type(exc).__name__}: {exc}"}
+                )
+            # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
+            self.front = None
+            self.front_seq = 0
+            self.mic_ms = 0.0
+            await asyncio.sleep(1)
+
+    async def frame_loop(self) -> None:
+        last_front = 0.0
+        while True:
+            await asyncio.sleep(0.2)
+            if not self.clients:
+                continue
+            if all(not task or task.done() for task in (self.task, self.pending)):
+                self.tabs.follow()
+            else:
+                pass
+            preview = any(
+                (sender := self.browser_senders.get(client)) is None
+                or sender.can_preview
+                for client in self.clients
+                if client not in self.without_frames
+            )
+            if not preview and (
+                not self.front or time.monotonic() - last_front < FRONT_FRAME_PERIOD_S
+            ):
+                continue
+            try:
+                page = self.tabs.page
+                url = page.url
+                shot = await page.screenshot(type="jpeg", quality=55, timeout=2000)
+                if preview:
+                    titles = await self.tabs.titles()
+                if self.tabs.page is not page or page.url != url:
+                    continue
+            except Exception:
+                continue
+            encoded = base64.b64encode(shot).decode()
+            if preview:
+                await self.broadcast(
+                    {
+                        "type": "frame",
+                        "jpeg": encoded,
+                        "url": url,
+                        "tabs": titles,
+                        "active": self.tabs.index,
+                    }
+                )
+            if self.front and time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S:
+                last_front = time.monotonic()
+                await self.front_send(
+                    {
+                        "type": "sglang.input_image.append",
+                        "image": encoded,
+                        "sglang": {"t_ms": self.mic_ms},
+                    }
+                )

@@ -7,19 +7,22 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway import listen_ahead, server
-from gateway.memory import EventKind, SessionMemory
+from gateway import server
+from gateway.session import listen_ahead, routing
+from gateway.session.gateway import Gateway
+from gateway.session.memory import EventKind, SessionMemory
+from patching import patch_all
 
 LOUD = array("h", [2000] * 2048).tobytes()
 QUIET = bytes(4096)
 
 
 @asynccontextmanager
-async def dialogue(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[server.Gateway]:
-    monkeypatch.setattr(server, "DESKTOP", False)
-    monkeypatch.setattr(server, "MACOS", False)
-    monkeypatch.setattr(server, "LISTEN_AHEAD", False)
-    gateway = server.Gateway()
+async def dialogue(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Gateway]:
+    patch_all(monkeypatch, "session", "DESKTOP", False)
+    patch_all(monkeypatch, "session", "MACOS", False)
+    patch_all(monkeypatch, "session", "LISTEN_AHEAD", False)
+    gateway = Gateway()
     gateway.broadcast = AsyncMock()
     gateway.clients.add(Mock())
     gateway.executor = Mock(
@@ -39,7 +42,7 @@ async def dialogue(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[server.Gate
         await gateway.http.aclose()
 
 
-async def speak(gateway: server.Gateway) -> asyncio.Task[None]:
+async def speak(gateway: Gateway) -> asyncio.Task[None]:
     await gateway.on_mic(LOUD)
     for chunk in range(5):
         await gateway.on_mic(QUIET)
@@ -60,7 +63,7 @@ def test_reply_resumes_the_same_task_without_routing_or_typing(
             await asyncio.sleep(0)
             question_id = gateway.question_id
             router = AsyncMock(side_effect=AssertionError("Reply reached the router"))
-            monkeypatch.setattr(server, "route_request", router)
+            monkeypatch.setattr(routing, "route_request", router)
             if source == "text":
                 gateway.start_text("Friday", 0)
                 await gateway.pending
@@ -96,7 +99,7 @@ def test_windows_reply_input_keeps_question_then_restores_physical_interrupt(
 
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
-            monkeypatch.setattr(server, "DESKTOP", True)
+            patch_all(monkeypatch, "session", "DESKTOP", True)
             owner = gateway.executor
             resumed = asyncio.Event()
 
@@ -141,8 +144,8 @@ def test_question_input_exemption_does_not_disable_other_interrupts(
 
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
-            monkeypatch.setattr(server, "DESKTOP", True)
-            monkeypatch.setattr(server, "MACOS", state == "macos")
+            patch_all(monkeypatch, "session", "DESKTOP", True)
+            patch_all(monkeypatch, "session", "MACOS", state == "macos")
             gateway.stop = AsyncMock()
             question = asyncio.create_task(
                 gateway.ask_user("Which day?", gateway.executor)
@@ -261,7 +264,7 @@ def test_stop_or_last_client_disconnect_cancels_the_question(
                 gateway.clients.clear()
                 monkeypatch.setattr(server, "gateway", gateway)
                 monkeypatch.setattr(server, "own_page", Mock(return_value=True))
-                monkeypatch.setattr(server, "FRONT_WS", False)
+                patch_all(monkeypatch, "session", "FRONT_WS", False)
                 socket = Mock(
                     accept=AsyncMock(),
                     send_text=AsyncMock(),
@@ -514,7 +517,7 @@ def test_late_question_after_last_client_disconnect_cannot_create_a_future(
             gateway.clients.clear()
             monkeypatch.setattr(server, "gateway", gateway)
             monkeypatch.setattr(server, "own_page", Mock(return_value=True))
-            monkeypatch.setattr(server, "FRONT_WS", False)
+            patch_all(monkeypatch, "session", "FRONT_WS", False)
             socket = Mock(
                 accept=AsyncMock(),
                 send_text=AsyncMock(),
@@ -545,7 +548,7 @@ def test_exact_filler_keeps_question_waiting_without_router(
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
             router = AsyncMock(side_effect=AssertionError("Filler reached router"))
-            monkeypatch.setattr(server, "route_request", router)
+            monkeypatch.setattr(routing, "route_request", router)
             owner, task = gateway.executor, gateway.task
             question = asyncio.create_task(gateway.ask_user("Which account?", owner))
             await asyncio.sleep(0)
@@ -577,7 +580,7 @@ def test_freeform_reply_keeps_original_task_without_extra_router_call(
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
             router = AsyncMock(side_effect=AssertionError("Real answer reached router"))
-            monkeypatch.setattr(server, "route_request", router)
+            monkeypatch.setattr(routing, "route_request", router)
             owner, task = gateway.executor, gateway.task
             question = asyncio.create_task(gateway.ask_user("Your preference?", owner))
             await asyncio.sleep(0)
@@ -608,9 +611,9 @@ def test_explicit_replacement_waits_for_final_then_uses_normal_router(
 
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
-            monkeypatch.setattr(server, "SPECULATE", False)
+            monkeypatch.setattr(routing, "SPECULATE", False)
             router = AsyncMock(return_value={"action": "look"})
-            monkeypatch.setattr(server, "route_request", router)
+            monkeypatch.setattr(routing, "route_request", router)
             gateway.tabs = Mock(describe=AsyncMock(return_value="Test page"))
             gateway.dictate = AsyncMock(return_value=False)
             new_owner = Mock(
@@ -668,7 +671,7 @@ def test_bare_clarification_cancellation_stops_without_routing(
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
             router = AsyncMock(side_effect=AssertionError("Cancellation became task"))
-            monkeypatch.setattr(server, "route_request", router)
+            monkeypatch.setattr(routing, "route_request", router)
             question = asyncio.create_task(
                 gateway.ask_user("Which account?", gateway.executor)
             )
@@ -695,7 +698,7 @@ def test_old_partial_replacement_cannot_cancel_the_next_question(
             router = AsyncMock(
                 side_effect=AssertionError("Stale replacement reached router")
             )
-            monkeypatch.setattr(server, "route_request", router)
+            monkeypatch.setattr(routing, "route_request", router)
             first = asyncio.create_task(gateway.ask_user("A?", gateway.executor))
             await asyncio.sleep(0)
             final = asyncio.Event()

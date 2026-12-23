@@ -11,12 +11,16 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from gateway import server
-from gateway.executor import Tabs
+from gateway.executor.tabs import Tabs
+from gateway.session import front as session_front
+from gateway.session import phrases, routing, speech
+from gateway.session.gateway import Gateway
+from patching import patch_all, patched
 
 
 class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.gateway = server.Gateway()
+        self.gateway = Gateway()
         await self.gateway.http.aclose()
         self.page = AsyncMock()
         # Nothing focused: no label, no form, not disabled.
@@ -51,7 +55,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         ]
         with (
             patch.object(server, "gateway", self.gateway),
-            patch.object(server, "FRONT_WS", ""),
+            patched("session", "FRONT_WS", ""),
         ):
             await server.client_socket(socket)
 
@@ -67,9 +71,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(server, "gateway", gateway),
-            patch.object(server, "DESKTOP", False),
-            patch.object(server, "FRONT_WS", ""),
-            patch.object(server, "route_request", router),
+            patched("session", "DESKTOP", False),
+            patched("session", "FRONT_WS", ""),
+            patch.object(routing, "route_request", router),
         ):
             gateway.start_text("Start dictation.", 0.0)
             await gateway.pending
@@ -107,7 +111,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gateway.speech)
         pending = gateway.pending
 
-        with patch.object(server, "DESKTOP", False):
+        with patched("session", "DESKTOP", False):
             await self.send({"type": "hello"})
         self.resume.set()
         await asyncio.gather(pending, return_exceptions=True)
@@ -135,7 +139,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
                     for _ in range(10):
                         await gateway.on_mic(bytes(4096))
                     self.assertTrue(gateway.utterance_final.is_set())
-                with patch.object(server, "DESKTOP", False):
+                with patched("session", "DESKTOP", False):
                     await self.send({"type": "hello"})
                 await asyncio.sleep(0)
                 self.assertEqual(running.cancelled(), spoken)
@@ -152,7 +156,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(gateway.utterance_final.is_set())
         pending = gateway.pending
         with (
-            patch.object(server, "DESKTOP", False),
+            patched("session", "DESKTOP", False),
             patch.object(gateway.executor, "stop_loading") as stop_loading,
         ):
             await self.send({"type": "hello"})
@@ -171,8 +175,8 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             return False
 
         with (
-            patch.object(server, "DESKTOP", False),
-            patch.object(server, "route_request", router),
+            patched("session", "DESKTOP", False),
+            patch.object(routing, "route_request", router),
         ):
             gateway.start_text("Start dictation.", 0.0)
             await gateway.pending
@@ -324,7 +328,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         """A blocked voice-front send left the executor free to take another action."""
         gateway = self.gateway
-        gateway.executor = server.Executor(
+        gateway.executor = routing.Executor(
             "", "local", gateway.tabs, AsyncMock(), AsyncMock()
         )
         gateway.executor.may_act.set()
@@ -355,7 +359,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
     async def test_silent_audio_is_forwarded_without_holding_executor(self) -> None:
         """Forwarding quiet input must not pause a running task."""
         gateway = self.gateway
-        gateway.executor = server.Executor(
+        gateway.executor = routing.Executor(
             "", "local", gateway.tabs, AsyncMock(), AsyncMock()
         )
         gateway.executor.may_act.set()
@@ -507,7 +511,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_history_evicts_only_the_oldest_response(self) -> None:
         async def messages() -> AsyncIterator[str]:
             yield '{"type":"session.updated"}'
-            for index in range(server.MAX_CANCELLED_RESPONSES + 1):
+            for index in range(session_front.MAX_CANCELLED_RESPONSES + 1):
                 yield json.dumps(
                     {"type": "response.created", "response": {"id": str(index)}}
                 )
@@ -521,7 +525,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
     async def forwarded_audio(self, messages: AsyncIterator[str]) -> list[str]:
         self.gateway.clients.add(AsyncMock())
-        with patch.object(server.websockets, "connect") as connect:
+        with patch.object(session_front.websockets, "connect") as connect:
             front = connect.return_value.__aenter__.return_value
             front.__aiter__.side_effect = lambda: messages
             with self.assertRaises(asyncio.CancelledError):
@@ -562,7 +566,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 self.gateway, "transcribe", AsyncMock(return_value="press enter")
             ),
-            patch.object(server, "route_request", route),
+            patch.object(routing, "route_request", route),
         ):
             await self.start_partial_utterance()
             route.assert_awaited_once()
@@ -638,8 +642,8 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         gateway.clients.add(browser)
         with (
             patch.object(server, "gateway", gateway),
-            patch.object(server, "DESKTOP", False),
-            patch.object(server, "FRONT_WS", ""),
+            patched("session", "DESKTOP", False),
+            patched("session", "FRONT_WS", ""),
         ):
             answer = asyncio.create_task(gateway.ask_confirm({"action": "click"}))
             await asyncio.sleep(0)
@@ -652,7 +656,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(gateway.pending_confirm)
 
     async def test_late_confirmation_without_a_browser_is_declined(self) -> None:
-        with patch.object(server, "DESKTOP", False):
+        with patched("session", "DESKTOP", False):
             answer = asyncio.create_task(self.gateway.ask_confirm({"action": "click"}))
             await asyncio.sleep(0)
             self.assertIsNone(self.gateway.pending_confirm)
@@ -678,7 +682,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 class CarriedUtteranceTest(unittest.IsolatedAsyncioTestCase):
     async def test_new_sound_keeps_an_utterance_still_being_transcribed(self) -> None:
         """A cough during transcription used to drop the sentence before it."""
-        gateway = server.Gateway()
+        gateway = Gateway()
         await gateway.http.aclose()
         gateway.broadcast = AsyncMock()
         heard: list[int] = []
@@ -714,14 +718,17 @@ class CarriedUtteranceTest(unittest.IsolatedAsyncioTestCase):
 
 
 def test_vocabulary_read_back_is_dropped(monkeypatch) -> None:
-    monkeypatch.setattr(
-        server, "VOCABULARY", "SGLang, vLLM, Slay the Spire 2, Steam, Safari"
+    patch_all(
+        monkeypatch,
+        "session",
+        "VOCABULARY",
+        "SGLang, vLLM, Slay the Spire 2, Steam, Safari",
     )
-    assert server.only_vocabulary("SGLang, vLLM, Slay the Spire 2, Steam, Safari.")
-    assert server.only_vocabulary("SGLang, vLLM.")
-    assert not server.only_vocabulary("SGLang, vLLM, press Enter.")
-    assert not server.only_vocabulary("Open Slay the Spire 2.")
-    assert not server.only_vocabulary("打开 Safari，搜索 SGLang，然后点第一个结果")
+    assert phrases.only_vocabulary("SGLang, vLLM, Slay the Spire 2, Steam, Safari.")
+    assert phrases.only_vocabulary("SGLang, vLLM.")
+    assert not phrases.only_vocabulary("SGLang, vLLM, press Enter.")
+    assert not phrases.only_vocabulary("Open Slay the Spire 2.")
+    assert not phrases.only_vocabulary("打开 Safari，搜索 SGLang，然后点第一个结果")
 
 
 def test_stop_phrases_stop_the_agent() -> None:
@@ -773,7 +780,7 @@ def test_stop_phrases_stop_the_agent() -> None:
         "哎，停一下",
         "No, stop.",
     ):
-        assert server.is_stop(text), text
+        assert phrases.is_stop(text), text
     for text in (
         "听歌",
         "听一下这首歌",
@@ -807,12 +814,12 @@ def test_stop_phrases_stop_the_agent() -> None:
         "停手以后告诉我",
         "No, stop the music",
     ):
-        assert not server.is_stop(text), text
+        assert not phrases.is_stop(text), text
 
 
 class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.gateway = server.Gateway()
+        self.gateway = Gateway()
         await self.gateway.http.aclose()
 
     async def held(self, audio: bytes) -> bytes:
@@ -840,7 +847,7 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
         gateway.task = running = asyncio.create_task(asyncio.sleep(10))
         with (
             patch.object(gateway, "transcribe", transcribe),
-            patch.object(server, "route_request", routed),
+            patch.object(routing, "route_request", routed),
         ):
             for chunk in [loud] * 8 + [silent] * 5 + [loud] + [silent] * 5:
                 await gateway.on_mic(chunk)
@@ -861,7 +868,7 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
         socket.receive.side_effect = [{"type": "websocket.disconnect"}]
         with (
             patch.object(server, "gateway", gateway),
-            patch.object(server, "DESKTOP", False),
+            patched("session", "DESKTOP", False),
             patch.object(server, "local_client", return_value=True),
         ):
             await server.client_socket(socket)
@@ -871,7 +878,7 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_steady_noise_cannot_grow_the_carried_audio(self) -> None:
         self.assertEqual(await self.held(b"\0" * 64), b"\0" * 64)
-        self.assertEqual(await self.held(bytes(server.MAX_CARRIED_BYTES + 2)), b"")
+        self.assertEqual(await self.held(bytes(speech.MAX_CARRIED_BYTES + 2)), b"")
 
     async def test_the_last_client_leaving_drops_its_audio(self) -> None:
         self.gateway.carried = self.gateway.pending_audio = b"old"
@@ -880,7 +887,7 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
         socket.receive.side_effect = [{"type": "websocket.disconnect"}]
         with (
             patch.object(server, "gateway", self.gateway),
-            patch.object(server, "DESKTOP", False),
+            patched("session", "DESKTOP", False),
             patch.object(server, "local_client", return_value=True),
         ):
             await server.client_socket(socket)
@@ -888,8 +895,8 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
 
 
 def test_a_trace_that_cannot_be_written_is_ignored(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(server, "VAD_TRACE", str(tmp_path / "missing" / "vad.log"))
-    server.trace("asr '停'")
+    monkeypatch.setattr(speech, "VAD_TRACE", str(tmp_path / "missing" / "vad.log"))
+    speech.trace("asr '停'")
 
 
 def speech_events(
@@ -900,7 +907,7 @@ def speech_events(
     """What the page is told about speech; with an interrupt, only what follows it."""
 
     async def run() -> list[str]:
-        gateway = server.Gateway()
+        gateway = Gateway()
         await gateway.http.aclose()
         gateway.broadcast = AsyncMock()
         gateway.handle_utterance = AsyncMock()
@@ -918,7 +925,7 @@ def speech_events(
             socket.receive.return_value = {"type": "websocket.disconnect"}
             with (
                 patch.object(server, "gateway", gateway),
-                patch.object(server, "DESKTOP", False),
+                patched("session", "DESKTOP", False),
             ):
                 await server.client_socket(socket)
         else:
