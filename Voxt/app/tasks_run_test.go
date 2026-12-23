@@ -133,6 +133,7 @@ func TestTaskRunRequiresFullScript(t *testing.T) {
 	}{
 		{six, true}, {exact, true}, {six + "echo hidden", false}, {exact + "y", false},
 		{header + "echo \u202eabc", false}, {header + "echo a\u200bb", false}, {header + "echo a\rb", false},
+		{header + "echo before\x1b[2Jafter", false},
 	} {
 		full := filepath.Join(t.TempDir(), "script")
 		if err := os.WriteFile(full, []byte(tc.script), 0700); err != nil {
