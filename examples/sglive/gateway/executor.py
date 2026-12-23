@@ -1505,7 +1505,7 @@ class Executor:
             for number, entry in enumerate(self.table, 1)
         )
         return (
-            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
+            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Actions already done for what the user now says:\n"
             + ("\n".join(history[-12:]) or "none")
         )
 
