@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 import Quartz as Q
@@ -96,7 +96,7 @@ def type_characters(text: str) -> None:
 
 
 async def click(
-    x: float, y: float, double: bool, before_press: Callable[[], None]
+    x: float, y: float, double: bool, before_press: Callable[[], Awaitable[None]]
 ) -> None:
     """Move, hover and press. before_press runs after the hover and may raise to leave the button alone."""
     post(
@@ -107,7 +107,7 @@ async def click(
     # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one. A hover and
     # a held press make the click visible.
     await asyncio.sleep(HOVER_S)
-    before_press()
+    await before_press()
 
     def button(kind: int, count: int) -> None:
         event = Q.CGEventCreateMouseEvent(None, kind, (x, y), Q.kCGMouseButtonLeft)

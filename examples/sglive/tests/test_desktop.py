@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import socket
 import subprocess
 import sys
 from array import array
@@ -13,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import httpx
 
 ORIGINAL_ASYNC_SEND = httpx.AsyncClient.send
+REAL_SLEEP = asyncio.sleep
 import pytest
 from fastapi import WebSocket
 from gateway import executor, server
@@ -1023,7 +1025,7 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
     assert calls == [(200, 200, 700, 400)]
 
     monitor.generation = 4
-    with pytest.raises(PlaywrightError, match="before drag"):
+    with pytest.raises(PlaywrightError, match="interrupted by user"):
         asyncio.run(
             page.act(
                 target,
@@ -1616,7 +1618,8 @@ def quartz_page(monkeypatch: pytest.MonkeyPatch):
     page.check = lambda target, window=True: None
 
     async def sleep(seconds: float) -> None:
-        log.append(seconds)
+        if seconds != macos.READ_STOP_S:
+            log.append(seconds)
 
     names = {
         macos_input.Q.kCGEventMouseMoved: "move",
@@ -1706,12 +1709,75 @@ def test_a_user_who_takes_over_during_the_hover_prevents_the_click(
     page, target, log = quartz_page
 
     async def sleep(seconds: float) -> None:
-        page.monitor.generation += 1
+        page.monitor.generation += "move" in log
 
     monkeypatch.setattr(asyncio, "sleep", sleep)
     with pytest.raises(PlaywrightError, match="User took control"):
         asyncio.run(page.act(target, {"action": "click", "x": 500, "y": 500}))
     assert log == ["move"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "listed,check",
+    [
+        (True, 1),
+        (False, 1),
+        (False, 2),  # before the pointer moves
+        (False, 3),  # after the hover
+        (True, None),  # no stop
+        (False, None),
+    ],
+)
+def test_a_stop_that_arrives_during_the_last_check_prevents_the_click(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, listed: bool, check: int | None
+) -> None:
+    """The checks block the event loop, so the gateway has not read the stop when they end."""
+    page, target, log = quartz_page
+    monkeypatch.setattr(asyncio, "sleep", REAL_SLEEP)
+    page.pointer_bar, checks = None, []
+
+    def press(*args) -> bool:
+        if listed:
+            log.append("down")
+        return listed
+
+    monkeypatch.setattr(ax, "press_control", press)
+
+    async def run() -> None:
+        loop, stopped = asyncio.get_running_loop(), asyncio.Event()
+        gateway, client = socket.socketpair()
+        gateway.setblocking(False)
+
+        def hit(target, action) -> None:
+            checks.append(action)
+            if len(checks) == check:
+                client.send(b"stop")
+
+        async def read() -> None:
+            await loop.sock_recv(gateway, 4)
+            stopped.set()
+
+        page.hit = hit
+        reading = asyncio.create_task(read())
+        await REAL_SLEEP(0)
+        click = {"action": "click", "x": 500, "y": 500}
+        try:
+            await page.act(
+                target, click, Mock(), stopped=stopped, expected_hits=(None,)
+            )
+        finally:
+            reading.cancel()
+            gateway.close()
+            client.close()
+
+    if check is None:
+        asyncio.run(run())
+        assert "down" in log
+    else:
+        with pytest.raises(PlaywrightError, match="Action interrupted"):
+            asyncio.run(run())
+        assert "down" not in log
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
@@ -1725,7 +1791,8 @@ def test_speech_during_hover_prevents_click(
         may_act.set()
 
         async def sleep(seconds: float) -> None:
-            may_act.clear()
+            if "move" in log:
+                may_act.clear()
 
         monkeypatch.setattr(asyncio, "sleep", sleep)
         with pytest.raises(PlaywrightError, match="Action interrupted"):

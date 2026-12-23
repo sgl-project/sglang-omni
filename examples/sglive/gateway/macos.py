@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -58,6 +58,8 @@ CHROMIUM_PREFIXES = (
 )
 # Chromium builds a page's accessibility tree about 2 s after it is asked.
 PAGE_WAIT_S = 3
+# Long enough for the gateway to read a stop that is already in its socket.
+READ_STOP_S = 0.001
 
 
 @dataclass(frozen=True)
@@ -433,7 +435,7 @@ class DesktopPage:
         action: dict,
         control: ax.Control,
         double: bool,
-        still_ours: Callable[[], None],
+        still_ours: Callable[[], Awaitable[None]],
     ) -> bool:
         """Press a listed control, reading its place once more when it moved since the screenshot."""
         try:
@@ -452,7 +454,7 @@ class DesktopPage:
             ]
             if not same:
                 raise
-        still_ours()
+        await still_ours()
         left, top, right, bottom = same[0]["rect"]
         width, height = target.size
         action.update(
@@ -555,7 +557,7 @@ class DesktopPage:
     ) -> dict[str, str | tuple[float, float] | None] | None:
         kind = action["action"]
 
-        def still_ours() -> None:
+        async def still_ours() -> None:
             if (
                 kind in ("click", "double_click")
                 and target.generation != self.monitor.generation
@@ -574,13 +576,17 @@ class DesktopPage:
                 hits = tuple(self.hit(target, entry) for entry in hit_actions)
                 if not self.same_hits(target, expected_hits, hits):
                     raise PlaywrightError("Action target changed before dispatch")
-            if (stopped is not None and stopped.is_set()) or (
-                may_act is not None and not may_act.is_set()
+            # The checks above block the event loop. A stop that came in meanwhile is unread until the loop runs.
+            await asyncio.sleep(READ_STOP_S)
+            if (
+                target.generation != self.monitor.generation
+                or (stopped is not None and stopped.is_set())
+                or (may_act is not None and not may_act.is_set())
             ):
                 raise PlaywrightError("Action interrupted by user input")
 
         async with self.pointer_guard(target, action):
-            still_ours()
+            await still_ours()
             if kind == "open_app":
                 await open_app(action["name"])
                 await asyncio.sleep(SETTLE_S)
@@ -601,7 +607,7 @@ class DesktopPage:
                 ):
                     if target.generation != self.monitor.generation:
                         raise PlaywrightError("User took control before click")
-                    still_ours()
+                    await still_ours()
                     await click(
                         *target.point(action["x"], action["y"]), double, still_ours
                     )
@@ -615,10 +621,7 @@ class DesktopPage:
             elif kind == "drag":
                 start_x, start_y = target.point(action["x"], action["y"])
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
-                if target.generation != self.monitor.generation:
-                    raise PlaywrightError("User took control before drag")
-                else:
-                    drag(start_x, start_y, end_x, end_y)
+                drag(start_x, start_y, end_x, end_y)
                 await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":
