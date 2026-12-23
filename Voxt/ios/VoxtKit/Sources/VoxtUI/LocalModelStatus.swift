@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxtDesign
 import VoxtKit
 
 /// Where the local models are on their way to the first recording: a bar when the share done is known, the system's
@@ -37,28 +38,29 @@ struct LocalModelsSection: View {
         if LocalEngines.available {
             let readiness = model.localReadiness
             Section {
-                LocalSetupCard(model: model, offersCleanup: true)
-                LocalStageRow(readiness: readiness)
-                LabeledContent(L("Recognition: Qwen3-ASR 0.6B"), value: LocalModelStatus.describe(readiness.asr))
-                    .accessibilityIdentifier("speech.localASR")
-                LabeledContent(L("Cleanup: %@", model.settings.speech.localCleanupModel.name), value: LocalModelStatus.describe(readiness.cleanup))
-                    .accessibilityIdentifier("speech.local4B")
                 Picker(L("Cleanup"), selection: Binding(get: { model.settings.speech.localCleanup ? model.settings.speech.localCleanupModel : nil },
                                                         set: choose)) {
                     Text(L("Recognition only")).tag(LocalCleanupChoice?.none)
                     ForEach(LocalCleanupChoice.allCases, id: \.self) { Text(verbatim: $0.name).tag(LocalCleanupChoice?.some($0)) }
                 }
                 .accessibilityIdentifier("speech.localCleanup")
+                LocalSetupCard(model: model, offersCleanup: true)
+                LocalStageRow(readiness: readiness)
+                LabeledContent(L("Recognition: Qwen3-ASR 0.6B"), value: LocalModelStatus.describe(readiness.asr))
+                    .accessibilityIdentifier("speech.localASR")
+                LabeledContent(L("Cleanup: %@", model.settings.speech.localCleanupModel.name), value: LocalModelStatus.describe(readiness.cleanup))
+                    .accessibilityIdentifier("speech.local4B")
                 if let action = LocalModelStatus.action(readiness) {
                     Button(action) { model.retryLocalModels() }
                         .accessibilityIdentifier("speech.localRetry")
                 }
             } header: {
-                Text(L("Voxt's models on this iPhone (experimental)")).textCase(nil)
+                VoxtSectionHeader(L("Voxt's models on this iPhone (experimental)")).textCase(nil)
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L("Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory."))
-                    if let advice = LocalModelStatus.advice(readiness) { Text(advice) }
+                    // the card above says what to do while it is shown
+                    if model.cleanupOffer == nil, model.localSetup == nil, let advice = LocalModelStatus.advice(readiness) { Text(advice) }
                 }
             }
         }

@@ -3569,6 +3569,19 @@ public final class AppModel: ObservableObject {
         return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// The model that turns the recognised text into the result. On-device dictation sends nothing to the chosen
+    /// language model (LocalSwitchCore), so it is not named there.
+    func pipelineLanguageName(_ feature: Feature) -> String {
+        if feature == .transcribe {
+            if !settings.transcribe.cleanup { return L("Raw") }
+            if settings.speech.engine == .local {
+                return settings.speech.localCleanup ? settings.speech.localCleanupModel.name : L("Raw")
+            }
+        }
+        let id = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return id.isEmpty ? llmDisplayName : id
+    }
+
     /// Short display label for the currently selected speech recognition engine.
     var speechDisplayName: String {
         switch settings.speech.engine {
