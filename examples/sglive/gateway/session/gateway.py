@@ -1,0 +1,284 @@
+"""One session: its clients, its task and its memory."""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import json
+import time
+from pathlib import Path
+
+import httpx
+from fastapi import WebSocket
+from gateway.bar.state import BarProcess
+from gateway.browser_sender import BrowserSender
+from gateway.config import settings
+from gateway.executor.executor import Executor, ScreenPrefill
+from gateway.executor.options import DESKTOP, MACOS
+from gateway.session.bar_control import BarControl
+from gateway.session.front import REQUEST_ID, Front
+from gateway.session.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
+from gateway.session.memory import EventKind, SessionMemory
+from gateway.session.options import ROOT
+from gateway.session.questions import Questions
+from gateway.session.routing import Routing
+from gateway.session.speech import NOISE_WINDOW_CHUNKS, Speech
+
+# A gateway inside a signed app must write outside the app: a new file in there breaks the signature.
+SESSION_LOG = (
+    Path(settings.session_log_dir or ROOT / "results" / "sessions")
+    / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+)
+if not DESKTOP:
+    SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
+# The session memory keeps this many of the newest events word for word, and at most this many characters in all.
+MEMORY_RECENT_EVENTS = 16
+MEMORY_BUDGET_CHARACTERS = 2000
+
+
+class Gateway(Speech, Routing, Questions, BarControl, Front):
+    def __init__(self) -> None:
+        self.clients: set[WebSocket] = set()
+        self.without_frames: set[WebSocket] = set()
+        self.browser_senders: dict[WebSocket, BrowserSender] = {}
+        self.desktop_connected = False
+        self.desktop_ending = False
+        self.mic_active = False
+        self.mic_pending = False
+        self.native_controls_active = False
+        self.composing = False
+        self.composing_clients: set[WebSocket] = set()
+        # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
+        self.bar: BarProcess | None = None
+        self.bar_cleanup: asyncio.Task | None = None
+        self.tabs = None
+        self.task: asyncio.Task | None = None
+        self.task_text: str | None = None
+        self.pending: asyncio.Task | None = None
+        self.pending_text: str | None = None
+        self.pending_request: str | None = None
+        # The audio of the utterance self.pending handles, and that of one cut off before it started a task.
+        self.pending_audio = b""
+        self.carried = b""
+        self.carried_bytes = 0
+        self.screen: ScreenPrefill | None = None
+        self.screen_task: asyncio.Task | None = None
+        self.input_target = self.input_focus = None
+        self.confirmation_id = 0
+        self.client_process_id: int | None = None
+        self.fast_action_id = 0
+        self.executor: Executor | None = None
+        self.pending_confirm: asyncio.Future | None = None
+        self.pending_question: asyncio.Future[str] | None = None
+        self.question_replying: asyncio.Future[str] | None = None
+        self.question_id = 0
+        self.question_owner: tuple[Executor, asyncio.Task] | None = None
+        self.speech_question_id: int | None = None
+        self.front = None
+        self.front_task = None
+        self.front_response_id: str | None = None
+        self.cancelled_response_ids: dict[str, None] = {}
+        self.cancel_pending = False
+        self.front_seq = 0
+        self.mic_ms = 0.0
+        self.http = httpx.AsyncClient(timeout=60)
+        self.speech: list[bytes] = []
+        self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)
+        self.silence_s = 0.0
+        # note (Haoling Pu): cleared by a pause, and when an utterance that fills the window is cut off, so that the user's own words do not count as noise for the next ones. After a shorter one, such as a spoken stop, the levels are mostly the room's and must keep the talkers out.
+        self.chunk_rms_levels: collections.deque[float] = collections.deque(
+            maxlen=NOISE_WINDOW_CHUNKS
+        )
+        self.quiet_s = 0.0
+        self.speech_end: float | None = None
+        # What was said and done so far, in words: the memory every new request starts from.
+        self.memory = SessionMemory(
+            recent_events=MEMORY_RECENT_EVENTS,
+            budget_characters=MEMORY_BUDGET_CHARACTERS,
+        )
+        # Dictation mode: every utterance is typed as it was said, with no model in the way.
+        self.dictating = False
+        self.ready_models: tuple[str, ...] = ()
+        self.utterance_final: asyncio.Event | None = None
+        self.last_action_t: float | None = None
+        self.samples: dict[str, list[float]] = {
+            "speech_end_to_first_action_ms": [],
+            "action_interval_ms": [],
+            "interrupt_to_stop_ms": [],
+            "asr_ms": [],
+            "route_ms": [],
+            "model_ms": [],
+            "prompt_tokens": [],
+            "cached_tokens": [],
+            "context_characters": [],
+        }
+        self.listen_ahead = ListenAhead(self) if LISTEN_AHEAD else None
+        self.partials = AsrPartials(self, self.listen_ahead) if LISTEN_AHEAD else None
+
+    async def broadcast(self, event: dict) -> None:
+        request_id = REQUEST_ID.get()
+        # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
+        if request_id is not None and event["type"] != "stopped":
+            event = {"request": request_id, **event}
+        if MACOS and self.bar and not self.bar_is_available():
+            if self.bar_cleanup is None:
+                self.bar_cleanup = asyncio.create_task(self.close_bar())
+            if self.native_controls_active:
+                self.native_controls_active = False
+                await self.broadcast(
+                    {
+                        "type": "session_state",
+                        "connected": True,
+                        "native_controls": False,
+                    }
+                )
+        text = json.dumps(event, ensure_ascii=False, default=str)
+        if event["type"] != "frame" and not DESKTOP:
+            # Every session leaves a record, so a bad run can be diagnosed afterwards.
+            with open(SESSION_LOG, "a", encoding="utf-8") as log:
+                log.write(f"{time.time():.3f} {text}\n")
+        if self.bar and event["type"] not in ("frame", "front_audio"):
+            self.bar.send(event)
+        blocked: list[asyncio.Event] = []
+        for client in list(self.clients):
+            if event["type"] == "frame" and client in self.without_frames:
+                continue
+            sender = self.browser_senders.get(client)
+            if sender is not None:
+                writable = sender.enqueue(event["type"], text)
+                if writable is not None:
+                    blocked.append(writable)
+                else:
+                    pass
+                continue
+            try:
+                await client.send_text(text)
+            except Exception:
+                self.clients.discard(client)
+                self.without_frames.discard(client)
+        # Note (Sh-Gao): queue the event for every browser before yielding so concurrent broadcasts keep the same order.
+        for writable in blocked:
+            await writable.wait()
+
+    def record(self, name: str, value: float) -> None:
+        self.samples[name].append(value)
+
+    def summary(self) -> dict:
+        def stats(values: list[float]) -> dict | None:
+            if not values:
+                return None
+            ordered = sorted(values)
+            middle = len(ordered) // 2
+            median = (
+                ordered[middle]
+                if len(ordered) % 2
+                else (ordered[middle - 1] + ordered[middle]) / 2
+            )
+            return {
+                "n": len(values),
+                "p50": round(median, 1),
+                "p90": round(
+                    ordered[min(len(ordered) - 1, int(0.9 * len(ordered)))], 1
+                ),
+            }
+
+        return {name: stats(values) for name, values in self.samples.items()}
+
+    async def on_executor_event(self, event: dict) -> None:
+        if event["type"] == "action":
+            now = time.perf_counter()
+            if self.speech_end is not None:
+                self.record(
+                    "speech_end_to_first_action_ms", (now - self.speech_end) * 1000
+                )
+                self.speech_end = None
+            if self.last_action_t is not None:
+                self.record("action_interval_ms", (now - self.last_action_t) * 1000)
+            self.last_action_t = now
+            self.record("model_ms", event["model_ms"])
+            if event["prompt_tokens"]:
+                self.record("prompt_tokens", event["prompt_tokens"])
+            if event.get("cached_tokens") is not None:
+                self.record("cached_tokens", event["cached_tokens"])
+            description = " ".join(
+                str(value)
+                for name, value in event["action"].items()
+                if name not in ("x", "y", "to_x", "to_y")
+            )
+            if event.get("status") == "failed":
+                description = f"FAILED: {event.get('message', '')}: {description}"
+            self.memory.record(EventKind.ACTION, description[:200])
+            event = {**event, "summary": self.summary()}
+        elif event["type"] == "assistant_message":
+            self.memory.record(EventKind.DIALOGUE, f"Assistant: {event['text']}")
+        elif event["type"] == "done":
+            kind = (
+                EventKind.INTERRUPTION
+                if event.get("status") in ("failed", "stuck")
+                else EventKind.RESULT
+            )
+            self.memory.record(kind, event["answer"][:200])
+        if event["type"] != "frame":
+            await self.broadcast(event)
+
+    async def stop(self, reason: str, since: float | None = None) -> None:
+        """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
+        started = time.perf_counter()
+        self.cancel_question()
+        stopped_dictation = self.dictating and reason != "superseded"
+        if reason == "superseded":
+            pending = None
+        else:
+            self.dictating = False
+            pending, self.pending = self.pending, None
+            self.pending_text = None
+            self.utterance_final = None
+            self.carried = self.pending_audio = b""
+            self.close_screen()
+            self.drop_speech()
+            self.preroll.clear()
+            self.silence_s = 0.0
+            if self.listen_ahead:
+                self.listen_ahead.reset()
+        if self.executor:
+            self.executor.stopped.set()
+        if self.pending_confirm and not self.pending_confirm.done():
+            self.pending_confirm.set_result(False)
+        active = self.task
+        self.task = self.task_text = None
+        self.last_action_t = None
+        # A spoken stop is itself the pending request.
+        interrupted = [
+            task
+            for task in (pending, active)
+            if task and not task.done() and task is not asyncio.current_task()
+        ]
+        for task in interrupted:
+            task.cancel()
+        await asyncio.gather(*interrupted, return_exceptions=True)
+        # A follow-up request may be about the page that is still opening.
+        if reason != "superseded" and self.executor and not DESKTOP:
+            await self.executor.stop_loading()
+        if active in interrupted:
+            self.record(
+                "interrupt_to_stop_ms",
+                (time.perf_counter() - (since or started)) * 1000,
+            )
+            self.memory.record(EventKind.INTERRUPTION, reason)
+        if stopped_dictation and not self.dictating:
+            await self.broadcast({"type": "dictation", "on": False})
+        if self.front:
+            if self.front_response_id is None:
+                self.cancel_pending = reason != "superseded"
+            else:
+                self.remember_cancelled_response(self.front_response_id)
+                self.cancel_pending = False
+            await self.front_send({"type": "response.cancel"})
+        await self.broadcast(
+            {
+                "type": "stopped",
+                "reason": reason,
+                "gateway_ms": round((time.perf_counter() - started) * 1000, 2),
+                "summary": self.summary(),
+            }
+        )

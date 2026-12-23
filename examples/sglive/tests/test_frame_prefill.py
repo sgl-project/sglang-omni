@@ -9,8 +9,13 @@ from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-from gateway import executor
-from gateway.executor import Executor, FramePrefill, Tabs, line_body
+from gateway.executor import browser, executor
+from gateway.executor import prefill as executor_prefill
+from gateway.executor import requests as executor_requests
+from gateway.executor.executor import Executor
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.requests import line_body
+from gateway.executor.tabs import Tabs
 from PIL import Image
 
 
@@ -21,7 +26,7 @@ def jpeg(shade: int) -> bytes:
 
 
 def body(shade: int) -> dict:
-    return line_body("test", executor.data_url(jpeg(shade)), "text")
+    return line_body("test", executor_requests.data_url(jpeg(shade)), "text")
 
 
 def reply(text: str) -> httpx.Response:
@@ -76,7 +81,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         )
         agent.may_act.set()
         with (
-            patch.object(executor, "PREFILL", prefill),
+            patch.object(browser, "PREFILL", prefill),
             patch.dict("os.environ", {"EXECUTOR_API_KEY": "key"}),
             patch.object(
                 executor.httpx,
@@ -115,7 +120,9 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(warm), 2)
         for before, after in zip(warm, steps[1:]):
             self.assertEqual(after["reasoning_effort"], "low")
-            self.assertEqual(after["max_tokens"], 300 + executor.REASONING_TOKENS)
+            self.assertEqual(
+                after["max_tokens"], 300 + executor_requests.REASONING_TOKENS
+            )
             self.assertEqual({**before, "max_tokens": after["max_tokens"]}, after)
         self.assertEqual([metric.prefilled for metric in metrics], [False, True])
 
@@ -132,7 +139,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([metric.prefilled for metric in metrics], [False, False])
 
     async def test_busy_server_gets_no_prefill(self) -> None:
-        for count in executor.LOAD_COUNTS:
+        for count in executor_prefill.LOAD_COUNTS:
             with self.subTest(count):
                 # The second rank is the busy one.
                 loads = httpx.Response(200, json={"loads": [{count: 0}, {count: 1}]})

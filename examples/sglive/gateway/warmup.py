@@ -12,9 +12,12 @@ from contextlib import suppress
 from urllib.parse import urlsplit
 
 import httpx
-from gateway.executor import VIEWPORT, Executor, FramePrefill, Tabs
-from gateway.listen_ahead import never, no_events
+from gateway.executor.executor import Executor
+from gateway.executor.options import VIEWPORT
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.tabs import Tabs
 from gateway.router import route_request
+from gateway.session.listen_ahead import never, no_events
 from PIL import Image
 
 # Note (Jiaxin Deng): a hybrid model's cache keeps a state only where two prompts part, so the two of a pair part right after what every request shares: the router's at the session, the executor's at the screenshot.

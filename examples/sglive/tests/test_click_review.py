@@ -8,8 +8,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
-from gateway import executor
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser, executor
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
 from PIL import Image
 
 
@@ -97,7 +98,7 @@ def test_hold_only_a_repeated_prefix(
             ] == expected
             assert len(agent.metrics) == len(expected)
 
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
     monkeypatch.setattr(executor, "REVIEW_REPEAT", enabled)
     asyncio.run(run())
     if trailer:
@@ -214,7 +215,7 @@ def test_review_replaces_the_old_stream_once(
             ) == int(decision not in ("navigated", "disabled"))
 
     monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
     asyncio.run(run())
 
 
@@ -446,7 +447,7 @@ def test_repeat_review_reports_proposed_clicks_in_pixels_for_deepseek(
                 assert await agent.run("click target") == "checked"
             assert page.mouse.click.await_count == 1
 
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
     monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
     asyncio.run(run())
     review_text = bodies[-1]["messages"][-1]["content"][-1]["text"]

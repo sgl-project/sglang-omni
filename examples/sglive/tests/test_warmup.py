@@ -14,7 +14,12 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
 import pytest
-from gateway import executor, server
+from gateway import server
+from gateway.executor import executor, options
+from gateway.session import gateway as session_gateway
+from gateway.session import routing, speech
+from gateway.session.gateway import Gateway
+from patching import patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -79,14 +84,14 @@ class ModelServer:
 
 async def make_gateway(
     monkeypatch: pytest.MonkeyPatch, models: ModelServer, url: str = LOCAL
-) -> server.Gateway:
-    gateway = server.Gateway()
+) -> Gateway:
+    gateway = Gateway()
     await gateway.http.aclose()
     gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(models.respond))
     gateway.broadcast = AsyncMock()
     monkeypatch.setattr(server, "gateway", gateway)
     for name in ("EXECUTOR_URL", "VISION_URL", "ASR_URL"):
-        monkeypatch.setattr(server, name, url)
+        patch_all(monkeypatch, "session", name, url)
     return gateway
 
 
@@ -156,11 +161,11 @@ def test_the_first_request_finds_its_prompts_cached_and_an_untouched_page(
             assert (len(models.routes), len(models.steps)) == (2, 2)
             upload = models.recordings[0]
             with wave.open(io.BytesIO(upload[upload.index(b"RIFF") :])) as wav:
-                assert wav.getnframes() == wav.getframerate() == server.MIC_RATE
+                assert wav.getnframes() == wav.getframerate() == speech.MIC_RATE
 
             models.step = "done ok\n"
             monkeypatch.setattr(
-                server, "route_request", AsyncMock(return_value={"action": "look"})
+                routing, "route_request", AsyncMock(return_value={"action": "look"})
             )
             gateway.start_text("Click the button", 0.0)
             await until(lambda: len(models.steps) == 3)
@@ -172,7 +177,7 @@ def test_the_first_request_finds_its_prompts_cached_and_an_untouched_page(
         assert first["messages"][0] == second["messages"][0] == user["messages"][0]
         assert image(first) != image(second)
         assert {Image.open(io.BytesIO(image(body))).size for body in models.steps} == {
-            tuple(executor.VIEWPORT.values())
+            tuple(options.VIEWPORT.values())
         }
 
     asyncio.run(run())
@@ -236,7 +241,7 @@ def test_the_warm_up_ends_before_listening_ahead_sends_a_partial(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
 ) -> None:
     """The partial transcripts and drafts competed with the warm-up until the user stopped talking."""
-    monkeypatch.setattr(server, "LISTEN_AHEAD", True)
+    patch_all(monkeypatch, "session", "LISTEN_AHEAD", True)
 
     async def run() -> None:
         models = ModelServer()
@@ -289,7 +294,7 @@ def test_an_unreachable_model_server_is_only_reported(
         models = ModelServer()
         models.unreachable_host = unreachable_host
         gateway = await make_gateway(monkeypatch, models)
-        monkeypatch.setattr(server, "VISION_URL", vision_url)
+        patch_all(monkeypatch, "session", "VISION_URL", vision_url)
         async with server.lifespan(server.app):
             assert "ConnectError" in await warm_up_line(capsys)
             assert (len(models.routes), len(models.steps)) == (routes, steps)
@@ -305,7 +310,7 @@ def test_a_reply_that_cannot_be_read_does_not_end_the_warm_up(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
 ) -> None:
     """A malformed routing call left the executor cold, and prose in tools style left its second prompt unsent."""
-    monkeypatch.setattr(executor, "STYLE", "tools")
+    patch_all(monkeypatch, "executor", "STYLE", "tools")
 
     async def run() -> None:
         models = ModelServer()
@@ -351,7 +356,7 @@ def test_only_an_idle_server_of_ones_own_is_warmed(
 ) -> None:
     claude = MagicMock()
     monkeypatch.setattr(executor.anthropic, "AsyncAnthropic", claude)
-    monkeypatch.setattr(server, "VISION_MODEL", vision_model)
+    patch_all(monkeypatch, "session", "VISION_MODEL", vision_model)
 
     async def run() -> None:
         models = ModelServer(loads)
@@ -370,9 +375,9 @@ def test_the_users_desktop_is_not_read_before_a_client_connects(
 ) -> None:
     """The README tells users to close private windows before they connect, not before they start the gateway."""
     desktop = MagicMock()
-    for module in (server, executor):
-        monkeypatch.setattr(module, "DESKTOP", True)
-        monkeypatch.setattr(module, "MACOS", False)
+    for module in ("session", "executor"):
+        patch_all(monkeypatch, module, "DESKTOP", True)
+        patch_all(monkeypatch, module, "MACOS", False)
     monkeypatch.setattr(server, "STATUS_BAR", False)
     monkeypatch.setattr(server, "DesktopPage", lambda: desktop, raising=False)
     monkeypatch.setattr(server, "on_physical_input", lambda notify: (), raising=False)
@@ -417,9 +422,9 @@ def test_models_ready_is_sent_after_warm_up_and_replayed_on_late_connect(
     page: AsyncMock,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
-    monkeypatch.setattr(server, "FRONT_WS", "")
-    monkeypatch.setattr(server, "DESKTOP", False)
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+    patch_all(monkeypatch, "session", "FRONT_WS", "")
+    patch_all(monkeypatch, "session", "DESKTOP", False)
     asr_started = asyncio.Event()
     router_started = asyncio.Event()
     release_asr = asyncio.Event()
@@ -437,12 +442,12 @@ def test_models_ready_is_sent_after_warm_up_and_replayed_on_late_connect(
 
     async def run() -> None:
         models = GatedModelServer()
-        gateway = server.Gateway()
+        gateway = Gateway()
         await gateway.http.aclose()
         gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(models.respond))
         monkeypatch.setattr(server, "gateway", gateway)
         for name in ("EXECUTOR_URL", "VISION_URL", "ASR_URL"):
-            monkeypatch.setattr(server, name, LOCAL)
+            patch_all(monkeypatch, "session", name, LOCAL)
 
         early_events: list[dict] = []
         late_events: list[dict] = []
@@ -529,9 +534,9 @@ def test_user_request_while_loading_does_not_claim_unanswered_models_ready(
     case: str,
     expected: tuple[str, ...],
 ) -> None:
-    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
-    monkeypatch.setattr(server, "FRONT_WS", "")
-    monkeypatch.setattr(server, "DESKTOP", False)
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+    patch_all(monkeypatch, "session", "FRONT_WS", "")
+    patch_all(monkeypatch, "session", "DESKTOP", False)
     executor_started = asyncio.Event()
     asr_answered = asyncio.Event()
 
@@ -560,12 +565,12 @@ def test_user_request_while_loading_does_not_claim_unanswered_models_ready(
         models = LoadingModelServer()
         if case in ("asr_down", "asr_answered"):
             models.is_stuck = True
-        gateway = server.Gateway()
+        gateway = Gateway()
         await gateway.http.aclose()
         gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(models.respond))
         monkeypatch.setattr(server, "gateway", gateway)
         for name in ("EXECUTOR_URL", "VISION_URL", "ASR_URL"):
-            monkeypatch.setattr(server, name, LOCAL)
+            patch_all(monkeypatch, "session", name, LOCAL)
 
         early_events: list[dict] = []
         early_disconnect = asyncio.Event()
@@ -637,7 +642,7 @@ def test_models_ready_reports_only_models_that_answered(
     expected: tuple[str, ...],
 ) -> None:
     if case == "unreadable_200":
-        monkeypatch.setattr(executor, "STYLE", "tools")
+        patch_all(monkeypatch, "executor", "STYLE", "tools")
 
     class ConfigurableModelServer(ModelServer):
         async def respond(self, request: httpx.Request) -> httpx.Response:
@@ -668,7 +673,7 @@ def test_models_ready_reports_only_models_that_answered(
             models.step = "There is nothing to do."
         gateway = await make_gateway(monkeypatch, models, url)
         if case in ("router_down", "executor_down"):
-            monkeypatch.setattr(server, "VISION_URL", OTHER)
+            patch_all(monkeypatch, "session", "VISION_URL", OTHER)
         async with server.lifespan(server.app):
             await warm_up_line(capsys)
             assert gateway.ready_models == expected
@@ -720,22 +725,22 @@ def test_models_ready_replayed_after_ready_on_desktop_late_connect(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     desktop = MagicMock()
-    for module in (server, executor):
-        monkeypatch.setattr(module, "DESKTOP", True)
-        monkeypatch.setattr(module, "MACOS", False)
+    for module in ("session", "executor"):
+        patch_all(monkeypatch, module, "DESKTOP", True)
+        patch_all(monkeypatch, module, "MACOS", False)
     monkeypatch.setattr(server, "STATUS_BAR", False)
-    monkeypatch.setattr(server, "FRONT_WS", "")
+    patch_all(monkeypatch, "session", "FRONT_WS", "")
     monkeypatch.setattr(server, "DesktopPage", lambda: desktop, raising=False)
     monkeypatch.setattr(server, "on_physical_input", lambda notify: (), raising=False)
 
     async def run() -> None:
         models = ModelServer()
-        gateway = server.Gateway()
+        gateway = Gateway()
         await gateway.http.aclose()
         gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(models.respond))
         monkeypatch.setattr(server, "gateway", gateway)
         for name in ("EXECUTOR_URL", "VISION_URL", "ASR_URL"):
-            monkeypatch.setattr(server, name, LOCAL)
+            patch_all(monkeypatch, "session", name, LOCAL)
 
         events: list[dict] = []
         disconnect = asyncio.Event()
@@ -768,9 +773,9 @@ def test_late_connect_does_not_miss_model_ready_during_handshake(
     page: AsyncMock,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
-    monkeypatch.setattr(server, "FRONT_WS", "")
-    monkeypatch.setattr(server, "DESKTOP", False)
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+    patch_all(monkeypatch, "session", "FRONT_WS", "")
+    patch_all(monkeypatch, "session", "DESKTOP", False)
     release_models = asyncio.Event()
     handshake_paused = asyncio.Event()
     resume_handshake = asyncio.Event()
@@ -785,12 +790,12 @@ def test_late_connect_does_not_miss_model_ready_during_handshake(
 
     async def run() -> None:
         models = GatedAfterAsr()
-        gateway = server.Gateway()
+        gateway = Gateway()
         await gateway.http.aclose()
         gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(models.respond))
         monkeypatch.setattr(server, "gateway", gateway)
         for name in ("EXECUTOR_URL", "VISION_URL", "ASR_URL"):
-            monkeypatch.setattr(server, name, LOCAL)
+            patch_all(monkeypatch, "session", name, LOCAL)
 
         events: list[dict] = []
         disconnect = asyncio.Event()

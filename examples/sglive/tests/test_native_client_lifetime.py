@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from gateway import native_client, server
 from gateway.native_client import NativeDesktopClient
+from gateway.session import bar_control
+from gateway.session.gateway import Gateway
+from patching import patch_all
 from websockets.exceptions import ConnectionClosedError
 from websockets.frames import Close
 
@@ -308,7 +311,7 @@ def test_native_session_rejects_inaudible_realtime_audio_before_startup(
 ) -> None:
     """Native sessions must reject realtime replies they cannot play."""
     monkeypatch.setattr(server, "NATIVE_CLIENT", True)
-    monkeypatch.setattr(server, "FRONT_WS", "ws://127.0.0.1:28904/realtime")
+    patch_all(monkeypatch, "session", "FRONT_WS", "ws://127.0.0.1:28904/realtime")
     monkeypatch.setattr(server, "gateway", None)
 
     async def start() -> None:
@@ -336,8 +339,8 @@ def test_bar_stdout_eof_alone_ends_starting_or_active_native_capture(
             spawned.set()
             return microphone
 
-        monkeypatch.setattr(server, "DESKTOP", True)
-        monkeypatch.setattr(server, "MACOS", True)
+        patch_all(monkeypatch, "session", "DESKTOP", True)
+        patch_all(monkeypatch, "session", "MACOS", True)
         monkeypatch.setattr(native_client, "connect", AsyncMock(return_value=socket))
         monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
         read_descriptor, write_descriptor = os.pipe()
@@ -347,8 +350,8 @@ def test_bar_stdout_eof_alone_ends_starting_or_active_native_capture(
             poll=Mock(return_value=None),
             wait=Mock(return_value=0),
         )
-        monkeypatch.setattr(server.subprocess, "Popen", Mock(return_value=process))
-        gateway = server.Gateway()
+        monkeypatch.setattr(bar_control.subprocess, "Popen", Mock(return_value=process))
+        gateway = Gateway()
         destination = Mock(send_text=AsyncMock(side_effect=socket.incoming.put_nowait))
         gateway.clients.add(destination)
         gateway.start_bar()
@@ -408,8 +411,8 @@ def test_stale_bar_exit_cannot_close_replacement_or_notify_twice(
     """An old reader can finish after a new session has installed its own bar."""
 
     async def run() -> None:
-        monkeypatch.setattr(server, "DESKTOP", True)
-        gateway = server.Gateway()
+        patch_all(monkeypatch, "session", "DESKTOP", True)
+        gateway = Gateway()
         destination = Mock(send_text=AsyncMock())
         gateway.clients.add(destination)
         old_process = Mock()

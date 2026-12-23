@@ -20,7 +20,15 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import httpx
 import pytest
 from gateway import server
-from gateway.bar import (
+from gateway.bar.image import (
+    BarFonts,
+    draw_base,
+    draw_wave,
+    drawable,
+    fit,
+    wrapped_lines,
+)
+from gateway.bar.state import (
     BAR_HEIGHT,
     CARD_HEIGHT,
     CIRCLE,
@@ -39,15 +47,9 @@ from gateway.bar import (
     read_views,
     wave_heights,
 )
-from gateway.bar_image import (
-    BarFonts,
-    draw_base,
-    draw_wave,
-    drawable,
-    fit,
-    wrapped_lines,
-)
-from gateway.server import Gateway
+from gateway.session import bar_control, options
+from gateway.session.gateway import Gateway
+from patching import patch_all
 from PIL import ImageChops, ImageDraw, ImageFont
 
 LOOK = {"type": "task", "text": "send the mail", "route": "look"}
@@ -576,7 +578,7 @@ def test_windows_dynamic_bitmap_resize_releases_each_selected_gdi_object(
         raising=False,
     )
     specification = importlib.util.spec_from_file_location(
-        "windows_bar_under_test", Path(server.__file__).with_name("bar_windows.py")
+        "windows_bar_under_test", Path(server.__file__).parent / "bar" / "windows.py"
     )
     windows = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(windows)
@@ -691,7 +693,7 @@ def test_the_gateway_tells_the_bar_everything_but_frames_and_audio(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Desktop mode keeps no session log, so this case writes no file.
-    monkeypatch.setattr(server, "DESKTOP", True)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
     pipe = Pipe()
     gateway = Gateway()
     gateway.bar = BarProcess(Mock(stdin=pipe))
@@ -795,7 +797,7 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
     start_bar = Mock(return_value=process)
     monkeypatch.setattr(subprocess, "Popen", start_bar)
     monkeypatch.setattr(server, "gateway", gateway)
-    monkeypatch.setattr(server, "DESKTOP", False)
+    patch_all(monkeypatch, "session", "DESKTOP", False)
     monkeypatch.setattr(server, "HEADED", is_headed)
     monkeypatch.setattr(server, "STATUS_BAR", is_enabled)
     monkeypatch.setattr(server, "BAR_PACKAGES", packages)
@@ -813,9 +815,9 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
     assert gateway.bar is None
     if is_started:
         start_bar.assert_called_once_with(
-            [sys.executable, "-m", server.BAR_MODULE],
+            [sys.executable, "-m", bar_control.BAR_MODULE],
             stdin=subprocess.PIPE,
-            cwd=server.ROOT,
+            cwd=options.ROOT,
         )
         process.wait.assert_called_once()
     else:
