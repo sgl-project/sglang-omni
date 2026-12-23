@@ -10,8 +10,13 @@ from unittest.mock import patch
 import anthropic
 import httpx
 import pytest
-from gateway import executor, listen_ahead, server
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser as executor_browser
+from gateway.executor import options, prefill
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session import listen_ahead, routing
+from gateway.session.gateway import Gateway
+from patching import patched
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
@@ -38,8 +43,8 @@ class Session:
         self.router_texts: list[str] = []
         self.events: list[dict] = []
         self.asked: list[dict] = []
-        with patch.object(server, "LISTEN_AHEAD", listen_ahead):
-            self.gateway = server.Gateway()
+        with patched("session", "LISTEN_AHEAD", listen_ahead):
+            self.gateway = Gateway()
         self.gateway.tabs = Tabs([page])
         self.gateway.broadcast = self.record
         self.gateway.ask_confirm = self.decline
@@ -81,8 +86,8 @@ class Session:
     async def grid(self, selector: str) -> tuple[int, int]:
         box = await self.page.locator(selector).bounding_box()
         return (
-            round((box["x"] + box["width"] / 2) / executor.VIEWPORT["width"] * 1000),
-            round((box["y"] + box["height"] / 2) / executor.VIEWPORT["height"] * 1000),
+            round((box["x"] + box["width"] / 2) / options.VIEWPORT["width"] * 1000),
+            round((box["y"] + box["height"] / 2) / options.VIEWPORT["height"] * 1000),
         )
 
     async def draft(self, text: str) -> None:
@@ -122,7 +127,7 @@ def run(check, script, listen_ahead: bool = True, deltas=None) -> None:
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            page = await browser.new_page(viewport=executor.VIEWPORT)
+            page = await browser.new_page(viewport=options.VIEWPORT)
             await page.set_content(PAGE)
             session = Session(page, listen_ahead)
             await session.start()
@@ -134,7 +139,7 @@ def run(check, script, listen_ahead: bool = True, deltas=None) -> None:
 
     with (
         patch.object(Executor, "deltas", deltas or reply),
-        patch.object(executor, "SETTLE_S", 0),
+        patch.object(executor_browser, "SETTLE_S", 0),
     ):
         asyncio.run(main())
 
@@ -222,7 +227,7 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
         state["step"] = state["draft"] if same else "scroll 200"
         await session.draft("fill the name")
         state["requests"].clear()
-        with patch.object(server, "SPECULATE", True):
+        with patch.object(routing, "SPECULATE", True):
             await session.say_final("fill the name with Ada")
         assert await session.clicks() == ["name"]
         actions = session.of("action")
@@ -274,7 +279,7 @@ def run_with_ada(check, state: dict) -> None:
         x, y = await session.grid("#name")
         state.update(draft=f"click {x} {y} Name", requests=[])
         await session.draft("fill the name")
-        with patch.object(server, "SPECULATE", True):
+        with patch.object(routing, "SPECULATE", True):
             await check(session)
         assert await session.clicks() == ["name"]
         assert await session.page.input_value("#name") == "Ada"
@@ -351,7 +356,7 @@ def test_planning_again_does_not_warm_frames_for_the_failed_run() -> None:
     state: dict = {"fail": httpx.ReadError("dropped")}
     warmed_after_close: list[bool] = []
 
-    class Prefill(executor.FramePrefill):
+    class Prefill(prefill.FramePrefill):
         closed = False
 
         def warm(self, body: dict) -> None:
@@ -362,9 +367,9 @@ def test_planning_again_does_not_warm_frames_for_the_failed_run() -> None:
 
     async def check(session: Session) -> None:
         with (
-            patch.object(executor, "FramePrefill", Prefill),
-            patch.object(executor, "PREFILL", True),
-            patch.object(executor, "SETTLE_S", 0.3),
+            patched("executor", "FramePrefill", Prefill),
+            patch.object(executor_browser, "PREFILL", True),
+            patch.object(executor_browser, "SETTLE_S", 0.3),
         ):
             await session.say_final("fill the name with Ada")
         assert len(state["requests"]) > 1 and True not in warmed_after_close
@@ -395,7 +400,7 @@ def test_refused_draft_leaves_the_speculative_step_in_place() -> None:
         state["line"] = f"click {x} {y} Name"
         await session.draft("fill the name")
         session.verdict = "no"
-        with patch.object(server, "SPECULATE", True):
+        with patch.object(routing, "SPECULATE", True):
             await session.say_final("focus the name box")
         assert await session.clicks() == ["name"]
         assert not session.of("action")[0].get("from_draft")
@@ -769,7 +774,7 @@ def test_first_step_after_a_draft_click_waits_for_the_page() -> None:
             )
             return await screenshot(self)
 
-        with patch.object(executor, "SETTLE_S", 0.4):
+        with patch.object(executor_browser, "SETTLE_S", 0.4):
             with patch.object(Executor, "screenshot", timed):
                 await session.say_final("fill the name")
         # NaN before the click: only the screenshots taken after it are timed.
@@ -872,7 +877,7 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
                 )
 
         with (
-            patch.object(executor, "STYLE", style),
+            patched("executor", "STYLE", style),
             patch.object(Executor, "deltas", fake_deltas),
             patch.object(Executor, "ask_tools_model", fake_tools),
             patch.object(Executor, "settle", noop),

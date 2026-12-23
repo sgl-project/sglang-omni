@@ -101,7 +101,7 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
     code = (
         "import runpy, sys, uvicorn\n"
         "def run(app, **options):\n"
-        "    from gateway import executor\n"
+        "    from gateway.executor import executor\n"
         "    print(app, options['port'], executor.MAX_STEPS)\n"
         "uvicorn.run = run\n"
         "sys.argv = ['gateway', '--port', '9000', '--max-steps', '7']\n"

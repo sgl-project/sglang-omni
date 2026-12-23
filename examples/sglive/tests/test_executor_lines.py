@@ -8,8 +8,14 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from gateway import executor
-from gateway.executor import Executor, Tabs
+from gateway.executor import actions as executor_actions
+from gateway.executor import browser as executor_browser
+from gateway.executor import checks, executor, model, options
+from gateway.executor import prompts as executor_prompts
+from gateway.executor import screen, targets
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from patching import patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
@@ -49,7 +55,7 @@ def run_script(
         yield replies[len(texts) - 1] if len(texts) <= len(replies) else "done"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
 
     async def run() -> None:
         async with async_playwright() as playwright:
@@ -57,7 +63,7 @@ def run_script(
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            page = await browser.new_page(viewport=executor.VIEWPORT)
+            page = await browser.new_page(viewport=options.VIEWPORT)
             await page.set_content(content)
 
             async def emit(event: dict) -> None:
@@ -108,8 +114,8 @@ def test_reply_without_an_action_is_asked_again(
     async def check(page, runner, answer, texts) -> None:
         assert answer == "finished"
         assert len(texts) == 3
-        assert texts[1] == texts[0] + executor.NO_ACTION_NOTE
-        assert executor.NO_ACTION_NOTE not in texts[2]
+        assert texts[1] == texts[0] + executor_prompts.NO_ACTION_NOTE
+        assert executor_prompts.NO_ACTION_NOTE not in texts[2]
 
     events: list[dict] = []
     run_script(monkeypatch, [empty, "key a\n", "done finished"], check, events=events)
@@ -316,16 +322,16 @@ def test_typing_replaces_and_appending_extends_the_field() -> None:
 
 def test_grid_sentence_is_replaceable() -> None:
     # The Claude prompt and bench/sts_steps.py swap this sentence for pixels; a reworded prompt would silently keep the grid.
-    assert executor.GRID_COORDS in executor.SYSTEM_PROMPT
+    assert executor_prompts.GRID_COORDS in executor_prompts.SYSTEM_PROMPT
 
 
 def test_snap_needs_every_word_of_the_name() -> None:
     # A miss named "Save draft" used to land on the nearer "Delete draft", which shares one word.
     target = {"tag": "button", "control": True, "text": "x"}
-    words = executor.name_words("Save draft")
-    assert not executor.hits_named(words, {**target, "text": "Delete draft"})
-    assert executor.hits_named(words, {**target, "text": "Save draft"})
-    assert executor.hits_named(words, {"tag": "canvas", "control": False, "text": ""})
+    words = targets.name_words("Save draft")
+    assert not targets.hits_named(words, {**target, "text": "Delete draft"})
+    assert targets.hits_named(words, {**target, "text": "Save draft"})
+    assert targets.hits_named(words, {"tag": "canvas", "control": False, "text": ""})
 
 
 def test_malformed_numbered_click_is_a_failed_step() -> None:
@@ -334,11 +340,11 @@ def test_malformed_numbered_click_is_a_failed_step() -> None:
 
 
 def test_snap_matches_whole_words() -> None:
-    words = executor.name_words("Save draft")
+    words = targets.name_words("Save draft")
     target = {"tag": "button", "control": True, "text": "delete-unsaved-draft"}
-    assert not executor.hits_named(words, target)
-    assert executor.hits_named(
-        executor.name_words("发送"), {**target, "text": "发送邮件"}
+    assert not targets.hits_named(words, target)
+    assert targets.hits_named(
+        targets.name_words("发送"), {**target, "text": "发送邮件"}
     )
 
 
@@ -368,7 +374,7 @@ def test_snap_prefers_the_exact_name_to_a_nearer_longer_one() -> None:
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            page = await browser.new_page(viewport=executor.VIEWPORT)
+            page = await browser.new_page(viewport=options.VIEWPORT)
             await page.set_content(page_html)
             runner = Executor("", "local", Tabs([page]), None, None)
             # Blank space just below "Save as template", 30 px above "Save".
@@ -407,7 +413,7 @@ def snapped(html: str, action: dict) -> str:
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            page = await browser.new_page(viewport=executor.VIEWPORT)
+            page = await browser.new_page(viewport=options.VIEWPORT)
             await page.set_content(html)
             runner = Executor("", "local", Tabs([page]), None, None)
             box = await page.locator("#mom").bounding_box()
@@ -481,7 +487,7 @@ def test_a_click_already_on_a_control_stays_off_the_link_beside_it(
 def test_a_copied_name_placeholder_does_not_move_the_click() -> None:
     # The model copies NAME from the prompt's action forms; as a label it moved this click onto the field called Full name.
     html = '<input id="full" aria-label="Full name"><br><input id="mom" aria-label="Email">'
-    action = {**executor.parse_action("click 0 0 NAME"), "dx": 0, "dy": 0}
+    action = {**executor_actions.parse_action("click 0 0 NAME"), "dx": 0, "dy": 0}
     assert snapped(html, action) == "input mom"
 
 
@@ -498,7 +504,7 @@ def test_a_copied_name_placeholder_does_not_move_the_click() -> None:
     ],
 )
 def test_only_the_copied_placeholder_is_dropped(line: str, element: str) -> None:
-    assert executor.parse_action(line)["element"] == element
+    assert executor_actions.parse_action(line)["element"] == element
 
 
 @pytest.mark.parametrize("field", ["input", "textarea"])
@@ -516,11 +522,11 @@ def test_type_replaces_and_append_adds_at_the_end(
 
 
 def test_role_words_name_a_kind() -> None:
-    assert executor.name_kind("Pro Plan radio button") == executor.KINDS["radio"]
-    assert executor.name_kind("Call mom checkbox") == executor.KINDS["checkbox"]
-    assert executor.name_kind("Pricing link") == executor.KINDS["link"]
-    assert executor.name_kind("Call mom") == ""
-    assert executor.name_words("Dark mode radio") == ["dark", "mode"]
+    assert targets.name_kind("Pro Plan radio button") == targets.KINDS["radio"]
+    assert targets.name_kind("Call mom checkbox") == targets.KINDS["checkbox"]
+    assert targets.name_kind("Pricing link") == targets.KINDS["link"]
+    assert targets.name_kind("Call mom") == ""
+    assert targets.name_words("Dark mode radio") == ["dark", "mode"]
 
 
 @pytest.mark.parametrize(
@@ -690,14 +696,14 @@ def test_explicit_total_counts_only_dispatched_clicks(monkeypatch, total, change
     run_script(monkeypatch, [reply] * 9, check, content, requested_clicks=total)
 
 
-@pytest.mark.parametrize("error", [executor.Unanswered, PlaywrightError])
+@pytest.mark.parametrize("error", [checks.Unanswered, PlaywrightError])
 def test_failed_or_uncertain_click_cancels_total(monkeypatch, error):
     monkeypatch.setattr(Executor, "execute", AsyncMock(side_effect=error("timeout")))
 
     async def check(page, runner, answer, texts):
         assert runner.click_count is None
         assert not runner.expected_clicks
-        assert ("UNSURE" if error is executor.Unanswered else "FAILED") in texts[1]
+        assert ("UNSURE" if error is checks.Unanswered else "FAILED") in texts[1]
 
     run_script(
         monkeypatch, ["click 500 500 Pad\n", "done checked"], check, requested_clicks=3
@@ -770,7 +776,7 @@ def test_key_with_the_full_stop_of_a_sentence(
 
 @pytest.mark.parametrize("key", [".", "Control+.", "Enter"])
 def test_key_that_is_a_full_stop_is_kept(key: str) -> None:
-    assert executor.parse_action(f"key {key}") == {"action": "key", "key": key}
+    assert executor_actions.parse_action(f"key {key}") == {"action": "key", "key": key}
 
 
 SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;left:20px;top:10px" id=clock>0</p>
@@ -784,7 +790,7 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
     monkeypatch: pytest.MonkeyPatch, changed: bool
 ) -> None:
     texts: list[str] = []
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
 
     async def run() -> None:
         async with async_playwright() as playwright:
@@ -792,7 +798,7 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            page = await browser.new_page(viewport=executor.VIEWPORT)
+            page = await browser.new_page(viewport=options.VIEWPORT)
             await page.set_content(SAVE)
 
             async def deltas(self, client, image: str, text: str):
@@ -910,7 +916,7 @@ def test_one_reply_fills_a_dense_form(monkeypatch: pytest.MonkeyPatch) -> None:
     reply = (
         "click 30 15 one\ntype a\nclick 30 50 two\ntype b\nclick 30 85 three\ntype c\n"
     )
-    monkeypatch.setattr(executor, "CALLS_PER_STEP", 6)
+    monkeypatch.setattr(model, "CALLS_PER_STEP", 6)
     run_script(monkeypatch, [reply, "done"], check, form)
 
 
@@ -1581,14 +1587,14 @@ def test_only_typing_waits_for_the_focus(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_a_counter_that_changes_is_not_said_to_have_had_no_effect(
     pixels: tuple[int, int], note: str
 ) -> None:
-    def sample(draw: bool) -> executor.ScreenSample:
+    def sample(draw: bool) -> screen.ScreenSample:
         image, data = Image.new("L", (1280, 720), "white"), io.BytesIO()
         if draw:
             image.paste("black", (266, 150, 266 + pixels[0], 150 + pixels[1]))
         image.save(data, "PNG")
-        return executor.ScreenSample(data.getvalue() + bytes([draw]))
+        return screen.ScreenSample(data.getvalue() + bytes([draw]))
 
-    seen = executor.no_effect(sample(True), sample(False), ["click 160 215 Green"])
+    seen = screen.no_effect(sample(True), sample(False), ["click 160 215 Green"])
     assert seen.startswith(note) and bool(seen) == bool(note)
 
 
@@ -1602,8 +1608,8 @@ def test_a_dead_button_beside_a_clock_is_stuck_but_a_counter_is_not(
 
     async def check(page, runner, answer, texts) -> None:
         clicks = await page.evaluate("clicks")
-        stuck = wanted > executor.SMALL_CHANGE_REPEATS
-        assert clicks == (executor.SMALL_CHANGE_REPEATS if stuck else wanted)
+        stuck = wanted > screen.SMALL_CHANGE_REPEATS
+        assert clicks == (screen.SMALL_CHANGE_REPEATS if stuck else wanted)
         assert ("changed little" in events[-1]["answer"]) == stuck
 
     events: list[dict] = []
@@ -1614,10 +1620,10 @@ def test_a_dead_button_beside_a_clock_is_stuck_but_a_counter_is_not(
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     data = io.BytesIO()
     Image.new("RGB", (64, 40)).save(data, "PNG")
-    sample = executor.ScreenSample(data.getvalue())
-    assert "NO EFFECT" in executor.no_effect(sample, sample, ["click 1 1"])
+    sample = screen.ScreenSample(data.getvalue())
+    assert "NO EFFECT" in screen.no_effect(sample, sample, ["click 1 1"])
     skipped = "SKIPPED: the screen changed before click, so it was not done"
-    assert executor.no_effect(sample, sample, [skipped]) == ""
+    assert screen.no_effect(sample, sample, [skipped]) == ""
 
 
 @pytest.mark.parametrize(
@@ -1630,7 +1636,7 @@ def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     ],
 )
 def test_a_comma_between_coordinates_is_read(line: str, expected: tuple) -> None:
-    action = executor.parse_action(line)
+    action = executor_actions.parse_action(line)
     name = action["option" if action["action"] == "select" else "element"]
     assert (action["action"], action["x"], action["y"], name) == expected
 
@@ -1645,8 +1651,8 @@ def test_a_comma_between_coordinates_is_read(line: str, expected: tuple) -> None
     ],
 )
 def test_a_comma_between_drag_coordinates_is_read(line: str, spaced: str) -> None:
-    assert executor.is_command(line)
-    assert executor.parse_action(line) == executor.parse_action(spaced)
+    assert executor_actions.is_command(line)
+    assert executor_actions.parse_action(line) == executor_actions.parse_action(spaced)
 
 
 @pytest.mark.parametrize(
@@ -1655,7 +1661,7 @@ def test_a_comma_between_drag_coordinates_is_read(line: str, spaced: str) -> Non
 def test_a_comma_after_the_coordinates_belongs_to_the_option(
     line: str, option: str
 ) -> None:
-    assert executor.parse_action(line)["option"] == option
+    assert executor_actions.parse_action(line)["option"] == option
 
 
 @pytest.mark.parametrize(
@@ -1680,7 +1686,7 @@ def test_a_line_whose_coordinates_can_be_read_two_ways_is_not_a_command(
     line: str,
 ) -> None:
     with pytest.raises(ValueError):
-        executor.parse_action(line)
+        executor_actions.parse_action(line)
 
 
 FIELDS = """<body style="margin:0"><textarea style="position:absolute;left:0;top:0;width:1280px;height:200px"></textarea>
@@ -1800,7 +1806,7 @@ def test_an_indented_text_without_effect_still_counts_as_stuck(
 def test_click_mark_stays_until_the_next_action(
     monkeypatch: pytest.MonkeyPatch, after: str, marked: bool
 ) -> None:
-    monkeypatch.setattr(executor, "CLICK_MARK", True)
+    monkeypatch.setattr(executor_browser, "CLICK_MARK", True)
 
     async def check(page, runner, answer, texts) -> None:
         assert await page.title() == "pricing"
@@ -1946,13 +1952,13 @@ def test_click_sequence_resets_on_another_action(
 
 
 def test_small_distant_change_does_not_suggest_a_stall():
-    before = executor.ScreenSample(b"score 3")
+    before = screen.ScreenSample(b"score 3")
     current = before.next_sample(b"score 4")
     batch = [(250, 500), (750, 500)]
-    assert executor.sequence_feedback(before, current, batch, 4) == (
+    assert screen.sequence_feedback(before, current, batch, 4) == (
         "BATCH COUNT: 4 consecutive rounds of 2 clicks already executed."
     )
-    assert "REPEATED CLICKS" in executor.sequence_feedback(
+    assert "REPEATED CLICKS" in screen.sequence_feedback(
         current, current.next_sample(current.data), batch, 4
     )
 
@@ -2055,9 +2061,9 @@ def test_blink_keeps_the_small_change_note(monkeypatch, enabled):
 def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "MACOS", True)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     page = Mock()
     original = Mock(size=(1280, 800), image_size=(1280, 800))
     other = Mock(size=(1280, 800), image_size=(1280, 800))
@@ -2082,7 +2088,7 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
                 page.foreground.return_value = other
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "looks_same", lambda *args: True)
+    patch_all(monkeypatch, "executor", "looks_same", lambda *args: True)
     actor = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
     actor.may_act.set()
     actor.allowed = AsyncMock(return_value=True)
@@ -2095,8 +2101,8 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
 
 def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     """The page's controls and its focused field both exist only once the browser has built the tree."""
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "MACOS", True)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
     built, prompts = [], []
     page = Mock()
     page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
@@ -2118,7 +2124,7 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
         yield "type hello\n" if len(prompts) == 1 else "done"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "looks_same", lambda *args: True)
+    patch_all(monkeypatch, "executor", "looks_same", lambda *args: True)
     actor = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
     actor.may_act.set()
     actor.allowed = AsyncMock(return_value=True)
@@ -2178,7 +2184,7 @@ def test_a_reply_with_a_reasoning_effort_is_read_past_the_think_tag(
 def test_settle_without_click_history(monkeypatch):
     """The listen-ahead path settles a click before the executor starts its own run."""
     actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     asyncio.run(actor.settle("", [], None, None))
 
 

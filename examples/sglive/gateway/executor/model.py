@@ -1,0 +1,570 @@
+"""Asks the model for the next actions."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import aclosing
+
+import anthropic
+import httpx
+from gateway.executor.actions import (
+    EXECUTOR_PARAMETERS,
+    TOOL_CALL,
+    is_command,
+    parse_action,
+    parse_tool_call,
+)
+from gateway.executor.click_review import ClickReview
+from gateway.executor.options import NOTES, STYLE
+from gateway.executor.prefill import DRAFT
+from gateway.executor.prompts import (
+    CALLS_PER_STEP,
+    GRID_COORDS,
+    MAX_LINES,
+    NO_ACTION_NOTE,
+    SYSTEM_PROMPT,
+    pixel_coords_sentence,
+    tools_definitions,
+    tools_prompt,
+    uses_pixel_coordinates,
+)
+from gateway.executor.requests import (
+    LINE_MAX_TOKENS,
+    REASONING_TOKENS,
+    LineImages,
+    data_url,
+    executor_headers,
+    line_body,
+    sse_payload,
+    with_reasoning,
+)
+from gateway.tool_calls import ToolCall, ToolCallDelta
+
+# Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
+# step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
+KEPT_SCREENSHOTS = 1
+KEPT_TURNS = 8
+REQUEST = "Request: "
+
+
+def pixel_to_grid(value: int, span: int) -> int:
+    """Convert one screenshot pixel coordinate into the internal 0-1000 grid."""
+    if value < 0:
+        return min(-1, round(value * 1000 / span))
+    elif value > span:
+        return max(1001, round(value * 1000 / span))
+    else:
+        return round(value * 1000 / span)
+
+
+class ModelCalls:
+    """The part of the executor that talks to the model."""
+
+    def clarified_task(self, task: str) -> str:
+        if not self.clarifications:
+            return task
+        else:
+            answers = "\n".join(
+                json.dumps({"question": question, "answer": answer}, ensure_ascii=False)
+                for question, answer in self.clarifications
+            )
+            return f"{task}\nUser clarifications for this task:\n{answers}"
+
+    def request(self, body: dict) -> dict:
+        if self.reasoning == "none":
+            # Note (Jiaxuan Huang): a step can type a long text, which the plain limit cut while the step still succeeded.
+            body["max_tokens"] += REASONING_TOKENS
+        return with_reasoning(body, self.reasoning)
+
+    @property
+    def pixel_coordinates(self) -> bool:
+        return uses_pixel_coordinates(self.model)
+
+    def line_system_prompt(self) -> str:
+        if not self.pixel_coordinates:
+            return SYSTEM_PROMPT
+        elif self.model.startswith("claude-"):
+            # Note (Jiaxin Deng): Claude places clicks far better in pixels than on a normalized grid.
+            return SYSTEM_PROMPT.replace(
+                GRID_COORDS,
+                f"X and Y are pixel coordinates in the {self.image_size[0]}x{self.image_size[1]} screenshot.",
+            )
+        else:
+            return SYSTEM_PROMPT.replace(
+                GRID_COORDS, pixel_coords_sentence(self.image_size)
+            )
+
+    def tool_line(self, action: dict, call: dict | str) -> str:
+        """Format a tool action for history in the same coordinate space the model emitted."""
+        if not self.pixel_coordinates:
+            return " ".join(str(value) for value in action.values())
+        shown = action.copy()
+        if isinstance(call, dict):
+            raw = json.loads(call["function"]["arguments"])
+            for axis in ("x", "y", "to_x", "to_y"):
+                if axis in shown and axis in raw:
+                    shown[axis] = int(float(raw[axis]))
+        else:
+            raw = parse_tool_call(call)
+            for axis in ("x", "y", "to_x", "to_y"):
+                if axis in shown and axis in raw:
+                    shown[axis] = raw[axis]
+        return " ".join(str(value) for value in shown.values())
+
+    def action_line(self, action: dict) -> str:
+        """Format an internal action for history in the model's coordinate space."""
+        if not self.pixel_coordinates:
+            return " ".join(str(value) for value in action.values())
+        shown = action.copy()
+        if "x" in shown:
+            shown["x"] = round(shown["x"] * self.image_size[0] / 1000)
+            shown["y"] = round(shown["y"] * self.image_size[1] / 1000)
+        if "to_x" in shown:
+            shown["to_x"] = round(shown["to_x"] * self.image_size[0] / 1000)
+            shown["to_y"] = round(shown["to_y"] * self.image_size[1] / 1000)
+        return " ".join(str(value) for value in shown.values())
+
+    async def ask_tools_model(
+        self, client: httpx.AsyncClient, task: str, outcome: str, image: str
+    ):
+        """Stream Qwen XML calls or assemble interleaved Chat Completions calls by index."""
+        task = self.clarified_task(task)
+        prompt = tools_prompt(self.image_size, self.pixel_coordinates)
+        tools = tools_definitions(self.image_size, self.pixel_coordinates)
+        if not self.messages:
+            self.messages = [
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": task},
+            ]
+        else:
+            self.messages[0]["content"] = prompt
+            if self.messages[-1]["role"] == "assistant":
+                # The outcome of the previous calls, so a failed action is visible to the model.
+                self.messages.append({"role": "tool", "content": outcome or "done"})
+        self.messages[1]["content"] = task
+        self.messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"<observation>\n{await self.tabs.describe()}\n",
+                    },
+                    {"type": "image_url", "image_url": {"url": image}},
+                    {"type": "text", "text": "\n</observation>"},
+                ],
+            }
+        )
+        # Note (Jiaxin Deng): image requests get no partial prefix-cache hit on this model, so every step prefills the whole
+        # prompt; capping the history keeps the step time flat (it grew from 0.6 s to 0.8 s over 40 steps).
+        while sum(isinstance(m["content"], list) for m in self.messages) > KEPT_TURNS:
+            next_turn = next(
+                i
+                for i, message in enumerate(self.messages)
+                if i > 2 and message["role"] == "user"
+            )
+            del self.messages[2:next_turn]
+        seen = 0
+        for message in reversed(self.messages):
+            for chunk in (
+                message["content"] if isinstance(message["content"], list) else []
+            ):
+                if chunk["type"] == "image_url":
+                    seen += 1
+                    if seen > KEPT_SCREENSHOTS:
+                        chunk.clear()
+                        chunk.update({"type": "text", "text": "[screenshot evicted]"})
+        body = {
+            "model": self.model,
+            "temperature": 0,
+            "max_tokens": 400,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "tools": tools,
+            "tool_choice": "auto",
+            "messages": self.messages,
+            "stream": True,
+            "stream_options": {"include_usage": True, "continuous_usage_stats": True},
+        }
+        content, yielded, self.thinking = "", 0, ""
+        pending: dict[int, ToolCall] = {}
+        async with client.stream(
+            "POST",
+            f"{self.base_url}/chat/completions",
+            json=self.request(body),
+            headers=executor_headers(self.key_variable),
+        ) as reply:
+            reply.raise_for_status()
+            async for raw in reply.aiter_lines():
+                payload = sse_payload(raw)
+                if not payload:
+                    continue
+                elif payload == "[DONE]":
+                    break
+                else:
+                    data = json.loads(payload)
+                if data.get("error"):
+                    raise ValueError("Model returned an error in the tool call stream")
+                else:
+                    self.usage = data.get("usage") or self.usage
+                    choices = data.get("choices", [])
+                if not choices or choices[0].get("index", 0) != 0:
+                    continue
+                else:
+                    choice = choices[0]
+                    delta = choice.get("delta") or {}
+                    self.thinking += delta.get("reasoning_content") or ""
+                if not yielded and (pending or delta.get("tool_calls")):
+                    for fragment in delta.get("tool_calls") or []:
+                        part = ToolCallDelta.model_validate(fragment)
+                        part.merge_into(pending)
+                    if choice.get("finish_reason") in ("stop", "tool_calls"):
+                        break
+                    elif choice.get("finish_reason"):
+                        raise ValueError("Incomplete tool call stream")
+                    else:
+                        continue
+                else:
+                    content += delta.get("content") or ""
+                calls = TOOL_CALL.findall(content.split("</think>")[-1])
+                while yielded < min(len(calls), CALLS_PER_STEP):
+                    call = "<function={}>{}</function>".format(*calls[yielded])
+                    yielded += 1
+                    yield self.from_pixels(parse_tool_call(call)), call
+                if yielded == CALLS_PER_STEP:
+                    break
+            else:
+                if pending:
+                    raise ValueError("Tool call stream ended without a finish marker")
+        if pending:
+            indices = sorted(pending)[:CALLS_PER_STEP]
+            batch = [pending[i] for i in indices]
+            identifiers = {call.id for call in batch}
+            if indices != list(range(len(indices))):
+                raise ValueError("Missing tool call index")
+            elif "" in identifiers or len(identifiers) != len(batch):
+                raise ValueError("Missing or duplicate tool call ID")
+            else:
+                actions = [
+                    self.from_pixels(call.action(EXECUTOR_PARAMETERS)) for call in batch
+                ]
+            for action, call in zip(actions, batch):
+                yield action, call.model_dump()
+        elif not yielded:
+            raise ValueError(f"no tool call in the reply: {content[:200]!r}")
+
+    async def ask_model(
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        history: list[str],
+        outcome: str,
+        shot: bytes,
+        review: ClickReview | None = None,
+        note: str = "",
+    ):
+        image = data_url(shot)
+        if STYLE == "tools":
+            async with aclosing(
+                self.ask_tools_model(client, task, outcome, image)
+            ) as stream:
+                async for action, call in stream:
+                    yield action, call
+            return
+        text = await self.step_text(task, history) + note
+        pending, yielded, done, leaked = "", 0, None, False
+        # A type or append line and the lines of its text after it, until the next command.
+        held: list[str] = []
+        question: list[str] = []
+        fenced = False
+        try:
+            if review is not None:
+                proposed = (
+                    [
+                        (
+                            round(x * self.image_size[0] / 1000),
+                            round(y * self.image_size[1] / 1000),
+                        )
+                        for x, y in review.proposal
+                    ]
+                    if self.pixel_coordinates
+                    else review.proposal
+                )
+                text += (
+                    f"\nProposed clicks {proposed} have NOT been executed. Reconsider them. "
+                    "Image 1 is the latest full screen. Images 2 and 3 show the last click location "
+                    "before and after the previous step. Use only image 1 for coordinates. "
+                    "Respect explicit repetitions. If the requested result is already visible, finish. "
+                    "Otherwise correct the action. A visual change alone does not prove success."
+                )
+                image = (
+                    image,
+                    data_url(review.crop(review.before)),
+                    data_url(review.crop(shot)),
+                )
+            else:
+                pass
+            async with aclosing(self.deltas(client, image, text)) as deltas:
+                async for delta in deltas:
+                    pending += delta
+                    while "</think>" in pending and not self.reasoning:
+                        # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
+                        # unfinished work. As a stop string it would also end a model that thinks before it acts.
+                        before, _, after = pending.partition("</think>")
+                        leaked = bool(yielded or done) or any(
+                            map(is_command, before.splitlines())
+                        )
+                        pending = before if leaked else after
+                    while (
+                        done is None
+                        and "\n" in pending
+                        and (held or question or yielded < MAX_LINES)
+                    ):
+                        line, _, pending = pending.partition("\n")
+                        fence = line.strip().startswith("```")
+                        if question:
+                            if is_command(line, in_text=True) or fence:
+                                message = "\n".join(question).rstrip()
+                                yield self.read_action(message), message.strip()
+                                return
+                            else:
+                                question.append(line.rstrip())
+                                continue
+                        if (
+                            held
+                            and not is_command(line, in_text=True)
+                            and not (fenced and fence)
+                        ):
+                            held.append(line.rstrip())
+                            continue
+                        elif held:
+                            yield self.read_text(held)
+                            held = []
+                            if yielded == MAX_LINES:
+                                return
+                        fenced = fenced or fence
+                        if (
+                            is_command(line)
+                            and line.strip().strip("`").split(" ", 1)[0] == "done"
+                        ):
+                            # Note (Jiaxin Deng): done ends the step, so every later line belongs to its answer (a read-out
+                            # paragraph); acting on the first line alone cut such answers short.
+                            done = line
+                        elif line.strip(" `").split(" ", 1)[0] == "question":
+                            yielded += 1
+                            question = [line]
+                        elif line.strip(" `").split(" ", 1)[0] in ("type", "append"):
+                            yielded += 1
+                            held = [line]
+                        elif is_command(line):
+                            yielded += 1
+                            yield self.read_action(line), line.strip()
+                    if yielded == MAX_LINES and not held and not question:
+                        return
+                    if leaked:
+                        break
+        except (httpx.HTTPError, anthropic.APIError):
+            # A reply cut off after its done line still has that answer.
+            if done is None:
+                raise
+        if question:
+            if not is_command(pending, in_text=True) and not pending.strip().startswith(
+                "```"
+            ):
+                question.append(pending)
+            else:
+                pass
+            message = "\n".join(question).rstrip()
+            yield self.read_action(message), message.strip()
+            return
+        if held:
+            if not is_command(pending, in_text=True):
+                held.append(pending)
+                pending = ""
+            yield self.read_text(held)
+        if done is not None:
+            answer = (
+                (parse_action(done)["answer"] + "\n" + pending)
+                .strip()
+                .removesuffix("```")
+                .strip()
+            )
+            yield {"action": "done", "answer": answer}, (
+                done.strip() + "\n" + pending
+            ).strip()
+        elif is_command(pending) and yielded < MAX_LINES:
+            yield self.read_action(pending), pending.strip()
+
+    async def ask_for_action(
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        history: list[str],
+        outcome: str,
+        shot: bytes,
+        review: ClickReview | None = None,
+    ):
+        """ask_model, asked once more when the reply has no action."""
+        # Note (Jiaxin Deng): at temperature 0 the same request likely gets the same empty reply, so the second one
+        # adds a note. It is not in the history, so later steps never see it.
+        for note in ("", NO_ACTION_NOTE):
+            answered = False
+            reply = self.ask_model(client, task, history, outcome, shot, review, note)
+            async with aclosing(reply) as stream:
+                async for action, call in stream:
+                    answered = True
+                    yield action, call
+            if answered or self.stopped.is_set():
+                return
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        controls = "".join(
+            f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
+            for number, entry in enumerate(self.table, 1)
+        )
+        notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
+        if self.unnoted:
+            # Not in the history: a title that changes after every click would fill it.
+            titles = ", ".join(
+                f"[{title}]" for title in list(self.unnoted.values())[-3:]
+            )
+            notes += (
+                f"NOT NOTED: you left {titles} without a note. If the request needs facts from there, go back and note them "
+                "in the same reply as the action that leaves it again\n"
+            )
+        return (
+            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
+            + ("\n".join(history[-12:]) or "none")
+        )
+
+    async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
+        """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
+        text = await self.step_text(task, history)
+        return self.request(
+            line_body(self.model, data_url(shot), text, self.line_system_prompt())
+        )
+
+    async def deltas(
+        self,
+        client: httpx.AsyncClient,
+        image: LineImages,
+        text: str,
+    ):
+        """Streams the reply text of either an OpenAI-compatible server or Claude."""
+        if self.model.startswith("claude-"):
+            assert isinstance(image, str)
+            system = self.line_system_prompt()
+            params = dict(
+                model=self.model,
+                max_tokens=LINE_MAX_TOKENS,
+                system=system,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "image/jpeg",
+                                    "data": image.split(",", 1)[1],
+                                },
+                            },
+                            {"type": "text", "text": text},
+                        ],
+                    }
+                ],
+            )
+            if self.model.startswith("claude-sonnet"):
+                params.update(
+                    thinking={"type": "between_tools"}, output_config={"effort": "low"}
+                )
+            elif self.model.startswith("claude-haiku"):
+                params["thinking"] = {"type": "disabled"}
+            else:
+                params.update(max_tokens=4000, output_config={"effort": "low"})
+            for attempt in range(3):
+                started = False
+                try:
+                    async with self.claude.messages.stream(**params) as stream:
+                        async for delta in stream.text_stream:
+                            started = True
+                            yield delta
+                    return
+                except (anthropic.APIConnectionError, anthropic.InternalServerError):
+                    # A dropped connection mid-reply cannot be resumed; one that dropped before any text is retried.
+                    if started or attempt == 2:
+                        raise
+                    await asyncio.sleep(0.5)
+        body = self.request(
+            line_body(self.model, image, text, self.line_system_prompt())
+        )
+        if DRAFT and self.prefill:
+            draft = self.prefill.take(body)
+            self.used_draft = bool(draft)
+            for raw in draft:
+                for content in self.read_chunk(raw):
+                    yield content
+            if draft:
+                return
+        async with client.stream(
+            "POST",
+            f"{self.base_url}/chat/completions",
+            json=body,
+            headers=executor_headers(self.key_variable),
+        ) as reply:
+            reply.raise_for_status()
+            async for raw in reply.aiter_lines():
+                for content in self.read_chunk(raw):
+                    yield content
+
+    def read_chunk(self, raw: str) -> list[str]:
+        payload = sse_payload(raw)
+        if not payload.startswith("{"):
+            return []
+        else:
+            data = json.loads(payload)
+        if data.get("error"):
+            raise ValueError("Model returned an error in the action stream")
+        self.usage = data.get("usage") or self.usage
+        return [
+            choice["delta"].get("content") or "" for choice in data.get("choices", [])
+        ]
+
+    def read_text(self, lines: list[str]) -> tuple[dict, str]:
+        while len(lines) > 1 and not lines[-1].strip(" `"):
+            lines.pop()
+        action = self.read_action(lines[0])
+        text = "\n".join([action["text"], *lines[1:]])
+        action["text"] = text.lstrip("\n") if action["action"] == "type" else text
+        # no_effect takes three spaces in the history for the start of a note.
+        return action, "\n".join(" ".join(line.split()) for line in lines).strip()
+
+    def read_action(self, line: str) -> dict:
+        try:
+            return self.from_pixels(parse_action(line))
+        except (ValueError, IndexError, AttributeError):
+            # Note (Jiaxin Deng): a malformed line ("scroll DY", "click the Send button") used to raise and end the whole
+            # task; as a failed step the model sees it and rewrites the line.
+            return {"action": "unreadable"}
+
+    def from_pixels(self, action: dict) -> dict:
+        if self.pixel_coordinates:
+            if "x" in action:
+                action.update(
+                    x=pixel_to_grid(action["x"], self.image_size[0]),
+                    y=pixel_to_grid(action["y"], self.image_size[1]),
+                )
+            else:
+                pass
+            if "to_x" in action:
+                action.update(
+                    to_x=pixel_to_grid(action["to_x"], self.image_size[0]),
+                    to_y=pixel_to_grid(action["to_y"], self.image_size[1]),
+                )
+            else:
+                pass
+        else:
+            pass
+        return action
