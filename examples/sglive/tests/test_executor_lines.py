@@ -152,6 +152,25 @@ def test_select_ignores_a_full_stop_unless_the_option_has_it(
     run_script(monkeypatch, [line, "done"], check, page_html)
 
 
+@pytest.mark.parametrize("second, count", [("Plant", 1), ("Other", 2)])
+def test_review_compares_snapped_clicks(monkeypatch, second, count):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+    content = """<style>button{position:absolute;top:300px;width:80px;height:40px}</style>
+    <button style="left:600px">Plant</button><button style="left:480px">Other</button>
+    <script>window.hits=[];document.onclick=e=>hits.push(e.target.textContent)</script>"""
+
+    async def check(page, runner, answer, texts):
+        assert await page.evaluate("hits") == ["Plant", "Other"][:count]
+        assert ("NOT been executed" in texts[-1]) == (count == 1)
+
+    run_script(
+        monkeypatch,
+        ["click 453 400 Plant", f"click 453 400 {second}", "done checked"],
+        check,
+        content,
+    )
+
+
 def test_click_beside_a_named_link_snaps_onto_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1411,22 +1430,3 @@ def test_click_mark_stays_until_the_next_action(
         )
 
     run_script(monkeypatch, ["click 80 30 Pricing link\n", after, "done"], check)
-
-
-@pytest.mark.parametrize("second, count", [("Plant", 1), ("Other", 2)])
-def test_review_compares_snapped_clicks(monkeypatch, second, count):
-    monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
-    content = """<style>button{position:absolute;top:300px;width:80px;height:40px}</style>
-    <button style="left:600px">Plant</button><button style="left:480px">Other</button>
-    <script>window.hits=[];document.onclick=e=>hits.push(e.target.textContent)</script>"""
-
-    async def check(page, runner, answer, texts):
-        assert await page.evaluate("hits") == ["Plant", "Other"][:count]
-        assert ("NOT been executed" in texts[-1]) == (count == 1)
-
-    run_script(
-        monkeypatch,
-        ["click 453 400 Plant", f"click 453 400 {second}", "done checked"],
-        check,
-        content,
-    )
