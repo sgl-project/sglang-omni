@@ -226,13 +226,72 @@ def test_busy_planner_keeps_only_the_latest_partial(end: str) -> None:
     run(check, lambda text: "scroll 200")
 
 
-def test_draft_is_performed_at_commit_without_the_router() -> None:
+def test_late_partial_cannot_start_a_draft_after_the_final_transcript() -> None:
+    async def check(session: Session) -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def transcribe(pcm, sample):
+            started.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                pass
+            return "click the name field"
+
+        gateway = session.gateway
+        gateway.transcribe = transcribe
+        gateway.partials.feed([LOUD], listen_ahead.PARTIAL_EVERY_S)
+        job = gateway.partials.job
+        await asyncio.wait_for(started.wait(), 5)
+        await gateway.listen_ahead.hear("scroll down", True)
+        release.set()
+        await asyncio.wait_for(job, 5)
+        if gateway.listen_ahead.job:
+            await asyncio.wait_for(gateway.listen_ahead.job, 5)
+        assert not session.of("draft")
+
+    run(check, lambda text: "scroll 200")
+
+
+@pytest.mark.parametrize("queued", [True, False])
+def test_draft_checks_a_direction_added_at_the_end(queued: bool) -> None:
+    state = {}
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            '<button id="left">Left</button><button id="right">Right</button>'
+            "<script>window.clicks=[]; document.onclick=e=>clicks.push(e.target.id)</script>"
+        )
+        for name in ("left", "right"):
+            x, y = await session.grid(f"#{name}")
+            state[name] = f"click {x} {y} {name.title()}"
+        session.verdict = "no"
+        listener = session.gateway.listen_ahead
+        await listener.hear("Click the button", False)
+        if not queued:
+            await asyncio.wait_for(listener.job, 10)
+        await listener.hear("Click the button on", False)
+        await asyncio.wait_for(listener.job, 10)
+        assert len(session.of("draft")) == 2
+        await session.say_final("Click the button on the right")
+        assert await session.clicks() == ["right"]
+        assert session.calls["verify"] == 1
+
+    run(check, lambda text: state["right" if "on the right" in text else "left"])
+
+
+@pytest.mark.parametrize("queued", [True, False])
+def test_draft_is_performed_at_commit_without_the_router(queued: bool) -> None:
     state: dict = {}
 
     async def check(session: Session) -> None:
         x, y = await session.grid("#name")
         state["line"] = f"click {x} {y} Name"
-        await session.draft("fill the name")
+        if queued:
+            await session.gateway.listen_ahead.hear("fill the name", False)
+        else:
+            await session.draft("fill the name")
         await session.draft("fill the name with Alan")
         assert await session.clicks() == []
         session.router_delay_s = 30
@@ -243,7 +302,7 @@ def test_draft_is_performed_at_commit_without_the_router() -> None:
         assert actions[0].get("from_draft") is True
         assert actions[0].get("status") == "succeeded"
         assert (await session.clicks())[0] == "name"
-        assert session.calls["verify"] == 0
+        assert session.calls["verify"] == (1 if queued else 0)
 
     run(check, lambda text: state["line"])
 
