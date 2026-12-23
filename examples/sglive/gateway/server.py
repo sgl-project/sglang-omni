@@ -120,11 +120,13 @@ QUESTION_REPLACEMENT = re.compile(
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_PAUSE = r"[ \t,，]+"
+ENGLISH_DICTATION_PREFIX_SEPARATOR: str = r"""[^\w"'“”‘’]"""
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
 # to stop dictation" stay ordinary text.
 DICTATION_ON = re.compile(
-    rf"^\W*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
-    r"|(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s)\W+)*"
+    rf"^(?:\W*(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
+    rf"|{ENGLISH_DICTATION_PREFIX_SEPARATOR}*"
+    rf"(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){ENGLISH_DICTATION_PREFIX_SEPARATOR}+)*"
     r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
     rf"(?:{DICTATION_PAUSE}(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
     re.DOTALL | re.IGNORECASE,
