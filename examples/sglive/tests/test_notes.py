@@ -39,6 +39,7 @@ def run_replies(
         AsyncMock(return_value=True),
     )
     runner.may_act.set()
+    runner.facts = AsyncMock(return_value="nothing")
     with (
         patch.object(executor, "NOTES", notes),
         patch.object(runner, "deltas", deltas),

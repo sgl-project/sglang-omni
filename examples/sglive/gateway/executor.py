@@ -10,6 +10,7 @@ import hashlib
 import io
 import itertools
 import json
+import math
 import os
 import re
 import sys
@@ -25,6 +26,7 @@ import anthropic
 import httpx
 from gateway.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.config import settings
+from gateway.page_facts import page_facts
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -184,6 +186,8 @@ LOAD_COUNTS = (
 # Note (Jiaxin Deng): with EXECUTOR_PREFILL, the prefill writes its whole reply and a step sending the same request
 # uses it. Only a reply that ended with "stop" counts: the server also sends [DONE] after an error or an abort.
 DRAFT = os.environ.get("EXECUTOR_DRAFT", "0") == "1"
+# Note (Jiaxin Deng): the page is read up to twice a step, and one that is opening a site that does not answer never is.
+PAGE_FACTS_TIMEOUT_S = 0.4
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -1224,6 +1228,10 @@ class Executor:
     click_count: tuple[int, int] | None = None
     # Empty unless another complete group is requested and its first round has been observed.
     expected_clicks: tuple[tuple[int, int, str], ...] = field(default=(), init=False)
+    # Note (Jiaxin Deng): "Edit" for a listed "Edit (Milk)", as the words of a row also name the checkbox in it.
+    own_names: dict[str, str] = field(default_factory=dict, init=False)
+    # Such listed names with the point to click and the box of their control, in pixels, as the page was read last.
+    places: list[tuple[str, list[float]]] = field(default_factory=list, init=False)
 
     def expected_round(
         self, pattern: list[tuple[int, int, str | tuple]], fence
@@ -1583,11 +1591,24 @@ class Executor:
             if answered or self.stopped.is_set():
                 return
 
+    async def facts(self) -> str:
+        """What the page says about itself, or nothing if it does not answer, so that the step goes on."""
+        # Note (Jiaxin Deng): Claude answers in pixels of the screenshot, so it gets the places in pixels too.
+        grid = self.image_size if self.model.startswith("claude-") else (1000, 1000)
+        self.places = []
+        try:
+            text, own_names, self.places = await self.answered(
+                page_facts(self.page, grid), PAGE_FACTS_TIMEOUT_S
+            )
+        except (PlaywrightError, LookupError, TypeError, ValueError):
+            # Note (Jiaxin Deng): a script of the page can change what comes back, which is then no list of facts.
+            return "nothing"
+        else:
+            self.own_names.update(own_names)
+            return text or "nothing"
+
     async def step_text(self, task: str, history: list[str]) -> str:
-        controls = "".join(
-            f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
-            for number, entry in enumerate(self.table, 1)
-        )
+        request = f"Request: {self.clarified_task(task)}\n"
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         if self.unnoted:
             # Not in the history: a title that changes after every click would fill it.
@@ -1598,11 +1619,20 @@ class Executor:
                 f"NOT NOTED: you left {titles} without a note. If the request needs facts from there, go back and note them "
                 "in the same reply as the action that leaves it again\n"
             )
-        return (
-            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
+        actions = (
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(history[-12:]) or "none")
         )
+        if not DESKTOP:
+            return (
+                f"What the page says about itself (X Y, kind, name, state):\n{await self.facts()}\n"
+                f"{await self.tabs.describe()}\nToday is {time.strftime('%A, %Y-%m-%d')}.\n{request}{actions}"
+            )
+        controls = "".join(
+            f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
+            for number, entry in enumerate(self.table, 1)
+        )
+        return f"{request}{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}{actions}"
 
     async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
         """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
@@ -1742,13 +1772,47 @@ class Executor:
             y=round((top + bottom) / 2 / height * 1000),
         )
 
+    def own_name(self, action: dict) -> str:
+        """The name the model gave a control, without the words of its row that the page facts listed it with."""
+        name = str(action.get("element", ""))
+        if name in self.own_names:
+            return self.own_names[name]
+        else:
+            # Note (Jiaxin Deng): the model shortens the words, or copies the kind and the quote before the name too.
+            # Only a listed name counts, as "Cart (2)" can be all the text of a button.
+            names = [
+                own
+                for own in self.own_names.values()
+                if own and f'"{own} (' in f'"{name}'
+            ]
+            return max(names, key=len, default=name)
+
+    def named_place(self, action: dict) -> tuple[float, float]:
+        """Where a click aims, or the place listed for its name if it aims beside that control, within SNAP_RADIUS_PX."""
+        x, y = aim = self.pixel(action)
+        listed = [place for name, place in self.places if name == action.get("element")]
+        if any(
+            left <= x <= right and top <= y <= bottom
+            for _, _, left, top, right, bottom in listed
+        ):
+            return aim
+        points = [(place[0], place[1]) for place in listed]
+        nearest = min(points, key=lambda point: math.dist(point, aim), default=aim)
+        return nearest if math.dist(nearest, aim) <= SNAP_RADIUS_PX else aim
+
     async def snap(self, action: dict) -> None:
         """Moves a click that misses its named control onto the nearest control with that name, within SNAP_RADIUS_PX."""
-        words = name_words(action.get("element", ""))
+        # Note (Jiaxin Deng): the listed name also says which row, and the nearest "Edit" may be that of the next one.
+        x, y = self.named_place(action)
+        action.update(
+            x=round(x / self.image_size[0] * 1000),
+            y=round(y / self.image_size[1] * 1000),
+        )
+        name = self.own_name(action)
+        words = name_words(name)
         if not words:
             return
-        kind = name_kind(action["element"])
-        x, y = self.pixel(action)
+        kind = name_kind(name)
         try:
             target = await self.page.evaluate(DESCRIBE_JS, [x, y, kind])
             named = hits_named(words, target)
@@ -1777,8 +1841,10 @@ class Executor:
             )
 
     async def is_risky(self, action: dict) -> bool:
+        # Note (Jiaxin Deng): of an icon without a name of its own, only the words of its row tell what it does.
+        name = self.own_name(action) or str(action.get("element", ""))
         named = bool(
-            RISKY.search(str(action.get("element", "")))
+            RISKY.search(name)
             or RISKY_KEY.search(str(action.get("key", "")).replace(" ", ""))
         )
         activates = presses_focused(action)
@@ -1923,10 +1989,10 @@ class Executor:
             self.irreversible.append(action)
         return True
 
-    async def answered(self, reading: Awaitable):
+    async def answered(self, reading: Awaitable, timeout: float = 1):
         """A read of the page, given up after a second: a page that is opening a site that does not answer never returns."""
         try:
-            return await asyncio.wait_for(reading, timeout=1)
+            return await asyncio.wait_for(reading, timeout)
         except asyncio.TimeoutError:
             raise PlaywrightError("The page did not answer") from None
 

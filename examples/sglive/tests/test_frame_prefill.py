@@ -75,6 +75,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             **fields,
         )
         agent.may_act.set()
+        agent.facts = AsyncMock(return_value="nothing")
         with (
             patch.object(executor, "PREFILL", prefill),
             patch.dict("os.environ", {"EXECUTOR_API_KEY": "key"}),

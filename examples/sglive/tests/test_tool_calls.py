@@ -888,6 +888,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             AsyncMock(),
         )
         agent.may_act.set()
+        agent.facts = AsyncMock(return_value="nothing")
         replies = iter(
             (
                 event(
@@ -1011,7 +1012,10 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             assert test_gateway.executor is not None
             return await test_gateway.executor.run(prompt)
 
-        with patch.object(executor, "DESKTOP", False):
+        with (
+            patch.object(executor, "DESKTOP", False),
+            patch.object(Executor, "facts", AsyncMock(return_value="nothing")),
+        ):
             first_task = asyncio.create_task(run_look("First request"))
             test_gateway.pending = first_task
             await asyncio.wait_for(mid_stream.wait(), timeout=2)

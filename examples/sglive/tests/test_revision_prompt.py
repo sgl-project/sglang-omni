@@ -54,6 +54,7 @@ def test_actions_of_this_request_are_told_apart_from_the_session() -> None:
         gateway.memory.record(EventKind.INSTRUCTION, "Press Green once")
         gateway.memory.record(EventKind.ACTION, "click Green")
         executor = Executor("", "local", Tabs([AsyncMock()]), None, None)
+        executor.facts = AsyncMock(return_value="nothing")
         text = await executor.step_text(
             gateway.look_task("Press Green once"), ["click 190 108 Green"]
         )

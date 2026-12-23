@@ -350,6 +350,7 @@ def test_done_survives_a_dropped_stream(monkeypatch: pytest.MonkeyPatch) -> None
 
     async def run() -> list[dict]:
         runner = Executor("", "local", Tabs([AsyncMock()]), None, None)
+        runner.facts = AsyncMock(return_value="nothing")
         return [a async for a, line in runner.ask_model(None, "t", [], "", b"")]
 
     assert asyncio.run(run()) == [{"action": "done", "answer": "all good"}]
