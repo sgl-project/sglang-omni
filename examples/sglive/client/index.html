@@ -23,9 +23,9 @@
   #stage { position: relative; align-self: center; width: min(100%, 1280px); aspect-ratio: 1280 / 800; border-radius: 10px; overflow: hidden; background: #1b2027; border: 1px solid #353c47; }
   #screen, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
   #overlay { pointer-events: none; }
-  #subtitle { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); width: min(600px, calc(100% - 32px)); max-height: 60%; overflow: auto; border: 1px solid #485766; border-radius: 14px; padding: 12px 16px; background: #182029ed; box-shadow: 0 6px 24px #0005; }
-  #subtitle[data-kind="question"] { border-color: #83c1fa; }
-  #subtitleLabel { display: block; margin-bottom: 5px; font-size: 12px; color: #aad8ff; }
+  #subtitle { position: absolute; top: 12px; left: 12px; width: min(360px, calc(100% - 24px)); max-height: 60%; overflow: auto; border: 0; border-radius: 14px; padding: 12px 16px; color: #fff; background: #111e; box-shadow: 0 6px 24px #0005; }
+  #subtitle:not([data-kind="question"]) #subtitleLabel { display: none; }
+  #subtitleLabel { display: block; margin-bottom: 5px; font-size: 12px; color: #aaa; }
   #subtitleText { margin: 0; font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
   #screenPlaceholder { display: grid; place-items: center; height: 100%; color: #98a7b8; }
   #side { padding: 20px; overflow: auto; border-left: 1px solid #2d353f; background: #171c22; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
@@ -332,6 +332,25 @@ function draw() {
   overlay.clearRect(0, 0, width, height);
   const now = performance.now();
   const point = pointerPosition(now);
+  const subtitle = $("subtitle");
+  if (subtitle.hidden === false) {
+    const stage = $("stage");
+    const stageBounds = stage.getBoundingClientRect();
+    const canvasBounds = overlay.canvas.getBoundingClientRect();
+    const marginCssPixels = 12, gapCssPixels = 18;
+    const subtitleWidth = subtitle.offsetWidth, subtitleHeight = subtitle.offsetHeight;
+    let left = marginCssPixels, top = marginCssPixels;
+    if (point) {
+      const x = canvasBounds.left - stageBounds.left - stage.clientLeft + point[0] * canvasBounds.width / width;
+      const y = canvasBounds.top - stageBounds.top - stage.clientTop + point[1] * canvasBounds.height / height;
+      left = x + gapCssPixels;
+      top = y + gapCssPixels;
+      if (left + subtitleWidth > stage.clientWidth - marginCssPixels) left = x - gapCssPixels - subtitleWidth;
+      if (top + subtitleHeight > stage.clientHeight - marginCssPixels) top = y - gapCssPixels - subtitleHeight;
+    }
+    subtitle.style.left = Math.max(marginCssPixels, Math.min(left, stage.clientWidth - marginCssPixels - subtitleWidth)) + "px";
+    subtitle.style.top = Math.max(marginCssPixels, Math.min(top, stage.clientHeight - marginCssPixels - subtitleHeight)) + "px";
+  }
   if (point) {
     const scale = clientWidth ? width / clientWidth : 1;
     const [x, y] = point;
@@ -589,10 +608,13 @@ ws.onmessage = (message) => {
       finishTask(status, status === "completed" ? "任务完成" : status === "stuck" ? "遇到阻碍" : "任务未完成", answer || previousResult);
     }
     if (answer) caption(answer, status === "completed" ? "front" : "err");
-    if (answer) showSubtitle(answer, "final");
+    const failureAnswer = String(e.answer || "").startsWith("Stuck:") || ["The model wrote no command for this request.", "The action limit was reached before the task was completed.", "The model stopped without completing the task."].includes(e.answer);
+    if (status === "completed" && answer && !failureAnswer) showSubtitle(answer, "final");
+    else clearSubtitle();
   }
   if (e.type === "error") {
     finishPending("failed", e.message);
+    if (e.terminal || pendingQuestionId === null) clearSubtitle();
     // A transcription error can occur while another task is still running.
     if (!taskActive || e.terminal) finishTask("failed", "发生错误", friendlyMessage(e.message) || "请重试。");
     else setResult("发生错误：" + friendlyMessage(e.message));

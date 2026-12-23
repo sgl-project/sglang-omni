@@ -81,7 +81,7 @@ def line_executor(
     agent.execute = AsyncMock()
     agent.is_risky = AsyncMock(return_value=False)
     prompts: list[str] = []
-    closed = [asyncio.Event() for reply in replies]
+    closed = [asyncio.Event() for _ in range(len(replies))]
 
     async def deltas(
         client: httpx.AsyncClient, image: str, text: str

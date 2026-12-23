@@ -38,6 +38,7 @@ class NativePanelSession:
         self.views = queue.Queue()
         self.bar = Bar(chinese=True)
         self.panel = Mock(editing=False)
+        self.subtitle = Mock()
         self.panel.frame.side_effect = lambda: self.frame
         self.panel.isVisible.return_value = False
         self.content = AppKit.NSView.alloc().initWithFrame_(self.frame)
@@ -71,6 +72,9 @@ class NativePanelSession:
         appkit = NativeAppKit(**replacements)
         monkeypatch.setattr(bar_macos, "AppKit", appkit)
         monkeypatch.setattr(bar_macos, "FloatingPanel", self.factory)
+        monkeypatch.setattr(
+            bar_macos, "AgentSubtitleOverlay", Mock(return_value=self.subtitle)
+        )
         monkeypatch.setattr(bar_macos, "screen_in_use", lambda: self.screen)
         monkeypatch.setattr(bar_macos, "start_reading", lambda **kwargs: self.views)
         monkeypatch.setattr(
@@ -251,44 +255,53 @@ def test_native_progress_expires_without_events_and_question_does_not(
             {"type": "assistant_message", "kind": "progress", "text": "正在处理"}
         )
         card = session.content.subviews()[0]
-        assert not card.isHidden()
+        assert card.isHidden()
+        assert session.subtitle.show.call_args.args[:2] == ("正在处理", "")
+        assert session.frame.size.width == 227 and session.frame.size.height == 51
+        session.subtitle.hide.reset_mock()
         session.now += bar_macos.PROGRESS_SECONDS + 1
         session.tick()
         assert card.isHidden() and session.frame.size.width == 227
+        session.subtitle.hide.assert_called()
+        session.subtitle.show.reset_mock()
+        session.tick()
+        session.subtitle.show.assert_not_called()
         session.event(
             {"type": "assistant_message", "kind": "progress", "text": "正在处理"}
         )
-        assert not card.isHidden()
+        assert session.subtitle.show.call_args.args[0] == "正在处理"
         question = "请给出完整目标 🙂 " * 80 + "末尾"
         session.event(
             {"type": "assistant_message", "kind": "question", "id": 1, "text": question}
         )
         session.now += 100
         session.tick()
-        assert not card.isHidden()
-        scroll = next(
-            view for view in card.subviews() if isinstance(view, AppKit.NSScrollView)
-        )
-        assert scroll.documentView().string() == question
-        labels = [
-            view.stringValue()
-            for view in card.subviews()
-            if isinstance(view, AppKit.NSTextField)
-        ]
-        assert "点击下方输入回复" in labels
+        assert card.isHidden()
+        assert session.subtitle.show.call_args.args[:2] == (question, "点击输入条回复")
+        assert session.frame.size.width == 227 and session.frame.size.height == 51
         session.event({"type": "mic_state", "active": True})
-        labels = [
-            view.stringValue()
-            for view in card.subviews()
-            if isinstance(view, AppKit.NSTextField)
-        ]
-        assert "语音回答，或点击下方输入回复" in labels
+        assert (
+            session.subtitle.show.call_args.args[1] == "直接说出答案，或点击输入条回复"
+        )
+        session.event({"type": "speech_started"})
+        session.controls.begin_editing()
+        session.tick()
+        assert session.subtitle.show.call_args.args[0] == question
+        session.controls.cancel_editing()
         session.controls.primary_action()
         bar_macos.send_message.assert_called_with(
             {"type": "bar_command", "command": "stop"}
         )
+        session.subtitle.show.reset_mock()
+        session.subtitle.hide.reset_mock()
         session.event(
             {"type": "confirm_request", "action": {"action": "click", "target": "发送"}}
+        )
+        assert not card.isHidden()
+        session.subtitle.hide.assert_called()
+        session.subtitle.show.assert_not_called()
+        scroll = next(
+            view for view in card.subviews() if isinstance(view, AppKit.NSScrollView)
         )
         assert scroll.documentView().string() == "点击 发送"
         labels = [
@@ -300,6 +313,72 @@ def test_native_progress_expires_without_events_and_question_does_not(
         session.event({"type": "question_answered", "id": 1, "text": "old answer"})
         assert scroll.documentView().string() == "点击 发送"
         assert session.bar.view().confirming
+
+    session.run(scenario)
+
+
+def test_failed_task_hides_subtitle_without_resizing_capsule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A no-command result used to replace progress with a raw error beside the pointer."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "task", "text": "整理报告", "route": "look"})
+        session.event(
+            {"type": "assistant_message", "kind": "progress", "text": "正在检查报告。"}
+        )
+        session.subtitle.show.assert_called()
+        size = session.frame.size
+        session.subtitle.show.reset_mock()
+        session.subtitle.hide.reset_mock()
+        session.event(
+            {
+                "type": "done",
+                "status": "failed",
+                "answer": "The model wrote no command for this request.",
+            }
+        )
+        session.tick()
+        session.subtitle.show.assert_not_called()
+        session.subtitle.hide.assert_called()
+        assert session.frame.size == size
+
+    session.run(scenario)
+
+
+def test_subtitle_tracks_the_displayed_pointer_after_each_animation_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    pointer = Mock(shown_cursor_point=(100, 100))
+    monkeypatch.setattr(bar_macos, "AgentPointerOverlay", Mock(return_value=pointer))
+    monkeypatch.setattr(sys, "argv", ["bar_macos", "--controls", "--cursor"])
+
+    def scenario() -> None:
+        session.event(
+            {"type": "session_state", "connected": True, "desktop_point": (900, 700)}
+        )
+        pointer.shown_cursor_point = (300, 250)
+        session.event(
+            {
+                "type": "assistant_message",
+                "kind": "question",
+                "id": 1,
+                "text": "要继续吗？",
+            }
+        )
+        assert session.subtitle.show.call_args.args[2] == (300, 250)
+
+        def animate() -> None:
+            pointer.shown_cursor_point = (360, 280)
+
+        pointer.refresh.side_effect = animate
+        session.tick()
+        assert session.subtitle.show.call_args.args[2] == (360, 280)
+        assert session.bar.view().cursor_point == (900, 700)
+        assert session.frame.size.width == 227
 
     session.run(scenario)
 

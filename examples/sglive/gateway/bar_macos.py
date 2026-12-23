@@ -16,6 +16,7 @@ from gateway.bar import BarView, Phase, panel_anchor, panel_origin, start_readin
 from gateway.bar_confirmation import ConfirmationContent
 from gateway.bar_pointer import POLL_SECONDS as POINTER_POLL_SECONDS
 from gateway.bar_pointer import AgentPointerOverlay
+from gateway.bar_subtitle import AgentSubtitleOverlay
 
 MARGIN = 12
 POLL_SECONDS = 0.05
@@ -46,8 +47,8 @@ PROGRESS_SECONDS = 8.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
-def capsule_width(view: BarView, editing: bool, dialogue_visible: bool = False) -> int:
-    return EDITING_WIDTH if editing or view.confirming or dialogue_visible else WIDTH
+def capsule_width(view: BarView, editing: bool) -> int:
+    return EDITING_WIDTH if editing or view.confirming else WIDTH
 
 
 def confirmation_panel_frame(
@@ -459,24 +460,8 @@ def main() -> None:
     assistant_revision = 0
     editing_question_id: int | None = None
 
-    def card_message() -> tuple[str, str]:
-        if current_view.confirming:
-            return current_view.confirmation_action, "请说“确认”或“取消”"
-        if current_view.assistant_kind == "question":
-            return current_view.assistant_text, (
-                "语音回答，或点击下方输入回复"
-                if current_view.mic_active
-                else "点击下方输入回复"
-            )
-        if (
-            current_view.assistant_kind == "progress"
-            and time.monotonic() < progress_until
-        ):
-            return current_view.assistant_text, ""
-        return "", ""
-
     def current_width() -> int:
-        return capsule_width(current_view, panel.editing, bool(card_message()[0]))
+        return capsule_width(current_view, panel.editing)
 
     def remember_position() -> None:
         nonlocal anchor, placed
@@ -504,13 +489,11 @@ def main() -> None:
         screen = target_screen or panel.screen() or AppKit.NSScreen.mainScreen()
         screen_frame = visible_frame(screen)
         card_height = 0.0
-        message, guidance = card_message()
-        if confirmation is not None and message:
+        if confirmation is not None and current_view.confirming:
             card_height = confirmation.layout(
-                message,
+                current_view.confirmation_action,
                 width,
                 max(1, screen_frame[3] - BAR_HEIGHT - GAP),
-                guidance=guidance,
             )
             card.setFrameOrigin_((0, BAR_HEIGHT + GAP))
             card_outline.setFrameSize_((width, card_height))
@@ -640,6 +623,9 @@ def main() -> None:
         if "--cursor" in sys.argv
         else None
     )
+    subtitle = (
+        AgentSubtitleOverlay(panel.collectionBehavior()) if has_controls else None
+    )
 
     def refresh(timer: AppKit.NSTimer) -> None:
         nonlocal panel_visible, placed, tracked_screen, checked_at, current_view
@@ -647,7 +633,6 @@ def main() -> None:
         now = time.monotonic()
         if has_controls and progress_until and now >= progress_until:
             progress_until = 0.0
-            resize_capsule(current_width())
         if has_controls:
             hovered = bool(
                 panel.isVisible()
@@ -731,7 +716,7 @@ def main() -> None:
                 task_status = "正在监听"
             style_button(status_button, task_status, PANEL_GLASS)
             status_button.setToolTip_(
-                f"{view.confirmation_action or task_status} · 点击输入指令，拖动背景移动"
+                f"{view.confirmation_action or view.assistant_text or task_status} · 点击输入指令，拖动背景移动"
             )
             status_button.setAccessibilityLabel_(task_status + "，点击输入指令")
             bar_outline.layer().setBorderColor_(
@@ -747,6 +732,37 @@ def main() -> None:
 
         if pointer is not None:
             pointer.refresh()
+        if subtitle is not None:
+            message, guidance = "", ""
+            if current_view.connected and not current_view.confirming:
+                if current_view.assistant_kind == "question":
+                    message = current_view.assistant_text
+                    guidance = (
+                        "直接说出答案，或点击输入条回复"
+                        if current_view.mic_active
+                        else "点击输入条回复"
+                    )
+                elif current_view.assistant_kind == "progress" and now < progress_until:
+                    message = current_view.assistant_text
+            if message:
+                frame = panel.frame()
+                subtitle.show(
+                    message,
+                    guidance,
+                    (
+                        pointer.shown_cursor_point
+                        if pointer is not None
+                        else current_view.cursor_point
+                    ),
+                    avoid_frame=(
+                        frame.origin.x,
+                        frame.origin.y,
+                        frame.size.width,
+                        frame.size.height,
+                    ),
+                )
+            else:
+                subtitle.hide()
 
     AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
         POINTER_POLL_SECONDS if pointer is not None else POLL_SECONDS, True, refresh

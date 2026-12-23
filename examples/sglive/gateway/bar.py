@@ -450,6 +450,7 @@ class Bar:
         ):
             # Note (Yanchuan Tang): an error does not always end the screen task, for example when words said meanwhile fail to transcribe, and no event tells the two apart. The next step or the next request settles it.
             self.phase, self.status = Phase.FAILED, event["message"]
+            self.assistant_text, self.assistant_kind = "", None
         # Note (Jinyan): Speech can mask a pending confirmation without resolving it.
         if self.phase is not Phase.CONFIRMING:
             self.confirmation_action = ""
@@ -459,8 +460,22 @@ class Bar:
             or (kind == "error" and event.get("terminal"))
         ):
             self.assistant_text, self.assistant_kind, self.question_id = "", None, None
-            answer = event.get("answer") if kind == "done" else None
-            if isinstance(answer, str) and answer.strip():
+            answer = (
+                event.get("answer")
+                if kind == "done" and event.get("status", "completed") == "completed"
+                else None
+            )
+            if (
+                isinstance(answer, str)
+                and answer.strip()
+                and not answer.startswith("Stuck:")
+                and answer
+                not in (
+                    "The model wrote no command for this request.",
+                    "The model stopped without completing the task.",
+                    "The action limit was reached before the task was completed.",
+                )
+            ):
                 self.assistant_text = answer.encode("utf-8", "ignore").decode()
                 self.assistant_kind = "progress"
                 self.assistant_revision += 1

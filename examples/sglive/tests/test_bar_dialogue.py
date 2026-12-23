@@ -69,10 +69,60 @@ def test_terminal_events_clear_question(ending: dict[str, object]) -> None:
     assert view.question_id is None and view.assistant_kind is None
 
 
-def test_done_answer_becomes_transient_assistant_text() -> None:
-    view = Bar().apply({"type": "done", "answer": "All finished"})
+@pytest.mark.parametrize("status", [None, "completed"])
+def test_done_answer_becomes_transient_assistant_text(status: str | None) -> None:
+    event = {"type": "done", "answer": "已找到包含 error 的记录。"}
+    if status is not None:
+        event["status"] = status
+    view = Bar(chinese=True).apply(event)
     assert view.phase is Phase.IDLE and view.assistant_kind == "progress"
-    assert view.assistant_text == "All finished" and not view.confirming
+    assert view.assistant_text == event["answer"] and not view.confirming
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        {
+            "type": "done",
+            "status": "failed",
+            "answer": "The model wrote no command for this request.",
+        },
+        {"type": "done", "answer": "The model wrote no command for this request."},
+        {
+            "type": "done",
+            "status": "completed",
+            "answer": "The model wrote no command for this request.",
+        },
+        {"type": "done", "answer": "Stuck: click had no effect."},
+        {"type": "done", "status": "stuck", "answer": "No visible change"},
+        {
+            "type": "done",
+            "answer": "The action limit was reached before the task was completed.",
+        },
+        {"type": "done", "answer": "The model stopped without completing the task."},
+        {
+            "type": "done",
+            "status": "failed",
+            "answer": "RuntimeError: internal details",
+        },
+        {"type": "error", "message": "ReadTimeout: internal details", "terminal": True},
+        {
+            "type": "error",
+            "message": "ReadTimeout: internal details",
+            "terminal": False,
+        },
+    ],
+)
+def test_failures_clear_pointer_subtitle(ending: dict[str, object]) -> None:
+    """Internal failure results must not become speech bubbles or leave old progress visible."""
+    bar = Bar(chinese=True)
+    bar.apply({"type": "task", "text": "查找报告", "route": "look"})
+    bar.apply(
+        {"type": "assistant_message", "kind": "progress", "text": "正在查找报告。"}
+    )
+    view = bar.apply(ending)
+    assert view.assistant_text == "" and view.assistant_kind is None
+    assert view.question_id is None
 
 
 def test_native_reply_protocol_carries_question_identity_and_keeps_plain_text() -> None:

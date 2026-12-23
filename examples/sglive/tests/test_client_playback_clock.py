@@ -20,6 +20,8 @@ if (!match) {
 }
 
 const elements = new Map();
+const drawing = [];
+let nextFrame = null, frameTime = 0;
 const makeElement = (id) => ({
   id,
   children: [],
@@ -35,7 +37,13 @@ const makeElement = (id) => ({
   onclick: null,
   onload: null,
   onsubmit: null,
-  canvas: { width: 1280, height: 800 },
+  clientWidth: 640, clientHeight: 400, clientLeft: 1, clientTop: 1,
+  offsetWidth: 320, offsetHeight: 80,
+  getBoundingClientRect() { return { left: 40, top: 60, width: 642, height: 402 }; },
+  canvas: {
+    width: 1280, height: 800, clientWidth: 640, clientHeight: 400,
+    getBoundingClientRect() { return { left: 41, top: 61, width: 640, height: 400 }; },
+  },
   prepend(child) { this.children.unshift(child); },
   appendChild(child) { this.children.push(child); },
   get firstChild() {
@@ -49,8 +57,12 @@ const makeElement = (id) => ({
   getContext() {
     return {
       canvas: this.canvas,
-      clearRect() {},
+      clearRect() { drawing.length = 0; },
       beginPath() {},
+      closePath() {},
+      moveTo(x, y) { drawing.push([x, y]); },
+      lineTo() {},
+      fill() {},
       arc() {},
       stroke() {},
       fillText() {},
@@ -154,8 +166,8 @@ const sandbox = {
     if (!listeners.has(type)) listeners.set(type, []);
     listeners.get(type).push(fn);
   },
-  requestAnimationFrame() {},
-  performance: { now: () => 0 },
+  requestAnimationFrame(callback) { nextFrame = callback; },
+  performance: { now: () => frameTime },
   setTimeout(callback, delay) {
     const timer = setTimeout(callback, delay);
     timer.unref();
@@ -645,6 +657,94 @@ console.log(JSON.stringify({passed: true}));
 """
 
 
+ERROR_SUBTITLE_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({data: JSON.stringify(event)});
+const begin = () => emit({type: "task", text: "整理报告", route: "look"});
+const progress = () => emit({type: "assistant_message", kind: "progress", text: "正在检查文件"});
+for (const event of [
+  {type: "done", status: "failed", answer: "RuntimeError: private backend failure"},
+  {type: "done", status: "stuck", answer: "Internal dispatch diagnostics"},
+  {type: "done", answer: "The model wrote no command for this request."},
+  {type: "done", answer: "Stuck: failed screen comparison"},
+  {type: "done", answer: "The action limit was reached before the task was completed."},
+  {type: "done", answer: "The model stopped without completing the task."},
+]) {
+  begin(); progress();
+  assert.equal(getElement("subtitle").hidden, false);
+  emit(event);
+  assert.equal(getElement("subtitle").hidden, true);
+  assert.equal(getElement("subtitleText").textContent, "");
+}
+begin(); progress();
+emit({type: "done", status: "completed", answer: "The model wrote no command for this request."});
+assert.equal(getElement("subtitle").hidden, true);
+begin(); progress();
+emit({type: "error", terminal: false, message: "TimeoutError: internal ASR details"});
+assert.equal(getElement("subtitle").hidden, true);
+emit({type: "assistant_message", kind: "question", id: 1, text: "应该选择哪个日期？"});
+emit({type: "error", terminal: false, message: "ValueError: internal ASR details"});
+assert.equal(getElement("subtitle").hidden, false);
+assert.equal(getElement("subtitleText").textContent, "应该选择哪个日期？");
+emit({type: "error", terminal: true, message: "RuntimeError: secret diagnostic path"});
+assert.equal(getElement("subtitle").hidden, true);
+for (const status of ["completed", undefined]) {
+  begin();
+  emit({type: "done", status, answer: "检查完成，没有发现 error 日志。"});
+  assert.equal(getElement("subtitle").hidden, false);
+  assert.equal(getElement("subtitleText").textContent, "检查完成，没有发现 error 日志。");
+}
+console.log(JSON.stringify({passed: true}));
+"""
+
+
+SUBTITLE_POSITION_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({data: JSON.stringify(event)});
+const paint = () => { nextFrame(); return drawing[0]; };
+const subtitle = getElement("subtitle");
+const position = () => [parseFloat(subtitle.style.left), parseFloat(subtitle.style.top)];
+emit({type: "task", text: "整理报告", route: "look"});
+emit({type: "assistant_message", kind: "progress", text: "正在检查收件人"});
+paint();
+assert.deepEqual(position(), [12, 12]);
+emit({type: "session_state", connected: true, px: [100, 100]});
+assert.deepEqual(paint(), [100, 100]);
+assert.deepEqual(position(), [68, 68]);
+emit({type: "action_started", action: {action: "click"}, px: [1100, 700], action_id: 1});
+frameTime = 110;
+const movingTip = paint();
+assert.ok(movingTip[0] > 100 && movingTip[0] < 1100);
+assert.ok(movingTip[1] > 100 && movingTip[1] < 700);
+assert.equal(position()[0], 12);
+assert.equal(position()[1], movingTip[1] / 2 + 18);
+frameTime = 220;
+assert.deepEqual(paint(), [1100, 700]);
+assert.deepEqual(position(), [212, 252]);
+// A taller pinned question remains near the pointer and inside the preview.
+emit({type: "assistant_message", kind: "question", id: 1, text: "应该发给哪个小组？"});
+subtitle.offsetHeight = 280;
+paint();
+assert.deepEqual(position(), [212, 52]);
+emit({type: "session_state", connected: true, px: [0, 0]});
+assert.deepEqual(paint(), [0, 0]);
+assert.deepEqual(position(), [18, 18]);
+// The overlay follows preview resizing, without waiting for another model event.
+getElement("stage").clientWidth = 400;
+getElement("stage").clientHeight = 250;
+getElement("overlay").canvas.getBoundingClientRect = () => ({left: 41, top: 61, width: 400, height: 250});
+subtitle.offsetWidth = 260;
+subtitle.offsetHeight = 120;
+emit({type: "session_state", connected: true, px: [1270, 790]});
+paint();
+assert.ok(position()[0] >= 12 && position()[0] + 260 <= 388);
+assert.ok(position()[1] >= 12 && position()[1] + 120 <= 238);
+assert.equal(subtitle.dataset.kind, "question");
+assert.equal(getElement("subtitleText").textContent, "应该发给哪个小组？");
+console.log(JSON.stringify({passed: true}));
+"""
+
+
 @unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
     def run_client_harness(self, scenario: str = PLAYBACK_SCENARIO_JS) -> dict:
@@ -657,6 +757,18 @@ class ClientPlaybackClockTest(unittest.TestCase):
             text=True,
         )
         return json.loads(proc.stdout)
+
+    def test_subtitle_follows_the_animated_agent_pointer_and_stays_in_bounds(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self.run_client_harness(SUBTITLE_POSITION_SCENARIO_JS), {"passed": True}
+        )
+
+    def test_failures_stay_in_status_and_preserve_only_a_pending_question(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(ERROR_SUBTITLE_SCENARIO_JS), {"passed": True}
+        )
 
     def test_model_subtitles_and_question_bound_replies(self) -> None:
         self.assertEqual(
