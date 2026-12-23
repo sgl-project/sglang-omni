@@ -1010,3 +1010,22 @@ def test_dictation_newlines_fold_without_evicting_initial_request(
             await gateway.http.aclose()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("dump", [False, True])
+def test_a_desktop_session_is_logged_only_with_dump_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dump: bool
+) -> None:
+    patch_all(monkeypatch, "session", "DESKTOP", True)
+    monkeypatch.setattr(session_gateway, "DUMP_DIR", str(tmp_path) if dump else None)
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+
+    async def run() -> None:
+        gateway = Gateway()
+        await gateway.broadcast({"type": "task", "text": "白天模式"})
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+    log = tmp_path / "session.jsonl"
+    assert log.exists() == dump
+    assert not dump or "白天模式" in log.read_text(encoding="utf-8")

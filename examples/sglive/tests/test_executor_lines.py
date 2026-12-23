@@ -2235,3 +2235,22 @@ def test_select_does_not_guess_an_option_that_only_looks_alike(
 
     line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}\n"
     run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+def test_the_dump_shows_what_the_model_was_told_and_whether_the_screen_changed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    patch_all(monkeypatch, "executor", "DUMP_DIR", str(tmp_path))
+
+    async def check(page, runner, answer, texts) -> None:
+        log = (tmp_path / "log.txt").read_text(encoding="utf-8")
+        assert len(list(tmp_path.glob("*.jpg"))) == log.count("  told: ") == 3
+        assert "nothing to compare the screen with" in log
+        assert "screen changed by 0.00" in log
+        # The step that ends the request does nothing, but what it was told is there.
+        for text in texts:
+            assert text.replace("\n", "\n    ") in log
+        assert log.count("  did: click 100 900 Nothing   ok") == 2
+
+    replies = ["click 100 900 Nothing"] * 2 + ["done"]
+    run_script(monkeypatch, replies, check, "<p>Still</p>")

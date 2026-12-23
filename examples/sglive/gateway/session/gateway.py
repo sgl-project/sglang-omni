@@ -14,7 +14,7 @@ from gateway.bar.state import BarProcess
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import DESKTOP, DUMP_DIR, MACOS
 from gateway.session.bar_control import BarControl
 from gateway.session.front import REQUEST_ID, Front
 from gateway.session.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
@@ -25,8 +25,13 @@ from gateway.session.routing import Routing
 from gateway.session.speech import NOISE_WINDOW_CHUNKS, Speech
 
 # A gateway inside a signed app must write outside the app: a new file in there breaks the signature.
+# Note (Wilson Zheng): a desktop session names the user's own windows and texts, so it is kept only with --dump-dir.
 SESSION_LOG = (
-    Path(settings.session_log_dir or ROOT / "results" / "sessions")
+    Path(
+        (DESKTOP and DUMP_DIR)
+        or settings.session_log_dir
+        or ROOT / "results" / "sessions"
+    )
     / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 )
 if not DESKTOP:
@@ -133,7 +138,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                     }
                 )
         text = json.dumps(event, ensure_ascii=False, default=str)
-        if event["type"] != "frame" and not DESKTOP:
+        if event["type"] != "frame" and (DUMP_DIR or not DESKTOP):
             # Every session leaves a record, so a bad run can be diagnosed afterwards.
             with open(SESSION_LOG, "a", encoding="utf-8") as log:
                 log.write(f"{time.time():.3f} {text}\n")

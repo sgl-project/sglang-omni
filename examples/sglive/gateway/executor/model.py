@@ -16,7 +16,7 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.click_review import ClickReview
-from gateway.executor.options import NOTES, STYLE
+from gateway.executor.options import NOTES, STYLE, dump
 from gateway.executor.prefill import DRAFT
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
@@ -253,6 +253,13 @@ class ModelCalls:
         elif not yielded:
             raise ValueError(f"no tool call in the reply: {content[:200]!r}")
 
+    def dump_told(self, text: str) -> None:
+        # The warm-up and the drafts of LISTEN_AHEAD ask too, but are not steps.
+        if self.dump_index:
+            dump("  told: " + text.replace("\n", "\n    "))
+        else:
+            pass
+
     async def ask_model(
         self,
         client: httpx.AsyncClient,
@@ -265,6 +272,7 @@ class ModelCalls:
     ):
         image = data_url(shot)
         if STYLE == "tools":
+            self.dump_told(outcome or task)
             async with aclosing(
                 self.ask_tools_model(client, task, outcome, image)
             ) as stream:
@@ -272,6 +280,8 @@ class ModelCalls:
                     yield action, call
             return
         text = await self.step_text(task, history) + note
+        # Before the request, so a step that is interrupted or fails is in the log too.
+        self.dump_told(text)
         pending, yielded, done, leaked = "", 0, None, False
         # A type or append line and the lines of its text after it, until the next command.
         held: list[str] = []
