@@ -23,6 +23,7 @@ stages:
     gpu_memory_fraction: 0.10
     factory:
       codec_coalesce_early_frames: 5
+      enable_async_decode: true
   code2wav:
     gpu_memory_fraction: 0.02
     factory:
