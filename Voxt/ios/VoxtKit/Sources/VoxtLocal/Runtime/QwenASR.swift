@@ -196,6 +196,17 @@ final class QwenASR {
     /// `cancelled` is polled before the encoder, the prefill and each decode step; a cancel throws `LlamaClean.Cancelled`.
     /// `prompt`: the dictionary's terms, as the model's system message.
     func transcribe(_ samples: [Float], prompt: String? = nil, cancelled: () -> Bool = { false }) throws -> Result {
+        try Self.whole(prompt) { try transcribeOnce(samples, prompt: $0, cancelled: cancelled) }
+    }
+
+    /// A full dictionary leaves a 20 s piece about 137 tokens: speech above about 6.8 tokens/s ends without an end token,
+    /// which the app reports as an error. Without the dictionary there is room for 100 more.
+    static func whole(_ prompt: String?, _ run: (String?) throws -> Result) rethrows -> Result {
+        let r = try run(prompt)
+        return r.hitEOS || (prompt ?? "").isEmpty ? r : try run(nil)
+    }
+
+    private func transcribeOnce(_ samples: [Float], prompt: String?, cancelled: () -> Bool) throws -> Result {
         let t0 = Date()
         let (m, frames) = mel(samples)
         let t1 = Date()

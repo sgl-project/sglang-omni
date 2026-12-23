@@ -886,6 +886,20 @@ struct NegatedChangeTests {
         #expect(QwenASR.merge("cab", ids) == [2, 4])
     }
 
+    @Test func speechThatDoesNotFitBesideTheDictionaryIsReadWithoutIt() {
+        func read(_ prompt: String?, fits: (String?) -> Bool) -> (text: String, eos: Bool, asked: [String?]) {
+            var asked: [String?] = []
+            let r = QwenASR.whole(prompt) { p in
+                asked.append(p)
+                return .init(text: p ?? "none", hitEOS: fits(p), tokens: 0, melS: 0, encS: 0, prefillS: 0, decodeS: 0)
+            }
+            return (r.text, r.hitEOS, asked)
+        }
+        #expect(read("terms") { $0 == nil } == ("none", true, ["terms", nil]))
+        #expect(read("terms") { _ in true } == ("terms", true, ["terms"]), "one pass when it fits")
+        #expect(read(nil) { _ in false } == ("none", false, [nil]), "no dictionary: nothing to leave out")
+    }
+
     /// Unused models go, and the next request loads them again; a recording that begins meanwhile keeps them.
     @Test func idleModelsGoAndComeBack() throws {
         let folder = scratchDirectory()
