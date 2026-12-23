@@ -127,6 +127,7 @@ QUESTION_REPLACEMENT = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
+ENGLISH_DICTATION_NAME = r"(?:the\s+)?dictation(?:\s+mode)?"
 DICTATION_PAUSE = r"[ \t,，]+"
 ENGLISH_DICTATION_PREFIX_SEPARATOR: str = r"""[^\w"'“”‘’]"""
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
@@ -135,14 +136,16 @@ DICTATION_ON = re.compile(
     rf"^(?:\W*(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
     rf"|{ENGLISH_DICTATION_PREFIX_SEPARATOR}*"
     rf"(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){ENGLISH_DICTATION_PREFIX_SEPARATOR}+)*"
-    r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
+    rf"(?:(?:start|begin|enter|turn on)\s+{ENGLISH_DICTATION_NAME}"
+    rf"|turn\s+{ENGLISH_DICTATION_NAME}\s+on|(?:start|begin)\s+dictating)"
     rf"(?:{DICTATION_PAUSE}(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
     re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
     rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
     rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE})*"
-    r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:stop|end|finish)\s+dictating)"
+    rf"(?:(?:stop|end|finish|exit|leave|turn off)\s+{ENGLISH_DICTATION_NAME}"
+    rf"|turn\s+{ENGLISH_DICTATION_NAME}\s+off|(?:stop|end|finish)\s+dictating)"
     rf"(?:{DICTATION_PAUSE}(?:now|please|thanks|thank you))*[^\w?？]*$",
     re.IGNORECASE,
 )
