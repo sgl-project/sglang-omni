@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 from unittest.mock import AsyncMock, patch
 
 import httpx
 from gateway import executor
 from test_executor_lines import run_script
 from test_frame_prefill import jpeg
+from test_tasks import ScriptedMac, Target
 
 
 def run_replies(
@@ -116,3 +118,105 @@ def test_pages_with_one_title_are_held_separately():
     runner, prompts = run_replies(replies)
     assert "HELD ONCE" in prompts[2]
     assert runner.tabs.index == 1
+
+
+class Window(Target):
+    @property
+    def window(self) -> str:
+        return self.application
+
+
+class Windows(ScriptedMac):
+    """A Mac with two applications; every click switches to the other one, as a click on the Dock does."""
+
+    CONTROLS = {"Rules": {}, "Form": {}}
+
+    def foreground(self) -> Window:
+        return Window(self.application)
+
+    async def screenshot(self, *, target: Window) -> bytes:
+        return jpeg(0 if target.application == "Rules" else 255)
+
+    async def act(self, target, action: dict, control: None, **kwargs) -> None:
+        self.log.append(action["action"])
+        if action["action"] != "key":
+            self.application = {"Rules": "Form", "Form": "Rules"}[self.application]
+
+
+def run_desktop(replies: list[str]) -> tuple[Windows, list[str]]:
+    desktop, prompts = Windows("Rules"), []
+
+    async def deltas(client: httpx.AsyncClient, image: str, text: str):
+        prompts.append(text)
+        yield replies[len(prompts) - 1]
+
+    runner = executor.Executor(
+        "", "unused", executor.Tabs([desktop]), AsyncMock(), AsyncMock()
+    )
+    runner.may_act.set()
+    with (
+        patch.multiple(executor, NOTES=True, DESKTOP=True, MACOS=True),
+        patch.object(runner, "deltas", deltas),
+    ):
+        asyncio.run(runner.run("Fill in the form"))
+    return desktop, prompts
+
+
+def test_desktop_note_is_labeled_with_the_window_title():
+    _, prompts = run_desktop(["note the owner is Hugo\nopen Form\n", "done ok\n"])
+    assert "[Rules] the owner is Hugo" in prompts[1]
+    assert "NOT NOTED" not in prompts[1]
+
+
+def test_desktop_open_without_a_note_is_held_once_after_the_first_step():
+    desktop, prompts = run_desktop(
+        ["key Escape\n", "open Form\n", "open Form\n", "done ok\n"]
+    )
+    assert "HELD ONCE" in prompts[2] and "Active window: Rules" in prompts[2]
+    assert "Active window: Form" in prompts[3] and "NOT NOTED" not in prompts[3]
+    assert desktop.log == ["key", "open_app"]
+
+
+def test_desktop_window_left_by_a_click_is_reported_until_it_has_a_note():
+    leave = "click 500 950 Dock\n"
+    _, prompts = run_desktop(
+        [leave, leave, "note the owner is Hugo\n" + leave, "done ok\n"]
+    )
+    assert "NOT NOTED: you left [Rules] without" in prompts[1]
+    assert "NOT NOTED: you left [Rules], [Form] without" in prompts[2]
+    assert "NOT NOTED: you left [Form] without" in prompts[3]
+
+
+def test_desktop_window_with_a_changing_title_is_held_once_and_not_reported():
+    titles = (f"Inbox ({count} unread)" for count in itertools.count())
+    with patch.object(Windows, "title", AsyncMock(side_effect=titles)):
+        desktop, prompts = run_desktop(["key Tab\n"] + ["open Form\n"] * 2 + ["done\n"])
+    assert desktop.log == ["key", "open_app"]
+    assert not any("NOT NOTED" in text for text in prompts)
+
+
+def test_desktop_click_that_opens_another_document_in_the_window_is_reported():
+    async def title(desktop: Windows) -> str:
+        return f"Mail {len(desktop.log)}"
+
+    with (
+        patch.object(Windows, "title", title),
+        patch.object(Window, "window", "Mail"),
+    ):
+        _, prompts = run_desktop(["click 100 200 Second mail\n", "done ok\n"])
+    assert "NOT NOTED: you left [Mail 0] without" in prompts[1]
+
+
+def test_desktop_only_a_click_without_effect_suggests_open():
+    with patch.object(Windows, "act", AsyncMock()):
+        _, prompts = run_desktop(["key Escape\n", "click 500 950 Dock\n", "done ok\n"])
+    assert (
+        "key Escape   NO EFFECT" in prompts[1] and "write open NAME" not in prompts[1]
+    )
+    assert "Dock   NO EFFECT" in prompts[2] and "write open NAME" in prompts[2]
+
+
+def test_desktop_windows_with_one_title_are_reported_separately():
+    with patch.object(Windows, "title", AsyncMock(return_value="Portal")):
+        _, prompts = run_desktop(["click 500 950 Dock\n"] * 2 + ["done ok\n"])
+    assert "you left [Portal], [Portal] without" in prompts[2]
