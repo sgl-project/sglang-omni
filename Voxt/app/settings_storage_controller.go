@@ -315,6 +315,13 @@ func lookResetUpdate(d settings.Settings, revision uint64, current *atomic.Uint6
 
 // resetSettings restores every setting (the setup stays done).
 func (a *app) resetSettings() {
+	if a.tasksBusy() {
+		a.toast(i18n.T("Finish setup and stop tasks and background services before resetting settings."))
+		return
+	}
+	if a.prefs.Features.TasksOn {
+		a.closeIdleTaskRuns()
+	}
 	a.paletteRevision.Add(1)
 	a.transparencyRevision.Add(1)
 	revision := a.historyWidthRevision.Add(1)

@@ -356,12 +356,12 @@ func TestSettingsTransferStorageInterlock(t *testing.T) {
 	a.transferUI.busy = true
 	a.eraseAll()
 	a.startMove(t.TempDir())
-	a.importLibrary()
+	a.importLibrary(false)
 	if restarts != 0 || a.erasing || a.moving || !a.transferUI.busy || !strings.Contains(a.toasts[len(a.toasts)-1], "in progress") {
 		t.Fatal("locked storage changed", a.toasts)
 	}
 	a.transferUI.busy = false
-	a.importLibrary() // missing file must release the interlock
+	a.importLibrary(false) // missing file must release the interlock
 	if restarts != 0 || a.transferUI.busy {
 		t.Fatal("failed import left settings busy")
 	}

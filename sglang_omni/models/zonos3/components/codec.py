@@ -110,13 +110,23 @@ QUANTIZER_PREFIX_RENAMES: list[tuple[str, str]] = [
 
 
 def load_checkpoint_state(
-    checkpoint_path: Path, section: str, device: torch.device | str
+    checkpoint_path: Path,
+    section: str,
+    device: torch.device | str,
+    prefix_renames: list[tuple[str, str]],
 ) -> dict[str, torch.Tensor]:
-    """Load one tensor section of a codec checkpoint and fold its weight norms on device."""
-    # Folding on the inference device reproduces the GPU weight-norm numerics bit for bit.
-    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
+    """Load the tensors of one codec checkpoint section under the renames' prefixes and fold their weight norms on device."""
+    # Folding on the inference device reproduces the GPU weight-norm numerics bit for bit. Only the tensors the renames
+    # keep go to the device: the whole generator section there peaked at 8 GiB, more than an A100 has left beside the
+    # int8 engine. A weight-norm pair shares its module prefix, so both halves are kept or dropped together.
+    prefixes = tuple(checkpoint_prefix for checkpoint_prefix, _ in prefix_renames)
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     return fold_weight_norm(
-        {name: tensor.float() for name, tensor in checkpoint[section].items()}
+        {
+            name: tensor.to(device).float()
+            for name, tensor in checkpoint[section].items()
+            if name.startswith(prefixes)
+        }
     )
 
 
@@ -204,29 +214,40 @@ class Zonos3CodecDecoder(nn.Module):
     ) -> Zonos3CodecDecoder:
         """Load the quantizer from generator.pt and stages 0-8 plus the iSTFT head from the head checkpoint."""
         model_directory = Path(model_directory)
+        generator_renames = QUANTIZER_PREFIX_RENAMES + [
+            ("to_external.kernel", "to_external_kernel")
+        ]
         generator_state = rename_state_dict(
             load_checkpoint_state(
-                model_directory / GENERATOR_CHECKPOINT, "generator", device
+                model_directory / GENERATOR_CHECKPOINT,
+                "generator",
+                device,
+                generator_renames,
             ),
-            QUANTIZER_PREFIX_RENAMES + [("to_external.kernel", "to_external_kernel")],
+            generator_renames,
             [],
         )
+        head_renames = [
+            (f"stages.{checkpoint_index}.", f"transformer_stages.{stage_index}.")
+            for stage_index, checkpoint_index in enumerate(
+                DECODER_TRANSFORMER_CHECKPOINT_INDICES
+            )
+        ] + [("head.", "head.")]
         head_state = rename_state_dict(
             load_checkpoint_state(
-                model_directory / ISTFT_HEAD_CHECKPOINT, "trainable", device
+                model_directory / ISTFT_HEAD_CHECKPOINT,
+                "trainable",
+                device,
+                head_renames,
             ),
-            [
-                (f"stages.{checkpoint_index}.", f"transformer_stages.{stage_index}.")
-                for stage_index, checkpoint_index in enumerate(
-                    DECODER_TRANSFORMER_CHECKPOINT_INDICES
-                )
-            ]
-            + [("head.", "head.")],
+            head_renames,
             TRANSFORMER_INFIX_RENAMES,
         )
         with torch.device("meta"):
             decoder = cls()
         decoder.load_state_dict(generator_state | head_state, strict=True, assign=True)
+        # The state dicts still hold the float32 tensors; without them each is freed as its compute-dtype copy is made.
+        del generator_state, head_state
         decoder = decoder.to(device).eval()
         if decoder.to_external_kernel.is_cuda:
             decoder.transformer_stages.to(CUDA_COMPUTE_DTYPE)

@@ -94,6 +94,11 @@ class TTSParams(RequiredTTSParams, total=False):
     token_count: int
     duration_tokens: int
     seed: int
+    cfg_value: float
+    inference_timesteps: int
+    min_len: int
+    streaming_prefix_len: int
+    reference_mode: str
     prepend_silence: bool
     condition_buckets: dict[str, int | None]
     condition_values: dict[str, float | None]
@@ -116,6 +121,7 @@ class SpeechRequestUpdates(TypedDict, total=False):
     language: str
     ref_audio: str
     references: list[SpeechReference]
+    stage_params: dict[str, dict[str, object]]
 
 
 @dataclass(frozen=True)
@@ -384,7 +390,7 @@ class SpeechRequestValidator:
             request.initial_codec_chunk_frames,
             param=INITIAL_CODEC_CHUNK_FRAMES_PARAM,
         )
-        validate_speech_seed(request.seed)
+        validate_non_negative_int(request.seed, param="seed")
         return updates
 
     def validate_custom_voice_request(
@@ -781,7 +787,8 @@ class SpeechRequestValidator:
         ],
         reference_task_lock: asyncio.Lock,
     ) -> PreparedSpeechRequest:
-        updates = self.prepare_generation_updates(request)
+        # note (XXXXRT666): a model's generation updates may load media through the reference connector, so they run off the event loop like the reference fields
+        updates = await asyncio.to_thread(self.prepare_generation_updates, request)
         cache_key = batch_reference_cache_key(request)
         async with reference_task_lock:
             task = reference_tasks.get(cache_key)
@@ -888,7 +895,7 @@ class SpeechRequestValidator:
             batch.initial_codec_chunk_frames,
             param=INITIAL_CODEC_CHUNK_FRAMES_PARAM,
         )
-        validate_speech_seed(batch.seed)
+        validate_non_negative_int(batch.seed, param="seed")
         if (
             self.voice_store is not None
             and self.supports_uploaded_voice_references
@@ -986,7 +993,11 @@ class SpeechRequestValidator:
             "initial_codec_chunk_frames",
             "token_count",
             "duration_tokens",
+            "inference_timesteps",
+            "min_len",
+            "streaming_prefix_len",
             "seed",
+            "top_k",
         ):
             if field_name in payload and payload[field_name] is not None:
                 value = payload[field_name]
@@ -994,20 +1005,18 @@ class SpeechRequestValidator:
                     raise bad_request(
                         f"{field_name} must be an integer", param=field_name
                     )
+                elif not -(2**63) <= value < 2**64:
+                    raise bad_request(
+                        f"{field_name} is outside the MessagePack integer range",
+                        param=field_name,
+                    )
                 else:
                     pass
             else:
                 pass
-        if "top_k" in payload and payload["top_k"] is not None:
-            value = payload["top_k"]
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise bad_request("top_k must be an integer", param="top_k")
-            else:
-                pass
-        else:
-            pass
         for field_name in (
             "speed",
+            "cfg_value",
             "temperature",
             "top_p",
             "epsilon_cutoff",
@@ -1248,6 +1257,26 @@ def build_tts_params(
         tts_params["seed"] = request.seed
     else:
         pass
+    if request.cfg_value is not None:
+        tts_params["cfg_value"] = request.cfg_value
+    else:
+        pass
+    if request.inference_timesteps is not None:
+        tts_params["inference_timesteps"] = request.inference_timesteps
+    else:
+        pass
+    if request.min_len is not None:
+        tts_params["min_len"] = request.min_len
+    else:
+        pass
+    if request.reference_mode is not None:
+        tts_params["reference_mode"] = request.reference_mode
+    else:
+        pass
+    if request.streaming_prefix_len is not None:
+        tts_params["streaming_prefix_len"] = request.streaming_prefix_len
+    else:
+        pass
     if request.prepend_silence is not None:
         tts_params["prepend_silence"] = request.prepend_silence
     else:
@@ -1480,15 +1509,6 @@ def validate_positive_int(value: int | None, *, param: str) -> None:
 def validate_non_negative_int(value: int | None, *, param: str) -> None:
     if value is not None and value < 0:
         raise bad_request(f"{param} must be greater than or equal to 0", param=param)
-    else:
-        pass
-
-
-def validate_speech_seed(value: int | None) -> None:
-    validate_non_negative_int(value, param="seed")
-    # The control plane serializes the original seed as a MessagePack integer.
-    if value is not None and value >= 2**64:
-        raise bad_request("seed must fit in an unsigned 64-bit integer", param="seed")
     else:
         pass
 

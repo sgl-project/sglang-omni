@@ -2,6 +2,7 @@
 #include "common/audio_chunks.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
@@ -45,6 +46,45 @@ void TestBackwardQuietCut() {
           "a quiet cut must precede the cap, even with quieter audio after it");
   Require(chunks.back().second == samples.size(),
           "quiet cuts must retain the tail of the recording");
+}
+
+// Loud audio made float32 rolling sums drift past the gap between two quiet
+// spans, so the cut landed in the louder one.
+void TestQuietCutAfterLoudAudio() {
+  constexpr size_t sample_rate = 16000;
+  constexpr size_t max_chunk_samples = 30 * sample_rate;
+  constexpr size_t search_samples = 5 * sample_rate;
+  constexpr size_t window_samples = sample_rate / 10;
+  constexpr size_t search_start_sample = max_chunk_samples - search_samples;
+  constexpr std::uint32_t noise_multiplier = 1664525;
+  constexpr std::uint32_t noise_increment = 1013904223;
+  std::vector<float> samples(32 * sample_rate);
+  std::uint32_t noise_state = 2;
+  for (size_t i = 0; i < search_samples; ++i) {
+    noise_state = noise_state * noise_multiplier + noise_increment;
+    int pcm_sample = static_cast<int>(noise_state >> 16) - 32768;
+    if (i >= sample_rate / 4 && i < 2 * sample_rate / 5) {
+      pcm_sample = 16;
+    } else if (i >= 4 * sample_rate && i < 17 * sample_rate / 4) {
+      pcm_sample = 32;
+    } else {
+    }
+    samples[search_start_sample + i] =
+        static_cast<float>(pcm_sample) / 32768.0f;
+  }
+  // The earliest window wholly inside the quieter span starts at 0.25 s.
+  const size_t expected_cut_sample =
+      search_start_sample + sample_rate / 4 + window_samples / 2;
+  const size_t cut_sample = omni_common::QuietestAudioPosition(
+      samples, search_start_sample, max_chunk_samples, window_samples);
+  Require(cut_sample == expected_cut_sample,
+          "the quietest window must win after loud audio: expected sample " +
+              std::to_string(expected_cut_sample) + ", found " +
+              std::to_string(cut_sample));
+  const auto chunks = omni_common::BoundedEnergyCutChunks(
+      samples, max_chunk_samples, search_samples, window_samples, sample_rate);
+  Require(chunks.front().second == expected_cut_sample,
+          "bounded chunks must cut at the quietest window after loud audio");
 }
 
 void TestFlatAudio() {
@@ -176,6 +216,7 @@ int main() {
     TestQuietestWindow();
     TestCoverage();
     TestBackwardQuietCut();
+    TestQuietCutAfterLoudAudio();
     TestFlatAudio();
     TestMinimumTail();
     TestInvalidCounts();

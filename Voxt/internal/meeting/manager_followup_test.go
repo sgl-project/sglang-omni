@@ -37,7 +37,7 @@ func TestAnswerMeetingFollowUpPersists(t *testing.T) {
 		},
 		Settings: func() settings.Meeting { return settings.Meeting{} },
 	})
-	if err := m.AnswerMeetingFollowUp(ctx, "mf1", "Who approved?"); err != nil {
+	if err := m.AnswerMeetingFollowUp(ctx, "mf1", "Who approved?", nil); err != nil {
 		t.Fatal(err)
 	}
 	mt, _, _ := s.Meetings().Meeting(ctx, "mf1")
@@ -46,7 +46,7 @@ func TestAnswerMeetingFollowUpPersists(t *testing.T) {
 		t.Fatalf("%v %v", msgs, err)
 	}
 	// Re-open persists the same blob.
-	if err := m.AnswerMeetingFollowUp(ctx, "mf1", "Any risks?"); err != nil {
+	if err := m.AnswerMeetingFollowUp(ctx, "mf1", "Any risks?", nil); err != nil {
 		t.Fatal(err)
 	}
 	mt, _, _ = s.Meetings().Meeting(ctx, "mf1")

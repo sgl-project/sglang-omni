@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -76,6 +77,7 @@ class ScriptedChatSender:
     def __init__(self, turns: list[ToolChatTurn]) -> None:
         self.turns = turns
         self.forced_tool_names: list[str | None] = []
+        self.offered_tool_names: list[list[str]] = []
         self.sent_messages: list[list[ChatMessage]] = []
 
     def send(
@@ -85,6 +87,7 @@ class ScriptedChatSender:
         forced_tool_name: str | None,
     ) -> ToolChatTurn:
         self.forced_tool_names.append(forced_tool_name)
+        self.offered_tool_names.append([tool.function.name for tool in tools])
         self.sent_messages.append(list(messages))
         return self.turns[len(self.forced_tool_names) - 1]
 
@@ -625,7 +628,13 @@ def test_cli_writes_the_review_input_and_report(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "changed_field", ["endpoint_url", "max_output_tokens", "max_tool_rounds"]
+    "changed_field",
+    [
+        "endpoint_url",
+        "max_output_tokens",
+        "max_tool_rounds",
+        "max_tool_result_bytes",
+    ],
 )
 def test_model_configuration_change_invalidates_cached_report(
     tmp_path: Path, changed_field: str
@@ -657,8 +666,10 @@ def test_model_configuration_change_invalidates_cached_report(
         settings.endpoint_url = "https://example.invalid/two"
     elif changed_field == "max_output_tokens":
         settings.max_output_tokens = 1024
-    else:
+    elif changed_field == "max_tool_rounds":
         settings.max_tool_rounds = 10
+    else:
+        settings.max_tool_result_bytes = 100_000
     request.follow_up_authorized = True
     second = run_review(request, reviewer, FixedClock())
     assert second.report.review_input_sha256 != first.report.review_input_sha256
@@ -695,6 +706,13 @@ def test_tool_reviewer_reminds_then_forces_submission_on_the_last_round(
     )
     assert json.loads(reviewer.review("review input")) == []
     assert sender.forced_tool_names == [None, None, None, SUBMIT_TOOL_NAME]
+    assert sender.offered_tool_names[0] == [
+        "read_file",
+        "grep",
+        "list_dir",
+        SUBMIT_TOOL_NAME,
+    ]
+    assert sender.offered_tool_names[3] == [SUBMIT_TOOL_NAME]
     assert reviewer.request_count == 4
     user_turns = [
         [message.content for message in messages if message.role == "user"][1:]
@@ -708,6 +726,222 @@ def test_tool_reviewer_reminds_then_forces_submission_on_the_last_round(
         message.content for message in sender.sent_messages[1] if message.role == "tool"
     ]
     assert "pkg/config.py:1:cache_size = 512" in tool_results[0]
+    assert tool_results[0].endswith("[turn 1/4]")
+
+
+def test_long_lines_resume_at_first_unread_position(tmp_path: Path) -> None:
+    """Clipping after pagination skipped lines and matches advertised as visible."""
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    path = "guide.md"
+    lines = [f"match {index} " + "字" * 400 for index in range(25)]
+    lines.insert(16, "x" * 8000)
+    write_file(repository, path, "\n".join(lines))
+    tools = RepositoryTools(
+        repository=repository, commit_sha=commit_all(repository, "long lines")
+    )
+    arguments: dict[str, str | int] = {"path": path}
+    recovered: dict[int, str] = {}
+    for _ in range(len(lines)):
+        page = tools.run("read_file", json.dumps(arguments))
+        assert len(page) <= agent.MAX_TOOL_RESULT_CHARACTERS
+        header, *body = page.splitlines()
+        for numbered_line in body:
+            number, content = numbered_line.split("\t", 1)
+            recovered[int(number)] = recovered.get(int(number), "") + content
+        continuation = re.findall(r"(start_line|start_column)=(\d+)", header)
+        if not continuation:
+            break
+        else:
+            arguments = {
+                "path": path,
+                **{key: int(value) for key, value in continuation},
+            }
+    assert recovered == dict(enumerate(lines, 1))
+
+    first = tools.run("grep", '{"pattern":"match"}')
+    assert len(first) <= agent.MAX_TOOL_RESULT_CHARACTERS
+    offset = len(first.splitlines()) - 1
+    assert 0 < offset < 25
+    assert f"offset={offset}]" in first
+    second = tools.run("grep", json.dumps({"pattern": "match", "offset": offset}))
+    matches = first.splitlines()[1:] + second.splitlines()[1:]
+    assert [line.split(":")[1] for line in matches] == [
+        str(number) for number, line in enumerate(lines, 1) if "match" in line
+    ]
+    assert all(line.endswith("…") for line in matches)
+
+
+def test_grep_summarizes_paginates_and_lists_files(tmp_path: Path) -> None:
+    """Broad grep calls must return bounded pages with per-file summaries instead of dumping raw lines."""
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    write_file(
+        repository,
+        "docs/guide.md",
+        "".join(f"setting_{index} = default_value\n" for index in range(6)),
+    )
+    for file_index in range(11):
+        repeat_count = 4 if file_index == 0 else 2
+        write_file(
+            repository,
+            f"pkg/module_{file_index:02d}.py",
+            "".join(
+                f"value_{line_index} = default_value\n"
+                for line_index in range(repeat_count)
+            ),
+        )
+    head_commit_sha = commit_all(repository, "many matches")
+    tools = RepositoryTools(repository=repository, commit_sha=head_commit_sha)
+    first_page = tools.run("grep", json.dumps({"pattern": "default_value"}))
+    assert first_page.startswith("[hits in docs (docs/guide.md) and code (")
+    assert "[showing matches 1-25 of 30 across 12 files:" in first_page
+    assert "docs/guide.md (6), pkg/module_00.py (4)" in first_page
+    assert "+2 more files" in first_page
+    assert "or pass offset=25]" in first_page
+    second_page = tools.run(
+        "grep", json.dumps({"pattern": "default_value", "offset": 25})
+    )
+    assert "[showing matches 26-30 of 30 across 12 files:" in second_page
+    assert "or pass offset=" not in second_page
+    first_match_lines = [
+        line for line in first_page.splitlines() if not line.startswith("[")
+    ]
+    second_match_lines = [
+        line for line in second_page.splitlines() if not line.startswith("[")
+    ]
+    assert len(first_match_lines) == 25
+    assert len(second_match_lines) == 5
+    assert set(first_match_lines).isdisjoint(second_match_lines)
+    files_page = tools.run(
+        "grep", json.dumps({"pattern": "default_value", "files_only": True, "limit": 5})
+    )
+    assert (
+        "[files_only: showing files 1-5 of 12 (30 total matches); call grep with offset=5 for more]"
+        in files_page
+    )
+    assert "docs/guide.md (6 matches)" in files_page
+    assert "pkg/module_00.py (4 matches)" in files_page
+    past_end = tools.run("grep", json.dumps({"pattern": "default_value", "offset": 50}))
+    assert "offset 50 is past the end" in past_end
+    partial_read = tools.run(
+        "read_file",
+        json.dumps({"path": "docs/guide.md", "start_line": 1, "end_line": 3}),
+    )
+    assert "showing 1-3 (call read_file with start_line=4 for more)" in partial_read
+    past_read = tools.run(
+        "read_file", json.dumps({"path": "docs/guide.md", "start_line": 20})
+    )
+    assert "start_line 20 is past the end" in past_read
+
+
+def test_read_budget_truncates_and_switches_to_submit_only(tmp_path: Path) -> None:
+    """Exhausting the safety-net read budget must truncate cleanly and force submission without extra reads."""
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    write_file(repository, "docs/guide.md", "中文内容" * 300 + "\n")
+    head_commit_sha = commit_all(repository, "large utf8 doc")
+    parallel_reads = ToolChatTurn(
+        content="",
+        tool_calls=[
+            ToolCall(
+                id="read-1",
+                function=ToolCallFunction(
+                    name="read_file", arguments=json.dumps({"path": "docs/guide.md"})
+                ),
+            ),
+            ToolCall(
+                id="read-2",
+                function=ToolCallFunction(
+                    name="read_file", arguments=json.dumps({"path": "docs/guide.md"})
+                ),
+            ),
+        ],
+    )
+    sender = ScriptedChatSender(
+        [
+            parallel_reads,
+            tool_turn(SUBMIT_TOOL_NAME, {"findings": None}),
+            tool_turn(SUBMIT_TOOL_NAME, {"findings": []}),
+        ]
+    )
+    reviewer = ToolUsingReviewer(
+        "skill",
+        RepositoryTools(repository=repository, commit_sha=head_commit_sha),
+        sender,
+        max_tool_rounds=6,
+        max_tool_result_bytes=600,
+    )
+    assert json.loads(reviewer.review("review input")) == []
+    assert sender.forced_tool_names == [None, SUBMIT_TOOL_NAME, SUBMIT_TOOL_NAME]
+    assert sender.offered_tool_names[1] == [SUBMIT_TOOL_NAME]
+    assert sender.offered_tool_names[2] == [SUBMIT_TOOL_NAME]
+    first_round_tools = [
+        message.content for message in sender.sent_messages[1] if message.role == "tool"
+    ]
+    assert "[truncated by read budget]" in first_round_tools[0]
+    assert first_round_tools[0].endswith("[turn 1/6 | read budget: 0.0KB/0.6KB left]")
+    assert agent.READ_BUDGET_EXHAUSTED_TOOL_TEXT in first_round_tools[1]
+    budget_notices = [
+        message.content
+        for message in sender.sent_messages[2]
+        if message.role == "user" and message.content == agent.READ_BUDGET_REACHED_TEXT
+    ]
+    assert len(budget_notices) == 1
+
+
+def test_default_model_settings_wire_30_rounds_and_300kb_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Default ModelSettings must expose the 30-turn and 300KB guardrails in tool status lines."""
+    repository, base_commit_sha, head_commit_sha = cache_size_change(tmp_path)
+    sent_messages: list[list[ChatMessage]] = []
+    scripted_turns = [
+        tool_turn("grep", {"pattern": "cache_size"}),
+        tool_turn(SUBMIT_TOOL_NAME, {"findings": []}),
+    ]
+
+    def fake_send(
+        self: HttpChatSender,
+        messages: list[ChatMessage],
+        tools: list[ToolDefinition],
+        forced_tool_name: str | None,
+    ) -> ToolChatTurn:
+        assert self.settings.max_tool_rounds == 30
+        assert self.settings.max_tool_result_bytes == 300_000
+        assert forced_tool_name is None
+        assert len(tools) == 4
+        sent_messages.append(list(messages))
+        return scripted_turns[len(sent_messages) - 1]
+
+    monkeypatch.setattr(HttpChatSender, "send", fake_send)
+    request = ReviewRequest(
+        repository=repository,
+        base_commit_sha=base_commit_sha,
+        head_commit_sha=head_commit_sha,
+        pull_request_number=9,
+        pull_request_text=checklist("Document cache size."),
+        model_settings=ModelSettings(
+            model_name="reviewer",
+            endpoint_url="https://example.invalid/chat",
+            max_output_tokens=1024,
+            api_key_environment_variable="TEST_KEY",
+        ),
+        budget=BudgetConfig(
+            max_cost_cents_per_call=1,
+            max_cost_cents_per_pull_request=30,
+            max_cost_cents_per_day=100,
+            call_cost_cents=1,
+        ),
+        ledger_path=tmp_path / "ledger.sqlite",
+    )
+    result = run_review(request, None, FixedClock())
+    assert result.report.execution == "complete"
+    tool_results = [
+        message.content for message in sent_messages[1] if message.role == "tool"
+    ]
+    assert "[turn 1/30 | read budget:" in tool_results[0]
+    assert "/300KB left]" in tool_results[0]
 
 
 def test_tool_review_keeps_submitted_findings_and_charges_every_call(

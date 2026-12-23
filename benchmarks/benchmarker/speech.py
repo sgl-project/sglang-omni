@@ -25,12 +25,10 @@ from benchmarks.tasks.asr import (
     DEFAULT_ASR_TRANSCRIBE_CONCURRENCY,
     QWEN3_ASR_MODEL_PATH,
 )
+from benchmarks.tasks.omni_seedtts import OmniSeedttsBenchmarkConfig
 from benchmarks.tasks.tts import run_seedtts_similarity, run_seedtts_utmos
 from benchmarks.tasks.tts_benchmark import speech_repeat
-from benchmarks.tasks.tts_seedtts import (
-    TtsSeedttsBenchmarkConfig,
-    run_tts_seedtts_transcribe,
-)
+from benchmarks.tasks.tts_seedtts import TtsSeedttsBenchmarkConfig
 
 SCORE_METRICS = ("wer", "similarity", "utmos")
 
@@ -96,26 +94,15 @@ def score(
     else:
         pass
 
-    def pass_config(directory: Path) -> TtsSeedttsBenchmarkConfig:
-        """The settings the pass was generated with, read back from what it saved, plus how to score it."""
-        saved = json.loads((directory / "speed_results.json").read_text())["config"]
-        fields = TtsSeedttsBenchmarkConfig.__dataclass_fields__
-        generated_with = {
-            name: value
-            for name, value in saved.items()
-            if name in fields and name not in ("mixture", "max_samples")
-        }
-        return TtsSeedttsBenchmarkConfig(
-            **{
-                **generated_with,
-                # note (wilsonzheng0327): a mixture or uncapped pass saves no single concurrency.
-                "concurrency": saved.get("concurrency") or 0,
-                "stream": bool(saved.get("stream")),
-                "request_rate": saved.get("request_rate") or float("inf"),
-            },
-            lang=benchmark.dataset.language,
-            output_dir=str(directory),
-            asr_model_path=asr_model,
+    def pass_config(
+        directory: Path,
+    ) -> TtsSeedttsBenchmarkConfig | OmniSeedttsBenchmarkConfig:
+        return benchmark.task.scoring_config(
+            benchmark,
+            directory,
+            # note (wilsonzheng0327): only similarity limits rows, so it sets max_samples itself.
+            max_samples=None,
+            asr_model=asr_model,
             asr_concurrency=asr_concurrency,
             device=device,
             similarity_checkpoint=similarity_checkpoint,
@@ -139,9 +126,7 @@ def score(
 
     def transcribe_all(port: int) -> None:
         for repeat, directory in passes:
-            summary = run_tts_seedtts_transcribe(
-                pass_config(directory), asr_router_port=port
-            )["wer_summary"]
+            summary = benchmark.task.transcribe(pass_config(directory), port=port)
             is_rated = summary["evaluated"] > 0
             error_rate = "cer" if benchmark.dataset.language == "zh" else "wer"
             repeat.accuracy.update(
