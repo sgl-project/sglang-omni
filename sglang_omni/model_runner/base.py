@@ -26,6 +26,7 @@ from sglang_omni.model_runner.prefill_inputs import (
 )
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
 from sglang_omni.platforms import current_platform
+from sglang_omni.sampling.penalties import install_penalty_kernel
 from sglang_omni.sampling.seed import (
     SAMPLING_SEED_MASK,
     derive_sampling_seed,
@@ -1112,6 +1113,7 @@ class ModelRunner(Generic[RequestDataInput]):
         self.apply_codec_suppress_tokens(logits_output, requests)
         self.process_sampling_logits(logits_output, requests)
         self.install_sampling_seeds(forward_batch, requests)
+        install_penalty_kernel(forward_batch.sampling_info)
         wants_rollout_logprob = any(sr.data.return_logprob for sr in requests)
         if wants_rollout_logprob:
             self.enable_sampler_logprobs(forward_batch, len(requests))

@@ -9580,7 +9580,9 @@ def test_qwen3_tts_sampling_installs_semantic_seeds_for_a_seeded_batch(
     runner.tp_worker = SimpleNamespace(model_runner=SimpleNamespace(sample=sample))
     forward_batch = SimpleNamespace(
         sampling_info=SimpleNamespace(
-            sampling_seeds=preset_seeds, facts=SamplingFacts(need_top_k=True)
+            sampling_seeds=preset_seeds,
+            penalties=None,
+            facts=SamplingFacts(need_top_k=True),
         )
     )
     logits_output = SimpleNamespace(next_token_logits=torch.zeros((2, 4)))

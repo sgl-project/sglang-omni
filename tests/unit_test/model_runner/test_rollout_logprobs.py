@@ -142,7 +142,7 @@ def test_sample_next_token_ids_requires_sampler_logprobs_when_requested() -> Non
     data = SimpleNamespace(return_logprob=True, output_token_logprobs=[], req=req)
     request = SimpleNamespace(data=data)
     forward_batch = SimpleNamespace(
-        sampling_info=SimpleNamespace(),
+        sampling_info=SimpleNamespace(penalties=None),
         top_logprobs_nums=None,
         token_ids_logprobs=None,
     )
