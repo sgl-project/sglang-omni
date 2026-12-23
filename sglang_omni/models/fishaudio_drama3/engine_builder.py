@@ -127,6 +127,7 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
             DEFAULT_REFERENCE_SAMPLING_FALLBACK
         ),
         tower_fused_layers: bool = DEFAULT_TOWER_FUSED_LAYERS,
+        prefill_cache_only_last_layer: bool = False,
         enable_async_decode: bool = DEFAULT_ENABLE_ASYNC_DECODE,
         async_decode_min_batch_size: int = DEFAULT_ASYNC_DECODE_MIN_BATCH_SIZE,
         tp_rank: int = 0,
@@ -147,6 +148,7 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
         self.reference_sampling = reference_sampling
         self.reference_sampling_fallback = reference_sampling_fallback
         self.tower_fused_layers = tower_fused_layers
+        self.prefill_cache_only_last_layer = prefill_cache_only_last_layer
         self.enable_async_decode = enable_async_decode
         self.async_decode_min_batch_size = async_decode_min_batch_size
         self.tp_rank = tp_rank
@@ -307,6 +309,7 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
             device=torch.device(device),
         )
         audio_decoder = model.audio_decoder
+        audio_decoder.prefill_cache_only_last_layer = self.prefill_cache_only_last_layer
         unsupported_reason = triton_sampling_unsupported_reason(
             torch.device(device),
             audio_decoder.codebook_size,
@@ -365,6 +368,25 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
                 f"Drama 3 fused codebook head sampling: on for passes up to "
                 f"{MAX_FUSED_ROWS} rows"
             )
+        # Upstream SGLang gates breakable prefill CUDA graphs on an exact
+        # attention-layer coverage count (40 backbone + 13 tower = 53 for Drama 3).
+        # Removing a tower layer here silently disables all prefill graphs; skip
+        # discarded compute via AudioDecoder.prefill's cache_only path instead.
+        expected_tower_layers = (
+            model.config.audio_decoder_config.shared_enrichment_layers
+            + model.config.audio_decoder_config.num_codebooks
+            - 1
+        )
+        if len(model.tower_attention) != expected_tower_layers:
+            raise RuntimeError(
+                f"Drama 3 registered {len(model.tower_attention)} tower attention "
+                f"layers, expected {expected_tower_layers}; a mismatch makes "
+                f"upstream SGLang silently disable all breakable prefill CUDA "
+                f"graphs. Keep every tower layer registered and use "
+                f"prefill_cache_only_last_layer to skip discarded compute."
+            )
+        else:
+            pass
         sglang_runner.extra_prefill_graph_attention_layers = list(model.tower_attention)
         sglang_runner.prefill_graph_runner_class = RequestIdPrefillCudaGraphRunner
         self.sglang_runner = sglang_runner
