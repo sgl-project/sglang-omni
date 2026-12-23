@@ -2337,7 +2337,8 @@ class Executor:
                     screen_history,
                     clicked_at,
                     last_batch,
-                    repetitions,
+                    # A held proposal adds no action. The last round already has its count.
+                    0 if review and review.proposal else repetitions,
                 ):
                     assert last_screen_history_index is not None
                     screen_action = history[last_screen_history_index]
