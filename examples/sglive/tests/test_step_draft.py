@@ -146,6 +146,15 @@ def test_same_request_uses_the_draft() -> None:
     assert [event["drafted"] for event in run.events("done")] == [True]
 
 
+def test_draft_without_an_action_is_asked_again() -> None:
+    run = Run([FIRST, "", "done fresh"])
+    assert asyncio.run(run.answer()) == "fresh"
+    drafted, again = (body["messages"][-1]["content"] for body in run.bodies[1:])
+    assert again[0] == drafted[0]
+    assert again[1]["text"] == drafted[1]["text"] + executor.NO_ACTION_NOTE
+    assert [event["drafted"] for event in run.events("done")] == [False]
+
+
 def test_every_line_of_a_draft_runs_and_is_counted() -> None:
     run = Run([FIRST, "click 90 90 a\nclick 80 80 b\n", "done ok"])
     assert asyncio.run(run.answer()) == "ok"

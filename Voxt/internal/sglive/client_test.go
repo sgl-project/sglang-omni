@@ -57,6 +57,7 @@ func TestRecordedSessions(t *testing.T) {
 		"dictation":         {"dictation", "done", "dictation"},
 		"dictation_text":    {"done", "dictation"},
 		"dictation_failed":  {"error"},
+		"dictation_stopped": {"stopped", "dictation", "stopped"},
 		"failed":            {"done"},
 		"error":             {"error"},
 	} {
@@ -175,6 +176,18 @@ func TestARequestThatDoesNotStart(t *testing.T) {
 		}
 		if s.Phase == Confirming && (s.ConfirmID != 3 || s.ConfirmText != "click Submit") {
 			t.Errorf("%s: confirmation %d %q", name, s.ConfirmID, s.ConfirmText)
+		}
+	}
+}
+
+// The gateway turns dictation off for a stop, also for one that was sent before
+// the last request, and then says stopped.
+func TestAStopThatEndsDictationKeepsTheNewRequest(t *testing.T) {
+	s := State{Dictating: true, Phase: Running, stops: 1}
+	s.sent()
+	for _, e := range []Event{{Type: "dictation"}, {Type: "stopped", Reason: "button"}} {
+		if s.Apply(e) || s.Phase != Routing || s.Dictating {
+			t.Errorf("%s left phase %v, dictating %v", e.Type, s.Phase, s.Dictating)
 		}
 	}
 }
