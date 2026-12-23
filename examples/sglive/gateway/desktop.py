@@ -118,6 +118,7 @@ HOLD_S = 0.08
 CLICK_SETTLE_S = 0.05
 DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
+SCROLL_PIXELS_PER_STEP = 100
 
 
 class DesktopMouse:
@@ -168,8 +169,18 @@ class DesktopMouse:
         await asyncio.sleep(CLICK_SETTLE_S)
 
     async def wheel(self, dx: float, dy: float) -> None:
-        self.controller.scroll(0, -int(dy / 100))
+        steps_x, steps_y = scroll_steps(dx), -scroll_steps(dy)
+        if steps_x or steps_y:
+            self.controller.scroll(steps_x, steps_y)
         await asyncio.sleep(SETTLE_S)
+
+
+def scroll_steps(delta_pixels: float) -> int:
+    """Keep the existing pixel scale and send at least one step per nonzero axis."""
+    if not delta_pixels:
+        return 0
+    steps = max(1, int(abs(delta_pixels) / SCROLL_PIXELS_PER_STEP))
+    return steps if delta_pixels > 0 else -steps
 
 
 class DesktopKeyboard:
