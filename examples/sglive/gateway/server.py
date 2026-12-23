@@ -188,6 +188,11 @@ class Gateway:
         self.fast_action_id = 0
         self.executor: Executor | None = None
         self.pending_confirm: asyncio.Future | None = None
+        self.pending_question: asyncio.Future[str] | None = None
+        self.question_replying: asyncio.Future[str] | None = None
+        self.question_id = 0
+        self.question_owner: tuple[Executor, asyncio.Task] | None = None
+        self.speech_question_id: int | None = None
         self.front = None
         self.front_task = None
         self.front_response_id: str | None = None
@@ -268,6 +273,7 @@ class Gateway:
                 control_loop=asyncio.get_running_loop(),
                 command=self.schedule_bar_command,
                 text=self.submit_bar_text,
+                reply=self.submit_bar_reply,
                 closed=lambda: self.schedule_bar_exit(process),
             )
         else:
@@ -313,6 +319,11 @@ class Gateway:
     def submit_bar_text(self, text: str) -> None:
         if self.desktop_connected and not self.desktop_ending and self.clients:
             self.start_text(text, time.perf_counter())
+            self.set_composing(False)
+
+    def submit_bar_reply(self, question_id: int, text: str) -> None:
+        if self.desktop_connected and not self.desktop_ending and self.clients:
+            asyncio.create_task(self.answer_question(question_id, text))
             self.set_composing(False)
 
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
@@ -472,6 +483,8 @@ class Gateway:
                 description = f"FAILED: {event.get('message', '')}: {description}"
             self.memory.record(EventKind.ACTION, description[:200])
             event = {**event, "summary": self.summary()}
+        elif event["type"] == "assistant_message":
+            self.memory.record(EventKind.DIALOGUE, f"Assistant: {event['text']}")
         elif event["type"] == "done":
             kind = (
                 EventKind.INTERRUPTION
@@ -483,6 +496,8 @@ class Gateway:
             await self.broadcast(event)
 
     async def ask_confirm(self, action: dict) -> bool:
+        if self.pending_question is not None:
+            raise RuntimeError("A clarification reply is already pending")
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
         try:
@@ -498,6 +513,106 @@ class Gateway:
         finally:
             self.pending_confirm = None
 
+    def current_question_id(self) -> int | None:
+        if self.pending_question is not None and not self.pending_question.done():
+            return self.question_id
+        return None
+
+    def cancel_question(self) -> None:
+        pending, self.pending_question = self.pending_question, None
+        self.question_owner = None
+        self.question_replying = None
+        if pending is not None and not pending.done():
+            pending.cancel()
+
+    def owns_question(
+        self, question_id: int | None, pending: asyncio.Future[str]
+    ) -> bool:
+        return bool(
+            self.pending_question is pending
+            and not pending.done()
+            and question_id == self.question_id
+            and self.question_owner is not None
+            and self.question_owner[0] is self.executor
+            and not self.question_owner[0].stopped.is_set()
+            and self.question_owner[1] is self.task
+            and not self.question_owner[1].done()
+        )
+
+    async def ask_user(self, question: str, owner: Executor) -> str:
+        if owner.stopped.is_set():
+            raise asyncio.CancelledError
+        await owner.may_act.wait()
+        if (
+            self.executor is not owner
+            or owner.stopped.is_set()
+            or self.task is None
+            or self.task.done()
+        ):
+            raise asyncio.CancelledError
+        if self.pending_confirm is not None or self.pending_question is not None:
+            raise RuntimeError("Another user reply is already pending")
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("The clarification question must contain text")
+        pending = asyncio.get_running_loop().create_future()
+        self.question_id += 1
+        question_id = self.question_id
+        self.pending_question = pending
+        self.question_owner = owner, self.task
+        try:
+            text = question.strip()
+            self.memory.record(EventKind.DIALOGUE, f"Question: {text}")
+            await self.broadcast(
+                {
+                    "type": "assistant_message",
+                    "kind": "question",
+                    "text": text,
+                    "id": question_id,
+                }
+            )
+            return await pending
+        finally:
+            if self.pending_question is pending:
+                self.pending_question = None
+                self.question_owner = None
+
+    async def answer_question(
+        self, question_id: int, text: str, *, publish_text: bool = True
+    ) -> None:
+        pending = self.pending_question
+        if (
+            type(question_id) is not int
+            or not isinstance(text, str)
+            or not 0 < len(text.strip()) <= 10000
+            or pending is None
+            or not self.owns_question(question_id, pending)
+            or self.pending_confirm is not None
+        ):
+            return
+        text = text.strip()
+        if is_stop(text):
+            await self.stop("voice")
+            return
+        if self.question_replying is pending:
+            return
+        self.question_replying = pending
+        try:
+            if publish_text:
+                await self.broadcast(
+                    {"type": "user_text", "text": text, "partial": False}
+                )
+                if not self.owns_question(question_id, pending):
+                    return
+            await self.broadcast(
+                {"type": "question_answered", "id": question_id, "text": text}
+            )
+            if self.owns_question(question_id, pending):
+                self.memory.record(EventKind.DIALOGUE, f"User reply: {text}")
+                pending.set_result(text)
+        finally:
+            if self.question_replying is pending:
+                self.question_replying = None
+
     def remember_cancelled_response(self, response_id: str) -> None:
         self.cancelled_response_ids[response_id] = None
         if len(self.cancelled_response_ids) > MAX_CANCELLED_RESPONSES:
@@ -508,6 +623,7 @@ class Gateway:
     async def stop(self, reason: str, since: float | None = None) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         started = time.perf_counter()
+        self.cancel_question()
         if reason == "superseded":
             pending = None
         else:
@@ -609,22 +725,46 @@ class Gateway:
             self.listen_ahead.reset()
         final = asyncio.Event()
         final.set()
-        self.pending = asyncio.create_task(self.handle_utterance(text, received, final))
+        self.pending = asyncio.create_task(
+            self.handle_utterance(
+                text, received, final, question_id=self.current_question_id()
+            )
+        )
 
     def make_executor(
         self, vision: bool, emit: Emit, confirm: Confirm | None = None
     ) -> Executor:
         separate = vision and VISION_URL != EXECUTOR_URL
-        return Executor(
+
+        async def owned_emit(event: dict) -> None:
+            if event["type"] == "assistant_message":
+                if executor.stopped.is_set():
+                    return
+                await executor.may_act.wait()
+                if (
+                    self.executor is not executor
+                    or executor.stopped.is_set()
+                    or self.task is None
+                    or self.task.done()
+                ):
+                    return
+            await emit(event)
+
+        async def ask(question: str) -> str:
+            return await self.ask_user(question, executor)
+
+        executor = Executor(
             VISION_URL if vision else EXECUTOR_URL,
             VISION_MODEL if vision else EXECUTOR_MODEL,
             self.tabs,
-            emit,
+            owned_emit,
             confirm or self.ask_confirm,
+            ask=ask if confirm is None else None,
             http=self.http,
             key_variable="VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
             reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
         )
+        return executor
 
     async def begin_task(
         self,
@@ -637,6 +777,7 @@ class Gateway:
     ) -> None:
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
+        self.cancel_question()
         if self.task and not self.task.done():
             await self.stop("superseded", since)
             if self.pending is not asyncio.current_task():
@@ -659,6 +800,8 @@ class Gateway:
         since: float | None,
         final: asyncio.Event,
         carried_bytes: int = 0,
+        *,
+        question_id: int | None = None,
     ) -> None:
         try:
             if isinstance(utterance, bytes):
@@ -670,7 +813,7 @@ class Gateway:
             else:
                 text = utterance
             if text and self.pending is asyncio.current_task():
-                await self.route_utterance(text, since, final)
+                await self.route_utterance(text, since, final, question_id=question_id)
             elif self.pending is asyncio.current_task():
                 await final.wait()
                 await self.broadcast(
@@ -700,7 +843,12 @@ class Gateway:
             await self.broadcast({"type": "user_text", "text": text, "partial": False})
 
     async def route_utterance(
-        self, text: str, since: float | None, final: asyncio.Event
+        self,
+        text: str,
+        since: float | None,
+        final: asyncio.Event,
+        *,
+        question_id: int | None = None,
     ) -> None:
         stopping = is_stop(text)
         partial = not final.is_set() and not stopping
@@ -710,6 +858,8 @@ class Gateway:
             await self.stop("voice", since)
             return
         if self.pending_confirm and not self.pending_confirm.done():
+            if question_id is not None:
+                return
             pending = self.pending_confirm
             await final.wait()
             if pending.done() or pending is not self.pending_confirm:
@@ -720,6 +870,17 @@ class Gateway:
             # Note (Jiaxin Deng): routing an unclear reply such as "不可以" as a new request could submit anyway, so
             # anything but a plain yes only declines.
             pending.set_result(bool(YES_WORDS.fullmatch(text)))
+            return
+        if question_id is not None or self.pending_question is not None:
+            pending = self.pending_question
+            if pending is None or not self.owns_question(question_id, pending):
+                return
+            await final.wait()
+            if not self.owns_question(question_id, pending):
+                return
+            await self.commit_transcript(text, partial)
+            if self.owns_question(question_id, pending):
+                await self.answer_question(question_id, text, publish_text=False)
             return
         if not await self.dictate(text, since, final, partial=partial):
             await self.broadcast({"type": "phase", "phase": "routing"})
@@ -1055,6 +1216,10 @@ class Gateway:
             starting = not self.speech
             if starting:
                 self.hold()
+                question_id = self.current_question_id()
+                if self.carried and self.speech_question_id != question_id:
+                    self.carried = b""
+                self.speech_question_id = question_id
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
                 # "停" lost its t and was heard as "赢".
                 self.speech = (
@@ -1093,6 +1258,7 @@ class Gateway:
                         time.perf_counter() - self.silence_s,
                         self.utterance_final,
                         self.carried_bytes,
+                        question_id=self.speech_question_id,
                     )
                 )
             if self.silence_s >= VAD_SILENCE_S:
@@ -1455,6 +1621,8 @@ async def client_socket(socket: WebSocket) -> None:
                     and not gateway.pending_confirm.done()
                 ):
                     gateway.pending_confirm.set_result(event.get("ok") is True)
+                elif event["type"] == "question_response":
+                    await gateway.answer_question(event.get("id"), event.get("text"))
                 elif event["type"] == "text":
                     gateway.start_text(event["text"], received)
                 elif event["type"] == "goto" and not DESKTOP:
@@ -1476,6 +1644,8 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.set_composing(False)
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
+            if gateway.pending_question is not None:
+                await gateway.stop("disconnect")
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()
             # Nor may its speech still being transcribed be carried into the next client's first utterance.

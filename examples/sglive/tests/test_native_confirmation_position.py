@@ -238,3 +238,124 @@ def test_same_display_visible_frame_change_repositions_confirmation(
         assert 0 <= session.frame.origin.y <= 480 - session.frame.size.height
 
     session.run(scenario)
+
+
+def test_native_progress_expires_without_events_and_question_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event(
+            {"type": "assistant_message", "kind": "progress", "text": "正在处理"}
+        )
+        card = session.content.subviews()[0]
+        assert not card.isHidden()
+        session.now += bar_macos.PROGRESS_SECONDS + 1
+        session.tick()
+        assert card.isHidden() and session.frame.size.width == 227
+        session.event(
+            {"type": "assistant_message", "kind": "progress", "text": "正在处理"}
+        )
+        assert not card.isHidden()
+        question = "请给出完整目标 🙂 " * 80 + "末尾"
+        session.event(
+            {"type": "assistant_message", "kind": "question", "id": 1, "text": question}
+        )
+        session.now += 100
+        session.tick()
+        assert not card.isHidden()
+        scroll = next(
+            view for view in card.subviews() if isinstance(view, AppKit.NSScrollView)
+        )
+        assert scroll.documentView().string() == question
+        labels = [
+            view.stringValue()
+            for view in card.subviews()
+            if isinstance(view, AppKit.NSTextField)
+        ]
+        assert "点击下方输入回复" in labels
+        session.event({"type": "mic_state", "active": True})
+        labels = [
+            view.stringValue()
+            for view in card.subviews()
+            if isinstance(view, AppKit.NSTextField)
+        ]
+        assert "语音回答，或点击下方输入回复" in labels
+        session.controls.primary_action()
+        bar_macos.send_message.assert_called_with(
+            {"type": "bar_command", "command": "stop"}
+        )
+        session.event(
+            {"type": "confirm_request", "action": {"action": "click", "target": "发送"}}
+        )
+        assert scroll.documentView().string() == "点击 发送"
+        labels = [
+            view.stringValue()
+            for view in card.subviews()
+            if isinstance(view, AppKit.NSTextField)
+        ]
+        assert "请说“确认”或“取消”" in labels
+        session.event({"type": "question_answered", "id": 1, "text": "old answer"})
+        assert scroll.documentView().string() == "点击 发送"
+        assert session.bar.view().confirming
+
+    session.run(scenario)
+
+
+def test_native_draft_keeps_question_id_captured_when_editing_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event(
+            {
+                "type": "assistant_message",
+                "kind": "question",
+                "id": 1,
+                "text": "Question A",
+            }
+        )
+        session.controls.begin_editing()
+        capsule = session.content.subviews()[1]
+        field = next(
+            view
+            for view in capsule.subviews()
+            if isinstance(view, AppKit.NSTextField) and view.isEditable()
+        )
+        assert field.placeholderString() == "输入回复…"
+        field.setStringValue_("answer A")
+        session.event(
+            {"type": "question_answered", "id": 1, "text": "other client answered"}
+        )
+        session.event(
+            {
+                "type": "assistant_message",
+                "kind": "question",
+                "id": 2,
+                "text": "Question B",
+            }
+        )
+        session.controls.finish_editing()
+        bar_macos.send_message.assert_called_with(
+            {"type": "question_response", "id": 1, "text": "answer A"}
+        )
+        session.controls.begin_editing()
+        field.setStringValue_("answer B")
+        session.controls.finish_editing()
+        bar_macos.send_message.assert_called_with(
+            {"type": "question_response", "id": 2, "text": "answer B"}
+        )
+        session.event({"type": "question_answered", "id": 2, "text": "answer B"})
+        session.controls.begin_editing()
+        assert field.placeholderString() == "输入指令…"
+        field.setStringValue_("ordinary command")
+        session.controls.finish_editing()
+        bar_macos.send_message.assert_called_with(
+            {"type": "bar_text", "text": "ordinary command"}
+        )
+
+    session.run(scenario)

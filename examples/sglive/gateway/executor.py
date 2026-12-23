@@ -19,7 +19,7 @@ from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Protocol
 
 import anthropic
 import httpx
@@ -60,7 +60,14 @@ border-radius:50%;box-sizing:border-box;pointer-events:none;z-index:2147483647`;
 # Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
 # y on target 6/16 without, 13/16 with).
 GRID_COORDS = "X and Y are integers 0-1000 relative to the screenshot (0,0 top left, 1000,1000 bottom right)."
-LINE_RULES = """Each turn you get the request, your previous actions and a screenshot.
+COMMUNICATION_RULES = (
+    "Use progress for a short, important update, not routine clicks or private reasoning. "
+    "Use question when the task needs a missing detail or a user choice; ask one concise question instead of guessing. "
+    "A question ends the turn. Do not plan more actions until the user replies. "
+    "Clarification answers do not authorize sensitive actions; those still need the normal confirmation. "
+)
+LINE_RULES = (
+    """Each turn you get the request, your previous actions and a screenshot.
 Reply with action lines only, one action per line, nothing else. When an action moves what you would click next (a card leaves a hand and the others slide, a list reorders, a
 dialog opens), stop after it and look again; a card is played with two clicks, the card and then its target.
 Write done only when the screenshot shows the request finished; never claim what you cannot see. Never repeat a click or typed text that
@@ -68,7 +75,11 @@ already did what was asked: when those cover the request, write done. Keys in a 
 Write up to {calls} lines when the later ones do not need to see the result of the earlier ones (click a field, type
 into it, click the next field, type into it); stop after anything that changes the screen a lot. You get a fresh
 screenshot afterwards. {coords} NAME is the control's label in a
-few words."""
+few words. """
+    + COMMUNICATION_RULES
+    + "In line mode, write progress or question before type/append, never after it in the same turn: "
+    "those lines belong to the text being typed. Wait for the next turn to communicate. "
+)
 BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
 {rules}
 goto URL
@@ -81,6 +92,8 @@ select X Y OPTION    for a dropdown; never click its options
 scroll DY
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
+progress TEXT        give the user an important update, then continue
+question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
 A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
@@ -96,6 +109,8 @@ enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
+progress TEXT        give the user an important update, then continue
+question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
 Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
@@ -174,7 +189,8 @@ TOOLS_PROMPT = (
     + "Typing replaces the content of the focused field, so click the field first. Call answer when the request is "
     "finished, with what to tell the user (the full text when asked to read something). A request with no natural end, "
     "such as playing a game, is never finished: keep acting. Call ignore when the user's words are not a request for "
-    "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. Never chat."
+    "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. "
+    + COMMUNICATION_RULES
 )
 DESKTOP_PROMPT = (
     f"You control a {COMPUTER} for a user who talks to you by voice. Act with the tools. "
@@ -187,7 +203,8 @@ DESKTOP_PROMPT = (
     + "Typing goes to the focused window. Call answer "
     "when the request is finished, with one short sentence for the user. A request with no natural end, such as playing "
     "a game, is never finished: keep acting. Call ignore when the user's words are not a request for the computer: a "
-    "remark, thanks, agreement such as OK or good, or speech to someone else. Never chat."
+    "remark, thanks, agreement such as OK or good, or speech to someone else. "
+    + COMMUNICATION_RULES
 )
 XY = {
     "x": {"type": "integer", "description": "X coordinate as integer in [0, 1000]"},
@@ -303,6 +320,13 @@ if DESKTOP:
             )
         )
     TOOLS_PROMPT = DESKTOP_PROMPT
+TOOLS.extend(
+    tool(name, description, {"text": {"type": "string"}})
+    for name, description in (
+        ("progress", "Give the user an important progress update"),
+        ("question", "Ask the user for missing information and wait for the answer"),
+    )
+)
 TOOL_CALL = re.compile(r"<function=(\w+)>(.*?)</function>", re.DOTALL)
 TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTALL)
 EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
@@ -464,6 +488,8 @@ LINE_COMMANDS = (
     "wait",
     "done",
     "ignore",
+    "progress",
+    "question",
 )
 # The model sometimes copies the word NAME out of the action forms, alone or in front of the real label.
 COPIED_NAME = re.compile(r"^((?:click|double|drag)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)")
@@ -534,11 +560,13 @@ def no_effect(
         return "NO EFFECT: the screen did not change"
 
 
-def is_command(line: str) -> bool:
+def is_command(line: str, *, allow_communication: bool = True) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
     cleaned = line.strip().strip("`").strip()
     kind, _, rest = cleaned.partition(" ")
-    if kind == "drag":
+    if kind in ("progress", "question") and not allow_communication:
+        return False
+    elif kind == "drag":
         arguments = rest.strip()
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
@@ -794,6 +822,11 @@ def parse_action(line: str) -> dict:
     elif kind == "key":
         # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
         return {"action": "key", "key": re.sub(r"(?<=\w)[.。]$", "", rest)}
+    elif kind in ("progress", "question"):
+        if not rest:
+            raise ValueError(f"Missing text for {kind}")
+        else:
+            return {"action": kind, "text": rest}
     elif kind in ("goto", "type", "append", "done"):
         return {
             "action": kind,
@@ -983,6 +1016,11 @@ Emit = Callable[[dict], Awaitable[None]]
 Confirm = Callable[[dict], Awaitable[bool]]
 
 
+class Ask(Protocol):
+    async def __call__(self, text: str) -> str:
+        pass
+
+
 @dataclass
 class StepMetric:
     step: int
@@ -1020,6 +1058,8 @@ class Executor:
     tabs: Tabs
     emit: Emit
     confirm: Confirm
+    ask: Ask | None = field(default=None, kw_only=True)
+    clarifications: list[tuple[str, str]] = field(default_factory=list, init=False)
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
     # Cleared while the user is speaking: user input has priority, so no action starts until it is routed.
     may_act: asyncio.Event = field(default_factory=asyncio.Event)
@@ -1056,6 +1096,16 @@ class Executor:
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
             self.claude = anthropic.AsyncAnthropic()
+
+    def clarified_task(self, task: str) -> str:
+        if not self.clarifications:
+            return task
+        else:
+            answers = "\n".join(
+                json.dumps({"question": question, "answer": answer}, ensure_ascii=False)
+                for question, answer in self.clarifications
+            )
+            return f"{task}\nUser clarifications for this task:\n{answers}"
 
     def request(self, body: dict) -> dict:
         return with_reasoning(body, self.reasoning)
@@ -1121,6 +1171,7 @@ class Executor:
         self, client: httpx.AsyncClient, task: str, outcome: str, image: str
     ):
         """Stream Qwen XML calls or assemble interleaved Chat Completions calls by index."""
+        task = self.clarified_task(task)
         if not self.messages:
             self.messages = [
                 {"role": "system", "content": TOOLS_PROMPT},
@@ -1129,6 +1180,7 @@ class Executor:
         elif self.messages[-1]["role"] == "assistant":
             # The outcome of the previous calls, so a failed action is visible to the model.
             self.messages.append({"role": "tool", "content": outcome or "done"})
+        self.messages[1]["content"] = task
         self.messages.append(
             {
                 "role": "user",
@@ -1243,10 +1295,11 @@ class Executor:
     ):
         image = data_url(shot)
         if STYLE == "tools":
-            async for action, call in self.ask_tools_model(
-                client, task, outcome, image
-            ):
-                yield action, call
+            async with aclosing(
+                self.ask_tools_model(client, task, outcome, image)
+            ) as stream:
+                async for action, call in stream:
+                    yield action, call
             return
         text = await self.step_text(task, history)
         pending, yielded, done = "", 0, None
@@ -1264,7 +1317,11 @@ class Executor:
                     ):
                         line, _, pending = pending.partition("\n")
                         fence = line.strip().startswith("```")
-                        if held and not is_command(line) and not (fenced and fence):
+                        if (
+                            held
+                            and not is_command(line, allow_communication=False)
+                            and not (fenced and fence)
+                        ):
                             held.append(line.rstrip())
                             continue
                         elif held:
@@ -1293,7 +1350,7 @@ class Executor:
             if done is None:
                 raise
         if held:
-            if not is_command(pending):
+            if not is_command(pending, allow_communication=False):
                 held.append(pending)
                 pending = ""
             yield self.read_text(held)
@@ -1316,7 +1373,7 @@ class Executor:
             for number, entry in enumerate(self.table, 1)
         )
         return (
-            f"Request: {task}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
+            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
             + ("\n".join(history[-12:]) or "none")
         )
 
@@ -2127,6 +2184,9 @@ class Executor:
                 )
                 calls, results = [], []
                 batch: list[tuple[int, int]] = []
+                communication_results = 0
+                last_screen_result = ""
+                pending_question = None
                 self.usage = {}
                 async with aclosing(
                     self.ask_model(client, task, history, outcome, shot)
@@ -2165,6 +2225,31 @@ class Executor:
                                     f"{line}   SKIPPED: {history[-1]} was done first, look again"
                                 )
                                 break
+                        if action["action"] in ("progress", "question"):
+                            text = action.get("text", "").strip()
+                            if not text:
+                                raise ValueError(
+                                    "The model produced an empty user message"
+                                )
+                            elif action["action"] == "question":
+                                pending_question = text
+                                break
+                            else:
+                                await self.may_act.wait()
+                                if self.stopped.is_set():
+                                    return None
+                                else:
+                                    await self.emit(
+                                        {
+                                            "type": "assistant_message",
+                                            "kind": "progress",
+                                            "text": text,
+                                        }
+                                    )
+                                history.append(line)
+                                results.append("Progress update displayed")
+                                communication_results += 1
+                                continue
                         entry = None
                         if "id" in action:
                             if not 1 <= action["id"] <= len(self.table):
@@ -2217,11 +2302,14 @@ class Executor:
                             break
                         if (
                             step == 0
-                            and len(calls) == 1
+                            and len(calls) == communication_results + 1
                             and action["action"] == "ignore"
                         ):
                             return IGNORED
-                        if action["action"] == "done" and results:
+                        if (
+                            action["action"] == "done"
+                            and len(results) > communication_results
+                        ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
                             # again first; without this history line the model restarted the request.
                             history.append(
@@ -2339,7 +2427,11 @@ class Executor:
                         aimed = action["action"] in AIMED and "x" in action
                         if MACOS:
                             pressed = entry is not None and action["action"] != "drag"
-                            recheck = aimed and not pressed and not results
+                            recheck = (
+                                aimed
+                                and not pressed
+                                and len(results) == communication_results
+                            )
                         else:
                             typed = action["action"] in (
                                 "type",
@@ -2347,7 +2439,7 @@ class Executor:
                             ) or presses_focused(action)
                             recheck = not DESKTOP and (aimed or typed)
                         fresh_look = skipped_step == step - 1
-                        if recheck and aimed and results:
+                        if recheck and aimed and len(results) > communication_results:
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
                         try:
@@ -2380,7 +2472,7 @@ class Executor:
                             layout,
                             aim,
                             fresh_look,
-                            bool(results),
+                            len(results) > communication_results,
                         )
                         if MACOS and aimed and not pressed and not recheck:
                             moved = self.listed_place(action, fence) is False
@@ -2487,6 +2579,7 @@ class Executor:
                             message = str(exc).splitlines()[0][:200]
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
+                        last_screen_result = results[-1]
                         exec_ms = (time.perf_counter() - started) * 1000
                         focused = self.read_focus()
                         metric = StepMetric(
@@ -2528,9 +2621,39 @@ class Executor:
                             word in history[-1] for word in ("FAILED", "UNSURE")
                         ):
                             break
+                if pending_question is not None:
+                    # Note (Jinyan): release the model stream before a human may take minutes to answer.
+                    await self.may_act.wait()
+                    if self.stopped.is_set():
+                        return None
+                    elif self.ask is None:
+                        raise ValueError(
+                            "This session cannot ask clarification questions"
+                        )
+                    else:
+                        if self.prefill is not None:
+                            self.prefill.close()
+                        answer = await self.ask(pending_question)
+                    if self.stopped.is_set():
+                        return None
+                    elif not isinstance(answer, str) or not answer.strip():
+                        raise ValueError("The clarification answer is empty")
+                    else:
+                        self.clarifications.append((pending_question, answer))
+                        result = json.dumps(
+                            {"question": pending_question, "answer": answer},
+                            ensure_ascii=False,
+                        )
+                        history.append(f"User clarification: {result}")
+                        results.append(result)
+                        communication_results += 1
+                        previous_shot, clicked_at, needs_settle = None, None, False
+                elif len(results) == communication_results:
+                    previous_shot = None
                 last_screen_action_id = (
                     action_id
-                    if len(results) == 1 and results[0].endswith("   ok")
+                    if len(results) - communication_results == 1
+                    and last_screen_result.endswith("   ok")
                     else None
                 )
                 if DUMP_DIR:
@@ -2638,6 +2761,12 @@ async def main() -> None:
         else:
             return args.confirm == "yes"
 
+    async def ask(text: str) -> str:
+        try:
+            return await asyncio.to_thread(input, f"{text}\n> ")
+        except EOFError as exc:
+            raise ValueError("A clarification answer is required on stdin") from exc
+
     async with async_playwright() as playwright:
         # Fresh profile every launch: no cookies or logins from the user's own browser.
         browser = await playwright.chromium.launch(headless=not args.headed)
@@ -2645,7 +2774,9 @@ async def main() -> None:
         await page.goto(args.start_url)
         tabs = Tabs([page])
         tabs.watch(page.context)
-        await Executor(args.base_url, args.model, tabs, emit, confirm).run(args.task)
+        runner = Executor(args.base_url, args.model, tabs, emit, confirm, ask=ask)
+        runner.may_act.set()
+        await runner.run(args.task)
         print(
             "FORM STATE:",
             await page.evaluate(

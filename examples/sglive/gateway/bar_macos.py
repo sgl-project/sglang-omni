@@ -42,11 +42,12 @@ ACTION_SIZE = 28
 CLOSE_SIZE = 18
 CLOSE_OVERHANG = 7
 DRAG_THRESHOLD_POINTS = 4
+PROGRESS_SECONDS = 8.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
-def capsule_width(view: BarView, editing: bool) -> int:
-    return EDITING_WIDTH if editing or view.confirming else WIDTH
+def capsule_width(view: BarView, editing: bool, dialogue_visible: bool = False) -> int:
+    return EDITING_WIDTH if editing or view.confirming or dialogue_visible else WIDTH
 
 
 def confirmation_panel_frame(
@@ -454,6 +455,29 @@ def main() -> None:
         voice="", status="等待指令", phase=Phase.IDLE, connected=False
     )
 
+    progress_until = 0.0
+    assistant_revision = 0
+    editing_question_id: int | None = None
+
+    def card_message() -> tuple[str, str]:
+        if current_view.confirming:
+            return current_view.confirmation_action, "请说“确认”或“取消”"
+        if current_view.assistant_kind == "question":
+            return current_view.assistant_text, (
+                "语音回答，或点击下方输入回复"
+                if current_view.mic_active
+                else "点击下方输入回复"
+            )
+        if (
+            current_view.assistant_kind == "progress"
+            and time.monotonic() < progress_until
+        ):
+            return current_view.assistant_text, ""
+        return "", ""
+
+    def current_width() -> int:
+        return capsule_width(current_view, panel.editing, bool(card_message()[0]))
+
     def remember_position() -> None:
         nonlocal anchor, placed
         screen = panel.screen() or AppKit.NSScreen.mainScreen()
@@ -480,11 +504,13 @@ def main() -> None:
         screen = target_screen or panel.screen() or AppKit.NSScreen.mainScreen()
         screen_frame = visible_frame(screen)
         card_height = 0.0
-        if confirmation is not None and current_view.confirming:
+        message, guidance = card_message()
+        if confirmation is not None and message:
             card_height = confirmation.layout(
-                current_view.confirmation_action,
+                message,
                 width,
                 max(1, screen_frame[3] - BAR_HEIGHT - GAP),
+                guidance=guidance,
             )
             card.setFrameOrigin_((0, BAR_HEIGHT + GAP))
             card_outline.setFrameSize_((width, card_height))
@@ -521,7 +547,7 @@ def main() -> None:
         )
 
     def refresh_action() -> None:
-        active = current_view.phase in (
+        active = current_view.question_id is not None or current_view.phase in (
             Phase.WORKING,
             Phase.CONFIRMING,
             Phase.HEARING,
@@ -556,6 +582,7 @@ def main() -> None:
         action_button.setEnabled_(enabled)
 
     def end_editing(submit: bool) -> None:
+        nonlocal editing_question_id
         if not panel.editing:
             return
         editor = command_field.currentEditor()
@@ -564,24 +591,37 @@ def main() -> None:
             return
         panel.editing = False
         text = command_field.stringValue().strip()
+        reply_id, editing_question_id = editing_question_id, None
         panel.makeFirstResponder_(None)
         command_field.setHidden_(True)
         status_button.setHidden_(False)
         panel.resignKeyWindow()
-        resize_capsule(capsule_width(current_view, panel.editing))
+        resize_capsule(current_width())
         refresh_action()
         if submit and text:
             command_field.setStringValue_("")
-            send_message({"type": "bar_text", "text": text})
+            if reply_id is not None:
+                send_message(
+                    {"type": "question_response", "id": reply_id, "text": text}
+                )
+            else:
+                send_message({"type": "bar_text", "text": text})
         else:
             send_command("cancel_compose")
 
     def begin_editing() -> None:
+        nonlocal editing_question_id
         if panel.editing:
             return
+        editing_question_id = (
+            None if current_view.confirming else current_view.question_id
+        )
+        command_field.setPlaceholderString_(
+            "输入回复…" if editing_question_id is not None else "输入指令…"
+        )
         send_command("compose")
         panel.editing = True
-        resize_capsule(capsule_width(current_view, panel.editing))
+        resize_capsule(current_width())
         status_button.setHidden_(True)
         command_field.setHidden_(False)
         panel.makeKeyWindow()
@@ -603,7 +643,11 @@ def main() -> None:
 
     def refresh(timer: AppKit.NSTimer) -> None:
         nonlocal panel_visible, placed, tracked_screen, checked_at, current_view
+        nonlocal progress_until, assistant_revision
         now = time.monotonic()
+        if has_controls and progress_until and now >= progress_until:
+            progress_until = 0.0
+            resize_capsule(current_width())
         if has_controls:
             hovered = bool(
                 panel.isVisible()
@@ -622,7 +666,7 @@ def main() -> None:
             if screen is not None and screen_key(screen) != tracked_screen:
                 tracked_screen = screen_key(screen)
                 if has_controls:
-                    resize_capsule(capsule_width(current_view, panel.editing), screen)
+                    resize_capsule(current_width(), screen)
                 else:
                     size = panel.frame().size
                     placed = panel_origin(
@@ -653,7 +697,12 @@ def main() -> None:
                 continue
 
             current_view = view
-            resize_capsule(capsule_width(view, panel.editing))
+            if view.assistant_revision != assistant_revision:
+                assistant_revision = view.assistant_revision
+                progress_until = (
+                    now + PROGRESS_SECONDS if view.assistant_kind == "progress" else 0.0
+                )
+            resize_capsule(current_width())
             panel.setIgnoresMouseEvents_(not view.interactive)
             should_show = view.connected and view.interactive
             if should_show != panel_visible:
@@ -665,7 +714,11 @@ def main() -> None:
             if view.pointer_ack_id is not None:
                 send_message({"type": "bar_ack", "id": view.pointer_ack_id})
             end_button.setEnabled_(view.connected)
-            task_status = "等待确认" if view.confirming else view.status
+            task_status = (
+                "等待确认"
+                if view.confirming
+                else ("等待回复" if view.question_id is not None else view.status)
+            )
             if view.phase is Phase.HEARING and not view.confirming:
                 task_status = "正在听取指令…"
             elif view.phase is Phase.IDLE and view.mic_message and not view.mic_active:

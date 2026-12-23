@@ -156,7 +156,11 @@ const sandbox = {
   },
   requestAnimationFrame() {},
   performance: { now: () => 0 },
-  setTimeout,
+  setTimeout(callback, delay) {
+    const timer = setTimeout(callback, delay);
+    timer.unref();
+    return timer;
+  },
   clearTimeout,
   atob: (b64) => Buffer.from(b64, "base64").toString("binary"),
   Uint8Array,
@@ -533,6 +537,114 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
 """
 
 
+DIALOGUE_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const timers = new Map();
+let nextTimer = 0;
+sandbox.setTimeout = (callback, delay) => {
+  timers.set(++nextTimer, { callback, delay });
+  return nextTimer;
+};
+sandbox.clearTimeout = id => timers.delete(id);
+const emit = event => activeWs.onmessage({data: JSON.stringify(event)});
+const input = (text, submit = true) => {
+  getElement("text").value = text;
+  getElement("text").oninput();
+  if (submit) getElement("textform").onsubmit({preventDefault() {}});
+};
+const show = (text, kind = "progress", id) => emit({type: "assistant_message", kind, text, id});
+const begin = () => emit({type: "task", text: "整理报告", route: "look"});
+
+// A message outside an active task cannot revive a finished subtitle.
+show("迟到的进度");
+assert.notEqual(getElement("subtitle").textContent, "迟到的进度");
+begin();
+show("报告已经整理好，正在检查收件人。");
+assert.equal(getElement("subtitle").hidden, false);
+assert.equal(getElement("subtitleText").textContent, "报告已经整理好，正在检查收件人。");
+assert.equal(timers.size, 1);
+const oldTimer = [...timers.values()][0].callback;
+show("报告已经整理好，正在检查收件人。");
+oldTimer();
+assert.equal(getElement("subtitle").hidden, false);
+const timer = [...timers.values()][0];
+assert.equal(timer.delay, 8000);
+timer.callback();
+assert.equal(getElement("subtitle").hidden, true);
+
+const question = "应该发给哪个小组？\n请告诉我完整的名称。";
+show(question, "question", 1);
+assert.equal(getElement("subtitleText").textContent, question);
+assert.equal(getElement("text").placeholder, "输入回答");
+const activeTimerCount = timers.size;
+emit({type: "speech_started"});
+emit({type: "phase", phase: "observing"});
+show("不应替换问题的进度");
+assert.equal(getElement("subtitleText").textContent, question);
+assert.equal(getElement("taskState").textContent, "等待你的回答");
+assert.equal(timers.size, activeTimerCount);
+emit({type: "question_answered", id: 999});
+assert.equal(getElement("subtitle").hidden, false);
+input("研发组");
+assert.deepEqual(sent.pop(), {type: "question_response", id: 1, text: "研发组"});
+assert.equal(getElement("subtitle").hidden, false);
+emit({type: "question_answered", id: 1, text: "研发组"});
+assert.equal(getElement("subtitle").hidden, true);
+assert.equal(getElement("taskState").textContent, "继续执行…");
+
+// Another client can answer while this browser still contains an older draft.
+show("请选择报告版本。", "question", 2);
+input("旧版本草稿", false);
+emit({type: "question_answered", id: 2});
+show("请选择接收人。", "question", 3);
+const beforeStale = sent.length;
+getElement("textform").onsubmit({preventDefault() {}});
+assert.equal(sent.length, beforeStale);
+assert.match(getElement("voiceState").textContent, /问题已结束/);
+input("张三");
+assert.deepEqual(sent.pop(), {type: "question_response", id: 3, text: "张三"});
+emit({type: "question_answered", id: 2});
+assert.equal(getElement("subtitle").hidden, false);
+emit({type: "question_answered", id: 3});
+show("不应重现的旧问题", "question", 2);
+assert.equal(getElement("subtitle").hidden, true);
+
+// Clarification never replaces the independent dangerous-action confirmation.
+emit({type: "confirm_request", id: 7, action: {action: "click", target: "删除"}});
+show("不能覆盖操作确认", "question", 4);
+assert.equal(getElement("subtitle").hidden, true);
+assert.equal(getElement("confirm").style.display, "block");
+getElement("no").onclick();
+assert.deepEqual(sent.pop(), {type: "confirm", id: 7, ok: false});
+emit({type: "declined"});
+assert.equal(getElement("subtitle").hidden, true);
+
+begin();
+show("<img src=x onerror=alert(1)> 已检查完毕");
+assert.equal(getElement("subtitleText").textContent, "<img src=x onerror=alert(1)> 已检查完毕");
+assert.equal(getElement("subtitleText").innerHTML, "");
+getElement("stop").onclick();
+show("停止之后迟到的消息");
+assert.equal(getElement("subtitle").hidden, true);
+begin();
+show("这是新任务的问题", "question", 5);
+emit({type: "error", terminal: false, message: "暂时没听清"});
+assert.equal(getElement("subtitle").hidden, false);
+emit({type: "error", terminal: true, message: "会话错误"});
+assert.equal(getElement("subtitle").hidden, true);
+
+begin();
+emit({type: "done", status: "completed", answer: "报告已整理完成。"});
+assert.equal(getElement("subtitleText").textContent, "报告已整理完成。");
+assert.equal(getElement("subtitleLabel").textContent, "任务结果");
+activeWs.close();
+assert.equal(getElement("subtitle").hidden, true);
+show("断连之后的消息", "question", 6);
+assert.equal(getElement("subtitle").hidden, true);
+console.log(JSON.stringify({passed: true}));
+"""
+
+
 @unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
     def run_client_harness(self, scenario: str = PLAYBACK_SCENARIO_JS) -> dict:
@@ -545,6 +657,11 @@ class ClientPlaybackClockTest(unittest.TestCase):
             text=True,
         )
         return json.loads(proc.stdout)
+
+    def test_model_subtitles_and_question_bound_replies(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
+        )
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
         result = self.run_client_harness(PLAYBACK_SCENARIO_JS + LOCAL_STOP_JS)
