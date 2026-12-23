@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -25,7 +26,11 @@ from sglang_omni.models.higgs_tts.sampler import (
     batched_step_direct,
 )
 from sglang_omni.models.higgs_tts.weight_loader import DiscreteWeightMapper
+from sglang_omni.platforms import current_platform
 from sglang_omni.sampling.seed import resolve_row_seed
+from sglang_omni.utils.ipc_weights import get_weight_share_config
+
+logger = logging.getLogger(__name__)
 
 # Higgs ckpt prefixes → sglang Qwen3ForCausalLM parameter tree (under backbone.).
 _BACKBONE_PREFIX_MAP: dict[str, str] = {
@@ -102,6 +107,8 @@ class HiggsTTSModel(nn.Module):
         super().__init__()
         self.config = config
 
+        self.is_quantized = quant_config is not None
+        self.is_fp8_installed = False
         text_config = config.get_text_config()
         self.backbone = Qwen3ForCausalLM(
             text_config,
@@ -591,6 +598,13 @@ class HiggsTTSModel(nn.Module):
             pass
         return int(getattr(forward_batch, "batch_size", 1))
 
+    @property
+    def weight_update_blocked_reason(self) -> str | None:
+        if self.is_fp8_installed:
+            return "Higgs TTS weight updates are disabled on SM120, because the decoder weights are converted to FP8 at load. Restart the server with the new weights"
+        else:
+            return None
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         """Remap Higgs ckpt names then split between backbone and own modules.
 
@@ -640,6 +654,22 @@ class HiggsTTSModel(nn.Module):
                 pass
             param.data.copy_(tensor.to(param.dtype))
             loaded.add(name)
+
+        # note (emre570): the FP8 kernels import CuTe DSL, so they load only on NVIDIA SM120. ROCm gfx1200 also reports major 12. A weight sharing follower never loads a checkpoint, so its layers stay bf16 and the leader must match.
+        if (
+            not self.is_quantized
+            and get_weight_share_config() is None
+            and current_platform.is_cuda()
+            and torch.cuda.get_device_capability()[0] == 12
+        ):
+            from sglang_omni.kernels.fp8_linear import install_fp8_linears
+
+            # note (emre570): the codes come from modality_head, and nothing reads the text lm_head.
+            count = install_fp8_linears(self.backbone, is_lm_head_used=False)
+            self.is_fp8_installed = True
+            logger.info(f"Higgs TTS FP8 linears: {count} decoder linears")
+        else:
+            pass
 
         return loaded
 

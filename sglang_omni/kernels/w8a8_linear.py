@@ -1,4 +1,4 @@
-"""W8A8 FP8 linear for Qwen3-ASR prefill on SM120, and the tile helpers both FP8 kernels share."""
+"""W8A8 FP8 linear for the prefill of Qwen3 decoders on SM120, and the tile helpers both FP8 kernels share."""
 
 import math
 from typing import NamedTuple
