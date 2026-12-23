@@ -32,9 +32,8 @@ LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
 if LISTEN_AHEAD and DESKTOP:
     raise RuntimeError("LISTEN_AHEAD=1 requires the browser executor")
 # A new partial transcript every this much speech.
-PARTIAL_EVERY_S = (
-    float(os.environ.get("PARTIAL_EVERY_S", "1.0")) if LISTEN_AHEAD else 1.0
-)
+# 0.6 s drafted 4.6 times a voice request against 3.4 at 1.0 s, with the same first action time.
+PARTIAL_EVERY_S = 1.0
 MIN_PARTIAL_CHARS = 4
 # Drafting stops once this many drafts in a row plan the same first action.
 STABLE_DRAFTS = 2
@@ -193,13 +192,11 @@ class ListenAhead:
                 planner.ask_model(gateway.http, prompt, [], "", draft.shot)
             ) as stream:
                 async for action, call in stream:
-                    if action["action"] in ("progress", "question"):
+                    if action["action"] in ("progress", "question", "note"):
                         break
                     draft.action = action
                     draft.line = (
-                        " ".join(str(value) for value in action.values())
-                        if STYLE == "tools"
-                        else call
+                        planner.tool_line(action, call) if STYLE == "tools" else call
                     )
                     break
             if draft.action and draft.action["action"] == "click":

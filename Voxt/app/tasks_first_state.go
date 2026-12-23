@@ -54,11 +54,10 @@ var errSetupDisk = errors.New("the disk is too full")
 type taskExample struct{ Text, Change string }
 
 // taskExampleList are the examples: none needs a file of the user's, a
-// permission, or a tool the Mac may not have (each was sent as it is to
-// dsh 0.2.3a3: 7 to 25 s, no question, no request).
+// permission, or a tool the Mac may not have.
 func taskExampleList(translator *i18n.Translator) []taskExample {
 	return []taskExample{
-		{translator.T("Look up this week's weather in Tokyo and tell me in two sentences"), translator.T("Tokyo")},
+		{translator.T("Look up this week's weather in Beijing"), translator.T("Beijing")},
 		{translator.T("How much free disk space does this Mac have?"), ""},
 		{translator.T("Write a packing list for a three-day trip and save it as a file"), translator.T("three-day trip")},
 		{translator.T("Which five apps in my Applications folder take the most space?"), ""},

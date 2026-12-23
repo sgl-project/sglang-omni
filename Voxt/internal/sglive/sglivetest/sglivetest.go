@@ -32,8 +32,8 @@ func Lines(t *testing.T, path string) []string {
 const Broken = "broken"
 
 // Serve plays lines to one client and returns the address to dial. It checks
-// each message of the client against the recording, and sends a frame first, as
-// the gateway does all the time.
+// each message against the recording. A frame can arrive before the gateway
+// receives the client's preference, and older gateways keep sending frames.
 func Serve(t *testing.T, lines []string) string {
 	t.Helper()
 	var mu sync.Mutex // guards lines
@@ -78,8 +78,12 @@ func Serve(t *testing.T, lines []string) string {
 			if _, ok := b["pid"]; ok {
 				b["pid"] = float64(os.Getpid()) // the recording has another process's
 			}
+			if _, recorded := b["frames"]; !recorded && b["type"] == "hello" {
+				// The recordings predate the preview preference. Check it on every dial.
+				b["frames"] = false
+			}
 			if !reflect.DeepEqual(a, b) {
-				t.Errorf("client sent %s, recorded %s", got, line[2:])
+				t.Errorf("client sent %s, want %v", got, b)
 			}
 		}
 		if last {

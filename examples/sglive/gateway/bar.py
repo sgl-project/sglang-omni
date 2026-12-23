@@ -131,6 +131,10 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         description = f"{'输入' if chinese else 'type'} {action.get('text', '')}"
     elif kind in ("key", "press_key", "enter"):
         description = f"{'按下' if chinese else 'press'} {action.get('key', 'Enter')}"
+    elif kind == "hold":
+        description = (
+            f"{'按住' if chinese else 'hold'} {action['key']} {action['ms']} ms"
+        )
     elif kind == "open_app":
         description = (
             f"{'打开' if chinese else 'open'} {action.get('name', 'application')}"
@@ -437,10 +441,9 @@ class Bar:
         elif kind == "dictation":
             self.is_dictating, self.is_looking = event["on"], False
             self.phase = Phase.IDLE
-            # The gateway leaves dictation on a Chinese phrase only, so that is the one to show.
             if event["on"]:
                 self.status = (
-                    "说“结束听写”退出" if chinese else 'Say "结束听写" to leave'
+                    "说“结束听写”退出" if chinese else 'Say "stop dictation" to leave'
                 )
             else:
                 self.status = "听写已结束" if chinese else "Dictation ended"
