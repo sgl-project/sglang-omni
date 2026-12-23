@@ -41,6 +41,7 @@ extension AppModel {
         guard self.downloader == nil else { return }  // the launch task may run again
         self.downloader = downloader
         self.models = models
+        downloader.choose(settings.speech.localCleanupModel)
         modelsInstalled = downloader.catalog.isInstalled(in: models)
         download = downloader.state
         Task { [weak self] in
@@ -59,6 +60,14 @@ extension AppModel {
         guard downloader.wasStarted, !modelsInstalled else { return }
         // a paused download opens too, so the card can say how far it got and offer Resume
         downloader.start()
+    }
+
+    /// Another clean-up model was chosen: a download the user accepted before goes on, a new one waits for their tap.
+    func cleanupModelChanged() {
+        guard let downloader, let models else { return }
+        downloader.choose(settings.speech.localCleanupModel)
+        modelsInstalled = downloader.catalog.isInstalled(in: models)
+        if downloader.wasStarted, !modelsInstalled { downloader.start() }
     }
 
     /// "Use Voxt on this iPhone": downloaded and prepared without another tap; the engine in use stays until the local
@@ -86,16 +95,16 @@ extension AppModel {
                                acknowledged: setupAcknowledged)
     }
 
-    /// The 4B's offer in Speech models, whichever cleanup is chosen: declining it once is not for good.
+    /// The clean-up's offer in Speech models, whichever cleanup is chosen: declining it once is not for good.
     var cleanupOffer: LocalSetup? {
-        guard settings.speech.engine == .local, settings.speech.localCleanupModel == .qwen3_4B, let download else { return nil }
+        guard settings.speech.engine == .local, let download else { return nil }
         return LocalSetup.cleanupOffer(download, installed: modelsInstalled, readiness: localReadiness)
     }
 
     func perform(_ action: LocalSetup.Action) {
         switch action {
         case .prepare:
-            // the 4B's own offer (LocalSetup.make) comes after recognition; a first tap accepted recognition alone
+            // the clean-up's own offer (LocalSetup.make) comes after recognition; a first tap accepted recognition alone
             if modelsInstalled || download?.phase == .ready, downloader?.addCleanup() == true { modelsInstalled = false }
             useLocalModels()
         case .pause: downloader?.pause()

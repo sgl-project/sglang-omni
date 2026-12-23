@@ -23,7 +23,9 @@ public struct DownloadState: Equatable, Sendable {
     public var readyParts: Set<String> = []
     /// The user's choice to download over cellular data, saved across launches.
     public var cellularAllowed = false
-    /// The size of the 4B while the download leaves it out until the user accepts it; 0 otherwise.
+    /// The clean-up model the download is for, and its size while the download leaves it out until the user accepts it
+    /// (0 otherwise).
+    public var cleanupModel = LocalCleanupChoice.qwen3_4B
     public var cleanupBytes: Int64 = 0
 }
 
@@ -39,8 +41,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Room kept free beyond the download itself: the Core ML compile cache and LocalInstall's rollback copy. With the
     /// 4B, the 4 GB under which its failed compile reads as out of storage (LocalEngines.loadFailure).
     /// shortcut: a guess until a clean device measures the 4B's first compile; raise it if installs run out of room.
+    /// The 0.8B compiles to about 0.8 GB, kept twice: 2 GB.
     static func defaultReserveBytes(_ catalog: ModelCatalog) -> Int64 {
-        catalog.files.allSatisfy { $0.part == ModelCatalog.firstPart } ? 1 << 30 : 4 << 30
+        let parts = Set(catalog.files.map(\.part)).subtracting([ModelCatalog.firstPart])
+        return parts.isEmpty ? 1 << 30 : parts.isSubset(of: LocalCleanupChoice.qwen35_08B.parts) ? 2 << 30 : 4 << 30
     }
     static let maximumBackoffSeconds: TimeInterval = 300
     static let maximumCorruptArrivals = 3
@@ -51,10 +55,12 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The assembled files and their manifest.json. Complete when the phase is ready; each part in readyParts is usable earlier.
     public let readyFolder: URL
 
-    /// What the user asked for. Changed only by addCleanup, on the main thread inside `queue`, so both may read it.
+    /// What the user asked for: the recognition, and the clean-up model in use once accepted. Changed only by choose and
+    /// addCleanup, on the main thread inside `queue`, so both may read it.
     public private(set) var catalog: ModelCatalog
-    /// The catalog with the 4B, when `catalog` leaves it out (DownloadState.cleanupBytes).
-    private var withCleanup: ModelCatalog?
+    /// Everything this build lists, both clean-up models included.
+    private let full: ModelCatalog
+    private let asksForCleanup: Bool
     private let baseURL: URL
     private let root: URL
     private let chunksFolder: URL
@@ -78,8 +84,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         var allowCellular = false
         /// switchesWhenReady; optional so that a settings.json from before it still decodes.
         var switchWhenReady: Bool?
-        /// The download the user asked for had no 4B: the app asks before fetching it.
+        /// Written before there was a choice of clean-up models: the download had no 4B. `cleanups` replaces it.
         var recognitionOnly: Bool?
+        /// The clean-up models the user accepted (LocalCleanupChoice): the app asks before fetching another one.
+        var cleanups: [String]?
     }
     private var current = DownloadState()
     private var settings = Settings()
@@ -115,6 +123,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
                     DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: work)
                 }) {
         self.catalog = catalog
+        full = catalog
+        self.asksForCleanup = asksForCleanup
         self.baseURL = baseURL
         self.root = root
         chunksFolder = root.appendingPathComponent("chunks", isDirectory: true)
@@ -131,13 +141,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         if let data = try? Data(contentsOf: settingsURL), let saved = try? JSONDecoder().decode(Settings.self, from: data) {
             settings = saved
         }
-        if wasStarted ? settings.recognitionOnly == true : asksForCleanup, catalog.files != catalog.recognitionOnly.files {
-            withCleanup = catalog
-            self.catalog = catalog.recognitionOnly
-            current.cleanupBytes = catalog.files.reduce(0) { $0 + $1.bytes } - self.catalog.files.reduce(0) { $0 + $1.bytes }
-        }
-        // the screen shows the size and the network choice before the first start
-        current.bytesTotal = self.catalog.files.reduce(0) { $0 + $1.bytes }
+        scope()  // the screen shows the size and the network choice before the first start
         current.cellularAllowed = settings.allowCellular
         state = current
         let delegateQueue = OperationQueue()
@@ -182,7 +186,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// that lists no 4B refuses any, also when it cannot download.
     public static func refusedCleanup(in models: URL, catalog: Data?) -> LocalReadiness.Model? {
         guard LocalEngines.oneModelAtATime else { return nil }
-        let cleanup = catalog.flatMap { try? ModelCatalog(data: $0) }?.files.filter { $0.part != ModelCatalog.firstPart } ?? []
+        let cleanup = catalog.flatMap { try? ModelCatalog(data: $0) }?.cleaning(with: .qwen3_4B).files.filter { $0.part != ModelCatalog.firstPart } ?? []
         let listed = ModelCatalog.listed(models)
         return !cleanup.isEmpty && cleanup.allSatisfy { ModelCatalog.lists(listed, $0) } ? nil : .notInstalled
     }
@@ -225,19 +229,54 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Starts or continues the download; a user's pause stays until resume().
     public func start() { queue.async { self.begin() } }
 
-    /// The user accepted the 4B's download (DownloadState.cleanupBytes): from now on it belongs to what they asked for.
+    /// The clean-up model in use. Another one than before ends the transfers in progress and forgets what this run read of
+    /// the staging, as after a launch: the caller then starts what is missing. Main thread.
+    public func choose(_ choice: LocalCleanupChoice) {
+        queue.sync {
+            guard choice != current.cleanupModel else { return }
+            current.cleanupModel = choice
+            cancelTransfers()
+            forget()
+            started = false
+            current.phase = .idle
+            scope()
+            publish()
+        }
+    }
+
+    /// Whether the user asked for `choice`: with the first download unless the app asks apart, or later (addCleanup).
+    private func accepted(_ choice: LocalCleanupChoice) -> Bool {
+        if let cleanups = settings.cleanups { return cleanups.contains(choice.rawValue) }
+        return wasStarted ? choice == .qwen3_4B && settings.recognitionOnly != true : !asksForCleanup
+    }
+
+    /// `catalog` and the state's sizes, from the clean-up model in use and what the user accepted.
+    private func scope() {
+        let whole = full.cleaning(with: current.cleanupModel)
+        catalog = accepted(current.cleanupModel) ? whole : whole.recognitionOnly
+        refreshProgress()
+        current.cleanupBytes = whole.files.reduce(0) { $0 + $1.bytes } - current.bytesTotal
+    }
+
+    /// Drops what this run knows of the staged files: openStaging reads them again.
+    private func forget() {
+        completeFiles = []
+        appendedChunks = [:]
+        verifiedChunks = []
+        manifestParts = nil
+    }
+
+    /// The user accepted the clean-up's download (DownloadState.cleanupBytes): from now on it belongs to what they asked for.
     /// False when there is nothing to add. Main thread; resume() then starts it.
     public func addCleanup() -> Bool {
         let added = queue.sync {
-            guard let full = withCleanup else { return false }
-            withCleanup = nil
-            catalog = full
-            current.cleanupBytes = 0
-            settings.recognitionOnly = false
+            guard current.cleanupBytes > 0 else { return false }
+            settings.cleanups = LocalCleanupChoice.allCases.filter { $0 == current.cleanupModel || accepted($0) }.map(\.rawValue)
             saveSettings()
+            scope()
             return true
         }
-        if added { repair() }  // a finished download opens again and reads what is there of the 4B
+        if added { repair() }  // a finished download opens again and reads what is there of the clean-up
         return added
     }
 
@@ -250,10 +289,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
                 try self.takeBack(parts)
                 guard self.started else { return self.begin() }
                 self.cancelTransfers()
-                self.completeFiles = []
-                self.appendedChunks = [:]
-                self.verifiedChunks = []
-                self.manifestParts = nil
+                self.forget()
                 switch self.current.phase {
                 case .ready, .failed: self.current.phase = .idle
                 default: break
@@ -402,7 +438,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         do {
             if !started {
                 if !wasStarted {
-                    settings.recognitionOnly = catalog.files == catalog.recognitionOnly.files
+                    settings.cleanups = accepted(current.cleanupModel) ? [current.cleanupModel.rawValue] : []
                     saveSettings()
                 }
                 try openStaging()
@@ -461,7 +497,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
             try files.removeItem(at: incomingFolder.appendingPathComponent(leftover))
         }
         // chunks are content-addressed: another version's chunk this catalog also lists is kept
-        let wanted = Set(catalog.files.flatMap(\.chunks))
+        let wanted = Set(full.files.flatMap(\.chunks))
         for name in try files.contentsOfDirectory(atPath: chunksFolder.path) {
             if wanted.contains(name) { verifiedChunks.insert(name) } else { try files.removeItem(at: chunksFolder.appendingPathComponent(name)) }
         }
@@ -651,11 +687,15 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Every part is ready: drop the staging leftovers and the folders of other catalog versions.
     private func finish() throws {
         let files = FileManager.default
-        try? files.removeItem(at: partialFolder)
-        for name in try files.contentsOfDirectory(atPath: chunksFolder.path) {
-            try files.removeItem(at: chunksFolder.appendingPathComponent(name))
+        // a clean-up model not accepted yet may stand beside another one's half-finished download: choosing that one
+        // again goes on where it was
+        if current.cleanupBytes == 0 {
+            try? files.removeItem(at: partialFolder)
+            for name in try files.contentsOfDirectory(atPath: chunksFolder.path) {
+                try files.removeItem(at: chunksFolder.appendingPathComponent(name))
+            }
+            verifiedChunks.removeAll()
         }
-        verifiedChunks.removeAll()
         for name in try files.contentsOfDirectory(atPath: root.path) {
             let version = name.hasSuffix(".partial") ? String(name.dropLast(".partial".count)) : name
             if ModelCatalog.isHash(version), version != catalog.version {

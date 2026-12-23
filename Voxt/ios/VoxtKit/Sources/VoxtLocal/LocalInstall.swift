@@ -3,23 +3,15 @@ import Foundation
 import VoxtBridge
 import VoxtKit
 
-extension LocalCleanupChoice {
-    /// Its model folder in Models.
-    var folder: String { self == .qwen3_4B ? LocalInstall.cleanFolder : "coreai-08b" }
-    /// Its tokenizer: beside the 4B's folder, inside the 0.8B's.
-    var vocab: String { self == .qwen3_4B ? "q4b.gguf" : "coreai-08b/vocab.gguf" }
-    var parts: [String] { self == .qwen3_4B ? LocalInstall.cleanParts : [folder] }
-}
-
 /// The app's local models, from one folder: the Qwen3-ASR 0.6B package (qasr06am), the Core ML 4B (coreml-4b-am)
 /// and its tokenizer (q4b.gguf), and the Core AI 0.8B (coreai-08b). Functions that take a clean-up choice look at the
 /// recognition and that one model.
 public enum LocalInstall {
     static let asr = "qasr06am"
     /// The Core ML 4B's package folder.
-    static let cleanFolder = "coreml-4b-am"
+    static let cleanFolder = LocalCleanupChoice.qwen3_4B.folder
     /// The 4B's parts: its Core ML folder and its tokenizer.
-    static let cleanParts = [cleanFolder, "q4b.gguf"]
+    static let cleanParts = LocalCleanupChoice.qwen3_4B.parts
     static let parts = parts(.qwen3_4B)
     static func parts(_ c: LocalCleanupChoice) -> [String] { [asr] + c.parts }
 
