@@ -1470,6 +1470,19 @@ class Executor:
                     shown[axis] = raw[axis]
         return " ".join(str(value) for value in shown.values())
 
+    def action_line(self, action: dict) -> str:
+        """Format an internal action for history in the model's coordinate space."""
+        if not self.pixel_coordinates:
+            return " ".join(str(value) for value in action.values())
+        shown = action.copy()
+        if "x" in shown:
+            shown["x"] = round(shown["x"] * self.image_size[0] / 1000)
+            shown["y"] = round(shown["y"] * self.image_size[1] / 1000)
+        if "to_x" in shown:
+            shown["to_x"] = round(shown["to_x"] * self.image_size[0] / 1000)
+            shown["to_y"] = round(shown["to_y"] * self.image_size[1] / 1000)
+        return " ".join(str(value) for value in shown.values())
+
     async def ask_tools_model(
         self, client: httpx.AsyncClient, task: str, outcome: str, image: str
     ):
@@ -2851,9 +2864,7 @@ class Executor:
                                     continue
                                 # Note (Jiaxin Deng): this step was planned without the draft's action, so nothing
                                 # of it runs and the next one looks at the screen the draft left.
-                                history.append(
-                                    " ".join(str(value) for value in done.values())
-                                )
+                                history.append(self.action_line(done))
                                 last_screen_history_index = len(history) - 1
                                 screen_action_history_indices.append(
                                     last_screen_history_index
