@@ -913,6 +913,17 @@ extension LocalEnginesTests {
         await waitUntil(seconds: 1800) { LocalEngines.readiness.cleanup == .ready || { if case .failed = LocalEngines.readiness.cleanup { true } else { false } }() }
         print("PACK relaunch_4b_s", Date().timeIntervalSince(t1), LocalEngines.readiness.cleanup)
         #expect(LocalEngines.readiness.cleanup == .ready)
+
+        guard catalog.files.contains(where: { $0.part == LocalCleanupChoice.qwen35_08B.folder }) else { return }
+        again.settings.speech.localCleanupModel = .qwen35_08B
+        await waitUntil(seconds: 60) { again.cleanupOffer != nil }
+        print("PACK offer", again.cleanupOffer?.lines.first ?? "none")
+        let t2 = Date()
+        again.perform(.prepare)
+        await waitUntil(seconds: 60) { second.snapshot.readyParts.contains(LocalCleanupChoice.qwen35_08B.folder) }
+        await waitUntil(seconds: 600) { LocalEngines.readiness.cleanup == .ready || { if case .failed = LocalEngines.readiness.cleanup { true } else { false } }() }
+        print("PACK switch_08b_s", Date().timeIntervalSince(t2), LocalEngines.readiness.cleanup)
+        #expect(LocalEngines.readiness.cleanup == .ready && LocalInstall.problem(models, LocalInstall.parts(.qwen35_08B)) == nil)
     }
 }
 
