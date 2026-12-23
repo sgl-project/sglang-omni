@@ -45,6 +45,15 @@ func (a *app) clearNextMeetingContext(text string) {
 	}
 }
 
+// restoreNextMeetingContext gives a discarded meeting's context back to
+// the next one: the meeting's row held the only copy. What the user has
+// written for the next meeting meanwhile stays.
+func (a *app) restoreNextMeetingContext(text string) {
+	if text != "" && a.prefs.Features.Meeting.NextContext == "" && !a.mvUI.next.dirty {
+		a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.NextContext = text })
+	}
+}
+
 func (a *app) autosaveMeetingContext(id string, changed, focused bool) {
 	local := a.mvUI.detail
 	if local == nil {

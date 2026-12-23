@@ -27,6 +27,22 @@ func TestNextMeetingContextMovesIntoTheMeeting(t *testing.T) {
 	}
 	s.meetingDiscard()
 	s.pump("discarded", func() bool { return s.meetSnap.State == meeting.StateIdle })
+	// A meeting started by mistake gives its context back to the next one.
+	s.pump("the context back", func() bool { return s.prefs.Features.Meeting.NextContext == "Roadmap review with Priya" })
+
+	// What was written for the next meeting meanwhile stays.
+	s.startMeeting()
+	s.pump("the second meeting", func() bool {
+		return s.meetSnap.State == meeting.StateRecording && s.prefs.Features.Meeting.NextContext == ""
+	})
+	s.mvUI.next.text = "Budget, Q3"
+	s.saveNextMeetingContext()
+	s.meetingDiscard()
+	s.pump("discarded again", func() bool { return s.meetSnap.State == meeting.StateIdle })
+	s.drain(300 * time.Millisecond) // the discard's own post
+	if got := s.prefs.Features.Meeting.NextContext; got != "Budget, Q3" {
+		t.Fatalf("the discard replaced the next meeting's context: %q", got)
+	}
 }
 
 // The Meetings page has the next meeting's context, saved when the field

@@ -437,12 +437,16 @@ func (a *app) meetingDiscard() {
 		return
 	}
 	id := a.meetSnap.ID
+	repo := a.lib.store.Meetings()
 	a.async(func() {
+		mt, _, _ := repo.Meeting(context.Background(), id) // its context, before the row goes
 		if err := a.meetMgr.Discard(context.Background(), id); err != nil {
 			a.post(func() {
 				a.meetingFailed("discard", i18n.T("Could not discard the meeting: %v", err), err)
 			})
+			return
 		}
+		a.post(func() { a.restoreNextMeetingContext(mt.Context) })
 	})
 }
 
