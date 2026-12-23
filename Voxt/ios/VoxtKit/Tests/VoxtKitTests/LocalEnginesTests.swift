@@ -811,6 +811,8 @@ struct NegatedChangeTests {
     #expect(Dictation.insertText("我在实验里先做了预训练，想问问您怎么调学习率。", input: "我想请教一下，您在实验里先做了预训练，想问问您怎么调学习率。", keepMeaning: false).1 == "person flipped")
     #expect(Dictation.insertText("你在实验里先做了预训练，帮我检查一下。", input: "您在实验里先做了预训练，你检查一下，帮我检查一下。", keepMeaning: false).1 == nil)
     #expect(Dictation.insertText("我觉得可以先试。", input: "嗯，我觉得我们可以先试。", keepMeaning: false).0 != nil)
+    #expect(Dictation.insertText("你觉得怎么样？我觉得有点高。", input: "你觉得怎么样？然后我觉得有点高。", keepMeaning: false).1 == nil)
+    #expect(Dictation.insertText("我觉得怎么样？有点高。", input: "你觉得怎么样？然后有点高。", keepMeaning: false).1 == "person flipped")
 }
 
     /// QUAL-01: an answer that leaves out a whole name or expansion is refused; respacing one or keeping most of it is not.

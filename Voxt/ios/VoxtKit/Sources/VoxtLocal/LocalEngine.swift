@@ -358,7 +358,7 @@ public struct LocalCleanupModel: LocalLanguageModel {
         }
     }
 
-    /// The answer, or a failed part when the release rules refuse it. A cut answer goes on as it is: the Go core keeps
+    /// The answer as the release rules pass it (a lost question mark put back), or a failed part when they refuse it. A cut answer goes on as it is: the Go core keeps
     /// its part as recognised.
     /// `system` and the user message outside the speech are the prompt's rules and glossary (Dictation.insertText's `known`).
     public static func release(_ a: LocalAnswer, user: String, keepMeaning: Bool, system: String = "") -> LocalAnswer {
@@ -366,7 +366,11 @@ public struct LocalCleanupModel: LocalLanguageModel {
         let speech = input(user)
         let (kept, why) = Dictation.insertText(a.text, input: speech, keepMeaning: keepMeaning,
                                                known: system + "\n" + user.replacingOccurrences(of: speech, with: ""))
-        return kept == nil ? .failed("refused: \(why ?? "")") : a
+        guard let kept else { return .failed("refused: \(why ?? "")") }
+        var out = a
+        // The checked text goes on, in the tags the Go core reads; an answer without them stays without.
+        out.text = a.text.contains("<output>") ? "<output>\(kept)</output>" : kept
+        return out
     }
 
     /// APP-01: one trace line per final clean-up: typed as cleaned, or which rule sent the part back to the transcript.
