@@ -299,17 +299,7 @@ async def route_request(
     screen: str,
     vocabulary: str,
     reasoning: str | None = None,
-    *,
-    raise_on_fallback: bool = False,
 ) -> dict:
-    """Route a transcript; optionally reject fallback routes for model evaluation."""
-
-    def fallback_to_screen(reason: str) -> dict:
-        if raise_on_fallback:
-            raise ValueError(f"Routing fallback: {reason}")
-        else:
-            return {"action": "look"}
-
     if (route := instant(text)) is not None:
         return route
     session = "\n".join(log) or "(nothing yet)"
@@ -348,7 +338,7 @@ async def route_request(
     reply = response.raise_for_status().json()
     choice = reply["choices"][0]
     if choice.get("finish_reason") == "length":
-        return fallback_to_screen("truncated response")
+        return {"action": "look"}
     else:
         message = choice["message"]
         calls = message.get("tool_calls")
@@ -356,20 +346,20 @@ async def route_request(
         try:
             route = parse_tool_call(message.get("content") or "")
         except AttributeError:
-            return fallback_to_screen("missing routing call")
+            return {"action": "look"}
     elif choice.get("finish_reason") == "content_filter":
         raise ValueError("Incomplete routing tool call")
     elif not isinstance(calls, list):
         raise ValueError("Expected a list of routing tool calls")
     elif len(calls) > 1:
-        return fallback_to_screen("multiple routing calls")
+        return {"action": "look"}
     else:
         call = ToolCall.model_validate(calls[0])
         if EXPLICIT_CLICK_COUNT and call.function.name in CLICK_COUNT_PARAMETERS:
             try:
                 route = call.action(CLICK_COUNT_PARAMETERS)
             except ValueError:
-                return fallback_to_screen("invalid click count call")
+                return {"action": "look"}
         else:
             route = call.action(ROUTER_PARAMETERS)
     if route["action"] in CLICK_COUNT_PARAMETERS:
@@ -390,7 +380,7 @@ async def route_request(
                 "click_count": (int(route["total"]), int(route.get("width", 1))),
             }
         else:
-            return fallback_to_screen("invalid click count")
+            return {"action": "look"}
     route.pop("click_count", None)
     if route["action"] == "dictate":
         # Note (Jiaxin Deng): the typed text is cut from the transcript, never regenerated: this model miscopies

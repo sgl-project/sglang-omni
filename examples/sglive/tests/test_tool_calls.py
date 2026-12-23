@@ -68,24 +68,13 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             ]
 
     async def route(
-        self,
-        message: dict[str, JsonValue],
-        finish: str = "tool_calls",
-        *,
-        raise_on_fallback: bool = False,
+        self, message: dict[str, JsonValue], finish: str = "tool_calls"
     ) -> dict[str, str | int]:
         reply = {"choices": [{"message": message, "finish_reason": finish}]}
         transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
         async with httpx.AsyncClient(transport=transport) as client:
             return await route_request(
-                client,
-                "https://example.org/v1",
-                "test",
-                "帮我写，Hello",
-                [],
-                "",
-                "",
-                raise_on_fallback=raise_on_fallback,
+                client, "https://example.org/v1", "test", "帮我写，Hello", [], "", ""
             )
 
     async def test_repeat_click_is_bounded_and_opt_in(self) -> None:
@@ -482,35 +471,6 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     await self.route(message, "length"), {"action": "look"}
                 )
-
-    async def test_strict_route_distinguishes_fallback_from_model_look(self) -> None:
-        look = {"function": {"name": "look", "arguments": "{}"}}
-        invalid_count = {
-            "function": {"name": "repeat_click", "arguments": '{"total":"1"}'}
-        }
-        missing_count = {"function": {"name": "repeat_click", "arguments": "{}"}}
-        for message, finish, reason in (
-            ({"tool_calls": [look]}, "tool_calls", None),
-            ({"content": "<function=look></function>"}, "stop", None),
-            ({"tool_calls": [look]}, "length", "truncated response"),
-            ({"content": ""}, "stop", "missing routing call"),
-            ({"tool_calls": [look, look]}, "tool_calls", "multiple routing calls"),
-            ({"tool_calls": [invalid_count]}, "tool_calls", "invalid click count"),
-            ({"tool_calls": [missing_count]}, "tool_calls", "invalid click count call"),
-        ):
-            with (
-                self.subTest(message=message, finish=finish),
-                patch.object(router, "EXPLICIT_CLICK_COUNT", True),
-            ):
-                self.assertEqual(await self.route(message, finish), {"action": "look"})
-                if reason:
-                    with self.assertRaisesRegex(ValueError, reason):
-                        await self.route(message, finish, raise_on_fallback=True)
-                else:
-                    self.assertEqual(
-                        await self.route(message, finish, raise_on_fallback=True),
-                        {"action": "look"},
-                    )
 
     async def test_numeric_route_argument(self) -> None:
         for index in (2, 2.0, "2"):
