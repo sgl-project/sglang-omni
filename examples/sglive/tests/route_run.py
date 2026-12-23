@@ -455,14 +455,16 @@ def p50_ms(latencies_ms: list[float]) -> float:
 
 
 class _RecordingClient:
-    """Thin AsyncClient wrapper that records the latest Chat Completions JSON reply."""
+    """Thin AsyncClient wrapper that records whether the server answered and its latest Chat Completions JSON reply."""
 
     def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
         self.last_reply: dict | None = None
+        self.received_response = False
 
     async def post(self, *args, **kwargs) -> httpx.Response:
         response = await self._client.post(*args, **kwargs)
+        self.received_response = True
         try:
             self.last_reply = response.json()
         except ValueError:
@@ -533,6 +535,7 @@ async def run_set(
                         f"Case in {mode!r} hits router.instant(): {case.text!r}"
                     )
                 recording_client.last_reply = None
+                recording_client.received_response = False
                 started = time.perf_counter()
                 try:
                     route = await route_callable(
@@ -553,11 +556,13 @@ async def run_set(
                     )
                     lines.append(f"  [ERROR] {case.text}  ->  {reason}")
                     break
-                except ValueError as error:
-                    if recording_client.last_reply is None or route_fn is not None:
-                        raise
+                except (ValueError, KeyError) as error:
+                    if recording_client.received_response:
+                        # A reply the router cannot read (no JSON, a null body, a tool call without its argument)
+                        # fails this case and the line says why; the other cases still run.
+                        route = {"error": f"{type(error).__name__}: {error}"}
                     else:
-                        route = {"error": str(error)}
+                        raise
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 latencies_ms.append(elapsed_ms)
                 fallback_look = route.get("action") == "look" and is_fallback_look(
@@ -608,15 +613,16 @@ async def run_all(
     vocabulary: str | None = None,
     http: httpx.AsyncClient | None = None,
 ) -> tuple[bool, list[str]]:
+    # A trailing slash is dropped, as the gateway's settings do; an empty variable means the default.
     resolved_url = (
         base_url
         if base_url is not None
-        else os.environ.get("EXECUTOR_BASE_URL", DEFAULT_EXECUTOR_URL)
-    )
+        else os.environ.get("EXECUTOR_BASE_URL") or DEFAULT_EXECUTOR_URL
+    ).rstrip("/")
     resolved_model = (
         model
         if model is not None
-        else os.environ.get("EXECUTOR_MODEL", DEFAULT_EXECUTOR_MODEL)
+        else os.environ.get("EXECUTOR_MODEL") or DEFAULT_EXECUTOR_MODEL
     )
     resolved_reasoning = (
         reasoning
@@ -673,6 +679,9 @@ async def run_all(
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    # The lines quote Chinese cases; written to a file or a pipe on Windows, stdout would otherwise use the locale
+    # encoding and the first such line would end the report with an error.
+    sys.stdout.reconfigure(encoding="utf-8")
     try:
         ok, lines = asyncio.run(run_all(args or None))
     except UnknownPlatformError as error:

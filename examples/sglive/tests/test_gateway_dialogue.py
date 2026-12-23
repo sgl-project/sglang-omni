@@ -264,6 +264,7 @@ def test_stop_or_last_client_disconnect_cancels_the_question(
                 monkeypatch.setattr(server, "FRONT_WS", False)
                 socket = Mock(
                     accept=AsyncMock(),
+                    send_text=AsyncMock(),
                     receive=AsyncMock(return_value={"type": "websocket.disconnect"}),
                 )
                 await server.client_socket(socket)
@@ -516,6 +517,7 @@ def test_late_question_after_last_client_disconnect_cannot_create_a_future(
             monkeypatch.setattr(server, "FRONT_WS", False)
             socket = Mock(
                 accept=AsyncMock(),
+                send_text=AsyncMock(),
                 receive=AsyncMock(return_value={"type": "websocket.disconnect"}),
             )
             await server.client_socket(socket)
