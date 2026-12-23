@@ -1,4 +1,4 @@
-"""Dry run: does the router tell continued dictation from a command without a mode word? Executes nothing."""
+"""Dry run: does the router tell dictation, requests and remarks apart? Executes nothing."""
 
 import asyncio
 import os
@@ -12,6 +12,10 @@ from route_run import _RecordingClient, is_fallback_look
 
 OPENED = ['User: "打开记事本。"', "  you: open_app notepad"]
 TYPING = OPENED + ['User: "今天去买菜。"', "  you: type_text 今天去买菜。"]
+BOOKED = [
+    'User: "Find me a hotel in Kyoto for two nights."',
+    "  you: done Here are the hotels in Kyoto.",
+]
 WINDOW = "Active window: *今天去买菜。 - Notepad"
 # (session, words, expected action)
 CASES = [
@@ -35,6 +39,13 @@ CASES = [
     (TYPING, "帮我玩 2048", "look"),
     (TYPING, "把第一行改成明天去买菜", "look"),
     (TYPING, "切换到 Chrome", "open_app"),
+    (BOOKED, "快递到哪儿了？", "look"),
+    (BOOKED, "Has Mia replied yet?", "look"),
+    (BOOKED, "这部电影多长？", "look"),
+    (BOOKED, "Does it come in black?", "look"),
+    (BOOKED, "老婆，你把遥控器放哪儿了？", "ignore"),
+    (BOOKED, "Did you feed the cat, Sam?", "ignore"),
+    (BOOKED, "哎呀，真好看。", "ignore"),
 ]
 
 
