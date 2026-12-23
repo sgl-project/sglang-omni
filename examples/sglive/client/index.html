@@ -45,31 +45,91 @@ ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
 // note (Haoling Pu): a working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
 const SILENT_AFTER_SECONDS = 3;
-let marks = [], playCtx = null, playAt = 0, confirmationId;
+let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
+let playCtx = null, playAt = 0, confirmationId;
 $("screen").onload = () => {
   const { naturalWidth: width, naturalHeight: height } = $("screen");
+  if (!width || !height) return;
+  if (screenSize && (screenSize[0] !== width || screenSize[1] !== height)) clearAgentPoint();
+  screenSize = [width, height];
   if (overlay.canvas.width !== width || overlay.canvas.height !== height) {
     overlay.canvas.width = width;
     overlay.canvas.height = height;
     $("stage").style.aspectRatio = width + " / " + height;
-    marks = [];
   }
 };
 
 function log(text, cls) { const d = document.createElement("div"); d.className = cls || ""; d.textContent = text; $("log").prepend(d); }
 function caption(text, cls) { const d = document.createElement("div"); d.className = cls; d.textContent = text; $("captions").prepend(d); while ($("captions").children.length > 12) $("captions").lastChild.remove(); }
 function stopPlayback() { if (playCtx) { playCtx.close(); playCtx = null; } playAt = 0; }
-function stopAll() { ws.send(JSON.stringify({ type: "stop" })); stopPlayback(); }
+function stopAll() { cancelPendingPointerMotion(); ws.send(JSON.stringify({ type: "stop" })); stopPlayback(); }
 
-function draw() {
-  overlay.clearRect(0, 0, overlay.canvas.width, overlay.canvas.height);
+function clearAgentPoint() {
+  agentPoint = pointerMotion = clickFeedback = null;
+}
+function validPoint(point) {
+  return Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
+}
+function pointerPosition(now) {
+  if (!pointerMotion) return agentPoint;
+  const progress = Math.min(1, Math.max(0, (now - pointerMotion.start) / pointerMotion.duration));
+  if (progress === 1) {
+    pointerMotion = null;
+    return agentPoint;
+  }
+  const eased = progress * progress * (3 - 2 * progress);
+  return pointerMotion.from.map((value, index) => value + (agentPoint[index] - value) * eased);
+}
+function updateAgentPoint(point, animate = false) {
+  if (!validPoint(point)) return;
+  if (agentPoint && agentPoint.every((value, index) => value === point[index])) return;
   const now = performance.now();
-  marks = marks.filter((m) => now - m.t < 2500);
-  for (const m of marks) {
-    const age = (now - m.t) / 2500;
-    overlay.strokeStyle = `rgba(255,64,64,${1 - age})`; overlay.lineWidth = 4;
-    overlay.beginPath(); overlay.arc(m.x, m.y, 14 + age * 30, 0, 7); overlay.stroke();
-    overlay.fillStyle = `rgba(255,235,59,${1 - age})`; overlay.font = "16px system-ui"; overlay.fillText(m.label, m.x + 18, m.y - 14);
+  const from = pointerPosition(now);
+  pointerMotion = null;
+  clickFeedback = null;
+  if (animate && from) {
+    const scale = overlay.canvas.clientWidth ? overlay.canvas.clientWidth / overlay.canvas.width : 1;
+    const distance = Math.hypot(point[0] - from[0], point[1] - from[1]) * scale;
+    if (distance > 0) pointerMotion = { from, start: now, duration: Math.max(70, Math.min(220, distance * .35)), confirmed: false };
+  }
+  agentPoint = point;
+}
+function cancelPendingPointerMotion() {
+  if (pointerMotion && !pointerMotion.confirmed) {
+    agentPoint = pointerPosition(performance.now());
+    pointerMotion = null;
+  }
+}
+function showClick(action, point) {
+  if (!validPoint(point) || !["click", "double_click"].includes(action)) return;
+  const now = performance.now();
+  const arrival = pointerMotion ? pointerMotion.start + pointerMotion.duration : now;
+  clickFeedback = { start: Math.max(now, arrival), double: action === "double_click" };
+}
+function draw() {
+  const { width, height, clientWidth } = overlay.canvas;
+  overlay.clearRect(0, 0, width, height);
+  const now = performance.now();
+  const point = pointerPosition(now);
+  if (point) {
+    const scale = clientWidth ? width / clientWidth : 1;
+    const [x, y] = point;
+    const elapsed = clickFeedback ? now - clickFeedback.start : -1;
+    const pressed = clickFeedback && (elapsed >= 0 && elapsed < 110 || clickFeedback.double && elapsed >= 140 && elapsed < 250);
+    if (clickFeedback && elapsed >= (clickFeedback.double ? 250 : 110)) clickFeedback = null;
+    const arrowScale = pressed ? .76 * scale : scale;
+    overlay.beginPath();
+    overlay.moveTo(x, y);
+    for (const [px, py] of [[0, 16], [5, 11], [9, 19], [12, 17], [8, 10], [14, 10]]) {
+      overlay.lineTo(x + px * arrowScale, y + py * arrowScale);
+    }
+    overlay.closePath();
+    overlay.lineWidth = scale;
+    overlay.lineJoin = "round";
+    overlay.fillStyle = "#fff";
+    overlay.strokeStyle = "#171717";
+    overlay.fill();
+    overlay.stroke();
   }
   requestAnimationFrame(draw);
 }
@@ -104,12 +164,17 @@ function closeMic() {
 }
 // In desktop mode the gateway takes one page at a time and closes the others with code 4001.
 ws.onclose = (e) => {
+  clearAgentPoint();
   closeMic();
   $("status").textContent = e.code === 4001 ? "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉" : "连接已关闭";
 };
 ws.onopen = () => { mic.disabled = false; $("status").textContent = "已连接"; };
 ws.onmessage = (message) => {
   const e = JSON.parse(message.data);
+  if (e.type === "session_state") {
+    if (e.connected) updateAgentPoint(e.px);
+    else clearAgentPoint();
+  }
   if (e.type === "frame") {
     $("screen").src = "data:image/jpeg;base64," + e.jpeg;
     $("tabs").innerHTML = "";
@@ -121,8 +186,12 @@ ws.onmessage = (message) => {
   if (e.type === "user_text" && !e.partial) caption("你: " + e.text, "you");
   if (e.type === "task") $("task").textContent = e.text;
   if (e.type === "dictation") $("task").textContent = e.on ? "听写模式：每句话直接打出（说“结束听写”退出）" : "—";
+  if (e.type === "action_started") updateAgentPoint(e.px, true);
   if (e.type === "action") {
-    if (e.px) marks.push({ x: e.px[0], y: e.px[1], t: performance.now(), label: e.action.target || e.action.action });
+    if (e.status === "succeeded" && validPoint(e.px_end)) updateAgentPoint(e.px_end);
+    else updateAgentPoint(e.px);
+    if (validPoint(e.px) && pointerMotion) pointerMotion.confirmed = true;
+    if (e.status === "succeeded") showClick(e.action.action, e.px);
     log(`#${e.step} ${JSON.stringify(e.action)}  model ${e.model_ms.toFixed(0)}ms exec ${e.exec_ms.toFixed(0)}ms tokens ${e.prompt_tokens}`);
     showMetrics(e.summary);
   }
@@ -133,6 +202,8 @@ ws.onmessage = (message) => {
     $("confirmText").textContent = (e.action.again ? "这一步已经做过一次，" : "") + (e.desktop ? "保持目标窗口在前台，说「确认」或「取消」 " : "需要确认 ") + JSON.stringify(e.action);
   }
   if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
+  if (e.type === "declined" || e.type === "stopped" || (e.type === "action_feedback" && e.status === "skipped")) cancelPendingPointerMotion();
+  if (e.type === "action_feedback" && e.status === "skipped") $("confirm").style.display = "none";
   if (e.type === "stopped") { stopPlayback(); $("task").textContent = "— (已停止: " + e.reason + ")"; showMetrics(e.summary); log(`stopped (${e.reason}) gateway ${e.gateway_ms}ms`); }
   if (e.type === "done") { $("task").textContent = "— (完成)"; log("done: " + e.answer); if (e.answer) caption(e.answer, "front"); }
   if (e.type === "error") log(e.message, "err");
