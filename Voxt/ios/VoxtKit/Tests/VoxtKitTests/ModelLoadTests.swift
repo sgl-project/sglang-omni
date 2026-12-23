@@ -15,7 +15,17 @@ extension LocalEnginesTests {
         private let old = (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.defaults, ModelLoad.caches, ModelLoad.pause, ModelLoad.again)
         private let lock = NSLock()
         private var _free: Int64
-        var free: Int64 { get { lock.withLock { _free } } set { lock.withLock { _free = newValue } } }
+        /// iOS makes this much room once the free storage was read `reads` more times.
+        var later: (reads: Int, free: Int64)?
+        var free: Int64 {
+            get {
+                lock.withLock {
+                    if let l = later { if l.reads == 0 { (_free, later) = (l.free, nil) } else { later?.reads -= 1 } }
+                    return _free
+                }
+            }
+            set { lock.withLock { _free = newValue } }
+        }
 
         init(free: Int64, withPurgeable: Int64) {
             _free = free
@@ -73,7 +83,7 @@ extension LocalEnginesTests {
         try ModelLoad.run(LocalCleanupChoice.qwen3_4B) {
             runs += 1
             guard runs == 1 else { return }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { phone.free = 10700 }
+            phone.later = (5, 10700)
             throw Broken()
         }
         #expect(runs == 2)
