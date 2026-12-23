@@ -63,6 +63,88 @@ PAGE_WAIT_S = 3
 READ_STOP_S = 0.001
 
 
+TARGET_ROLE_MAP = {
+    "button": {"button", "link", "menu", "tab", "item"},
+    "link": {"link"},
+    "checkbox": {"checkbox"},
+    "radio": {"radio"},
+    "dropdown": {"dropdown"},
+    "field": {"field", "text"},
+    "input": {"field", "text"},
+    "textbox": {"field", "text"},
+    "textarea": {"text", "field"},
+    "menu": {"menu"},
+    "tab": {"tab", "tabs"},
+    "按钮": {"button", "link", "menu", "tab", "item"},
+    "链接": {"link"},
+    "复选框": {"checkbox"},
+    "单选框": {"radio"},
+    "下拉框": {"dropdown"},
+    "输入框": {"field", "text"},
+    "文本框": {"text", "field"},
+    "菜单": {"menu"},
+    "标签页": {"tab", "tabs"},
+}
+CHINESE_ROLE_SUFFIX = re.compile(
+    r"(按钮|链接|复选框|单选框|下拉框|输入框|文本框|菜单|标签页)(?=\W*$)"
+)
+CONTROL_WORD = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
+
+
+def parse_target_name(name: str) -> tuple[list[str], list[str] | None, set[str] | None]:
+    """Return literal tokens plus optional (name tokens, compatible roles) for a trailing role word."""
+    literal = CONTROL_WORD.findall(name.lower())
+    if literal and literal[0] == "the":
+        literal = literal[1:]
+    else:
+        pass
+    normalized = (
+        name.strip()
+        .lower()
+        .replace("radio button", "radio")
+        .replace("text box", "textbox")
+        .replace("text area", "textarea")
+    )
+    normalized = CHINESE_ROLE_SUFFIX.sub(r" \1", normalized)
+    tokens = CONTROL_WORD.findall(normalized)
+    if tokens and tokens[0] == "the":
+        tokens = tokens[1:]
+    else:
+        pass
+    if len(tokens) >= 2 and tokens[-1] in TARGET_ROLE_MAP:
+        return literal, tokens[:-1], TARGET_ROLE_MAP[tokens[-1]]
+    else:
+        return literal, None, None
+
+
+def matching_controls(name: str, controls: Sequence[dict]) -> list[dict]:
+    """Prefer a literal control name before interpreting a trailing role word."""
+    name = " ".join(name.split()).casefold()
+    if not name:
+        return []
+    exact = [
+        entry
+        for entry in controls
+        if " ".join(entry["name"].split()).casefold() == name
+    ]
+    if exact:
+        return exact
+    literal, described, roles = parse_target_name(name)
+    if not literal:
+        return []
+    literal_matches = []
+    role_matches = []
+    for entry in controls:
+        words = CONTROL_WORD.findall(entry["name"].lower())
+        if words == literal:
+            literal_matches.append(entry)
+        elif roles and entry["role"] in roles and words == described:
+            role_matches.append(entry)
+        else:
+            pass
+    return literal_matches or role_matches
+
+
 @dataclass(frozen=True)
 class Target:
     pid: int
@@ -648,22 +730,9 @@ class DesktopPage:
             elif kind in ("click", "double_click"):
                 double = kind == "double_click"
                 if control is None and listed_controls:
-                    name = " ".join(action.get("element", "").split()).casefold()
-                    matches = [
-                        entry
-                        for entry in listed_controls
-                        if name and " ".join(entry["name"].split()).casefold() == name
-                    ]
-                    if not matches and name.endswith(" button"):
-                        matches = [
-                            entry
-                            for entry in listed_controls
-                            if entry["role"] == "button"
-                            and " ".join(entry["name"].split()).casefold()
-                            == name.removesuffix(" button").strip()
-                        ]
-                    else:
-                        pass
+                    matches = matching_controls(
+                        action.get("element", ""), listed_controls
+                    )
                     screen_x, screen_y = target.point(action["x"], action["y"])
                     local_x = screen_x - target.display[0]
                     local_y = screen_y - target.display[1]
@@ -701,8 +770,15 @@ class DesktopPage:
                                 *ax.PRESSED_ROLES,
                                 "AXCheckBox",
                                 "AXRadioButton",
+                                "AXTextField",
+                                "AXTextArea",
+                                "AXComboBox",
                             ):
-                                hit_name = ax.label(element)
+                                hit_name = (
+                                    ax.explicit_label(element)
+                                    if role in ax.UNNAMED
+                                    else ax.label(element)
+                                )
                                 label = " ".join(hit_name.split()).casefold()
                                 if label and not any(
                                     " ".join(entry["name"].split()).casefold() == label

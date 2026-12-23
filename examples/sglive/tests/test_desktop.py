@@ -2941,6 +2941,45 @@ def test_desktop_count_matches_a_renamed_group(monkeypatch, desktop):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "name,listed,listed_role,hit_role,hit_name",
+    [
+        ("the Green button", "Green", "button", "AXButton", "Blue"),
+        ("Green按钮", "Green", "button", "AXButton", "Blue"),
+        ("绿色按钮", "绿色", "button", "AXButton", "Blue"),
+        ("Search text box", "Search", "field", "AXButton", "Blue"),
+        ("搜索输入框", "搜索", "field", "AXButton", "Blue"),
+        ("Green", "Green", "button", "AXTextField", "Search"),
+        ("Green", "Green", "button", "AXTextArea", "Search"),
+        ("Green", "Green", "button", "AXComboBox", "Search"),
+    ],
+)
+def test_named_click_rejects_another_control(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    listed: str,
+    listed_role: str,
+    hit_role: str,
+    hit_name: str,
+) -> None:
+    page, target, posted_events = quartz_page
+    control = {"name": listed, "role": listed_role, "rect": (20, 40, 40, 60)}
+    monkeypatch.setattr(page, "hit", lambda target, action: (2, hit_name))
+    attributes = {"AXRole": hit_role, "AXTitle": hit_name}
+    monkeypatch.setattr(ax, "attribute", lambda element, key: attributes.get(key))
+    with pytest.raises(PlaywrightError, match=f"hits '{hit_name}'"):
+        asyncio.run(
+            page.act(
+                target,
+                {"action": "click", "element": name, "x": 800, "y": 500},
+                listed_controls=[control],
+            )
+        )
+    assert "down" not in posted_events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize("kind", ["click", "double_click"])
 @pytest.mark.parametrize("name", ["Green", "Green button"])
 @pytest.mark.parametrize(
@@ -3038,6 +3077,9 @@ def test_named_coordinate_miss_fails_before_posting_mouse_events(
         ("AXImage", "AXWebArea", False, "Green", 800),
         ("AXStaticText", "AXWebArea", False, "Green", 800),
         ("AXHeading", "AXWebArea", False, "Green", 800),
+        ("AXTextField", "AXWebArea", False, "Green", 800),
+        ("AXWebArea", None, False, "Green checkbox", 800),
+        ("AXWebArea", None, False, "the Green button", 300),
         ("AXGroup", "AXButton", False, "Green", 800),
         ("AXGroup", "AXWebArea", True, "Green", 800),
         ("AXGroup", "AXWebArea", False, "Sun", 800),

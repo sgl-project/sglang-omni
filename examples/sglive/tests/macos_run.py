@@ -58,7 +58,7 @@ async def run() -> None:
     interrupted = asyncio.Event()
     loop = asyncio.get_running_loop()
     monitor = InputMonitor(
-        lambda escape, bar_input: loop.call_soon_threadsafe(interrupted.set)
+        lambda escape, bar_input=False: loop.call_soon_threadsafe(interrupted.set)
     )
     process = subprocess.Popen([sys.executable, "-m", "tests.macos_run", "--fixture"])
     try:
