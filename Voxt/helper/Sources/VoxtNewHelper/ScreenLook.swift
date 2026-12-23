@@ -7,23 +7,16 @@ import VoxtNewHelperKit
 /// screen.look: a picture of the display that the app in front is on, and
 /// the controls of its window, for a model that works on the screen. The
 /// rules are ScreenRules'.
-final class ScreenLook: @unchecked Sendable {
-    /// A look. Its elements stay in the helper: outside it, a control is a
-    /// view id and a number. AXUIElement is not Sendable, but thread-safe.
-    struct View: @unchecked Sendable {
-        let id = UUID().uuidString
-        let target: ScreenTarget
+final class ScreenLook: Sendable {
+    /// What a look reads through Accessibility.
+    private struct View: Sendable {
         let title: String
-        let listed: [ListedControl<AXUIElement>]
+        let controls: [ScreenControl]
         let cut: Bool
-        /// Read after the list: Chromium has no focused field before its tree.
-        let focus: AXUIElement?
     }
 
     private let front: FrontApps
     private let queue = DispatchQueue(label: "voxtnew.screen", qos: .userInitiated, attributes: .concurrent)
-    private let lock = NSLock()
-    private var newest: View?
 
     init(front: FrontApps) { self.front = front }
 
@@ -59,14 +52,13 @@ final class ScreenLook: @unchecked Sendable {
             let after = await front.current()
             guard after.pid == app.pid, await onQueue({ Self.target(pid: app.pid) }) == target else { continue }
             guard jpeg.count <= ScreenRules.maxJPEG else { throw RPCError(Code.internal, "The picture of the screen is too large") }
-            lock.withLock { newest = view }
-            front.out.logLine("debug", "screen.look: \(view.listed.count) controls in \(ms(listed - t0)), with the picture \(ms(done - t0))\(view.cut ? ", cut" : "")")
+            front.out.logLine("debug", "screen.look: \(view.controls.count) controls in \(ms(listed - t0)), with the picture \(ms(done - t0))\(view.cut ? ", cut" : "")")
             let size = target.imageSize
-            return ScreenLookResult(view: view.id, window: target.id,
+            return ScreenLookResult(view: UUID().uuidString, window: target.id,
                                     app: ScreenRules.oneLine(app.name ?? "", limit: ScreenRules.maxName), title: view.title,
                                     size: [Double(target.display.width), Double(target.display.height)],
                                     imageSize: [size.width, size.height],
-                                    controls: view.listed.map(\.control), cut: view.cut, jpeg: jpeg)
+                                    controls: view.controls, cut: view.cut, jpeg: jpeg)
         }
         throw RPCError(Code.internal, "The front window is on no display or keeps changing")
     }
@@ -118,16 +110,14 @@ final class ScreenLook: @unchecked Sendable {
     }
 
     private static func view(_ target: ScreenTarget) -> View {
-        let pid = pid_t(target.pid)
         var title = ""
         var listed: [ListedControl<AXUIElement>] = []
         var cut = false
-        if let window = focusedWindow(pid) {
+        if let window = focusedWindow(pid_t(target.pid)) {
             title = ScreenRules.oneLine(AXTree().string(window, kAXTitleAttribute) ?? "", limit: ScreenRules.maxTitle)
             (listed, cut) = ScreenRules.controls(of: window, in: AXTree(), display: target.display, now: monotonicMs)
         }
-        let focus = Browser.element(Browser.attribute(AXTree.app(pid), kAXFocusedUIElementAttribute))
-        return View(target: target, title: title, listed: listed, cut: cut, focus: focus)
+        return View(title: title, controls: listed.map(\.control), cut: cut)
     }
 }
 
