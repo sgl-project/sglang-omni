@@ -817,6 +817,8 @@ def run_replay(
     """
     output_directory.mkdir(parents=True, exist_ok=True)
     ledger_path.mkdir(parents=True, exist_ok=True)
+    # Before any review: what the reviewer files were when the model was called.
+    dirty_files = reviewer_dirty_files()
     for case in cases:
         ensure_commits(repository, case, remote)
 
@@ -866,6 +868,7 @@ def run_replay(
         reviewer_commit=checkout_commit_sha(),
         judge_model_name=judge_model_name,
         scoring=scoring,
+        reviewer_dirty_files=dirty_files,
     )
 
 
@@ -884,10 +887,11 @@ def finish_run(
     match_decisions_sha256: str | None = None,
     scoring_protocol_source: str = "",
     run_id: str | None = None,
+    reviewer_dirty_files: list[str] | None = None,
 ) -> ReplayRun:
     """Score the results and write every output file of a run.
 
-    reviewer_commit and run_id name the run that called the model; a rescore passes them on, and only the scoring fields describe the checkout that scored.
+    reviewer_commit and run_id name the run that called the model; a rescore passes them on, and only the scoring fields describe the checkout that scored. reviewer_dirty_files are the reviewer files that had uncommitted changes when the run called the model (None when that is not known); a rescore passes them on too.
     """
     complete = [result for result in results if result.complete]
     samples = [result.sample for result in complete]
@@ -956,6 +960,12 @@ def finish_run(
     baseline["match_decisions_sha256"] = match_decisions_sha256
     baseline["scoring_code_sha256"] = scoring_code_sha256()
     baseline["reviewer_commit_sha"] = reviewer_commit
+    if reviewer_dirty_files is not None:
+        # The commit alone does not say what ran when reviewer files were edited.
+        baseline["reviewer_files_dirty"] = bool(reviewer_dirty_files)
+        baseline["reviewer_dirty_files"] = reviewer_dirty_files
+    else:
+        pass
     baseline["judge_model_name"] = judge_model_name
     baseline["judge_is_reviewer_model"] = (
         judge_model_name is not None and judge_model_name == baseline["model_name"]
@@ -1181,6 +1191,7 @@ def rescore_run(
     reviewer_commit = baseline.get("reviewer_commit_sha")
     judge_model_name = baseline.get("judge_model_name")
     run_id = baseline.get("run_id")
+    dirty_files = baseline.get("reviewer_dirty_files")
     run = finish_run(
         results,
         output_directory,
@@ -1197,6 +1208,11 @@ def rescore_run(
         scoring=scoring,
         run_id=run_id if isinstance(run_id, str) else None,
         scoring_protocol_source=protocol_source,
+        reviewer_dirty_files=(
+            [str(name) for name in dirty_files]
+            if isinstance(dirty_files, list)
+            else None
+        ),
         match_decisions_sha256=(
             hashlib.sha256(
                 json.dumps(
@@ -1257,6 +1273,54 @@ def checkout_commit_sha() -> str | None:
         return None
     else:
         return completed.stdout.strip() or None
+
+
+# The files whose uncommitted edits change what the reviewer does.
+REVIEWER_FILES = (
+    "scripts/docs_review/agent.py",
+    "scripts/docs_review/audit.py",
+    "scripts/docs_review/collect.py",
+    "scripts/docs_review/memory.md",
+    "scripts/docs_review/models.py",
+    "scripts/docs_review/review.py",
+    "scripts/docs_review/skill.md",
+    "scripts/docs_review/transport.py",
+)
+
+
+def reviewer_dirty_files(repository: Path | None = None) -> list[str] | None:
+    """Reviewer files with uncommitted changes in the checkout, or None outside a git checkout.
+
+    repository defaults to the checkout this code runs from, which is the reviewer a replay calls.
+    """
+    start = repository or Path(__file__).resolve().parent
+    top = subprocess.run(
+        ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if top.returncode != 0:
+        return None
+    else:
+        status = subprocess.run(
+            [
+                "git",
+                "-C",
+                top.stdout.strip(),
+                "status",
+                "--porcelain",
+                "--",
+                *REVIEWER_FILES,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if status.returncode != 0:
+        return None
+    else:
+        return sorted(line[3:].strip() for line in status.stdout.splitlines() if line)
 
 
 def scoring_code_sha256() -> str:

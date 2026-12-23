@@ -28,12 +28,15 @@ import subprocess
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from scripts.docs_review.evaluate import EvaluationThresholds
 from scripts.docs_review.matching import ReplacedDecision, ScoringProtocol
-from scripts.docs_review.provenance import evidence_of_report, evidence_problems
-from scripts.docs_review.replay import ReplayCase
+from scripts.docs_review.provenance import (
+    classified_evidence_problems,
+    evidence_of_report,
+)
+from scripts.docs_review.replay import ReplayCase, dataset_fingerprint
 from scripts.docs_review.sources import SourceRecords
 from scripts.docs_review.views import ViewName, score_views
 
@@ -49,6 +52,10 @@ MUST_MATCH = (
     "evaluation_view",
 )
 NotRecorded = Literal["not_recorded"]
+# A component hash git could not read: the arms cannot be shown to share it.
+UNAVAILABLE = "unavailable"
+COMPONENT_HASHES = ("skill_sha256", "memory_sha256", "agent_sha256")
+LeakageCheck = Literal["checked", "not_checked"]
 
 
 class ReviewerComponents(BaseModel):
@@ -61,6 +68,9 @@ class ReviewerComponents(BaseModel):
 
 
 class ExperimentManifest(BaseModel):
+    # The arm's owner edits it by hand: a misspelled field must fail, not be dropped.
+    model_config = ConfigDict(extra="forbid")
+
     schema_version: Literal["experiment-manifest/1"] = EXPERIMENT_SCHEMA
     experiment_id: str = Field(min_length=1)
     arm: str = Field(min_length=1)
@@ -85,6 +95,8 @@ class ExperimentManifest(BaseModel):
     # Fields this arm means to change relative to the baseline.
     declared_changes: list[str] = Field(default_factory=list)
     notes: str = ""
+    # Reviewer files with uncommitted changes when the run called the model; None when not recorded.
+    reviewer_dirty_files: list[str] | None = None
 
 
 def labels_sha256(cases: list[ReplayCase]) -> str:
@@ -112,6 +124,22 @@ def git_text(repository: Path, commit: str, path: str) -> str | None:
         return completed.stdout.decode("utf-8")
 
 
+def tool_names_in(agent: str) -> list[str]:
+    """Tool names defined in agent.py, whether written as a string or as a module constant."""
+    constants = dict(
+        re.findall(
+            r'^([A-Z][A-Z0-9_]*)\s*(?::[^=\n]+)?=\s*"([a-z_]+)"\s*$', agent, re.M
+        )
+    )
+    literal = re.findall(r'\bname="([a-z_]+)"', agent)
+    by_constant = [
+        constants[name]
+        for name in re.findall(r"\bname=([A-Z][A-Z0-9_]*)\b", agent)
+        if name in constants
+    ]
+    return sorted(set(literal) | set(by_constant))
+
+
 def components_at(repository: Path, commit: str) -> ReviewerComponents:
     """The reviewer's skill, memory and tool definitions at a commit, read with git."""
 
@@ -127,7 +155,7 @@ def components_at(repository: Path, commit: str) -> ReviewerComponents:
             git_text(repository, commit, "scripts/docs_review/memory.md")
         ),
         agent_sha256=digest(agent),
-        tool_names=sorted(set(re.findall(r'\bname="([a-z_]+)"', agent or ""))),
+        tool_names=tool_names_in(agent or ""),
     )
 
 
@@ -157,6 +185,7 @@ def manifest_from_run(
         and key not in ("endpoint_url", "api_key_environment_variable")
     }
     commit = baseline.get("reviewer_commit_sha")
+    dirty_files = baseline.get("reviewer_dirty_files")
     components = (
         components_at(repository, commit)
         if repository is not None and isinstance(commit, str)
@@ -191,6 +220,11 @@ def manifest_from_run(
             if key in settings
         },
         declared_changes=list(declared_changes or []),
+        reviewer_dirty_files=(
+            [str(name) for name in dirty_files]
+            if isinstance(dirty_files, list)
+            else None
+        ),
     )
 
 
@@ -224,8 +258,66 @@ def compare_manifests(
     first = baseline.model_dump(mode="json")
     second = candidate.model_dump(mode="json")
     differences: list[ManifestDifference] = []
+    # Without agent.py on an arm its tool names are unknown, not empty.
+    agent_known = (
+        first["components"].get("agent_sha256") is not None,
+        second["components"].get("agent_sha256") is not None,
+    )
+
+    def unavailable(
+        field_name: str, key: str, before: object, after: object
+    ) -> tuple[object, object] | None:
+        """Both values, with "unavailable" for a side git could not read; None when both are known."""
+        if field_name == "components" and key in COMPONENT_HASHES:
+            known = (before is not None, after is not None)
+        elif (field_name == "components" and key == "tool_names") or (
+            field_name == "enabled_tools" and not (before or after)
+        ):
+            known = agent_known
+        else:
+            return None
+        if all(known):
+            return None
+        else:
+            return (
+                before if known[0] else UNAVAILABLE,
+                after if known[1] else UNAVAILABLE,
+            )
+
     for name in first:
-        if name in ignored or first[name] == second[name]:
+        if name in ignored:
+            continue
+        elif name == "components":
+            for key in sorted(set(first[name]) | set(second[name])):
+                before, after = first[name].get(key), second[name].get(key)
+                shown = unavailable(name, key, before, after)
+                if shown is None and before == after:
+                    continue
+                else:
+                    dotted = f"{name}.{key}"
+                    differences.append(
+                        ManifestDifference(
+                            field=dotted,
+                            baseline=shown[0] if shown else before,
+                            candidate=shown[1] if shown else after,
+                            declared=dotted in candidate.declared_changes
+                            or name in candidate.declared_changes,
+                        )
+                    )
+            continue
+        elif name == "enabled_tools" and (
+            shown := unavailable(name, "", first[name], second[name])
+        ):
+            differences.append(
+                ManifestDifference(
+                    field=name,
+                    baseline=shown[0],
+                    candidate=shown[1],
+                    declared=name in candidate.declared_changes,
+                )
+            )
+            continue
+        elif first[name] == second[name]:
             continue
         elif isinstance(first[name], dict) and isinstance(second[name], dict):
             for key in sorted(set(first[name]) | set(second[name])):
@@ -302,7 +394,11 @@ class AblationComparison(BaseModel):
     cases_with_more_false_positives: int
     cases_with_fewer_false_positives: int
     leakage: list[str]
+    # Evidence references too incomplete to check for leakage; not leakage themselves.
+    evidence_record_problems: list[str]
     notes: list[str]
+    # Whether each arm's memory could be checked for held-out pull requests at all.
+    memory_leakage_check: dict[str, LeakageCheck] = Field(default_factory=dict)
 
 
 def ratio(numerator: float, denominator: float) -> float | Literal["not_computable"]:
@@ -411,9 +507,10 @@ def leakage_problems(
     manifest: ExperimentManifest,
     cases: list[ReplayCase],
     run_directory: Path,
-) -> list[str]:
-    """Held-out pull requests in the memory's sources, and evidence a historical review could not have had."""
+) -> tuple[list[str], list[str]]:
+    """Leakage (held-out pull requests in the memory's sources, evidence a historical review could not have had), and evidence records too incomplete to check."""
     problems: list[str] = []
+    record_problems: list[str] = []
     held_out = {c.pull_request_number for c in cases if c.split == "held_out"}
     leaked = sorted(set(manifest.memory_source_pull_requests) & held_out)
     if leaked:
@@ -439,13 +536,58 @@ def leakage_problems(
             else:
                 pass
             for ref in record:
-                for problem in evidence_problems(
+                for kind, problem in classified_evidence_problems(
                     case, merge_base if isinstance(merge_base, str) else None, ref
                 ):
-                    problems.append(
+                    (problems if kind == "leakage" else record_problems).append(
                         f"arm {manifest.arm}: {case.sample_id} finding {index}: {problem}"
                     )
-    return problems
+    return problems, record_problems
+
+
+def check_manifest_inputs(
+    manifest: ExperimentManifest, cases: list[ReplayCase], run_directory: Path
+) -> None:
+    """A manifest must describe the --cases it is compared on and the run directory it stands for."""
+    for name, actual in (
+        ("labels_sha256", labels_sha256(cases)),
+        ("dataset_cases_sha256", dataset_fingerprint(cases)),
+    ):
+        if getattr(manifest, name) != actual:
+            raise ValueError(
+                f"arm {manifest.arm}: the manifest's {name} {getattr(manifest, name)} "
+                f"is not that of the cases given ({actual}); make the manifest from "
+                "these cases"
+            )
+        else:
+            pass
+    record: object = json.loads(
+        (run_directory / "baseline.json").read_text(encoding="utf-8")
+    )
+    if not isinstance(record, dict):
+        raise ValueError(f"{run_directory}: not a replay output directory")
+    else:
+        run_id = record.get("run_id") if isinstance(record.get("run_id"), str) else None
+    if not run_id or not run_id.strip() or run_id != manifest.run_id:
+        raise ValueError(
+            f"arm {manifest.arm}: the manifest's run_id {manifest.run_id} is not that "
+            f"of {run_directory} ({run_id})"
+        )
+    else:
+        dataset = record.get("dataset")
+    scored_on = dataset.get("cases_sha256") if isinstance(dataset, dict) else None
+    if (
+        isinstance(scored_on, str)
+        and scored_on
+        and scored_on != manifest.dataset_cases_sha256
+    ):
+        raise ValueError(
+            f"arm {manifest.arm}: {run_directory} was scored on dataset {scored_on}, "
+            f"not the manifest's dataset_cases_sha256 "
+            f"{manifest.dataset_cases_sha256}; rescore it with these cases first"
+        )
+    else:
+        pass
 
 
 def compare_arms(
@@ -466,6 +608,8 @@ def compare_arms(
     differences = compare_manifests(baseline_manifest, candidate_manifest)
     view = baseline_manifest.evaluation_view
     scoring = baseline_manifest.scoring_protocol
+    check_manifest_inputs(baseline_manifest, cases, baseline_run)
+    check_manifest_inputs(candidate_manifest, cases, candidate_run)
     scored = {}
     scoring_sources = {}
     rule_requirements = set()
@@ -536,6 +680,28 @@ def compare_arms(
         )
     else:
         pass
+    memory_check: dict[str, LeakageCheck] = {}
+    for role, manifest in (
+        ("baseline", baseline_manifest),
+        ("candidate", candidate_manifest),
+    ):
+        if manifest.memory_source_pull_requests:
+            memory_check[role] = "checked"
+        else:
+            memory_check[role] = "not_checked"
+            notes.append(
+                f"Leakage not checked for arm {manifest.arm}: its manifest records no "
+                "memory_source_pull_requests, so held-out pull requests in the memory "
+                "cannot be found."
+            )
+        if manifest.reviewer_dirty_files:
+            notes.append(
+                f"Arm {manifest.arm} ran with uncommitted changes to reviewer files "
+                f"({', '.join(manifest.reviewer_dirty_files)}), so its components may "
+                "not be those of its commit."
+            )
+        else:
+            pass
     if replaced_decisions:
         notes.append(
             f"{len(replaced_decisions)} stale decisions were replaced by later ones: "
@@ -547,6 +713,12 @@ def compare_arms(
         )
     else:
         pass
+    baseline_leakage, baseline_records = leakage_problems(
+        baseline_manifest, cases, baseline_run
+    )
+    candidate_leakage, candidate_records = leakage_problems(
+        candidate_manifest, cases, candidate_run
+    )
     return AblationComparison(
         experiment_id=candidate_manifest.experiment_id,
         split=split,
@@ -589,11 +761,10 @@ def compare_arms(
         cases_with_fewer_false_positives=sum(
             d.false_positive_change < 0 for d in deltas
         ),
-        leakage=[
-            *leakage_problems(baseline_manifest, cases, baseline_run),
-            *leakage_problems(candidate_manifest, cases, candidate_run),
-        ],
+        leakage=[*baseline_leakage, *candidate_leakage],
+        evidence_record_problems=[*baseline_records, *candidate_records],
         notes=notes,
+        memory_leakage_check=memory_check,
     )
 
 
@@ -654,8 +825,38 @@ def render_comparison(comparison: AblationComparison) -> str:
         ),
         "",
     ]
+    if comparison.memory_leakage_check:
+        arms = {
+            "baseline": comparison.baseline.arm,
+            "candidate": comparison.candidate.arm,
+        }
+        lines.extend(["## Memory leakage", ""])
+        for role, check in comparison.memory_leakage_check.items():
+            lines.append(
+                f"- {arms.get(role, role)}: "
+                + (
+                    "checked against the memory's source pull requests."
+                    if check == "checked"
+                    else "Leakage not checked: the manifest records no memory source "
+                    "pull requests."
+                )
+            )
+        lines.append("")
+    else:
+        pass
     if comparison.leakage:
         lines.extend(["## Leakage", "", *(f"- {p}" for p in comparison.leakage), ""])
+    else:
+        pass
+    if comparison.evidence_record_problems:
+        lines.extend(
+            [
+                "## Evidence records too incomplete to check for leakage",
+                "",
+                *(f"- {p}" for p in comparison.evidence_record_problems),
+                "",
+            ]
+        )
     else:
         pass
     lines.extend(f"- {note}" for note in comparison.notes)

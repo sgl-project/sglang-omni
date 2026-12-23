@@ -10,9 +10,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from scripts.docs_review.experiments import (
+    UNAVAILABLE,
     ExperimentManifest,
+    ReviewerComponents,
     compare_arms,
     compare_manifests,
     components_at,
@@ -21,7 +24,7 @@ from scripts.docs_review.experiments import (
     render_comparison,
 )
 from scripts.docs_review.matching import EVIDENCE_V2, ReplacedDecision
-from scripts.docs_review.replay import ReplayCase, dataset_version
+from scripts.docs_review.replay import ReplayCase, dataset_fingerprint, dataset_version
 from scripts.review_docs import main
 from tests.unit_test.scripts.test_docs_review_views import (
     HEAD,
@@ -31,10 +34,18 @@ from tests.unit_test.scripts.test_docs_review_views import (
     make_case,
     make_report,
     model,
+    port_label,
     write_run,
 )
 
 DATASET = {"version": "v-test", "cases_sha256": "d" * 64}
+# What a manifest made with --repository records: every component read from git.
+KNOWN_COMPONENTS = ReviewerComponents(
+    skill_sha256="s" * 64,
+    memory_sha256="m" * 64,
+    agent_sha256="a" * 64,
+    tool_names=["grep", "read_file"],
+)
 
 
 def arm_run(
@@ -88,11 +99,16 @@ def arm_run(
     return run
 
 
+def dataset_of(cases: list[ReplayCase]) -> dict[str, object]:
+    """What experiment-manifest records for these cases: their real fingerprint."""
+    return {**DATASET, "cases_sha256": dataset_fingerprint(cases)}
+
+
 def manifest(
     run: Path, cases: list[ReplayCase], arm: str, **update: object
 ) -> ExperimentManifest:
     built = manifest_from_run(
-        run, cases, "exp", arm, EVIDENCE_V2, "model_only", DATASET
+        run, cases, "exp", arm, EVIDENCE_V2, "model_only", dataset_of(cases)
     )
     return built.model_copy(update=update)
 
@@ -100,11 +116,12 @@ def manifest(
 def test_a_change_the_arm_did_not_declare_is_a_confound(tmp_path: Path) -> None:
     cases = [make_case("a")]
     run = arm_run(tmp_path / "run", cases, set(), {})
-    base = manifest(run, cases, "base")
+    base = manifest(run, cases, "base", components=KNOWN_COMPONENTS)
     tool = manifest(
         run,
         cases,
         "ci-runs",
+        components=KNOWN_COMPONENTS,
         enabled_tools=["grep", "inspect_ci_runs", "read_file"],
         prompt_versions=["p2"],
         declared_changes=["enabled_tools"],
@@ -342,6 +359,63 @@ def test_ablation_refuses_match_decisions_lines_v1_would_ignore(
         )
 
 
+def test_a_manifest_must_describe_the_cases_and_the_run_it_is_compared_on(
+    tmp_path: Path,
+) -> None:
+    cases = [make_case("a")]
+    base_run = arm_run(tmp_path / "base", cases, {"a"}, {})
+    cand_run = arm_run(tmp_path / "cand", cases, {"a"}, {})
+    other_run = arm_run(tmp_path / "other", cases, set(), {"a": 3})
+    base, cand = manifest(base_run, cases, "base"), manifest(cand_run, cases, "cand")
+
+    def compare(
+        given: list[ReplayCase],
+        candidate_run: Path = cand_run,
+        baseline_manifest: ExperimentManifest = base,
+        candidate_manifest: ExperimentManifest = cand,
+    ) -> None:
+        compare_arms(
+            given,
+            base_run,
+            candidate_run,
+            baseline_manifest,
+            candidate_manifest,
+            "held_out",
+            THRESHOLDS,
+        )
+
+    with pytest.raises(ValueError, match="labels_sha256"):
+        compare([make_case("a", labels=[port_label("nit")])])
+    moved = {"dataset_cases_sha256": "e" * 64}
+    with pytest.raises(ValueError, match="dataset_cases_sha256"):
+        compare(
+            cases,
+            baseline_manifest=base.model_copy(update=moved),
+            candidate_manifest=cand.model_copy(update=moved),
+        )
+    # The candidate manifest describes run cand; run other would have been scored.
+    with pytest.raises(ValueError, match="run_id"):
+        compare(cases, candidate_run=other_run)
+    record = json.loads((cand_run / "baseline.json").read_text(encoding="utf-8"))
+    record["dataset"] = {"version": "v-old", "cases_sha256": "f" * 64}
+    (cand_run / "baseline.json").write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(ValueError, match="rescore it with these cases first"):
+        compare(cases)
+
+
+def test_a_misspelled_manifest_field_is_refused(tmp_path: Path) -> None:
+    cases = [make_case("a")]
+    run = arm_run(tmp_path / "run", cases, set(), {})
+    written = json.loads(manifest(run, cases, "base").model_dump_json())
+    written["memory_source_pull_request"] = [4884]
+
+    # Dropped silently, the memory's sources would never be checked for leakage.
+    with pytest.raises(ValidationError, match="memory_source_pull_request"):
+        ExperimentManifest.model_validate(written)
+    del written["memory_source_pull_request"]
+    assert ExperimentManifest.model_validate(written).arm == "base"
+
+
 def test_the_ablation_command_reads_manifests_saved_with_a_byte_order_mark(
     tmp_path: Path,
 ) -> None:
@@ -391,6 +465,153 @@ def test_the_ablation_command_reads_manifests_saved_with_a_byte_order_mark(
         )
         == 0
     )
+
+
+def test_incomplete_evidence_records_are_listed_apart_from_leakage(
+    tmp_path: Path,
+) -> None:
+    case = make_case("a")
+    run = arm_run(tmp_path / "run", [case], {"a"}, {})
+    raw = json.loads((run / "a/report.json").read_text(encoding="utf-8"))
+    raw["findings"][1]["evidence_refs"] = [
+        {"kind": "repository_file", "ref": "docs/x.md"},
+        {"kind": "deterministic_audit", "ref": "audit"},
+        {"kind": "repository_file", "ref": "docs/y.md", "commit_sha": "c" * 40},
+        {"kind": "repository_file", "ref": "docs/z.md", "commit_sha": HEAD[:9]},
+    ]
+    (run / "a/report.json").write_text(json.dumps(raw), encoding="utf-8")
+
+    comparison = compare_arms(
+        [case],
+        run,
+        run,
+        manifest(run, [case], "base"),
+        manifest(run, [case], "same"),
+        "held_out",
+        THRESHOLDS,
+        allow_unverified_inputs=True,
+    )
+
+    # Only evidence read at another commit is leakage; an abbreviated head is the head.
+    assert len(comparison.leakage) == 2
+    assert all("docs/y.md is read at ccccccccc" in p for p in comparison.leakage)
+    assert sorted(
+        {p.split(": ", 2)[2] for p in comparison.evidence_record_problems}
+    ) == [
+        "deterministic_audit audit names no policy version",
+        "repository_file docs/x.md names no commit",
+    ]
+    assert "## Evidence records too incomplete to check for leakage" in (
+        render_comparison(comparison)
+    )
+
+
+def test_a_tool_named_by_a_constant_is_listed(tmp_path: Path) -> None:
+    # agent.py names submit_findings through SUBMIT_TOOL_NAME, not a string literal.
+    repository = tmp_path / "repo"
+    directory = repository / "scripts/docs_review"
+    directory.mkdir(parents=True)
+    git(repository, "init", "-q")
+    (directory / "agent.py").write_text(
+        'SUBMIT_TOOL_NAME = "submit_findings"\n'
+        'ToolDefinition(name="read_file")\n'
+        "ToolDefinition(name=SUBMIT_TOOL_NAME)\n",
+        encoding="utf-8",
+    )
+    git(repository, "add", ".")
+    git(repository, "commit", "-q", "-m", "one")
+
+    components = components_at(repository, git(repository, "rev-parse", "HEAD"))
+
+    assert components.tool_names == ["read_file", "submit_findings"]
+
+
+def test_a_component_git_could_not_read_is_unavailable_never_unchanged(
+    tmp_path: Path,
+) -> None:
+    cases = [make_case("a")]
+    run = arm_run(tmp_path / "run", cases, set(), {})
+    # Made without --repository: no component could be read on either arm.
+    unread_base, unread_cand = manifest(run, cases, "base"), manifest(
+        run, cases, "cand"
+    )
+    known_base = manifest(run, cases, "base", components=KNOWN_COMPONENTS)
+
+    both_unread = {
+        d.field: (d.baseline, d.candidate, d.declared)
+        for d in compare_manifests(unread_base, unread_cand)
+    }
+    one_unread = {
+        d.field: (d.baseline, d.candidate)
+        for d in compare_manifests(known_base, unread_cand)
+    }
+
+    for name in ("skill_sha256", "memory_sha256", "agent_sha256", "tool_names"):
+        assert both_unread[f"components.{name}"] == (UNAVAILABLE, UNAVAILABLE, False)
+    assert both_unread["enabled_tools"] == (UNAVAILABLE, UNAVAILABLE, False)
+    assert one_unread["components.memory_sha256"] == ("m" * 64, UNAVAILABLE)
+    assert one_unread["components.tool_names"] == (["grep", "read_file"], UNAVAILABLE)
+
+
+def test_memory_leakage_that_was_not_checked_says_so(tmp_path: Path) -> None:
+    cases = [make_case("a"), make_case("b", split="calibration")]
+    run = arm_run(tmp_path / "run", cases, set(), {})
+    dev_number = cases[1].pull_request_number
+
+    comparison = compare_arms(
+        cases,
+        run,
+        run,
+        manifest(run, cases, "base"),
+        manifest(
+            run,
+            cases,
+            "memory",
+            memory_source_pull_requests=[dev_number],
+            declared_changes=["memory_source_pull_requests"],
+        ),
+        "held_out",
+        THRESHOLDS,
+    )
+
+    assert comparison.leakage == []
+    assert comparison.memory_leakage_check == {
+        "baseline": "not_checked",
+        "candidate": "checked",
+    }
+    assert any(
+        note.startswith("Leakage not checked for arm base") for note in comparison.notes
+    )
+    assert "Leakage not checked" in comparison.model_dump_json()
+    rendered = render_comparison(comparison)
+    assert "- base: Leakage not checked" in rendered
+    assert "- memory: checked against the memory's source pull requests." in rendered
+
+
+def test_an_arm_that_ran_with_uncommitted_reviewer_files_is_warned_about(
+    tmp_path: Path,
+) -> None:
+    cases = [make_case("a")]
+    base_run = arm_run(tmp_path / "base", cases, set(), {})
+    cand_run = arm_run(tmp_path / "cand", cases, set(), {})
+    record = json.loads((cand_run / "baseline.json").read_text(encoding="utf-8"))
+    record["reviewer_files_dirty"] = True
+    record["reviewer_dirty_files"] = ["scripts/docs_review/memory.md"]
+    (cand_run / "baseline.json").write_text(json.dumps(record), encoding="utf-8")
+
+    clean, dirty = manifest(base_run, cases, "base"), manifest(cand_run, cases, "cand")
+    comparison = compare_arms(
+        cases, base_run, cand_run, clean, dirty, "held_out", THRESHOLDS
+    )
+
+    assert clean.reviewer_dirty_files is None
+    assert dirty.reviewer_dirty_files == ["scripts/docs_review/memory.md"]
+    assert any(
+        "Arm cand ran with uncommitted changes to reviewer files "
+        "(scripts/docs_review/memory.md)" in note
+        for note in comparison.notes
+    )
+    assert "reviewer_dirty_files" in comparison.confounds
 
 
 def test_a_replaced_stale_decision_is_noted_in_the_comparison(tmp_path: Path) -> None:
@@ -465,3 +686,22 @@ def test_the_protocol_from_the_manifests_is_not_reported_as_given_with_scoring(
     for source in comparison.scoring_sources.values():
         assert source.startswith("recorded in the arm manifests")
         assert "--scoring" not in source
+
+
+def test_missing_run_ids_cannot_prove_a_manifest_matches(tmp_path):
+    cases = [make_case("missing-id")]
+    run = arm_run(tmp_path / "run", cases, set(), {})
+    path = run / "baseline.json"
+    baseline = json.loads(path.read_text(encoding="utf-8"))
+    baseline.pop("run_id")
+    path.write_text(json.dumps(baseline), encoding="utf-8")
+    with pytest.raises(ValueError, match="run_id"):
+        compare_arms(
+            cases,
+            run,
+            run,
+            manifest(run, cases, "a"),
+            manifest(run, cases, "b"),
+            "held_out",
+            THRESHOLDS,
+        )

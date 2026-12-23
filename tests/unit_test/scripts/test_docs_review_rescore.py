@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from scripts.docs_review.replay import (
     ReplayCase,
     ReplayMaterial,
     rescore_run,
+    reviewer_dirty_files,
     run_replay,
 )
 from scripts.review_docs import main
@@ -579,3 +582,78 @@ def test_a_re_answered_stale_decision_replaces_the_old_one_and_is_recorded(
     assert "replaced_decisions" not in read_json(tmp_path / "new_only/coverage.json")
     # The stale decision given last cannot replace the valid one.
     assert rescore_with("reversed", "new.json", "old.json") == 1
+
+
+def test_a_replay_records_dirty_reviewer_files_and_a_rescore_keeps_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "scripts.docs_review.replay.reviewer_dirty_files",
+        lambda repository=None: ["scripts/docs_review/memory.md"],
+    )
+    case, run = saved_run(tmp_path)
+
+    rescore(case, run, tmp_path / "rescored")
+
+    for directory in (run, tmp_path / "rescored"):
+        record = read_json(directory / "baseline.json")
+        assert isinstance(record, dict)
+        assert record["reviewer_files_dirty"] is True
+        assert record["reviewer_dirty_files"] == ["scripts/docs_review/memory.md"]
+
+
+def test_a_run_that_could_not_tell_its_reviewer_state_records_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Outside a git checkout the state is unknown: no key, exactly as older runs.
+    monkeypatch.setattr(
+        "scripts.docs_review.replay.reviewer_dirty_files", lambda repository=None: None
+    )
+    case, run = saved_run(tmp_path)
+
+    rescore(case, run, tmp_path / "rescored")
+
+    for directory in (run, tmp_path / "rescored"):
+        record = read_json(directory / "baseline.json")
+        assert isinstance(record, dict)
+        assert "reviewer_files_dirty" not in record
+        assert "reviewer_dirty_files" not in record
+
+
+def test_reviewer_dirty_files_names_only_uncommitted_reviewer_files(
+    tmp_path: Path,
+) -> None:
+    environment = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.com",
+    }
+
+    def git(*arguments: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(tmp_path / "repo"), *arguments],
+            check=True,
+            capture_output=True,
+            env=environment,
+        )
+
+    directory = tmp_path / "repo/scripts/docs_review"
+    directory.mkdir(parents=True)
+    git("init", "-q")
+    for name in ("memory.md", "agent.py", "notes.md"):
+        (directory / name).write_text("one", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "one")
+    (tmp_path / "outside").mkdir()
+
+    clean = reviewer_dirty_files(directory)
+    (directory / "memory.md").write_text("two", encoding="utf-8")
+    # Not a reviewer file: an edit there does not change what the reviewer does.
+    (directory / "notes.md").write_text("two", encoding="utf-8")
+    dirty = reviewer_dirty_files(directory)
+
+    assert clean == []
+    assert dirty == ["scripts/docs_review/memory.md"]
+    assert reviewer_dirty_files(tmp_path / "outside") is None
