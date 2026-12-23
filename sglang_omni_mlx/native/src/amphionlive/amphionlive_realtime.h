@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+// Native /v1/realtime WebSocket handler and capabilities for AmphionLive-1.0.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "amphionlive/amphionlive_session.h"
+#include "amphionlive/amphionlive_talker.h"
+#include "common/realtime_connection.h"
+#include "common/worker.h"
+#include "nlohmann/json.hpp"
+
+namespace amphionlive {
+
+nlohmann::json Capabilities(int output_sample_rate,
+                            const std::string &talker_backend);
+
+class AmphionLiveRealtimeSession : public omni_server::RealtimeConnection {
+public:
+  AmphionLiveRealtimeSession(const AmphionLiveEngine &engine,
+                             const TalkerEngine &talker,
+                             omni_server::TranscriptionWorker &worker,
+                             Sender sender);
+  ~AmphionLiveRealtimeSession() override;
+
+  bool Handle(const nlohmann::json &message) override;
+  void Close() override;
+
+private:
+  void RunOnWorker(std::function<void()> fn);
+  void SendEvent(const char *type, const nlohmann::json &fields);
+  double AcceptedEndMs() const;
+  double PaddingMs() const;
+  void SendUnitDone(double duration_ms);
+  void HandleFrameResult(const FrameResult &frame);
+  void OpenResponse(std::optional<int> reply_id);
+  void CloseResponse(const std::string &status, const std::string &reason,
+                     const std::string &final_text);
+  void OnTalkerAudio(const TalkerAudioChunk &chunk);
+
+  const AmphionLiveEngine &engine_;
+  const TalkerEngine &talker_engine_;
+  omni_server::TranscriptionWorker &worker_;
+
+  std::unique_ptr<AmphionLiveSession> session_;
+  std::unique_ptr<GpuTurnGate> gpu_gate_;
+  std::unique_ptr<TalkerStream> talker_;
+
+  bool started_ = false;
+  bool ended_ = false;
+  int64_t accepted_input_samples_ = 0;
+  int unit_count_ = 0;
+  std::vector<float> pending_samples_;
+  size_t fed_to_perception_ = 0;
+
+  std::mutex response_mutex_;
+  std::string response_id_;
+  std::string item_id_;
+  int response_serial_ = 0;
+  int response_call_count_ = 0;
+  std::string transcript_;
+  bool has_audio_ = false;
+  std::optional<int> pending_close_reply_id_;
+  std::string pending_close_status_;
+  std::string pending_close_reason_;
+  std::string pending_close_text_;
+  std::set<std::string> unanswered_call_ids_;
+};
+
+} // namespace amphionlive
