@@ -246,9 +246,10 @@ func (m *Manager) Pause(_ context.Context, id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("meeting: not recording")
 	}
-	// Dropped, not only stopped: a track whose stop timed out must not write
-	// its audio from before the pause into the period Resume starts.
-	m.dropTracksLocked(m.openSourcesLocked())
+	if !m.pauseTracksLocked(id) {
+		m.mu.Unlock()
+		return nil // an End claimed the meeting while the tracks stopped, and ends it
+	}
 	m.timeline.NotePause()
 	m.snap.LiveSpeakers = nil
 	// A pause is not evidence that the system track stayed silent.

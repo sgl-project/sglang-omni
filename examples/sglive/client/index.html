@@ -24,7 +24,7 @@
 <div id="stage"><img id="screen" alt=""><canvas id="overlay" width="1280" height="800"></canvas></div></div>
 <div id="side">
   <button id="stop">■ 急停 STOP (Esc)</button>
-  <div><button id="mic">🎤 开始对话</button> <span id="status">未连接</span></div>
+  <div><button id="mic" disabled>🎤 开始对话</button> <span id="status">未连接</span></div>
   <form id="textform"><input id="text" placeholder="或者输入文字指令后回车"></form>
   <div id="confirm"><div id="confirmText"></div><button id="yes">确认</button> <button id="no">取消</button></div>
   <div class="box"><b>任务</b> <span id="task">—</span></div>
@@ -37,30 +37,91 @@ const $ = (id) => document.getElementById(id);
 const ws = new WebSocket(`ws://${location.host}/ws`);
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
-let marks = [], playCtx = null, playAt = 0, confirmationId;
+let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
+let playCtx = null, playAt = 0, confirmationId;
 $("screen").onload = () => {
   const { naturalWidth: width, naturalHeight: height } = $("screen");
+  if (!width || !height) return;
+  if (screenSize && (screenSize[0] !== width || screenSize[1] !== height)) clearAgentPoint();
+  screenSize = [width, height];
   if (overlay.canvas.width !== width || overlay.canvas.height !== height) {
     overlay.canvas.width = width;
     overlay.canvas.height = height;
     $("stage").style.aspectRatio = width + " / " + height;
-    marks = [];
   }
 };
 
 function log(text, cls) { const d = document.createElement("div"); d.className = cls || ""; d.textContent = text; $("log").prepend(d); }
 function caption(text, cls) { const d = document.createElement("div"); d.className = cls; d.textContent = text; $("captions").prepend(d); while ($("captions").children.length > 12) $("captions").lastChild.remove(); }
-function stopAll() { ws.send(JSON.stringify({ type: "stop" })); if (playCtx) { playCtx.close(); playCtx = null; } playAt = 0; }
+function stopPlayback() { if (playCtx) { playCtx.close(); playCtx = null; } playAt = 0; }
+function stopAll() { cancelPendingPointerMotion(); ws.send(JSON.stringify({ type: "stop" })); stopPlayback(); }
 
-function draw() {
-  overlay.clearRect(0, 0, overlay.canvas.width, overlay.canvas.height);
+function clearAgentPoint() {
+  agentPoint = pointerMotion = clickFeedback = null;
+}
+function validPoint(point) {
+  return Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
+}
+function pointerPosition(now) {
+  if (!pointerMotion) return agentPoint;
+  const progress = Math.min(1, Math.max(0, (now - pointerMotion.start) / pointerMotion.duration));
+  if (progress === 1) {
+    pointerMotion = null;
+    return agentPoint;
+  }
+  const eased = progress * progress * (3 - 2 * progress);
+  return pointerMotion.from.map((value, index) => value + (agentPoint[index] - value) * eased);
+}
+function updateAgentPoint(point, animate = false) {
+  if (!validPoint(point)) return;
+  if (agentPoint && agentPoint.every((value, index) => value === point[index])) return;
   const now = performance.now();
-  marks = marks.filter((m) => now - m.t < 2500);
-  for (const m of marks) {
-    const age = (now - m.t) / 2500;
-    overlay.strokeStyle = `rgba(255,64,64,${1 - age})`; overlay.lineWidth = 4;
-    overlay.beginPath(); overlay.arc(m.x, m.y, 14 + age * 30, 0, 7); overlay.stroke();
-    overlay.fillStyle = `rgba(255,235,59,${1 - age})`; overlay.font = "16px system-ui"; overlay.fillText(m.label, m.x + 18, m.y - 14);
+  const from = pointerPosition(now);
+  pointerMotion = null;
+  clickFeedback = null;
+  if (animate && from) {
+    const scale = overlay.canvas.clientWidth ? overlay.canvas.clientWidth / overlay.canvas.width : 1;
+    const distance = Math.hypot(point[0] - from[0], point[1] - from[1]) * scale;
+    if (distance > 0) pointerMotion = { from, start: now, duration: Math.max(70, Math.min(220, distance * .35)), confirmed: false };
+  }
+  agentPoint = point;
+}
+function cancelPendingPointerMotion() {
+  if (pointerMotion && !pointerMotion.confirmed) {
+    agentPoint = pointerPosition(performance.now());
+    pointerMotion = null;
+  }
+}
+function showClick(action, point) {
+  if (!validPoint(point) || !["click", "double_click"].includes(action)) return;
+  const now = performance.now();
+  const arrival = pointerMotion ? pointerMotion.start + pointerMotion.duration : now;
+  clickFeedback = { start: Math.max(now, arrival), double: action === "double_click" };
+}
+function draw() {
+  const { width, height, clientWidth } = overlay.canvas;
+  overlay.clearRect(0, 0, width, height);
+  const now = performance.now();
+  const point = pointerPosition(now);
+  if (point) {
+    const scale = clientWidth ? width / clientWidth : 1;
+    const [x, y] = point;
+    const elapsed = clickFeedback ? now - clickFeedback.start : -1;
+    const pressed = clickFeedback && (elapsed >= 0 && elapsed < 110 || clickFeedback.double && elapsed >= 140 && elapsed < 250);
+    if (clickFeedback && elapsed >= (clickFeedback.double ? 250 : 110)) clickFeedback = null;
+    const arrowScale = pressed ? .76 * scale : scale;
+    overlay.beginPath();
+    overlay.moveTo(x, y);
+    for (const [px, py] of [[0, 16], [5, 11], [9, 19], [12, 17], [8, 10], [14, 10]]) {
+      overlay.lineTo(x + px * arrowScale, y + py * arrowScale);
+    }
+    overlay.closePath();
+    overlay.lineWidth = scale;
+    overlay.lineJoin = "round";
+    overlay.fillStyle = "#fff";
+    overlay.strokeStyle = "#171717";
+    overlay.fill();
+    overlay.stroke();
   }
   requestAnimationFrame(draw);
 }
@@ -68,10 +129,13 @@ draw();
 
 function playPcm(b64) {
   playCtx = playCtx || new AudioContext({ sampleRate: 24000 });
-  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const raw = atob(b64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   const pcm = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
   const buffer = playCtx.createBuffer(1, pcm.length, 24000);
-  buffer.getChannelData(0).set(Float32Array.from(pcm, (v) => v / 32768));
+  const channel = buffer.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 32768;
   const source = playCtx.createBufferSource(); source.buffer = buffer; source.connect(playCtx.destination);
   playAt = Math.max(playAt, playCtx.currentTime); source.start(playAt); playAt += buffer.duration;
 }
@@ -80,10 +144,28 @@ function showMetrics(summary) {
   $("metrics").innerHTML = Object.entries(summary).filter(([, v]) => v).map(([k, v]) => `<tr><td>${k}</td><td>n=${v.n}</td><td>p50 ${v.p50}</td><td>p90 ${v.p90}</td></tr>`).join("");
 }
 
-ws.onclose = () => { $("status").textContent = "连接已关闭"; };
-ws.onopen = () => { $("status").textContent = "已连接"; };
+const mic = $("mic");
+let micStream, micCtx;
+function closeMic() {
+  micStream?.getTracks().forEach(track => track.stop());
+  micCtx?.close();
+  micStream = micCtx = null;
+  mic.disabled = ws.readyState !== WebSocket.OPEN;
+  mic.textContent = "🎤 开始对话";
+}
+// In desktop mode the gateway takes one page at a time and closes the others with code 4001.
+ws.onclose = (e) => {
+  clearAgentPoint();
+  closeMic();
+  $("status").textContent = e.code === 4001 ? "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉" : "连接已关闭";
+};
+ws.onopen = () => { mic.disabled = false; $("status").textContent = "已连接"; };
 ws.onmessage = (message) => {
   const e = JSON.parse(message.data);
+  if (e.type === "session_state") {
+    if (e.connected) updateAgentPoint(e.px);
+    else clearAgentPoint();
+  }
   if (e.type === "frame") {
     $("screen").src = "data:image/jpeg;base64," + e.jpeg;
     $("tabs").innerHTML = "";
@@ -95,8 +177,12 @@ ws.onmessage = (message) => {
   if (e.type === "user_text" && !e.partial) caption("你: " + e.text, "you");
   if (e.type === "task") $("task").textContent = e.text;
   if (e.type === "dictation") $("task").textContent = e.on ? "听写模式：每句话直接打出（说“结束听写”退出）" : "—";
+  if (e.type === "action_started") updateAgentPoint(e.px, true);
   if (e.type === "action") {
-    if (e.px) marks.push({ x: e.px[0], y: e.px[1], t: performance.now(), label: e.action.target || e.action.action });
+    if (e.status === "succeeded" && validPoint(e.px_end)) updateAgentPoint(e.px_end);
+    else updateAgentPoint(e.px);
+    if (validPoint(e.px) && pointerMotion) pointerMotion.confirmed = true;
+    if (e.status === "succeeded") showClick(e.action.action, e.px);
     log(`#${e.step} ${JSON.stringify(e.action)}  model ${e.model_ms.toFixed(0)}ms exec ${e.exec_ms.toFixed(0)}ms tokens ${e.prompt_tokens}`);
     showMetrics(e.summary);
   }
@@ -107,7 +193,9 @@ ws.onmessage = (message) => {
     $("confirmText").textContent = (e.action.again ? "这一步已经做过一次，" : "") + (e.desktop ? "保持目标窗口在前台，说「确认」或「取消」 " : "需要确认 ") + JSON.stringify(e.action);
   }
   if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
-  if (e.type === "stopped") { $("task").textContent = "— (已停止: " + e.reason + ")"; showMetrics(e.summary); log(`stopped (${e.reason}) gateway ${e.gateway_ms}ms`); }
+  if (e.type === "declined" || e.type === "stopped" || (e.type === "action_feedback" && e.status === "skipped")) cancelPendingPointerMotion();
+  if (e.type === "action_feedback" && e.status === "skipped") $("confirm").style.display = "none";
+  if (e.type === "stopped") { stopPlayback(); $("task").textContent = "— (已停止: " + e.reason + ")"; showMetrics(e.summary); log(`stopped (${e.reason}) gateway ${e.gateway_ms}ms`); }
   if (e.type === "done") { $("task").textContent = "— (完成)"; log("done: " + e.answer); if (e.answer) caption(e.answer, "front"); }
   if (e.type === "error") log(e.message, "err");
   if (e.type === "front_ready") $("status").textContent = "前台模型就绪";
@@ -119,17 +207,35 @@ $("yes").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirm
 $("no").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirmationId, ok: false })); $("confirm").style.display = "none"; };
 $("textform").onsubmit = (e) => { e.preventDefault(); ws.send(JSON.stringify({ type: "text", text: $("text").value })); $("text").value = ""; };
 
-$("mic").onclick = async () => {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-  const ctx = new AudioContext({ sampleRate: 16000 });
-  const node = ctx.createScriptProcessor(2048, 1, 1);
-  node.onaudioprocess = (e) => {
-    const f = e.inputBuffer.getChannelData(0), pcm = new Int16Array(f.length);
-    for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
-    if (ws.readyState === 1) ws.send(pcm.buffer);
-  };
-  ctx.createMediaStreamSource(stream).connect(node); node.connect(ctx.destination);
-  $("mic").disabled = true; $("mic").textContent = "🎤 正在听";
+mic.onclick = async () => {
+  mic.disabled = true;
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+    if (ws.readyState !== WebSocket.OPEN) return closeMic();
+    micCtx = new AudioContext({ sampleRate: 16000 });
+    // The audio thread collects the samples: a ScriptProcessor ran on the page's thread and dropped audio whenever the
+    // computer was busy, which lost whole words.
+    const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
+      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; }
+      process(inputs) {
+        const f = inputs[0][0];
+        if (f) for (let i = 0; i < f.length; i++) {
+          this.buffer[this.filled++] = Math.max(-1, Math.min(1, f[i])) * 32767;
+          if (this.filled === this.buffer.length) { this.port.postMessage(this.buffer.buffer, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
+        }
+        return true;
+      }
+    });`;
+    await micCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], { type: "text/javascript" })));
+    if (ws.readyState !== WebSocket.OPEN) return closeMic();
+    const node = new AudioWorkletNode(micCtx, "mic");
+    node.port.onmessage = (e) => { if (ws.readyState === WebSocket.OPEN) ws.send(e.data); };
+    micCtx.createMediaStreamSource(micStream).connect(node);
+    mic.textContent = "🎤 正在听";
+  } catch {
+    closeMic();
+    if (!mic.disabled) $("status").textContent = "无法启动麦克风，请检查权限后重试";
+  }
 };
 </script>
 </html>

@@ -23,6 +23,9 @@ Model services (one GPU box; ports are loopback only):
 WORK_DIR=/path/to/work bash scripts/serve_models.sh   # MiniCPM-o :28900, Qwen3-ASR :28902, Qwen3.8-27B :28903
 ```
 
+The script runs with `HF_HUB_OFFLINE=1`, so download every model into `$WORK_DIR/hf` first, including the ASR draft
+model `wilsonzheng0327/Qwen3-ASR-1.7B-dflash` that Qwen3-ASR-1.7B loads by default on CUDA.
+
 Gateway and client, from this folder, on the machine whose screen should be operated:
 
 ```bash
@@ -37,18 +40,31 @@ If the models are on another machine, forward the ports first
 Environment:
 
 * `EXECUTOR_BASE_URL`, `EXECUTOR_MODEL`: the router and fast path (default Qwen3.8-27B on :28903).
+  For a Claude router, set `EXECUTOR_BASE_URL=https://api.anthropic.com/v1`, `EXECUTOR_MODEL` to a `claude-*` model and
+  `EXECUTOR_API_KEY` to the Anthropic key; the router then omits `temperature`, which that endpoint rejects, and
+  `priority`, which is for an SGLang server.
 * Set `EXECUTOR_API_KEY` to the raw token if the Chat Completions server requires Bearer authentication. Both the router and the screenshot executor use it for requests to `EXECUTOR_BASE_URL` in line and tools modes. Leave it unset for servers without authentication. ASR, realtime and the Anthropic SDK use separate connections.
 * `VISION_MODEL`: the screenshot executor. A `claude-*` name uses the Anthropic API (`ANTHROPIC_API_KEY`); anything else
-  goes to `EXECUTOR_BASE_URL`. Defaults to `EXECUTOR_MODEL`.
+  goes to `VISION_BASE_URL`. Defaults to `EXECUTOR_MODEL`.
+* `VISION_BASE_URL`, `VISION_API_KEY`: a separate Chat Completions server for the screenshot executor, so the vision model can run on another host than the router. `VISION_BASE_URL` defaults to `EXECUTOR_BASE_URL`; `VISION_API_KEY` is used only when the two differ, otherwise `EXECUTOR_API_KEY` applies.
+* `VISION_REASONING`: a `reasoning_effort` (for example `low`) for a reasoning vision model. It replaces the thinking switch in the request and adds `REASONING_TOKENS` (2000) to `max_tokens`, since the thinking shares that budget. Unset by default, which leaves thinking on at DeepSeek's hosted API; `none` turns it off there.
 * The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
 * Set `EXECUTOR_STYLE=tools` for a vision model that streams function calls. The executor assembles argument fragments by index and pairs each result with its call ID. Coordinates accept numbers or numeric strings. Desktop clicks can omit the element description. The default executor still uses action lines.
+* Set `EXECUTOR_PREFILL=1` to prefill a screenshot while a click settles. In browser mode, in line style, with a non-Claude model, the executor sends an early frame with the next step's prompt and `max_tokens=1`. If the next step sends the same frame, it reuses its KV cache. When SGLang's `/v1/loads` shows other requests, nothing is sent, because on a busy server a prefill slows every session down.
+* Set `EXECUTOR_DRAFT=1` with `EXECUTOR_PREFILL=1` to let that request write its whole reply. The next step uses the finished reply only if it would send exactly the same request, with every action check and confirmation unchanged. The step's `action` and `done` events then carry `drafted`, and `cached_tokens` is the drafted request's own count, so it is low on a hit.
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
-  mangle), `HEADED=1` to watch the browser window, `DUMP_DIR` to keep screenshots and the action log.
+  mangle), `HEADED=1` to watch the browser window (with the status bar of [Desktop setup](#desktop-setup)), `DUMP_DIR` to keep screenshots and the action log, `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode),
+  `VAD_TRACE=<file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
+  in an `utterances/` folder beside it, never deleted.
 * `MEMORY_RECENT_EVENTS` (16) and `MEMORY_BUDGET_CHARACTERS` (2000): how many of the newest session events are kept word for word, which is all the router reads, and the size limit of the whole session context that the executor reads. A larger limit keeps more of a long session in view and makes the executor's prompt longer; see the session memory section of [docs/RESULTS.md](docs/RESULTS.md).
+* Set `SPECULATE=1` to start the first screenshot step while the router decides. It acts only when the route is `look` on a finished utterance and is discarded otherwise, at the cost of one extra executor request per discarded utterance.
+* Set `LISTEN_AHEAD=1` (browser mode only) to draft the first step from partial transcripts while the user is still talking. The draft runs once the utterance ends if it still matches the final transcript and the page; a step that could submit, send or delete never runs from a draft. Use it together with `SPECULATE=1`: alone, the first action comes sooner but the whole task takes longer. It needs about 1.6x the model calls of `SPECULATE=1` per voice request, and a speech recognizer that serves requests concurrently: with one that takes them one at a time, a partial still running when the user stops delays the final transcript.
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
-utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server).
+utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with the same `CDP_PORT` as the gateway's, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
+
+To compare executors on a task with one right answer at every step, start the gateway with `CDP_PORT=9222` and run `CDP_PORT=9222 python tests/minesweeper_run.py ws://127.0.0.1:8900/ws 0 solo`. Close the web client first: the session memory is cleared only when no client is connected, so with it open the next game's model reads the clicks of the last one. The script plays one of three fixed Minesweeper boards (`0` easy, `1` medium, `2` hard), either alone (`solo`) or one requested cell at a time (`guided`, which leaves out the reasoning), and prints the first wrong click and whether the model chose the wrong cell or missed the one it named, the distance from the cell's centre, the time of each step and `RESULT PASS` or `FAIL`.
 
 ## Desktop setup
 
@@ -71,7 +87,9 @@ $env:DESKTOP = "1"
 python -m uvicorn gateway.server:app --host 127.0.0.1 --port 8900
 ```
 
-Desktop mode shows a status bar above the Dock or the taskbar, over every window: one line for what was heard and one for what the agent is doing, including a confirmation it is waiting for. On macOS it follows the screen that the frontmost application's window is on, which is the one the executor captures; on Windows it stays on the primary monitor. The bar takes no click and no focus, and screenshots leave it out (on Windows this needs Windows 10 version 2004 or later, and Python's tkinter). Set `STATUS_BAR=0` to run without it.
+Desktop mode shows a status bar above the Dock or the taskbar, over every window: one line for what was heard and one for what the agent is doing, including a confirmation it is waiting for. On macOS it follows the screen that the frontmost application's window is on, which is the one the executor captures; on Windows it stays on the primary monitor. The bar takes no click and no focus, and screenshots leave it out (on Windows this needs Windows 10 version 2004 or later, and Python's tkinter). Set `STATUS_BAR=0` to run without it. Browser mode shows the same bar when the browser has a window of its own (`HEADED=1`), which covers the client page as an application does. That needs `pyobjc-framework-Cocoa` and `pyobjc-framework-Quartz` on macOS and tkinter on Windows; without them, and on Linux, the browser runs without the bar. A headless browser gets none: the client page mirrors it and shows the captions.
+
+On macOS desktop mode also displays a standard agent pointer. It animates toward completed action targets independently of dispatch, briefly presses on a successful click or twice for a double-click, and stays at the last displayed location between actions. The browser preview shows the same pointer feedback. A slow or unavailable overlay never delays input.
 
 Connect one client at `http://127.0.0.1:8900`. Keep the server on loopback and use a dedicated account. Desktop mode controls real applications. Screenshots include the entire display with the largest overlap with the foreground window on macOS. The configured vision service receives screenshots, actions and visible control labels. If enabled, the realtime service also receives screen frames and microphone audio. Close private windows before connecting.
 
@@ -89,9 +107,12 @@ To run checks without model services, install `pytest` and run `python -m pytest
 * **Executor** (`gateway/executor.py`): screenshot → a few action lines per call, each run as soon as it is complete.
   Card games with number keys get a whole turn per call.
 * **Session memory** (`gateway/memory.py`): what was said and done in the session so far. The newest events stay word for word, and the router reads only those, as before. The executor reads all of it: an older request folds to its instruction, in full, and one line for its outcome, and consecutive dictation folds to one line. Over the size limit the memory gives up interrupted requests first, then dictation, then the detail of outcomes (a finished request keeps a `you: done` line), and the oldest instructions last. No model is called for this. The memory is cleared when the last client disconnects.
-* **Status bar** (`gateway/bar.py`): in desktop mode the page with the captions is behind the application being operated, so a small process of its own draws them above every window. The gateway sends it the events it sends the client.
+* **Status bar** (`gateway/bar.py`): in desktop mode the page with the captions is behind the application being operated, so a small process of its own draws them above every window. The gateway sends it the events it sends the client. A browser started with `HEADED=1` gets the same bar.
 * **Emergency stop**: the STOP button, Esc, a physical key or click on the desktop, or saying "停" / "等等" / "stop".
-* **Confirmation** pauses actions recognized as send, submit, delete or pay. The browser mode also accepts a button click.
+* **Confirmation** pauses actions recognized as send, submit, delete or pay. Only a plain yes ("确认", "好的", "yes", "OK") approves; any
+  other reply declines and is not taken as a new request. The browser mode also accepts a button click.
+* **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that
+  page must be opened as `localhost`, `127.0.0.1` or `::1`, so a local reverse proxy with another host name is refused.
 * **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile. `DESKTOP=1`
   operates your real desktop; run it on a machine and account you are willing to hand over.
 

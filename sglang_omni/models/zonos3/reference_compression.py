@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Zonos3 compressed audio context: codec codes of a reference or input clip become a few backbone rows.
-
-The frozen dequantizer turns each frame's codes into the codec decoder's latent, a bidirectional encoder runs over each clip's latents, and several consecutive frames are projected into one row embedding.
-"""
+"""Compress waveform latents or dequantized codec frames into backbone rows."""
 
 from __future__ import annotations
 
@@ -21,15 +18,15 @@ DEQUANTIZER_NORM_EPSILON = 1e-6
 
 @dataclass(frozen=True, kw_only=True)
 class ContextSegment:
-    """Codes [frames, codebooks] of one clip that fill the prompt rows from first_row on, frames_per_row frames each."""
+    """Frame-major wave latents or codec codes starting at first_row in the prompt."""
 
-    codes: torch.Tensor
+    frames: torch.Tensor
     first_row: int
     frames_per_row: int
 
     @property
     def row_count(self) -> int:
-        return math.ceil(self.codes.shape[0] / self.frames_per_row)
+        return math.ceil(self.frames.shape[0] / self.frames_per_row)
 
 
 class CausalConvNeXtBlock(nn.Module):
