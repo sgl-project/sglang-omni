@@ -145,6 +145,7 @@ def test_the_first_request_finds_its_prompts_cached_and_an_untouched_page(
     start_page = tmp_path / "page.html"
     start_page.write_text(PAGE, encoding="utf-8")
     monkeypatch.setattr(server, "START_URL", start_page.as_uri())
+    patch_all(monkeypatch, "executor", "DUMP_DIR", str(tmp_path))
 
     async def run() -> None:
         models = ModelServer()
@@ -157,6 +158,8 @@ def test_the_first_request_finds_its_prompts_cached_and_an_untouched_page(
         try:
             await warm_up_line(capsys)
             assert await gateway.tabs.page.title() == "untouched"
+            # A dump holds the steps of requests, and the warm-up is none.
+            assert not (tmp_path / "log.txt").exists()
             assert not gateway.memory.lines() and not gateway.samples["asr_ms"]
             assert (len(models.routes), len(models.steps)) == (2, 2)
             upload = models.recordings[0]
