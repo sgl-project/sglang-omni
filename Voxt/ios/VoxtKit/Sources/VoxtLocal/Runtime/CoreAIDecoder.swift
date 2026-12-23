@@ -6,6 +6,7 @@ import IOSurface
 // The clean-up model on Core AI (iOS 27), behind CleanDecoder so CoreMLClean runs it unchanged. Directory:
 //   chunk_<a>-<b>.aimodel  layers a...b, functions t<T> for T rows: x (1, hidden, 1, T), cos/sin (T, headDim),
 //                          mask (1, positions), k<j>/v<j> (KV heads, positions, headDim) -> y, k<j>_new/v<j>_new
+//                          and, for shorter histories, t<T>k<K>: the same with K positions; the shortest that holds the history runs
 //   head.aimodel           final norm and lm_head, functions t<T> for the sizes that need tokens: x -> logits (T, vocab)
 // The KV lives in buffers this class owns; each call returns its new rows, copied in here after it.
 @available(iOS 27.0, macOS 27.0, *)
@@ -13,26 +14,31 @@ final class CoreAIDecoder: CleanDecoder {
     let maxLen: Int, hidden: Int
     let q: Int  // the most rows that return tokens
     let canVerify = true
+    private let lengths: [Int]  // history positions a call can read, ascending; the last is maxLen
     private let sizes: [Int]  // rows per call, ascending; those above q return no tokens
     private let theta: Double, headDim: Int
-    private let mask: Buffer
-    private let kv: [Buffer]
+    private let masks: [Buffer]  // one for each of `lengths`
+    private var histories: [[Buffer]]  // for each of `lengths`, the history at that size once it was needed; only `length` holds data
+    private var length = 0
+    var positions: Int { lengths[length] }  // what the last call could read
+    private let history: [[(InferenceFunction, String)]]  // for each of `lengths`, the inputs that say how kv is laid out
     private var entries: [Int: Entry] = [:]
 
     /// One call size: every chunk's function and the buffers it reads and writes, then the head's.
     private struct Entry {
         let x: Buffer, cos: Buffer, sin: Buffer, logits: Buffer?
         let kvNew: [Buffer]
-        let steps: [Step]
+        let steps: [[Step]]  // one list for each of `lengths`
     }
     private struct Step: @unchecked Sendable {
         let function: InferenceFunction
         let inputs: [(String, Buffer)], outputs: [(String, Buffer)]
+        var kv: Range<Int> = 0..<0, kvNames: [String] = []  // which history tensors it reads
 
-        func run() async throws {
+        func run(_ history: [Buffer] = []) async throws {
             var reads = InferenceFunction.Inputs(), writes = InferenceFunction.MutableViews()
-            for (n, b) in inputs {
-                let s = b.surface  // held by self until the call ends
+            for (n, b) in inputs + zip(kvNames, history[kv]) {
+                let s = b.surface  // held by self or the caller until the call ends
                 reads.insert(unsafe _overrideLifetime(NDArray.RawView(ioSurface: s, scalarType: .float16, shape: b.shape, strides: b.strides), borrowing: self), for: n)
             }
             for (n, b) in outputs {
@@ -57,39 +63,64 @@ final class CoreAIDecoder: CleanDecoder {
         guard let least = all.first, let q = sizes(head).last, all.contains(q), let f0 = chunks[0]["t\(least)"] else {
             throw CoreMLDecoder.fail("no usable call size in \(models.lastPathComponent)")
         }
-        let mask = try Buffer(f0, "mask")
-        var kv: [Buffer] = []
-        for c in chunks {
-            guard let f = c["t\(least)"] else { throw CoreMLDecoder.fail("a chunk lacks t\(least)") }
-            for n in f.descriptor.inputNames where Self.isKV(n) { kv.append(try Buffer(f, n)) }
+        let full = try Buffer(f0, "mask").shape[1], prefix = "t\(least)k"
+        let lengths = chunks[0].keys.compactMap { $0.hasPrefix(prefix) ? Int($0.dropFirst(prefix.count)) : nil }.filter { $0 < full }.sorted() + [full]
+        let masks = try lengths.map { k in try Buffer(k == full ? f0 : chunks[0]["\(prefix)\(k)"]!, "mask") }
+        let history = try lengths.map { k in
+            try chunks.flatMap { c -> [(InferenceFunction, String)] in
+                guard let f = c["t\(least)" + (k == full ? "" : "k\(k)")] else { throw CoreMLDecoder.fail("a chunk lacks t\(least) for \(k) positions") }
+                return f.descriptor.inputNames.filter(Self.isKV).map { (f, $0) }
+            }
         }
         for t in all {
-            let fs = try chunks.map { c -> InferenceFunction in
-                guard let f = c["t\(t)"] else { throw CoreMLDecoder.fail("a chunk lacks t\(t)") }
-                return f
+            let byLength = try lengths.map { k in
+                let name = "t\(t)" + (k == full ? "" : "k\(k)")
+                return try chunks.map { c -> InferenceFunction in
+                    guard let f = c[name] else { throw CoreMLDecoder.fail("a chunk lacks \(name)") }
+                    return f
+                }
             }
+            let fs = byLength.last!
             let x = try Buffer(fs[0], "x"), cos = try Buffer(fs[0], "cos"), sin = try Buffer(fs[0], "sin")
-            var y = x, new: [Buffer] = [], steps: [Step] = [], at = 0
-            for f in fs {
+            var y = x, new: [Buffer] = [], steps = [[Step]](repeating: [], count: lengths.count), at = 0
+            for (i, f) in fs.enumerated() {
                 let names = f.descriptor.inputNames.filter(Self.isKV)
                 let made = try names.map { try Buffer(f, $0 + "_new", output: true) }
                 let out = try Buffer(f, "y", output: true)
-                steps.append(Step(function: f, inputs: [("x", y), ("mask", mask), ("cos", cos), ("sin", sin)] + zip(names, kv[at...]),
-                                  outputs: [("y", out)] + zip(names.map { $0 + "_new" }, made)))
+                for n in lengths.indices {
+                    steps[n].append(Step(function: byLength[n][i], inputs: [("x", y), ("mask", masks[n]), ("cos", cos), ("sin", sin)],
+                                         outputs: [("y", out)] + zip(names.map { $0 + "_new" }, made), kv: at..<at + names.count, kvNames: names))
+                }
                 new += made; at += names.count; y = out
             }
             var logits: Buffer?
             if let f = head["t\(t)"] {
                 let l = try Buffer(f, "logits", output: true)
-                steps.append(Step(function: f, inputs: [("x", y)], outputs: [("logits", l)]))
+                for n in steps.indices { steps[n].append(Step(function: f, inputs: [("x", y)], outputs: [("logits", l)])) }
                 logits = l
             } else if t < q { throw CoreMLDecoder.fail("the head lacks t\(t)") }
             entries[t] = Entry(x: x, cos: cos, sin: sin, logits: logits, kvNew: new, steps: steps)
         }
-        (self.sizes, self.q, self.theta, self.mask, self.kv) = (all, q, theta, mask, kv)
-        maxLen = mask.shape[1]
+        (self.lengths, self.sizes, self.q, self.theta, self.masks, self.history) = (lengths, all, q, theta, masks, history)
+        histories = lengths.map { _ in [] }
+        maxLen = full
         hidden = entries[least]!.x.shape[1]
         headDim = entries[least]!.cos.shape[1]
+        histories[0] = try history[0].map { try Buffer($0, $1) }
+    }
+
+    /// Moves the history to the shortest length that holds rows up to `end`, keeping those before `start`. Core AI wants each
+    /// tensor to fill its surface, and holds on to the surfaces of a function's last call, so the old ones are emptied, not freed.
+    private func resize(keeping start: Int, end: Int) throws {
+        let l = lengths.firstIndex { $0 >= end }!
+        guard l != length else { return }
+        if histories[l].isEmpty { histories[l] = try history[l].map { try Buffer($0, $1) } }
+        for (from, to) in zip(histories[length], histories[l]) {
+            to.surface.setPurgeable([], oldState: nil)
+            for h in 0..<to.shape[0] { (to.p + h * to.strides[0]).update(from: from.p + h * from.strides[0], count: start * to.strides[1]) }
+            from.surface.setPurgeable(.purgeableEmpty, oldState: nil)
+        }
+        length = l
     }
 
     private static func isKV(_ n: String) -> Bool { (n.hasPrefix("k") || n.hasPrefix("v")) && Int(n.dropFirst()) != nil }
@@ -144,7 +175,7 @@ final class CoreAIDecoder: CleanDecoder {
 
     /// The token after one row of a call too large for the head: the smallest head reads that row alone, so the layers do not run again.
     private func token(after row: Int) throws -> Int {
-        let from = entries[sizes.last!]!.steps.last!.outputs[0].1, head = entries[sizes[0]]!.steps.last!, x = head.inputs[0].1
+        let from = entries[sizes.last!]!.steps[0].last!.outputs[0].1, head = entries[sizes[0]]!.steps[0].last!, x = head.inputs[0].1
         x.clear()
         for c in 0..<hidden { x.p[c * x.strides[1]] = from.p[c * from.strides[1] + row] }
         try Self.blocking { try await head.run() }
@@ -174,10 +205,11 @@ final class CoreAIDecoder: CleanDecoder {
                 e.cos.p[at] = c; e.cos.p[at + headDim / 2] = c; e.sin.p[at] = s; e.sin.p[at + headDim / 2] = s
             }
         }
+        try resize(keeping: start, end: start + rows.count)
+        let mask = masks[length], steps = e.steps[length], kv = histories[length]
         mask.p.update(repeating: 0, count: start)
-        (mask.p + start).update(repeating: -1e4, count: maxLen - start)
-        let steps = e.steps
-        try Self.blocking { for s in steps { try await s.run() } }
+        (mask.p + start).update(repeating: -1e4, count: lengths[length] - start)
+        try Self.blocking { for s in steps { try await s.run(kv) } }
         for (to, new) in zip(kv, e.kvNew) {
             for h in 0..<to.shape[0] {
                 (to.p + h * to.strides[0] + start * to.strides[1]).update(from: new.p + h * new.strides[0], count: rows.count * to.strides[1])
