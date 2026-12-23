@@ -104,26 +104,20 @@
     "target_title": "翻译",
     "targets": [
       {
-        "id": "on",
-        "title": "实时翻译",
-        "hint": "",
-        "selected": false
-      },
-      {
         "id": "auto",
         "title": "自动",
         "hint": "",
         "selected": false
       },
       {
-        "id": "en",
-        "title": "英语",
+        "id": "zh-Hans",
+        "title": "简体中文",
         "hint": "",
         "selected": false
       },
       {
-        "id": "zh-Hans",
-        "title": "简体中文",
+        "id": "en",
+        "title": "英语",
         "hint": "",
         "selected": false
       },

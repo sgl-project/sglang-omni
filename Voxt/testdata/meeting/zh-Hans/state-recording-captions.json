@@ -61,11 +61,12 @@
       }
     ],
     "presenting": true,
+    "translation_on": true,
     "target_title": "→ 简体中文",
     "targets": [
       {
-        "id": "off",
-        "title": "实时翻译",
+        "id": "zh-Hans",
+        "title": "简体中文",
         "hint": "",
         "selected": true
       },
@@ -80,12 +81,6 @@
         "title": "英语",
         "hint": "",
         "selected": false
-      },
-      {
-        "id": "zh-Hans",
-        "title": "简体中文",
-        "hint": "",
-        "selected": true
       },
       {
         "id": "zh-Hant",

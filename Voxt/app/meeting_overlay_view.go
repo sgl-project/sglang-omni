@@ -331,7 +331,7 @@ func menuHeight(menu meetingMenu, state meetingOverlayViewState) int {
 	case meetingMenuMode:
 		return len(state.Modes)*meetingOvMenuRowH + 2*4
 	case meetingMenuTarget:
-		return meetingOvTargetRows*ovLangRowH + 2*4
+		return (meetingOvTargetRows+1)*ovLangRowH + 1 + 2*4 // fixed action, rule and scrollable languages
 	case meetingMenuMore:
 		count := len(state.MoreItems)
 		return count*30 + (count-1)*4

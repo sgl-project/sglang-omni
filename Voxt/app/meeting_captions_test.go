@@ -243,14 +243,24 @@ func TestModeMenuSwitchesTheMeetingsView(t *testing.T) {
 	if s.meetSnap.Translate != "" {
 		t.Fatal("switching views turned translation on")
 	}
+	s.meetingSetTargetID("on")
+	s.pump("automatic subtitles", func() bool {
+		return s.meetSnap.AutomaticTarget && s.meetOvView.Targets[0].ID == "auto" && s.meetOvView.Targets[0].Selected
+	})
+	s.meetingSetTargetID("auto")
+	s.pump("automatic off", func() bool { return s.meetSnap.Translate == "" })
 	s.meetingSetTargetID("zh-Hans")
 	s.pump("bilingual subtitles", func() bool { return s.meetSnap.Presenting && s.meetSnap.Translate == "zh-Hans" })
 	s.meetingSetModeID("meeting")
 	s.pump("live translation", func() bool {
 		return !s.meetSnap.Presenting && s.meetSnap.Mode == meeting.ModeMeeting && s.meetSnap.Translate == "zh-Hans"
 	})
-	s.meetingSetTargetID("off")
+	s.meetingSetTargetID("zh-Hans")
 	s.pump("the meeting", func() bool { return s.meetSnap.Translate == "" && meetingModeOf(s.meetSnap) == meeting.ModeMeeting })
+	s.meetingSetTargetID("on")
+	s.pump("automatic meeting", func() bool { return s.meetSnap.AutomaticTarget })
+	s.meetingSetTargetID("off")
+	s.pump("translation off", func() bool { return s.meetSnap.Translate == "" })
 	s.meetingFinish()
 	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }
@@ -570,4 +580,46 @@ func TestSubtitlesSavedBeforeCaptionsStaySystemOnly(t *testing.T) {
 	if view.CaptureModeSelected != "System audio only" {
 		t.Fatalf("Settings shows %q", view.CaptureModeSelected)
 	}
+}
+
+func TestMeetingTargetReopensAtSelectedLanguage(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{ID: "pin", State: meeting.StateRecording, Mode: meeting.ModeMeeting}
+	a.meetOvUI.collapsed = false
+	a.syncMeetingOverlay()
+	tt := ui.NewTester(a.meetingOverlayView, 800, 360)
+	frames(tt)
+	click := func(name string) {
+		t.Helper()
+		if err := tt.ClickControl(name); err != nil {
+			t.Fatal(err)
+		}
+		frames(tt)
+	}
+	click("Translate into")
+	before, found := tt.Find("Live translation")
+	tt.Scroll(180, 160, 0, 270)
+	frames(tt)
+	after, visible := tt.Find("Live translation")
+	if !found || !visible || after.Y != before.Y {
+		t.Fatal("translation action moved with the list")
+	}
+	if a.meetOvUI.targetScroll.Y <= 0 {
+		t.Fatal("menu did not scroll")
+	}
+	click("Portuguese")
+	a.meetSnap.Translate = "pt"
+	click("Translate into")
+	check := func(on bool) {
+		t.Helper()
+		top := a.meetOvView.Targets[0]
+		if top.ID != "pt" || top.Selected != on || a.meetOvUI.targetScroll.Y != 0 {
+			t.Fatalf("top %+v scroll %v", top, a.meetOvUI.targetScroll.Y)
+		}
+	}
+	check(true)
+	click("Portuguese")
+	a.meetSnap.Translate = ""
+	click("Translate into")
+	check(false)
 }

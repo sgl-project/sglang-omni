@@ -15,10 +15,11 @@ import (
 const meetingTimeW = 30
 
 type meetingOverlayLocalUI struct {
-	collapsed bool
-	list      ui.ListState
-	menu      meetingMenu
-	abandon   bool
+	collapsed    bool
+	list         ui.ListState
+	menu         meetingMenu
+	targetScroll ui.ScrollState
+	abandon      bool
 	// endAsk: the overlay's End button asks first; it sits next to Pause
 	// (11-25: the user asked for it). Meetings and the menu bar end at
 	// once, as the end card's End recording does: there it was chosen.
@@ -424,10 +425,22 @@ func meetingOverlayMenu(c *ui.Context, state meetingOverlayViewState, actions me
 			return
 		}
 		if local.menu == meetingMenuTarget {
-			ui.Scroll(c.Key("mt-targets")).Height(meetingOvTargetRows * ovLangRowH).Shrink(0).Children(func() {
+			label, action := i18n.T("Live translation"), "on"
+			if state.TranslationOn {
+				label, action = i18n.T("Turn off live translation"), "off"
+			}
+			if menuRow(c.Key("mt-toggle-translation"), label, "", false, false) {
+				actions.meetingSetTargetID(action)
+			}
+			ui.Box(c).Height(1).Shrink(0).Background(ovCardRule(c))
+			ui.Scroll(c.Key("mt-targets")).TrackScroll(&local.targetScroll).Height(meetingOvTargetRows * ovLangRowH).Shrink(0).Children(func() {
 				ui.Column(c).Gap(0).Children(func() {
 					for _, option := range state.Targets {
-						if menuRow(c.Key("mt-target-"+option.ID), option.Title, "", option.Selected, false) {
+						tip := ""
+						if option.Selected {
+							tip = i18n.T("Turn off translation")
+						}
+						if menuRowWithTooltip(c.Key("mt-target-"+option.ID), option.Title, "", option.Selected, false, tip) {
 							actions.meetingSetTargetID(option.ID)
 						}
 					}
@@ -536,4 +549,8 @@ func meetingAbandonDialog(c *ui.Context, actions meetingOverlayActions, local *m
 			}
 		})
 	})
+}
+
+func (local *meetingOverlayLocalUI) resetTargetScroll() {
+	local.targetScroll = ui.ScrollState{}
 }

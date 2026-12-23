@@ -104,12 +104,6 @@
     "target_title": "Translate",
     "targets": [
       {
-        "id": "on",
-        "title": "Live translation",
-        "hint": "",
-        "selected": false
-      },
-      {
         "id": "auto",
         "title": "Automatic",
         "hint": "",

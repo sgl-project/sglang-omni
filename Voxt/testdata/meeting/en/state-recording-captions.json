@@ -61,11 +61,12 @@
       }
     ],
     "presenting": true,
+    "translation_on": true,
     "target_title": "→ Simplified Chinese",
     "targets": [
       {
-        "id": "off",
-        "title": "Live translation",
+        "id": "zh-Hans",
+        "title": "Simplified Chinese",
         "hint": "",
         "selected": true
       },
@@ -80,12 +81,6 @@
         "title": "English",
         "hint": "",
         "selected": false
-      },
-      {
-        "id": "zh-Hans",
-        "title": "Simplified Chinese",
-        "hint": "",
-        "selected": true
       },
       {
         "id": "zh-Hant",
