@@ -252,6 +252,7 @@ class Client:
         logprobs_parts: list[list[float | int]] = []
         saw_output_token_logprobs = False
         omni_rollout: dict[str, object] | None = None
+        text_logprobs: list[dict[str, object]] | None = None
         weight_version: str | None = None
         spec_tokens_details: SpecTokensDetailsDict | None = None
         language: str | None = None
@@ -295,6 +296,10 @@ class Client:
                 pass
             if chunk.omni_rollout is not None:
                 omni_rollout = chunk.omni_rollout
+            else:
+                pass
+            if chunk.text_logprobs is not None:
+                text_logprobs = chunk.text_logprobs
             else:
                 pass
             if chunk.weight_version is not None:
@@ -360,6 +365,7 @@ class Client:
                 logprobs_parts if saw_output_token_logprobs else None
             ),
             omni_rollout=omni_rollout,
+            text_logprobs=text_logprobs,
             weight_version=weight_version,
             spec_tokens_details=spec_tokens_details,
             language=language,
@@ -614,12 +620,14 @@ class Client:
         *,
         stages: list[str] | None = None,
         timeout_s: float = 60.0,
+        include_api_process_caches: bool = False,
     ) -> AdminResponse:
         return await self.coordinator.admin(
             action,
             payload,
             stages=stages,
             timeout_s=timeout_s,
+            include_api_process_caches=include_api_process_caches,
         )
 
     async def model_info(
@@ -837,7 +845,7 @@ class Client:
             audio_result = None
             image_result = None
             if "decode" in result:
-                for audio_stage in ("code2wav", "talker", "talker_stream"):
+                for audio_stage in ("code2wav", "talker", "talker_stream", "vocoder"):
                     if audio_stage in result:
                         audio_result = result[audio_stage] or {}
                         break
@@ -895,6 +903,7 @@ class Client:
                 chunk.omni_rollout = omni_rollout
             else:
                 pass
+            chunk.text_logprobs = result.get("text_logprobs")
             weight_version = result.get("weight_version")
             if weight_version is not None:
                 chunk.weight_version = weight_version
@@ -1024,6 +1033,7 @@ class Client:
                 chunk.omni_rollout = omni_rollout
             else:
                 pass
+            chunk.text_logprobs = data.get("text_logprobs")
             weight_version = data.get("weight_version")
             if weight_version is not None:
                 chunk.weight_version = weight_version

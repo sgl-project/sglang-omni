@@ -3,6 +3,7 @@
 
 from collections.abc import Iterator
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -12,6 +13,7 @@ from haru.models.haru import AudioProjector
 from haru.models.meanflow_head import MeanFlowHead
 from haru.models.vibevoice_codec import VibeVoiceCodec
 from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
+from sglang.srt.model_loader.utils import set_default_torch_dtype
 from sglang.srt.runtime_context import get_context, get_parallel
 
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
@@ -253,3 +255,43 @@ def test_a_tied_model_refuses_a_separate_output_head() -> None:
 
     with pytest.raises(ValueError, match="lm_head.weight"):
         model.load_weights(iter(weights.items()))
+
+
+def test_bfloat16_router_computes_float32_logits_once() -> None:
+    """A bfloat16 checkpoint must route from a single float32 projection."""
+    weights = {
+        name: tensor if name.endswith("mlp.expert_bias") else tensor.bfloat16()
+        for name, tensor in checkpoint().items()
+    }
+    with set_default_torch_dtype(torch.bfloat16):
+        config = Qwen3_5MoeTextConfig(**LM, haru_config={**HARU, "dtype": "bfloat16"})
+        model = HaruSGLangModel(config)
+        model.load_weights(iter(weights.items()))
+
+    for index, layer in enumerate(model.lm.layers):
+        gate = layer.mlp.gate.weight
+        assert gate.dtype == torch.float32
+        assert torch.equal(gate, weights[f"lm.layers.{index}.mlp.gate.weight"].float())
+
+    mlp = model.lm.layers[0].mlp
+    hidden = torch.randn(
+        16, HIDDEN, generator=torch.Generator().manual_seed(2)
+    ).bfloat16()
+    expected = F.linear(hidden.float(), mlp.gate.weight)
+    experts = torch.topk(
+        expected + mlp.expert_bias, EXPERTS_PER_TOKEN, dim=-1, sorted=False
+    ).indices
+
+    with patch.object(F, "linear", wraps=F.linear) as linear:
+        logits, bias = mlp.gate(hidden)
+        routed = mlp.topk(hidden, logits)
+
+    linear.assert_called_once()
+    assert bias is None
+    assert logits.dtype == torch.float32
+    assert torch.equal(logits, expected)
+    assert torch.equal(routed.topk_ids, experts.int())
+    assert torch.equal(routed.topk_weights, expected.gather(-1, experts).softmax(-1))
+
+    with pytest.raises(AssertionError, match="float32"):
+        mlp.topk(hidden, logits.bfloat16())

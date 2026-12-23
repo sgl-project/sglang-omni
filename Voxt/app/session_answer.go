@@ -24,7 +24,8 @@ import (
 // why it failed), what it worked on, a Rewrite conversation's turns.
 func (a *app) openAnswer(s session.Snapshot) {
 	card := answerCard{
-		open: true, id: s.ID, conv: s.ID, kind: s.Kind, text: s.Result, title: s.Title, target: s.Target,
+		temporary: !a.inSession(s.Kind),
+		open:      true, id: s.ID, conv: s.ID, kind: s.Kind, text: s.Result, title: s.Title, target: s.Target, taskField: s.TaskField,
 		highlights: s.Highlights, input: session.TextInput{Raw: s.Raw, Selection: s.Selection, Typed: s.Typed}, lang: s.TargetLanguage, llmID: s.LLM.ID,
 		why: uitext.WhyInCard(s.Delivery, s.Selection != "", s.Target.Name), attach: s.ImageHint,
 	}
@@ -263,7 +264,7 @@ func (a *app) closeAnswer() {
 	if a.cardSessionLive() || a.writingAnswer() || a.bgVisible() && a.bgSess.State.Live() {
 		a.cancelCardSession()
 	}
-	if i := a.slotIndex(a.slot); i >= 0 && a.answer.conv != "" {
+	if i := a.slotIndex(a.slot); i >= 0 && !a.answer.temporary && a.answer.conv != "" {
 		a.slots[i].conv = a.answer.conv
 	}
 	target := a.answer.target.PID
@@ -288,6 +289,12 @@ func (a *app) closeAnswer() {
 // takes its place. A try (a settings page's) clears it, as before.
 func (a *app) setAside(try bool) {
 	c := a.answer
+	// A second fallback translation must not displace the session's
+	// original answer with the first temporary result.
+	if a.prefs.Features.SessionsOn && c.temporary {
+		a.answer = answerCard{}
+		return
+	}
 	if held := c.kind == store.KindRewrite && len(c.turns) > 0 || c.kind == store.KindTranslate && c.text != ""; !try && c.open && held && c.problem == nil && !c.inserting {
 		c.msg, c.ui.langOpen, c.ui.thinkMenu, c.ui.pillMenu, c.copied, c.redo, c.redoLang, c.redoThink = "", false, false, false, false, "", "", nil
 		a.under = c

@@ -8,7 +8,6 @@ import math
 import threading
 
 import torch
-import torch.nn.functional as F
 
 from sglang_omni.models.zonos3.components.codec import (
     EXTERNAL_RESAMPLE_RATIO,
@@ -31,6 +30,11 @@ from sglang_omni.models.zonos3.components.istft_head import (
     ISTFT_HOP_SAMPLES,
     ISTFT_MIXER_KERNEL_SIZE,
 )
+from sglang_omni.scheduling.audio_vocoder import (
+    group_codec_rows,
+    plan_codec_synthesis,
+    stack_padded_codec_frames,
+)
 
 # note (zhaochenyang20): On one H100 a decoder call costs about as much as 50 more padded frames, so prefixes further apart than this decode as separate batches.
 MAX_STEP_PADDING_FRAMES = 48
@@ -45,21 +49,6 @@ TAIL_CONTEXT_BLOCKS = math.ceil(
     )
     / INTERNAL_RESAMPLE_RATIO
 )
-
-
-def length_groups(frame_counts: list[int]) -> list[list[int]]:
-    """Indices of frame_counts in the fewest groups whose lengths lie within MAX_STEP_PADDING_FRAMES."""
-    groups: list[list[int]] = []
-    for index in sorted(range(len(frame_counts)), key=frame_counts.__getitem__):
-        if (
-            groups
-            and frame_counts[index] - frame_counts[groups[-1][0]]
-            <= MAX_STEP_PADDING_FRAMES
-        ):
-            groups[-1].append(index)
-        else:
-            groups.append([index])
-    return groups
 
 
 class Zonos3BatchedDecode:
@@ -136,7 +125,7 @@ class Zonos3BatchedDecode:
 
         The others decode as right-padded batches of similar lengths: the first exact_prefix_count prefixes emit their last frame, so one shorter than its batch is synthesized at its own length; the rest of a batch share one synthesis whose padding reaches only their held-back boundary frame.
         """
-        frame_counts = [prefix.shape[1] for prefix in prefixes]
+        frame_counts = [prefix.shape[-1] for prefix in prefixes]
         slotted_indices = [
             index
             for index, decoder_stream in enumerate(decoder_streams)
@@ -177,29 +166,23 @@ class Zonos3BatchedDecode:
                 pass
             for group in [
                 [prefix_indices[position] for position in group]
-                for group in length_groups(
-                    [frame_counts[index] for index in prefix_indices]
+                for group in group_codec_rows(
+                    [frame_counts[index] for index in prefix_indices],
+                    max_padding_frames=MAX_STEP_PADDING_FRAMES,
                 )
             ]:
                 group_frame_count = max(frame_counts[index] for index in group)
-                # Padding reaches an exact prefix's emitted samples only when it is shorter than its batch.
-                alone_indices = [
-                    index
-                    for index in group
-                    if index < exact_prefix_count
-                    and frame_counts[index] < group_frame_count
-                ]
-                shared_indices = [
-                    index for index in group if index not in alone_indices
-                ]
-                codes = torch.stack(
-                    [
-                        F.pad(
-                            prefixes[index],
-                            (0, group_frame_count - frame_counts[index]),
-                        )
-                        for index in alone_indices + shared_indices
-                    ]
+                synthesis_rows = plan_codec_synthesis(
+                    group,
+                    frame_counts,
+                    final_rows=range(exact_prefix_count),
+                    padded_frame_count=group_frame_count,
+                )
+                separate_rows = synthesis_rows.separate_rows
+                shared_rows = synthesis_rows.shared_rows
+                codes = stack_padded_codec_frames(
+                    [prefixes[index] for index in separate_rows + shared_rows],
+                    padded_frame_count=group_frame_count,
                 )
                 if device.type == "cuda":
                     # A pinned copy queues on the decode stream; a pageable one first waits for that stream to drain.
@@ -208,7 +191,7 @@ class Zonos3BatchedDecode:
                     pass
                 hidden_states = self.decoder.decode_hidden_states(codes)
                 states_per_frame = hidden_states.shape[-1] // group_frame_count
-                for row, index in enumerate(alone_indices):
+                for row, index in enumerate(separate_rows):
                     waveforms[index] = self.decoder.synthesize(
                         hidden_states[
                             row : row + 1,
@@ -218,8 +201,8 @@ class Zonos3BatchedDecode:
                     )[0]
                 waveforms.update(
                     zip(
-                        shared_indices,
-                        self.decoder.synthesize(hidden_states[len(alone_indices) :]),
+                        shared_rows,
+                        self.decoder.synthesize(hidden_states[len(separate_rows) :]),
                         strict=True,
                     )
                 )
@@ -283,33 +266,35 @@ class Zonos3BatchedDecode:
             )
             window_first_blocks.append(window_first_block)
             windows.append(decoder_stream.spectra)
+        # note (zhaochenyang20): Slot passes append the same number of head frames to every resolution, so one frame count applies to all spectra in a row.
         window_head_frames = [window[0].shape[-1] for window in windows]
         batch_head_frames = max(window_head_frames)
-        alone_rows = [
+        final_rows = {
             row
             for row, (decoder_stream, (_, stop_sample)) in enumerate(
                 zip(decoder_streams, sample_ranges, strict=True)
             )
             if stop_sample
             == decoder_stream.pushed_frame_count * EXTERNAL_SAMPLES_PER_FRAME
-            and window_head_frames[row] < batch_head_frames
-        ]
-        shared_rows = [row for row in range(len(windows)) if row not in alone_rows]
+        }
+        synthesis_rows = plan_codec_synthesis(
+            range(len(windows)),
+            window_head_frames,
+            final_rows=final_rows,
+            padded_frame_count=batch_head_frames,
+        )
+        separate_rows = synthesis_rows.separate_rows
+        shared_rows = synthesis_rows.shared_rows
         waveforms: dict[int, torch.Tensor] = {}
         for row_group, group_head_frames in [
-            ([row], window_head_frames[row]) for row in alone_rows
+            ([row], window_head_frames[row]) for row in separate_rows
         ] + [(shared_rows, batch_head_frames)]:
             if row_group:
                 internal_waveform = head.synthesize(
                     [
-                        torch.stack(
-                            [
-                                F.pad(
-                                    windows[row][resolution],
-                                    (0, group_head_frames - window_head_frames[row]),
-                                )
-                                for row in row_group
-                            ]
+                        stack_padded_codec_frames(
+                            [windows[row][resolution] for row in row_group],
+                            padded_frame_count=group_head_frames,
                         )
                         for resolution in range(len(ISTFT_FFT_SIZES))
                     ],

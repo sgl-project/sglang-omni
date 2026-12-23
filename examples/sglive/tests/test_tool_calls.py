@@ -1,14 +1,18 @@
 """Exercise Chat Completions routing and streamed actions without a model server."""
 
+import asyncio
+import io
 import json
 import os
 import unittest
-from unittest.mock import AsyncMock, patch
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-from gateway import executor, server
+from gateway import executor, router, server
 from gateway.executor import Executor, Tabs
 from gateway.router import route_request
+from PIL import Image
 from pydantic import JsonValue
 
 
@@ -18,6 +22,32 @@ def event(delta: dict[str, JsonValue], finish: str | None = None) -> str:
 
 
 class ToolCallTest(unittest.IsolatedAsyncioTestCase):
+    async def test_wait_still_reuses_decoded_frames(self) -> None:
+        """Compare every capture, decoding each distinct consecutive frame once."""
+        for levels, expected_decodes in (((0, 2, 4, 5), 4), ((42, 42), 1)):
+            with self.subTest(levels=levels):
+                frames = []
+                for gray in levels:
+                    buffer = io.BytesIO()
+                    Image.new("L", (256, 160), gray).save(buffer, "PNG")
+                    frames.append(buffer.getvalue())
+                agent = Executor(
+                    "https://example.org",
+                    "test",
+                    Tabs([AsyncMock()]),
+                    AsyncMock(),
+                    AsyncMock(),
+                )
+                with (
+                    patch.object(executor, "DESKTOP", True),
+                    patch.object(agent, "screenshot", side_effect=frames) as capture,
+                    patch.object(executor.asyncio, "sleep", new_callable=AsyncMock),
+                    patch.object(Image, "open", wraps=Image.open) as decode,
+                ):
+                    await agent.wait_still()
+                self.assertEqual(capture.await_count, len(frames))
+                self.assertEqual(decode.call_count, expected_decodes)
+
     async def stream_actions(self, stream: str) -> list[dict[str, str | int]]:
         agent = Executor(
             "https://example.org/v1",
@@ -46,6 +76,22 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             return await route_request(
                 client, "https://example.org/v1", "test", "帮我写，Hello", [], "", ""
             )
+
+    async def test_router_call_outranks_executor_steps(self) -> None:
+        """Under load the router waited behind every queued screenshot step on the shared server."""
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            message = {"content": None, "tool_calls": []}
+            return httpx.Response(200, json={"choices": [{"message": message}]})
+
+        transport = httpx.MockTransport(respond)
+        async with httpx.AsyncClient(transport=transport) as client:
+            await route_request(
+                client, "https://example.org/v1", "test", "hi", [], "", ""
+            )
+        self.assertGreater(bodies[0].get("priority", 0), 0)
 
     async def test_chat_credentials_stay_on_chat_requests(self) -> None:
         """The router shares its HTTP client with ASR. Only the chat requests use the executor key."""
@@ -92,6 +138,194 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 _ = [part async for part in agent.deltas(client, "image", "test")]
         bearer = "Bearer test-token"
         self.assertEqual(headers, [bearer, None, bearer, bearer, None])
+
+    async def test_vision_executor_endpoint(self) -> None:
+        """Only the screenshot executor goes to VISION_BASE_URL with VISION_API_KEY."""
+        requests = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append((str(request.url), request.headers.get("authorization")))
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        gateway = server.Gateway()
+        await gateway.http.aclose()
+        gateway.tabs = Tabs([AsyncMock()])
+        with (
+            patch.dict(
+                os.environ, EXECUTOR_API_KEY="executor-key", VISION_API_KEY="vision-key"
+            ),
+            patch.object(server, "VISION_URL", "https://vision.example.org/v1"),
+            patch.object(server, "VISION_REASONING", "low"),
+            patch.object(server, "EXECUTOR_REASONING", "none"),
+            patch.object(server, "EXECUTOR_MODEL", "test"),
+            patch.object(server, "VISION_MODEL", "test"),
+        ):
+            for vision in (True, False):
+                gateway.pending = asyncio.create_task(
+                    gateway.begin_task("test", None, vision=vision)
+                )
+                await gateway.pending
+                agent = gateway.executor
+                self.assertEqual(agent.reasoning, "low" if vision else "none")
+                transport = httpx.MockTransport(respond)
+                async with httpx.AsyncClient(transport=transport) as client:
+                    _ = [part async for part in agent.deltas(client, "image", "test")]
+        self.assertEqual(
+            requests,
+            [
+                (
+                    "https://vision.example.org/v1/chat/completions",
+                    "Bearer vision-key",
+                ),
+                (f"{server.EXECUTOR_URL}/chat/completions", "Bearer executor-key"),
+            ],
+        )
+
+    async def test_reasoning_effort(self) -> None:
+        """A reasoning effort replaces the thinking switch and widens max_tokens for the thinking."""
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            bodies.append(body)
+            if "tools" in body:
+                function = {"name": "key", "arguments": '{"key":"Enter"}'}
+                call = {"index": 0, "id": "a", "type": "function", "function": function}
+                return httpx.Response(
+                    200, text=event({"tool_calls": [call]}, "tool_calls")
+                )
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        for reasoning in (None, "low"):
+            agent = Executor(
+                "https://example.org/v1",
+                "test",
+                Tabs([AsyncMock()]),
+                AsyncMock(),
+                AsyncMock(),
+                reasoning=reasoning,
+            )
+            transport = httpx.MockTransport(respond)
+            async with httpx.AsyncClient(transport=transport) as client:
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+                _ = [
+                    item
+                    async for item in agent.ask_tools_model(client, "test", "", "image")
+                ]
+        plain, reasoned = bodies[:2], bodies[2:]
+        for before, after in zip(plain, reasoned):
+            self.assertIn("chat_template_kwargs", before)
+            self.assertNotIn("reasoning_effort", before)
+            expected = {
+                key: value
+                for key, value in before.items()
+                if key != "chat_template_kwargs"
+            }
+            expected.update(
+                reasoning_effort="low",
+                max_tokens=before["max_tokens"] + executor.REASONING_TOKENS,
+            )
+            self.assertEqual(after, expected)
+
+    async def test_router_reasoning_effort(self) -> None:
+        """EXECUTOR_REASONING reaches the routing request; unset, that request is unchanged."""
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            message = {"content": None, "tool_calls": []}
+            return httpx.Response(200, json={"choices": [{"message": message}]})
+
+        for reasoning in (None, "none", "low"):
+            gateway = server.Gateway()
+            await gateway.http.aclose()
+            gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            gateway.tabs = Tabs([AsyncMock()])
+            final = asyncio.Event()
+            final.set()
+            with (
+                patch.object(server, "EXECUTOR_REASONING", reasoning),
+                patch.object(gateway, "begin_task", AsyncMock()),
+            ):
+                await gateway.route_utterance("compare these", None, final)
+            await gateway.http.aclose()
+        plain, off, low = bodies
+        self.assertNotIn("reasoning_effort", plain)
+        self.assertEqual(plain.pop("chat_template_kwargs"), {"enable_thinking": False})
+        self.assertEqual(off, plain | {"reasoning_effort": "none"})
+        limit = plain["max_tokens"] + executor.REASONING_TOKENS
+        self.assertEqual(low, plain | {"reasoning_effort": "low", "max_tokens": limit})
+
+    async def test_thinking_is_sent_back_with_its_tool_call(self) -> None:
+        """DeepSeek's API rejects the second step when the thinking behind the first call is missing."""
+        for reasoning in ("low", None):
+            replies = []
+
+            def respond(request: httpx.Request) -> httpx.Response:
+                messages = json.loads(request.content)["messages"]
+                replies.extend(m for m in messages if m["role"] == "assistant")
+                name, arguments = (
+                    ("answer", '{"content":"finished"}')
+                    if replies
+                    else ("key", '{"key":"ArrowLeft"}')
+                )
+                function = {"name": name, "arguments": arguments}
+                call = {"index": 0, "id": "a", "type": "function", "function": function}
+                deltas = [
+                    {"reasoning_content": "Move "},
+                    {"reasoning_content": "left."},
+                    {"tool_calls": [call]},
+                ]
+                stream = "".join(event(delta) for delta in deltas)
+                return httpx.Response(200, text=stream + "data: [DONE]\n\n")
+
+            agent = Executor(
+                "https://example.org/v1",
+                "test",
+                Tabs([AsyncMock()]),
+                AsyncMock(),
+                AsyncMock(),
+                reasoning=reasoning,
+            )
+            agent.may_act.set()
+            client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            with (
+                patch.object(executor, "STYLE", "tools"),
+                patch.object(executor, "DESKTOP", False),
+                patch.object(httpx, "AsyncClient", return_value=client),
+                patch.object(agent, "screenshot", side_effect=[b"first", b"second"]),
+                patch.object(executor, "looks_same", return_value=False),
+            ):
+                self.assertEqual(await agent.run("Move left"), "finished")
+            self.assertEqual(len(replies), 1)
+            self.assertEqual(
+                replies[0].get("reasoning_content"),
+                "Move left." if reasoning else None,
+            )
+
+    async def test_claude_router_omits_temperature_and_priority(self) -> None:
+        """Claude's Chat Completions endpoint rejects temperature, and priority is only for our own server."""
+        call = {
+            "type": "function",
+            "id": "a",
+            "function": {"name": "look", "arguments": "{}"},
+        }
+        reply = {"choices": [{"message": {"content": None, "tool_calls": [call]}}]}
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            return httpx.Response(200, json=reply)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            for model in ("claude-haiku-5-5", "Qwen/Qwen3.8-27B"):
+                route = await route_request(
+                    client, "https://example.org/v1", model, "填表", [], "", ""
+                )
+                self.assertEqual(route, {"action": "look"})
+        self.assertNotIn("temperature", bodies[0])
+        self.assertNotIn("priority", bodies[0])
+        self.assertEqual(bodies[1]["temperature"], 0)
 
     async def test_ignore_without_text(self) -> None:
         """An ignore call with null content used to route to the screenshot executor."""
@@ -370,5 +604,340 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         ):
             result = await agent.run("Edit the field")
         self.assertEqual(result, "finished")
-        page.keyboard.type.assert_awaited_once_with("a\nb")
+        page.keyboard.insert_text.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
+
+    async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
+        self,
+    ) -> None:
+        http_requests: list[str] = []
+        fallback_reply = {
+            "choices": [
+                {
+                    "message": {"content": "<function=look></function>"},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            http_requests.append(str(request.url))
+            return httpx.Response(200, json=fallback_reply)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            with (
+                patch.object(router, "DESKTOP", False),
+                patch.object(router, "MACOS", False),
+            ):
+                for utterance, expected_route in (
+                    ("Switch to tab 2", {"action": "switch_tab", "index": 2}),
+                    ("Switch  to  tab  2", {"action": "switch_tab", "index": 2}),
+                    ("Please go to tab three.", {"action": "switch_tab", "index": 3}),
+                    ("Undo", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    ("Please undo.", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    ("撤销", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    ("撤销一下", {"action": "press_key", "key": "ControlOrMeta+z"}),
+                    (
+                        "please select all!",
+                        {"action": "press_key", "key": "ControlOrMeta+a"},
+                    ),
+                    ("全选", {"action": "press_key", "key": "ControlOrMeta+a"}),
+                    ("Arrow left", {"action": "press_key", "key": "ArrowLeft"}),
+                ):
+                    with self.subTest(utterance=utterance):
+                        actual_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(actual_route, expected_route)
+                self.assertEqual(http_requests, [])
+
+                for fallback_utterance in (
+                    "Switch to tab 2 and click submit",
+                    "undo that",
+                    "do not undo",
+                    "select all items",
+                ):
+                    with self.subTest(fallback_utterance=fallback_utterance):
+                        fallback_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            fallback_utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(fallback_route, {"action": "look"})
+                self.assertEqual(len(http_requests), 4)
+
+            http_requests.clear()
+            with (
+                patch.object(router, "DESKTOP", True),
+                patch.object(router, "MACOS", True),
+            ):
+                for utterance, expected_route in (
+                    ("Open Safari", {"action": "open_app", "name": "Safari"}),
+                    ("打开 Safari", {"action": "open_app", "name": "Safari"}),
+                    (
+                        "Please open Calculator.",
+                        {"action": "open_app", "name": "Calculator"},
+                    ),
+                    ("Open   Text   Edit", {"action": "open_app", "name": "TextEdit"}),
+                    ("Please undo.", {"action": "press_key", "key": "Command+z"}),
+                    ("全选", {"action": "press_key", "key": "Command+a"}),
+                ):
+                    with self.subTest(utterance=utterance):
+                        actual_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(actual_route, expected_route)
+                self.assertEqual(http_requests, [])
+
+                compound_open_route = await route_request(
+                    client,
+                    "https://example.org/v1",
+                    "test",
+                    "Open Safari and search SGLang",
+                    [],
+                    "",
+                    "",
+                )
+                self.assertEqual(compound_open_route, {"action": "look"})
+                self.assertEqual(len(http_requests), 1)
+
+            http_requests.clear()
+            with (
+                patch.object(router, "DESKTOP", True),
+                patch.object(router, "MACOS", False),
+            ):
+                for utterance, expected_route in (
+                    ("Open Notepad", {"action": "open_app", "name": "notepad"}),
+                    (
+                        "Open   File   Explorer",
+                        {"action": "open_app", "name": "explorer"},
+                    ),
+                    (
+                        "Please select all!",
+                        {"action": "press_key", "key": "Control+a"},
+                    ),
+                    ("撤销", {"action": "press_key", "key": "Control+z"}),
+                ):
+                    with self.subTest(utterance=utterance):
+                        actual_route = await route_request(
+                            client,
+                            "https://example.org/v1",
+                            "test",
+                            utterance,
+                            [],
+                            "",
+                            "",
+                        )
+                        self.assertEqual(actual_route, expected_route)
+                self.assertEqual(http_requests, [])
+
+    async def test_drag_dispatches_browser_pointer_sequence_and_ends_step(self) -> None:
+        page = AsyncMock()
+        shot = io.BytesIO()
+        Image.new("RGB", (128, 80)).save(shot, "JPEG")
+        page.evaluate.return_value = ["", False, False]
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([page]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        agent.may_act.set()
+        replies = iter(
+            (
+                event(
+                    {
+                        "content": (
+                            "drag the Lunch card to Monday\n"
+                            "drag 250 500 to 500 250 Lunch\n"
+                            "type ignored\n"
+                        )
+                    },
+                    "stop",
+                ),
+                event({"content": "done moved\n"}, "stop"),
+            )
+        )
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, text=next(replies))
+            )
+        )
+
+        with (
+            patch.object(executor, "DESKTOP", False),
+            patch.object(executor, "SETTLE_S", 0),
+            patch.object(httpx, "AsyncClient", return_value=client),
+            patch.object(agent, "screenshot", return_value=shot.getvalue()),
+            patch.object(executor, "looks_same", return_value=False),
+        ):
+            result = await agent.run("Move Lunch")
+
+        self.assertEqual(result, "moved")
+        self.assertFalse(executor.is_command("drag the slider to the right"))
+        self.assertEqual(
+            executor.parse_action("drag 250 500 500 250 Lunch"),
+            {
+                "action": "drag",
+                "x": 250,
+                "y": 500,
+                "to_x": 500,
+                "to_y": 250,
+                "element": "Lunch",
+            },
+        )
+        self.assertEqual(
+            executor.parse_action("drag #3 to 700 300 Move card"),
+            {"action": "drag", "id": 3, "to_x": 700, "to_y": 300},
+        )
+        page.mouse.down.assert_awaited_once()
+        page.mouse.move.assert_any_await(640.0, 200.0, steps=16)
+        page.mouse.up.assert_awaited_once()
+        page.keyboard.type.assert_not_awaited()
+
+        claude_agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([page]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        claude_agent.model = "claude-sonnet-4-6"
+        self.assertEqual(
+            claude_agent.from_pixels(
+                {"action": "drag", "id": 2, "to_x": 640, "to_y": 200}
+            ),
+            {"action": "drag", "id": 2, "to_x": 500, "to_y": 250},
+        )
+
+    async def test_drag_tool_call_parses_destination_coordinates(self) -> None:
+        call = {
+            "index": 0,
+            "id": "drag-1",
+            "function": {
+                "name": "drag",
+                "arguments": '{"x":"250","y":500,"to_x":"750","to_y":500}',
+            },
+        }
+
+        actions = await self.stream_actions(event({"tool_calls": [call]}, "tool_calls"))
+
+        self.assertEqual(
+            actions,
+            [{"action": "drag", "x": 250, "y": 500, "to_x": 750, "to_y": 500}],
+        )
+
+    async def test_gateway_begin_task_shares_http_across_cancelled_sse_and_next_task(
+        self,
+    ) -> None:
+        mid_stream = asyncio.Event()
+        release_stream = asyncio.Event()
+        call_count = 0
+
+        class BlockingStream(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                yield event({"content": "type hi\n"}).encode()
+                mid_stream.set()
+                await release_stream.wait()
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return httpx.Response(200, stream=BlockingStream())
+            else:
+                return httpx.Response(
+                    200,
+                    text=event({"content": "done fresh\n"}, "stop")
+                    + "data: [DONE]\n\n",
+                )
+
+        test_gateway = server.Gateway()
+        await test_gateway.http.aclose()
+        test_gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        self.addAsyncCleanup(test_gateway.http.aclose)
+        page = AsyncMock()
+        page.screenshot.return_value = b"frame"
+        test_gateway.tabs = Tabs([page])
+        test_gateway.broadcast = AsyncMock()
+
+        async def run_look(prompt: str) -> str | None:
+            await test_gateway.begin_task(prompt, None, vision=True)
+            assert test_gateway.executor is not None
+            return await test_gateway.executor.run(prompt)
+
+        with patch.object(executor, "DESKTOP", False):
+            first_task = asyncio.create_task(run_look("First request"))
+            test_gateway.pending = first_task
+            await asyncio.wait_for(mid_stream.wait(), timeout=2)
+            await asyncio.wait_for(test_gateway.stop("button"), timeout=2)
+            self.assertFalse(test_gateway.http.is_closed)
+
+            second_task = asyncio.create_task(run_look("Second request"))
+            test_gateway.pending = second_task
+            second_result = await asyncio.wait_for(second_task, timeout=2)
+
+        self.assertEqual(second_result, "fresh")
+        self.assertEqual(call_count, 2)
+        self.assertFalse(test_gateway.http.is_closed)
+
+    async def test_browser_lifespan_stops_active_task_closes_http_and_reopens_on_reentry(
+        self,
+    ) -> None:
+        browser_gateway = server.Gateway()
+        browser_gateway.broadcast = AsyncMock()
+        playwright_driver = AsyncMock()
+        browser = AsyncMock()
+        context = AsyncMock()
+        browser_page = AsyncMock()
+        context.new_page = AsyncMock(return_value=browser_page)
+        browser.new_context = AsyncMock(return_value=context)
+        playwright_driver.chromium.launch = AsyncMock(return_value=browser)
+        playwright_driver.stop = AsyncMock(
+            side_effect=[RuntimeError("stop boom"), None]
+        )
+        playwright_manager = MagicMock()
+        playwright_manager.start = AsyncMock(return_value=playwright_driver)
+        task_started = asyncio.Event()
+        task_cancelled = asyncio.Event()
+
+        async def running_task() -> None:
+            task_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                task_cancelled.set()
+                raise
+
+        with (
+            patch.object(server, "DESKTOP", False),
+            patch.object(server, "gateway", browser_gateway),
+            patch.object(server, "async_playwright", return_value=playwright_manager),
+        ):
+            with self.assertRaises(RuntimeError):
+                async with server.lifespan(server.app):
+                    browser_gateway.task = asyncio.create_task(running_task())
+                    await asyncio.wait_for(task_started.wait(), timeout=2)
+            self.assertTrue(task_cancelled.is_set())
+            self.assertTrue(browser_gateway.http.is_closed)
+
+            async with server.lifespan(server.app):
+                self.assertFalse(browser_gateway.http.is_closed)
+            self.assertTrue(browser_gateway.http.is_closed)

@@ -27,6 +27,49 @@ func Replace(text string, terms []store.Term) string {
 	return text
 }
 
+// FixCase writes each of words found in text, ignoring case, as the word
+// is written, with Replace's matching (Latin whole words; the longest
+// first, the earlier of two the same length). Nothing else changes.
+func FixCase(text string, words []string) string {
+	var ws [][]string
+	for _, w := range words {
+		if f := strings.Fields(w); len(f) > 0 {
+			ws = append(ws, f)
+		}
+	}
+	sort.SliceStable(ws, func(i, j int) bool { return len(strings.Join(ws[i], " ")) > len(strings.Join(ws[j], " ")) })
+	var b strings.Builder
+	for i := 0; i < len(text); {
+		n := 0
+		for _, w := range ws {
+			if n = matchAt(text, i, w); n > 0 {
+				b.WriteString(strings.Join(w, " "))
+				break
+			}
+		}
+		if n == 0 {
+			_, n = utf8.DecodeRuneInString(text[i:])
+			b.WriteString(text[i : i+n])
+		}
+		i += n
+	}
+	return b.String()
+}
+
+// Index is the byte offset of the first place text holds word, with
+// FixCase's matching, or -1.
+func Index(text, word string) int {
+	w := strings.Fields(word)
+	for i := 0; len(w) > 0 && i < len(text); {
+		if matchAt(text, i, w) > 0 {
+			return i
+		}
+		_, n := utf8.DecodeRuneInString(text[i:])
+		i += n
+	}
+	return -1
+}
+
 // HighlightSpans finds enabled terms and their aliases in text with the
 // same matching and overlap rules as Replace. Its spans are byte ranges
 // in text, with the longest match at each place from left to right.

@@ -22,6 +22,10 @@ type meetingDetailLocalUI struct {
 	segList ui.ListState
 	// loadingSince is when the detail began loading (loadingShows).
 	loadingSince time.Time
+	// context is the Context for this meeting field, shown while
+	// contextOpen; folded, its row shows the text's start.
+	context     speechContextState
+	contextOpen bool
 }
 
 func meetingDetailSection(c *ui.Context, state meetingDetailViewState, actions meetingsActions, local *meetingsLocalUI) {
@@ -78,6 +82,16 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 	// Close in the header clears local.detail; the rest of this frame still draws.
 	detail := local.detail
 	meetingDetailHeader(c, state, actions, local)
+	title := i18n.T("Context for this meeting")
+	collapsible(c, title, &detail.contextOpen, func() {
+		if !detail.contextOpen {
+			ui.Text(c, state.Context).TextColor(colors.Text3).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+		}
+	}, func() {
+		changed, focused := meetingContextField(c, "mt-context", title, state.Context, &detail.context)
+		actions.autosaveMeetingContext(state.ID, changed, focused)
+		caption(c, i18n.T("Reprocess or correct the transcript to apply a change."))
+	})
 	section := func(key, heading string, actionsView, body func()) {
 		ui.Column(c.Key(key)).Gap(px(t, sp1)).Children(func() {
 			ui.Row(c).Gap(px(t, sp1)).AlignItems(ui.Center).MinHeight(px(t, 28)).Children(func() {
@@ -150,7 +164,9 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 					readingFont(ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).TextColor(colors.Text2).Selectable(), state.ReadingFont)
 				}
 			}
-			if state.Answering {
+			if state.DraftAnswer != "" {
+				readingFont(ui.Text(c.Key("mt-draft-answer"), state.DraftAnswer).TextColor(colors.Text2).Selectable(), state.ReadingFont)
+			} else if state.Answering {
 				caption(c, i18n.T("Answering…"))
 			}
 			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
@@ -219,6 +235,9 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 					if state.CanRevealAudio && menu.Item(i18n.T("Show in Finder")).Chosen() {
 						actions.showMeetingInFinder(state.ID)
 					}
+					if menu.Item(i18n.T("Dictionary…")).Chosen() {
+						actions.openMeetingDictionary()
+					}
 				})
 			}
 			if iconButton(c.Key("mt-del"), icons.TrashBinMinimalistic, i18n.T("Delete meeting…")).Disabled(state.DeleteDisabled).Clicked() {
@@ -229,6 +248,9 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 			}
 		})
 		caption(c, state.Meta)
+		if state.CanReprocessSpeech {
+			caption(c, i18n.T("In power saving, recognition does not get the dictionary's terms. Reprocess with the speech model to use them."))
+		}
 		if state.Correcting {
 			caption(c, i18n.T("Correcting the transcript with the language model…"))
 		}
@@ -245,6 +267,18 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 	})
 }
 
+// meetingContextField edits a meeting's context: it shows saved until the
+// user types, and returns whether the text changed and whether the field
+// has the focus, for the autosave.
+func meetingContextField(c *ui.Context, key, title, saved string, field *speechContextState) (changed, focused bool) {
+	if !field.dirty && saved != field.seen {
+		field.text, field.seen = saved, saved
+	}
+	input := ui.TextArea(c.Key(key), &field.text).Label(title).
+		Placeholder(i18n.T("Topic, names and terms. Used with the dictionary.")).MinHeight(px(c.Theme(), 56))
+	return input.Changed(), input.Focused()
+}
+
 // meetingWorkRow: a spinner, what the app is doing, and the time since the
 // meeting ended, ticking each second.
 func meetingWorkRow(c *ui.Context, label string, work *meetingWork) {
@@ -257,6 +291,9 @@ func meetingWorkRow(c *ui.Context, label string, work *meetingWork) {
 			took := c.Now().Sub(work.Since)
 			ui.Text(c, fmt.Sprintf("%d:%02d", int(took.Minutes()), int(took.Seconds())%60)).TextColor(colors.Text3).FontFeatures("tnum")
 			c.After(time.Second - took%time.Second)
+		}
+		if work != nil && work.Percent > 0 {
+			ui.Text(c, fmt.Sprintf("%d%%", work.Percent)).TextColor(colors.Text3).FontFeatures("tnum")
 		}
 	})
 }

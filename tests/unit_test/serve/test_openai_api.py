@@ -827,6 +827,11 @@ def test_non_streaming_queue_full_returns_503(endpoint: str) -> None:
     [
         (QueueFullError.MESSAGE, "server_error", 503),
         (
+            "Zonos3 request: top_logprobs must be an integer in [0, 100]",
+            "invalid_request_error",
+            400,
+        ),
+        (
             "Media URL returned HTTP 404: https://example.com/missing.png",
             "invalid_request_error",
             400,
@@ -1256,9 +1261,11 @@ class TextDeltaCoordinator:
         self,
         deltas: list[str | None],
         spec_tokens_details: SpecTokensDetailsDict | None = None,
+        text_logprobs: list[dict[str, object]] | None = None,
     ) -> None:
         self.deltas = deltas
         self.spec_tokens_details = spec_tokens_details
+        self.text_logprobs = text_logprobs
 
     async def submit(self, request_id: str, omni_request: OmniRequest) -> object:
         text = "".join(delta for delta in self.deltas if delta is not None)
@@ -1266,6 +1273,7 @@ class TextDeltaCoordinator:
             "text": text,
             "finish_reason": "stop",
             "spec_tokens_details": self.spec_tokens_details,
+            "text_logprobs": self.text_logprobs,
         }
 
     async def stream(
@@ -1437,6 +1445,31 @@ def test_responses_without_sglext_serialize_with_exclude_none() -> None:
     assert "sglext" not in outcome.model_dump(exclude_none=True)
 
 
+def test_chat_returns_token_logprobs_in_message_order() -> None:
+    entries = [
+        {
+            "token": token,
+            "logprob": -0.1,
+            "top_logprobs": [{"token": token, "logprob": -0.1}],
+        }
+        for token in ("Hello", "!", "")
+    ]
+    coordinator = TextDeltaCoordinator(["Hello", "!"], text_logprobs=entries)
+    app = create_app(Client(coordinator), model_name="tts")
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "Say hello"}],
+            "stage_params": {"preprocessing": {"top_logprobs": 1}},
+        },
+    )
+
+    assert response.status_code == 200
+    choice = response.json()["choices"][0]
+    assert choice["message"]["content"] == "Hello!"
+    assert choice["logprobs"] == {"content": entries}
+
+
 def test_chat_answer_excludes_the_matched_stop_string() -> None:
     coordinator = TextDeltaCoordinator(["1, 2", ", 3"])
     app = create_app(Client(coordinator), model_name="qwen3-omni")
@@ -1446,6 +1479,7 @@ def test_chat_answer_excludes_the_matched_stop_string() -> None:
 
     assert response.status_code == 200
     assert response.json()["choices"][0]["message"]["content"] == "1, 2"
+    assert response.json()["choices"][0].get("logprobs") is None
 
 
 @pytest.mark.parametrize(
@@ -5028,6 +5062,7 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
 
         del request_id, audio_format
         self.requests.append(request)
+        timestamps = request.extra_params.get("return_word_timestamps", False)
         return CompletionResult(
             request_id="transcription-1",
             text="<|0.00|>hello there.<|1.20|>",
@@ -5039,6 +5074,14 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
                     finish_reason="stop",
                     token_ids=[50364, 10, 20, 50424],
                     token_logprobs=[-0.1, -0.4, -0.5, -0.25],
+                    words=(
+                        [
+                            {"word": " hello", "start": 0.0, "end": 0.4},
+                            {"word": " there.", "start": 0.4, "end": 1.2},
+                        ]
+                        if timestamps
+                        else None
+                    ),
                 ),
                 TranscriptHypothesis(
                     text="<|0.00|>hello, there.<|1.20|>",
@@ -5047,6 +5090,14 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
                     finish_reason="stop",
                     token_ids=[50364, 10, 11, 20, 50424],
                     token_logprobs=[-0.2, -0.6, -0.7, -0.5, -0.5],
+                    words=(
+                        [
+                            {"word": " hello,", "start": 0.0, "end": 0.5},
+                            {"word": " there.", "start": 0.6, "end": 1.2},
+                        ]
+                        if timestamps
+                        else None
+                    ),
                 ),
             ],
             no_speech_prob=0.0125,
@@ -5182,6 +5233,36 @@ def test_long_audio_detects_its_language_once_on_the_first_speech() -> None:
     assert transcription_client.chunk_index(first_speech[0]) > 0
     assert detection.prompt["audio_bytes"] == first_speech[1].prompt["audio_bytes"]
     assert {chunk.extra_params["language"] for _, chunk in chunks} == {"fr"}
+
+
+@pytest.mark.parametrize("response_format", ["json", "verbose_json"])
+def test_beam_transcription_returns_words_for_each_hypothesis(
+    response_format: str,
+) -> None:
+    backend = WhisperBeamTranscriptionClient()
+    client = TestClient(
+        create_app(
+            backend,
+            model_name="openai/whisper-large-v3",
+            architectures=["WhisperForConditionalGeneration"],
+        )
+    )
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "openai/whisper-large-v3",
+            "language": "en",
+            "beam_width": "2",
+            "response_format": response_format,
+            "return_word_timestamps": "true",
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+    assert response.status_code == 200
+    first, second = response.json()["sglext"]["n_best"]
+    assert first["words"][0] == {"word": " hello", "start": 0.0, "end": 0.4}
+    assert second["words"][0] == {"word": " hello,", "start": 0.0, "end": 0.5}
+    assert second["token_logprobs"] == [-0.2, -0.6, -0.7, -0.5, -0.5]
 
 
 @pytest.mark.parametrize("beam_width", [2, 16])
@@ -5986,6 +6067,24 @@ def test_client_default_result_builder_decodes_n_best_token_logprobs(
         ),
         ({}, None, ["WhisperForConditionalGeneration"], "split into chunks"),
         (
+            {"beam_width": "1", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
+        (
+            {"response_format": "text", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
+        (
+            {"response_format": "srt", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
+        (
             {"beam_width": "17"},
             b"RIFF",
             ["WhisperForConditionalGeneration"],
@@ -6112,6 +6211,138 @@ def test_transcription_srt_returns_diarized_segments() -> None:
         "00:00:01,300 --> 00:00:03,000\n"
         "[S02]bye.\n\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("form_fields", "expected_keyterms", "expected_applied_keyterms"),
+    [
+        ({}, None, None),
+        ({"keyterms": json.dumps([" RadixArk ", "赵晨阳"])}, ["RadixArk", "赵晨阳"], 2),
+        (
+            {
+                "keyterms": json.dumps(["SGLang"]),
+                "response_format": "verbose_json",
+            },
+            ["SGLang"],
+            1,
+        ),
+        ({"keyterms[]": ["RadixArk", "SGLang"]}, ["RadixArk", "SGLang"], 2),
+    ],
+)
+def test_moss_transcription_forwards_keyterms_and_reports_how_many_applied(
+    form_fields: dict[str, str | list[str]],
+    expected_keyterms: list[str] | None,
+    expected_applied_keyterms: int | None,
+) -> None:
+    """Clients detect a server without keyterms by applied_keyterms being absent."""
+    transcription_client = SuccessfulTranscriptionClient()
+    client = TestClient(
+        create_app(
+            transcription_client,
+            model_name="moss-transcribe-diarize",
+            architectures=["MossTranscribeDiarizeForConditionalGeneration"],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "moss-transcribe-diarize", **form_fields},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert (
+        transcription_client.requests[0].extra_params.get("keyterms")
+        == expected_keyterms
+    )
+    assert response.json().get("applied_keyterms") == expected_applied_keyterms
+
+
+def test_streamed_moss_transcription_forwards_keyterms() -> None:
+    transcription_client = SuccessfulTranscriptionClient()
+    client = TestClient(
+        create_app(
+            transcription_client,
+            model_name="moss-transcribe-diarize",
+            architectures=["MossTranscribeDiarizeForConditionalGeneration"],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "moss-transcribe-diarize",
+            "stream": "true",
+            "keyterms": json.dumps(["SGLang"]),
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert transcription_client.requests[0].extra_params["keyterms"] == ["SGLang"]
+
+
+@pytest.mark.parametrize(
+    ("architecture", "form_fields", "detail"),
+    [
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": "RadixArk"},
+            "JSON array",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": '["SGLang", 7]'},
+            "non-empty",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms[]": ["SGLang", " "]},
+            "non-empty",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": json.dumps([f"term{index}" for index in range(21)])},
+            "the limit is 20",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms[]": ["x" * 31]},
+            "longer than 30 characters",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": '["SGLang"]', "keyterms[]": ["RadixArk"]},
+            "not both",
+        ),
+        (
+            "WhisperForConditionalGeneration",
+            {"keyterms": '["SGLang"]'},
+            "takes hotwords",
+        ),
+    ],
+)
+def test_transcription_rejects_keyterms_before_inference(
+    architecture: str, form_fields: dict[str, str | list[str]], detail: str
+) -> None:
+    transcription_client = SuccessfulTranscriptionClient()
+    client = TestClient(
+        create_app(
+            transcription_client,
+            model_name="asr",
+            architectures=[architecture],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", **form_fields},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 400
+    assert detail in response.json()["detail"]
+    assert transcription_client.requests == []
 
 
 def test_transcription_subtitle_format_requires_model_timestamps() -> None:

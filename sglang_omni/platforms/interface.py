@@ -337,6 +337,14 @@ class OmniPlatform(DeviceMixin):
         """Whether a capture tolerates a body that reads a tensor on the host."""
         return True
 
+    def get_stream_priority(self, requested_priority: int) -> int:
+        """The priority a stream requested at requested_priority is created at."""
+        return requested_priority
+
+    def supports_graph_replay_after_memory_remap(self) -> bool:
+        """Whether a graph still replays once stage offload swapped the pages it reads."""
+        return True
+
     def get_torch_profiler(self) -> TorchProfiler:
         from sglang_omni.profiler.torch_profiler import TorchProfiler
 

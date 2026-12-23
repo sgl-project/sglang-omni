@@ -113,7 +113,7 @@ func Check(f settings.Features) []Problem {
 	}
 	var out []Problem
 	var seen []entry
-	all := append(append([]string{}, Features...), PasteLast, Note)
+	all := append(append([]string{}, Features...), PasteLast, Note, Task)
 	all = append(append(all, Sessions...), CancelID)
 	for _, feat := range all {
 		for i, h := range HotkeysOf(f, feat) {
@@ -124,7 +124,7 @@ func Check(f settings.Features) []Problem {
 			}
 			trigger := h.Trigger
 			_, isSession := SessionSlot(feat)
-			if trigger == "" || feat == PasteLast || feat == Note || feat == CancelID || isSession {
+			if trigger == "" || feat == PasteLast || feat == Note || feat == Task || feat == CancelID || isSession {
 				trigger = settings.TriggerTap
 			}
 			clash := false

@@ -1,0 +1,401 @@
+import Foundation
+import VoxtKit
+
+// Experimental, off by default (built only with VOXT_LOCAL=1, see
+// Package.swift): Qwen3-ASR and the Qwen3-4B clean-up on this device, in
+// the main app. Runtime/ runs the Core ML models and holds the release rules.
+
+/// The loaded models. One serial queue runs all model work: the models
+/// have a single writer, and no model call runs on the audio callback or
+/// the main thread.
+public final class LocalModels: @unchecked Sendable {
+    private(set) var asr: QwenASR?  // on the queue; nil only while the 4B has its turn
+    private let asrFolder: URL, vocab: String
+    /// nil when loaded for recognition only (D6): the 4B is neither required nor in memory. APP-02: or not yet, while
+    /// it loads after recognition (`attach`).
+    var clean: CoreMLClean? { cleanLock.withLock { _clean } }
+    private var _clean: CoreMLClean?
+    private let cleanLock = NSLock()
+    // drained after each call, so nothing keeps a model that was let go
+    let queue = DispatchQueue(label: "voxt.local.model", autoreleaseFrequency: .workItem)
+
+    /// LocalEngines.oneModelAtATime: the recognition and the 4B never share the memory. The 4B loads for a take's
+    /// final clean-up and goes when the recognition is asked for again, so nothing is cleaned while recording.
+    let takesTurns: Bool
+    /// Taking turns: the 4B's folder once `prepare` ran it, nil before. Under cleanLock.
+    private var turnFolder: URL?
+    /// Taking turns: why the 4B's last load in a take failed, and the free storage then. Under cleanLock.
+    private var _turnFailure: (error: Error, free: Int64?)?
+    var turnFailure: (error: Error, free: Int64?)? { cleanLock.withLock { _turnFailure } }
+    /// Taking turns: the recognition ran out of storage coming back, with this much free then. These models do not try
+    /// again: a take asks for the recognition many times. The loader replaces them (LocalInstall.Cache). Under cleanLock.
+    private var _asrFull: (error: Error, free: Int64?)?
+    var asrFull: (error: Error, free: Int64?)? { cleanLock.withLock { _asrFull } }
+    /// Whether a take may use the 4B: in memory, or taking turns and prepared.
+    var cleans: Bool { cleanLock.withLock { _clean != nil || turnFolder != nil } }
+    /// Taking turns: holds LocalInstall's load mark while the 4B is in memory, for a launch after iOS ended the app.
+    private let mark: URL?
+    /// On the queue: the stream that records now.
+    fileprivate weak var open: LocalStream?
+
+    /// J4, all off by default. earlyPass: clean each early transcript while recording, with the prompt the final
+    /// clean-up will send. reuseKV: the final clean-up keeps that pass's KV up to the first token that differs.
+    /// draft: the early answer's tokens are tried as drafts. Drafts and the KV are checked, so the answer is the same.
+    public struct Relay: Sendable {
+        public var earlyPass = false, reuseKV = false, draft = false
+        /// parts: when the request has several parts, clean every part but the last while recording and keep each answer
+        /// that ended on its own; the final clean-up of a part with exactly the same messages takes the kept answer.
+        public var parts = false
+        public init(earlyPass: Bool = false, reuseKV: Bool = false, draft: Bool = false, parts: Bool = false) {
+            (self.earlyPass, self.reuseKV, self.draft, self.parts) = (earlyPass, reuseKV, draft, parts)
+        }
+    }
+    public var relay = Relay()
+    /// The messages the final clean-up would send for this transcript, or nil (no model call, or more than one part).
+    /// Set by whoever builds the app's request: the prompt lives in the Go core.
+    public var earlyMessages: (@Sendable (String) async -> [CoreMessage]?)?
+    /// Every part the final clean-up would send for this transcript (for relay.parts), or nil.
+    public var earlyParts: (@Sendable (String) async -> [[CoreMessage]]?)?
+    // On the queue: the recording now, the recording the KV was last filled for, the newest early answer.
+    private var recording = 0, cleanedFor = -1, earlyTokens: [Int32] = []
+    // relay.parts: answers kept for this recording, by exact messages.
+    private var kept: [String: LlamaClean.Result] = [:]
+    /// asr: the Core ML ASR folder; clean: the Core ML 4B folder; vocab: the 4B's GGUF (its tokenizer and template).
+    /// takesTurns, mark: see there.
+    public init(asr: URL, clean: URL?, vocab: String, takesTurns: Bool = false, mark: URL? = nil) throws {
+        (asrFolder, self.vocab, self.takesTurns, self.mark) = (asr, vocab, takesTurns, mark)
+        self.asr = try QwenASR(models: asr, assets: asr)
+        if let clean { _clean = try Self.cleanup(clean, vocab: vocab) }
+    }
+
+    /// The Core ML 4B as the clean-up: prefill function only (on the phone the decode function does not fit beside it),
+    /// 16 draft tokens per verify and a tail draft of 2.
+    static func cleanup(_ clean: URL, vocab: String) throws -> CoreMLClean {
+        let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: 16)
+        c.tailDraft = 2
+        return c
+    }
+
+    /// APP-02: the clean-up loaded after recognition; recordings from then on are cleaned. Set on the queue, between
+    /// model calls, so a recording in progress keeps what it started with.
+    func attach(_ c: CoreMLClean) { queue.sync { cleanLock.withLock { _clean = c } } }
+    /// M2: lets the clean-up go (low memory), between model calls; recognition stays loaded.
+    func detach() { queue.sync { cleanLock.withLock { turnFolder = nil }; drop4B() } }
+
+    /// On the queue: the recognition, loaded back first when the 4B had its turn.
+    func recognizer() throws -> QwenASR {
+        if let asr { return asr }
+        if let asrFull { throw asrFull.error }
+        if clean != nil { LocalEngines.release { drop4B() } } else { drop4B() }
+        do {
+            let back = try QwenASR(models: asrFolder, assets: asrFolder)
+            asr = back
+            return back
+        } catch {
+            let error = LocalEngines.loadFailure(error), free = LocalEngines.freeStorage()
+            if PackageProblem("\(error)") == .noSpace { cleanLock.withLock { _asrFull = (error, free) } }
+            throw error
+        }
+    }
+
+    private func drop4B() {
+        cleanLock.withLock { _clean = nil }
+        if let mark { try? FileManager.default.removeItem(at: mark) }
+    }
+
+    /// On the queue: the 4B, taking its turn when it is prepared.
+    private func cleaner() throws -> CoreMLClean {
+        if let clean { return clean }
+        guard let folder = cleanLock.withLock({ turnFolder }) else { throw LocalEngineError.unavailable("loaded for recognition only") }
+        do { return try turn(folder) } catch {
+            let failure = (error: LocalEngines.loadFailure(error) as Error, free: LocalEngines.freeStorage())
+            cleanLock.withLock { (turnFolder, _turnFailure) = (nil, failure) }  // the loader checks it again and backs off (LocalInstall.Cache)
+            throw error
+        }
+    }
+
+    private func turn(_ folder: URL) throws -> CoreMLClean {
+        if asr != nil { LocalEngines.release { asr = nil } }
+        if let mark { try? "\(LocalInstall.unfinishedLoads(mark.deletingLastPathComponent()) + 1)".write(to: mark, atomically: true, encoding: .utf8) }
+        let c = try Self.cleanup(folder, vocab: vocab)
+        cleanLock.withLock { _clean = c }
+        return c
+    }
+
+    /// Taking turns: loads the 4B (minutes on a first launch, which compiles it), runs one short clean-up and brings
+    /// the recognition back, so a 4B this iPhone cannot hold ends the app here and not in a take. Waits while a take
+    /// records; one that starts during it is recorded and recognised after it. False when `cancelled` came first.
+    func prepare(_ folder: URL, cancelled: () -> Bool) throws -> Bool {
+        while !cancelled() {
+            let ran = try queue.sync { () throws -> Bool in
+                guard open == nil else { return false }
+                LocalEngines.update { if $0.asr == .ready { $0.asr = .loading } }
+                defer { LocalEngines.update { if $0.asr == .loading { $0.asr = .ready } } }
+                let ended = mark.map { LocalInstall.unfinishedLoads($0.deletingLastPathComponent()) } ?? 0
+                let result = Result { try autoreleasepool { _ = try turn(folder).clean(system: "Repeat the input.", user: "<input>one</input>", maxTokens: 4) } }
+                _ = try recognizer()
+                // only a take that ends clears the count: a 4B that survives this but not a take would never reach two
+                if let mark, ended > 0 { try? "\(ended)".write(to: mark, atomically: true, encoding: .utf8) }
+                try result.get()
+                cleanLock.withLock { (turnFolder, _turnFailure) = (folder, nil) }
+                return true
+            }
+            if ran { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return false
+    }
+
+    /// Taking turns: a take's processing ended, so the recognition is back before the next press.
+    func takeEnded() {
+        guard takesTurns else { return }
+        queue.async { [self] in _ = try? recognizer() }
+    }
+
+    func run<T>(_ body: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { done in
+            queue.async { done.resume(with: Result { try body() }) }
+        }
+    }
+
+    // The rest runs on the queue.
+    fileprivate func begin(_ stream: LocalStream) -> Int {
+        open = stream
+        recording += 1; earlyTokens = []; kept = [:]; return recording
+    }
+    fileprivate func close(_ stream: LocalStream) { if open === stream { open = nil } }
+    /// A cancelled recording leaves nothing for the next one: it reuses only the fixed prompt.
+    fileprivate func drop(_ id: Int) {
+        guard id == recording else { return }
+        earlyTokens = []; cleanedFor = -1; kept = [:]
+    }
+
+    static func key(_ m: [CoreMessage]) -> String { m.map { $0.role + "\u{0}" + $0.content }.joined(separator: "\u{1}") }
+
+    /// relay.parts, on the queue: clean a settled part now and keep its answer if it ended on its own (so a larger
+    /// output budget later would give the same answer).
+    fileprivate func keep(_ m: [CoreMessage], maxTokens: Int, cancelled: @escaping () -> Bool) throws {
+        let k = Self.key(m)
+        guard kept[k] == nil else { return }
+        guard let clean else { throw LocalEngineError.unavailable("loaded for recognition only") }
+        let r = try clean.clean(system: m[0].content, user: m[1].content, maxTokens: maxTokens, cancelled: cancelled)
+        cleanedFor = recording
+        if r.stop == .eos { kept[k] = r }
+    }
+
+    /// One clean-up; for the recording now, it relays what the early passes left.
+    fileprivate func clean(_ m: [CoreMessage], maxTokens: Int, early: Bool, cancelled: @escaping () -> Bool) throws -> LlamaClean.Result {
+        if !early, let r = kept[Self.key(m)] { return r }
+        let clean = try cleaner()
+        clean.sameRecording = relay.reuseKV && cleanedFor == recording
+        clean.earlyDraft = relay.draft ? earlyTokens : []
+        defer { clean.sameRecording = false; clean.earlyDraft = [] }
+        let r = try clean.clean(system: m[0].content, user: m[1].content, maxTokens: maxTokens, cancelled: cancelled)
+        cleanedFor = recording
+        if early { earlyTokens = clean.tokenizer.encode(r.text, special: false) }
+        return r
+    }
+}
+
+public enum LocalSpeechError: Error, Equatable {
+    /// The transcript stopped before the model's end of speech: it may be a half sentence, so it is never returned.
+    case cutBeforeEnd
+}
+
+/// The ASR as the product's speech engine.
+public struct LocalSpeechEngine: StreamingSpeechEngine {
+    public let models: LocalModels
+    /// The take's choice at the press: with recognition only its streams run no early clean-up, though a 4B stays attached.
+    public let cleanup: Bool
+
+    public init(models: LocalModels, cleanup: Bool) {
+        self.models = models
+        self.cleanup = cleanup
+    }
+
+    public func transcribe(_ input: SpeechInput) async throws -> String {
+        let models = self.models
+        let r = try await models.run { try models.recognizer().transcribeLong(input.recording.samples) }
+        guard r.hitEOS else { throw LocalSpeechError.cutBeforeEnd }
+        return r.text
+    }
+
+    public func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
+        LocalStream(models: models, cleanup: cleanup)
+    }
+}
+
+/// One recording. append hands its samples to the model queue and returns
+/// at once; an early transcript of the newest whole 4 s runs there when
+/// due, at most one waiting at a time (only the newest snapshot matters,
+/// no audio is dropped). No partial text is shown: a partial must never
+/// stand in for the transcript (shortcut: no live text in the keyboard,
+/// add it once partials are marked incomplete end to end).
+final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
+    let models: LocalModels
+    /// The take may use the clean-up: off, no early draft or part clean-up runs.
+    let cleanup: Bool
+    let live: LiveASRSession
+    private let lock = NSLock()
+    private var seq = 0, earlyQueued = false, cancelled = false, finishing = false, cleaning = false, keeping = false
+    /// A chunk the live session refused (out of order, or after the end): the take's transcript is not whole.
+    private var lost: Error?
+    private var id = 0  // the models' recording number, set on the queue before any other work of this stream
+
+    init(models: LocalModels, cleanup: Bool) {
+        self.models = models
+        self.cleanup = cleanup
+        live = LiveASRSession(asr: try models.recognizer())  // an early transcript every 4 s
+        models.queue.async { [self] in id = models.begin(self) }
+    }
+
+    private var isCancelled: Bool { lock.withLock { cancelled } }
+    private var stopEarly: Bool { lock.withLock { cancelled || finishing } }
+
+    /// relay.parts: while recording, cleans every settled part (all but the last) of the request the final clean-up
+    /// would send, one pass at a time; the final takes those answers when its part's messages are exactly the same.
+    private func relayParts(_ text: String) {
+        guard let parts = models.earlyParts,
+              lock.withLock({ () -> Bool in defer { keeping = true }; return !keeping && !cancelled && !finishing }) else { return }
+        let models = self.models
+        Task {
+            defer { lock.withLock { keeping = false } }
+            guard let ps = await parts(text), ps.count > 1, !stopEarly else { return }
+            for m in ps.dropLast() where m.count == 2 {
+                _ = try? await models.run { [self] in
+                    guard !stopEarly else { return }
+                    try models.keep(m, maxTokens: 512, cancelled: { self.stopEarly })
+                }
+            }
+        }
+    }
+
+    /// J4: cleans an early transcript off the queue's critical path, one at a time; a newer one waits for the next
+    /// early transcript. It stops between model calls once the recording finishes.
+    private func relay(_ text: String, upto: Int = 0) {
+        guard cleanup, models.relay.parts || models.relay.earlyPass else { return }
+        if let strain = LocalEngines.strain() {
+            CoreMLDecoder.trace?("stream skip:\(strain.rawValue) upto=\(upto)")
+            return
+        }
+        if models.relay.parts { relayParts(text) }
+        guard models.relay.earlyPass, let messages = models.earlyMessages,
+              lock.withLock({ () -> Bool in defer { cleaning = true }; return !cleaning && !cancelled && !finishing }) else { return }
+        let models = self.models
+        Task {
+            defer { lock.withLock { cleaning = false } }
+            guard let m = await messages(text), m.count == 2, !stopEarly else { return }
+            _ = try? await models.run { [self] in
+                guard !stopEarly else { return }
+                let kind: String  // ENG-015: each early clean-up, done or why not, against the audio so far
+                do { _ = try models.clean(m, maxTokens: 512, early: true, cancelled: { self.stopEarly }); kind = "clean" }
+                catch { kind = "fail:" + "\(error)".prefix(60).replacingOccurrences(of: " ", with: "_") }
+                CoreMLDecoder.trace?("stream \(kind) upto=\(upto)")
+            }
+        }
+    }
+
+    func append(_ samples: ArraySlice<Float>) async throws {
+        let chunk = Array(samples)
+        let early = lock.withLock { () -> Bool in
+            // queued under the lock, so the queue gets the chunks in seq order
+            let s = seq
+            seq += 1
+            models.queue.async { [self] in
+                do { try live.append(chunk, seq: s) } catch { lock.withLock { lost = lost ?? error } }
+            }
+            defer { earlyQueued = true }
+            return !earlyQueued
+        }
+        guard early else { return }
+        models.queue.async { [self] in
+            lock.withLock { earlyQueued = false }
+            guard !isCancelled else { return }
+            if let r = try? live.earlyIfDue(cancelled: { self.isCancelled }) {
+                let upto = live.lastEarly  // ENG-015: how far recognition has got against what has arrived
+                CoreMLDecoder.trace?("stream asr upto=\(upto)")
+                relay(r.text, upto: upto)
+            }
+        }
+    }
+
+    func finish() async throws -> String {
+        lock.withLock { finishing = true }
+        let live = self.live
+        let r = try await models.run { [self] in
+            defer { models.close(self) }
+            if let lost = lock.withLock({ lost }), !isCancelled { throw lost }
+            return try live.finish()
+        }
+        guard r.hitEOS else { throw LocalSpeechError.cutBeforeEnd }
+        return r.text
+    }
+
+    func cancel() async {
+        lock.withLock { cancelled = true }
+        models.queue.async { [self] in live.cancel(); models.close(self); models.drop(id) }
+    }
+}
+
+/// The 4B as the product's local language model: one system and one user
+/// message, greedy, at most maxTokens. Each answer goes through the
+/// research path's release rules (Dictation.insertText: empty, digits
+/// changed, a number nobody said, a dropped question
+/// or "not sure"); a refused answer is a failed part, which the Go core
+/// keeps as recognised.
+public struct LocalCleanupModel: LocalLanguageModel {
+    public let models: LocalModels
+    public var maxTokens = 512
+
+    public init(models: LocalModels) { self.models = models }
+
+    public func answer(_ messages: [CoreMessage]) async throws -> LocalAnswer {
+        guard messages.count == 2, messages[0].role == "system", messages[1].role == "user" else {
+            return .failed("the local model takes one system and one user message, got \(messages.map(\.role))")
+        }
+        let models = self.models, maxTokens = self.maxTokens
+        do {
+            let answer = try await models.run { () -> LocalAnswer in
+                let r = try models.clean(messages, maxTokens: maxTokens, early: false, cancelled: { false })
+                let a = LocalAnswer(text: r.text, finishReason: r.stop == .eos ? "stop" : "length",
+                                    promptTokens: r.promptTokens, completionTokens: r.outTokens)
+                let out = Self.release(a, user: messages[1].content, keepMeaning: true, system: messages[0].content)
+                CoreMLDecoder.trace?(Self.outcome(out, user: messages[1].content))
+                return out
+            }
+            try Task.checkCancellation()
+            return answer
+        } catch let e as CancellationError {
+            throw e
+        } catch {
+            return .failed("\(error)")
+        }
+    }
+
+    /// The answer, or a failed part when the release rules refuse it. A cut answer goes on as it is: the Go core keeps
+    /// its part as recognised.
+    /// `system` and the user message outside the speech are the prompt's rules and glossary (Dictation.insertText's `known`).
+    public static func release(_ a: LocalAnswer, user: String, keepMeaning: Bool, system: String = "") -> LocalAnswer {
+        guard a.error == nil, a.finishReason == "stop" else { return a }
+        let speech = input(user)
+        let (kept, why) = Dictation.insertText(a.text, input: speech, keepMeaning: keepMeaning,
+                                               known: system + "\n" + user.replacingOccurrences(of: speech, with: ""))
+        return kept == nil ? .failed("refused: \(why ?? "")") : a
+    }
+
+    /// APP-01: one trace line per final clean-up: typed as cleaned, or which rule sent the part back to the transcript.
+    /// Lengths and the rule's name only, no text or numbers from it.
+    static func outcome(_ a: LocalAnswer, user: String) -> String {
+        guard let e = a.error else { return "final clean in=\(input(user).count) out=\(a.text.count) stop=\(a.finishReason)" }
+        let rule = e.hasPrefix("refused: ") ? String(e.dropFirst(9).prefix { $0 != ":" }) : "error"
+        return "final plain:" + rule.replacingOccurrences(of: " ", with: "_") + " in=\(input(user).count)"
+    }
+
+    /// The part's speech: the user message's <input> block (the Go core's
+    /// template), or the whole message.
+    static func input(_ user: String) -> String {
+        guard let a = user.range(of: "<input>"), let b = user.range(of: "</input>", options: .backwards), a.upperBound <= b.lowerBound
+        else { return user }
+        return user[a.upperBound..<b.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

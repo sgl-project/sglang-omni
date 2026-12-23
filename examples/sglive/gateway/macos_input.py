@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
+from collections.abc import Callable
 from typing import Protocol
 
 import Quartz as Q
@@ -60,6 +62,9 @@ EVENT_MASK = sum(
     )
 )
 MARKER = int.from_bytes(b"SGLive", "big")
+# The same pace as the Windows backend.
+HOVER_S = 0.15
+HOLD_S = 0.08
 
 
 def post(event: Q.CGEventRef) -> None:
@@ -80,25 +85,119 @@ def keypress(combo: str) -> None:
         post(event)
 
 
-def click(x: float, y: float, double: bool) -> None:
+def type_characters(text: str) -> None:
+    """Press one key per character, whatever the keyboard layout."""
+    for character in text:
+        for down in (True, False):
+            event = Q.CGEventCreateKeyboardEvent(None, 0, down)
+            Q.CGEventSetFlags(event, 0)
+            Q.CGEventKeyboardSetUnicodeString(event, len(character), character)
+            post(event)
+
+
+async def click(
+    x: float, y: float, double: bool, before_press: Callable[[], None]
+) -> None:
+    """Move, hover and press. before_press runs after the hover and may raise to leave the button alone."""
     post(
         Q.CGEventCreateMouseEvent(
             None, Q.kCGEventMouseMoved, (x, y), Q.kCGMouseButtonLeft
         )
     )
+    # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one. A hover and
+    # a held press make the click visible.
+    await asyncio.sleep(HOVER_S)
+    before_press()
+
+    def button(kind: int, count: int) -> None:
+        event = Q.CGEventCreateMouseEvent(None, kind, (x, y), Q.kCGMouseButtonLeft)
+        Q.CGEventSetIntegerValueField(event, Q.kCGMouseEventClickState, count)
+        post(event)
+
     for count in range(1, 3 if double else 2):
-        for kind in (Q.kCGEventLeftMouseDown, Q.kCGEventLeftMouseUp):
-            event = Q.CGEventCreateMouseEvent(None, kind, (x, y), Q.kCGMouseButtonLeft)
-            Q.CGEventSetIntegerValueField(event, Q.kCGMouseEventClickState, count)
-            post(event)
+        button(Q.kCGEventLeftMouseDown, count)
+        try:
+            await asyncio.sleep(HOLD_S)
+        finally:
+            # A task cancelled during the hold must not leave the button down.
+            button(Q.kCGEventLeftMouseUp, count)
+
+
+def drag(
+    start_x: float,
+    start_y: float,
+    end_x: float,
+    end_y: float,
+    step_count: int = 16,
+) -> None:
+    post(
+        Q.CGEventCreateMouseEvent(
+            None, Q.kCGEventMouseMoved, (start_x, start_y), Q.kCGMouseButtonLeft
+        )
+    )
+    down_event = Q.CGEventCreateMouseEvent(
+        None, Q.kCGEventLeftMouseDown, (start_x, start_y), Q.kCGMouseButtonLeft
+    )
+    Q.CGEventSetIntegerValueField(down_event, Q.kCGMouseEventClickState, 1)
+    post(down_event)
+    last_point = (start_x, start_y)
+    try:
+        for step_index in range(1, step_count + 1):
+            progress = step_index / step_count
+            last_point = (
+                start_x + (end_x - start_x) * progress,
+                start_y + (end_y - start_y) * progress,
+            )
+            post(
+                Q.CGEventCreateMouseEvent(
+                    None, Q.kCGEventLeftMouseDragged, last_point, Q.kCGMouseButtonLeft
+                )
+            )
+    finally:
+        up_event = Q.CGEventCreateMouseEvent(
+            None, Q.kCGEventLeftMouseUp, last_point, Q.kCGMouseButtonLeft
+        )
+        Q.CGEventSetIntegerValueField(up_event, Q.kCGMouseEventClickState, 1)
+        post(up_event)
 
 
 def scroll(pixels: int) -> None:
     post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels))
 
 
+def window_frames(
+    pid: int, *, on_screen_only: bool = True
+) -> list[tuple[float, float, float, float]]:
+    """Visible window frames, in the same Quartz coordinates as pointer events."""
+    windows = Q.CGWindowListCopyWindowInfo(
+        (
+            Q.kCGWindowListOptionOnScreenOnly
+            if on_screen_only
+            else Q.kCGWindowListOptionAll
+        ),
+        Q.kCGNullWindowID,
+    )
+    frames = []
+    for window in windows or []:
+        if (
+            window.get("kCGWindowOwnerPID") == pid
+            and window.get("kCGWindowName") != "SGLive Agent Pointer"
+        ):
+            rect = window["kCGWindowBounds"]
+            frames.append(
+                (
+                    rect["X"],
+                    rect["Y"],
+                    rect["X"] + rect["Width"],
+                    rect["Y"] + rect["Height"],
+                )
+            )
+    return frames
+
+
 class OnInput(Protocol):
-    def __call__(self, is_escape: bool, /) -> None: ...
+    def __call__(self, is_escape: bool, is_bar_input: bool = False, /) -> None:
+        pass
 
 
 class InputMonitor:
@@ -107,6 +206,8 @@ class InputMonitor:
     def __init__(self, callback: OnInput) -> None:
         self.callback = callback
         self.generation = 0
+        self.ignored_process_id: int | None = None
+        self.composing = False
         error, current, _ = Q.CGGetEventTapList(256, None, None)
         if error:
             raise RuntimeError("Could not inspect event taps")
@@ -149,12 +250,30 @@ class InputMonitor:
             self.generation += 1
             self.callback(True)
         elif Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) != MARKER:
-            self.generation += 1
-            self.callback(
+            is_escape = (
                 kind == Q.kCGEventKeyDown
                 and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
                 == KEYS["escape"]
             )
+            is_bar_input = False
+            if self.ignored_process_id is not None and not is_escape:
+                target_pid = Q.CGEventGetIntegerValueField(
+                    event, Q.kCGEventTargetUnixProcessID
+                )
+                is_bar_input = target_pid == self.ignored_process_id or (
+                    not target_pid and kind == Q.kCGEventKeyDown and self.composing
+                )
+                if not is_bar_input and kind != Q.kCGEventKeyDown:
+                    point = Q.CGEventGetLocation(event)
+                    is_bar_input = any(
+                        left <= point.x < right and top <= point.y < bottom
+                        for left, top, right, bottom in window_frames(
+                            self.ignored_process_id
+                        )
+                    )
+            if not is_bar_input:
+                self.generation += 1
+            self.callback(is_escape, is_bar_input)
 
     def run(self) -> None:
         self.loop = Q.CFRunLoopGetCurrent()

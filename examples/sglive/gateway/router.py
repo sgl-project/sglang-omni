@@ -13,15 +13,25 @@ from gateway.executor import (
     executor_headers,
     parse_tool_call,
     tool,
+    with_reasoning,
 )
 from gateway.tool_calls import ToolCall, tool_parameters
+
+# Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
+# dropped the rest of the request.
+OPEN_APP_RULE = (
+    "open_app: only when opening one application or game is the whole request. When the words also ask for something to "
+    "be done in it (search, type, calculate, play, go to a page), as in 打开记事本，写一句你好, call look: open_app would "
+    "drop the rest. A game named with its launcher (在 Steam 打开 X) is opened by its own name.\n"
+)
 
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
 # three times faster than a screenshot step; it also cannot be distracted by what is on the screen.
 ROUTER_PROMPT = (
     "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
     "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool.\n"
-    "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
+    + (OPEN_APP_RULE if DESKTOP else "")
+    + "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
     "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
     "copied exactly, or an empty string.\n"
     "press_key: only when one key press is the whole request and nothing has to be selected or found first: a "
@@ -65,9 +75,9 @@ if DESKTOP:
                 "name": {
                     "type": "string",
                     "description": (
-                        "Mac application name, for example TextEdit, Notes, Calculator, Finder, Safari"
+                        "Mac application name, for example TextEdit, Notes, Calculator, Finder, Safari, or Slay the Spire 2 for 杀戮尖塔2"
                         if MACOS
-                        else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome"
+                        else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome, or Slay the Spire 2 for 杀戮尖塔2"
                     ),
                 }
             },
@@ -94,57 +104,144 @@ DICTATE = re.compile(
     re.DOTALL,
 )
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
-APPS = (
-    {
-        "文本编辑": "TextEdit",
-        "记事本": "TextEdit",
-        "计算器": "Calculator",
-        "访达": "Finder",
-        "浏览器": "Safari",
-        "备忘录": "Notes",
-        "预览": "Preview",
-        "Safari": "Safari",
-        "Finder": "Finder",
-        "TextEdit": "TextEdit",
-    }
-    if MACOS
-    else {
-        "记事本": "notepad",
-        "计算器": "calc",
-        "画图": "mspaint",
-        "浏览器": "chrome",
-        "资源管理器": "explorer",
-        "文件管理器": "explorer",
-    }
+ENGLISH_OPEN = re.compile(
+    r"^(?:please\s+)?open\s+([a-zA-Z\s]{1,24})$", re.IGNORECASE | re.ASCII
 )
-KEYS = {
+MACOS_APPS: dict[str, str] = {
+    "文本编辑": "TextEdit",
+    "记事本": "TextEdit",
+    "计算器": "Calculator",
+    "访达": "Finder",
+    "浏览器": "Safari",
+    "备忘录": "Notes",
+    "预览": "Preview",
+    "Safari": "Safari",
+    "Finder": "Finder",
+    "TextEdit": "TextEdit",
+}
+WINDOWS_APPS: dict[str, str] = {
+    "记事本": "notepad",
+    "计算器": "calc",
+    "画图": "mspaint",
+    "浏览器": "chrome",
+    "资源管理器": "explorer",
+    "文件管理器": "explorer",
+}
+ENGLISH_MACOS_APPS: dict[str, str] = {
+    "textedit": "TextEdit",
+    "text edit": "TextEdit",
+    "calculator": "Calculator",
+    "finder": "Finder",
+    "safari": "Safari",
+    "notes": "Notes",
+    "preview": "Preview",
+}
+ENGLISH_WINDOWS_APPS: dict[str, str] = {
+    "notepad": "notepad",
+    "calculator": "calc",
+    "calc": "calc",
+    "paint": "mspaint",
+    "mspaint": "mspaint",
+    "chrome": "chrome",
+    "explorer": "explorer",
+    "file explorer": "explorer",
+}
+
+
+def shortcut_key(letter: str) -> str:
+    if MACOS:
+        return f"Command+{letter}"
+    elif not DESKTOP:
+        return f"ControlOrMeta+{letter}"
+    else:
+        return f"Control+{letter}"
+
+
+UNDO_KEY = shortcut_key("z")
+SELECT_ALL_KEY = shortcut_key("a")
+KEYS: dict[str, str] = {
     "换行": "Enter",
     "回车": "Enter",
     "另起一行": "Enter",
-    "撤销": "Command+z" if MACOS else "Control+z",
-    "撤销一下": "Command+z" if MACOS else "Control+z",
-    "全选": "Command+a" if MACOS else "Control+a",
+    "撤销": UNDO_KEY,
+    "撤销一下": UNDO_KEY,
+    "全选": SELECT_ALL_KEY,
 }
+ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
+ENGLISH_SELECT_ALL = re.compile(
+    r"^(?:please\s+)?select\s+all$", re.IGNORECASE | re.ASCII
+)
 ARROW = re.compile(r"^(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$")
-ARROWS = {"上": "ArrowUp", "下": "ArrowDown", "左": "ArrowLeft", "右": "ArrowRight"}
+ENGLISH_ARROW = re.compile(
+    r"^(?:please\s+)?arrow\s+(up|down|left|right)$", re.IGNORECASE | re.ASCII
+)
+ARROWS: dict[str, str] = {
+    "上": "ArrowUp",
+    "下": "ArrowDown",
+    "左": "ArrowLeft",
+    "右": "ArrowRight",
+    "up": "ArrowUp",
+    "down": "ArrowDown",
+    "left": "ArrowLeft",
+    "right": "ArrowRight",
+}
 SWITCH = re.compile(
     POLITE + r"切(?:换)?到第?\s*([1-9一二三四五六七八九])\s*个?标签页?$"
 )
+ENGLISH_SWITCH = re.compile(
+    r"^(?:please\s+)?(?:switch|go)\s+to\s+tab\s+([1-9]|one|two|three|four|five|six|seven|eight|nine)$",
+    re.IGNORECASE | re.ASCII,
+)
+TAB_NUMBERS: dict[str, int] = {
+    **{str(index): index for index in range(1, 10)},
+    **{character: index for index, character in enumerate("一二三四五六七八九", 1)},
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+}
 
 
-def instant(text: str) -> dict | None:
+def instant(text: str) -> dict[str, str | int] | None:
     phrase = text.strip().rstrip("。.!！ ")
-    if phrase in KEYS:
+    chinese_apps = MACOS_APPS if MACOS else WINDOWS_APPS
+    english_apps = ENGLISH_MACOS_APPS if MACOS else ENGLISH_WINDOWS_APPS
+    if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
+        return {"action": "press_key", "key": shortcut_key("z")}
+    elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
+        return {"action": "press_key", "key": shortcut_key("a")}
+    elif phrase in KEYS:
         return {"action": "press_key", "key": KEYS[phrase]}
     elif match := ARROW.match(phrase):
         return {"action": "press_key", "key": ARROWS[match.group(1)]}
-    elif DESKTOP and (match := OPEN.match(phrase)) and match.group(1) in APPS:
-        return {"action": "open_app", "name": APPS[match.group(1)]}
+    elif match := ENGLISH_ARROW.match(phrase):
+        return {"action": "press_key", "key": ARROWS[match.group(1).lower()]}
+    elif (
+        DESKTOP
+        and (match := OPEN.match(phrase))
+        and match.group(1).strip() in chinese_apps
+    ):
+        return {"action": "open_app", "name": chinese_apps[match.group(1).strip()]}
+    elif (
+        DESKTOP
+        and (match := ENGLISH_OPEN.match(phrase))
+        and (app_name := " ".join(match.group(1).split()).lower()) in english_apps
+    ):
+        return {
+            "action": "open_app",
+            "name": english_apps[app_name],
+        }
     elif not DESKTOP and (match := SWITCH.match(phrase)):
+        return {"action": "switch_tab", "index": TAB_NUMBERS[match.group(1)]}
+    elif not DESKTOP and (match := ENGLISH_SWITCH.match(phrase)):
         return {
             "action": "switch_tab",
-            "index": "123456789".find(match.group(1)) + 1
-            or "一二三四五六七八九".find(match.group(1)) + 1,
+            "index": TAB_NUMBERS[match.group(1).lower()],
         }
     elif DESKTOP and (match := DICTATE.match(text.strip())):
         # Only on the desktop, where typing goes to whatever has the cursor; a browser field has to be found first.
@@ -161,17 +258,20 @@ async def route_request(
     log: list[str],
     screen: str,
     vocabulary: str,
+    reasoning: str | None = None,
 ) -> dict:
     if (route := instant(text)) is not None:
         return route
     session = "\n".join(log) or "(nothing yet)"
     body = {
         "model": model,
-        "temperature": 0,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
         "tools": ROUTER_TOOLS,
         "tool_choice": "auto",
+        # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
+        # 8 sessions from 0.30-0.72 s to 0.18-0.24 s; otherwise ignored unless --abort-on-priority-when-disabled.
+        **({} if model.startswith("claude-") else {"temperature": 0, "priority": 100}),
         "messages": [
             {
                 "role": "system",
@@ -187,7 +287,9 @@ async def route_request(
         ],
     }
     response = await http.post(
-        f"{base_url}/chat/completions", json=body, headers=executor_headers()
+        f"{base_url}/chat/completions",
+        json=with_reasoning(body, reasoning),
+        headers=executor_headers(),
     )
     reply = response.raise_for_status().json()
     choice = reply["choices"][0]
