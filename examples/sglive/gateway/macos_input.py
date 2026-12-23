@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable
 from typing import Protocol
 
+import AppKit
 import Quartz as Q
 from playwright.async_api import Error as PlaywrightError
 
@@ -195,6 +196,18 @@ def window_frames(
     return frames
 
 
+def process_at(x: float, y: float) -> int | None:
+    """The process whose window takes a click at this point; windows that let clicks through do not count."""
+    top = Q.CGDisplayBounds(Q.CGMainDisplayID()).size.height
+    number = AppKit.NSWindow.windowNumberAtPoint_belowWindowWithWindowNumber_(
+        (x, top - y), 0
+    )
+    windows = number and Q.CGWindowListCopyWindowInfo(
+        Q.kCGWindowListOptionIncludingWindow, number
+    )
+    return windows[0]["kCGWindowOwnerPID"] if windows else None
+
+
 class OnInput(Protocol):
     def __call__(self, is_escape: bool, is_bar_input: bool = False, /) -> None:
         pass
@@ -207,6 +220,9 @@ class InputMonitor:
         self.callback = callback
         self.generation = 0
         self.ignored_process_id: int | None = None
+        self.client_process_id: int | None = None
+        # process_at returns nothing in a process that has not loaded AppKit.
+        AppKit.NSApplicationLoad()
         self.composing = False
         error, current, _ = Q.CGGetEventTapList(256, None, None)
         if error:
@@ -271,6 +287,19 @@ class InputMonitor:
                             self.ignored_process_id
                         )
                     )
+            if (
+                self.client_process_id is not None
+                and not is_bar_input
+                and not is_escape
+            ):
+                if kind == Q.kCGEventKeyDown:
+                    process = Q.CGEventGetIntegerValueField(
+                        event, Q.kCGEventTargetUnixProcessID
+                    )
+                else:
+                    point = Q.CGEventGetLocation(event)
+                    process = process_at(point.x, point.y)
+                is_bar_input = process == self.client_process_id
             if not is_bar_input:
                 self.generation += 1
             self.callback(is_escape, is_bar_input)

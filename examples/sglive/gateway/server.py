@@ -71,7 +71,11 @@ START_URL = os.environ.get("START_URL", (ROOT / "testpage" / "form.html").as_uri
 FRONT_FRAME_PERIOD_S = float(os.environ.get("FRONT_FRAME_PERIOD_S", "4"))
 MAX_CANCELLED_RESPONSES = 32
 MIC_RATE = 16000
-SESSION_LOG = ROOT / "results" / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+# A gateway inside a signed app must write outside the app: a new file in there breaks the signature.
+SESSION_LOG = (
+    Path(os.environ.get("SESSION_LOG_DIR") or ROOT / "results" / "sessions")
+    / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+)
 if not DESKTOP:
     SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
 VAD_RMS = float(os.environ.get("VAD_RMS", "500"))
@@ -185,6 +189,7 @@ class Gateway:
         self.carried_bytes = 0
         self.input_target = self.input_focus = None
         self.confirmation_id = 0
+        self.client_process_id: int | None = None
         self.fast_action_id = 0
         self.executor: Executor | None = None
         self.pending_confirm: asyncio.Future | None = None
@@ -485,6 +490,9 @@ class Gateway:
     async def ask_confirm(self, action: dict) -> bool:
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
+        if MACOS:
+            # The question is answered with a click on the client's own window, which is not a takeover.
+            self.tabs.page.monitor.client_process_id = self.client_process_id
         try:
             await self.broadcast(
                 {
@@ -497,6 +505,8 @@ class Gateway:
             return await self.pending_confirm
         finally:
             self.pending_confirm = None
+            if MACOS:
+                self.tabs.page.monitor.client_process_id = None
 
     def remember_cancelled_response(self, response_id: str) -> None:
         self.cancelled_response_ids[response_id] = None
@@ -879,9 +889,12 @@ class Gateway:
             await self.begin_task(text, since, vision=False)
             self.dictating = True
             text = entering.group(1)
-            await self.broadcast({"type": "dictation", "on": True})
         leaving = DICTATION_OFF.search(text)
         text = (text[: leaving.start()] if leaving else text).strip()
+        if entering:
+            await self.broadcast(
+                {"type": "dictation", "on": True, "typing": bool(text)}
+            )
         if text:
             # The few editing words that stay commands inside the mode; everything else is text.
             key = KEYS.get(text.rstrip("。.!！ "))
@@ -1457,6 +1470,9 @@ async def client_socket(socket: WebSocket) -> None:
                     gateway.pending_confirm.set_result(event.get("ok") is True)
                 elif event["type"] == "text":
                     gateway.start_text(event["text"], received)
+                elif event["type"] == "hello":
+                    pid = event.get("pid")
+                    gateway.client_process_id = pid if type(pid) is int else None
                 elif event["type"] == "goto" and not DESKTOP:
                     await gateway.tabs.page.goto(event["url"])
     except WebSocketDisconnect:
@@ -1475,6 +1491,7 @@ async def client_socket(socket: WebSocket) -> None:
             await gateway.broadcast({"type": "session_state", "connected": False})
             gateway.set_composing(False)
             gateway.desktop_connected = gateway.desktop_ending = False
+            gateway.client_process_id = None
         elif not gateway.clients:
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()

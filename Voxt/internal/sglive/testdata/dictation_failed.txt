@@ -1,0 +1,7 @@
+> {"pid":1,"type":"hello"}
+> {"text":"开始听写，今天天气不错","type":"text"}
+< {"type": "user_text", "text": "开始听写，今天天气不错", "partial": false}
+< {"type": "dictation", "on": true, "typing": true}
+< {"type": "action_started", "action_id": 1, "step": 0, "px": null, "action": {"action": "type_text", "text": "今天天气不错"}}
+< {"type": "action", "action_id": 1, "step": 0, "px": null, "action": {"action": "type_text", "text": "今天天气不错"}, "t": 1797998031.487674, "model_ms": 0.0, "exec_ms": 2.9527500009862706, "prompt_tokens": null, "status": "failed", "message": "Keyboard.type: Target page, context or browser has been closed", "summary": {"speech_end_to_first_action_ms": null, "action_interval_ms": null, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": null, "model_ms": null, "prompt_tokens": null, "cached_tokens": null, "context_characters": null}}
+< {"type": "error", "message": "TargetClosedError: Keyboard.type: Target page, context or browser has been closed", "terminal": true}
