@@ -12,6 +12,7 @@ from array import array
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -19,6 +20,7 @@ import pytest
 import websockets
 from gateway import executor, router, server
 from gateway.executor import Executor, Tabs
+from gateway.memory import EventKind, SessionMemory
 from gateway.server import Gateway
 from playwright.async_api import Page, async_playwright
 
@@ -821,5 +823,122 @@ def test_english_dictation_preserves_opening_words_and_skips_courtesies() -> Non
                 await page.locator("input").input_value()
                 == "Try example.now,please, don't forget."
             )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("macos", "desktop", "undo_key", "select_all_key"),
+    [
+        (True, True, "Command+z", "Command+a"),
+        (False, True, "Control+z", "Control+a"),
+        (False, False, "ControlOrMeta+z", "ControlOrMeta+a"),
+    ],
+)
+def test_dictation_editing_keys_record_instructions_and_follow_platform_shortcuts(
+    monkeypatch: pytest.MonkeyPatch,
+    macos: bool,
+    desktop: bool,
+    undo_key: str,
+    select_all_key: str,
+) -> None:
+    monkeypatch.setattr(router, "MACOS", macos)
+    monkeypatch.setattr(router, "DESKTOP", desktop)
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.memory = SessionMemory(recent_events=2, budget_characters=2000)
+        actions: list[tuple[str, str]] = []
+
+        async def record_type(value: str) -> None:
+            actions.append(("type_text", value))
+
+        async def record_press(value: str) -> None:
+            actions.append(("press_key", value))
+
+        page = SimpleNamespace(
+            keyboard=SimpleNamespace(
+                type=AsyncMock(side_effect=record_type),
+                press=AsyncMock(side_effect=record_press),
+                up=AsyncMock(),
+            ),
+            evaluate=AsyncMock(return_value=["", False, False]),
+        )
+        gateway.tabs = Tabs([page])
+        try:
+            await ask(gateway, "Start dictation.")
+            await ask(gateway, "Hello world")
+            await ask(gateway, "Undo.")
+            await ask(gateway, "撤销")
+            await ask(gateway, "撤销一下")
+            await ask(gateway, "全选")
+            await ask(gateway, "Select all.")
+            await ask(gateway, "New line.")
+            await ask(gateway, "换行")
+            await ask(gateway, "Stop dictation.")
+
+            assert actions == [
+                ("type_text", "Hello world"),
+                ("press_key", undo_key),
+                ("press_key", undo_key),
+                ("press_key", undo_key),
+                ("press_key", select_all_key),
+                ("press_key", select_all_key),
+                ("press_key", "Enter"),
+                ("press_key", "Enter"),
+            ]
+            assert gateway.memory.lines() == [
+                'User dictated: "Hello world"',
+                'User: "Undo."',
+                "  you: 1 action",
+                'User: "撤销"',
+                "  you: 1 action",
+                'User: "撤销一下"',
+                "  you: 1 action",
+                'User: "全选"',
+                f"  you: press_key {select_all_key}",
+                'User: "Select all."',
+                f"  you: press_key {select_all_key}",
+                'User dictated: "New line."',
+                "  you: press_key Enter",
+                'User dictated: "换行"',
+                "  you: press_key Enter",
+            ]
+        finally:
+            await gateway.stop("shutdown")
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("newline_phrase", ["New line.", "换行"])
+def test_dictation_newlines_fold_without_evicting_initial_request(
+    newline_phrase: str,
+) -> None:
+    request = "Open my mail and write to Bob about the July budget"
+
+    async def run() -> None:
+        gateway = Gateway()
+        page = SimpleNamespace(
+            keyboard=SimpleNamespace(
+                type=AsyncMock(),
+                press=AsyncMock(),
+                up=AsyncMock(),
+            ),
+            evaluate=AsyncMock(return_value=["", False, False]),
+        )
+        gateway.tabs = Tabs([page])
+        try:
+            gateway.memory.record(EventKind.INSTRUCTION, request)
+            await ask(gateway, "Start dictation.")
+            for index in range(80):
+                await ask(gateway, f"Sentence {index + 1} about the July budget.")
+                await ask(gateway, newline_phrase)
+            await ask(gateway, "Stop dictation.")
+
+            assert f'User: "{request}"' in gateway.memory.lines()
+        finally:
+            await gateway.stop("shutdown")
+            await gateway.http.aclose()
 
     asyncio.run(run())
