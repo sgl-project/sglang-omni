@@ -24,7 +24,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-ICLOUD_SHORTCUT_URL_RE = re.compile(r"^https://www\.icloud\.com/shortcuts/[A-Za-z0-9_-]+/?$")
+ICLOUD_SHORTCUT_URL_RE = re.compile(
+    r"^https://www\.icloud\.com/shortcuts/[A-Za-z0-9_-]+/?$"
+)
 
 AUDIO_INTENTS = (
     "StartVoxtRecordingIntent",
@@ -73,7 +75,10 @@ def load_plist_or_strings(path: Path) -> tuple[dict | None, str | None]:
         except json.JSONDecodeError as exc:
             return None, f"{path.name}: JSON decode error after plutil ({exc})"
         if not isinstance(data, dict):
-            return None, f"{path.name}: expected top-level dictionary, got {type(data).__name__}"
+            return (
+                None,
+                f"{path.name}: expected top-level dictionary, got {type(data).__name__}",
+            )
         return data, None
 
     try:
@@ -82,7 +87,10 @@ def load_plist_or_strings(path: Path) -> tuple[dict | None, str | None]:
     except Exception as exc:
         return None, f"{path.name}: plistlib parse error ({exc})"
     if not isinstance(data, dict):
-        return None, f"{path.name}: expected top-level dictionary, got {type(data).__name__}"
+        return (
+            None,
+            f"{path.name}: expected top-level dictionary, got {type(data).__name__}",
+        )
     return data, None
 
 
@@ -108,7 +116,9 @@ def has_localization_payload(lproj_dir: Path) -> bool:
     return False
 
 
-def audit_bundle(app_path: Path, release: bool = False, require_icloud_links: bool = False) -> dict:
+def audit_bundle(
+    app_path: Path, release: bool = False, require_icloud_links: bool = False
+) -> dict:
     failures: list[str] = []
     checks: list[dict] = []
 
@@ -134,13 +144,21 @@ def audit_bundle(app_path: Path, release: bool = False, require_icloud_links: bo
             if isinstance(bg_modes, list) and "audio" in bg_modes:
                 record("background_audio", True, f"UIBackgroundModes={bg_modes}")
             else:
-                record("background_audio", False, f"Info.plist UIBackgroundModes missing 'audio' (got {bg_modes!r})")
+                record(
+                    "background_audio",
+                    False,
+                    f"Info.plist UIBackgroundModes missing 'audio' (got {bg_modes!r})",
+                )
 
             if release:
                 short_ver = str(info.get("CFBundleShortVersionString") or "").strip()
                 build_ver = str(info.get("CFBundleVersion") or "").strip()
                 exe_name = str(info.get("CFBundleExecutable") or "").strip()
-                exe_ok = bool(exe_name) and (app_path / exe_name).is_file() and (app_path / exe_name).stat().st_size > 0
+                exe_ok = (
+                    bool(exe_name)
+                    and (app_path / exe_name).is_file()
+                    and (app_path / exe_name).stat().st_size > 0
+                )
                 ver_ok = bool(short_ver) and build_ver.isdigit() and int(build_ver) > 0
                 record(
                     "release_metadata",
@@ -152,61 +170,99 @@ def audit_bundle(app_path: Path, release: bool = False, require_icloud_links: bo
     actions_path = app_path / "Metadata.appintents" / "extract.actionsdata"
     actions: dict = {}
     if not actions_path.is_file():
-        record("appintents_metadata", False, "Missing Metadata.appintents/extract.actionsdata")
+        record(
+            "appintents_metadata",
+            False,
+            "Missing Metadata.appintents/extract.actionsdata",
+        )
     else:
         try:
             raw_actions = json.loads(actions_path.read_text(encoding="utf-8"))
-            actions = raw_actions.get("actions") if isinstance(raw_actions, dict) else {}
+            actions = (
+                raw_actions.get("actions") if isinstance(raw_actions, dict) else {}
+            )
             if not isinstance(actions, dict) or not actions:
-                record("appintents_metadata", False, "extract.actionsdata has empty/invalid 'actions' dictionary")
+                record(
+                    "appintents_metadata",
+                    False,
+                    "extract.actionsdata has empty/invalid 'actions' dictionary",
+                )
                 actions = {}
             else:
-                record("appintents_metadata", True, f"Loaded {len(actions)} extracted AppIntents actions")
+                record(
+                    "appintents_metadata",
+                    True,
+                    f"Loaded {len(actions)} extracted AppIntents actions",
+                )
         except Exception as exc:
-            record("appintents_metadata", False, f"Failed to parse extract.actionsdata JSON: {exc}")
+            record(
+                "appintents_metadata",
+                False,
+                f"Failed to parse extract.actionsdata JSON: {exc}",
+            )
 
     if actions:
         # 2a. Audio recording intents must not emit ProvidesDialog (outputFlags == 0) and must have valid supportedModes.
         for intent_name in AUDIO_INTENTS:
             action = actions.get(intent_name)
             if not isinstance(action, dict):
-                record(f"intent:{intent_name}", False, f"Missing {intent_name} in extract.actionsdata")
+                record(
+                    f"intent:{intent_name}",
+                    False,
+                    f"Missing {intent_name} in extract.actionsdata",
+                )
                 continue
             out_flags = action.get("outputFlags")
             modes = action.get("supportedModes")
             protos = action.get("systemProtocols") or []
             issues: list[str] = []
             if out_flags != 0:
-                issues.append(f"outputFlags={out_flags!r} (expected 0; non-zero ProvidesDialog interrupts Siri)")
+                issues.append(
+                    f"outputFlags={out_flags!r} (expected 0; non-zero ProvidesDialog interrupts Siri)"
+                )
             # IntentModes bitmask: bit 0 (1) = .background, bit 3 (8) = .foreground(.dynamic) -> 9.
             if not isinstance(modes, int) or (modes & 1) == 0 or (modes & 8) == 0:
                 issues.append(
                     f"supportedModes={modes!r} (expected bitmask with background(1) & foreground.dynamic(8), e.g. 9)"
                 )
-            if not any(isinstance(p, str) and p.endswith(".AudioRecording") for p in protos):
-                issues.append(f"systemProtocols={protos!r} missing AudioRecording protocol")
+            if not any(
+                isinstance(p, str) and p.endswith(".AudioRecording") for p in protos
+            ):
+                issues.append(
+                    f"systemProtocols={protos!r} missing AudioRecording protocol"
+                )
             record(
                 f"intent:{intent_name}",
                 not issues,
-                "outputFlags=0, supportedModes=%r, AudioRecording=ok" % (modes,)
-                if not issues
-                else "; ".join(issues),
+                (
+                    "outputFlags=0, supportedModes=%r, AudioRecording=ok" % (modes,)
+                    if not issues
+                    else "; ".join(issues)
+                ),
             )
 
         # 2b. OpenEntity intents for Siri / Spotlight tap-to-open.
         for intent_name in OPEN_ENTITY_INTENTS:
             action = actions.get(intent_name)
             if not isinstance(action, dict):
-                record(f"intent:{intent_name}", False, f"Missing {intent_name} in extract.actionsdata")
+                record(
+                    f"intent:{intent_name}",
+                    False,
+                    f"Missing {intent_name} in extract.actionsdata",
+                )
                 continue
             protos = action.get("systemProtocols") or []
-            has_open_entity = any(isinstance(p, str) and p.endswith(".OpenEntity") for p in protos)
+            has_open_entity = any(
+                isinstance(p, str) and p.endswith(".OpenEntity") for p in protos
+            )
             record(
                 f"intent:{intent_name}",
                 has_open_entity,
-                f"systemProtocols={protos}"
-                if has_open_entity
-                else f"Missing OpenEntity protocol in systemProtocols={protos!r}",
+                (
+                    f"systemProtocols={protos}"
+                    if has_open_entity
+                    else f"Missing OpenEntity protocol in systemProtocols={protos!r}"
+                ),
             )
 
     # 3. Main app zh-Hans localization & AppIntents title coverage
@@ -216,24 +272,52 @@ def audit_bundle(app_path: Path, release: bool = False, require_icloud_links: bo
 
     zh_loc: dict | None = None
     if not loc_path.is_file():
-        record("l10n:zh-Hans:Localizable", False, "Missing zh-Hans.lproj/Localizable.strings")
+        record(
+            "l10n:zh-Hans:Localizable",
+            False,
+            "Missing zh-Hans.lproj/Localizable.strings",
+        )
     else:
         zh_loc, err = load_plist_or_strings(loc_path)
         if err or zh_loc is None:
-            record("l10n:zh-Hans:Localizable", False, err or "Failed to load zh-Hans Localizable.strings")
+            record(
+                "l10n:zh-Hans:Localizable",
+                False,
+                err or "Failed to load zh-Hans Localizable.strings",
+            )
         else:
-            record("l10n:zh-Hans:Localizable", len(zh_loc) > 0, f"Valid strings file ({len(zh_loc)} keys)")
+            record(
+                "l10n:zh-Hans:Localizable",
+                len(zh_loc) > 0,
+                f"Valid strings file ({len(zh_loc)} keys)",
+            )
 
     if not sc_path.is_file():
-        record("l10n:zh-Hans:AppShortcuts", False, "Missing zh-Hans.lproj/AppShortcuts.strings")
+        record(
+            "l10n:zh-Hans:AppShortcuts",
+            False,
+            "Missing zh-Hans.lproj/AppShortcuts.strings",
+        )
     else:
         zh_sc, err = load_plist_or_strings(sc_path)
         if err or zh_sc is None:
-            record("l10n:zh-Hans:AppShortcuts", False, err or "Failed to load zh-Hans AppShortcuts.strings")
+            record(
+                "l10n:zh-Hans:AppShortcuts",
+                False,
+                err or "Failed to load zh-Hans AppShortcuts.strings",
+            )
         elif not zh_sc:
-            record("l10n:zh-Hans:AppShortcuts", False, "zh-Hans.lproj/AppShortcuts.strings has 0 entries")
+            record(
+                "l10n:zh-Hans:AppShortcuts",
+                False,
+                "zh-Hans.lproj/AppShortcuts.strings has 0 entries",
+            )
         else:
-            record("l10n:zh-Hans:AppShortcuts", True, f"Valid AppShortcuts.strings ({len(zh_sc)} phrases)")
+            record(
+                "l10n:zh-Hans:AppShortcuts",
+                True,
+                f"Valid AppShortcuts.strings ({len(zh_sc)} phrases)",
+            )
 
     if actions and zh_loc is not None:
         missing_titles: list[str] = []
@@ -251,7 +335,11 @@ def audit_bundle(app_path: Path, release: bool = False, require_icloud_links: bo
                 missing_titles.append(f"{intent_name}:'{title_key}'")
         if missing_titles:
             preview = ", ".join(missing_titles[:10])
-            suffix = f" (+{len(missing_titles) - 10} more)" if len(missing_titles) > 10 else ""
+            suffix = (
+                f" (+{len(missing_titles) - 10} more)"
+                if len(missing_titles) > 10
+                else ""
+            )
             record(
                 "l10n:zh-Hans:appintents_titles",
                 False,
@@ -302,18 +390,35 @@ def audit_bundle(app_path: Path, release: bool = False, require_icloud_links: bo
             if ext_actions_path.is_file():
                 try:
                     ext_data = json.loads(ext_actions_path.read_text(encoding="utf-8"))
-                    ext_actions = ext_data.get("actions") if isinstance(ext_data, dict) else {}
-                    start_intent = ext_actions.get("StartVoxtRecordingIntent") if isinstance(ext_actions, dict) else None
-                    if isinstance(start_intent, dict) and start_intent.get("isDiscoverable") is not False:
+                    ext_actions = (
+                        ext_data.get("actions") if isinstance(ext_data, dict) else {}
+                    )
+                    start_intent = (
+                        ext_actions.get("StartVoxtRecordingIntent")
+                        if isinstance(ext_actions, dict)
+                        else None
+                    )
+                    if (
+                        isinstance(start_intent, dict)
+                        and start_intent.get("isDiscoverable") is not False
+                    ):
                         record(
                             "extension:liveactivity_no_dup_intent",
                             False,
                             f"LiveActivity StartVoxtRecordingIntent has isDiscoverable={start_intent.get('isDiscoverable')!r} (must be False)",
                         )
                     else:
-                        record("extension:liveactivity_no_dup_intent", True, "LiveActivity StartVoxtRecordingIntent is non-discoverable")
+                        record(
+                            "extension:liveactivity_no_dup_intent",
+                            True,
+                            "LiveActivity StartVoxtRecordingIntent is non-discoverable",
+                        )
                 except Exception as exc:
-                    record("extension:liveactivity_no_dup_intent", False, f"Invalid LiveActivity extract.actionsdata: {exc}")
+                    record(
+                        "extension:liveactivity_no_dup_intent",
+                        False,
+                        f"Invalid LiveActivity extract.actionsdata: {exc}",
+                    )
 
     # 5. Shortcuts assets (ShortcutLinks.json & ShortcutTemplates/*.shortcut)
     links_path = app_path / "ShortcutLinks.json"
@@ -330,18 +435,26 @@ def audit_bundle(app_path: Path, release: bool = False, require_icloud_links: bo
         if isinstance(links_doc, dict):
             links = links_doc.get("links")
             if not isinstance(links, dict) or not links:
-                record("shortcuts:links_json", False, "ShortcutLinks.json missing non-empty 'links' object")
+                record(
+                    "shortcuts:links_json",
+                    False,
+                    "ShortcutLinks.json missing non-empty 'links' object",
+                )
             else:
                 sc_errors: list[str] = []
                 icloud_count = 0
                 fallback_count = 0
                 for template_id, locale_map in sorted(links.items()):
                     if not isinstance(locale_map, dict) or not locale_map:
-                        sc_errors.append(f"{template_id}: expected non-empty locale map")
+                        sc_errors.append(
+                            f"{template_id}: expected non-empty locale map"
+                        )
                         continue
                     for locale, raw_url in sorted(locale_map.items()):
                         if not isinstance(raw_url, str):
-                            sc_errors.append(f"{template_id}.{locale}: URL must be a string, got {type(raw_url).__name__}")
+                            sc_errors.append(
+                                f"{template_id}.{locale}: URL must be a string, got {type(raw_url).__name__}"
+                            )
                             continue
                         url = raw_url.strip()
                         if url:
@@ -358,8 +471,13 @@ def audit_bundle(app_path: Path, release: bool = False, require_icloud_links: bo
                                     f"{template_id}.{locale}: empty iCloud URL (--require-icloud-links set)"
                                 )
                             else:
-                                fallback = templates_dir / f"{template_id}.{locale}.shortcut"
-                                if not fallback.is_file() or fallback.stat().st_size == 0:
+                                fallback = (
+                                    templates_dir / f"{template_id}.{locale}.shortcut"
+                                )
+                                if (
+                                    not fallback.is_file()
+                                    or fallback.stat().st_size == 0
+                                ):
                                     sc_errors.append(
                                         f"{template_id}.{locale}: URL is empty and fallback ShortcutTemplates/{fallback.name} is missing or empty"
                                     )
@@ -374,15 +492,23 @@ def audit_bundle(app_path: Path, release: bool = False, require_icloud_links: bo
                         f"Validated {len(links)} templates ({icloud_count} iCloud URLs, {fallback_count} local .shortcut fallbacks)",
                     )
         elif links_doc is not None:
-            record("shortcuts:links_json", False, "ShortcutLinks.json top-level value must be a JSON object")
+            record(
+                "shortcuts:links_json",
+                False,
+                "ShortcutLinks.json top-level value must be a JSON object",
+            )
 
     return {"app": str(app_path), "checks": checks, "failures": failures}
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit compiled Voxt.app iOS bundle metadata, extensions, and assets")
+    parser = argparse.ArgumentParser(
+        description="Audit compiled Voxt.app iOS bundle metadata, extensions, and assets"
+    )
     parser.add_argument("app_path", help="Path to compiled Voxt.app bundle")
-    parser.add_argument("--release", action="store_true", help="Enforce Release bundle metadata checks")
+    parser.add_argument(
+        "--release", action="store_true", help="Enforce Release bundle metadata checks"
+    )
     parser.add_argument(
         "--require-icloud-links",
         action="store_true",

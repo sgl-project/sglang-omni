@@ -33,7 +33,7 @@ type PortableLibrary struct {
 
 // KeysKey is the document a settings file keeps its API keys in, if any.
 // Only WritePortable writes it; a whole-library export never has one, and
-// StageImport drops it from a settings file imported as a whole library.
+// StageImport drops it unless the user asked to add the keys.
 const KeysKey = "keys:portable"
 
 // ReadPortable reads src, a library file, on a copy: opening a database
