@@ -288,17 +288,20 @@ func TestLocalChineseRulesKeepAHoldAndAClosingQuestion(t *testing.T) {
 		t.Fatalf("prepare: %+v %v", prep, err)
 	}
 	system := prep.Parts[0][0].Content
-	for _, want := range []string{"“先别发、不要动”这类叫停的话不是改口", "可以吗、行吗、好吗”要保留", "热修补丁。先别发，附件换成 PDF，不是 Word，可以吗？\n</input>", "热修补丁。先别发，附件换成 PDF，不是 Word，可以吗？\n</output>"} {
+	for _, want := range []string{"“先别发、不要动”这类叫停的话不是改口", "可以吗、行吗、好吗”要保留", "一定要发出去。先别发，附件换成 PDF，不是 Word，可以吗？\n</input>", "一定要发出去。先别发，附件换成 PDF，不是 Word，可以吗？\n</output>"} {
 		if !strings.Contains(system, want) {
 			t.Errorf("local system prompt lacks %q", want)
 		}
+	}
+	if strings.Contains(system, "自动把握分寸") {
+		t.Error("local system prompt has the remote models' rules")
 	}
 	f, provider := serveChat(t, "<output>先别发，改成 POST，不是 PUT，可以吗？</output>")
 	req.Provider = provider
 	if _, err := Process(context.Background(), req, nil); err != nil {
 		t.Fatal(err)
 	}
-	if calls := f.calls(); len(calls) != 1 || strings.Contains(calls[0].system(), "叫停") || strings.Contains(calls[0].system(), "附件换成") {
+	if calls := f.calls(); len(calls) != 1 || strings.Contains(calls[0].system(), "叫停") || strings.Contains(calls[0].system(), "附件换成") || !strings.Contains(calls[0].system(), "自动把握分寸") {
 		t.Errorf("remote system prompt has the local rules: %+v", calls)
 	}
 }

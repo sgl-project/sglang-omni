@@ -301,6 +301,7 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	}
 	marked, said := snippet.Mark(text, list)
 	in.Task, in.Cleanup, in.Structure, in.Text, in.Snippets = compose.Transcribe, true, req.Feature.Structure, marked, len(said) > 0
+	in.OnDevice = local
 	build := compose.BuildParts
 	if local {
 		build = compose.GrowingParts // the app asks again as a recording grows (LocalEngines.earlyParts)
@@ -328,9 +329,6 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		var prediction string
 		if inputChars >= 20 && !p.Custom() && strings.TrimSpace(req.Feature.SystemOverride) == "" {
 			prediction = "<output>\n" + p.Text + "\n</output>"
-		}
-		if local {
-			out.System = localZhRules.Replace(out.System)
 		}
 		resp, err := backend.Chat(ctx, llm.Request{
 			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: inputChars, Thinking: thinking, Prediction: prediction,
