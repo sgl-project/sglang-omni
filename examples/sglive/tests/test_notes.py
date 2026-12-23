@@ -65,6 +65,21 @@ def test_note_does_not_mark_the_action_before_it_as_without_effect():
     assert "NO EFFECT" not in prompts[2]
 
 
+def test_notes_stay_out_of_the_history_unless_repeated():
+    notes = "".join(f"note fact {number}\n" for number in range(12))
+    _, prompts = run_replies(["wait\n", notes, "note fact 1\n", "done ok\n"])
+    history = [text.split("Actions already done")[1] for text in prompts]
+    assert "wait" in history[2] and "note" not in history[2]
+    assert history[3].count("note   already under Notes") == 1
+
+
+def test_section_link_on_a_noted_page_is_not_held_again():
+    replies = ["note a\ngoto http://site/Rules#prices\n", "tab 2\n", "done ok\n"]
+    runner, prompts = run_replies(replies)
+    assert "HELD ONCE" not in prompts[2]
+    assert runner.tabs.index == 1
+
+
 def test_without_the_switch_a_note_is_prose_and_nothing_is_held():
     runner, prompts = run_replies(["note a\ntab 2\n", "done ok\n"], notes=False)
     assert runner.tabs.index == 1 and not runner.notes
