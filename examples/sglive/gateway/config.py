@@ -93,6 +93,11 @@ class Settings(BaseModel):
         None, "debug", "port for a test or recorder to attach to the browser"
     )
 
+    @field_validator("executor_base_url", "vision_base_url", "asr_base_url")
+    @classmethod
+    def strip_trailing_slashes(cls, value: str) -> str:
+        return value.rstrip("/")
+
     @field_validator("front_ws", mode="before")
     @classmethod
     def front_off(cls, value: object) -> object:
