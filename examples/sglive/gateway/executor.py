@@ -653,6 +653,10 @@ def is_command(line: str, in_text: bool = False) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
     cleaned = line.strip().strip("`").strip()
     kind, _, rest = cleaned.partition(" ")
+    if not rest and kind.endswith((".", "。")):
+        kind = kind[:-1]
+    else:
+        pass
     if kind == "note":
         # "note that ..." is ordinary prose, so inside a typed text or a question it stays text.
         return NOTES and not in_text
@@ -878,6 +882,10 @@ def parse_action(line: str) -> dict:
     line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")
     rest = rest.strip()
+    if not rest and kind.endswith((".", "。")):
+        kind = kind[:-1]
+    else:
+        pass
     if kind in ("click", "double") and rest.startswith("#"):
         return {
             "action": {"click": "click", "double": "double_click"}[kind],
@@ -916,9 +924,9 @@ def parse_action(line: str) -> dict:
         else:
             return {"action": "select", "x": int(x), "y": int(y), "option": option}
     elif kind == "scroll":
-        return {"action": "scroll", "dy": int(rest)}
+        return {"action": "scroll", "dy": int(re.sub(r"(?<=\w)[.。]$", "", rest))}
     elif kind == "tab":
-        return {"action": "tab", "index": int(rest)}
+        return {"action": "tab", "index": int(re.sub(r"(?<=\w)[.。]$", "", rest))}
     elif kind == "key":
         # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
         return {"action": "key", "key": re.sub(r"(?<=\w)[.。]$", "", rest)}

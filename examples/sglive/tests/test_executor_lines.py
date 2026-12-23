@@ -772,6 +772,38 @@ def test_key_that_is_a_full_stop_is_kept(key: str) -> None:
     assert executor.parse_action(f"key {key}") == {"action": "key", "key": key}
 
 
+@pytest.mark.parametrize(
+    "line,action",
+    [
+        ("enter.", {"action": "enter"}),
+        ("wait.", {"action": "wait"}),
+        ("ignore.", {"action": "ignore"}),
+        ("scroll -300.", {"action": "scroll", "dy": -300}),
+        ("tab 2.", {"action": "tab", "index": 2}),
+        ("scroll -300。", {"action": "scroll", "dy": -300}),
+    ],
+)
+def test_a_command_with_the_full_stop_of_a_sentence(
+    line: str, action: dict[str, str | int]
+) -> None:
+    assert executor.parse_action(line) == action
+
+
+@pytest.mark.parametrize("line", ["enter.", "done."])
+def test_a_command_word_with_a_full_stop_is_a_command(line: str) -> None:
+    assert executor.is_command(line)
+
+
+def test_done_keeps_the_full_stop_of_its_answer() -> None:
+    assert executor.parse_action("done Paris.")["answer"] == "Paris."
+
+
+@pytest.mark.parametrize("line", ["scroll 3,000", "tab two", "tab 2.5"])
+def test_a_command_with_an_unreadable_number_is_not_an_action(line: str) -> None:
+    with pytest.raises(ValueError):
+        executor.parse_action(line)
+
+
 SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;left:20px;top:10px" id=clock>0</p>
 <script>setInterval(()=>clock.textContent=performance.now().toFixed(0),30)</script>
 <button id=b style="position:absolute;left:540px;top:360px;width:200px;height:80px" onclick="window.clicks=(window.clicks||0)+1">Save</button></body>"""
