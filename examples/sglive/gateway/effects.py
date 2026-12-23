@@ -18,8 +18,11 @@ const seen=[location.href,scrollX,scrollY];
 const read=root=>{
   seen.push(root.innerText);
   for(const e of [root,...root.querySelectorAll('*')]){
-    for(const name of e.getAttributeNames())if(name!=='style'&&name!=='value')seen.push(name,e.getAttribute(name));
-    seen.push(e.scrollLeft,e.scrollTop,e.checked,e.paused,e.type==='password'?e.value.length:e.value);
+    // Note (Jiaxin Deng): sites log dead clicks in undrawn elements. A drawn switch hides its checkbox, a player its audio.
+    if(e.checkVisibility()||e.checked||e.paused===false){
+      for(const name of e.getAttributeNames())if(name!=='style'&&name!=='value')seen.push(name,e.getAttribute(name));
+      seen.push(e.scrollLeft,e.scrollTop,e.checked,e.paused,e.type==='password'?e.value?.length:e.value);
+    }
     for(const child of e.shadowRoot?.children??[])read(child);
   }
 };
@@ -35,7 +38,7 @@ OPAQUE_JS = (
 )
 
 
-async def read(
+async def read_page(
     page: Page, script: str, point: tuple[float, float] | None = None
 ) -> int | bool | None:
     """What a script returns, or None if the page cannot be read or does not answer in time."""
@@ -43,11 +46,6 @@ async def read(
         return await asyncio.wait_for(page.evaluate(script, point), READ_TIMEOUT_S)
     except (asyncio.TimeoutError, PlaywrightError):
         return None
-
-
-async def page_state(page: Page) -> int | None:
-    """A hash of the page's address, text, attributes, field values and scroll positions."""
-    return await read(page, PAGE_STATE_JS)
 
 
 async def page_changed(
@@ -60,7 +58,7 @@ async def page_changed(
     readable = None not in states
     if readable and states[0] != states[1]:
         return True
-    elif readable and await read(page, OPAQUE_JS, clicked_at) is False:
+    elif readable and await read_page(page, OPAQUE_JS, clicked_at) is False:
         return False
     else:
         before, after = (

@@ -24,7 +24,7 @@ from typing import Awaitable, Callable
 import anthropic
 import httpx
 from gateway.click_review import ClickReview, HasExpectedClicks, basic_round
-from gateway.effects import page_changed, page_state
+from gateway.effects import PAGE_STATE_JS, page_changed, read_page
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -490,7 +490,7 @@ class ScreenSample:
     """Keep the comparison image only while this screenshot is in use."""
 
     data: bytes
-    # The page_state read beside it; None on the desktop and while the page cannot be read.
+    # The hash of the page read beside it; None on the desktop and while the page cannot be read.
     state: int | None = None
 
     def next_sample(self, data: bytes, state: int | None = None) -> ScreenSample:
@@ -1165,11 +1165,13 @@ class Executor:
         return await self.page.screenshot(type="jpeg", quality=70)
 
     async def look(self) -> tuple[bytes, int | None]:
-        """A screenshot, and in the browser the page_state of the same frame."""
+        """A screenshot, and in the browser the hash of the page read beside it."""
         if DESKTOP:
             return await self.screenshot(), None
         else:
-            shot, state = await asyncio.gather(self.screenshot(), page_state(self.page))
+            shot, state = await asyncio.gather(
+                self.screenshot(), read_page(self.page, PAGE_STATE_JS)
+            )
             return shot, state
 
     async def ask_tools_model(
@@ -2005,7 +2007,7 @@ class Executor:
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
         if (
-            note
+            note.startswith("NO EFFECT")
             and not DESKTOP
             and await page_changed(
                 self.page,

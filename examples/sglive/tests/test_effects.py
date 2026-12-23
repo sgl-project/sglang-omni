@@ -83,11 +83,14 @@ CONTROLS = """<style>body > * {position:absolute; left:100px; margin:0}</style>
 <input style="top:240px">
 <div id=list style="top:280px;width:40px;height:40px;overflow:auto"><p>1<p>2<p>3</div>
 <div id=host style="top:360px"></div>
-<script>host.attachShadow({mode: "open"}).innerHTML = "<input type=checkbox>"</script>"""
+<script>host.attachShadow({mode: "open"}).innerHTML = "<input type=checkbox>"</script>
+<style>label {width:20px; height:20px; background:#ccc} label:has(:checked) {background:#2a7}</style>
+<label style="top:400px"><input type=checkbox hidden></label>
+<audio id=sound></audio><button style="top:440px" onclick="sound.play()">Play</button>"""
 
 
 def test_a_small_change_is_an_effect(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each of these controls changed on the screen, and the model was told that it had not."""
+    """Each of these actions worked, and the model was told that it had not."""
     replies = [
         "click 85 12\n",
         "click 85 62\n",
@@ -98,6 +101,8 @@ def test_a_small_change_is_an_effect(monkeypatch: pytest.MonkeyPatch) -> None:
         "click 90 312\ntype Ada\n",
         "click 90 375\nscroll 300\n",
         "click 85 462\n",
+        "click 86 512 drawn switch\n",
+        "click 90 562 Play\n",
         "done",
     ]
     texts, _, _ = run_script(monkeypatch, replies, CONTROLS)
@@ -105,11 +110,19 @@ def test_a_small_change_is_an_effect(monkeypatch: pytest.MonkeyPatch) -> None:
     assert without_effect(texts[-1]) == []
 
 
-@pytest.mark.parametrize("hover", ["", "button:hover {background: black}"])
+HOVER = "<style>button:hover {background: black}</style>"
+# Sites record every click in elements that are not drawn.
+TRACKED = """<input type=hidden id=log><script>document.onclick = () => {
+  log.value = performance.now()
+  document.body.insertAdjacentHTML("beforeend", "<img hidden>")
+}</script>"""
+
+
+@pytest.mark.parametrize("extra", ["", HOVER, TRACKED])
 def test_a_dead_button_still_ends_as_stuck(
-    monkeypatch: pytest.MonkeyPatch, hover: str
+    monkeypatch: pytest.MonkeyPatch, extra: str
 ) -> None:
-    dead = COUNTER.replace("count.textContent++", "") + f"<style>{hover}</style>"
+    dead = COUNTER.replace("count.textContent++", "") + extra
     texts, events, _ = run_script(monkeypatch, ["click 484 500 +\n"] * 6, dead)
     assert events[-1]["status"] == "stuck"
     assert len(texts) == 3 and len(without_effect(texts[-1])) == 2
@@ -182,3 +195,12 @@ def test_a_window_still_opening_is_reported_although_the_page_changed(
     )
     texts, _, _ = run_script(monkeypatch, ["click 484 500 +\n", "done"], opener)
     assert "a new tab is still opening" in texts[1]
+
+
+def test_a_wait_on_a_still_board_is_reported_although_its_clock_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = """<h1>Board</h1><small id=clock></small>
+<script>setInterval(() => clock.textContent = Math.round(performance.now()), 50)</script>"""
+    texts, _, _ = run_script(monkeypatch, ["wait\n", "done"], board)
+    assert "wait   NOTHING HAPPENED: it is your move" in texts[1]
