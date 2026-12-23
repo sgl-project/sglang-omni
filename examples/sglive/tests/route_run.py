@@ -529,16 +529,22 @@ async def run_set(
                     )
                 recording_client.last_reply = None
                 started = time.perf_counter()
-                route = await route_callable(
-                    recording_client,
-                    base_url,
-                    model,
-                    case.text,
-                    list(case.log),
-                    case.screen,
-                    vocabulary,
-                    reasoning,
-                )
+                try:
+                    route = await route_callable(
+                        recording_client,
+                        base_url,
+                        model,
+                        case.text,
+                        list(case.log),
+                        case.screen,
+                        vocabulary,
+                        reasoning,
+                    )
+                except ValueError as error:
+                    if recording_client.last_reply is None or route_fn is not None:
+                        raise
+                    else:
+                        route = {"error": str(error)}
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 latencies_ms.append(elapsed_ms)
                 fallback_look = route.get("action") == "look" and is_fallback_look(

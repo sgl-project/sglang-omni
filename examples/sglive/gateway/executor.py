@@ -128,6 +128,17 @@ NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Rep
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 STYLE = settings.executor_style
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
+# Let the model write down what it reads on a page before it leaves the page; browser mode, line style.
+NOTES = settings.executor_notes and STYLE == "line" and not DESKTOP
+NOTE_LINES = """
+note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
+                     screenshot: once you leave a page, what it said is gone. So before a tab, goto or any other action
+                     that leaves a page, in the same reply, note the exact facts on it (names, numbers, rules) that the
+                     request needs later. Do not note what is already under Notes. A note is one line: put all its facts
+                     on that line, or write several note lines. Write notes above any type or append
+                     line: right after one, a note line is part of its text."""
+# The notes on a dense page and the switch after them do not fit in 300.
+LINE_MAX_TOKENS = 600 if NOTES else 300
 SETTLE_S = 0.4
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 REPEATED_BATCHES = 3
@@ -172,6 +183,7 @@ SYSTEM_PROMPT = (
         shortcuts=SHORTCUTS,
     )
     .format(calls=CALLS_PER_STEP)
+    .replace("\ndone ANSWER", (NOTE_LINES if NOTES else "") + "\ndone ANSWER", 1)
 )
 # After these the screenshot the remaining calls were planned on no longer shows the screen.
 ENDS_STEP = (
@@ -358,7 +370,7 @@ def line_body(model: str, image: LineImages, text: str) -> dict:
     return {
         "model": model,
         "temperature": 0,
-        "max_tokens": 300,
+        "max_tokens": LINE_MAX_TOKENS,
         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for work it has not finished.
         "stop": ["</think>"],
         "chat_template_kwargs": {"enable_thinking": False},
@@ -608,11 +620,14 @@ def no_effect(
         return "NO EFFECT: the screen did not change"
 
 
-def is_command(line: str) -> bool:
+def is_command(line: str, in_text: bool = False) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
     cleaned = line.strip().strip("`").strip()
     kind, _, rest = cleaned.partition(" ")
-    if kind == "drag":
+    if kind == "note":
+        # "note that ..." is ordinary prose, so inside a typed text or a question it stays text.
+        return NOTES and not in_text
+    elif kind == "drag":
         arguments = rest.strip()
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
@@ -882,13 +897,14 @@ def parse_action(line: str) -> dict:
             raise ValueError(f"Missing text for {kind}")
         else:
             return {"action": kind, "text": rest}
-    elif kind in ("goto", "type", "append", "done"):
+    elif kind in ("goto", "type", "append", "note", "done"):
         return {
             "action": kind,
             {
                 "goto": "url",
                 "type": "text",
                 "append": "text",
+                "note": "text",
                 "done": "answer",
             }[kind]: rest,
         }
@@ -1144,6 +1160,10 @@ class Executor:
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     prefill: FramePrefill | None = None
+    # What the model wrote down, each with its page's label; the history shows only its newest lines, every step all of these.
+    notes: list[tuple[str, str]] = field(default_factory=list)
+    # The tab and URL of each page that has a note, or that the model was told it is leaving without one.
+    noted: set[tuple[Page, str]] = field(default_factory=set)
     # The last screenshot was possible only after the page's loading was stopped.
     load_stopped: bool = False
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
@@ -1425,14 +1445,18 @@ class Executor:
                         line, _, pending = pending.partition("\n")
                         fence = line.strip().startswith("```")
                         if question:
-                            if is_command(line) or fence:
+                            if is_command(line, in_text=True) or fence:
                                 message = "\n".join(question).rstrip()
                                 yield self.read_action(message), message.strip()
                                 return
                             else:
                                 question.append(line.rstrip())
                                 continue
-                        if held and not is_command(line) and not (fenced and fence):
+                        if (
+                            held
+                            and not is_command(line, in_text=True)
+                            and not (fenced and fence)
+                        ):
                             held.append(line.rstrip())
                             continue
                         elif held:
@@ -1464,7 +1488,9 @@ class Executor:
             if done is None:
                 raise
         if question:
-            if not is_command(pending) and not pending.strip().startswith("```"):
+            if not is_command(pending, in_text=True) and not pending.strip().startswith(
+                "```"
+            ):
                 question.append(pending)
             else:
                 pass
@@ -1472,7 +1498,7 @@ class Executor:
             yield self.read_action(message), message.strip()
             return
         if held:
-            if not is_command(pending):
+            if not is_command(pending, in_text=True):
                 held.append(pending)
                 pending = ""
             yield self.read_text(held)
@@ -1516,8 +1542,10 @@ class Executor:
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
             for number, entry in enumerate(self.table, 1)
         )
+        notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         return (
-            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Actions already done for what the user now says:\n"
+            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(history[-12:]) or "none")
         )
 
@@ -1542,7 +1570,7 @@ class Executor:
             )
             params = dict(
                 model=self.model,
-                max_tokens=300,
+                max_tokens=LINE_MAX_TOKENS,
                 system=system,
                 messages=[
                     {
@@ -2482,6 +2510,12 @@ class Executor:
                         }
                     )
                     return None
+                # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
+                if NOTES:
+                    # Two pages of one site often share a title, so it only labels the note.
+                    # A link to a section only changes the fragment.
+                    noted_page = (self.page, self.page.url.partition("#")[0])
+                    label = f"tab {self.tabs.index + 1}: {await self.page.title() or self.page.url}"
                 started = time.perf_counter()
                 prefilled = (
                     await self.prefill.claim(
@@ -2634,6 +2668,33 @@ class Executor:
                                     "message": "The model produced an invalid action.",
                                 }
                             )
+                            break
+                        if action["action"] == "note":
+                            self.noted.add(noted_page)
+                            if (label, action["text"]) not in self.notes:
+                                self.notes.append((label, action["text"]))
+                            else:
+                                # Without this line the next prompt could be the same, and so could the reply.
+                                history.append("note   already under Notes")
+                                communication_history_count += 1
+                            results.append("note   saved under Notes")
+                            communication_results += 1
+                            continue
+                        # A goto that opens the request leaves nothing worth a note.
+                        if (
+                            NOTES
+                            and (
+                                action["action"] == "tab"
+                                or (action["action"] == "goto" and step > 0)
+                            )
+                            and noted_page not in self.noted
+                        ):
+                            self.noted.add(noted_page)
+                            history.append(
+                                f"{line}   HELD ONCE: you have no note from this page. Note what the request needs from it, "
+                                "then repeat the action; if it has nothing you need, just repeat the action"
+                            )
+                            results.append(history[-1])
                             break
                         if (
                             step == 0
