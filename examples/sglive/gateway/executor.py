@@ -1927,15 +1927,15 @@ class Executor:
 
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
+        dispatched = 0
+        pattern: list[tuple[int, int, str]] = []
+        click_context = None
+        self.expected_clicks = ()
         history: list[str] = []
         previous_shot = None
         clicked_at = None
         outcome = ""
         guessed = ""
-        dispatched = 0
-        pattern: list[tuple[int, int, str]] = []
-        click_context = None
-        self.expected_clicks = ()
         action_id = 0
         last_screen_action_id = None
         if self.http is not None:
