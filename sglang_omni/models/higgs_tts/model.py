@@ -655,12 +655,12 @@ class HiggsTTSModel(nn.Module):
             param.data.copy_(tensor.to(param.dtype))
             loaded.add(name)
 
-        # note (emre570): the FP8 kernels import CuTe DSL, so they load only on NVIDIA SM120. ROCm gfx1200 also reports major 12. A weight sharing follower never loads a checkpoint, so its layers stay bf16 and the leader must match.
+        # note (emre570): the FP8 kernels import CuTe DSL, so they load only on NVIDIA SM120. ROCm gfx1200 also reports major 12, and SM121 is not measured. A weight sharing follower never loads a checkpoint, so its layers stay bf16 and the leader must match.
         if (
             not self.is_quantized
             and get_weight_share_config() is None
             and current_platform.is_cuda()
-            and torch.cuda.get_device_capability()[0] == 12
+            and torch.cuda.get_device_capability() == (12, 0)
         ):
             from sglang_omni.kernels.fp8_linear import install_fp8_linears
 

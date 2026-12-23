@@ -17,16 +17,19 @@ class Backbone(nn.Module):
 
 
 def loaded_model(
-    monkeypatch: pytest.MonkeyPatch, *, is_quantized: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    is_quantized: bool = False,
+    capability: tuple[int, int] = (12, 0),
 ) -> HiggsTTSModel:
-    """A model with no layers that loads an empty checkpoint on a fake SM120 card."""
+    """A model with no layers that loads an empty checkpoint on a fake card."""
     kernels = types.ModuleType("sglang_omni.kernels.fp8_linear")
     kernels.install_fp8_linears = lambda backbone, *, is_lm_head_used: 1
     monkeypatch.setitem(sys.modules, "sglang_omni.kernels.fp8_linear", kernels)
     monkeypatch.setattr(
         higgs_model, "current_platform", types.SimpleNamespace(is_cuda=lambda: True)
     )
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: (12, 0))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: capability)
 
     model = HiggsTTSModel.__new__(HiggsTTSModel)
     nn.Module.__init__(model)
@@ -55,6 +58,16 @@ def test_weight_sharing_replicas_stay_bf16(
     model = loaded_model(monkeypatch)
     assert not model.is_fp8_installed
     assert model.weight_update_blocked_reason is None
+
+
+@pytest.mark.parametrize("capability", [(9, 0), (10, 0), (12, 1)])
+def test_other_gpus_stay_bf16(
+    monkeypatch: pytest.MonkeyPatch, capability: tuple[int, int]
+) -> None:
+    """SM121 shares the major version 12, but the kernels are measured only on SM120."""
+    monkeypatch.delenv(ENV_WEIGHT_SHARE, raising=False)
+    model = loaded_model(monkeypatch, capability=capability)
+    assert not model.is_fp8_installed
 
 
 def test_a_quantized_model_keeps_its_own_kernels(
