@@ -89,13 +89,15 @@ type taskItem struct {
 	pathChecks map[string]*taskPathCheck
 	// before is the folder as the last turn began, nil when it was not
 	// looked at, and files what that turn changed there (tasks_files.go).
-	noDiff      bool // a completed comparison found no changes for this turn
-	before      *taskFolderScan
-	files       []foldersnap.Change
-	executables map[string]*taskExecutable
-	launching   *taskExecutable
-	undo        taskUndo
-	services    *taskServices
+	noDiff       bool // a completed comparison found no changes for this turn
+	before       *taskFolderScan
+	files        []foldersnap.Change
+	executables  map[string]*taskExecutable
+	launching    *taskExecutable
+	cancelLaunch context.CancelFunc
+	launchDone   chan struct{}
+	undo         taskUndo
+	services     *taskServices
 }
 
 // taskTurn is an earlier turn: what the user said, and the answer.
@@ -556,6 +558,13 @@ func (a *app) closeTasks() {
 	}
 	save := a.savingTasks()
 	var ending sync.WaitGroup
+	for _, item := range a.tasks.items {
+		if item.cancelLaunch != nil {
+			item.cancelLaunch()
+			done := item.launchDone
+			ending.Go(func() { <-done })
+		}
+	}
 	if setup := a.tasks.setup; setup.cancel != nil {
 		setup.cancel()
 		if setup.finished != nil {

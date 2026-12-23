@@ -112,6 +112,7 @@ func (a *app) sendTask() {
 // that failed and one at rest since Ask me first was changed get a
 // conversation first, with the key and the settings of now.
 func (a *app) sayToTask(item *taskItem, words, context string) {
+	a.stopTaskFile(item.id)
 	if a.quitting || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}

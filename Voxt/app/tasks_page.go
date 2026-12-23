@@ -53,6 +53,7 @@ type tasksActions interface {
 	showTaskFolder(id string)
 	showTaskFile(id, path string)
 	openTaskFile(id, path string)
+	stopTaskFile(id string)
 	runTaskFile(id, path string, target *taskExecutable)
 	copyTaskFilePath(id, path string, nameOnly bool)
 	showTaskVersions(id string)

@@ -75,6 +75,7 @@ func (a *app) pruneTasks(now time.Time) bool {
 
 // forgetTask deletes item, which is at rest; the caller saves the list.
 func (a *app) forgetTask(item *taskItem) {
+	a.stopTaskFile(item.id)
 	forget := a.forgetting(item)
 	item.detachRun() // forgetting closes the run before removing its files
 	a.panelDrop(item.id)

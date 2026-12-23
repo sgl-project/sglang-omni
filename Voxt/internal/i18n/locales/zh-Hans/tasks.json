@@ -1,4 +1,9 @@
 {
+  "The task changed this script. It can access files outside the task folder. Stops after 5 minutes.": "任务生成或修改了此脚本。它能访问任务文件夹之外的文件，运行 5 分钟后会自动停止。",
+  "This HTTP connection is not encrypted.": "此 HTTP 连接未加密。",
+  "Program stopped after 5 minutes.": "运行达到 5 分钟，程序已停止。",
+  "Program stopped.": "程序已停止。",
+  "Stop program": "停止程序",
   "Check the email addresses, subject and message before opening your mail app.": "请检查邮件地址、主题和正文后再打开邮件 App。",
   "Could not open your mail app.": "无法打开邮件 App。",
   "Edit draft": "编辑草稿",

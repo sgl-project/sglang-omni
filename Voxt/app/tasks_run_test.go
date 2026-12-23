@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTaskRunFile(t *testing.T) {
@@ -27,6 +29,9 @@ func TestTaskRunFile(t *testing.T) {
 	}
 	result := filepath.Join(dir, "result.txt")
 	click(t, tt, "Run file")
+	if !strings.Contains(target.preview, "printf done") || !has(tt, "printf done") {
+		t.Fatal("no script preview")
+	}
 	click(t, tt, "Cancel")
 	if _, err := os.Stat(result); !os.IsNotExist(err) {
 		t.Fatal("ran before approval")
@@ -49,5 +54,71 @@ func TestTaskRunFile(t *testing.T) {
 	a.runTaskFile(item.id, name, target)
 	if data, err := os.ReadFile(result); err != nil || string(data) != "done" || len(a.toasts) == 0 || !strings.Contains(a.toasts[len(a.toasts)-1], "file changed") {
 		t.Fatalf("replacement: %q %v %v", data, err, a.toasts)
+	}
+}
+
+func TestTaskStopProgram(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	item := &taskItem{id: "local", cancelLaunch: cancel}
+	a := &app{}
+	a.tasks.items = []*taskItem{item}
+	result := make(chan error, 1)
+	go func() {
+		result <- launchTaskExecutable(ctx, filepath.Join(dir, "test.sh"), "#!/bin/sh\ntouch ready\nsleep 30\n")
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("script exited early: %v", err)
+		case <-ctx.Done():
+			t.Fatal("script did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	a.stopTaskFile(item.id)
+	select {
+	case err := <-result:
+		if err == nil || ctx.Err() != context.Canceled {
+			t.Fatal("program was not stopped", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("stop did not end the program")
+	}
+}
+
+func TestTaskBinaryHasNoRunAction(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	item := send(t, a, tt, "create a binary")
+	folder := folderOf(t, a, map[string]string{"tool": "binary"})
+	if err := os.Chmod(filepath.Join(folder, "tool"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	answer(a, item, "Created.")
+	tt = openListedTask(t, a, tt, item)
+	target := item.executables["tool"]
+	if target == nil || target.script != "" || has(tt, "Run file") {
+		t.Fatal("binary should only be revealed in Finder")
+	}
+	a.runTaskFile(item.id, "tool", target)
+	if item.launching != nil || len(a.toasts) != 0 {
+		t.Fatal("attempted to launch a binary")
+	}
+}
+
+func TestTaskRejectUnreviewableScript(t *testing.T) {
+	dir := t.TempDir()
+	for _, data := range []string{"binary", "#!/bin/sh\n\x00", "#!/bin/sh\n" + strings.Repeat("x", 256<<10)} {
+		full := filepath.Join(dir, "tool")
+		if err := os.WriteFile(full, []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if readTaskScript(full) != "" {
+			t.Fatal("unreviewable program was runnable")
+		}
 	}
 }

@@ -78,8 +78,11 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 						ui.Text(c, name).FontSize(12.5).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 						if target != nil && task.launching == target {
 							ui.Text(c, i18n.T("Program running…")).FontSize(11)
+							if ui.Button(c.Key("stop-program"), i18n.T("Stop program")).Clicked() {
+								actions.stopTaskFile(task.ID)
+							}
 						}
-						if target != nil && task.launching == nil && iconButtonSized(c.Key("play"), icons.Play, i18n.T("Run file"), 26, 15).Clicked() {
+						if target != nil && target.script != "" && task.launching == nil && iconButtonSized(c.Key("play"), icons.Play, i18n.T("Run file"), 26, 15).Clicked() {
 							*pending = target
 							*reveal = true
 						}
@@ -99,7 +102,7 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 				row.ContextMenu(func(m *ui.Menu) {
 					if !deleted {
 						if target != nil {
-							if task.launching == nil && m.Item(i18n.T("Run file")).Chosen() {
+							if target.script != "" && task.launching == nil && m.Item(i18n.T("Run file")).Chosen() {
 								*pending = target
 								*reveal = true
 							}
@@ -120,6 +123,8 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 				})
 				if target != nil && *pending == target && task.launching != target {
 					ui.Text(c, i18n.T("Run %s with your account’s permissions?", target.display)).FontSize(13)
+					ui.Text(c, i18n.T("The task changed this script. It can access files outside the task folder. Stops after 5 minutes.")).FontSize(12)
+					ui.Text(c, target.preview).FontSize(12)
 					buttons := ui.Row(c.Key(path)).Gap(8)
 					if *reveal {
 						buttons.ScrollIntoView()
