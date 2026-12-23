@@ -258,6 +258,121 @@ def test_a_native_source_field_wins_and_evidence_does_not_change_it(
     ]
 
 
+def write_with_natives(
+    tmp_path: Path, findings: list[Finding], natives: list[str | None]
+) -> Path:
+    """A saved report whose findings carry these finding_source fields; None leaves one out."""
+    raw = json.loads(make_report(findings).model_dump_json())
+    for item, native in zip(raw["findings"], natives, strict=True):
+        if native is not None:
+            item["finding_source"] = native
+        else:
+            pass
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "findings, natives, expected",
+    [
+        (
+            [audit_pe(), model("DOCS_MATCH_CODE", 5, PORT_CLAIM)],
+            ["model_reviewer", None],
+            [("model_reviewer", "native"), ("model_reviewer", "marker")],
+        ),
+        (
+            [model("DOCS_MATCH_CODE", 5, PORT_CLAIM), audit_pe()],
+            ["model_reviewer", None],
+            [("model_reviewer", "native"), ("unknown", None)],
+        ),
+        (
+            [audit_cc(), audit_pe(), model("DOCS_MATCH_CODE", 5, PORT_CLAIM)],
+            ["deterministic_audit", None, None],
+            [
+                ("deterministic_audit", "native"),
+                ("deterministic_audit", "marker"),
+                ("model_reviewer", "marker"),
+            ],
+        ),
+    ],
+    ids=[
+        "an audit-shaped model finding keeps its field",
+        "after a native model finding the audit's run is over",
+        "a native audit finding continues the audit's run",
+    ],
+)
+def test_only_findings_without_a_native_source_are_placed_by_the_marker(
+    tmp_path: Path,
+    findings: list[Finding],
+    natives: list[str | None],
+    expected: list[tuple[str, str | None]],
+) -> None:
+    """One finding without a source field once sent the whole report to the marker, which relabeled an explicit model finding as the audit's."""
+    case = recover_case_sources("s", write_with_natives(tmp_path, findings, natives))
+
+    assert [(r.finding_source, r.method) for r in case.findings] == expected
+
+
+@pytest.mark.parametrize(
+    "findings, natives, rerun_findings, status, execution",
+    [
+        (
+            [model("DOCS_MATCH_CODE", 5, PORT_CLAIM), audit_pe()],
+            ["model_reviewer", "deterministic_audit"],
+            [audit_pe()],
+            "matched",
+            {"executed_with_findings": 1},
+        ),
+        (
+            [audit_pe(), model("DOCS_MATCH_CODE", 5, PORT_CLAIM)],
+            ["deterministic_audit", "model_reviewer"],
+            [],
+            "differs",
+            {"unconfirmed": 1},
+        ),
+    ],
+    ids=["audit findings after the model's", "the re-run differs"],
+)
+def test_an_audit_rerun_never_overrides_native_sources(
+    tmp_path: Path,
+    findings: list[Finding],
+    natives: list[str],
+    rerun_findings: list[Finding],
+    status: str,
+    execution: dict[str, int],
+) -> None:
+    """The re-run was compared with the leading findings, not those attributed to the audit, and a differing re-run made native model findings unknown."""
+    case = make_case("s")
+    run = tmp_path / "run"
+    write_run(run, [(case, make_report([]))])
+    (run / "s/report.json").write_bytes(
+        write_with_natives(tmp_path, findings, natives).read_bytes()
+    )
+    sources = recover_run_sources(
+        run,
+        ["s"],
+        audit_rerun_for=lambda sample_id: lambda report: AuditRerun(
+            findings=rerun_findings, input_hash_check="matched"
+        ),
+    )
+
+    assert sources.cases[0].audit_rerun == status
+    assert [f.finding_source for f in sources.cases[0].findings] == natives
+    result = score_views(
+        [case],
+        run,
+        THRESHOLDS,
+        LINES_V1,
+        source_records=sources,
+        audit_labels=sample_audit_labels([case]),
+        allow_partial_audit=True,
+    )
+    # The model's finding is scored either way; only the audit's execution depends on the re-run.
+    assert counts(figure(result.figures, "model_only", "held_out")) == (1, 0, 0)
+    assert result.audit_execution == execution
+
+
 def test_an_unrecognized_native_source_is_unknown(tmp_path: Path) -> None:
     raw = json.loads(make_report([audit_pe()]).model_dump_json())
     raw["findings"][0]["source"] = "someone"

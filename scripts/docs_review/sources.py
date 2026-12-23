@@ -10,10 +10,11 @@ Three methods, strongest first:
 
 - native: the finding carries its own source field (a later reviewer may
   add one; this module reads it from the raw JSON, so the reviewer's
-  models need not change first);
+  models need not change first). It is never overridden: when only some
+  findings of a report carry it, only the others are placed by the marker;
 - audit_rerun: audit.py of the same policy version, run again offline on
-  the case's input, reproduces the leading findings field by field and the
-  review input hash matches the report's;
+  the case's input, reproduces the findings attributed to the audit field
+  by field and the review input hash matches the report's;
 - marker: the audit's findings form the leading run of findings marked
   change_relation "introduced" under an audit rule, and the model's
   findings are marked "undetermined".
@@ -44,10 +45,10 @@ from scripts.docs_review.replay import ReplayCase, build_request
 
 FindingSource = Literal["model_reviewer", "deterministic_audit", "unknown"]
 SourceMethod = Literal["native", "audit_rerun", "marker"]
-# matched: the audit prefix is reproduced and the input hash proves the same
-# input; prefix_matched: the prefix is reproduced but the input hash could not
-# be checked or differs (for example because the model settings model gained a
-# field since the run), so the input is not proven to be the same.
+# matched: the findings attributed to the audit are reproduced and the input
+# hash proves the same input; prefix_matched: they are reproduced but the input
+# hash could not be checked or differs (for example because the model settings
+# model gained a field since the run), so the input is not proven to be the same.
 AuditRerunStatus = Literal[
     "not_run", "matched", "prefix_matched", "differs", "not_comparable", "failed"
 ]
@@ -148,23 +149,40 @@ def native_source(raw_finding: dict[str, object]) -> FindingSource | None:
 
 def recover_by_marker(findings: list[Finding]) -> list[FindingSourceRecord]:
     """The leading audit-rule findings marked introduced are the audit's; the rest must be the model's."""
+    return recover_sources(findings, [None] * len(findings))
+
+
+def recover_sources(
+    findings: list[Finding], natives: list[FindingSource | None]
+) -> list[FindingSourceRecord]:
+    """Each finding's own source field, kept as it is, and the marker for the findings without one.
+
+    A native source other than the audit ends the audit's leading run, as a model finding does.
+    """
     records: list[FindingSourceRecord] = []
     in_audit_prefix = True
-    for index, finding in enumerate(findings):
+    for index, (finding, native) in enumerate(zip(findings, natives, strict=True)):
         is_audit_shape = (
             finding.change_relation == AUDIT_MARKER
             and finding.rule_id in AUDIT_RULE_IDS
         )
-        if in_audit_prefix and is_audit_shape:
-            source: FindingSource = "deterministic_audit"
-            reason = ""
+        source: FindingSource
+        method: SourceMethod | None = "marker"
+        reason = ""
+        if native is not None:
+            in_audit_prefix = in_audit_prefix and native == "deterministic_audit"
+            source = native
+            method = None if native == "unknown" else "native"
+            reason = "unrecognized native source" if native == "unknown" else ""
+        elif in_audit_prefix and is_audit_shape:
+            source = "deterministic_audit"
         elif finding.change_relation == MODEL_MARKER:
             in_audit_prefix = False
             source = "model_reviewer"
-            reason = ""
         else:
             in_audit_prefix = False
             source = "unknown"
+            method = None
             reason = (
                 f"change_relation {finding.change_relation!r} under "
                 f"{finding.rule_id} fits neither the audit prefix nor a model finding"
@@ -175,7 +193,7 @@ def recover_by_marker(findings: list[Finding]) -> list[FindingSourceRecord]:
                 finding_id=finding_key(finding),
                 rule_id=finding.rule_id,
                 finding_source=source,
-                method=None if source == "unknown" else "marker",
+                method=method,
                 reason=reason,
             )
         )
@@ -189,10 +207,10 @@ def recover_case_sources(
 ) -> CaseSources:
     """The source of every finding of one saved report.
 
-    audit_rerun, when given, re-runs the audit for this case. If its findings
-    differ from the report's audit prefix, every finding becomes unknown: the
-    marker alone is then not trusted. Only a reproduced prefix with a matching
-    input hash upgrades the method to audit_rerun.
+    audit_rerun, when given, re-runs the audit and compares it with the findings
+    attributed to the audit. If they differ, the marker is not trusted and every
+    finding it placed becomes unknown; a native source stays. Only reproduced
+    findings with a matching input hash upgrade the marker's method to audit_rerun.
     """
     raw: object = json.loads(report_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
@@ -213,20 +231,7 @@ def recover_case_sources(
         report_sha256=report_sha256(report_path),
         policy_version=report.policy_version,
     )
-    if natives and all(value is not None for value in natives):
-        case.findings = [
-            FindingSourceRecord(
-                index=index,
-                finding_id=finding_key(finding),
-                rule_id=finding.rule_id,
-                finding_source=value or "unknown",
-                method=None if value == "unknown" else "native",
-                reason="unrecognized native source" if value == "unknown" else "",
-            )
-            for index, (finding, value) in enumerate(zip(report.findings, natives))
-        ]
-    else:
-        case.findings = recover_by_marker(report.findings)
+    case.findings = recover_sources(report.findings, natives)
     if audit_rerun is None:
         return case
     else:
@@ -237,16 +242,18 @@ def recover_case_sources(
             case.audit_rerun_note = f"{type(error).__name__}: {error}"
             return case
     case.input_hash_version = rerun.input_hash_version
-    audit_count = sum(
-        1 for f in case.findings if f.finding_source == "deterministic_audit"
-    )
+    attributed = [
+        finding
+        for finding, record in zip(report.findings, case.findings, strict=True)
+        if record.finding_source == "deterministic_audit"
+    ]
     case.input_hash_check = rerun.input_hash_check
     case.audit_rerun_note = rerun.reason
     if rerun.findings is None:
         case.audit_rerun = "not_comparable"
     elif [f.model_dump() for f in rerun.findings] == [
-        f.model_dump() for f in report.findings[:audit_count]
-    ] and len(rerun.findings) == audit_count:
+        f.model_dump() for f in attributed
+    ]:
         if rerun.input_hash_check == "matched":
             case.audit_rerun = "matched"
             for record in case.findings:
@@ -259,13 +266,16 @@ def recover_case_sources(
     else:
         case.audit_rerun = "differs"
         case.audit_rerun_note = (
-            f"the re-run audit gave {len(rerun.findings)} findings; the report's "
-            f"prefix has {audit_count} or differs field by field"
+            f"the re-run audit gave {len(rerun.findings)} findings; the report "
+            f"attributes {len(attributed)} to the audit, or they differ field by field"
         )
-        for record in case.findings:
-            record.finding_source = "unknown"
-            record.method = None
-            record.reason = "the audit re-run does not reproduce the report"
+        for record, native in zip(case.findings, natives, strict=True):
+            if native is None:
+                record.finding_source = "unknown"
+                record.method = None
+                record.reason = "the audit re-run does not reproduce the report"
+            else:
+                pass
     return case
 
 
