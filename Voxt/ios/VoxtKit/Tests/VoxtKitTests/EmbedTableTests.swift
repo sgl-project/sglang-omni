@@ -1,3 +1,4 @@
+#if canImport(VoxtLocal)
 import Foundation
 import Testing
 @testable import VoxtLocal
@@ -44,3 +45,4 @@ import Testing
         #expect(LocalInstall.check(at) == "ready")
     }
 }
+#endif
