@@ -1,70 +1,145 @@
-"""Where a dragged list item lands: before or after the item it is dropped on."""
+"""Where a drag ends: past the middle of a list item that another one is dropped on, else where the model aimed."""
+
+import asyncio
 
 import pytest
+from gateway import executor
+from playwright.async_api import Page
 from test_executor_lines import run_script
 
-# The list decides by the middle of each item, as sortable lists and boards do.
-LIST = """<style>body{margin:0}ul{margin:0;padding:0;display:flex;flex-direction:DIRECTION}
-li{list-style:none;width:200px;height:60px;background:#eee}#bin{width:200px;height:60px;margin-top:300px}</style>
-<ul><li>One</li><li>Two</li><li>Three</li><li>Four</li></ul><div id=bin>Bin</div><script>
-const ul=document.querySelector('ul'),across='DIRECTION'==='row';let held=null;
-ul.onpointerdown=e=>{held=e.target;e.preventDefault()};
-document.onpointerup=e=>{if(!held)return;document.title=e.clientX+' '+e.clientY;
-const next=[...ul.children].filter(c=>c!==held).find(c=>{const r=c.getBoundingClientRect();
-return across?e.clientX<r.left+r.width/2:e.clientY<r.top+r.height/2});
-if(ul.contains(e.target))ul.insertBefore(held,next||null);held=null}</script>"""
+# Eight items of 200x60, one or four in a row. The list goes by the middle of the item under the pointer, as sortable
+# lists and boards do. The text selected before the drag has nothing to do with it.
+LIST = """<style>body{margin:0}ul{margin:0;padding:0;display:flex;flex-wrap:wrap;width:WIDTHpx;direction:DIRECTION}
+li{list-style:none;width:200px;height:60px;background:#eee}</style><ul>ITEMS</ul><p>selected</p><script>
+getSelection().selectAllChildren(document.querySelector('p'));let held=null;
+document.onpointerdown=e=>{held=e.target.closest('li');e.preventDefault()};
+document.onpointerup=e=>{const over=e.target.closest('li'),r=over.getBoundingClientRect();
+if(WIDTH===200?e.clientY<r.top+30:(e.clientX<r.left+100)===('DIRECTION'==='ltr'))over.before(held);
+else over.after(held)}</script>""".replace(
+    "ITEMS",
+    "".join(
+        f"<li><svg width=20 height=60><rect width=20 height=60 /></svg>{name}</li>"
+        for name in "ABCDEFGH"
+    ),
+)
 
 
-def middle(item: int, direction: str) -> str:
-    """The middle of an item in the model's coordinates, 0 to 1000 of a 1280x800 page."""
-    x, y = (200 * item + 100, 30) if direction == "row" else (100, 60 * item + 30)
-    return f"{round(x / 1.28)} {round(y / 0.8)}"
+def drag(start_x: float, start_y: float, end_x: float, end_y: float) -> str:
+    """The model's line for a drag between two points of the 1280x800 page."""
+    x, y, u, v = (
+        round(at) for at in (start_x / 1.28, start_y / 0.8, end_x / 1.28, end_y / 0.8)
+    )
+    return f"drag {x} {y} {u} {v} item"
 
 
-@pytest.mark.parametrize("direction", ["column", "row"])
 @pytest.mark.parametrize(
-    ("start", "end", "order"),
+    ("width", "direction", "line", "order"),
     [
-        (3, 0, "Four One Two Three"),
-        (0, 3, "Two Three Four One"),
-        (2, 1, "One Three Two Four"),
-        (0, 1, "Two One Three Four"),
+        pytest.param(200, "ltr", drag(100, 210, 100, 30), "DABCEFGH", id="up"),
+        pytest.param(200, "ltr", drag(100, 30, 100, 210), "BCDAEFGH", id="down"),
+        pytest.param(200, "ltr", drag(10, 210, 100, 30), "DABCEFGH", id="svg-grip"),
+        pytest.param(800, "ltr", drag(700, 30, 102, 30), "DABCEFGH", id="left"),
+        pytest.param(800, "ltr", drag(100, 30, 698, 30), "BCDAEFGH", id="right"),
+        pytest.param(800, "ltr", drag(100, 90, 500, 30), "ABECDFGH", id="row-above"),
+        pytest.param(800, "ltr", drag(700, 30, 300, 90), "ABCEFDGH", id="row-below"),
+        pytest.param(800, "rtl", drag(700, 90, 300, 30), "ABECDFGH", id="rtl"),
     ],
 )
 def test_an_item_takes_the_place_of_the_one_it_is_dropped_on(
-    monkeypatch: pytest.MonkeyPatch, direction: str, start: int, end: int, order: str
+    monkeypatch: pytest.MonkeyPatch, width: int, direction: str, line: str, order: str
 ) -> None:
     async def check(page, *_) -> None:
-        assert (await page.inner_text("ul")).split() == order.split()
+        assert "".join((await page.inner_text("ul")).split()) == order
 
-    drag = f"drag {middle(start, direction)} {middle(end, direction)} item"
-    run_script(
-        monkeypatch, [drag, "done ok"], check, LIST.replace("DIRECTION", direction)
-    )
+    page = LIST.replace("WIDTH", str(width)).replace("DIRECTION", direction)
+    run_script(monkeypatch, [line, "done ok"], check, page)
 
 
-def test_a_drop_elsewhere_lands_where_the_model_aimed(
+ENDED = """<style>*{margin:0;padding:0;box-sizing:border-box}body{font:20px/30px monospace}
+.row{display:flex}.box{width:300px;height:150px;user-select:none}</style><script>ondragover=e=>e.preventDefault();
+onpointerup=ondrop=e=>{document.title=Math.round(e.clientX)+' '+Math.round(e.clientY)}</script>"""
+CARD = "<div draggable=true>card</div>"
+LINES = "<p>one<br>two<br>three<br>four<br>five</p>"
+
+
+@pytest.mark.parametrize(
+    ("content", "start", "end"),
+    [
+        pytest.param(
+            f"<div class=row><div class=box>{CARD}</div><div class=box></div></div>",
+            (100, 15),
+            (450, 75),
+            id="card-into-an-equal-column",
+        ),
+        pytest.param(
+            f"<div class=box draggable=true></div>{CARD * 3}",
+            (100, 165),
+            (100, 75),
+            id="file-onto-a-far-bigger-folder",
+        ),
+        pytest.param(CARD * 4, (100, 15), (100, 64), id="edge-between-two-items"),
+        pytest.param(
+            "<table><tr><td class=box><div style='float:right;width:9px;height:150px;cursor:col-resize'></div></td>"
+            "<td class=box></td></tr></table>",
+            (296, 30),
+            (450, 30),
+            id="resize-handle",
+        ),
+        pytest.param(
+            "<div class=box style='position:absolute'></div>"
+            "<div class=box style='position:absolute;left:400px'></div>",
+            (150, 10),
+            (550, 75),
+            id="window",
+        ),
+        pytest.param(
+            "<svg width=400><rect width=100 height=60 /><rect x=200 width=100 height=60 /></svg>",
+            (50, 30),
+            (252, 30),
+            id="shape-in-a-drawing",
+        ),
+        pytest.param(LINES * 2, (0, 15), (200, 225), id="text-selection"),
+    ],
+)
+def test_any_other_drag_ends_where_the_model_aimed(
+    monkeypatch: pytest.MonkeyPatch,
+    content: str,
+    start: tuple[int, int],
+    end: tuple[int, int],
+) -> None:
+    async def check(page, *_) -> None:
+        ended = [int(at) for at in (await page.title()).split()]
+        assert ended == pytest.approx(end, abs=1)
+
+    run_script(monkeypatch, [drag(*start, *end), "done ok"], check, ENDED + content)
+
+
+def test_a_file_dropped_on_a_folder_beside_it_goes_into_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A tree puts a file before or after a folder where it is dropped on the first or the last quarter of its row."""
+
     async def check(page, *_) -> None:
-        assert [round(float(at)) for at in (await page.title()).split()] == [128, 560]
+        assert 8 < int((await page.title()).split()[1]) < 24
 
-    run_script(
-        monkeypatch,
-        ["drag 78 38 100 700 One onto the bin", "done ok"],
-        check,
-        LIST.replace("DIRECTION", "column"),
-    )
+    rows = "<div draggable=true style='height:32px'>row</div>" * 4
+    run_script(monkeypatch, [drag(100, 112, 100, 16), "done ok"], check, ENDED + rows)
 
 
-def test_a_selection_over_paragraphs_ends_where_the_model_aimed(
+def test_a_page_that_does_not_answer_gets_the_drag_as_aimed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def check(page, *_) -> None:
-        assert await page.evaluate("getSelection().toString()") == "one\n\ntwo"
+    evaluate = Page.evaluate
 
-    text = (
-        "<style>body{margin:0;font:20px/30px monospace}p{margin:0;height:90px}</style>"
-        "<p>one</p><p>two<br>three<br>four</p>"
+    async def unanswered(page: Page, script: str, *arguments):
+        if script == executor.PAST_MIDDLE_JS:
+            await asyncio.sleep(60)
+        return await evaluate(page, script, *arguments)
+
+    async def check(page, *_) -> None:
+        assert await page.title() == "99 16"
+
+    monkeypatch.setattr(Page, "evaluate", unanswered)
+    run_script(
+        monkeypatch, [drag(100, 105, 100, 16), "done ok"], check, ENDED + CARD * 4
     )
-    run_script(monkeypatch, ["drag 0 20 200 131 the words", "done ok"], check, text)
