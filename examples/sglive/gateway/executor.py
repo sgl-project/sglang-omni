@@ -104,7 +104,8 @@ progress TEXT        a short, important update for the user, not routine clicks;
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
-A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
+A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn.
+In a game where a character runs while a key is down, write hold KEY MS (milliseconds, at most 3000): hold ArrowRight 800, or hold ArrowRight+d 800 for two characters at once."""
 DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
 open NAME            open or switch to an application, for example open {editor}
@@ -184,6 +185,7 @@ LOAD_COUNTS = (
 # Note (Jiaxin Deng): with EXECUTOR_PREFILL, the prefill writes its whole reply and a step sending the same request
 # uses it. Only a reply that ended with "stop" counts: the server also sends [DONE] after an error or an abort.
 DRAFT = os.environ.get("EXECUTOR_DRAFT", "0") == "1"
+MAX_HOLD_MS = 3000
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -213,6 +215,7 @@ ENDS_STEP = (
     "enter",
     "scroll",
     "drag",
+    "hold",
     "open_app",
     "wait",
     "done",
@@ -304,6 +307,17 @@ TOOLS = [
         "key",
         f"Press a key or a combination, for example Enter, Escape, ArrowLeft, {SHORTCUTS}",
         {"key": {"type": "string"}},
+    ),
+    tool(
+        "hold",
+        "Keep a key down, or several joined with + (ArrowRight+d), for example to run in a game",
+        {
+            "key": {"type": "string"},
+            "ms": {
+                "type": "integer",
+                "description": f"Milliseconds to hold, at most {MAX_HOLD_MS}",
+            },
+        },
     ),
     tool(
         "select",
@@ -462,7 +476,7 @@ def parse_tool_call(content: str) -> dict:
     if len(numbers) == 2:
         # Qwen sometimes writes the point as one list in x.
         arguments["x"], arguments["y"] = numbers
-    for key in ("x", "y", "to_x", "to_y", "dy", "index"):
+    for key in ("x", "y", "to_x", "to_y", "dy", "index", "ms"):
         if key in arguments:
             arguments[key] = parse_tool_integer(name, key, arguments[key])
     return tool_action(name, arguments)
@@ -630,6 +644,7 @@ LINE_COMMANDS = (
     "scroll",
     "tab",
     "key",
+    "hold",
     "wait",
     "done",
     "ignore",
@@ -644,6 +659,13 @@ DRAG_CONTROL_LINE = re.compile(
 DRAG_COORDINATES_LINE = re.compile(
     r"^(-?\d+)\s+(-?\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+(.*))?$", re.IGNORECASE
 )
+
+# Playwright knows these names only in this case, and the model writes them in lower case too.
+HOLD_NAMES = {
+    name.lower(): name for name in ("Space", "Enter", "Shift", "Control", "Alt", "Tab")
+} | {"ctrl": "Control"}
+HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join([*BROWSER_ARROWS, *HOLD_NAMES])})|\S)"
+HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
 
 
 @dataclass
@@ -760,6 +782,8 @@ def is_command(line: str, in_text: bool = False) -> bool:
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
         )
+    elif kind == "hold":
+        return not DESKTOP and bool(HOLD_LINE.match(rest.strip()))
     else:
         return kind in LINE_COMMANDS
 
@@ -1021,6 +1045,12 @@ def parse_action(line: str) -> dict:
     elif kind == "key":
         # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
         return {"action": "key", "key": re.sub(r"(?<=\w)[.。]$", "", rest)}
+    elif kind == "hold" and (hold_match := HOLD_LINE.match(rest)):
+        return {
+            "action": "hold",
+            "key": hold_match.group(1),
+            "ms": int(hold_match.group(2)),
+        }
     elif kind in ("progress", "question"):
         if kind == "question":
             rest = "\n".join([rest, *lines[1:]]).strip()
@@ -1063,6 +1093,8 @@ ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 
 def presses_focused(action: dict) -> bool:
+    if action["action"] == "hold":
+        return any(map(ACTIVATE_KEY.fullmatch, action["key"].split("+")))
     return action["action"] == "enter" or bool(
         action["action"] in ("key", "press_key")
         and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip(" ") or " ")
@@ -2032,10 +2064,8 @@ class Executor:
             )
         else:
             # Enter or Space presses a focused button; Enter in a text input also submits its form, through its submit button.
-            enter = (
-                "space" not in str(action.get("key", "enter")).lower()
-                and action.get("key") != " "
-            )
+            key = str(action.get("key", "enter")).lower()
+            enter = "enter" in key or "return" in key
             return await self.read_pressed(
                 f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
                 f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
@@ -2352,6 +2382,12 @@ class Executor:
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
             await press_shortcut(self.page, action["key"])
+        elif kind == "hold":
+            keys = [
+                HOLD_NAMES.get(key.lower()) or normalize_shortcut(key, desktop=DESKTOP)
+                for key in action["key"].split("+")
+            ]
+            await self.hold(keys, action["ms"])
         elif kind == "wait":
             await self.wait_still()
         elif kind == "open_app":
@@ -2365,6 +2401,22 @@ class Executor:
             await self.page.bring_to_front()
         else:
             raise ValueError(f"unknown action {kind}")
+
+    async def hold(self, keys: list[str], ms: int) -> None:
+        if not 0 < ms <= MAX_HOLD_MS:
+            raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
+        keyboard, down = self.page.keyboard, []
+        try:
+            for key in keys:
+                down.append(key)
+                await keyboard.down(key)
+            await asyncio.sleep(ms / 1000)
+        finally:
+            # Sent but not waited for on a stop, as a page busy in a script must not hold it up.
+            releases = asyncio.gather(
+                *(keyboard.up(key) for key in down), return_exceptions=True
+            )
+        await asyncio.shield(releases)
 
     async def wait_still(self) -> None:
         """Waits until the screen stops moving (the opponent's turn is over), between 0.5 s and 3 s."""
