@@ -220,6 +220,43 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
     assert "[FAIL]" in captured
 
 
+@pytest.mark.parametrize("error", ["ReadTimeout", "HTTP 503"])
+def test_request_error_preserves_completed_results(
+    error: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failed request used to hide every result from earlier in the run."""
+    first = route_run.RouteCase((), "", "Click the inbox.", "look", {})
+    second = route_run.RouteCase((), "", "Read the subject.", "look", {})
+    third = route_run.RouteCase((), "", "Scroll to the bottom.", "look", {})
+    monkeypatch.setitem(route_run.CASE_SETS, "browser", [first, second, third])
+    request_count = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        if request_count == 1:
+            call = {"function": {"name": "look", "arguments": "{}"}}
+            return httpx.Response(
+                200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+            )
+        elif error == "ReadTimeout":
+            raise httpx.ReadTimeout("", request=request)
+        else:
+            return httpx.Response(503)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+
+    assert route_run.main(["browser", "windows"]) == 1
+    output = capsys.readouterr().out
+    assert "[PASS]" in output and first.text in output
+    assert "[ERROR]" in output and second.text in output and error in output
+    assert "Stopped [browser] after 1/3 cases." in output
+    assert "[FAIL]" not in output
+    assert "Summary [browser]" not in output and "Total:" not in output
+    assert request_count == 2
+
+
 @pytest.mark.parametrize(
     "response_body, should_pass, expected_fallbacks",
     [
