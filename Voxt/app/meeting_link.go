@@ -242,7 +242,7 @@ func (a *app) startMeetingThen(failed func(msg string, err error)) {
 	if a.meetMgr == nil {
 		return
 	}
-	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}
+	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting), Context: a.takeNextMeetingContext()}
 	target, main := a.meetingTranslateTarget()
 	pick := meeting.Mode(a.prefs.Features.Meeting.Mode)
 	if pick == meeting.ModeCaptions {
@@ -252,6 +252,9 @@ func (a *app) startMeetingThen(failed func(msg string, err error)) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		id, err := a.meetMgr.Start(ctx, req)
+		if err == nil {
+			a.post(func() { a.clearNextMeetingContext(req.Context) })
+		}
 		if err == nil && pick == meetingModeTranslate {
 			err = a.meetMgr.SetTranslate(id, target, main)
 		}
@@ -434,12 +437,16 @@ func (a *app) meetingDiscard() {
 		return
 	}
 	id := a.meetSnap.ID
+	repo := a.lib.store.Meetings()
 	a.async(func() {
+		mt, _, _ := repo.Meeting(context.Background(), id) // its context, before the row goes
 		if err := a.meetMgr.Discard(context.Background(), id); err != nil {
 			a.post(func() {
 				a.meetingFailed("discard", i18n.T("Could not discard the meeting: %v", err), err)
 			})
+			return
 		}
+		a.post(func() { a.restoreNextMeetingContext(mt.Context) })
 	})
 }
 

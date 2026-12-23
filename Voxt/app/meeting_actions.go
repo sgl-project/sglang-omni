@@ -33,6 +33,10 @@ type meetingsActions interface {
 	toggleMeetingPlayback(id string)
 	seekMeetingPlayback(id string, startMS int64)
 	renameMeetingSpeakers(id string, names map[string]string)
+	// autosaveNextMeetingContext and autosaveMeetingContext follow the two
+	// context fields: the next meeting's (settings) and the meeting id's.
+	autosaveNextMeetingContext(changed, focused bool)
+	autosaveMeetingContext(id string, changed, focused bool)
 }
 
 type meetingOverlayActions interface {
