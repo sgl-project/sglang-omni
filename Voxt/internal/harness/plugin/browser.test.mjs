@@ -198,3 +198,28 @@ test('ending a turn invalidates pending approvals and late browser launches', as
         end();
     }
 });
+
+test('personal Chrome opens only an approved HTTPS link without requesting activation', async () => {
+    const calls = [];
+    let tool, allow = false;
+    registerBrowser({
+        effect() {},
+        tools: { register(t) { tool = t; } },
+        waterfall: async (_, method, req) => {
+            assert.equal(req.reason, 'voxt-browser-personal');
+            return allow ? 'allowed-once' : 'rejected';
+        },
+    }, x => x, x => x, async () => assert.fail('no automated browser'),
+    async () => findBrowser(async () => true), async (...args) => calls.push(args));
+    const exec = { agent: { session: { header: {} } }, callId: '1', signal: new AbortController().signal };
+    const args = { action: 'open_personal', url: 'https://www.youtube.com/watch?v=abcdefghijk' };
+    await assert.rejects(tool.execute(args, exec), /declined/);
+    allow = true;
+    for (const url of ['file:///tmp/test', 'http://example.org/', 'https://user@example.org/'])
+        await assert.rejects(tool.execute({ ...args, url }, exec));
+    assert.deepEqual(calls, []);
+    assert.match(await tool.execute(args, exec), /No access/);
+    assert.deepEqual(calls[0].slice(0, 2), ['/usr/bin/open', ['-g', '-a', '/Applications/Google Chrome.app', args.url]]);
+    await assert.rejects(tool.execute({ ...args, action: 'read' }, exec), /Open the task browser first/);
+    assert.equal(calls.length, 1);
+});

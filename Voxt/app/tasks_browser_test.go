@@ -71,3 +71,19 @@ func TestTaskSafariBrowser(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskPersonalOpen(t *testing.T) {
+	r := newPanelRig(t)
+	item := r.begin("open YouTube")
+	run := (*r.runs)[0]
+	run.did = nil
+	ask := harness.Ask{ID: "personal", PersonalOpen: true, Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"open_personal","url":"https://www.youtube.com/"}`}}
+	r.change(item, func(s *harness.Snapshot) { s.State, s.Asks = harness.Asking, []harness.Ask{ask} })
+	if !r.has("Open this page in your Chrome profile?") || !r.has("https://www.youtube.com/") || !r.has("signed-in account") {
+		t.Fatal(r.tt.Texts())
+	}
+	click(t, r.tt, "Open in Chrome")
+	if !slices.Equal(run.did, []string{"allow personal"}) {
+		t.Fatal(run.did)
+	}
+}

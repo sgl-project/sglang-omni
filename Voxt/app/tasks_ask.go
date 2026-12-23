@@ -131,6 +131,12 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 			return view
 		}
 		view.describeBrowser(translator, step, args)
+		if ask.PersonalOpen {
+			view.Sentence = translator.T("Open this page in your Chrome profile?")
+			view.Impact = translator.T("Chrome may use your signed-in account and select the new tab. Voxt requests a background launch without reading the page.")
+			view.Confirm = translator.T("Open in Chrome")
+			return view
+		}
 		if ask.SafariOpen {
 			view.SafariOpen = true
 			view.Sentence = translator.T("Open this page in Safari?")

@@ -1,4 +1,7 @@
 {
+  "Open this page in your Chrome profile?": "用个人 Chrome 打开此网页？",
+  "Chrome may use your signed-in account and select the new tab. Voxt requests a background launch without reading the page.": "Voxt 会请求在后台打开，不会读取网页。Chrome 可能使用已登录的账号并选中新标签页。",
+  "Open in Chrome": "用 Chrome 打开",
   "Open %s in the saved Voxt profile?": "使用 Voxt 保存的登录状态打开 %s？",
   "Check the account in the browser. Sign in there if needed. Site data stays on this Mac. Reading and sending still require approval.": "请在浏览器中核对账号，必要时重新登录。网站数据保存在本机。读取和发送邮件仍需单独确认。",
   "Open mailbox": "打开邮箱",

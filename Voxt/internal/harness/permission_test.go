@@ -158,3 +158,22 @@ func TestMissingBrowserNeverAutoOpens(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonalBrowserAlwaysAsks(t *testing.T) {
+	for _, url := range []string{"https://example.org/", "http://example.org/", "https://me@example.org/"} {
+		var out bytes.Buffer
+		p := &process{conn: newConn(&out)}
+		s := New(Config{Computer: true, ID: "main"})
+		s.snap.State = Working
+		s.snap.Words = []string{"Open " + url}
+		s.used("main", "browser", "voxt_browser", `{"action":"open_personal","url":"`+url+`"}`, true)
+		s.askPermission(p, incoming{ID: json.RawMessage("1"), Params: json.RawMessage(`{"sessionId":"main","callId":"browser","toolName":"voxt_browser","reason":"voxt-browser-personal"}`)})
+		if url == "https://example.org/" {
+			if out.Len() != 0 || len(s.snap.Asks) != 1 || !s.snap.Asks[0].PersonalOpen {
+				t.Fatal("missing explicit confirmation")
+			}
+		} else if len(s.snap.Asks) != 0 || out.Len() == 0 {
+			t.Fatal("invalid handoff", url)
+		}
+	}
+}
