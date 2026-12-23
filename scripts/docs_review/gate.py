@@ -15,7 +15,14 @@ from itertools import combinations
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
 
 from scripts.docs_review.replay import Split
 
@@ -94,6 +101,9 @@ class GateConfig(BaseModel):
     thresholds_confirmed_by names who confirmed the thresholds (after an
     independent judge check and an A/A test on the frozen dataset).
     """
+
+    # Written by hand: a misspelled threshold must fail, not silently stay unset.
+    model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal["eval-gate-config/1"] = GATE_CONFIG_SCHEMA
     mode: GateMode = "dry_run"

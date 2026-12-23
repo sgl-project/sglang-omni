@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from scripts.docs_review.gate import (
     GateConfig,
@@ -359,3 +360,50 @@ def test_runs_scored_with_different_protocols_are_refused(tmp_path: Path) -> Non
 
     with pytest.raises(ValueError, match="different protocols"):
         evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+
+
+def test_a_misspelled_gate_setting_is_refused() -> None:
+    # Dropped silently, the threshold would never apply, also under enforce.
+    with pytest.raises(ValidationError, match="minimum_recal_gain"):
+        GateConfig.model_validate({"minimum_recal_gain": 0.05})
+
+
+def test_the_gate_command_takes_the_noise_multiplier_from_one_place(
+    tmp_path: Path,
+) -> None:
+    baseline_pair(tmp_path)
+    write_run(tmp_path / "c", set(range(10)), prompt="b")
+    config = tmp_path / "config.json"
+    # Saved by Notepad or Excel on Windows: UTF-8 with a byte order mark.
+    config.write_text(json.dumps({"noise_multiplier": 2.0}), encoding="utf-8-sig")
+    typo = tmp_path / "typo.json"
+    typo.write_text(json.dumps({"minimum_pair_coverage": 0.9}), encoding="utf-8")
+
+    def gate(name: str, *extra: str) -> int:
+        return main(
+            [
+                "gate",
+                "--baseline-run",
+                str(tmp_path / "a1"),
+                "--baseline-run",
+                str(tmp_path / "a2"),
+                "--candidate-run",
+                str(tmp_path / "c"),
+                "--output-directory",
+                str(tmp_path / name),
+                *extra,
+            ]
+        )
+
+    def multiplier(name: str) -> float:
+        saved = json.loads((tmp_path / name / "gate.json").read_text(encoding="utf-8"))
+        return float(saved["noise_multiplier"])
+
+    assert gate("flag", "--noise-multiplier", "9") == 0
+    assert multiplier("flag") == 9.0
+    assert gate("file", "--config", str(config)) == 0
+    assert multiplier("file") == 2.0
+    # Both at once: the flag would be ignored, so the command refuses instead.
+    assert gate("both", "--config", str(config), "--noise-multiplier", "9") == 1
+    assert not (tmp_path / "both").exists()
+    assert gate("typo", "--config", str(typo)) == 1

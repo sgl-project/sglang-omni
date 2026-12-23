@@ -707,8 +707,10 @@ def add_gate_arguments(gate_parser: argparse.ArgumentParser) -> None:
     gate_parser.add_argument(
         "--noise-multiplier",
         type=float,
-        default=DEFAULT_NOISE_MULTIPLIER,
-        help="Standard deviations of run-to-run noise a change must exceed.",
+        default=None,
+        help="Standard deviations of run-to-run noise a change must exceed "
+        f"(default {DEFAULT_NOISE_MULTIPLIER}); with --config, set noise_multiplier "
+        "in the file instead.",
     )
     gate_parser.add_argument("--output-directory", required=True, type=Path)
     gate_parser.add_argument(
@@ -721,13 +723,24 @@ def add_gate_arguments(gate_parser: argparse.ArgumentParser) -> None:
 
 def run_gate_command(parsed: argparse.Namespace) -> int:
     """A dry run always exits 0; an enforced gate exits 0 on pass and 3 otherwise."""
-    if parsed.config is not None:
+    if parsed.config is not None and parsed.noise_multiplier is not None:
+        raise ValueError(
+            "--noise-multiplier cannot be combined with --config, which would "
+            "ignore it; set noise_multiplier in the configuration file"
+        )
+    elif parsed.config is not None:
         # utf-8-sig: a file saved by Notepad or Excel starts with a byte order mark.
         config = GateConfig.model_validate_json(
             parsed.config.read_text(encoding="utf-8-sig")
         )
     else:
-        config = GateConfig(noise_multiplier=parsed.noise_multiplier)
+        config = GateConfig(
+            noise_multiplier=(
+                parsed.noise_multiplier
+                if parsed.noise_multiplier is not None
+                else DEFAULT_NOISE_MULTIPLIER
+            )
+        )
     report = evaluate_gate(
         config,
         [load_scored_run(directory) for directory in parsed.baseline_run],
