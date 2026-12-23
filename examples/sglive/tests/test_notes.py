@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from gateway import executor
+from test_executor_lines import run_script
 from test_frame_prefill import jpeg
 
 
@@ -18,6 +19,8 @@ def run_replies(
     for title, shade in (("Rules", 0), ("Form", 255)):
         page = AsyncMock()
         page.title.return_value = title
+        page.url = f"http://site/{title}"
+        page.goto.side_effect = lambda url, page=page, **_: setattr(page, "url", url)
         page.screenshot.return_value = jpeg(shade)
         pages.append(page)
     prompts = []
@@ -64,3 +67,37 @@ def test_without_the_switch_a_note_is_prose_and_nothing_is_held():
     runner, prompts = run_replies(["note a\ntab 2\n", "done ok\n"], notes=False)
     assert runner.tabs.index == 1 and not runner.notes
     assert "Notes:" not in prompts[1]
+
+
+def test_typed_line_that_starts_with_note_stays_text(monkeypatch):
+    text = (
+        "Hi Alex,\nnote that tomorrow is a holiday.\nPlease share this with your team."
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.input_value("textarea") == text
+        assert not runner.notes
+
+    monkeypatch.setattr(executor, "NOTES", True)
+    run_script(
+        monkeypatch, [f"type {text}", "done"], check, "<textarea autofocus></textarea>"
+    )
+
+
+def test_note_after_a_click_keeps_no_effect_and_stuck(monkeypatch):
+    async def check(page, runner, answer, texts) -> None:
+        assert len(texts) == 3
+        assert "click 900 900   NO EFFECT" in texts[1]
+        assert events[-1]["status"] == "stuck"
+
+    events: list[dict] = []
+    monkeypatch.setattr(executor, "NOTES", True)
+    replies = ["click 900 900\nnote the page is unchanged\n"] * 6
+    run_script(monkeypatch, replies, check, events=events)
+
+
+def test_pages_with_one_title_are_held_separately():
+    replies = ["note a\ngoto http://site/email\n", "tab 2\n", "tab 2\n", "done ok\n"]
+    runner, prompts = run_replies(replies)
+    assert "HELD ONCE" in prompts[2]
+    assert runner.tabs.index == 1
