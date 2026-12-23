@@ -238,3 +238,46 @@ def test_only_the_whole_expected_round_bypasses_review(
         assert bool(review.proposal) != pass_through
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "first,next_clicks,requested,held",
+    [
+        ("ABAB", "AB", "", "AB"),
+        ("ABABAB", "AB", "", "AB"),
+        ("ABCABC", "ABC", "", "ABC"),
+        ("ABAB", "ABC", "", "AB"),
+        ("ABAB", "B", "", "B"),
+        ("ABAB", "AC", "", ""),
+        ("ABAB", "A", "", ""),
+        ("ABABC", "AB", "", ""),
+        ("ABAB", "AB", "AB", ""),
+        ("ABAB", "ABAB", "ABAB", ""),
+        ("ABAB", "B", "AB", "B"),
+        ("ABAB", "AB", "AC", "AB"),
+        ("ABAABA", "ABA", "ABA", ""),
+        ("ABABABAB", "ABAB", "ABAB", ""),
+    ],
+)
+def test_review_whole_rounds(first, next_clicks, requested, held):
+    points = {"A": (200, 500), "B": (500, 500), "C": (800, 500)}
+
+    async def run():
+        review = executor.ClickReview(
+            b"",
+            [points[key] for key in first],
+            expected=tuple((*points[key], key) for key in requested),
+        )
+
+        async def actions():
+            for key in next_clicks:
+                x, y = points[key]
+                yield {"action": "click", "x": x, "y": y, "element": key}, key
+
+        released = [
+            line async for _, line in review.filter_proposal(actions(), AsyncMock())
+        ]
+        assert released == ([] if held else list(next_clicks))
+        assert review.proposal == [points[key] for key in held]
+
+    asyncio.run(run())

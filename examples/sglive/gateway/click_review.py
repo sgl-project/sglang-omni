@@ -28,6 +28,16 @@ class HasExpectedClicks(Protocol):
     def expected_clicks(self) -> tuple[tuple[int, int, str], ...]: ...
 
 
+def basic_round(batch: list[Point]) -> list[Point]:
+    """Keep the shortest exact multi-target round that tiles the entire reply."""
+    if len(set(batch)) >= 2:
+        for width in range(2, len(batch) // 2 + 1):
+            rounds, remainder = divmod(len(batch), width)
+            if not remainder and batch[:width] * rounds == batch:
+                return batch[:width]
+    return batch
+
+
 def near(point: Point, target: Point) -> bool:
     return max(abs(point[0] - target[0]), abs(point[1] - target[1])) <= CLICK_TOLERANCE
 
@@ -43,6 +53,12 @@ class ClickReview:
         self, stream: LineStream, resolve: Callable[[dict], Awaitable[None]]
     ) -> LineStream:
         """After A B, review A B or B unless explicitly requested. Pass A C through in order."""
+        # An explicit group can itself contain multiple identical rounds.
+        previous = (
+            self.previous[: len(self.expected)]
+            if self.expected
+            else basic_round(self.previous)
+        )
         held = []
         proposed = []
         async with aclosing(stream):
@@ -57,9 +73,15 @@ class ClickReview:
                 if "x" in click and "y" in click:
                     point = (int(click["x"]), int(click["y"]))
                     proposed.append((*point, str(click.get("element", ""))))
-                    suffix = len(held) == 1 and near(point, self.previous[-1])
-                    prefix = near(point, self.previous[len(held) - 1])
-                    if prefix and not suffix and len(held) < len(self.previous):
+                    suffix = len(held) == 1 and near(point, previous[-1])
+                    prefix = near(point, previous[len(held) - 1])
+                    # A requested A B A starts with the same click as its suffix.
+                    requested_prefix = tuple(proposed) == self.expected[: len(held)]
+                    if (
+                        prefix
+                        and len(held) < len(previous)
+                        and (not suffix or requested_prefix)
+                    ):
                         continue
                     elif suffix or prefix:
                         if tuple(proposed) != self.expected:
