@@ -288,7 +288,6 @@ async def route_request(
     session = "\n".join(log) or "(nothing yet)"
     body = {
         "model": model,
-        "temperature": 0,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
         "tools": (
@@ -299,7 +298,7 @@ async def route_request(
         "tool_choice": "auto",
         # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
         # 8 sessions from 0.30-0.72 s to 0.18-0.24 s; otherwise ignored unless --abort-on-priority-when-disabled.
-        "priority": 100,
+        **({} if model.startswith("claude-") else {"temperature": 0, "priority": 100}),
         "messages": [
             {
                 "role": "system",

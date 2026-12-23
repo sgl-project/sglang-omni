@@ -25,7 +25,12 @@ from gateway.bar import (
     Bar,
     BarProcess,
     BarView,
+    CursorMotion,
     Phase,
+    appkit_display_point,
+    cursor_panel_geometry,
+    panel_anchor,
+    panel_origin,
     read_views,
     wave_heights,
 )
@@ -88,7 +93,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
     [
         ([LOOK], Phase.WORKING, "Looking at the screen…"),
         # Coordinates mean nothing to the person watching, the control's name does.
-        ([LOOK, CLICK], Phase.WORKING, "Step 3 · click Send"),
+        ([LOOK, CLICK], Phase.WORKING, "Step 3 · ✓ click Send"),
         (
             [LOOK, CLICK, {"type": "done", "answer": "Mail sent."}],
             Phase.IDLE,
@@ -106,7 +111,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                 },
             ],
             Phase.IDLE,
-            "✓ press_key Enter",
+            "✓ press Enter",
         ),
         (
             [
@@ -117,7 +122,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                 },
             ],
             Phase.CONFIRMING,
-            'Say "confirm" or "cancel": click Send',
+            'click Send · Say "confirm" or "cancel"',
         ),
         (
             [
@@ -130,7 +135,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
         ),
         (
             [LOOK, CLICK, {"type": "stopped", "reason": "voice"}],
-            Phase.IDLE,
+            Phase.STOPPED,
             "■ Stopped (voice)",
         ),
         # Esc pressed for some other reason reaches the gateway as a stop too, with nothing to stop.
@@ -157,7 +162,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
         (
             [LOOK, {"type": "error", "message": "ReadTimeout"}, CLICK],
             Phase.WORKING,
-            "Step 3 · click Send",
+            "Step 3 · ✓ click Send",
         ),
         # A request that follows a screen task which did end in an error is not a step of that task.
         (
@@ -172,13 +177,13 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                 },
             ],
             Phase.IDLE,
-            "✓ press_key Enter",
+            "✓ press Enter",
         ),
         # Words the router ignores while a screen task runs do not stop it, so the bar keeps showing the task.
         (
             [LOOK, CLICK, {"type": "ignored", "text": "嗯"}],
             Phase.WORKING,
-            "Step 3 · click Send",
+            "Step 3 · ✓ click Send",
         ),
         (
             [{"type": "dictation", "on": True}],
@@ -195,7 +200,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                 },
             ],
             Phase.DICTATING,
-            "✓ type_text 三点开会",
+            "✓ type 三点开会",
         ),
         (
             [{"type": "dictation", "on": True}, {"type": "dictation", "on": False}],
@@ -209,6 +214,129 @@ def test_the_status_line_follows_the_agent(
 ) -> None:
     view = last_view(events)
     assert (view.phase, view.status) == (phase, status)
+
+
+def test_current_action_starts_then_reports_an_actual_outcome() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "phase", "phase": "routing"})
+    assert bar.view().status == "Understanding your request…"
+    bar.apply(LOOK)
+    upcoming = {
+        **CLICK,
+        "type": "action_started",
+        "action_id": 1,
+    }
+    preview = bar.apply(upcoming)
+    assert preview.status == "Preparing to click Send"
+    failed = bar.apply(
+        {**upcoming, "type": "action", "status": "failed", "message": "Focus changed"}
+    )
+    assert failed.status == "Failed to click Send · Focus changed"
+    assert failed.phase is Phase.WORKING
+    no_effect = bar.apply(
+        {
+            "type": "action_feedback",
+            "status": "no_effect",
+            "message": "Screen unchanged",
+        }
+    )
+    assert no_effect.status == "No visible change · Screen unchanged"
+    result = bar.apply(
+        {"type": "done", "status": "stuck", "answer": "No visible change"}
+    )
+    assert result.status == "Task stuck · No visible change"
+    assert result.phase is Phase.FAILED
+
+
+def test_fast_task_completion_keeps_the_action_description() -> None:
+    bar = Bar()
+    bar.apply({"type": "task", "text": "open TextEdit", "route": "open_app"})
+    action = {"action": "open_app", "name": "TextEdit"}
+    assert (
+        bar.apply({"type": "action_started", "action": action}).status
+        == "Preparing to open TextEdit"
+    )
+    assert (
+        bar.apply({"type": "action", "action": action, "status": "succeeded"}).status
+        == "✓ open TextEdit"
+    )
+    assert (
+        bar.apply({"type": "done", "status": "completed", "answer": ""}).status
+        == "✓ open TextEdit"
+    )
+
+
+def test_panel_is_interactive_until_the_model_locks_pointer_input() -> None:
+    bar = Bar()
+    assert not bar.view().interactive
+    assert bar.apply({"type": "session_state", "connected": True}).interactive
+    assert bar.apply({"type": "speech_started"}).interactive
+    assert bar.apply({"type": "phase", "phase": "routing"}).interactive
+    bar.apply({"type": "speech_stopped"})
+    assert bar.apply(LOOK).interactive
+    assert bar.apply({"type": "confirm_request", "action": CLICK["action"]}).interactive
+    locked = bar.apply({"type": "pointer_lock", "id": 3})
+    assert locked.pointer_ack_id == 3 and not locked.interactive
+    assert not bar.apply(CLICK).interactive
+    paused = bar.apply({"type": "stopped", "reason": "key"})
+    assert not paused.interactive and paused.phase is Phase.STOPPED
+    assert not bar.apply({"type": "pointer_unlock", "id": 2}).interactive
+    assert bar.apply({"type": "pointer_unlock", "id": 3}).interactive
+
+
+def test_bar_read_views_does_not_drop_repeated_pointer_lock_acknowledgements() -> None:
+    events = [
+        {"type": "session_state", "connected": True},
+        {"type": "pointer_lock", "id": 5},
+        {"type": "pointer_lock", "id": 5},
+        {"type": "pointer_lock", "id": 6},
+        {"type": "pointer_unlock", "id": 5},
+        {"type": "pointer_unlock", "id": 6},
+    ]
+    stream = io.BytesIO("".join(json.dumps(event) + "\n" for event in events).encode())
+    views: queue.Queue[BarView | None] = queue.Queue()
+    read_views(stream, views)
+    output = [views.get_nowait() for _ in range(views.qsize())]
+    acknowledgements = [
+        view for view in output if view and view.pointer_ack_id is not None
+    ]
+    assert [view.pointer_ack_id for view in acknowledgements] == [5, 5, 6]
+    assert all(not view.interactive for view in acknowledgements)
+    assert output[-2].interactive and output[-2].pointer_lock_id is None
+    assert output[-1] is None
+
+
+def test_microphone_status_changes_only_with_session_and_mic_events() -> None:
+    bar = Bar(chinese=True)
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "mic_state", "active": False, "pending": True})
+    assert bar.view().mic_pending and not bar.view().mic_active
+    bar.apply({"type": "speech_started"})
+    assert not bar.view().mic_active
+    granted = bar.apply({"type": "mic_state", "active": True})
+    assert granted.mic_active and not granted.mic_pending
+    refused = bar.apply(
+        {"type": "mic_state", "active": False, "message": "麦克风授权失败"}
+    )
+    assert refused.mic_message == "麦克风授权失败" and not refused.mic_active
+    seen = bar.apply({"type": "action_started", "action": CLICK["action"]})
+    assert seen.status == "准备 点击 Send"
+    ended = bar.apply({"type": "session_state", "connected": False})
+    assert not ended.connected and not ended.mic_active and not ended.mic_pending
+    assert ended.mic_message == "" and not ended.interactive
+    assert not bar.apply({"type": "mic_state", "active": True}).mic_active
+
+
+def test_dragged_panel_position_survives_changes_in_display_size_and_origin() -> None:
+    source = (0, 0, 1440, 900)
+    target = (-1920, -180, 1920, 1080)
+    size = (560, 112)
+    anchor = panel_anchor((440, 394), size, source)
+    assert anchor == (0.5, 0.5)
+    assert panel_origin(anchor, size, source) == (440, 394)
+    assert panel_origin(anchor, size, target) == (-1240, 304)
+    assert panel_anchor((-9999, 9999), size, target) == (0, 1)
 
 
 def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
@@ -504,3 +632,156 @@ def test_the_end_of_speech_is_announced() -> None:
         return [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
 
     assert asyncio.run(run()) == ["speech_started", "speech_stopped"]
+
+
+def test_noise_during_confirmation_does_not_erase_prompt() -> None:
+    bar = Bar(chinese=True)
+    prompt = bar.apply({"type": "confirm_request", "action": CLICK["action"]})
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
+    assert (
+        bar.apply({"type": "ignored", "text": "", "reason": "no_speech"}).status
+        == prompt.status
+    )
+    assert bar.view().phase is Phase.CONFIRMING
+
+
+def test_agent_pointer_is_seeded_once_and_kept_through_task_states() -> None:
+    bar = Bar()
+    assert bar.view().cursor_point is None
+    bar.apply({"type": "session_state", "connected": True, "desktop_point": [110, 230]})
+    assert bar.view().cursor_point == (110, 230)
+    bar.apply({"type": "session_state", "connected": True, "desktop_point": [900, 300]})
+    assert bar.view().cursor_point == (110, 230)
+    for event in (
+        LOOK,
+        {
+            "type": "action_started",
+            "action": CLICK["action"],
+            "desktop_point": [512, 300],
+        },
+        {"type": "phase", "phase": "verifying"},
+        {"type": "speech_started"},
+        {"type": "speech_stopped"},
+        {
+            "type": "action",
+            "step": 3,
+            "action": {"action": "type_text", "text": "Hello"},
+        },
+        {"type": "stopped", "reason": "voice"},
+        {"type": "done", "answer": "Done"},
+    ):
+        assert bar.apply(event).cursor_point == (110, 230)
+    assert bar.apply({"type": "session_state", "connected": False}).cursor_point is None
+    assert bar.apply(
+        {"type": "session_state", "connected": True, "desktop_point": [60, 80]}
+    ).cursor_point == (60, 80)
+
+
+def test_agent_pointer_only_shows_successful_click_feedback() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True, "desktop_point": [110, 230]})
+    event = {**CLICK, "desktop_point": [512, 300]}
+    assert bar.apply({**event, "type": "action_started"}).cursor_point == (110, 230)
+    assert bar.apply({**event, "status": "failed"}).pointer_press_count == 0
+    assert bar.apply(event).pointer_press_count == 1
+    assert bar.view().pointer_press_count == 0
+    assert (
+        bar.apply(
+            {**event, "action": {"action": "double_click", "x": 1, "y": 2}}
+        ).pointer_press_count
+        == 2
+    )
+
+
+def test_cursor_moves_on_supported_successful_action_result() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True, "desktop_point": [110, 230]})
+    for action in ("click", "double_click", "scroll"):
+        point = (512, 300) if action != "scroll" else (800, 400)
+        event = {
+            **CLICK,
+            "action": {**CLICK["action"], "action": action},
+            "desktop_point": point,
+            "status": "succeeded",
+        }
+        view = bar.apply(event)
+        assert view.cursor_point == point
+        assert (
+            view.pointer_press_count
+            == {"click": 1, "double_click": 2, "scroll": 0}[action]
+        )
+    failed = bar.apply({**CLICK, "desktop_point": [2, 3], "status": "failed"})
+    assert failed.cursor_point == (800, 400)
+    malformed = bar.apply({**CLICK, "desktop_point": [float("inf"), 3]})
+    assert malformed.cursor_point == (800, 400)
+
+
+def test_reading_keeps_each_press_event_and_does_not_replay_it_on_status_change() -> (
+    None
+):
+    events = [
+        {"type": "session_state", "connected": True, "desktop_point": [12, 34]},
+        {**CLICK, "desktop_point": [50, 80]},
+        {**CLICK, "desktop_point": [50, 80]},
+        {"type": "phase", "phase": "observing"},
+    ]
+    stream = io.BytesIO("".join(json.dumps(event) + "\n" for event in events).encode())
+    views: queue.Queue[BarView | None] = queue.Queue()
+    read_views(stream, views)
+    output = [views.get_nowait() for _ in range(views.qsize())]
+    assert [
+        view.pointer_press_count for view in output if view and view.pointer_press_count
+    ] == [1, 1]
+    assert output[-2].cursor_point == (50, 80)
+
+
+@pytest.mark.parametrize("distance,duration", [(1, 0.07), (450, 0.1), (3000, 0.22)])
+def test_cursor_motion_is_bounded_and_arrives_at_the_real_target(
+    distance: float, duration: float
+) -> None:
+    motion = CursorMotion(
+        start_point=(0, 10), target_point=(distance, 10), started_at_seconds=1.0
+    )
+    assert motion.duration_seconds == pytest.approx(duration)
+    assert motion.sample(1.0) == ((0, 10), False)
+    midpoint, arrived = motion.sample(1 + duration / 2)
+    assert midpoint == pytest.approx((distance / 2, 10))
+    assert not arrived
+    assert motion.sample(1.0 + duration) == ((distance, 10), True)
+
+
+def test_stationary_cursor_is_already_at_the_target() -> None:
+    motion = CursorMotion(
+        start_point=(4, 5), target_point=(4, 5), started_at_seconds=1.0
+    )
+    assert motion.sample(1.0) == ((4, 5), True)
+
+
+def test_cursor_tip_uses_display_local_coordinates_and_stays_exact_at_edges() -> None:
+    quartz = (-1920, -180, 1920, 1080)
+    appkit = (-1920, 0, 1920, 1080)
+    point = appkit_display_point((-100, 800), quartz, appkit)
+    assert point == (-100, 100)
+    assert appkit_display_point((0, 800), quartz, appkit) is None
+    for target in ((-1920, 1080), (-1, 1), point):
+        origin, tip = cursor_panel_geometry(target, appkit, 44)
+        assert origin[0] >= appkit[0] and origin[0] + 44 <= 0
+        assert origin[1] >= appkit[1] and origin[1] + 44 <= 1080
+        assert (origin[0] + tip[0], origin[1] + tip[1]) == target
+
+
+def test_drag_updates_agent_cursor_to_actual_end_point_only_after_execution() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True, "desktop_point": [110, 230]})
+    event = {
+        "type": "action",
+        "step": 0,
+        "action": {"action": "drag"},
+        "desktop_point": [300, 400],
+        "desktop_end_point": [700, 800],
+    }
+    assert bar.apply({**event, "type": "action_started"}).cursor_point == (110, 230)
+    assert bar.apply({**event, "status": "failed"}).cursor_point == (110, 230)
+    assert bar.apply({**event, "status": "succeeded"}).cursor_point == (700, 800)
