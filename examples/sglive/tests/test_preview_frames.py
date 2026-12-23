@@ -1,6 +1,7 @@
 """Preview subscriptions on the gateway WebSocket."""
 
 import asyncio
+import base64
 import json
 import os
 import unittest
@@ -94,6 +95,44 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             self.socket.send_text.assert_not_awaited()
 
         await self.connect(messages())
+
+    async def test_tab_switch_while_reading_titles_drops_the_old_frame(self) -> None:
+        """Two tabs can share a URL while showing different content."""
+        other = AsyncMock(url=self.page.url)
+        other.title.return_value = "Draft"
+        other.screenshot.return_value = b"draft"
+        self.gateway.tabs.pages.append(other)
+        self.gateway.clients.add(self.socket)
+
+        async def switch_tab() -> str:
+            self.gateway.tabs.index = 1
+            return "Mail"
+
+        self.page.title.side_effect = switch_tab
+        await self.tick(2)
+        self.socket.send_text.assert_awaited_once()
+        frame = json.loads(self.socket.send_text.await_args.args[0])
+        self.assertEqual(frame["active"], 1)
+        self.assertEqual(frame["tabs"], ["Mail", "Draft"])
+        self.assertEqual(base64.b64decode(frame["jpeg"]), b"draft")
+
+    async def test_navigation_during_capture_skips_the_stale_front_frame(self) -> None:
+        """A stale screenshot must not delay the next image sent to the front."""
+        self.gateway.clients.add(self.socket)
+        self.gateway.without_frames.add(self.socket)
+        self.gateway.front = AsyncMock()
+
+        async def navigate(*, type: str, quality: int, timeout: int) -> bytes:
+            self.page.url = "https://example.org/inbox"
+            self.page.screenshot.side_effect = None
+            return b"stale"
+
+        self.page.screenshot.side_effect = navigate
+        with patch.object(server, "time", Mock(monotonic=Mock(return_value=100))):
+            await self.tick(2)
+        self.gateway.front.send.assert_awaited_once()
+        frame = json.loads(self.gateway.front.send.await_args.args[0])
+        self.assertEqual(base64.b64decode(frame["image"]), b"image")
 
     async def test_only_boolean_preferences_change_the_subscription(self) -> None:
         async def messages():
