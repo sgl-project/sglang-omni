@@ -11,6 +11,8 @@ from typing import Literal
 import torch
 from sglang.srt.utils import async_d2h
 from torch.nn import functional as F
+from torchaudio.compliance.kaldi import get_mel_banks
+from whisper.audio import mel_filters
 
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph, batch_capture
@@ -133,6 +135,7 @@ def campplus(
     )
     valid = valid[::2]
     count = valid.sum().float()
+    # note (XXXXRT): a partial last segment averages its own frames. ONNX Runtime before 1.29.0 divides it by the full window.
     segment_counts = valid.view(-1, SEGMENT_FRAMES).sum(-1).clamp_min(1).float()
     for group, layers in enumerate((12, 24, 16), 1):
         for i in range(1, layers + 1):
@@ -263,14 +266,10 @@ class TorchReferenceEncoder:
         backend = current_platform.get_device_graph_backend(device)
         assert backend is not None
         if kind == "speaker":
-            from torchaudio.compliance.kaldi import get_mel_banks
-
             banks, _ = get_mel_banks(80, 512, 16000, 20.0, 0.0, 100.0, -500.0, 1.0)
             self.filters = F.pad(banks, (0, 1)).to(device)
             self.window = torch.hann_window(WINDOW, periodic=False).pow(0.85).to(device)
         else:
-            from whisper.audio import mel_filters
-
             self.filters = mel_filters(device, 128)
             self.window = torch.hann_window(WINDOW).to(device)
         self.graphs: dict[int, ReferenceGraph] = {}
