@@ -85,14 +85,63 @@ import VoxtBridge
         let zh = try Self.table("zh-Hans")
         #expect(zh["Transcribe"] == "转录" && zh["Translate"] == "翻译" && zh["Rewrite"] == "改写")
         #expect(zh["Dictionary"] == "词典" && zh["Language models"] == "语言模型" && zh["Speech models"] == "语音识别模型")
-        for value in zh.values {
+        #expect(zh["Providers"] == "模型提供方")
+        let allowedYu = try NSRegularExpression(pattern: #"与(?:默认|这台|现有|桌面端|词条|主|此|之|其他|它|该)"#)
+        for (key, value) in zh {
             #expect(!value.contains("语音模型"), "speech models are 语音识别模型: \(value)")
+            #expect(!value.contains("服务商"), "providers should use neutral 模型提供方/提供方, not 服务商: \(value)")
+            #expect(!value.contains("提供商"), "providers should use neutral 模型提供方/提供方, not 提供商: \(value)")
+            #expect(!value.contains("供应商"), "providers should use neutral 模型提供方/提供方, not 供应商: \(value)")
+            #expect(!value.contains("纪要"), "use canonical 总结 instead of 纪要 (\(key)): \(value)")
+            #expect(!value.contains("转写"), "use canonical 转录 instead of 转写 (\(key)): \(value)")
+            #expect(value.range(of: #"不是.{1,24}而是|并非.{1,24}而是|不仅.{1,24}而且"#, options: .regularExpression) == nil, "avoid AI-slop phrasing (\(key)): \(value)")
+            let yuRange = NSRange(value.startIndex..., in: value)
+            if value.contains("与") && allowedYu.firstMatch(in: value, range: yuRange) == nil {
+                Issue.record("Prefer 和 or 、 instead of 与 (\(key)): \(value)")
+            }
+            #expect(!value.contains("置顶与最近"), "do not advertise nonexistent pin feature: \(value)")
+        }
+        let en = try Self.table("en")
+        for value in en.values {
+            #expect(value != "Pinned & recent", "do not advertise nonexistent pin feature")
         }
         for (module, _) in Self.modules {
+            for locale in AppLocalization.supported {
+                for (key, value) in try Self.table(locale, in: module) {
+                    #expect(!value.contains("·"), "avoid middle-dot AI slop in \(module.lastPathComponent)/\(locale) (\(key)): \(value)")
+                }
+            }
             for (key, value) in try Self.table("zh-Hans", in: module) {
                 #expect(!value.contains("输"), "avoid '输' in Chinese copy (\(key)): \(value)")
+                #expect(!value.contains("纪要"), "use 总结 instead of 纪要 (\(key)): \(value)")
+                #expect(!value.contains("转写"), "use 转录 instead of 转写 (\(key)): \(value)")
             }
         }
+
+        // Scan Swift sources (including LiveActivity) for stray middle dots.
+        let iosRoot = Self.ui.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let dotRoots = [
+            Self.sources("VoxtUI"),
+            Self.sources("VoxtDesign"),
+            Self.sources("VoxtKit"),
+            Self.sources("VoxtKeyboard"),
+            iosRoot.appendingPathComponent("App/LiveActivity"),
+        ]
+        var dotViolations: [String] = []
+        for root in dotRoots {
+            guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { continue }
+            for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+                let lines = try String(contentsOf: fileURL, encoding: .utf8).components(separatedBy: .newlines)
+                for (idx, line) in lines.enumerated() {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("//") || trimmed.hasPrefix("///") || trimmed.hasPrefix("/*") || trimmed.hasPrefix("*") { continue }
+                    if line.contains("·") {
+                        dotViolations.append("\(fileURL.lastPathComponent):\(idx + 1): \(trimmed)")
+                    }
+                }
+            }
+        }
+        #expect(dotViolations.isEmpty, "Middle dots found in Swift sources:\n\(dotViolations.joined(separator: "\n"))")
     }
 
     @Test func appLocalizationMatchesAndResolvesLanguages() {

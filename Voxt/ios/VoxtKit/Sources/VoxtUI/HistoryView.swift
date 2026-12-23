@@ -1,5 +1,7 @@
 import AVFoundation
+import KotoSessionKit
 import SwiftUI
+import VoxtBridge
 import VoxtDesign
 import VoxtKit
 
@@ -25,16 +27,17 @@ struct HistoryView: View {
     @ObservedObject var model: AppModel
     @State private var isSelecting = false
     @State private var selectedIDs: Set<UUID> = []
+    @State private var selectedArtifactIDs: Set<UUID> = []
     @State private var selectedUnsentIDs: Set<UUID> = []
     @State private var confirmDeleteSelected = false
     @State private var confirmClearStep1 = false
     @State private var confirmClearStep2 = false
     @State private var showExportSheet = false
+    @State private var showInsightsSheet = false
     @State private var search = ""
     @State private var filter: Feature?
-    @State private var batchTask: Task<Void, Never>?
-    @State private var batchStatusText: String?
-    @State private var feedbackNotice: String?
+    @State private var summariesOnly = false
+    @State private var createdArtifact: HistoryArtifact? = nil
     @AppStorage("voxt.history.showTimings") private var showTimings = false
     @Environment(\.voxtTheme) private var theme
 
@@ -42,7 +45,12 @@ struct HistoryView: View {
         model.historyPageEntries
     }
 
+    private var filteredSummaries: [HistoryArtifact] {
+        model.summaryPageEntries
+    }
+
     private var filteredUnsent: [Take] {
+        if summariesOnly { return [] }
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return model.unsent.filter { take in
             if let filter, take.feature != filter { return false }
@@ -56,16 +64,22 @@ struct HistoryView: View {
         filteredHistory.filter { selectedIDs.contains($0.id) }
     }
 
+    private var selectedArtifacts: [HistoryArtifact] {
+        filteredSummaries.filter { selectedArtifactIDs.contains($0.id) }
+    }
+
     private var selectedUnsentTakes: [Take] {
         filteredUnsent.filter { selectedUnsentIDs.contains($0.id) }
     }
 
     private var totalSelectedCount: Int {
-        selectedEntries.count + selectedUnsentTakes.count
+        summariesOnly
+            ? selectedArtifacts.count
+            : (selectedEntries.count + selectedUnsentTakes.count)
     }
 
     private var hasAnyItems: Bool {
-        model.historyTotalCount > 0 || !model.unsent.isEmpty
+        model.historyTotalCount > 0 || model.summaryTotalCount > 0 || !model.unsent.isEmpty
     }
 
     private var totalItemCount: Int {
@@ -73,11 +87,16 @@ struct HistoryView: View {
     }
 
     private var selectedAudioCount: Int {
-        selectedEntries.filter { model.hasAudio(for: $0) }.count
-            + selectedUnsentTakes.filter { model.hasAudio(for: $0) }.count
+        summariesOnly
+            ? 0
+            : (selectedEntries.filter { model.hasAudio(for: $0) }.count
+                + selectedUnsentTakes.filter { model.hasAudio(for: $0) }.count)
     }
 
     private var allFilteredSelected: Bool {
+        if summariesOnly {
+            return !filteredSummaries.isEmpty && filteredSummaries.allSatisfy { selectedArtifactIDs.contains($0.id) }
+        }
         let totalFiltered = filteredHistory.count + filteredUnsent.count
         return totalFiltered > 0
             && filteredHistory.allSatisfy { selectedIDs.contains($0.id) }
@@ -85,36 +104,17 @@ struct HistoryView: View {
     }
 
     private var isBatchRunning: Bool {
-        batchTask != nil
+        model.activeHistoryBatchJob != nil
     }
 
     var body: some View {
         Group {
-            if model.historyTotalCount == 0 && model.unsent.isEmpty {
+            if !hasAnyItems {
                 VoxtEmptyState(symbol: "clock", title: L("Your transcripts appear here."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
             } else {
                 List {
-                    if HistoryInsightsVisibility.shouldShow(
-                        totalSessions: model.voiceInsights.totalSessions,
-                        isSelecting: isSelecting,
-                        searchQuery: search,
-                        activeFilter: filter
-                    ) {
-                        Section {
-                            VoiceInsightsCard(
-                                entries: model.recentHistory,
-                                language: model.settings.general.language,
-                                insights: model.voiceInsights,
-                                compact: true
-                            )
-                            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                        }
-                    }
-
                     if !filteredUnsent.isEmpty {
                         Section {
                             ForEach(filteredUnsent) { take in
@@ -147,6 +147,7 @@ struct HistoryView: View {
                                     .deleteDisabled(model.retryingID == take.id)
                                     .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                         Button {
+                                            VoxtHaptics.lightImpact()
                                             Task { await model.retry(take) }
                                         } label: {
                                             Label(L("Retry"), systemImage: "arrow.clockwise")
@@ -168,7 +169,74 @@ struct HistoryView: View {
                         }
                     }
 
-                    if filteredHistory.isEmpty && model.historyTotalCount > 0 {
+                    if summariesOnly {
+                        if filteredSummaries.isEmpty {
+                            Section {
+                                VoxtEmptyState(symbol: "doc.text.magnifyingglass", title: search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("No summaries yet.") : L("No matching history."))
+                                    .listRowBackground(Color.clear)
+                            }
+                        } else {
+                            Section {
+                                ForEach(Array(filteredSummaries.enumerated()), id: \.element.id) { index, artifact in
+                                    Group {
+                                        if isSelecting {
+                                            Button {
+                                                toggleArtifactSelection(artifact.id)
+                                            } label: {
+                                                HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
+                                                    Image(systemName: selectedArtifactIDs.contains(artifact.id) ? "checkmark.circle.fill" : "circle")
+                                                        .font(.system(size: 20, weight: .medium))
+                                                        .foregroundStyle(
+                                                            selectedArtifactIDs.contains(artifact.id)
+                                                                ? theme.colors.ink.color
+                                                                : theme.colors.textMuted.color
+                                                        )
+                                                        .padding(.top, 2)
+
+                                                    summaryRowContent(artifact)
+                                                }
+                                                .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(isBatchRunning)
+                                        } else {
+                                            NavigationLink {
+                                                SummaryDetailView(model: model, artifact: artifact)
+                                            } label: {
+                                                summaryRowContent(artifact)
+                                            }
+                                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                                Button(role: .destructive) {
+                                                    VoxtHaptics.lightImpact()
+                                                    model.deleteArtifacts([artifact.id])
+                                                } label: {
+                                                    Label(L("Delete"), systemImage: "trash")
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .onAppear {
+                                        if model.hasMoreSummaries && index >= filteredSummaries.count - 5 {
+                                            model.loadMoreSummaries()
+                                        }
+                                    }
+                                }
+
+                                if model.hasMoreSummaries {
+                                    HStack {
+                                        Spacer()
+                                        ProgressView()
+                                            .tint(theme.colors.textMuted.color)
+                                        Spacer()
+                                    }
+                                    .listRowBackground(Color.clear)
+                                    .onAppear {
+                                        model.loadMoreSummaries()
+                                    }
+                                }
+                            }
+                        }
+                    } else if filteredHistory.isEmpty && model.historyTotalCount > 0 {
                         Section {
                             VoxtEmptyState(symbol: "magnifyingglass", title: L("No matching history."))
                                 .listRowBackground(Color.clear)
@@ -203,6 +271,14 @@ struct HistoryView: View {
                                         } label: {
                                             historyRowContent(entry)
                                         }
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                            Button(role: .destructive) {
+                                                VoxtHaptics.lightImpact()
+                                                model.deleteHistory([entry.id])
+                                            } label: {
+                                                Label(L("Delete"), systemImage: "trash")
+                                            }
+                                        }
                                     }
                                 }
                                 .onAppear {
@@ -210,12 +286,6 @@ struct HistoryView: View {
                                         model.loadMoreHistory()
                                     }
                                 }
-                            }
-                            .onDelete { offsets in
-                                guard !isSelecting else { return }
-                                let current = filteredHistory
-                                let ids = Set(offsets.compactMap { current.indices.contains($0) ? current[$0].id : nil })
-                                if !ids.isEmpty { model.deleteHistory(ids) }
                             }
 
                             if model.hasMoreHistory {
@@ -235,18 +305,66 @@ struct HistoryView: View {
                 }
                 .voxtGroupedSurface()
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if hasAnyItems {
-                        filterBar
-                            .padding(.horizontal, VoxtSpacing.sp4)
-                            .padding(.vertical, VoxtSpacing.sp2)
-                            .background(theme.colors.groupedCanvas.color)
+                    VStack(spacing: VoxtSpacing.sp2) {
+                        if hasAnyItems {
+                            filterBar
+                        }
+                        if let job = model.activeHistoryBatchJob {
+                            VoxtCard(surface: .elevated, padding: VoxtSpacing.sp3) {
+                                HStack(spacing: VoxtSpacing.sp3) {
+                                    ProgressView()
+                                        .tint(theme.colors.ink.color)
+                                        .controlSize(.small)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(job.title)
+                                            .voxtText(.callout)
+                                            .fontWeight(.semibold)
+                                            .foregroundStyle(theme.colors.textPrimary.color)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Text(L("Continues in background if you switch tabs"))
+                                            .voxtText(.caption)
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer(minLength: VoxtSpacing.sp2)
+                                    Button(L("Cancel")) {
+                                        model.cancelHistoryBatchJob()
+                                    }
+                                    .buttonStyle(.voxt(.secondary, size: .compact))
+                                    .accessibilityIdentifier("history.batch.cancel")
+                                }
+                            }
+                            .accessibilityIdentifier("history.batch.running")
+                        } else if let notice = model.historyFeedbackNotice {
+                            HStack(alignment: .top, spacing: VoxtSpacing.sp2) {
+                                VoxtNotice(tone: notice.tone, message: notice.message, detail: notice.detail)
+                                Button {
+                                    model.dismissHistoryFeedbackNotice()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                        .frame(width: 28, height: 28)
+                                        .background(Circle().fill(theme.colors.control.color))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(L("Dismiss"))
+                                .accessibilityIdentifier("history.notice.dismiss")
+                            }
+                        }
                     }
+                    .padding(.horizontal, VoxtSpacing.sp4)
+                    .padding(.vertical, VoxtSpacing.sp2)
+                    .background(theme.colors.groupedCanvas.color)
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if isSelecting {
                         selectionActionBar
                     }
                 }
+                #if os(iOS)
+                .toolbar(isSelecting ? .hidden : .visible, for: .tabBar)
+                #endif
             }
         }
         .searchable(text: $search, prompt: L("Search history"))
@@ -257,7 +375,13 @@ struct HistoryView: View {
                     ToolbarItem(placement: Self.leadingPlacement) {
                         Button(allFilteredSelected ? L("Deselect all") : L("Select all")) {
                             VoxtHaptics.selection()
-                            if allFilteredSelected {
+                            if summariesOnly {
+                                if allFilteredSelected {
+                                    selectedArtifactIDs.removeAll()
+                                } else {
+                                    selectedArtifactIDs = Set(filteredSummaries.map(\.id))
+                                }
+                            } else if allFilteredSelected {
                                 selectedIDs.removeAll()
                                 selectedUnsentIDs.removeAll()
                             } else {
@@ -268,19 +392,7 @@ struct HistoryView: View {
                         .disabled(isBatchRunning)
                     }
 
-                    ToolbarItemGroup(placement: Self.trailingPlacement) {
-                        Menu {
-                            Button(role: .destructive) {
-                                confirmClearStep1 = true
-                            } label: {
-                                Label(L("Clear all history…"), systemImage: "trash")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
-                        .disabled(isBatchRunning)
-                        .accessibilityIdentifier("history.selection.more")
-
+                    ToolbarItem(placement: Self.trailingPlacement) {
                         Button(L("Done")) {
                             exitSelection()
                         }
@@ -290,27 +402,24 @@ struct HistoryView: View {
                     }
                 } else {
                     ToolbarItemGroup(placement: Self.trailingPlacement) {
-                        Menu {
+                        if model.voiceInsights.totalSessions > 0 {
                             Button {
                                 VoxtHaptics.selection()
-                                showTimings.toggle()
+                                showInsightsSheet = true
                             } label: {
-                                Label(
-                                    L("Show timings"),
-                                    systemImage: showTimings ? "checkmark" : "gauge.with.dots.needle.33percent"
-                                )
+                                Image(systemName: "chart.bar")
                             }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
+                            .accessibilityLabel(L("Voice insights"))
+                            .accessibilityIdentifier("history.insights")
                         }
-                        .accessibilityIdentifier("history.more")
 
                         Button(L("Select")) {
                             VoxtHaptics.selection()
                             isSelecting = true
                             selectedIDs.removeAll()
+                            selectedArtifactIDs.removeAll()
                             selectedUnsentIDs.removeAll()
-                            feedbackNotice = nil
+                            model.dismissHistoryFeedbackNotice()
                         }
                         .accessibilityIdentifier("history.select")
                     }
@@ -318,24 +427,41 @@ struct HistoryView: View {
             }
         }
         .confirmationDialog(
-            L("Delete %d selected items?", totalSelectedCount),
+            summariesOnly
+                ? L("Delete %d summaries?", selectedArtifacts.count)
+                : L("Delete %d selected items?", totalSelectedCount),
             isPresented: $confirmDeleteSelected,
             titleVisibility: .visible
         ) {
-            Button(L("Delete %d items", totalSelectedCount), role: .destructive) {
-                let historyIDs = Set(selectedEntries.map(\.id))
-                let unsentIDs = Set(selectedUnsentTakes.map(\.id))
-                if !historyIDs.isEmpty {
-                    model.deleteHistory(historyIDs)
-                    selectedIDs.subtract(historyIDs)
+            if summariesOnly {
+                Button(L("Delete %d summaries", selectedArtifacts.count), role: .destructive) {
+                    let ids = Set(selectedArtifacts.map(\.id))
+                    model.deleteArtifacts(ids)
+                    selectedArtifactIDs.subtract(ids)
+                    if filteredSummaries.isEmpty {
+                        exitSelection()
+                    }
                 }
-                if !unsentIDs.isEmpty {
-                    model.deleteUnsent(unsentIDs)
-                    selectedUnsentIDs.subtract(unsentIDs)
+            } else {
+                Button(L("Delete %d items", totalSelectedCount), role: .destructive) {
+                    let historyIDs = Set(selectedEntries.map(\.id))
+                    let unsentIDs = Set(selectedUnsentTakes.map(\.id))
+                    if !historyIDs.isEmpty {
+                        model.deleteHistory(historyIDs)
+                        selectedIDs.subtract(historyIDs)
+                    }
+                    if !unsentIDs.isEmpty {
+                        model.deleteUnsent(unsentIDs)
+                        selectedUnsentIDs.subtract(unsentIDs)
+                    }
+                    if !hasAnyItems {
+                        exitSelection()
+                    }
                 }
-                if !hasAnyItems {
-                    exitSelection()
-                }
+            }
+        } message: {
+            if summariesOnly {
+                Text(L("Underlying recordings will be kept."))
             }
         }
         .confirmationDialog(
@@ -360,21 +486,69 @@ struct HistoryView: View {
         }
         .sheet(isPresented: $showExportSheet) {
             HistoryExportSheet(model: model, entries: selectedEntries)
+                .voxtThemed()
+        }
+        .sheet(item: $createdArtifact) { created in
+            NavigationStack {
+                SummaryDetailView(model: model, artifact: created)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(L("Done")) { createdArtifact = nil }
+                        }
+                    }
+            }
+            .voxtThemed()
+        }
+        .sheet(isPresented: $showInsightsSheet) {
+            NavigationStack {
+                ScrollView {
+                    VoiceInsightsCard(
+                        entries: model.recentHistory,
+                        language: model.settings.general.language,
+                        insights: model.voiceInsights,
+                        compact: false
+                    )
+                    .padding(16)
+                }
+                .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
+                .navigationTitle(L("Voice insights"))
+                .inlineTitle()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(L("Done")) { showInsightsSheet = false }
+                    }
+                }
+            }
+            .voxtThemed()
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .onAppear {
             model.ingestPendingKeyboardHistory(rescueInterrupted: true)
-            model.queryHistory(feature: filter, search: search)
-            model.reloadHistory()
+            model.reloadHistory(feature: filter, search: search)
+            consumePendingCombinedArtifact()
         }
         .onChange(of: search) { _, newValue in
             model.queryHistory(feature: filter, search: newValue)
+            model.querySummaries(search: newValue)
         }
         .onChange(of: filter) { _, newValue in
+            selectedIDs.removeAll()
+            selectedUnsentIDs.removeAll()
             model.queryHistory(feature: newValue, search: search)
         }
-        .onDisappear {
-            batchTask?.cancel()
-            batchTask = nil
+        .onChange(of: summariesOnly) { _, newValue in
+            selectedIDs.removeAll()
+            selectedArtifactIDs.removeAll()
+            selectedUnsentIDs.removeAll()
+            if newValue {
+                model.querySummaries(search: search)
+            } else {
+                model.queryHistory(feature: filter, search: search)
+            }
+        }
+        .onChange(of: model.pendingCombinedArtifact) { _, _ in
+            consumePendingCombinedArtifact()
         }
         .onChange(of: totalItemCount) { _, newCount in
             if newCount == 0 && isSelecting {
@@ -384,7 +558,8 @@ struct HistoryView: View {
     }
 
     private func unsentRowContent(_ take: Take, showRetry: Bool) -> some View {
-        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+        let isRetrying = model.retryingID == take.id
+        return VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
             HStack(spacing: 6) {
                 VoxtBadge(take.feature.label)
                 if model.hasAudio(for: take) {
@@ -400,38 +575,78 @@ struct HistoryView: View {
             Text(reason(take))
                 .voxtText(.body)
                 .foregroundStyle(theme.colors.textPrimary.color)
+                .opacity(isRetrying ? 0.55 : 1.0)
                 .lineLimit(3)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if showRetry {
+            if isRetrying {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .tint(theme.colors.ink.color)
+                        .controlSize(.small)
+                    Text(L("Processing with current models…"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule().fill(theme.colors.control.color)
+                )
+            } else if showRetry {
                 HStack {
                     Spacer()
-                    if model.retryingID == take.id {
-                        ProgressView()
-                            .tint(theme.colors.ink.color)
-                    } else {
-                        Button {
-                            Task { await model.retry(take) }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 12, weight: .semibold))
-                                Text(L("Retry"))
-                            }
+                    Button {
+                        VoxtHaptics.lightImpact()
+                        Task { await model.retry(take) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(L("Retry"))
                         }
-                        .buttonStyle(.voxt(.secondary, size: .compact))
-                        .disabled(model.retryingID != nil)
                     }
+                    .buttonStyle(.voxt(.secondary, size: .compact))
+                    .disabled(model.retryingID != nil)
                 }
             }
         }
         .padding(.vertical, VoxtSpacing.sp1)
     }
 
-    private func historyRowContent(_ entry: HistoryEntry) -> some View {
+    private func summaryRowContent(_ artifact: HistoryArtifact) -> some View {
         VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
             HStack(spacing: 6) {
+                if artifact.sourceRecordingIDs.count >= 2 {
+                    VoxtBadge(L("%d sessions", artifact.sourceRecordingIDs.count))
+                } else {
+                    VoxtBadge(L("Summary"))
+                }
+                Spacer()
+                Text(HistoryTimeFormat.rowSummary(date: artifact.updatedAt, seconds: artifact.seconds, chinese: showsChinese))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+            Text(artifact.displayTitle)
+                .voxtText(.body)
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, VoxtSpacing.sp1)
+    }
+
+    private func historyRowContent(_ entry: HistoryEntry) -> some View {
+        let linkedCount = model.summaryCount(forRecordingID: entry.id)
+        return VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+            HStack(spacing: 6) {
                 VoxtBadge(entry.feature.label)
+                if linkedCount == 1 {
+                    VoxtBadge(L("Summary"))
+                } else if linkedCount > 1 {
+                    VoxtBadge(L("%d summaries", linkedCount))
+                }
                 if model.hasAudio(for: entry) {
                     Image(systemName: "waveform")
                         .font(.system(size: 10.5, weight: .medium))
@@ -464,81 +679,80 @@ struct HistoryView: View {
 
     private var selectionActionBar: some View {
         VStack(spacing: 0) {
-            Divider()
-
-            VStack(spacing: 8) {
-                if let batchStatusText {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .tint(theme.colors.ink.color)
-                            .controlSize(.small)
-                        Text(batchStatusText)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(theme.colors.textPrimary.color)
-                            .lineLimit(1)
-                        Spacer()
-                        Button(L("Cancel")) {
-                            batchTask?.cancel()
-                            batchTask = nil
-                            self.batchStatusText = nil
-                        }
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                } else if let feedbackNotice {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(theme.colors.ink.color)
-                        Text(feedbackNotice)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                }
-
+            VoxtCard(surface: .elevated, padding: VoxtSpacing.sp2) {
                 HStack(spacing: 2) {
                     batchActionButton(
                         symbol: "doc.on.doc",
                         title: L("Copy"),
-                        disabled: selectedEntries.isEmpty || isBatchRunning
+                        disabled: (summariesOnly ? selectedArtifacts.isEmpty : selectedEntries.isEmpty) || isBatchRunning
                     ) {
                         copySelected()
                     }
                     .accessibilityIdentifier("history.batch.copy")
 
                     batchActionButton(
-                        symbol: "square.and.arrow.up",
-                        title: L("Export"),
-                        disabled: selectedEntries.isEmpty || isBatchRunning
+                        symbol: "doc.text.magnifyingglass",
+                        title: (!summariesOnly && selectedEntries.count <= 1) ? L("Summarize") : L("Combine"),
+                        disabled: (summariesOnly ? selectedArtifacts.count < 2 : selectedEntries.isEmpty) || isBatchRunning
                     ) {
-                        showExportSheet = true
+                        startBatchCombineSummary()
                     }
-                    .accessibilityIdentifier("history.batch.export")
+                    .accessibilityIdentifier("history.batch.combine")
 
-                    batchActionButton(
-                        symbol: "waveform.badge.magnifyingglass",
-                        title: L("Re-transcribe"),
-                        disabled: selectedAudioCount == 0 || isBatchRunning
-                    ) {
-                        startBatchRetranscribe()
-                    }
-                    .accessibilityIdentifier("history.batch.retranscribe")
+                    if !summariesOnly {
+                        Menu {
+                            Button {
+                                VoxtHaptics.lightImpact()
+                                showExportSheet = true
+                            } label: {
+                                Label(L("Export"), systemImage: "square.and.arrow.up")
+                            }
+                            .disabled(selectedEntries.isEmpty || isBatchRunning)
+                            .accessibilityIdentifier("history.batch.export")
 
-                    batchActionButton(
-                        symbol: "sparkles",
-                        title: L("Re-process"),
-                        disabled: selectedEntries.isEmpty || isBatchRunning
-                    ) {
-                        startBatchReprocess()
+                            Button {
+                                VoxtHaptics.lightImpact()
+                                startBatchRetranscribe()
+                            } label: {
+                                Label(L("Re-transcribe"), systemImage: "waveform.badge.magnifyingglass")
+                            }
+                            .disabled(selectedAudioCount == 0 || isBatchRunning)
+                            .accessibilityIdentifier("history.batch.retranscribe")
+
+                            Button {
+                                VoxtHaptics.lightImpact()
+                                startBatchReprocess()
+                            } label: {
+                                Label(L("Re-process"), systemImage: "sparkles")
+                            }
+                            .disabled(selectedEntries.isEmpty || isBatchRunning)
+                            .accessibilityIdentifier("history.batch.reprocess")
+
+                            Divider()
+
+                            Button(role: .destructive) {
+                                confirmClearStep1 = true
+                            } label: {
+                                Label(L("Clear all history…"), systemImage: "trash")
+                            }
+                            .disabled(isBatchRunning)
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.system(size: 16.5, weight: .medium))
+                                Text(L("More"))
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
+                            .foregroundStyle(isBatchRunning ? theme.colors.textMuted.color.opacity(0.45) : theme.colors.textPrimary.color)
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .disabled(isBatchRunning)
+                        .accessibilityIdentifier("history.batch.more")
                     }
-                    .accessibilityIdentifier("history.batch.reprocess")
 
                     batchActionButton(
                         symbol: "trash",
@@ -550,13 +764,24 @@ struct HistoryView: View {
                     }
                     .accessibilityIdentifier("history.batch.delete")
                 }
-                .padding(.horizontal, 6)
-                .padding(.top, (batchStatusText == nil && feedbackNotice == nil) ? 8 : 2)
-                .padding(.bottom, 8)
             }
+            .shadow(color: Color.black.opacity(theme.isDark ? 0.42 : 0.14), radius: 14, x: 0, y: 6)
+            .padding(.horizontal, VoxtSpacing.sp3)
+            .padding(.top, VoxtSpacing.sp2)
+            .padding(.bottom, VoxtSpacing.sp2)
             .voxtReadableColumn()
         }
-        .background(theme.colors.elevatedCard.color.opacity(0.96))
+        .background(
+            LinearGradient(
+                colors: [
+                    theme.colors.groupedCanvas.color.opacity(0),
+                    theme.colors.groupedCanvas.color,
+                    theme.colors.groupedCanvas.color,
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
     }
 
     private func batchActionButton(
@@ -579,9 +804,9 @@ struct HistoryView: View {
                     .minimumScaleFactor(0.75)
             }
             .foregroundStyle(
-                disabled
-                    ? theme.colors.textMuted.color.opacity(0.45)
-                    : (destructive ? Color.red : theme.colors.textPrimary.color)
+                destructive
+                    ? Color.red.opacity(disabled ? 0.36 : 1.0)
+                    : (disabled ? theme.colors.textMuted.color.opacity(0.45) : theme.colors.textPrimary.color)
             )
             .frame(maxWidth: .infinity)
             .frame(minHeight: 44)
@@ -593,7 +818,7 @@ struct HistoryView: View {
 
     private func toggleSelection(_ id: UUID) {
         VoxtHaptics.selection()
-        feedbackNotice = nil
+        model.dismissHistoryFeedbackNotice()
         if selectedIDs.contains(id) {
             selectedIDs.remove(id)
         } else {
@@ -601,9 +826,19 @@ struct HistoryView: View {
         }
     }
 
+    private func toggleArtifactSelection(_ id: UUID) {
+        VoxtHaptics.selection()
+        model.dismissHistoryFeedbackNotice()
+        if selectedArtifactIDs.contains(id) {
+            selectedArtifactIDs.remove(id)
+        } else {
+            selectedArtifactIDs.insert(id)
+        }
+    }
+
     private func toggleUnsentSelection(_ id: UUID) {
         VoxtHaptics.selection()
-        feedbackNotice = nil
+        model.dismissHistoryFeedbackNotice()
         if selectedUnsentIDs.contains(id) {
             selectedUnsentIDs.remove(id)
         } else {
@@ -612,56 +847,62 @@ struct HistoryView: View {
     }
 
     private func exitSelection() {
-        batchTask?.cancel()
-        batchTask = nil
-        batchStatusText = nil
-        feedbackNotice = nil
         isSelecting = false
         selectedIDs.removeAll()
+        selectedArtifactIDs.removeAll()
         selectedUnsentIDs.removeAll()
     }
 
     private func copySelected() {
+        if summariesOnly {
+            let text = selectedArtifacts.map { $0.summary.markdownSummary() }.filter { !$0.isEmpty }.joined(separator: "\n\n---\n\n")
+            guard !text.isEmpty else { return }
+            Clipboard.copy(text)
+            VoxtHaptics.success()
+            model.historyFeedbackNotice = AppModel.HistoryFeedbackNotice(tone: .success, message: L("Copied %d items", selectedArtifacts.count))
+            return
+        }
         let text = HistoryExporter.combinedCopyText(entries: selectedEntries)
         guard !text.isEmpty else { return }
         Clipboard.copy(text)
         VoxtHaptics.success()
-        feedbackNotice = L("Copied %d items", selectedEntries.count)
+        model.historyFeedbackNotice = AppModel.HistoryFeedbackNotice(tone: .success, message: L("Copied %d items", selectedEntries.count))
     }
 
     private func startBatchRetranscribe() {
         let entryTargets = selectedEntries
         let unsentTargets = selectedUnsentTakes
         guard !entryTargets.isEmpty || !unsentTargets.isEmpty else { return }
-        feedbackNotice = nil
-        batchTask = Task {
-            let summary = await model.batchRetranscribeSelection(
-                entries: entryTargets,
-                unsentTakes: unsentTargets
-            ) { current, total in
-                batchStatusText = L("Re-transcribing %d/%d…", current, total)
-            }
-            let remainingUnsentIDs = Set(model.unsent.map(\.id))
-            selectedUnsentIDs.formIntersection(remainingUnsentIDs)
-            batchStatusText = nil
-            batchTask = nil
-            feedbackNotice = formatBatchSummary(summary)
-            if summary.succeeded > 0 { VoxtHaptics.success() }
+        exitSelection()
+        model.startHistoryBatchRetranscribe(entries: entryTargets, unsentTakes: unsentTargets)
+    }
+
+    private func startBatchCombineSummary() {
+        if summariesOnly {
+            let targets = selectedArtifacts
+            guard targets.count >= 2 else { return }
+            exitSelection()
+            model.startHistoryBatchCombine(artifacts: targets)
+            return
         }
+        let targets = selectedEntries
+        guard !targets.isEmpty else { return }
+        exitSelection()
+        model.startHistoryBatchCombine(entries: targets)
     }
 
     private func startBatchReprocess() {
         let targets = selectedEntries
         guard !targets.isEmpty else { return }
-        feedbackNotice = nil
-        batchTask = Task {
-            let summary = await model.batchReprocessHistoryText(targets) { current, total in
-                batchStatusText = L("Re-processing %d/%d…", current, total)
-            }
-            batchStatusText = nil
-            batchTask = nil
-            feedbackNotice = formatBatchSummary(summary)
-            if summary.succeeded > 0 { VoxtHaptics.success() }
+        exitSelection()
+        model.startHistoryBatchReprocess(entries: targets)
+    }
+
+    private func consumePendingCombinedArtifact() {
+        if let artifact = model.pendingCombinedArtifact {
+            VoxtHaptics.success()
+            createdArtifact = artifact
+            model.pendingCombinedArtifact = nil
         }
     }
 
@@ -681,22 +922,23 @@ struct HistoryView: View {
         #endif
     }
 
-    private func formatBatchSummary(_ result: AppModel.BatchHistoryResult) -> String {
-        if result.failed > 0, let err = result.firstError {
-            return L("Updated %d, failed %d: %@", result.succeeded, result.failed, err)
-        }
-        if result.skipped > 0 {
-            return L("Updated %d (%d skipped without audio)", result.succeeded, result.skipped)
-        }
-        return L("Updated %d items", result.succeeded)
-    }
-
     private var filterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: VoxtSpacing.sp2) {
-                filterPill(title: L("All"), selected: filter == nil) { filter = nil }
+                filterPill(title: L("All"), selected: filter == nil && !summariesOnly) {
+                    filter = nil
+                    summariesOnly = false
+                }
+                filterPill(title: L("Summaries"), selected: summariesOnly) {
+                    filter = nil
+                    summariesOnly = true
+                }
+                .accessibilityIdentifier("history.filter.summaries")
                 ForEach(Feature.allCases) { item in
-                    filterPill(title: item.label, selected: filter == item) { filter = item }
+                    filterPill(title: item.label, selected: !summariesOnly && filter == item) {
+                        summariesOnly = false
+                        filter = item
+                    }
                 }
             }
             .padding(.vertical, 2)
@@ -735,12 +977,306 @@ struct HistoryView: View {
     }
 }
 
+struct SummaryDetailView: View {
+    @ObservedObject var model: AppModel
+    @State private var artifact: HistoryArtifact
+    @State private var cachedSources: [HistoryEntry]
+    @State private var regenerating = false
+    @State private var streamingDraft: KotoMeetingSummary? = nil
+    @State private var errorMessage: String? = nil
+    @State private var showSendSheet = false
+    @State private var confirmDeleteArtifact = false
+    @StateObject private var sourcePlayer = HistoryAudioPlayer()
+    @State private var playingSourceID: UUID? = nil
+    @State private var sourcePlaybackTask: Task<Void, Never>? = nil
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+
+    init(model: AppModel, artifact: HistoryArtifact) {
+        self.model = model
+        _artifact = State(initialValue: artifact)
+        _cachedSources = State(initialValue: artifact.sourceRecordingIDs.compactMap { model.historyEntry(id: $0) })
+    }
+
+    private func refreshSources() {
+        cachedSources = artifact.sourceRecordingIDs.compactMap { model.historyEntry(id: $0) }
+    }
+
+    private var survivingSources: [HistoryEntry] {
+        cachedSources
+    }
+
+    private var singleSource: HistoryEntry? {
+        let sources = survivingSources
+        return sources.count == 1 ? sources[0] : nil
+    }
+
+    private var totalSourceDuration: String {
+        let total = max(0, Int(survivingSources.reduce(0.0) { $0 + max(0, $1.seconds) }.rounded()))
+        if total >= 60 {
+            let mins = total / 60
+            let secs = total % 60
+            return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s"
+        }
+        return "\(total)s"
+    }
+
+    private func toggleSourcePlayback(_ src: HistoryEntry) {
+        if playingSourceID == src.id, sourcePlayer.isPlaying {
+            stopSourcePlayback()
+            return
+        }
+        stopSourcePlayback()
+        guard let audioID = src.audioID, model.hasAudio(for: src) else { return }
+        playingSourceID = src.id
+        sourcePlaybackTask = Task { @MainActor in
+            let url = await HistoryAudioExporter.exportWAVOffMainActor(audioID: audioID, takes: model.takes).value
+            guard !Task.isCancelled, playingSourceID == src.id, let url else {
+                if playingSourceID == src.id { playingSourceID = nil }
+                return
+            }
+            do {
+                try sourcePlayer.play(url: url)
+            } catch {
+                playingSourceID = nil
+            }
+        }
+    }
+
+    private func stopSourcePlayback() {
+        sourcePlaybackTask?.cancel()
+        sourcePlaybackTask = nil
+        sourcePlayer.stop()
+        playingSourceID = nil
+    }
+
+    private var fallbackTranscript: String {
+        let sources = survivingSources
+        if sources.isEmpty {
+            return L("Source recordings were removed.")
+        }
+        return sources.map { src in
+            let text = src.result.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? src.speech : text
+        }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    var body: some View {
+        let sources = survivingSources
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: VoxtSpacing.sp4) {
+                    if !sources.isEmpty {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.28)) {
+                                proxy.scrollTo("summary.sources", anchor: .top)
+                            }
+                        } label: {
+                            VoxtCard(surface: .elevated, padding: 0) {
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    Image(systemName: "waveform")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                    Text(sources.count == 1 ? L("From 1 recording") : L("From %d recordings", sources.count))
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Spacer()
+                                    Text(verbatim: totalSourceDuration)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                    Image(systemName: "arrow.down")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(theme.colors.textMuted.color)
+                                }
+                                .padding(.horizontal, VoxtSpacing.sp4)
+                                .padding(.vertical, 11)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("summary.detail.sourcesAnchor")
+                    }
+
+                    VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
+                        let displayed = (streamingDraft ?? artifact.summary)
+                            .mergingRecordingMetadata(from: singleSource?.meeting)
+                        MeetingDualTabContent(
+                            model: model,
+                            meeting: displayed,
+                            fallbackTranscript: fallbackTranscript,
+                            durationSeconds: artifact.seconds,
+                            onGenerateSummary: { Task { await regenerate() } },
+                            onRegenerateSummary: { opts in Task { await regenerate(options: opts) } },
+                            onSelectVersion: { id in artifact = model.selectSummaryVersion(id: id, for: artifact) },
+                            onRenameSpeaker: singleSource.map { src in
+                                { spk, name in
+                                    _ = model.renameSpeaker(speakerID: spk, displayName: name, for: src)
+                                }
+                            },
+                            onAskFollowUp: { q, history in
+                                try await model.askArtifactFollowUp(for: artifact, question: q, history: history)
+                            },
+                            onSend: { showSendSheet = true },
+                            onDeleteSummary: {
+                                confirmDeleteArtifact = true
+                            },
+                            isGeneratingSummary: regenerating,
+                            summaryError: errorMessage
+                        )
+                    }
+
+                    if !sources.isEmpty {
+                        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                            VoxtSectionHeader("\(L("Source recordings")) (\(sources.count))")
+                                .padding(.horizontal, VoxtSpacing.sp1)
+                            VoxtCard(surface: .elevated, padding: 0) {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(sources.enumerated()), id: \.element.id) { index, src in
+                                        let isPlaying = playingSourceID == src.id && sourcePlayer.isPlaying
+                                        let canPlay = model.hasAudio(for: src)
+                                        if index > 0 {
+                                            Divider().padding(.leading, canPlay ? 58 : VoxtSpacing.sp4)
+                                        }
+                                        HStack(spacing: VoxtSpacing.sp3) {
+                                            if canPlay {
+                                                Button {
+                                                    VoxtHaptics.lightImpact()
+                                                    toggleSourcePlayback(src)
+                                                } label: {
+                                                    ZStack {
+                                                        Circle()
+                                                            .fill(isPlaying ? theme.colors.ink.color : theme.colors.control.color)
+                                                            .frame(width: 32, height: 32)
+                                                        Image(systemName: isPlaying ? "stop.fill" : "play.fill")
+                                                            .font(.system(size: 11, weight: .semibold))
+                                                            .foregroundStyle(isPlaying ? theme.colors.onInk.color : theme.colors.textPrimary.color)
+                                                            .offset(x: isPlaying ? 0 : 1)
+                                                    }
+                                                }
+                                                .buttonStyle(.plain)
+                                                .accessibilityLabel(isPlaying ? L("Stop") : L("Play recording"))
+                                            }
+                                            NavigationLink {
+                                                HistoryDetail(model: model, entry: src, cameFromSummaryID: artifact.id)
+                                            } label: {
+                                                HStack(spacing: VoxtSpacing.sp2) {
+                                                    VStack(alignment: .leading, spacing: 3) {
+                                                        Text(src.title.isEmpty ? src.result : src.title)
+                                                            .font(.system(size: 14.5, weight: .regular))
+                                                            .foregroundStyle(theme.colors.textPrimary.color)
+                                                            .lineLimit(2)
+                                                            .multilineTextAlignment(.leading)
+                                                        let meta = HistoryTimeFormat.rowSummary(
+                                                            date: src.date,
+                                                            seconds: src.seconds,
+                                                            chinese: AppLocalization.isChinese(model.settings.general.language)
+                                                        )
+                                                        Text("\(L("Part %d", index + 1)), \(meta)")
+                                                            .voxtText(.caption)
+                                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                                    }
+                                                    Spacer()
+                                                    Image(systemName: "chevron.right")
+                                                        .font(.system(size: 12, weight: .semibold))
+                                                        .foregroundStyle(theme.colors.textMuted.color)
+                                                }
+                                                .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        .padding(.horizontal, VoxtSpacing.sp4)
+                                        .padding(.vertical, 11)
+                                    }
+                                }
+                            }
+                        }
+                        .id("summary.sources")
+                    }
+                }
+                .padding(.horizontal, VoxtSpacing.sp4)
+                .padding(.vertical, VoxtSpacing.sp3)
+                .voxtReadableColumn()
+            }
+        }
+        .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
+        .navigationTitle(L("Summary"))
+        .inlineTitle()
+        .hideTabBarOnPush()
+        .onAppear {
+            if let latest = model.artifact(id: artifact.id) {
+                artifact = latest
+                refreshSources()
+            } else {
+                dismiss()
+            }
+        }
+        .onChange(of: artifact.sourceRecordingIDs) { _, _ in
+            refreshSources()
+        }
+        .onDisappear {
+            stopSourcePlayback()
+        }
+        .onChange(of: sourcePlayer.isPlaying) { _, playing in
+            if !playing && sourcePlaybackTask == nil {
+                playingSourceID = nil
+            }
+        }
+        .confirmationDialog(
+            L("Delete this summary?"),
+            isPresented: $confirmDeleteArtifact,
+            titleVisibility: .visible
+        ) {
+            Button(L("Delete summary"), role: .destructive) {
+                model.deleteArtifacts([artifact.id])
+                dismiss()
+            }
+        } message: {
+            if artifact.sourceRecordingIDs.count >= 2 {
+                Text(L("This summary covers %d source recordings. Those recordings will be kept.", artifact.sourceRecordingIDs.count))
+            } else {
+                Text(L("Underlying recordings will be kept."))
+            }
+        }
+        .sheet(isPresented: $showSendSheet) {
+            SendToConnectorSheet(model: model, artifact: artifact) { updated in
+                artifact = updated
+            }
+            .voxtThemed()
+        }
+    }
+
+    private func regenerate(options: AppModel.SummaryRegenerateOptions = AppModel.SummaryRegenerateOptions()) async {
+        regenerating = true
+        errorMessage = nil
+        defer {
+            regenerating = false
+            streamingDraft = nil
+        }
+        do {
+            artifact = try await model.regenerateArtifact(artifact, options: options) { draft in
+                streamingDraft = draft
+            }
+        } catch {
+            errorMessage = VoxtErrorDisplay.message(for: error)
+        }
+    }
+}
+
 struct HistoryDetail: View {
     @ObservedObject var model: AppModel
+    let cameFromSummaryID: UUID?
     @State private var entry: HistoryEntry
+    @State private var linkedArtifacts: [HistoryArtifact] = []
+    @State private var activeArtifactID: UUID? = nil
+    @State private var createdSummaryIDToOpen: UUID? = nil
     @StateObject private var player = HistoryAudioPlayer()
     @State private var rerunning = false
-    @State private var rerunError: String?
+    @State private var generatingSummary = false
+    @State private var showSendSheet = false
+    @State private var showSpeechRetryPicker = false
+    @State private var showLanguageRetryPicker = false
+    @State private var summaryError: String?
+    @State private var recordingError: String?
+    @State private var artifactPendingDelete: HistoryArtifact?
     @State private var exportedAudioURL: URL?
     @State private var audioExportTask: Task<URL?, Never>?
     @State private var audioExportObserverTask: Task<Void, Never>?
@@ -749,6 +1285,7 @@ struct HistoryDetail: View {
     @State private var debugShareItem: DebugShareItem?
     @AppStorage("voxt.diagnostics.anonymizeBeforeShare") private var anonymizeDebug = false
     @Environment(\.locale) private var locale
+    @Environment(\.dismiss) private var dismiss
 
     private struct DebugShareItem: Identifiable {
         let id = UUID()
@@ -756,8 +1293,9 @@ struct HistoryDetail: View {
     }
     @Environment(\.voxtTheme) private var theme
 
-    init(model: AppModel, entry: HistoryEntry) {
+    init(model: AppModel, entry: HistoryEntry, cameFromSummaryID: UUID? = nil) {
         self.model = model
+        self.cameFromSummaryID = cameFromSummaryID
         _entry = State(initialValue: entry)
     }
 
@@ -765,23 +1303,112 @@ struct HistoryDetail: View {
         model.hasAudio(for: entry)
     }
 
+    private var activeArtifact: HistoryArtifact? {
+        if let activeArtifactID, let found = linkedArtifacts.first(where: { $0.id == activeArtifactID }) {
+            return found
+        }
+        if let solo = linkedArtifacts.first(where: { $0.sourceRecordingIDs.count == 1 }) {
+            return solo
+        }
+        return linkedArtifacts.first
+    }
+
+    private var hasSoloSummary: Bool {
+        linkedArtifacts.contains(where: { $0.sourceRecordingIDs.count == 1 })
+    }
+
+    private func reloadLinkedArtifacts() {
+        linkedArtifacts = model.artifacts(forRecordingID: entry.id, kind: .summary)
+        if let currentID = activeArtifactID, !linkedArtifacts.contains(where: { $0.id == currentID }) {
+            activeArtifactID = nil
+        }
+    }
+
     var body: some View {
         List {
+            // Audio player & full transcript always appear FIRST so opening a recording
+            // (including from a summary's source list) immediately focuses on the audio & transcript.
             Section {
+                if hasSavedAudio {
+                    HStack(spacing: VoxtSpacing.sp3) {
+                        Button {
+                            VoxtHaptics.lightImpact()
+                            togglePlayback()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(theme.colors.ink.color)
+                                    .frame(width: 36, height: 36)
+                                Image(systemName: player.isPlaying ? "stop.fill" : "play.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(theme.colors.onInk.color)
+                                    .offset(x: player.isPlaying ? 0 : 1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(player.isPlaying ? L("Stop") : L("Play recording"))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(player.isPlaying ? L("Playing recording") : L("Audio recording"))
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            Text(L("%.1f s", entry.seconds))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+
+                        Spacer()
+
+                        if let audioURL = exportedAudioURL {
+                            ShareLink(item: audioURL) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            .buttonStyle(.voxt(.subtle, size: .compact))
+                            .accessibilityLabel(L("Share audio"))
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 if !entry.title.isEmpty {
                     Text(entry.title)
                         .voxtText(.cardTitle)
                         .foregroundStyle(theme.colors.textPrimary.color)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(entry.result)
+
+                let displayedTranscript = entry.result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? entry.speech
+                    : entry.result
+                Text(displayedTranscript)
                     .voxtText(.body)
                     .foregroundStyle(theme.colors.textPrimary.color)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
+
+                if let receipts = entry.meeting?.sentReceipts, !receipts.isEmpty {
+                    SentReceiptsRow(receipts: receipts)
+                }
+
                 HStack(spacing: VoxtSpacing.sp2) {
                     VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
-                        Clipboard.copy(entry.result)
+                        Clipboard.copy(displayedTranscript)
                     }
-                    ShareLink(item: entry.result) {
+                    Button {
+                        showSendSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "paperplane")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(L("Send"))
+                        }
+                    }
+                    .buttonStyle(.voxt(.subtle, size: .compact))
+                    .accessibilityIdentifier("history.detail.send")
+                    ShareLink(item: displayedTranscript) {
                         HStack(spacing: 6) {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 12, weight: .semibold))
@@ -793,39 +1420,76 @@ struct HistoryDetail: View {
                 .padding(.top, VoxtSpacing.sp1)
             }
 
-            if hasSavedAudio || !entry.speech.isEmpty {
-                Section {
-                    if hasSavedAudio {
-                        HStack(spacing: VoxtSpacing.sp3) {
-                            Button {
-                                togglePlayback()
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: player.isPlaying ? "stop.fill" : "play.fill")
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text(player.isPlaying ? L("Stop") : L("Play recording"))
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                }
-                            }
-                            .buttonStyle(.voxt(.secondary, size: .compact))
-
-                            Spacer()
-
-                            Text(L("%.1f s", entry.seconds))
-                                .voxtText(.caption)
-                                .foregroundStyle(theme.colors.textSecondary.color)
-
-                            if let audioURL = exportedAudioURL {
-                                ShareLink(item: audioURL) {
-                                    Image(systemName: "square.and.arrow.up")
-                                        .font(.system(size: 13, weight: .semibold))
-                                }
-                                .buttonStyle(.voxt(.subtle, size: .compact))
-                                .accessibilityLabel(L("Share audio"))
-                            }
+            // Unified N:M linked summaries section — displays all independent summaries (1 or N)
+            // referencing this recording, without duplicating a truncated top chip bar.
+            Section {
+                ForEach(linkedArtifacts, id: \.id) { art in
+                    let isCallerSummary = art.id == cameFromSummaryID
+                    let scopeLabel = art.sourceRecordingIDs.count >= 2
+                        ? L("From %d recordings", art.sourceRecordingIDs.count)
+                        : L("This recording only")
+                    let timeLabel = HistoryTimeFormat.rowSummary(
+                        date: art.updatedAt,
+                        seconds: art.seconds,
+                        chinese: AppLocalization.isChinese(model.settings.general.language)
+                    )
+                    if isCallerSummary {
+                        Button {
+                            dismiss()
+                        } label: {
+                            linkedSummaryRow(art: art, subtitle: "\(scopeLabel), \(timeLabel)")
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        NavigationLink {
+                            SummaryDetailView(model: model, artifact: art)
+                        } label: {
+                            linkedSummaryRow(art: art, subtitle: "\(scopeLabel), \(timeLabel)")
                         }
                     }
+                }
 
+                if !entry.speech.isEmpty || !entry.result.isEmpty {
+                    Button {
+                        Task { await runSummary(createNew: true, openAfterCreate: true) }
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp3) {
+                            if generatingSummary {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .frame(width: 20, height: 20)
+                            } else {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                    .frame(width: 20, height: 20)
+                            }
+                            Text(generatingSummary ? L("Generating summary…") : (linkedArtifacts.isEmpty ? L("Generate summary") : L("New summary")))
+                                .voxtText(.body)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                        }
+                    }
+                    .disabled(generatingSummary)
+                    .accessibilityIdentifier("history.detail.generateSummary")
+                }
+
+                if let summaryError {
+                    VoxtNotice(tone: .error, message: summaryError)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            } header: {
+                VoxtSectionHeader(
+                    linkedArtifacts.isEmpty
+                        ? L("Linked summaries")
+                        : "\(L("Linked summaries")) (\(linkedArtifacts.count))"
+                )
+                .textCase(nil)
+            }
+
+            if hasSavedAudio || !entry.speech.isEmpty {
+                Section {
                     if rerunning {
                         HStack(spacing: VoxtSpacing.sp2) {
                             ProgressView()
@@ -838,58 +1502,60 @@ struct HistoryDetail: View {
                     } else {
                         if hasSavedAudio {
                             Button {
-                                Task { await rerunAudio() }
+                                showSpeechRetryPicker = true
                             } label: {
-                                Label(L("Re-transcribe with current models"), systemImage: "waveform.badge.magnifyingglass")
+                                Label(L("Re-transcribe with another model…"), systemImage: "waveform.badge.magnifyingglass")
                                     .voxtText(.callout)
                                     .foregroundStyle(theme.colors.textPrimary.color)
                             }
                         }
                         if !entry.speech.isEmpty || !entry.result.isEmpty {
                             Button {
-                                Task { await rerunText() }
+                                showLanguageRetryPicker = true
                             } label: {
-                                Label(L("Re-process text with current LLM"), systemImage: "sparkles")
+                                Label(L("Re-clean with another model…"), systemImage: "sparkles")
                                     .voxtText(.callout)
                                     .foregroundStyle(theme.colors.textPrimary.color)
                             }
                         }
-                        Button {
-                            guard !exportingDebug else { return }
-                            exportingDebug = true
-                            Task {
-                                defer { exportingDebug = false }
-                                if let url = await model.exportHistoryEntryDebugBundle(entry, anonymize: anonymizeDebug) {
-                                    VoxtHaptics.selection()
-                                    debugShareItem = DebugShareItem(url: url)
+                        if model.settings.developer.enabled || model.settings.diagnostics.enabled {
+                            Button {
+                                guard !exportingDebug else { return }
+                                exportingDebug = true
+                                Task {
+                                    defer { exportingDebug = false }
+                                    if let url = await model.exportHistoryEntryDebugBundle(entry, anonymize: anonymizeDebug) {
+                                        VoxtHaptics.selection()
+                                        debugShareItem = DebugShareItem(url: url)
+                                    }
                                 }
+                            } label: {
+                                Label(L("Share debug sample (.zip)"), systemImage: "ladybug")
+                                    .voxtText(.callout)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
                             }
-                        } label: {
-                            Label(L("Share debug sample (.zip)"), systemImage: "ladybug")
-                                .voxtText(.callout)
-                                .foregroundStyle(theme.colors.textPrimary.color)
+                            .disabled(exportingDebug)
+                            .accessibilityIdentifier("history.detail.shareDebug")
                         }
-                        .disabled(exportingDebug)
-                        .accessibilityIdentifier("history.detail.shareDebug")
                     }
 
-                    if let rerunError {
-                        VoxtNotice(tone: .warning, message: rerunError)
+                    if let recordingError {
+                        VoxtNotice(tone: .error, message: VoxtErrorDisplay.message(for: recordingError))
                             .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     }
                 } header: {
-                    VoxtSectionHeader(L("Recording & re-run"))
+                    VoxtSectionHeader(L("Recording"))
                         .textCase(nil)
                 } footer: {
-                    Text(L("Uses %@ and %@. Switch models in Settings anytime to re-run this recording.", model.speechDisplayName, model.llmDisplayName))
+                    Text(L("One-off retries keep your default models unchanged."))
                         .voxtText(.footnote)
                         .foregroundStyle(theme.colors.textSecondary.color)
                 }
             }
 
-            if let metrics = entry.metrics {
+            if (model.settings.developer.enabled || model.settings.diagnostics.enabled), let metrics = entry.metrics {
                 Section {
                     HistoryPerformanceCard(metrics: metrics)
                 } header: {
@@ -900,7 +1566,7 @@ struct HistoryDetail: View {
 
             if !entry.warning.isEmpty {
                 Section {
-                    VoxtNotice(tone: .warning, message: entry.warning)
+                    VoxtNotice(tone: .warning, message: VoxtErrorDisplay.message(for: entry.warning))
                         .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -914,6 +1580,8 @@ struct HistoryDetail: View {
                     Text(entry.source)
                         .voxtText(.body)
                         .foregroundStyle(theme.colors.textPrimary.color)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 } header: {
                     VoxtSectionHeader(entry.feature == .rewrite ? L("Text to rewrite") : L("Text to translate"))
@@ -925,6 +1593,8 @@ struct HistoryDetail: View {
                     Text(entry.speech)
                         .voxtText(.body)
                         .foregroundStyle(theme.colors.textPrimary.color)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 } header: {
                     VoxtSectionHeader(entry.feature == .rewrite ? L("Instruction") : L("What was recognised"))
@@ -948,12 +1618,67 @@ struct HistoryDetail: View {
             }
         }
         .voxtGroupedSurface()
-        .navigationTitle(entry.feature.label)
+        .navigationTitle(cameFromSummaryID == nil ? entry.feature.label : L("Recording"))
         .inlineTitle()
+        .hideTabBarOnPush()
+        .navigationDestination(item: $createdSummaryIDToOpen) { artID in
+            if let art = model.artifact(id: artID) {
+                SummaryDetailView(model: model, artifact: art)
+            }
+        }
+        .sheet(isPresented: $showSpeechRetryPicker) {
+            ActiveSpeechPickerSheet(model: model, title: L("Re-transcribe with…"), onSelect: { selection in
+                Task { await rerunAudio(with: selection) }
+            })
+            .voxtThemed()
+        }
+        .sheet(isPresented: $showLanguageRetryPicker) {
+            ActiveLanguagePickerSheet(model: model, title: L("Re-clean with…"), allowOff: false, onSelect: { selection in
+                Task { await rerunText(with: selection) }
+            })
+            .voxtThemed()
+        }
         .onAppear {
+            reloadLinkedArtifacts()
             if hasSavedAudio && exportedAudioURL == nil {
                 _ = ensureAudioExportTask()
             }
+        }
+        .confirmationDialog(
+            L("Delete this summary?"),
+            isPresented: Binding(
+                get: { artifactPendingDelete != nil },
+                set: { if !$0 { artifactPendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let art = artifactPendingDelete {
+                Button(L("Delete summary"), role: .destructive) {
+                    model.deleteArtifacts([art.id])
+                    artifactPendingDelete = nil
+                    reloadLinkedArtifacts()
+                }
+            }
+        } message: {
+            if let art = artifactPendingDelete, art.sourceRecordingIDs.count >= 2 {
+                Text(L("This summary covers %d source recordings. Those recordings will be kept.", art.sourceRecordingIDs.count))
+            } else {
+                Text(L("Underlying recordings will be kept."))
+            }
+        }
+        .sheet(isPresented: $showSendSheet) {
+            SendToConnectorSheet(
+                model: model,
+                entry: entry,
+                artifact: activeArtifact,
+                onEntryUpdated: { updated in
+                    entry = updated
+                },
+                onArtifactUpdated: { _ in
+                    reloadLinkedArtifacts()
+                }
+            )
+            .voxtThemed()
         }
         #if os(iOS)
         .sheet(item: $debugShareItem) { item in
@@ -1019,32 +1744,87 @@ struct HistoryDetail: View {
     private func startPlaying(url: URL) {
         do {
             try player.play(url: url)
-            rerunError = nil
+            recordingError = nil
         } catch {
-            rerunError = error.localizedDescription
+            recordingError = VoxtErrorDisplay.message(for: error)
         }
     }
 
-    private func rerunAudio() async {
+    private func rerunAudio(with selection: SpeechModelSelection? = nil) async {
         player.stop()
         rerunning = true
-        rerunError = nil
+        recordingError = nil
         defer { rerunning = false }
         do {
-            entry = try await model.retranscribeHistory(entry)
+            entry = try await model.retranscribeHistory(entry, speechOverride: selection)
         } catch {
-            rerunError = error.localizedDescription
+            recordingError = VoxtErrorDisplay.message(for: error)
         }
     }
 
-    private func rerunText() async {
+    private func rerunText(with selection: LanguageModelSelection? = nil) async {
         rerunning = true
-        rerunError = nil
+        recordingError = nil
         defer { rerunning = false }
         do {
-            entry = try await model.reprocessHistoryText(entry)
+            entry = try await model.reprocessHistoryText(entry, languageOverride: selection)
         } catch {
-            rerunError = error.localizedDescription
+            recordingError = VoxtErrorDisplay.message(for: error)
+        }
+    }
+
+    private func linkedSummaryRow(art: HistoryArtifact, subtitle: String) -> some View {
+        HStack(spacing: VoxtSpacing.sp3) {
+            Image(systemName: art.sourceRecordingIDs.count >= 2 ? "doc.on.doc" : "doc.text")
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .frame(width: 20, height: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(art.displayTitle)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .lineLimit(1)
+                Text(verbatim: subtitle)
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .lineLimit(1)
+            }
+            Spacer()
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func runSummary(
+        options: AppModel.SummaryRegenerateOptions = AppModel.SummaryRegenerateOptions(),
+        createNew: Bool = false,
+        openAfterCreate: Bool = false
+    ) async {
+        generatingSummary = true
+        summaryError = nil
+        defer {
+            generatingSummary = false
+        }
+        do {
+            let saved: HistoryArtifact
+            if !createNew, let art = activeArtifact, art.sourceRecordingIDs.count >= 2 {
+                saved = try await model.regenerateArtifact(art, options: options)
+            } else {
+                let targetArtifact: HistoryArtifact? = (!createNew && activeArtifact?.sourceRecordingIDs.count == 1)
+                    ? activeArtifact
+                    : nil
+                saved = try await model.generateMeetingSummary(
+                    for: entry,
+                    existingArtifact: targetArtifact,
+                    options: options
+                )
+            }
+            reloadLinkedArtifacts()
+            activeArtifactID = saved.id
+            if openAfterCreate {
+                createdSummaryIDToOpen = saved.id
+            }
+        } catch {
+            summaryError = VoxtErrorDisplay.message(for: error)
         }
     }
 }
@@ -1078,7 +1858,7 @@ private struct HistoryPerformanceCard: View {
             chips.append(path)
         }
         if metrics.headStart == "hit" {
-            chips.append("HeadStart")
+            chips.append(L("Head start"))
         }
         if let tps = metrics.tokPerSec, tps > 0 {
             chips.append(String(format: "%.1f tok/s", tps))
@@ -1087,7 +1867,7 @@ private struct HistoryPerformanceCard: View {
             chips.append(String(format: "RTF %.2f", rtf))
         }
         if let chunks = metrics.chunks, chunks > 1 {
-            chips.append("\(chunks) chunks")
+            chips.append(L("%d chunks", chunks))
         }
         return chips
     }
@@ -1213,22 +1993,27 @@ struct UnsentTakeDetail: View {
         switch take.status {
         case .cancelled: return L("Cancelled")
         case .interrupted: return L("Interrupted")
-        case .failed: return take.problem?.message ?? ""
+        case .failed: return VoxtErrorDisplay.message(for: take.problem?.message ?? "")
         case .recording, .archived: return ""
         }
     }
 
     var body: some View {
         List {
-            if !statusMessage.isEmpty {
+            if !isRetrying && !statusMessage.isEmpty {
                 Section {
-                    Text(statusMessage)
-                        .voxtText(.body)
-                        .foregroundStyle(theme.colors.textPrimary.color)
-                        .textSelection(.enabled)
-                } header: {
-                    VoxtSectionHeader(L("Not sent"))
-                        .textCase(nil)
+                    HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
+                        Image(systemName: VoxtNotice.symbolName(for: take.status == .failed ? .error : .warning))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(take.status == .failed ? theme.colors.ink.color : theme.colors.warning.color)
+                            .padding(.top, 2)
+                            .accessibilityHidden(true)
+                        Text(statusMessage)
+                            .voxtText(.callout)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
                 }
             }
 
@@ -1284,24 +2069,26 @@ struct UnsentTakeDetail: View {
                     .disabled(model.retryingID != nil)
                 }
 
-                Button {
-                    guard !exportingDebug else { return }
-                    exportingDebug = true
-                    Task {
-                        defer { exportingDebug = false }
-                        if let url = await model.exportUnsentTakeDebugBundle(take, anonymize: anonymizeDebug) {
-                            VoxtHaptics.selection()
-                            shareItem = ShareFile(url: url)
+                if model.settings.developer.enabled || model.settings.diagnostics.enabled {
+                    Button {
+                        guard !exportingDebug else { return }
+                        exportingDebug = true
+                        Task {
+                            defer { exportingDebug = false }
+                            if let url = await model.exportUnsentTakeDebugBundle(take, anonymize: anonymizeDebug) {
+                                VoxtHaptics.selection()
+                                shareItem = ShareFile(url: url)
+                            }
                         }
+                    } label: {
+                        Label(L("Share debug sample (.zip)"), systemImage: "ladybug")
+                            .voxtText(.callout)
+                            .foregroundStyle(theme.colors.textPrimary.color)
                     }
-                } label: {
-                    Label(L("Share debug sample (.zip)"), systemImage: "ladybug")
-                        .voxtText(.callout)
-                        .foregroundStyle(theme.colors.textPrimary.color)
+                    .disabled(exportingDebug)
                 }
-                .disabled(exportingDebug)
             } header: {
-                VoxtSectionHeader(L("Recording & re-run"))
+                VoxtSectionHeader(L("Recording"))
                     .textCase(nil)
             } footer: {
                 Text(L("Uses %@ and %@. Switch models in Settings anytime to re-run this recording.", model.speechDisplayName, model.llmDisplayName))
@@ -1332,6 +2119,7 @@ struct UnsentTakeDetail: View {
                     dismiss()
                 } label: {
                     Text(L("Delete"))
+                        .foregroundStyle(Color.red.opacity(isRetrying ? 0.36 : 1.0))
                 }
                 .disabled(isRetrying)
             }
@@ -1339,6 +2127,7 @@ struct UnsentTakeDetail: View {
         .voxtGroupedSurface()
         .navigationTitle(L("Not sent"))
         .inlineTitle()
+        .hideTabBarOnPush()
         .onAppear {
             if hasSavedAudio && exportedAudioURL == nil {
                 _ = ensureAudioExportTask()

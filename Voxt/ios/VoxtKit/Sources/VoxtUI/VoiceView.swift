@@ -1,4 +1,5 @@
 import Combine
+import KotoSessionKit
 import SwiftUI
 import VoxtBridge
 import VoxtDesign
@@ -16,6 +17,10 @@ struct VoiceView: View {
     @StateObject private var sessionObserver: VoiceSessionStructureObserver
     @FocusState private var editing: Bool
     @State private var showTargetLanguagePicker = false
+    @State private var showingSpeechPicker = false
+    @State private var showingLanguagePicker = false
+    @State private var sendSheetEntry: HistoryEntry?
+    @State private var copiedLatest = false
     @Namespace private var stageNamespace
     @Environment(\.voxtTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -45,11 +50,35 @@ struct VoiceView: View {
                         turnsStrip
                     }
 
-                    if (session.state == .recording || session.state == .paused) && !session.liveTranscript.isEmpty {
-                        liveTranscriptCard(session.liveTranscript)
+                    if session.state == .recording || session.state == .paused {
+                        if !session.liveTranscript.isEmpty || !session.liveSegments.isEmpty {
+                            LiveSpeakerPreviewCard(
+                                text: session.liveTranscript,
+                                segments: session.liveSegments,
+                                elapsedSeconds: session.elapsedRecordedSeconds,
+                                inputDevice: session.activeInputDevice,
+                                engineLabel: model.speechDisplayName
+                            )
+                        } else {
+                            BatchAmbientCaptureCard(
+                                session: session,
+                                engineLabel: model.speechDisplayName,
+                                inputDevice: session.activeInputDevice,
+                                isPaused: session.state == .paused,
+                                pausedByInterruption: session.pausedByInterruption
+                            )
+                        }
+                        if session.feature == .transcribe {
+                            LiveCaptureNotesBar(
+                                notes: session.liveNotes,
+                                onAddBookmark: { session.addSessionBookmark() },
+                                onAddNote: { session.addSessionNote($0) }
+                            )
+                        }
                     }
 
                     ResultCard(
+                        model: model,
                         session: session,
                         onEditResult: { edited, previous in
                             model.applyEditedSessionResult(edited, previous: previous)
@@ -64,6 +93,21 @@ struct VoiceView: View {
                             model.settings.lastFeature = targetFeature
                             session.clearConversation()
                             session.source = output
+                        },
+                        onSend: {
+                            if let id = session.currentEntryID,
+                               let existing = model.historyEntry(id: id) {
+                                sendSheetEntry = existing
+                            } else {
+                                sendSheetEntry = HistoryEntry(
+                                    feature: session.feature,
+                                    speech: session.speech,
+                                    result: session.result,
+                                    title: session.title,
+                                    seconds: session.latestCompletedDurationSeconds,
+                                    meeting: session.meetingSummary
+                                )
+                            }
                         }
                     )
 
@@ -72,9 +116,10 @@ struct VoiceView: View {
                     }
 
                     if shouldShowLatestCard {
-                        minimalIdleCanvas
                         if let latest = model.recentHistory.first {
-                            latestNoteRow(latest)
+                            latestNoteCard(latest)
+                        } else {
+                            minimalIdleCanvas
                         }
                     }
                 }
@@ -92,18 +137,41 @@ struct VoiceView: View {
             (theme.isDark ? theme.colors.groupedCanvas.color : Color(red: 0.961, green: 0.961, blue: 0.969))
                 .ignoresSafeArea()
         )
+        .sheet(item: $sendSheetEntry) { item in
+            SendToConnectorSheet(
+                model: model,
+                entry: item,
+                artifact: model.session.currentArtifactID.flatMap { model.artifact(id: $0) }
+            )
+            .voxtThemed()
+        }
+        .sheet(isPresented: $showingSpeechPicker) {
+            ActiveSpeechPickerSheet(model: model)
+                .voxtThemed()
+        }
+        .sheet(isPresented: $showingLanguagePicker) {
+            ActiveLanguagePickerSheet(model: model)
+                .voxtThemed()
+        }
         .navigationTitle("Voxt")
         .inlineTitle()
         .toolbar {
-            if session.isBusy {
-                Button(L("Cancel"), role: .cancel) { session.cancel() }
-            } else if session.feature != .transcribe || !session.result.isEmpty {
-                Button(L("Clear")) {
-                    resetToTranscribe()
+            if !session.isBusy {
+                ToolbarItem(placement: .principal) {
+                    compactPipelineBar
                 }
-                .accessibilityIdentifier("voice.clear")
-            } else {
-                moreToolbarMenu
+            }
+            ToolbarItem(placement: .automatic) {
+                if session.isBusy {
+                    Button(L("Cancel"), role: .cancel) { session.cancel() }
+                } else if session.feature != .transcribe || !session.result.isEmpty {
+                    Button(L("Clear")) {
+                        resetToTranscribe()
+                    }
+                    .accessibilityIdentifier("voice.clear")
+                } else {
+                    moreToolbarMenu
+                }
             }
         }
         .sheet(isPresented: $showTargetLanguagePicker) {
@@ -116,6 +184,7 @@ struct VoiceView: View {
                     showDoneButton: true
                 )
             }
+            .voxtThemed()
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -153,6 +222,49 @@ struct VoiceView: View {
         }
     }
 
+    private var compactPipelineBar: some View {
+        let langShort: String = {
+            if !model.settings.transcribe.cleanup { return L("Raw") }
+            let raw = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw.isEmpty ? model.llmDisplayName : raw
+        }()
+        return HStack(spacing: 4) {
+            Button {
+                VoxtHaptics.selection()
+                showingSpeechPicker = true
+            } label: {
+                Text(model.speechDisplayName)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("voice.pipeline.speech")
+
+            Text(verbatim: "→")
+                .font(.system(size: 10.5, weight: .regular))
+                .foregroundStyle(theme.colors.textMuted.color)
+
+            Button {
+                VoxtHaptics.selection()
+                showingLanguagePicker = true
+            } label: {
+                Text(langShort)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("voice.pipeline.language")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(theme.colors.elevatedCard.color))
+        .overlay(
+            Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+        )
+    }
+
     private var moreToolbarMenu: some View {
         Menu {
             Button(action: openTranslateMode) {
@@ -160,17 +272,9 @@ struct VoiceView: View {
             }
             .accessibilityIdentifier("voice.feature.translate")
             Button(action: openPasteRewriteMode) {
-                Label(L("Paste & rewrite"), systemImage: "wand.and.stars")
+                Label(L("Rewrite"), systemImage: "wand.and.stars")
             }
             .accessibilityIdentifier("voice.feature.rewrite")
-            if model.shouldShowUpdateBanner {
-                Divider()
-                Button {
-                    model.showAppUpdateSheet = true
-                } label: {
-                    Label(L("Check for updates"), systemImage: "arrow.down.circle")
-                }
-            }
         } label: {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: 17, weight: .regular))
@@ -180,102 +284,117 @@ struct VoiceView: View {
         .accessibilityIdentifier("voice.more")
     }
 
-    // MARK: - Live Streaming Transcript Preview
-
-    private func liveTranscriptCard(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                VoxtRecordingDot()
-                Text(L("Live preview"))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(theme.colors.textMuted.color)
-                Spacer()
-            }
-            Text(LiveTranscriptWindow.tailDisplay(text, maxChars: 280))
-                .font(.system(size: 15.5, weight: .regular))
-                .lineSpacing(3)
-                .foregroundStyle(theme.colors.textPrimary.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(theme.colors.elevatedCard.color)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
-        )
-        .accessibilityIdentifier("voice.liveTranscript")
-    }
-
-    // MARK: - Minimal Breathable Idle Canvas (Option 2)
+    // MARK: - Minimal Breathable Idle Canvas (Empty State Only — No Fake Button Icon)
 
     private var minimalIdleCanvas: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(theme.colors.elevatedCard.color)
-                    .frame(width: 68, height: 68)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
-                    )
-                Image(systemName: "waveform")
-                    .font(.system(size: 24, weight: .medium))
-                    .foregroundStyle(theme.colors.textSecondary.color)
-            }
-
-            VStack(spacing: 6) {
-                Text(L("Ready whenever you are"))
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(theme.colors.textPrimary.color)
-                Text(L("Short notes or meetings, cleaned up automatically"))
-                    .font(.system(size: 13.5, weight: .regular))
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .multilineTextAlignment(.center)
-            }
+        VStack(spacing: 8) {
+            Text(L("Ready whenever you are"))
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(theme.colors.textPrimary.color)
+            Text(L("Tap below to start recording"))
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 96)
+        .padding(.top, 140)
         .padding(.bottom, 48)
     }
 
-    /// Single compact hairline pill linking to the most recent recording.
-    private func latestNoteRow(_ item: HistoryEntry) -> some View {
-        NavigationLink {
-            HistoryDetail(model: model, entry: item)
-        } label: {
-            HStack(spacing: 10) {
+    /// Readable multi-line card for the latest recording, with direct 1-tap Copy.
+    private func latestNoteCard(_ item: HistoryEntry) -> some View {
+        let previewText = item.result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? item.title
+            : item.result
+        let showsChinese = AppLocalization.isChinese(model.settings.general.language)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
                 Text(L("Latest"))
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+
+                let summaryCount = model.summaryCount(forRecordingID: item.id)
+                if summaryCount == 1 {
+                    VoxtBadge(L("Summary"))
+                } else if summaryCount > 1 {
+                    VoxtBadge(L("%d summaries", summaryCount))
+                }
+
+                Text(HistoryTimeFormat.rowSummary(date: item.date, seconds: item.seconds, chinese: showsChinese))
+                    .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(theme.colors.textMuted.color)
 
-                Text(item.title.isEmpty ? item.result : item.title)
-                    .font(.system(size: 13.5, weight: .regular))
+                Spacer(minLength: 8)
+
+                Button {
+                    Clipboard.copy(previewText)
+                    VoxtHaptics.lightImpact()
+                    copiedLatest = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copiedLatest = false
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copiedLatest ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(copiedLatest ? L("Copied") : L("Copy"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
                     .foregroundStyle(theme.colors.textPrimary.color)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(theme.colors.textMuted.color)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(theme.colors.control.color))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("voice.latestCopy")
             }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 44)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(theme.colors.elevatedCard.color)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
-            )
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            NavigationLink {
+                HistoryDetail(model: model, entry: item)
+            } label: {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(previewText)
+                        .font(.system(size: 15.5, weight: .regular))
+                        .lineSpacing(4)
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .lineLimit(9)
+                        .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Divider()
+                        .overlay(theme.colors.divider.color)
+
+                    HStack {
+                        Text(L("View details"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(theme.colors.textMuted.color)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("voice.latestRow")
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("voice.latestRow")
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(theme.colors.elevatedCard.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+        )
+        .padding(.top, 8)
     }
 
     // MARK: - Translate / Rewrite Composer
@@ -587,7 +706,7 @@ struct VoiceView: View {
             )
         case .composing:
             VoxtStatusPill(
-                L("Asking the language model…"),
+                L("Polishing…"),
                 textIdentifier: "voice.status",
                 useGlass: true,
                 leading: {
@@ -603,7 +722,7 @@ struct VoiceView: View {
 
     private var processingShortLabel: String {
         switch session.state {
-        case .composing: return L("Asking the language model…")
+        case .composing: return L("Polishing…")
         default: return L("Recognising speech…")
         }
     }
@@ -700,11 +819,12 @@ struct VoiceView: View {
             mode: .processing(label: processingShortLabel),
             width: width,
             height: 54,
-            accessibilityLabel: L("Cancel")
+            accessibilityLabel: processingShortLabel
         ) {
-            session.cancel()
+            // Non-destructive status indicator: accidental double-tap after stopping must not discard transcription.
         }
         .accessibilityIdentifier("voice.record")
+        .allowsHitTesting(false)
     }
 }
 
@@ -737,6 +857,12 @@ final class VoiceSessionStructureObserver: ObservableObject {
             session.$pausedByInterruption.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$activeInputDevice.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$liveTranscript.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$liveSegments.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$liveNotes.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$meetingSummary.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$isGeneratingSummary.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$summaryError.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$latestCompletedDurationSeconds.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$speech.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$result.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$title.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
@@ -794,10 +920,12 @@ private struct VoiceStageLevelCapsule: View {
 /// edit-to-dictionary suggestions, copy confirmation, share, workflow handoffs,
 /// and collapsible raw recognition text.
 struct ResultCard: View {
+    var model: AppModel?
     let session: VoiceSession
     var onEditResult: (String, String) -> DictionarySuggestion?
     var onLearnSuggestion: (DictionarySuggestion) -> Void
     var onHandoff: (Feature) -> Void
+    var onSend: (() -> Void)?
 
     @StateObject private var sessionObserver: VoiceSessionStructureObserver
     @Environment(\.locale) private var locale
@@ -811,51 +939,93 @@ struct ResultCard: View {
     @FocusState private var resultFieldFocused: Bool
 
     init(
+        model: AppModel? = nil,
         session: VoiceSession,
         onEditResult: @escaping (String, String) -> DictionarySuggestion? = { _, _ in nil },
         onLearnSuggestion: @escaping (DictionarySuggestion) -> Void = { _ in },
-        onHandoff: @escaping (Feature) -> Void = { _ in }
+        onHandoff: @escaping (Feature) -> Void = { _ in },
+        onSend: (() -> Void)? = nil
     ) {
+        self.model = model
         self.session = session
         self.onEditResult = onEditResult
         self.onLearnSuggestion = onLearnSuggestion
         self.onHandoff = onHandoff
+        self.onSend = onSend
         _sessionObserver = StateObject(wrappedValue: VoiceSessionStructureObserver(session: session))
+    }
+
+    private var shouldShowMeetingDualTab: Bool {
+        guard !isEditingResult else { return false }
+        if session.isGeneratingSummary { return true }
+        return session.meetingSummary?.hasMeetingView == true
     }
 
     var body: some View {
         let _ = locale
-        if session.state == .done, !session.result.isEmpty {
-            VoxtCard(surface: .elevated) {
+        Group {
+            if session.state == .done, !session.result.isEmpty {
+                VoxtCard(surface: .elevated) {
                 VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
-                    if !session.title.isEmpty {
-                        Text(session.title)
-                            .voxtText(.cardTitle)
-                            .foregroundStyle(theme.colors.textPrimary.color)
-                    }
-                    if isEditingResult {
-                        TextField(L("Edit transcript"), text: $editDraft, axis: .vertical)
-                            .voxtText(.body)
-                            .foregroundStyle(theme.colors.textPrimary.color)
-                            .focused($resultFieldFocused)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(theme.colors.control.color)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
-                            )
-                            .accessibilityIdentifier("voice.result.editor")
+                    if shouldShowMeetingDualTab {
+                        let meeting = session.meetingSummary ?? KotoMeetingSummary(title: session.title)
+                        MeetingDualTabContent(
+                            model: model,
+                            meeting: meeting,
+                            fallbackTranscript: session.result,
+                            durationSeconds: session.latestCompletedDurationSeconds,
+                            onHandoff: session.feature == .transcribe ? onHandoff : nil,
+                            onGenerateSummary: { Task { await session.generateMeetingSummary() } },
+                            onRegenerateSummary: { opts in
+                                Task {
+                                    await session.generateMeetingSummary(
+                                        templateID: opts.templateID,
+                                        instruction: opts.instruction,
+                                        overrideSlotID: opts.overrideSlotID,
+                                        overrideAccountID: opts.overrideAccountID,
+                                        overrideModel: opts.overrideModel
+                                    )
+                                }
+                            },
+                            onSelectVersion: { id in session.selectSummaryVersion(id: id) },
+                            onRenameSpeaker: { spk, name in session.renameSpeaker(speakerID: spk, displayName: name) },
+                            onAskFollowUp: { q, history in try await session.askFollowUp(question: q, history: history) },
+                            onSend: onSend,
+                            onDeleteSummary: { session.deleteMeetingSummary() },
+                            isGeneratingSummary: session.isGeneratingSummary,
+                            summaryError: session.summaryError.isEmpty ? nil : session.summaryError
+                        )
+                        .id(session.currentEntryID)
                     } else {
-                        Text(session.result)
-                            .voxtText(.body)
-                            .foregroundStyle(theme.colors.textPrimary.color)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityIdentifier("voice.result")
+                        if !session.title.isEmpty {
+                            Text(session.title)
+                                .voxtText(.cardTitle)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                        }
+                        if isEditingResult {
+                            TextField(L("Edit transcript"), text: $editDraft, axis: .vertical)
+                                .voxtText(.body)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                                .focused($resultFieldFocused)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(theme.colors.control.color)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+                                )
+                                .accessibilityIdentifier("voice.result.editor")
+                        } else {
+                            Text(session.result)
+                                .voxtText(.body)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("voice.result")
+                        }
                     }
                     if let suggestion = dictionarySuggestion, !isEditingResult {
                         dictionarySuggestionBar(suggestion)
@@ -872,7 +1042,12 @@ struct ResultCard: View {
                     if let problem = session.warningProblem {
                         VoxtNotice(tone: .warning, message: L("Kept as recognised: %@", problem.message))
                     }
-                    resultActionBar
+                    if !shouldShowMeetingDualTab {
+                        if let receipts = session.meetingSummary?.sentReceipts, !receipts.isEmpty {
+                            SentReceiptsRow(receipts: receipts)
+                        }
+                        resultActionBar
+                    }
                     if !session.speech.isEmpty && session.speech != session.result {
                         DisclosureGroup(L("What was recognised")) {
                             Text(session.speech)
@@ -887,17 +1062,18 @@ struct ResultCard: View {
                     }
                 }
             }
-            .onChange(of: session.state) { _, newState in
-                if newState != .done {
-                    isEditingResult = false
-                    resultFieldFocused = false
-                    dictionarySuggestion = nil
-                    learnedTermNotice = nil
-                }
             }
-            .onChange(of: ObjectIdentifier(session)) { _, _ in
-                sessionObserver.bind(session)
+        }
+        .onChange(of: session.state) { _, newState in
+            if newState != .done {
+                isEditingResult = false
+                resultFieldFocused = false
+                dictionarySuggestion = nil
+                learnedTermNotice = nil
             }
+        }
+        .onChange(of: ObjectIdentifier(session)) { _, _ in
+            sessionObserver.bind(session)
         }
     }
 
@@ -975,59 +1151,72 @@ struct ResultCard: View {
                 Spacer(minLength: 0)
             }
         } else {
-            // Single sleek row on wide screens (iPad / Pro Max when text fits);
-            // balanced 2-row footer on compact & standard iPhones (SE 375pt, iPhone 14/15/16 390pt)
-            // so action pills never squeeze or wrap mid-word.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: VoxtSpacing.sp2) {
-                    primaryOutputActions
-                    Spacer(minLength: VoxtSpacing.sp2)
-                    if session.feature == .transcribe {
-                        handoffActions
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
-                    HStack(spacing: VoxtSpacing.sp2) {
-                        primaryOutputActions
-                        Spacer(minLength: 0)
-                    }
-                    if session.feature == .transcribe {
-                        Divider()
-                        HStack(spacing: VoxtSpacing.sp2) {
-                            handoffActions
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+            HStack(spacing: VoxtSpacing.sp2) {
+                ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: VoxtSpacing.sp2) {
                         VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
                             Clipboard.copy(session.result)
                         }
-                        editActionButton
-                        Spacer(minLength: 0)
-                    }
-                    HStack(spacing: VoxtSpacing.sp2) {
-                        shareActionButton
-                        if session.feature == .transcribe {
-                            handoffActions
+                        if session.feature == .transcribe, !(session.meetingSummary?.hasMeetingView ?? false) {
+                            Button {
+                                VoxtHaptics.selection()
+                                Task { await session.generateMeetingSummary() }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "doc.text.magnifyingglass")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                    Text(L("Summarize"))
+                                }
+                            }
+                            .buttonStyle(.voxt(.subtle, size: .compact))
+                            .disabled(session.isGeneratingSummary)
+                            .accessibilityIdentifier("voice.result.summarize")
                         }
-                        Spacer(minLength: 0)
+                        editActionButton
+                        if let onSend {
+                            Button {
+                                onSend()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "paperplane")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(L("Send"))
+                                }
+                            }
+                            .buttonStyle(.voxt(.subtle, size: .compact))
+                            .accessibilityIdentifier("voice.result.send")
+                        } else {
+                            shareActionButton
+                        }
                     }
                 }
+                Menu {
+                    ShareLink(item: session.result) {
+                        Label(L("Share"), systemImage: "square.and.arrow.up")
+                    }
+                    if session.feature == .transcribe {
+                        Button {
+                            onHandoff(.translate)
+                        } label: {
+                            Label(L("Translate"), systemImage: "globe")
+                        }
+                        Button {
+                            onHandoff(.rewrite)
+                        } label: {
+                            Label(L("Rewrite"), systemImage: "wand.and.stars")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(theme.colors.control.color))
+                }
+                .accessibilityLabel(L("More"))
+                .accessibilityIdentifier("voice.result.more")
             }
         }
-    }
-
-    @ViewBuilder
-    private var primaryOutputActions: some View {
-        VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
-            Clipboard.copy(session.result)
-        }
-        editActionButton
-        shareActionButton
     }
 
     private var editActionButton: some View {
@@ -1053,19 +1242,6 @@ struct ResultCard: View {
             }
         }
         .buttonStyle(.voxt(.subtle, size: .compact))
-    }
-
-    @ViewBuilder
-    private var handoffActions: some View {
-        Button(L("Translate")) {
-            onHandoff(.translate)
-        }
-        .buttonStyle(.voxt(.ghost, size: .compact))
-
-        Button(L("Rewrite")) {
-            onHandoff(.rewrite)
-        }
-        .buttonStyle(.voxt(.ghost, size: .compact))
     }
 
     private func beginEdit() {

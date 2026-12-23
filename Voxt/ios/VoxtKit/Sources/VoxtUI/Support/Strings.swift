@@ -83,7 +83,7 @@ extension SessionProblem {
         case .missing("key"): return L("Add the API key in Settings → Language models.")
         case .missing("model"): return L("Choose a model in Settings → Language models.")
         case .missing("address"): return L("Enter the API address in Settings → Language models.")
-        case .missing("sign_in"): return L("This service needs a sign-in, which the iOS app does not offer yet. Choose another in Settings → Language models.")
+        case .missing("sign_in"): return L("Provider sign-in expired or missing. Sign in again in Settings → Providers.")
         case .missing: return L("Choose a service in Settings → Language models.")
         case .notTranslated: return L("The language model did not translate the text.")
         case .truncated: return L("The answer stopped at the language model's length limit.")
@@ -91,6 +91,31 @@ extension SessionProblem {
         case .noSource: return L("Type or paste the text first.")
         case .other(let detail): return detail
         }
+    }
+}
+
+public enum VoxtErrorDisplay {
+    public static func message(for error: Error) -> String {
+        if let coreError = error as? CoreError,
+           coreError.code == CoreError.config,
+           coreError.field == "sign_in" {
+            return L("Provider sign-in expired or missing. Sign in again in Settings → Providers.")
+        }
+        return message(for: error.localizedDescription)
+    }
+
+    public static func message(for raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("llm.sign_in") || lower.contains("sign-in expired") {
+            return L("Provider sign-in expired or missing. Sign in again in Settings → Providers.")
+        }
+        if lower.contains("recording interrupted") && lower.contains("retry") {
+            return L("Recording interrupted — audio is saved. Tap below to continue.")
+        }
+        if lower.contains("recording interrupted") && lower.contains("history") {
+            return L("Recording interrupted — saved in History.")
+        }
+        return raw
     }
 }
 

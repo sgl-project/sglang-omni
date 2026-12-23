@@ -145,6 +145,7 @@ public struct VoxtLiveStrip: View {
 /// Semantic tone for inline notices (strictly monochrome contrast hierarchy, matching desktop `ui_tokens.go`).
 public enum VoxtNoticeTone: Equatable, Sendable, CaseIterable {
     case neutral
+    case success
     case warning
     case error
 }
@@ -178,7 +179,7 @@ public struct VoxtNotice: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: VoxtRadius.control, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: VoxtRadius.card, style: .continuous)
         VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
             HStack(alignment: .top, spacing: VoxtSpacing.sp2) {
                 Image(systemName: symbol)
@@ -219,9 +220,7 @@ public struct VoxtNotice: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(shape.fill(backgroundFill))
         .overlay {
-            if tone == .error {
-                shape.strokeBorder(theme.colors.borderFocused.color, lineWidth: VoxtBorder.standard)
-            }
+            shape.strokeBorder(theme.colors.border.color.opacity(0.6), lineWidth: VoxtBorder.hairline)
         }
     }
 
@@ -239,17 +238,22 @@ public struct VoxtNotice: View {
         }
     }
 
-    private var symbol: String {
+    public static func symbolName(for tone: VoxtNoticeTone) -> String {
         switch tone {
-        case .neutral: return "checkmark.circle"
+        case .neutral: return "info.circle"
+        case .success: return "checkmark.circle"
         case .warning: return "exclamationmark.triangle"
         case .error: return "exclamationmark.circle.fill"
         }
     }
 
+    private var symbol: String {
+        Self.symbolName(for: tone)
+    }
+
     private var iconColor: Color {
         switch tone {
-        case .neutral: return theme.colors.textPrimary.color
+        case .neutral, .success: return theme.colors.textPrimary.color
         case .warning: return theme.colors.warning.color
         case .error: return theme.colors.ink.color
         }
@@ -257,7 +261,7 @@ public struct VoxtNotice: View {
 
     private var backgroundFill: Color {
         switch tone {
-        case .neutral: return theme.colors.card.color
+        case .neutral, .success: return theme.colors.card.color
         case .warning: return theme.colors.warningSoft.color
         case .error: return theme.colors.recordSoft.color
         }

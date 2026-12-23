@@ -66,7 +66,10 @@ type Speech struct {
 // Speech services' ids that have no client package of their own.
 const (
 	CustomASR      = "custom"
+	FireworksASR   = "fireworks"
+	GroqASR        = "groq"
 	MiniMaxASR     = "minimax"
+	MistralASR     = "mistral"
 	MOSSASR        = "moss"
 	OpenRouterASR  = "openrouter"
 	SiliconFlowASR = "siliconflow"
@@ -218,7 +221,7 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 			return nil, asr.Errorf(p.ID, asr.KindConfig, "model is required")
 		}
 		return openai.New(cfg)
-	case MiniMaxASR, MOSSASR, OpenRouterASR, SiliconFlowASR, StepFunASR, ZhipuASR:
+	case FireworksASR, GroqASR, MiniMaxASR, MistralASR, MOSSASR, OpenRouterASR, SiliconFlowASR, StepFunASR, ZhipuASR:
 		if strings.TrimSpace(cfg.Endpoint) == "" {
 			cfg.Endpoint = pr.Endpoint
 		}

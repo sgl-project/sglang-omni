@@ -385,3 +385,66 @@ type fakeChatter struct {
 func (f fakeChatter) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
 	return f.fn(ctx, req)
 }
+
+func TestStreamingPushPreservesPerSegmentFinalFlag(t *testing.T) {
+	live := newFakeLiveStream()
+	live.events <- asr.Event{
+		Kind: asr.EventPartial,
+		Text: "Settled turn. Speaking now",
+		Result: asr.Result{
+			Text: "Settled turn. Speaking now",
+			Segments: []asr.SpeakerSegment{
+				{Speaker: "s1", Start: 100 * time.Millisecond, End: 900 * time.Millisecond, Text: "Settled turn.", Final: true},
+				{Speaker: "s2", Start: 1000 * time.Millisecond, End: 1600 * time.Millisecond, Text: "Speaking now", Final: false},
+			},
+		},
+	}
+
+	var calls Calls
+	calls.newASR = func(req StreamStartRequest, client *http.Client) (asr.Provider, error) {
+		return &fakeStreamer{onOpen: func(context.Context, asr.StreamRequest) (asr.Stream, error) { return live, nil }}, nil
+	}
+
+	startParams, _ := json.Marshal(StreamStartRequest{Preset: "soniox", EnableSpeakerDiarization: true})
+	startRes, startErr := decodeReply[StreamStartResult](t, calls.Call("sf1", MethodStreamStart, startParams))
+	if startErr != nil || !startRes.Streaming {
+		t.Fatalf("start failed: %+v %+v", startRes, startErr)
+	}
+
+	// Poll until readLoop consumes the pre-queued partial event (no time.Sleep).
+	pushParams, _ := json.Marshal(StreamPushRequest{
+		StreamID:  startRes.StreamID,
+		PCMBase64: "",
+	})
+	var pushRes StreamPushResult
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var pushErr *Error
+		pushRes, pushErr = decodeReply[StreamPushResult](t, calls.Call("sf2", MethodStreamPush, pushParams))
+		if pushErr != nil {
+			t.Fatalf("push error: %+v", pushErr)
+		}
+		if len(pushRes.Segments) == 2 {
+			break
+		}
+	}
+	if len(pushRes.Segments) != 2 {
+		t.Fatalf("expected 2 segments in streamPush, got %+v", pushRes.Segments)
+	}
+	if !pushRes.Segments[0].Final {
+		t.Fatalf("expected settled segment 0 to have Final=true, got %+v", pushRes.Segments[0])
+	}
+	if pushRes.Segments[1].Final {
+		t.Fatalf("expected provisional segment 1 to have Final=false, got %+v", pushRes.Segments[1])
+	}
+
+	// Finish forces all final segments to Final=true.
+	finParams, _ := json.Marshal(StreamFinishRequest{StreamID: startRes.StreamID})
+	finRes, finErr := decodeReply[SpeechResult](t, calls.Call("sf3", MethodStreamFinish, finParams))
+	if finErr != nil {
+		t.Fatalf("finish error: %+v", finErr)
+	}
+	if len(finRes.Segments) != 2 || !finRes.Segments[0].Final || !finRes.Segments[1].Final {
+		t.Fatalf("expected all segments Final=true on finish, got %+v", finRes.Segments)
+	}
+}

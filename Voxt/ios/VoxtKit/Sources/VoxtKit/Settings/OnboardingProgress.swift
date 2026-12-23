@@ -4,11 +4,11 @@ import Foundation
 /// persisted so returning from iOS Settings resumes the exact step.
 public struct OnboardingProgress: Codable, Equatable, Sendable {
     public enum Step: Int, Codable, CaseIterable, Comparable, Sendable {
-        case welcome, addKeyboard, fullAccess, connectAI, tryIt
+        case welcome, addKeyboard, fullAccess, connectAI, tryIt, systemAccess
 
         public static func < (a: Step, b: Step) -> Bool { a.rawValue < b.rawValue }
 
-        /// Parses a step name ("welcome", "addKeyboard", "fullAccess", "connectAI", "tryIt") for UI test launch overrides.
+        /// Parses a step name ("welcome", "addKeyboard", "fullAccess", "connectAI", "tryIt", "systemAccess") for UI test launch overrides.
         public init?(name: String) {
             guard let step = Self.allCases.first(where: { "\($0)" == name }) else { return nil }
             self = step
@@ -28,7 +28,7 @@ public struct OnboardingProgress: Codable, Equatable, Sendable {
     /// Parses `VOXT_TEST_ONBOARDING`: a step name opens that step; `"done"` skips straight to the app.
     public init?(testLaunchSetting name: String) {
         if name == "done" {
-            self.init(step: .tryIt, isDone: true)
+            self.init(step: .systemAccess, isDone: true)
         } else if let step = Step(name: name) {
             self.init(step: step, isDone: false)
         } else {
@@ -48,13 +48,13 @@ public struct OnboardingProgress: Codable, Equatable, Sendable {
             return forced
         }
         if environment["XCTestConfigurationFilePath"] != nil {
-            return OnboardingProgress(step: .tryIt, isDone: true)
+            return OnboardingProgress(step: .systemAccess, isDone: true)
         }
         if let data = defaults.data(forKey: storageKey),
            let saved = try? JSONDecoder().decode(OnboardingProgress.self, from: data) {
             return saved
         }
-        return alreadySetUp ? OnboardingProgress(step: .tryIt, isDone: true) : OnboardingProgress()
+        return alreadySetUp ? OnboardingProgress(step: .systemAccess, isDone: true) : OnboardingProgress()
     }
 
     public func save(to defaults: UserDefaults) {
@@ -68,7 +68,7 @@ public struct OnboardingProgress: Codable, Equatable, Sendable {
         isDone ? nil : step
     }
 
-    /// Advances to the next step, finishing once past `.tryIt`.
+    /// Advances to the next step, finishing once past `.systemAccess`.
     public mutating func advance() {
         guard !isDone else { return }
         if let next = Step(rawValue: step.rawValue + 1) {
@@ -79,7 +79,7 @@ public struct OnboardingProgress: Codable, Equatable, Sendable {
     }
 
     public mutating func finish() {
-        step = .tryIt
+        step = .systemAccess
         isDone = true
     }
 

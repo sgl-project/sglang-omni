@@ -6,5 +6,8 @@ import WidgetKit
 struct VoxtLiveActivityBundle: WidgetBundle {
     var body: some Widget {
         VoxtLiveActivityWidget()
+        if #available(iOS 18.0, *) {
+            VoxtRecordControlWidget()
+        }
     }
 }

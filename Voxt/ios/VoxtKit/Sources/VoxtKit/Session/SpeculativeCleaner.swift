@@ -65,12 +65,14 @@ public final class SpeculativeCleaner: @unchecked Sendable {
 
     private let core: CoreService
     private let maxInFlight: Int
+    private let onRotatedKey: (@Sendable (String) -> Void)?
     private let lock = NSLock()
     private var entries: [Entry] = []
 
-    public init(core: CoreService, maxInFlight: Int = 3) {
+    public init(core: CoreService, maxInFlight: Int = 3, onRotatedKey: (@Sendable (String) -> Void)? = nil) {
         self.core = core
         self.maxInFlight = max(1, maxInFlight)
+        self.onRotatedKey = onRotatedKey
     }
 
     /// Launches a background cleanup for `text` unless an equivalent guess is already in flight.
@@ -87,9 +89,13 @@ public final class SpeculativeCleaner: @unchecked Sendable {
                 evicted = entries.removeFirst().task
             }
             let core = self.core
+            let onRotatedKey = self.onRotatedKey
             let task = Task<ProcessResult?, Never> {
                 do {
                     let result = try await core.process(request)
+                    if let rotated = result.rotatedKey, !rotated.isEmpty {
+                        onRotatedKey?(rotated)
+                    }
                     guard !Task.isCancelled else { return nil }
                     // Never silently reuse a degraded fallback; let the main compose path surface warnings cleanly.
                     return result.degraded == true ? nil : result

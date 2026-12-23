@@ -1,0 +1,751 @@
+import Foundation
+import VoxtKit
+
+@MainActor
+extension AppModel {
+    // MARK: - Unified Providers Hub (Single Source of Truth, Multi-Account & Custom OpenAI-Compatible)
+
+    /// Returns all currently configured provider accounts/instances:
+    /// merges explicit `settings.providerAccounts` with legacy single-slot Keychain keys
+    /// and existing custom profiles so upgrading users immediately see every configured service.
+    public var configuredProviderAccounts: [ProviderAccount] {
+        var result = settings.providerAccounts
+        var seenIDs = Set(result.map(\.id))
+
+        // 1. Hydrate legacy ChatGPT (Codex) default account if signed in via Keychain.
+        if !seenIDs.contains("codex"), !codexKeychainItem.isEmpty {
+            result.insert(
+                ProviderAccount(
+                    id: "codex",
+                    providerID: "codex",
+                    email: codexEmail,
+                    supportsSpeech: false,
+                    supportsLanguage: true,
+                    credentialRef: ProviderCredentialRef(
+                        credID: KeyAccount.languageModel("codex"),
+                        kind: "oauth_token",
+                        syncPolicy: .deviceLocal
+                    )
+                ),
+                at: 0
+            )
+            seenIDs.insert("codex")
+        }
+
+        // 2. Hydrate legacy built-in API providers that already have a Keychain key saved.
+        for entry in AIProviderCatalog.apiProviders where !entry.keyOptional {
+            guard !seenIDs.contains(entry.id) else { continue }
+            if !providerKey(for: entry).isEmpty {
+                let llmProfile = entry.llmPresetID.flatMap { id in
+                    settings.savedLanguageModels.first(where: { $0.id == id })
+                }
+                let speechProfile = entry.speechPresetID.flatMap { id in
+                    settings.savedSpeechServices.first(where: { $0.id == id })
+                }
+                let credID = entry.llmPresetID.map(KeyAccount.languageModel)
+                    ?? entry.speechPresetID.map(KeyAccount.speech)
+                    ?? "llm.\(entry.id)"
+                result.append(
+                    ProviderAccount(
+                        id: entry.id,
+                        providerID: entry.id,
+                        label: llmProfile?.label.isEmpty == false ? (llmProfile?.label ?? "") : (speechProfile?.label ?? ""),
+                        llmBaseURL: llmProfile?.endpoint ?? "",
+                        speechEndpoint: speechProfile?.endpoint ?? "",
+                        appID: speechProfile?.appID ?? "",
+                        supportsSpeech: entry.speechPresetID != nil,
+                        supportsLanguage: entry.llmPresetID != nil,
+                        credentialRef: ProviderCredentialRef(
+                            credID: credID,
+                            kind: "api_key",
+                            syncPolicy: .syncedVault
+                        )
+                    )
+                )
+                seenIDs.insert(entry.id)
+            }
+        }
+
+        // 3. Hydrate any existing custom OpenAI-compatible profiles (`custom`, `custom-2`, ...).
+        let customLLMs = settings.savedLanguageModels.filter { SavedProviderProfile.isCustomID($0.id) }
+        let customSpeech = settings.savedSpeechServices.filter { SavedProviderProfile.isCustomID($0.id) }
+        var customIDs: [String] = []
+        for p in customLLMs where !customIDs.contains(p.id) { customIDs.append(p.id) }
+        for p in customSpeech where !customIDs.contains(p.id) { customIDs.append(p.id) }
+        for cid in customIDs where !seenIDs.contains(cid) {
+            let lp = customLLMs.first(where: { $0.id == cid })
+            let sp = customSpeech.first(where: { $0.id == cid })
+            let hasEndpoint = !(lp?.endpoint.isEmpty ?? true) || !(sp?.endpoint.isEmpty ?? true)
+            let hasKey = !(keys.key(KeyAccount.languageModel(cid)) ?? "").isEmpty
+                || !(keys.key(KeyAccount.speech(cid)) ?? "").isEmpty
+            guard hasEndpoint || hasKey else { continue }
+            result.append(
+                ProviderAccount(
+                    id: cid,
+                    providerID: "custom",
+                    label: (lp?.label.isEmpty == false ? lp?.label : sp?.label) ?? "",
+                    llmBaseURL: lp?.endpoint ?? "",
+                    speechEndpoint: sp?.endpoint ?? "",
+                    appID: sp?.appID ?? "",
+                    supportsSpeech: sp != nil,
+                    supportsLanguage: lp != nil || sp == nil,
+                    credentialRef: ProviderCredentialRef(
+                        credID: KeyAccount.languageModel(cid),
+                        kind: "api_key",
+                        syncPolicy: .syncedVault
+                    )
+                )
+            )
+            seenIDs.insert(cid)
+        }
+
+        return result
+    }
+
+    /// All configured ChatGPT (`codex` / `codex-2`...) OAuth accounts.
+    public var configuredCodexAccounts: [ProviderAccount] {
+        configuredProviderAccounts.filter { $0.providerID == "codex" }
+    }
+
+    /// Configured accounts ready for remote Speech recognition.
+    public var configuredSpeechAccounts: [ProviderAccount] {
+        configuredProviderAccounts.filter { account in
+            guard account.supportsSpeech, speechSlotID(for: account) != nil else { return false }
+            let entry = catalogEntry(for: account)
+            if entry?.keyOptional == true || account.providerID == "custom" {
+                return true
+            }
+            return !accountKey(for: account).isEmpty
+        }
+    }
+
+    /// Configured accounts ready for Language models (cleanup, translation, rewrite, summaries).
+    public var configuredLanguageAccounts: [ProviderAccount] {
+        configuredProviderAccounts.filter { account in
+            guard account.supportsLanguage, llmSlotID(for: account) != nil else { return false }
+            let entry = catalogEntry(for: account)
+            if entry?.keyOptional == true || account.providerID == "custom" {
+                return true
+            }
+            return !accountKey(for: account).isEmpty
+        }
+    }
+
+    /// Catalog entries that do not yet have any configured account (shown in `Available` section).
+    public var availableProviderEntries: [AIProviderEntry] {
+        let configuredBrandIDs = Set(configuredProviderAccounts.map(\.providerID))
+        return AIProviderCatalog.allEntries().filter { !configuredBrandIDs.contains($0.id) }
+    }
+
+    public func catalogEntry(for account: ProviderAccount) -> AIProviderEntry? {
+        AIProviderCatalog.entry(id: account.providerID)
+    }
+
+    public func llmSlotID(for account: ProviderAccount) -> String? {
+        if account.providerID == "custom" {
+            return account.supportsLanguage ? account.id : nil
+        }
+        let entry = AIProviderCatalog.entry(id: account.providerID)
+        return account.llmSlotID(canonicalLLMPreset: entry?.llmPresetID)
+    }
+
+    public func speechSlotID(for account: ProviderAccount) -> String? {
+        if account.providerID == "custom" {
+            return account.supportsSpeech ? account.id : nil
+        }
+        let entry = AIProviderCatalog.entry(id: account.providerID)
+        return account.speechSlotID(canonicalSpeechPreset: entry?.speechPresetID)
+    }
+
+    public func accountDisplayName(_ account: ProviderAccount) -> String {
+        let trimmedLabel = account.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if account.providerID == "custom" {
+            if !trimmedLabel.isEmpty { return trimmedLabel }
+            if let host = URL(string: account.llmBaseURL.isEmpty ? account.speechEndpoint : account.llmBaseURL)?.host,
+               !host.isEmpty {
+                return host
+            }
+            return L("Custom (OpenAI-compatible)")
+        }
+        let brand = AIProviderCatalog.entry(id: account.providerID).map(AIProviderCatalog.localizedDisplayName(for:)) ?? account.providerID
+        if !trimmedLabel.isEmpty {
+            return "\(brand) (\(trimmedLabel))"
+        }
+        if account.providerID == "codex", !account.email.isEmpty {
+            let sameCount = configuredProviderAccounts.filter { $0.providerID == "codex" }.count
+            return sameCount > 1 ? "ChatGPT (\(account.email))" : brand
+        }
+        if let n = SavedProviderProfile.slotNumber(for: account.id) {
+            return "\(brand) #\(n)"
+        }
+        return brand
+    }
+
+    public func accountFaviconURL(_ account: ProviderAccount) -> URL? {
+        if let entry = AIProviderCatalog.entry(id: account.providerID) {
+            return entry.faviconURL
+        }
+        let raw = account.llmBaseURL.isEmpty ? account.speechEndpoint : account.llmBaseURL
+        return VoxtConnectorDirectory.faviconURL(endpoint: raw)
+    }
+
+    public func accountGlyph(_ account: ProviderAccount) -> String {
+        if let entry = AIProviderCatalog.entry(id: account.providerID) {
+            return entry.glyph
+        }
+        let name = accountDisplayName(account).trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "AI" : String(name.prefix(2)).uppercased()
+    }
+
+    /// Reads the effective credential stored in Keychain for a specific `ProviderAccount`.
+    public func accountKey(for account: ProviderAccount) -> String {
+        if let llmSlot = llmSlotID(for: account),
+           let val = keys.key(KeyAccount.languageModel(llmSlot))?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !val.isEmpty {
+            return val
+        }
+        if let speechSlot = speechSlotID(for: account),
+           let val = keys.key(KeyAccount.speech(speechSlot))?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !val.isEmpty {
+            return val
+        }
+        return ""
+    }
+
+    /// Reads the effective API key for a brand entry (default slot), falling back across paired accounts.
+    public func providerKey(for entry: AIProviderEntry) -> String {
+        if let llmID = entry.llmPresetID,
+           let val = keys.key(KeyAccount.languageModel(llmID))?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !val.isEmpty {
+            return val
+        }
+        if let speechID = entry.speechPresetID,
+           let val = keys.key(KeyAccount.speech(speechID))?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !val.isEmpty {
+            return val
+        }
+        return ""
+    }
+
+    public func isProviderConfigured(_ entry: AIProviderEntry) -> Bool {
+        configuredProviderAccounts.contains { $0.providerID == entry.id }
+    }
+
+    /// Saves or updates a `ProviderAccount` and synchronizes its Keychain credential across
+    /// BOTH `llm.<slot>` and `asr.<slot>` when dual-capability, plus projects into
+    /// `savedLanguageModels` / `savedSpeechServices` for backward-compatible pipeline execution.
+    @discardableResult
+    public func saveProviderAccount(_ account: ProviderAccount, apiKey: String? = nil) -> OSStatus? {
+        var updated = account
+        let llmSlot = llmSlotID(for: updated)
+        let speechSlot = speechSlotID(for: updated)
+        if updated.credentialRef == nil {
+            let credID = llmSlot.map(KeyAccount.languageModel) ?? speechSlot.map(KeyAccount.speech) ?? "llm.\(updated.id)"
+            let isOAuth = updated.providerID == "codex"
+            updated.credentialRef = ProviderCredentialRef(
+                credID: credID,
+                kind: isOAuth ? "oauth_token" : "api_key",
+                syncPolicy: isOAuth ? .deviceLocal : .syncedVault
+            )
+        }
+
+        var firstError: OSStatus?
+        if let apiKey {
+            let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let llmSlot {
+                if let err = saveKey(trimmed, for: KeyAccount.languageModel(llmSlot)), firstError == nil {
+                    firstError = err
+                }
+            }
+            if let speechSlot {
+                if let err = saveKey(trimmed, for: KeyAccount.speech(speechSlot)), firstError == nil {
+                    firstError = err
+                }
+            }
+        }
+
+        if let idx = settings.providerAccounts.firstIndex(where: { $0.id == updated.id }) {
+            settings.providerAccounts[idx] = updated
+        } else {
+            settings.providerAccounts.append(updated)
+        }
+
+        // Project into legacy saved profiles so active execution, Keyboard, and `.voxtlibrary` stay 100% aligned.
+        if let llmSlot {
+            let existing = settings.savedLanguageModels.first(where: { $0.id == llmSlot })
+            let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
+            let defaultModel = presets.first(where: { $0.id == canonical })?.defaultModel ?? ""
+            let profile = SavedProviderProfile(
+                id: llmSlot,
+                preset: canonical,
+                label: updated.label,
+                endpoint: updated.llmBaseURL,
+                model: (existing?.model.isEmpty == false ? existing?.model : nil) ?? defaultModel
+            )
+            let isActive = settings.languageModel.preset == llmSlot
+            settings.upsertSavedLanguageModel(profile, activate: isActive)
+        }
+        if let speechSlot {
+            let existing = settings.savedSpeechServices.first(where: { $0.id == speechSlot })
+            let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+            let defaultModel = speechPresets.first(where: { $0.id == canonical })?.defaultModel ?? ""
+            let effectiveEP = updated.speechEndpoint.isEmpty && updated.providerID == "custom"
+                ? updated.llmBaseURL
+                : updated.speechEndpoint
+            let profile = SavedProviderProfile(
+                id: speechSlot,
+                preset: canonical,
+                label: updated.label,
+                endpoint: effectiveEP,
+                model: (existing?.model.isEmpty == false ? existing?.model : nil) ?? defaultModel,
+                appID: updated.appID
+            )
+            let isActive = settings.speech.preset == speechSlot
+            settings.upsertSavedSpeechService(profile, activate: isActive)
+        }
+
+        saveNow()
+        syncExperimentalKeyboardMicConfig()
+        objectWillChange.send()
+        return firstError
+    }
+
+    /// Creates a new default or numbered (`<id>-2`, `<id>-3`) account for any built-in API provider.
+    @discardableResult
+    public func createProviderAccount(
+        for entry: AIProviderEntry,
+        label: String = "",
+        apiKey: String,
+        llmBaseURL: String = "",
+        speechEndpoint: String = "",
+        appID: String = ""
+    ) -> (account: ProviderAccount, error: OSStatus?) {
+        let existingIDs = Set(configuredProviderAccounts.map(\.id))
+        let slotID = SavedProviderProfile.nextSlotID(base: entry.id, existingIDs: existingIDs)
+        let account = ProviderAccount(
+            id: slotID,
+            providerID: entry.id,
+            label: label.trimmingCharacters(in: .whitespacesAndNewlines),
+            llmBaseURL: llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            speechEndpoint: speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+            appID: appID.trimmingCharacters(in: .whitespacesAndNewlines),
+            supportsSpeech: entry.speechPresetID != nil,
+            supportsLanguage: entry.llmPresetID != nil
+        )
+        let err = saveProviderAccount(account, apiKey: apiKey)
+        return (account, err)
+    }
+
+    /// Creates a new custom OpenAI-compatible gateway (`custom`, `custom-2`, ...).
+    @discardableResult
+    public func createCustomOpenAICompatibleAccount(
+        label: String,
+        llmBaseURL: String,
+        speechEndpoint: String = "",
+        apiKey: String = "",
+        supportsSpeech: Bool = false,
+        supportsLanguage: Bool = true
+    ) -> (account: ProviderAccount, error: OSStatus?) {
+        var existingIDs = Set(configuredProviderAccounts.map(\.id))
+        for p in settings.savedLanguageModels { existingIDs.insert(p.id) }
+        for p in settings.savedSpeechServices { existingIDs.insert(p.id) }
+        let slotID = SavedProviderProfile.nextCustomID(existingIDs: existingIDs)
+        let account = ProviderAccount(
+            id: slotID,
+            providerID: "custom",
+            label: label.trimmingCharacters(in: .whitespacesAndNewlines),
+            llmBaseURL: llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            speechEndpoint: speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+            supportsSpeech: supportsSpeech,
+            supportsLanguage: supportsLanguage || !supportsSpeech
+        )
+        let err = saveProviderAccount(account, apiKey: apiKey)
+        return (account, err)
+    }
+
+    /// Removes a configured provider account and clears its Keychain credential(s).
+    public func removeProviderAccount(id: String) {
+        guard let account = configuredProviderAccounts.first(where: { $0.id == id }) else { return }
+        if let llmSlot = llmSlotID(for: account) {
+            _ = saveKey("", for: KeyAccount.languageModel(llmSlot))
+            settings.removeSavedLanguageModel(id: llmSlot)
+        }
+        if let speechSlot = speechSlotID(for: account) {
+            _ = saveKey("", for: KeyAccount.speech(speechSlot))
+            settings.removeSavedSpeechService(id: speechSlot)
+        }
+        settings.providerAccounts.removeAll { $0.id == id }
+        if settings.speechLongOverride?.accountID == id {
+            settings.speechLongOverride = nil
+        }
+        if settings.summaryLLMOverride?.accountID == id {
+            settings.summaryLLMOverride = nil
+        }
+        if account.providerID == "codex" {
+            Task { await refreshCodexAuthStatus() }
+        }
+        saveNow()
+        syncExperimentalKeyboardMicConfig()
+        objectWillChange.send()
+    }
+
+    /// Legacy convenience wrapper kept for backward-compatible unit tests & callers.
+    @discardableResult
+    public func saveProviderKey(_ key: String, for entry: AIProviderEntry) -> OSStatus? {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            removeProviderAccount(id: entry.id)
+            return nil
+        }
+        let existing = configuredProviderAccounts.first(where: { $0.id == entry.id })
+            ?? ProviderAccount(
+                id: entry.id,
+                providerID: entry.id,
+                supportsSpeech: entry.speechPresetID != nil,
+                supportsLanguage: entry.llmPresetID != nil
+            )
+        return saveProviderAccount(existing, apiKey: trimmed)
+    }
+
+    /// Count of configured external provider accounts (shown on Settings → Providers row).
+    public var configuredProviderAccountsCount: Int {
+        configuredProviderAccounts.count
+    }
+
+    public func providerKeyURL(for entry: AIProviderEntry) -> URL? {
+        if let llmID = entry.llmPresetID,
+           let raw = presets.first(where: { $0.id == llmID })?.keyURL,
+           let url = URL(string: raw) {
+            return url
+        }
+        if let speechID = entry.speechPresetID,
+           let raw = speechPresets.first(where: { $0.id == speechID })?.keyURL,
+           let url = URL(string: raw) {
+            return url
+        }
+        return nil
+    }
+
+    // MARK: - 3-Layer Model Catalog Curation, Pinning & Recents
+
+    public static func modelRefKey(accountID: String, modelID: String) -> String {
+        "\(accountID)::\(modelID)"
+    }
+
+    public static func parseModelRefKey(_ key: String) -> (accountID: String, modelID: String)? {
+        guard let range = key.range(of: "::") else { return nil }
+        return (String(key[..<range.lowerBound]), String(key[range.upperBound...]))
+    }
+
+    /// Full Layer 2 Speech catalog for a provider account (preset models + saved + custom).
+    public func suggestedSpeechModels(for account: ProviderAccount) -> [String] {
+        guard let speechSlot = speechSlotID(for: account) else { return [] }
+        let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+        var list = speechPresets.first(where: { $0.id == canonical })?.models ?? []
+        if let saved = settings.savedSpeechServices.first(where: { $0.id == speechSlot })?.model,
+           !saved.isEmpty, !list.contains(saved) {
+            list.insert(saved, at: 0)
+        }
+        for custom in account.customModelIDs where !custom.isEmpty && !list.contains(custom) {
+            list.append(custom)
+        }
+        return list
+    }
+
+    /// Full Layer 2 Language catalog for a provider account (preset models + saved + custom).
+    public func suggestedLanguageModels(for account: ProviderAccount) -> [String] {
+        guard let llmSlot = llmSlotID(for: account) else { return [] }
+        let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
+        var list = presets.first(where: { $0.id == canonical })?.models ?? []
+        if let saved = settings.savedLanguageModels.first(where: { $0.id == llmSlot })?.model,
+           !saved.isEmpty, !list.contains(saved) {
+            list.insert(saved, at: 0)
+        }
+        for custom in account.customModelIDs where !custom.isEmpty && !list.contains(custom) {
+            list.append(custom)
+        }
+        return list
+    }
+
+    /// Curated Layer 3 enabled Speech models for an account (smart defaults when user hasn't curated yet).
+    public func enabledSpeechModels(for account: ProviderAccount) -> [String] {
+        let all = suggestedSpeechModels(for: account)
+        guard !account.enabledModels.isEmpty else {
+            return Array(all.prefix(4))
+        }
+        let allowed = Set(account.enabledModels)
+        let filtered = all.filter { allowed.contains($0) }
+        return filtered.isEmpty ? Array(all.prefix(2)) : filtered
+    }
+
+    /// Curated Layer 3 enabled Language models for an account (smart defaults when user hasn't curated yet).
+    public func enabledLanguageModels(for account: ProviderAccount) -> [String] {
+        let all = suggestedLanguageModels(for: account)
+        guard !account.enabledModels.isEmpty else {
+            return Array(all.prefix(4))
+        }
+        let allowed = Set(account.enabledModels)
+        let filtered = all.filter { allowed.contains($0) }
+        return filtered.isEmpty ? Array(all.prefix(2)) : filtered
+    }
+
+    /// Count of enabled models shown on Layer 1 `Providers & Accounts` row.
+    public func enabledModelCount(for account: ProviderAccount) -> Int {
+        var unique = Set<String>()
+        if account.supportsSpeech {
+            for m in enabledSpeechModels(for: account) { unique.insert(m) }
+        }
+        if account.supportsLanguage {
+            for m in enabledLanguageModels(for: account) { unique.insert(m) }
+        }
+        return max(unique.count, (account.supportsSpeech || account.supportsLanguage) ? 1 : 0)
+    }
+
+    public func isModelEnabled(_ modelID: String, on account: ProviderAccount) -> Bool {
+        if account.enabledModels.isEmpty {
+            let defaults = Set(Array(suggestedSpeechModels(for: account).prefix(4)) + Array(suggestedLanguageModels(for: account).prefix(4)))
+            return defaults.contains(modelID)
+        }
+        return account.enabledModels.contains(modelID)
+    }
+
+    public func setModelEnabled(_ enabled: Bool, modelID: String, accountID: String) {
+        let cleanModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanModel.isEmpty,
+              let account = configuredProviderAccounts.first(where: { $0.id == accountID }) else { return }
+        var updated = account
+        if updated.enabledModels.isEmpty {
+            updated.enabledModels = Array(Set(
+                Array(suggestedSpeechModels(for: account).prefix(4))
+                    + Array(suggestedLanguageModels(for: account).prefix(4))
+            )).sorted()
+        }
+        if enabled {
+            if !updated.enabledModels.contains(cleanModel) {
+                updated.enabledModels.append(cleanModel)
+            }
+        } else {
+            updated.enabledModels.removeAll { $0 == cleanModel }
+        }
+        _ = saveProviderAccount(updated)
+    }
+
+    public func addCustomModelID(_ modelID: String, to accountID: String) {
+        let clean = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              let account = configuredProviderAccounts.first(where: { $0.id == accountID }) else { return }
+        var updated = account
+        if !updated.customModelIDs.contains(clean) {
+            updated.customModelIDs.append(clean)
+        }
+        if !updated.enabledModels.contains(clean) {
+            if updated.enabledModels.isEmpty {
+                updated.enabledModels = Array(Set(
+                    Array(suggestedSpeechModels(for: account).prefix(4))
+                        + Array(suggestedLanguageModels(for: account).prefix(4))
+                )).sorted()
+            }
+            updated.enabledModels.append(clean)
+        }
+        _ = saveProviderAccount(updated)
+    }
+
+    public func togglePinSpeechModel(_ refKey: String) {
+        if let idx = settings.pinnedSpeechModels.firstIndex(of: refKey) {
+            settings.pinnedSpeechModels.remove(at: idx)
+        } else {
+            settings.pinnedSpeechModels.insert(refKey, at: 0)
+        }
+        saveNow()
+        objectWillChange.send()
+    }
+
+    public func togglePinLanguageModel(_ refKey: String) {
+        if let idx = settings.pinnedLanguageModels.firstIndex(of: refKey) {
+            settings.pinnedLanguageModels.remove(at: idx)
+        } else {
+            settings.pinnedLanguageModels.insert(refKey, at: 0)
+        }
+        saveNow()
+        objectWillChange.send()
+    }
+
+    public func recordRecentSpeechModel(_ refKey: String) {
+        settings.recentSpeechModels.removeAll { $0 == refKey }
+        settings.recentSpeechModels.insert(refKey, at: 0)
+        if settings.recentSpeechModels.count > 5 {
+            settings.recentSpeechModels = Array(settings.recentSpeechModels.prefix(5))
+        }
+    }
+
+    public func recordRecentLanguageModel(_ refKey: String) {
+        settings.recentLanguageModels.removeAll { $0 == refKey }
+        settings.recentLanguageModels.insert(refKey, at: 0)
+        if settings.recentLanguageModels.count > 5 {
+            settings.recentLanguageModels = Array(settings.recentLanguageModels.prefix(5))
+        }
+    }
+
+    public func activateSpeechModel(account: ProviderAccount, model modelID: String) {
+        guard let speechSlot = speechSlotID(for: account) else { return }
+        let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+        let effectiveEP = account.speechEndpoint.isEmpty && account.providerID == "custom"
+            ? account.llmBaseURL
+            : account.speechEndpoint
+        let profile = SavedProviderProfile(
+            id: speechSlot,
+            preset: canonical,
+            label: account.label,
+            endpoint: effectiveEP,
+            model: modelID,
+            appID: account.appID
+        )
+        settings.speech.engine = .remote
+        settings.upsertSavedSpeechService(profile, activate: true)
+        recordRecentSpeechModel(Self.modelRefKey(accountID: account.id, modelID: modelID))
+        saveNow()
+        syncExperimentalKeyboardMicConfig()
+        objectWillChange.send()
+    }
+
+    public func activateLanguageModel(account: ProviderAccount, model modelID: String) {
+        guard let llmSlot = llmSlotID(for: account) else { return }
+        let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
+        let profile = SavedProviderProfile(
+            id: llmSlot,
+            preset: canonical,
+            label: account.label,
+            endpoint: account.llmBaseURL,
+            model: modelID
+        )
+        settings.transcribe.cleanup = true
+        settings.upsertSavedLanguageModel(profile, activate: true)
+        recordRecentLanguageModel(Self.modelRefKey(accountID: account.id, modelID: modelID))
+        saveNow()
+        syncExperimentalKeyboardMicConfig()
+        objectWillChange.send()
+    }
+
+    public var isQwenANEReady: Bool {
+        if case .ready = aneModelManager.phase { return true }
+        return false
+    }
+
+    public func activateLocalSpeech(_ engine: SpeechEngineKind) {
+        settings.speech.engine = engine
+        let key = engine == .localANE ? "local::localANE" : "local::onDevice"
+        recordRecentSpeechModel(key)
+        saveNow()
+        syncExperimentalKeyboardMicConfig()
+        objectWillChange.send()
+    }
+
+    public func useProviderForSpeech(_ entry: AIProviderEntry) {
+        if let account = configuredSpeechAccounts.first(where: { $0.providerID == entry.id }) {
+            let defaultModel = enabledSpeechModels(for: account).first ?? ""
+            activateSpeechModel(account: account, model: defaultModel)
+        } else if let speechID = entry.speechPresetID {
+            settings.speech.engine = .remote
+            selectSpeechPreset(speechID)
+            syncExperimentalKeyboardMicConfig()
+        }
+    }
+
+    public func useProviderForLanguage(_ entry: AIProviderEntry) {
+        if let account = configuredLanguageAccounts.first(where: { $0.providerID == entry.id }) {
+            let defaultModel = enabledLanguageModels(for: account).first ?? ""
+            activateLanguageModel(account: account, model: defaultModel)
+        } else if let llmID = entry.llmPresetID {
+            selectLanguageModelPreset(llmID)
+            syncExperimentalKeyboardMicConfig()
+        }
+    }
+
+    // MARK: - Secondary Role Overrides (Provider-First: pick ONLY from configured ProviderAccounts)
+
+    /// Sets or clears the optional speech model override for long / Main App sessions (`speech.long`).
+    public func setSpeechLongOverride(_ selection: SpeechModelSelection?) {
+        guard let selection else {
+            settings.speechLongOverride = nil
+            saveNow()
+            objectWillChange.send()
+            return
+        }
+        switch selection {
+        case .local(let engine):
+            settings.speechLongOverride = AppSettings.SpeechRoleOverride(
+                engine: engine == .localANE ? .onDevice : engine,
+                localModel: engine == .localANE ? .qwen3ASR17BANE : .appleSpeech,
+                accountID: "",
+                slotID: "",
+                model: ""
+            )
+        case .remote(let accountID, let modelID):
+            guard let account = configuredSpeechAccounts.first(where: { $0.id == accountID }),
+                  let slotID = speechSlotID(for: account) else { return }
+            settings.speechLongOverride = AppSettings.SpeechRoleOverride(
+                engine: .remote,
+                localModel: .appleSpeech,
+                accountID: account.id,
+                slotID: slotID,
+                model: modelID
+            )
+        }
+        saveNow()
+        objectWillChange.send()
+    }
+
+    /// Sets or clears the optional language model override for meeting summaries & follow-up Q&A (`llm.reasoning`).
+    public func setSummaryLLMOverride(_ selection: LanguageModelSelection?) {
+        guard let selection else {
+            settings.summaryLLMOverride = nil
+            saveNow()
+            objectWillChange.send()
+            return
+        }
+        switch selection {
+        case .off:
+            settings.summaryLLMOverride = nil
+        case .remote(let accountID, let modelID):
+            guard let account = configuredLanguageAccounts.first(where: { $0.id == accountID }),
+                  let slotID = llmSlotID(for: account) else { return }
+            settings.summaryLLMOverride = AppSettings.LanguageRoleOverride(
+                accountID: account.id,
+                slotID: slotID,
+                model: modelID
+            )
+        }
+        saveNow()
+        objectWillChange.send()
+    }
+
+    /// Human-readable label for the secondary long-recording speech override (`nil` = same as default).
+    public var speechLongOverrideLabel: String {
+        guard let override = settings.speechLongOverride else {
+            return L("Same as default")
+        }
+        if override.engine == .onDevice || override.engine == .localANE {
+            let local = override.engine == .localANE ? LocalSpeechModelID.qwen3ASR17BANE : override.localModel
+            return local == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B") : L("Apple Speech")
+        }
+        let m = override.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !m.isEmpty { return m }
+        if let account = configuredSpeechAccounts.first(where: { $0.id == override.accountID }) {
+            return accountDisplayName(account)
+        }
+        return override.slotID
+    }
+
+    /// Human-readable label for the secondary meeting-summary LLM override (`nil` = same as default).
+    public var summaryLLMOverrideLabel: String {
+        guard let override = settings.summaryLLMOverride else {
+            return L("Same as default")
+        }
+        let m = override.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !m.isEmpty { return m }
+        if let account = configuredLanguageAccounts.first(where: { $0.id == override.accountID }) {
+            return accountDisplayName(account)
+        }
+        return override.slotID
+    }
+}

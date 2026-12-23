@@ -557,7 +557,7 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         }
         try requireSupportedDevice()
         guard store.isDownloaded else {
-            throw SpeechError.unavailable("Qwen3-ASR 1.7B (ANE) is not downloaded yet. Open Settings → Speech models to download it.")
+            throw SpeechError.unavailable("Qwen3-ASR 1.7B (ANE) is not downloaded yet. Open Settings → Providers → On-device to download it.")
         }
 
         #if canImport(CoreAI)

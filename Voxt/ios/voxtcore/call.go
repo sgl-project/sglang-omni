@@ -23,6 +23,7 @@ const (
 	MethodTestSpeech     = "speech.test"
 	MethodTranscribe     = "speech.transcribe"
 	MethodSpeechPlan     = "speech.plan"
+	MethodLLMPlan        = "llm.plan"
 	MethodAudioClean     = "audio.clean"
 	MethodComposePrompts = "compose.prompts"
 )
@@ -73,11 +74,12 @@ type reply struct {
 type Calls struct {
 	HTTP *http.Client
 
-	mu        sync.Mutex
-	running   map[string]context.CancelFunc
-	cancelled map[string]struct{}
-	streams   map[string]*activeStream
-	newASR    func(StreamStartRequest, *http.Client) (asr.Provider, error)
+	mu          sync.Mutex
+	running     map[string]context.CancelFunc
+	cancelled   map[string]struct{}
+	streams     map[string]*activeStream
+	summaryJobs map[string]*activeSummaryJob
+	newASR      func(StreamStartRequest, *http.Client) (asr.Provider, error)
 }
 
 // Call runs method with its JSON params and returns the JSON reply. id
@@ -221,6 +223,46 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			err = speechError{err}
 		}
 		return res, err
+	case MethodDiarize:
+		var req SpeechRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		res, err := Diarize(ctx, req, c.httpClient())
+		if err != nil {
+			err = speechError{err}
+		}
+		return res, err
+	case MethodMeetingSummarize:
+		var req MeetingSummaryRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return SummarizeMeeting(ctx, req, c.httpClient())
+	case MethodMeetingSummarizeStart:
+		var req MeetingSummaryRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.meetingSummarizeStart(req)
+	case MethodMeetingSummarizePoll:
+		var req MeetingSummaryPollRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.meetingSummarizePoll(ctx, req)
+	case MethodMeetingSummarizeCancel:
+		var req MeetingSummaryCancelRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.meetingSummarizeCancel(req), nil
+	case MethodMeetingFollowUp:
+		var req MeetingFollowUpRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return FollowUpMeeting(ctx, req, c.httpClient())
 	case MethodSpeechPlan:
 		var req ASRPlanRequest
 		if err := decode(params, &req); err != nil {
@@ -231,6 +273,12 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			err = speechError{err}
 		}
 		return res, err
+	case MethodLLMPlan:
+		var req LLMPlanRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return ResolveLLMPlan(req)
 	case MethodWarmup:
 		var req WarmupRequest
 		if err := decode(params, &req); err != nil {
@@ -273,6 +321,99 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			return nil, err
 		}
 		return ComposePrompts(req), nil
+	case MethodCodexAuthStart:
+		var req CodexAuthStartRequest
+		if len(params) > 0 {
+			_ = json.Unmarshal(params, &req)
+		}
+		return codexAuthStart(req, c.httpClient())
+	case MethodCodexAuthWait:
+		var req CodexAuthWaitRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return codexAuthWait(ctx, req, c.httpClient())
+	case MethodCodexAuthExchange:
+		var req CodexAuthExchangeRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return codexAuthExchange(ctx, req, c.httpClient())
+	case MethodCodexAuthCancel:
+		var req CodexAuthCancelRequest
+		_ = json.Unmarshal(params, &req)
+		codexAuthCancel(req)
+		return struct{}{}, nil
+	case MethodCodexAuthStatus:
+		var req CodexAuthStatusRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return codexAuthStatus(req), nil
+	case MethodProviderAuthStart:
+		var req ProviderAuthStartRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return providerAuthStart(req, c.httpClient())
+	case MethodProviderAuthWait:
+		var req ProviderAuthWaitRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return providerAuthWait(ctx, req, c.httpClient())
+	case MethodProviderAuthExchange:
+		var req ProviderAuthExchangeRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return providerAuthExchange(ctx, req, c.httpClient())
+	case MethodProviderAuthCancel:
+		var req ProviderAuthCancelRequest
+		_ = json.Unmarshal(params, &req)
+		providerAuthCancel(req)
+		return struct{}{}, nil
+	case MethodMCPOAuthStart:
+		var req MCPOAuthStartRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpOAuthStart(ctx, req, c.httpClient())
+	case MethodMCPOAuthWait:
+		var req MCPOAuthWaitRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpOAuthWait(ctx, req, c.httpClient())
+	case MethodMCPOAuthExchange:
+		var req MCPOAuthExchangeRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpOAuthExchange(ctx, req, c.httpClient())
+	case MethodMCPOAuthRefresh:
+		var req MCPOAuthRefreshRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpOAuthRefresh(ctx, req, c.httpClient())
+	case MethodMCPOAuthCancel:
+		var req MCPOAuthCancelRequest
+		_ = json.Unmarshal(params, &req)
+		mcpOAuthCancel(req)
+		return struct{}{}, nil
+	case MethodMCPToolsList:
+		var req MCPToolsListRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpToolsList(ctx, req, c.httpClient())
+	case MethodMCPToolsCall:
+		var req MCPToolsCallRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpToolsCall(ctx, req, c.httpClient())
 	default:
 		return nil, &Error{Code: CodeMethod, Message: fmt.Sprintf("unknown method %q", method)}
 	}
@@ -316,6 +457,8 @@ func errorOf(ctx context.Context, err error) *Error {
 			return &Error{Code: CodeConfig, Message: err.Error()}
 		}
 		return &Error{Code: CodeSpeech, Message: err.Error()}
+	case isProviderSignedOut(err):
+		return providerSignedOutError(err)
 	case errors.As(err, &model):
 		switch model.Code {
 		case llm.CodeConfig, llm.CodeUnknown, llm.CodeNoKey, llm.CodeAuth: // the settings to fix

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import KotoSessionKit
 import Speech
 import VoxtBridge
 
@@ -33,15 +34,19 @@ public protocol SpeechEngine: Sendable {
 /// An active live speech recognition stream fed 16 kHz mono PCM while speaking.
 public protocol StreamingSpeechSession: Sendable {
     func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void)
+    func setSegmentsHandler(_ onSegments: @escaping @Sendable ([KotoSpeakerSegment]) -> Void)
     func append(_ samples: ArraySlice<Float>) async throws
     func finish() async throws -> String
     func cancel() async
     var latestAudioReport: AudioCleanReport? { get }
+    var latestSegments: [KotoSpeakerSegment] { get }
 }
 
 public extension StreamingSpeechSession {
     func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {}
+    func setSegmentsHandler(_ onSegments: @escaping @Sendable ([KotoSpeakerSegment]) -> Void) {}
     var latestAudioReport: AudioCleanReport? { nil }
+    var latestSegments: [KotoSpeakerSegment] { [] }
 }
 
 /// Optional live-streaming capability on a `SpeechEngine`. When `startStreaming`
@@ -51,6 +56,7 @@ public protocol StreamingSpeechEngine: SpeechEngine {
     func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)?
     func startStreaming(language: String?, terms: [Term], prompt: String?) async throws -> (any StreamingSpeechSession)?
     func startStreaming(language: String?, languageHints: [String]?, terms: [Term], prompt: String?) async throws -> (any StreamingSpeechSession)?
+    func startStreaming(language: String?, languageHints: [String]?, terms: [Term], prompt: String?, enableSpeakerDiarization: Bool) async throws -> (any StreamingSpeechSession)?
 }
 
 public extension StreamingSpeechEngine {
@@ -60,6 +66,10 @@ public extension StreamingSpeechEngine {
 
     func startStreaming(language: String?, languageHints: [String]?, terms: [Term], prompt: String?) async throws -> (any StreamingSpeechSession)? {
         try await startStreaming(language: language, terms: terms, prompt: prompt)
+    }
+
+    func startStreaming(language: String?, languageHints: [String]?, terms: [Term], prompt: String?, enableSpeakerDiarization: Bool) async throws -> (any StreamingSpeechSession)? {
+        try await startStreaming(language: language, languageHints: languageHints, terms: terms, prompt: prompt)
     }
 }
 
@@ -781,6 +791,10 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     }
 
     public func startStreaming(language: String?, languageHints: [String]?, terms: [Term], prompt: String?) async throws -> (any StreamingSpeechSession)? {
+        try await startStreaming(language: language, languageHints: languageHints, terms: terms, prompt: prompt, enableSpeakerDiarization: false)
+    }
+
+    public func startStreaming(language: String?, languageHints: [String]?, terms: [Term], prompt: String?, enableSpeakerDiarization: Bool) async throws -> (any StreamingSpeechSession)? {
         let res = try await core.streamStart(StreamStartRequest(
             preset: preset.isEmpty ? nil : preset,
             endpoint: endpoint.isEmpty ? nil : endpoint,
@@ -790,7 +804,8 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             language: language,
             languageHints: languageHints,
             prompt: prompt,
-            terms: terms
+            terms: terms,
+            enableSpeakerDiarization: enableSpeakerDiarization ? true : nil
         ))
         guard res.streaming, let streamID = res.streamID, !streamID.isEmpty else {
             return nil
@@ -804,11 +819,17 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
     private let streamID: String
     private let lock = NSLock()
     private var onPartial: (@Sendable (String) -> Void)?
+    private var onSegments: (@Sendable ([KotoSpeakerSegment]) -> Void)?
     private var lastPartial = ""
+    private var segments: [KotoSpeakerSegment] = []
     private var audioReport: AudioCleanReport?
 
     var latestAudioReport: AudioCleanReport? {
         lock.withLock { audioReport }
+    }
+
+    var latestSegments: [KotoSpeakerSegment] {
+        lock.withLock { segments }
     }
 
     init(core: CoreService, streamID: String) {
@@ -820,6 +841,10 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
         lock.withLock { self.onPartial = onPartial }
     }
 
+    func setSegmentsHandler(_ onSegments: @escaping @Sendable ([KotoSpeakerSegment]) -> Void) {
+        lock.withLock { self.onSegments = onSegments }
+    }
+
     func append(_ samples: ArraySlice<Float>) async throws {
         guard !samples.isEmpty else { return }
         let pcm = WAV.encodePCM16(samples)
@@ -827,6 +852,15 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
             streamID: streamID,
             pcmBase64: pcm.base64EncodedString()
         ))
+        if let incoming = res.segments, !incoming.isEmpty {
+            let coalesced = KotoAdaptiveTimeline.coalesce(incoming)
+            let segCallback: (@Sendable ([KotoSpeakerSegment]) -> Void)? = lock.withLock {
+                guard coalesced != segments else { return nil }
+                segments = coalesced
+                return onSegments
+            }
+            segCallback?(coalesced)
+        }
         let partial = (res.partial ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !partial.isEmpty {
             let callback: (@Sendable (String) -> Void)? = lock.withLock {
@@ -840,7 +874,12 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
 
     func finish() async throws -> String {
         let res = try await core.streamFinish(StreamFinishRequest(streamID: streamID))
-        lock.withLock { audioReport = res.audioReport }
+        lock.withLock {
+            audioReport = res.audioReport
+            if let finalSegs = res.segments, !finalSegs.isEmpty {
+                segments = KotoAdaptiveTimeline.coalesce(finalSegs)
+            }
+        }
         let text = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             throw SpeechError.noSpeech

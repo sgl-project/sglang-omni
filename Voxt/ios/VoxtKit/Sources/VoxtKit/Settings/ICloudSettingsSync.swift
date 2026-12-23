@@ -49,6 +49,8 @@ public struct ICloudSettingsPayload: Codable, Equatable, Sendable {
     public var activeLanguageModelID: String?
     public var savedSpeechServices: [SavedProviderProfile]?
     public var activeSpeechServiceID: String?
+    /// Unified configured provider accounts (optional for backward compatibility with pre-Build-109 payloads).
+    public var providerAccounts: [ProviderAccount]?
     public var transcribe: AppSettings.FeatureSettings
     public var translate: AppSettings.Translate
     public var rewrite: AppSettings.FeatureSettings
@@ -77,6 +79,7 @@ public struct ICloudSettingsPayload: Codable, Equatable, Sendable {
         self.activeLanguageModelID = settings.activeLanguageModelID
         self.savedSpeechServices = settings.savedSpeechServices
         self.activeSpeechServiceID = settings.activeSpeechServiceID
+        self.providerAccounts = settings.providerAccounts.isEmpty ? nil : settings.providerAccounts
         self.transcribe = settings.transcribe
         self.translate = settings.translate
         self.rewrite = settings.rewrite
@@ -249,6 +252,9 @@ public struct ICloudSettingsSync: Sendable {
                     ),
                     activate: true
                 )
+            }
+            if let remoteAccounts = remote.providerAccounts {
+                merged.providerAccounts = remoteAccounts
             }
             merged.transcribe = remote.transcribe
             merged.translate = remote.translate

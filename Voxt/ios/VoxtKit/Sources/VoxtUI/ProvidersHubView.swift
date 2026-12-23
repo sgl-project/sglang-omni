@@ -1,0 +1,1470 @@
+import SwiftUI
+import VoxtBridge
+import VoxtDesign
+import VoxtKit
+
+private extension View {
+    @ViewBuilder
+    func noAutoCap() -> some View {
+        #if os(iOS)
+        self.textInputAutocapitalization(.never)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func urlKeyboard() -> some View {
+        #if os(iOS)
+        self.keyboardType(.URL)
+        #else
+        self
+        #endif
+    }
+}
+
+/// Layer 1: Single source of truth for AI provider accounts (`Settings → Providers & accounts`).
+/// Follows the iOS Mail / Cherry Studio 3-layer pattern:
+/// - Shows ONLY On-Device + Connected accounts (zero 20-item greyed-out wall, zero top-right `+` dropdown)
+/// - Bottom `+ Add provider account` opens the searchable provider catalog (supports multi-account & custom gateways)
+/// - Each connected account pushes `Manage models` (Layer 2) to curate which models appear in Layer 3 pickers.
+struct ProvidersHubView: View {
+    @ObservedObject var model: AppModel
+    @State private var search = ""
+    @State private var showingCatalogSheet = false
+    @Environment(\.voxtTheme) private var theme
+
+    private var trimmedQuery: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var filteredConfiguredAccounts: [ProviderAccount] {
+        model.configuredProviderAccounts.filter { account in
+            guard !trimmedQuery.isEmpty else { return true }
+            let name = model.accountDisplayName(account).lowercased()
+            let entry = model.catalogEntry(for: account)
+            return name.contains(trimmedQuery)
+                || account.id.lowercased().contains(trimmedQuery)
+                || account.email.lowercased().contains(trimmedQuery)
+                || account.llmBaseURL.lowercased().contains(trimmedQuery)
+                || (entry?.keywords.contains(where: { $0.lowercased().contains(trimmedQuery) }) ?? false)
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                VoxtSearchField(
+                    L("Search connected accounts…"),
+                    text: $search,
+                    identifier: "providers.search"
+                )
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
+
+            // 1. On-Device provider (always built-in, zero API key required)
+            if trimmedQuery.isEmpty
+                || "apple speech on-device offline qwen 本机 离线".contains(trimmedQuery)
+                || L("On-device").lowercased().contains(trimmedQuery)
+                || L("Offline recognition").lowercased().contains(trimmedQuery) {
+                Section {
+                    NavigationLink {
+                        OnDeviceModelsView(model: model)
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp3) {
+                            VoxtIconBadge("iphone", size: 32, cornerRadius: 8, bordered: true)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("On-device"))
+                                    .voxtText(.body)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                Text(L("Offline recognition"))
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: VoxtSpacing.sp2)
+                            HStack(spacing: 6) {
+                                VoxtStatusDot(active: true)
+                                Text(model.isQwenANEReady ? L("2 models") : L("1 model"))
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .accessibilityIdentifier("providers.onDevice")
+                } header: {
+                    VoxtSectionHeader(L("On-device"))
+                        .textCase(nil)
+                }
+            }
+
+            // 2. Configured accounts/instances ONLY
+            Section {
+                if filteredConfiguredAccounts.isEmpty {
+                    Text(trimmedQuery.isEmpty ? L("No cloud providers connected yet.") : L("No matching providers."))
+                        .voxtText(.callout)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                } else {
+                    ForEach(filteredConfiguredAccounts) { account in
+                        NavigationLink {
+                            if account.providerID == "codex" {
+                                CodexAccountDetailView(model: model, accountID: account.id)
+                            } else {
+                                ProviderAccountDetailView(
+                                    model: model,
+                                    existingAccount: account,
+                                    entry: model.catalogEntry(for: account)
+                                )
+                            }
+                        } label: {
+                            configuredAccountRow(account)
+                        }
+                        .accessibilityIdentifier("providers.configured.\(account.id)")
+                    }
+                    .onDelete { offsets in
+                        let items = filteredConfiguredAccounts
+                        for idx in offsets where items.indices.contains(idx) {
+                            model.removeProviderAccount(id: items[idx].id)
+                        }
+                    }
+                }
+            } header: {
+                VoxtSectionHeader(
+                    filteredConfiguredAccounts.isEmpty
+                        ? L("Cloud")
+                        : "\(L("Cloud")) (\(filteredConfiguredAccounts.count))"
+                )
+                .textCase(nil)
+            }
+
+            // 3. Single clear bottom action: + Add provider account
+            Section {
+                Button {
+                    VoxtHaptics.lightImpact()
+                    showingCatalogSheet = true
+                } label: {
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13.5, weight: .semibold))
+                        Text(L("Add provider account"))
+                    }
+                }
+                .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                .listRowInsets(EdgeInsets(top: 6, leading: 2, bottom: 6, trailing: 2))
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("providers.add")
+            } footer: {
+                Text(L("Add multiple accounts for the same provider (e.g. Personal / Work). Save a key once to share it across Speech and Language models."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+        }
+        .voxtGroupedSurface()
+        .navigationTitle(L("Providers"))
+        .inlineTitle()
+        .hideTabBarOnPush()
+        .sheet(isPresented: $showingCatalogSheet) {
+            ProviderCatalogSheet(model: model)
+                .voxtThemed()
+        }
+        .task {
+            await model.refreshCodexAuthStatus()
+        }
+    }
+
+    private func configuredAccountRow(_ account: ProviderAccount) -> some View {
+        let modelCount = model.enabledModelCount(for: account)
+        let expired = account.providerID == "codex" && (model.codexNeedsReconnectAccountIDs.contains(account.id) || model.codexKeychainItem(for: account.id).isEmpty)
+        return HStack(spacing: VoxtSpacing.sp3) {
+            AppFaviconView(
+                url: model.accountFaviconURL(account),
+                glyph: model.accountGlyph(account),
+                bundledID: account.providerID == "custom" ? nil : account.providerID
+            )
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: model.accountDisplayName(account))
+                    .voxtText(.body)
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                Text(configuredSubtitle(for: account))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: VoxtSpacing.sp2)
+            if expired {
+                VoxtBadge(L("Sign in again"))
+            } else {
+                HStack(spacing: 6) {
+                    VoxtStatusDot(active: true)
+                    Text(modelCount == 1 ? L("1 model") : L("%d models", modelCount))
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func configuredSubtitle(for account: ProviderAccount) -> String {
+        if account.providerID == "codex" {
+            return account.email.isEmpty ? L("Signed in") : account.email
+        }
+        if account.providerID == "custom" {
+            let raw = account.llmBaseURL.isEmpty ? account.speechEndpoint : account.llmBaseURL
+            return URL(string: raw)?.host ?? L("OpenAI-compatible")
+        }
+        switch (account.supportsSpeech, account.supportsLanguage) {
+        case (true, true): return L("Speech & Language")
+        case (true, false): return L("Speech only")
+        default: return L("Language only")
+        }
+    }
+}
+
+/// Searchable provider catalog sheet opened from `+ Add provider account`.
+/// Selecting any provider opens a fresh account instance setup (naturally supporting multi-account).
+struct ProviderCatalogSheet: View {
+    @ObservedObject var model: AppModel
+    @State private var search = ""
+    @State private var selectedEntry: AIProviderEntry?
+    @State private var showingCustom = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+
+    private var query: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var entries: [AIProviderEntry] {
+        let all = AIProviderCatalog.allEntries()
+        guard !query.isEmpty else { return all }
+        return all.filter { entry in
+            entry.displayName.lowercased().contains(query)
+                || entry.id.lowercased().contains(query)
+                || entry.websiteDomain.lowercased().contains(query)
+                || entry.keywords.contains(where: { $0.lowercased().contains(query) })
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    VoxtSearchField(
+                        L("Search providers…"),
+                        text: $search,
+                        identifier: "providers.catalog.search"
+                    )
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
+                }
+
+                Section {
+                    ForEach(entries) { entry in
+                        Button {
+                            selectedEntry = entry
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp3) {
+                                AppFaviconView(url: entry.faviconURL, glyph: entry.glyph, bundledID: entry.id)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: AIProviderCatalog.localizedDisplayName(for: entry))
+                                        .voxtText(.body)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Text(entrySubtitle(entry))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                            }
+                            .contentShape(Rectangle())
+                            .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("providers.available.\(entry.id)")
+                    }
+                } header: {
+                    VoxtSectionHeader(L("Built-in providers"))
+                        .textCase(nil)
+                }
+
+                Section {
+                    Button {
+                        showingCustom = true
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp3) {
+                            VoxtIconBadge("plus", size: 32, cornerRadius: 8, bordered: true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L("Add OpenAI-compatible provider…"))
+                                    .voxtText(.body)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                Text(L("Custom base URL, multiple accounts, or local proxy"))
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .accessibilityIdentifier("providers.addCustom")
+                }
+            }
+            .voxtGroupedSurface()
+            .navigationTitle(L("Add provider"))
+            .inlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Cancel")) { dismiss() }
+                }
+            }
+            .sheet(item: $selectedEntry) { entry in
+                AddProviderAccountSheet(model: model, preselectedEntry: entry, onSaved: { dismiss() })
+                    .voxtThemed()
+            }
+            .sheet(isPresented: $showingCustom) {
+                AddProviderAccountSheet(model: model, preselectedEntry: nil, onSaved: { dismiss() })
+                    .voxtThemed()
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func entrySubtitle(_ entry: AIProviderEntry) -> String {
+        let capability: String
+        switch entry.capability {
+        case .all, .speechAndLanguage: capability = L("Speech & Language")
+        case .speechOnly: capability = L("Speech only")
+        case .languageOnly: capability = L("Language only")
+        }
+        if entry.isSignIn { return L("%@, account sign-in", capability) }
+        if entry.id == "openrouter" { return L("%@, sign-in or API key", capability) }
+        if entry.keyOptional { return L("%@, runs locally", capability) }
+        return capability
+    }
+}
+
+/// Dedicated ChatGPT (OpenAI) Sign-In detail screen supporting 1 or multiple signed-in accounts.
+struct CodexAccountDetailView: View {
+    @ObservedObject var model: AppModel
+    var accountID: String?
+
+    @State private var activeAccountID: String?
+    @State private var label = ""
+    @State private var busy = false
+    @State private var showManualPaste = false
+    @State private var manualCallback = ""
+    @State private var statusMessage: String?
+    @State private var statusIsError = false
+    @State private var confirmSignOut = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+
+    private var currentAccount: ProviderAccount? {
+        let targetID = activeAccountID ?? accountID
+        if let targetID {
+            return model.configuredCodexAccounts.first(where: { $0.id == targetID })
+        }
+        return nil
+    }
+
+    var body: some View {
+        let entry = AIProviderCatalog.codexSignIn
+        let account = currentAccount
+        let signedIn = account != nil && !model.codexKeychainItem(for: account!.id).isEmpty
+        let needsReconnect = account.map { model.codexNeedsReconnectAccountIDs.contains($0.id) } ?? false
+
+        Form {
+            Section {
+                HStack(spacing: VoxtSpacing.sp3) {
+                    AppFaviconView(url: entry.faviconURL, glyph: entry.glyph, bundledID: entry.id, size: 36, cornerRadius: 9)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: account.map(model.accountDisplayName) ?? entry.displayName)
+                            .voxtText(.cardTitle)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        HStack(spacing: 6) {
+                            VoxtStatusDot(active: signedIn && !needsReconnect)
+                            Text(
+                                signedIn
+                                    ? (needsReconnect
+                                        ? L("Session expired")
+                                        : ((account?.email.isEmpty == false ? account?.email : nil) ?? L("Signed in")))
+                                    : L("Not signed in")
+                            )
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 2)
+
+                TextField(L("Account label (optional, e.g. Personal / Work)"), text: $label)
+                    .onSubmit { saveLabel() }
+
+                if !signedIn {
+                    VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                        Button {
+                            signIn(forceFresh: !model.configuredCodexAccounts.isEmpty)
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                if busy { ProgressView().controlSize(.small) }
+                                Text(L("Sign in with OpenAI"))
+                            }
+                        }
+                        .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                        .disabled(busy)
+                        .accessibilityIdentifier("providers.codex.signIn")
+
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showManualPaste.toggle()
+                            }
+                        } label: {
+                            Text(L("Having trouble? Paste sign-in link"))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 4)
+
+                    if showManualPaste {
+                        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                            TextField(L("Paste callback URL or code"), text: $manualCallback)
+                                .noAutoCap()
+                                .autocorrectionDisabled()
+                            Button(L("Complete sign-in")) {
+                                completeManual()
+                            }
+                            .buttonStyle(.voxt(.secondary, size: .compact))
+                            .disabled(busy || manualCallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                } else if let account {
+                    if needsReconnect {
+                        VoxtNotice(tone: .warning, message: L("Provider sign-in expired or missing. Sign in again in Settings → Providers."))
+                        Button {
+                            signIn(forceFresh: true)
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                if busy { ProgressView().controlSize(.small) }
+                                Text(L("Sign in again"))
+                            }
+                        }
+                        .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                        .disabled(busy)
+                        .accessibilityIdentifier("providers.codex.signInAgain")
+                    }
+
+                    Button(L("Save label")) {
+                        saveLabel()
+                    }
+                    .buttonStyle(.voxt(.secondary, size: .compact))
+
+                    NavigationLink {
+                        ProviderModelCatalogView(model: model, accountID: account.id)
+                    } label: {
+                        VoxtSettingRow(
+                            title: L("Manage models"),
+                            value: {
+                                let c = model.enabledModelCount(for: account)
+                                return c == 1 ? L("1 model") : L("%d models", c)
+                            }()
+                        )
+                    }
+
+                    Button {
+                        testConnection(account: account)
+                    } label: {
+                        HStack {
+                            Text(L("Test connection"))
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            Spacer()
+                            if busy { ProgressView().controlSize(.small) }
+                        }
+                    }
+                    .disabled(busy)
+
+                    if !needsReconnect {
+                        Button {
+                            signIn(forceFresh: true)
+                        } label: {
+                            HStack {
+                                Text(L("Sign in again"))
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                Spacer()
+                                if busy { ProgressView().controlSize(.small) }
+                            }
+                        }
+                        .disabled(busy)
+                        .accessibilityIdentifier("providers.codex.signInAgain")
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showManualPaste.toggle()
+                        }
+                    } label: {
+                        Text(L("Having trouble? Paste sign-in link"))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                    .buttonStyle(.plain)
+
+                    if showManualPaste {
+                        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                            TextField(L("Paste callback URL or code"), text: $manualCallback)
+                                .noAutoCap()
+                                .autocorrectionDisabled()
+                            Button(L("Complete sign-in")) {
+                                completeManual()
+                            }
+                            .buttonStyle(.voxt(.secondary, size: .compact))
+                            .disabled(busy || manualCallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+
+                if let statusMessage {
+                    VoxtNotice(tone: statusIsError ? .error : .neutral, message: statusMessage)
+                }
+            } footer: {
+                Text(L("ChatGPT sign-in powers text cleanup, translation, and summaries. Speech transcription uses on-device or a speech provider."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+
+            if signedIn {
+                Section {
+                    Button {
+                        addAnotherAccount()
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp2) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(L("Add another ChatGPT account"))
+                        }
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                    }
+                    .disabled(busy)
+
+                    Button(L("Sign out"), role: .destructive) {
+                        confirmSignOut = true
+                    }
+                } footer: {
+                    Text(L("Each ChatGPT sign-in stays on this device so sessions never interfere across devices."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+            }
+        }
+        .voxtGroupedSurface()
+        .navigationTitle(Text(verbatim: account.map(model.accountDisplayName) ?? entry.displayName))
+        .inlineTitle()
+        .hideTabBarOnPush()
+        .onAppear {
+            activeAccountID = accountID
+            label = currentAccount?.label ?? ""
+        }
+        .task {
+            await model.refreshCodexAuthStatus()
+        }
+        .confirmationDialog(L("Sign out of OpenAI?"), isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button(L("Sign out"), role: .destructive) {
+                if let id = currentAccount?.id {
+                    model.signOutOpenAI(accountID: id)
+                }
+                dismiss()
+            }
+            Button(L("Cancel"), role: .cancel) {}
+        }
+    }
+
+    private func saveLabel() {
+        guard var account = currentAccount else { return }
+        account.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = model.saveProviderAccount(account, apiKey: nil)
+        statusIsError = false
+        statusMessage = L("Saved.")
+    }
+
+    private func signIn(forceFresh: Bool) {
+        busy = true
+        statusMessage = nil
+        let targetID = currentAccount?.id
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { busy = false }
+            do {
+                let email = try await model.startOpenAISignIn(
+                    targetAccountID: targetID,
+                    label: cleanLabel,
+                    forceFreshLogin: forceFresh
+                )
+                activeAccountID = targetID ?? model.configuredCodexAccounts.last(where: {
+                    email.isEmpty || $0.email.caseInsensitiveCompare(email) == .orderedSame
+                })?.id ?? model.configuredCodexAccounts.last?.id
+                statusIsError = false
+                statusMessage = email.isEmpty ? L("Signed in") : L("Signed in as %@", email)
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    statusIsError = true
+                    statusMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func addAnotherAccount() {
+        busy = true
+        statusMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let email = try await model.startOpenAISignIn(targetAccountID: nil, label: "", forceFreshLogin: true)
+                statusIsError = false
+                statusMessage = email.isEmpty ? L("Signed in") : L("Signed in as %@", email)
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    statusIsError = true
+                    statusMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func completeManual() {
+        busy = true
+        statusMessage = nil
+        let raw = manualCallback
+        let targetID = currentAccount?.id
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { busy = false }
+            do {
+                let email = try await model.exchangeOpenAICallback(raw, targetAccountID: targetID, label: cleanLabel)
+                activeAccountID = targetID ?? model.configuredCodexAccounts.last(where: {
+                    email.isEmpty || $0.email.caseInsensitiveCompare(email) == .orderedSame
+                })?.id ?? model.configuredCodexAccounts.last?.id
+                manualCallback = ""
+                showManualPaste = false
+                statusIsError = false
+                statusMessage = email.isEmpty ? L("Signed in") : L("Signed in as %@", email)
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    statusIsError = true
+                    statusMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func testConnection(account: ProviderAccount) {
+        busy = true
+        statusMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                let res = try await model.core.testProvider(
+                    CoreProvider(
+                        preset: "codex",
+                        baseURL: model.presets.first(where: { $0.id == "codex" })?.baseURL ?? "https://api.openai.com/v1",
+                        model: model.settings.languageModel.preset == account.id ? model.settings.languageModel.model : "",
+                        key: model.codexKeychainItem(for: account.id)
+                    )
+                )
+                model.persistRotatedLanguageModelKey(res.rotatedKey, preset: account.id)
+                model.markCodexAccountNeedsReconnect(id: account.id, needsReconnect: false)
+                statusIsError = false
+                statusMessage = L("Connected (%d ms)", res.latencyMillis)
+            } catch {
+                if let coreErr = error as? CoreError, coreErr.code == CoreError.config, coreErr.field == "sign_in" {
+                    model.markCodexAccountNeedsReconnect(id: account.id, needsReconnect: true)
+                } else if error.localizedDescription.lowercased().contains("sign_in")
+                    || error.localizedDescription.lowercased().contains("sign-in expired") {
+                    model.markCodexAccountNeedsReconnect(id: account.id, needsReconnect: true)
+                }
+                statusIsError = true
+                statusMessage = VoxtErrorDisplay.message(for: error)
+            }
+        }
+    }
+}
+
+/// Shared API key, endpoint & multi-account detail view for any built-in or custom OpenAI-compatible provider.
+struct ProviderAccountDetailView: View {
+    @ObservedObject var model: AppModel
+    let existingAccount: ProviderAccount?
+    let entry: AIProviderEntry?
+
+    @State private var currentAccountID: String?
+    @State private var label = ""
+    @State private var apiKey = ""
+    @State private var llmBaseURL = ""
+    @State private var speechEndpoint = ""
+    @State private var appID = ""
+    @State private var selectedRegion: AIProviderRegion = .defaultRegion()
+    @State private var supportsSpeech = false
+    @State private var supportsLanguage = true
+    @State private var showAdvanced = false
+    @State private var showManualPaste = false
+    @State private var manualCallback = ""
+    @State private var oauthBusy = false
+    @State private var showingAddAnother = false
+    @State private var statusMessage: String?
+    @State private var statusIsError = false
+    @State private var testing = false
+    @State private var confirmRemove = false
+    @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+
+    private var isCustom: Bool {
+        (existingAccount?.providerID ?? entry?.id ?? "custom") == "custom"
+    }
+
+    private var liveAccount: ProviderAccount? {
+        guard let id = currentAccountID ?? existingAccount?.id else { return nil }
+        return model.configuredProviderAccounts.first(where: { $0.id == id }) ?? existingAccount
+    }
+
+    private var resolvedProviderID: String {
+        liveAccount?.providerID ?? entry?.id ?? "custom"
+    }
+
+    private var supportsDualRegion: Bool {
+        !isCustom && AIProviderRegion.supportsDualRegion(providerID: resolvedProviderID)
+    }
+
+    private var activeRegionEndpoints: AIProviderRegion.RegionEndpoints? {
+        guard supportsDualRegion else { return nil }
+        return AIProviderRegion.endpoints(for: resolvedProviderID, region: selectedRegion)
+    }
+
+    private var displayTitle: String {
+        if let account = liveAccount {
+            return model.accountDisplayName(account)
+        }
+        return entry?.displayName ?? L("Custom (OpenAI-compatible)")
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: VoxtSpacing.sp3) {
+                    let resolvedProviderID = liveAccount?.providerID ?? entry?.id ?? "custom"
+                    AppFaviconView(
+                        url: liveAccount.flatMap(model.accountFaviconURL) ?? entry?.faviconURL,
+                        glyph: liveAccount.map(model.accountGlyph) ?? entry?.glyph ?? "AI",
+                        bundledID: resolvedProviderID == "custom" ? nil : resolvedProviderID,
+                        size: 36,
+                        cornerRadius: 9
+                    )
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: displayTitle)
+                            .voxtText(.cardTitle)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        Text(capabilityDescription)
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 2)
+
+                TextField(
+                    isCustom ? L("Name (e.g. Company Gateway)") : L("Account label (optional, e.g. Personal / Work)"),
+                    text: $label
+                )
+
+                if supportsDualRegion {
+                    Picker(L("Region"), selection: $selectedRegion) {
+                        Text(L("China Mainland")).tag(AIProviderRegion.china)
+                        Text(L("International")).tag(AIProviderRegion.international)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("provider.detail.region")
+                    .onChange(of: selectedRegion) { _, next in
+                        if let ep = AIProviderRegion.endpoints(for: resolvedProviderID, region: next) {
+                            llmBaseURL = ep.llmBaseURL
+                            if let speechEP = ep.speechEndpoint {
+                                speechEndpoint = speechEP
+                            }
+                        }
+                    }
+                }
+
+                if isCustom {
+                    TextField(L("Base URL, https://…/v1"), text: $llmBaseURL)
+                        .noAutoCap()
+                        .autocorrectionDisabled()
+                        .urlKeyboard()
+                    Toggle(L("Language models"), isOn: $supportsLanguage)
+                    Toggle(L("Speech models"), isOn: $supportsSpeech)
+                    if supportsSpeech {
+                        TextField(L("Speech endpoint (optional, defaults to Base URL)"), text: $speechEndpoint)
+                            .noAutoCap()
+                            .autocorrectionDisabled()
+                            .urlKeyboard()
+                    }
+                }
+
+                if entry?.keyOptional != true {
+                    if (liveAccount?.providerID ?? entry?.id) == "openrouter" {
+                        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                            Button {
+                                signInOpenRouter()
+                            } label: {
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    if oauthBusy { ProgressView().controlSize(.small) }
+                                    Text(L("Sign in with OpenRouter"))
+                                }
+                            }
+                            .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                            .disabled(oauthBusy)
+                            .accessibilityIdentifier("providers.openrouter.signIn")
+
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showManualPaste.toggle()
+                                }
+                            } label: {
+                                Text(L("Having trouble? Paste sign-in link"))
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                            .buttonStyle(.plain)
+
+                            if showManualPaste {
+                                TextField(L("Paste callback URL or code"), text: $manualCallback)
+                                    .noAutoCap()
+                                    .autocorrectionDisabled()
+                                Button(L("Complete sign-in")) {
+                                    completeOpenRouterManual()
+                                }
+                                .buttonStyle(.voxt(.secondary, size: .compact))
+                                .disabled(oauthBusy || manualCallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    SecureField(isCustom ? L("API key (optional)") : L("API key"), text: $apiKey)
+                        .noAutoCap()
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("provider.detail.apiKey")
+                } else {
+                    Text(L("Runs locally — no API key required."))
+                        .voxtText(.callout)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+
+                if !isCustom {
+                    DisclosureGroup(L("Advanced"), isExpanded: $showAdvanced) {
+                        if entry?.llmPresetID != nil {
+                            TextField(L("Custom LLM base URL (optional)"), text: $llmBaseURL)
+                                .noAutoCap()
+                                .autocorrectionDisabled()
+                                .urlKeyboard()
+                        }
+                        if entry?.speechPresetID != nil {
+                            TextField(L("Custom speech endpoint (optional)"), text: $speechEndpoint)
+                                .noAutoCap()
+                                .autocorrectionDisabled()
+                                .urlKeyboard()
+                        }
+                        if entry?.speechPresetID == "doubao" {
+                            TextField(L("App ID (optional)"), text: $appID)
+                                .noAutoCap()
+                                .autocorrectionDisabled()
+                        }
+                    }
+                }
+
+                HStack(spacing: VoxtSpacing.sp2) {
+                    Button(L("Save")) {
+                        save()
+                    }
+                    .buttonStyle(.voxt(.primary, size: .compact))
+                    .disabled(isCustom && llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("provider.detail.save")
+
+                    if liveAccount != nil {
+                        Button {
+                            Task { await testConnection() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if testing { ProgressView().controlSize(.small) }
+                                Text(testing ? L("Testing…") : L("Test connection"))
+                            }
+                        }
+                        .buttonStyle(.voxt(.secondary, size: .compact))
+                        .disabled(testing)
+                    }
+                }
+
+                let portalURL = activeRegionEndpoints?.keyURL ?? entry.flatMap { model.providerKeyURL(for: $0) }
+                if let portal = portalURL {
+                    Button {
+                        openURL(portal)
+                    } label: {
+                        HStack {
+                            Text(L("Get API key"))
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.colors.textMuted.color)
+                        }
+                    }
+                }
+
+                if let statusMessage {
+                    VoxtNotice(tone: statusIsError ? .error : .neutral, message: statusMessage)
+                }
+            } header: {
+                VoxtSectionHeader(L("Credentials"))
+                    .textCase(nil)
+            } footer: {
+                if let ep = activeRegionEndpoints {
+                    let regionName = selectedRegion == .china ? L("China Mainland") : L("International")
+                    if supportsSpeech && supportsLanguage {
+                        Text(L("Currently using %@ (%@). This key is shared automatically between Speech models and Language models.", regionName, ep.hostLabel))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    } else {
+                        Text(L("Currently using %@ (%@).", regionName, ep.hostLabel))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                } else if supportsSpeech && supportsLanguage {
+                    Text(L("This key is shared automatically between Speech models and Language models."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+            }
+
+            if let account = liveAccount {
+                Section {
+                    NavigationLink {
+                        ProviderModelCatalogView(model: model, accountID: account.id)
+                    } label: {
+                        VoxtSettingRow(
+                            title: L("Manage models"),
+                            value: L("%d models", model.enabledModelCount(for: account))
+                        )
+                    }
+                    .accessibilityIdentifier("providers.manageModels")
+                } header: {
+                    VoxtSectionHeader(L("Models"))
+                        .textCase(nil)
+                } footer: {
+                    Text(L("Choose which models from this account appear in your Speech and Language pickers."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+
+                Section {
+                    if let entry {
+                        Button {
+                            showingAddAnother = true
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text(L("Add another %@ account", AIProviderCatalog.localizedDisplayName(for: entry)))
+                            }
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        }
+                    }
+
+                    Button(L("Remove provider"), role: .destructive) {
+                        confirmRemove = true
+                    }
+                }
+            }
+        }
+        .voxtGroupedSurface()
+        .navigationTitle(Text(verbatim: displayTitle))
+        .inlineTitle()
+        .hideTabBarOnPush()
+        .onAppear {
+            if let existing = existingAccount {
+                currentAccountID = existing.id
+                label = existing.label
+                llmBaseURL = existing.llmBaseURL
+                speechEndpoint = existing.speechEndpoint
+                appID = existing.appID
+                supportsSpeech = existing.supportsSpeech
+                supportsLanguage = existing.supportsLanguage
+                apiKey = model.accountKey(for: existing)
+                if AIProviderRegion.supportsDualRegion(providerID: existing.providerID) {
+                    selectedRegion = AIProviderRegion.inferredRegion(
+                        providerID: existing.providerID,
+                        llmBaseURL: existing.llmBaseURL,
+                        speechEndpoint: existing.speechEndpoint
+                    )
+                }
+            } else if let entry {
+                supportsSpeech = entry.speechPresetID != nil
+                supportsLanguage = entry.llmPresetID != nil
+                // Multi-account fix: only prefill the legacy default key when adding the FIRST account.
+                apiKey = model.isProviderConfigured(entry) ? "" : model.providerKey(for: entry)
+                if AIProviderRegion.supportsDualRegion(providerID: entry.id) {
+                    let region = AIProviderRegion.defaultRegion()
+                    selectedRegion = region
+                    if let ep = AIProviderRegion.endpoints(for: entry.id, region: region) {
+                        llmBaseURL = ep.llmBaseURL
+                        speechEndpoint = ep.speechEndpoint ?? ""
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showingAddAnother) {
+            if let entry {
+                AddProviderAccountSheet(model: model, preselectedEntry: entry)
+                    .voxtThemed()
+            }
+        }
+        .confirmationDialog(L("Remove provider?"), isPresented: $confirmRemove, titleVisibility: .visible) {
+            Button(L("Remove provider"), role: .destructive) {
+                if let id = liveAccount?.id {
+                    model.removeProviderAccount(id: id)
+                }
+                dismiss()
+            }
+            Button(L("Cancel"), role: .cancel) {}
+        }
+    }
+
+    private var capabilityDescription: String {
+        switch (supportsSpeech, supportsLanguage) {
+        case (true, true): return L("Speech & Language")
+        case (true, false): return L("Speech only")
+        default: return L("Language only")
+        }
+    }
+
+    private func save() {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isCustom, entry?.keyOptional != true, trimmedKey.isEmpty {
+            statusIsError = true
+            statusMessage = L("Add the API key first.")
+            return
+        }
+        if var existing = liveAccount {
+            existing.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            existing.llmBaseURL = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            existing.speechEndpoint = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            existing.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isCustom {
+                existing.supportsSpeech = supportsSpeech
+                existing.supportsLanguage = supportsLanguage || !supportsSpeech
+            }
+            if let err = model.saveProviderAccount(existing, apiKey: entry?.keyOptional == true ? nil : trimmedKey) {
+                statusIsError = true
+                statusMessage = L("Couldn't save key (%d).", Int(err))
+            } else {
+                statusIsError = false
+                statusMessage = entry?.keyOptional == true ? L("Saved.") : L("Saved to Keychain.")
+            }
+        } else if let entry {
+            let (created, err) = model.createProviderAccount(
+                for: entry,
+                label: label,
+                apiKey: trimmedKey,
+                llmBaseURL: llmBaseURL,
+                speechEndpoint: speechEndpoint,
+                appID: appID
+            )
+            currentAccountID = created.id
+            if let err {
+                statusIsError = true
+                statusMessage = L("Couldn't save key (%d).", Int(err))
+            } else {
+                statusIsError = false
+                statusMessage = L("Saved to Keychain.")
+            }
+        } else {
+            let (created, err) = model.createCustomOpenAICompatibleAccount(
+                label: label,
+                llmBaseURL: llmBaseURL,
+                speechEndpoint: speechEndpoint,
+                apiKey: trimmedKey,
+                supportsSpeech: supportsSpeech,
+                supportsLanguage: supportsLanguage
+            )
+            currentAccountID = created.id
+            if let err {
+                statusIsError = true
+                statusMessage = L("Couldn't save key (%d).", Int(err))
+            } else {
+                statusIsError = false
+                statusMessage = L("Saved to Keychain.")
+            }
+        }
+    }
+
+    private func signInOpenRouter() {
+        oauthBusy = true
+        statusMessage = nil
+        let targetID = liveAccount?.id
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { oauthBusy = false }
+            do {
+                let key = try await model.startOpenRouterSignIn(
+                    targetAccountID: targetID,
+                    label: cleanLabel,
+                    forceFreshLogin: targetID == nil && model.configuredProviderAccounts.contains(where: { $0.providerID == "openrouter" })
+                )
+                if !key.isEmpty {
+                    apiKey = key
+                    if let created = model.configuredProviderAccounts.last(where: { $0.providerID == "openrouter" }) {
+                        currentAccountID = targetID ?? created.id
+                    }
+                    statusIsError = false
+                    statusMessage = L("Signed in to OpenRouter.")
+                }
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    statusIsError = true
+                    statusMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func completeOpenRouterManual() {
+        oauthBusy = true
+        statusMessage = nil
+        let raw = manualCallback
+        let targetID = liveAccount?.id
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { oauthBusy = false }
+            do {
+                let key = try await model.exchangeOpenRouterCallback(
+                    raw,
+                    targetAccountID: targetID,
+                    label: cleanLabel
+                )
+                if !key.isEmpty {
+                    apiKey = key
+                    manualCallback = ""
+                    showManualPaste = false
+                    if let created = model.configuredProviderAccounts.last(where: { $0.providerID == "openrouter" }) {
+                        currentAccountID = targetID ?? created.id
+                    }
+                    statusIsError = false
+                    statusMessage = L("Signed in to OpenRouter.")
+                }
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    statusIsError = true
+                    statusMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func testConnection() async {
+        guard let account = liveAccount else { return }
+        testing = true
+        statusMessage = nil
+        defer { testing = false }
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            if account.supportsLanguage, let llmSlot = model.llmSlotID(for: account) {
+                let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
+                let savedModel = model.settings.savedLanguageModels.first(where: { $0.id == llmSlot })?.model ?? ""
+                let res = try await model.core.testProvider(
+                    CoreProvider(
+                        preset: canonical,
+                        baseURL: llmBaseURL.isEmpty ? nil : llmBaseURL,
+                        model: savedModel.isEmpty ? nil : savedModel,
+                        key: key.isEmpty ? nil : key
+                    )
+                )
+                model.persistRotatedLanguageModelKey(res.rotatedKey, preset: llmSlot)
+                statusIsError = false
+                statusMessage = L("Connected (%d ms)", res.latencyMillis)
+            } else if account.supportsSpeech, let speechSlot = model.speechSlotID(for: account) {
+                let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+                let savedModel = model.settings.savedSpeechServices.first(where: { $0.id == speechSlot })?.model ?? ""
+                let res = try await model.core.testSpeech(
+                    SpeechProvider(
+                        preset: canonical,
+                        endpoint: speechEndpoint.isEmpty ? nil : speechEndpoint,
+                        model: savedModel.isEmpty ? nil : savedModel,
+                        key: key.isEmpty ? nil : key,
+                        appID: appID.isEmpty ? nil : appID
+                    )
+                )
+                statusIsError = false
+                statusMessage = L("Connected (%d ms)", res.latencyMillis)
+            }
+        } catch {
+            statusIsError = true
+            statusMessage = VoxtErrorDisplay.message(for: error)
+        }
+    }
+}
+
+/// Modal sheet launched from `Providers` top-right `+` (or `Add another account`)
+/// to add an OpenAI-compatible gateway OR an additional account for any built-in provider.
+struct AddProviderAccountSheet: View {
+    @ObservedObject var model: AppModel
+    var preselectedEntry: AIProviderEntry? = nil
+    var onSaved: (() -> Void)? = nil
+
+    @State private var selectedProviderID = "custom"
+    @State private var label = ""
+    @State private var apiKey = ""
+    @State private var baseURL = ""
+    @State private var speechEndpoint = ""
+    @State private var supportsLanguage = true
+    @State private var supportsSpeech = false
+    @State private var errorMessage: String?
+    @State private var busy = false
+    @State private var showManualPaste = false
+    @State private var manualCallback = ""
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+
+    private var isCustom: Bool { selectedProviderID == "custom" }
+    private var isCodex: Bool { selectedProviderID == "codex" }
+    private var isOpenRouter: Bool { selectedProviderID == "openrouter" }
+
+    private var selectedEntry: AIProviderEntry? {
+        AIProviderCatalog.entry(id: selectedProviderID)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if preselectedEntry == nil {
+                    Section {
+                        Picker(L("Provider"), selection: $selectedProviderID) {
+                            Text(L("Custom (OpenAI-compatible)")).tag("custom")
+                            Text(verbatim: AIProviderCatalog.codexSignIn.displayName).tag("codex")
+                            ForEach(AIProviderCatalog.apiProviders) { entry in
+                                Text(verbatim: entry.displayName).tag(entry.id)
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    TextField(
+                        isCustom ? L("Name (e.g. Company Gateway)") : L("Account label (e.g. Work / Personal)"),
+                        text: $label
+                    )
+
+                    if isCodex {
+                        Text(
+                            model.configuredCodexAccounts.isEmpty
+                                ? L("Sign in with your ChatGPT account to use language models.")
+                                : L("Opens an isolated sign-in session so you can add a second ChatGPT account without logging out of your first one.")
+                        )
+                            .voxtText(.callout)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    } else {
+                        if isCustom || selectedEntry?.keyOptional == true {
+                            TextField(L("Base URL, https://…/v1"), text: $baseURL)
+                                .noAutoCap()
+                                .autocorrectionDisabled()
+                                .urlKeyboard()
+                        }
+                        if isCustom {
+                            Toggle(L("Language models"), isOn: $supportsLanguage)
+                            Toggle(L("Speech models"), isOn: $supportsSpeech)
+                            if supportsSpeech {
+                                TextField(L("Speech endpoint (optional)"), text: $speechEndpoint)
+                                    .noAutoCap()
+                                    .autocorrectionDisabled()
+                                    .urlKeyboard()
+                            }
+                        }
+                        if selectedEntry?.keyOptional != true {
+                            if isOpenRouter {
+                                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                    Button {
+                                        signInOpenRouterSheet()
+                                    } label: {
+                                        HStack(spacing: VoxtSpacing.sp2) {
+                                            if busy { ProgressView().controlSize(.small) }
+                                            Text(L("Sign in with OpenRouter"))
+                                        }
+                                    }
+                                    .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                                    .disabled(busy)
+                                    .accessibilityIdentifier("providers.openrouter.signIn")
+
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            showManualPaste.toggle()
+                                        }
+                                    } label: {
+                                        Text(L("Having trouble? Paste sign-in link"))
+                                            .voxtText(.caption)
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if showManualPaste {
+                                        TextField(L("Paste callback URL or code"), text: $manualCallback)
+                                            .noAutoCap()
+                                            .autocorrectionDisabled()
+                                        Button(L("Complete sign-in")) {
+                                            completeOpenRouterSheetManual()
+                                        }
+                                        .buttonStyle(.voxt(.secondary, size: .compact))
+                                        .disabled(busy || manualCallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                            SecureField(isCustom ? L("API key (optional)") : L("API key"), text: $apiKey)
+                                .noAutoCap()
+                                .autocorrectionDisabled()
+                        }
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        VoxtNotice(tone: .error, message: errorMessage)
+                    }
+                }
+            }
+            .voxtGroupedSurface()
+            .navigationTitle(L("Add provider"))
+            .inlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Cancel")) { dismiss() }
+                        .disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isCodex ? L("Sign in") : L("Save")) {
+                        submit()
+                    }
+                    .disabled(busy || !canSubmit)
+                }
+            }
+            .onAppear {
+                if let preselectedEntry {
+                    selectedProviderID = preselectedEntry.id
+                }
+            }
+        }
+    }
+
+    private var canSubmit: Bool {
+        if isCodex { return true }
+        if isCustom {
+            return !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if selectedEntry?.keyOptional == true { return true }
+        return !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func submit() {
+        errorMessage = nil
+        if isCodex {
+            busy = true
+            Task {
+                defer { busy = false }
+                do {
+                    _ = try await model.startOpenAISignIn(
+                        targetAccountID: nil,
+                        label: label,
+                        forceFreshLogin: !model.configuredCodexAccounts.isEmpty
+                    )
+                    dismiss()
+                    onSaved?()
+                } catch {
+                    errorMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+            return
+        }
+        if isCustom {
+            let (_, err) = model.createCustomOpenAICompatibleAccount(
+                label: label,
+                llmBaseURL: baseURL,
+                speechEndpoint: speechEndpoint,
+                apiKey: apiKey,
+                supportsSpeech: supportsSpeech,
+                supportsLanguage: supportsLanguage
+            )
+            if let err {
+                errorMessage = L("Couldn't save key (%d).", Int(err))
+                return
+            }
+            dismiss()
+            onSaved?()
+            return
+        }
+        if let entry = selectedEntry {
+            let (_, err) = model.createProviderAccount(
+                for: entry,
+                label: label,
+                apiKey: apiKey,
+                llmBaseURL: baseURL,
+                speechEndpoint: speechEndpoint
+            )
+            if let err {
+                errorMessage = L("Couldn't save key (%d).", Int(err))
+                return
+            }
+            dismiss()
+            onSaved?()
+        }
+    }
+
+    private func signInOpenRouterSheet() {
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await model.startOpenRouterSignIn(
+                    targetAccountID: nil,
+                    label: label,
+                    forceFreshLogin: model.configuredProviderAccounts.contains(where: { $0.providerID == "openrouter" })
+                )
+                dismiss()
+                onSaved?()
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    errorMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func completeOpenRouterSheetManual() {
+        busy = true
+        errorMessage = nil
+        let raw = manualCallback
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await model.exchangeOpenRouterCallback(raw, targetAccountID: nil, label: label)
+                dismiss()
+                onSaved?()
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    errorMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+}

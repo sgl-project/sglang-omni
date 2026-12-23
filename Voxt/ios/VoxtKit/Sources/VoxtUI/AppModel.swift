@@ -1,8 +1,10 @@
 import AVFoundation
 import Combine
 import Foundation
+import KotoSessionKit
 import SwiftUI
 import VoxtBridge
+import VoxtDesign
 import VoxtKit
 
 /// The app's state the screens share: the settings (saved as they
@@ -66,13 +68,47 @@ public final class AppModel: ObservableObject {
             } else if !wasANE && isANE {
                 aneModelManager.prewarmIfCompiled()
             }
-            syncExperimentalKeyboardMicConfig()
+            if settings.speech != oldValue.speech
+                || settings.languageModel != oldValue.languageModel
+                || settings.general != oldValue.general
+                || settings.transcribe != oldValue.transcribe
+                || settings.translate != oldValue.translate
+                || settings.dictionary != oldValue.dictionary
+                || settings.diagnostics != oldValue.diagnostics
+                || settings.developer.experimentalInKeyboardMic != oldValue.developer.experimentalInKeyboardMic
+                || settings.developer.liveStreamingEnabled != oldValue.developer.liveStreamingEnabled
+                || settings.developer.speculativeHeadStartEnabled != oldValue.developer.speculativeHeadStartEnabled
+                || settings.developer.predictedOutputsEnabled != oldValue.developer.predictedOutputsEnabled
+                || settings.developer.transcribeSystemPromptOverride != oldValue.developer.transcribeSystemPromptOverride
+                || settings.developer.translateSystemPromptOverride != oldValue.developer.translateSystemPromptOverride {
+                syncExperimentalKeyboardMicConfig()
+            }
             scheduleSave()
         }
     }
     @Published public private(set) var presets: [Preset] = []
     @Published public private(set) var speechPresets: [SpeechPreset] = []
     @Published public private(set) var languages: [Language] = []
+    @Published public var codexSignedIn = false
+    @Published public var codexEmail = ""
+    @Published public var codexNeedsReconnectAccountIDs: Set<String> = []
+    var pendingCodexSession: CodexAuthStartResult?
+    var pendingProviderAuthSession: ProviderAuthStartResult?
+    var pendingMCPSessions: [String: MCPOAuthStartResult] = [:]
+
+    /// Persistent device-local RFC 4122 host identifier sent as `ext_agent_host_id`
+    /// in OpenAI's official Sign in with ChatGPT (OSS `dynamic_agent_client`) flow.
+    public var openAIHostID: String {
+        let key = "voxt.openai.siwc.hostID"
+        if let existing = UserDefaults.standard.string(forKey: key),
+           existing.hasPrefix("urn:uuid:"),
+           !existing.isEmpty {
+            return existing
+        }
+        let generated = "urn:uuid:\(UUID().uuidString.lowercased())"
+        UserDefaults.standard.set(generated, forKey: key)
+        return generated
+    }
     private var languagesByCode: [String: Language] = [:]
     /// Optional desktop sync backend (dictionary, snippets, preferences). Nil when standalone.
     public let syncProvider: SettingsSyncProvider?
@@ -95,6 +131,40 @@ public final class AppModel: ObservableObject {
     @Published public var choosingLibrary = false
     /// Result or error message shown after opening/importing a `.voxtlibrary` file.
     @Published public var libraryMessage: String?
+    /// Live state for a background history batch operation (combine, re-transcribe, re-process).
+    public struct HistoryBatchJobState: Identifiable, Equatable, Sendable {
+        public enum Kind: String, Equatable, Sendable {
+            case combine
+            case retranscribe
+            case reprocess
+        }
+        public let id = UUID()
+        public let kind: Kind
+        public var title: String
+        public var completed: Int
+        public var total: Int
+    }
+
+    /// Typed feedback banner shown on HistoryView so warnings and errors never display checkmarks.
+    public struct HistoryFeedbackNotice: Identifiable, Equatable, Sendable {
+        public let id = UUID()
+        public let tone: VoxtNoticeTone
+        public let message: String
+        public let detail: String?
+
+        public init(tone: VoxtNoticeTone, message: String, detail: String? = nil) {
+            self.tone = tone
+            self.message = message
+            self.detail = detail
+        }
+    }
+
+    @Published public var activeHistoryBatchJob: HistoryBatchJobState?
+    @Published public var historyFeedbackNotice: HistoryFeedbackNotice?
+    @Published public var pendingCombinedArtifact: HistoryArtifact?
+    private var historyBatchTask: Task<Void, Never>?
+    private var historyBatchTaskID: UUID?
+
     /// True while a `.voxtlibrary` file is being exported.
     @Published public private(set) var exportingLibrary = false
     /// True while a `.voxtlibrary` file is being read.
@@ -108,12 +178,24 @@ public final class AppModel: ObservableObject {
     @Published public var keyboardWakeError: String?
     /// True when a `voxt://settings/mic` deep link asks Settings to push `KeyboardSettings`.
     @Published public var openKeyboardSettingsRequested = false
+    /// Programmatic navigation triggers from skippable feature onboarding into Settings sub-screens.
+    @Published public var openConnectorsRequested = false
+    @Published public var openSystemShortcutsRequested = false
+    /// One-shot root tab switch request from skippable feature onboarding.
+    @Published public var requestedRootTab: Int? = nil
+    /// Deferred foreground recording request scheduled after `AudioRecordingIntent`
+    /// transitions to the foreground when Live Activities are unavailable.
+    @Published public var pendingForegroundRecordFeature: Feature? = nil
     /// Incremented whenever `voxt://settings/mic` arrives so `KeyboardSettings` scrolls to and highlights the mic toggle.
     @Published public var keyboardMicFocusNonce: Int = 0
     /// Experimental on-device Qwen3-ASR-1.7B ANE model downloader / compiler / telemetry controller.
     public let aneModelManager: Qwen3ASRANEModelManager
     /// Persisted first-open walkthrough progress.
     @Published public private(set) var onboarding: OnboardingProgress
+    /// Persisted discovery state for skippable post-upgrade feature onboarding.
+    @Published public private(set) var featureOnboarding: FeatureOnboardingState
+    /// Highlights currently presented in the skippable feature onboarding sheet, if visible.
+    @Published public var activeFeatureOnboarding: [FeatureSpotlightID]? = nil
     /// Number of history entries fetched per SQLite page in `HistoryView`.
     public static let historyPageSize = 40
 
@@ -126,12 +208,19 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var historyTotalCount: Int = 0
     @Published public private(set) var historyFilteredTotal: Int = 0
     @Published public private(set) var hasMoreHistory: Bool = false
+    @Published public private(set) var summaryPageEntries: [HistoryArtifact] = []
+    @Published public private(set) var summaryTotalCount: Int = 0
+    @Published public private(set) var hasMoreSummaries: Bool = false
+    @Published public private(set) var recordingSummaryCounts: [UUID: Int] = [:]
+    private var summaryCountLoadedRecordingIDs: Set<UUID> = []
+    internal private(set) var summaryCountFallbackQueryCount: Int = 0
     @Published public private(set) var recentHistory: [HistoryEntry] = []
     /// Precomputed voice snapshot insights refreshed only when history mutates,
     /// eliminating repeated full-history string scans on every Voice tab render.
     @Published public private(set) var voiceInsights: VoiceInsights = VoiceInsights.summarize([])
     private var historyQueryFeature: Feature?
     private var historyQuerySearch: String = ""
+    private var summaryQuerySearch: String = ""
     /// Takes whose text has not been delivered.
     @Published public private(set) var unsent: [Take] = []
     /// Latest in-app update check status (TestFlight & App Store channels).
@@ -159,7 +248,7 @@ public final class AppModel: ObservableObject {
     private var deletedSnippetTombstones: [String: Date] = [:]
     private var readingLibraryTask: Task<Void, Never>?
     private let settingsStore: SettingsStore
-    private let historyStore: HistoryStore
+    let historyStore: HistoryStore
     private let defaults: UserDefaults
     private let updateChecker: AppUpdateChecker
     private let updateHintStore: AppUpdateHintStore?
@@ -176,6 +265,7 @@ public final class AppModel: ObservableObject {
                 defaults: UserDefaults = .standard,
                 updateChecker: AppUpdateChecker? = nil,
                 aneModelManager: Qwen3ASRANEModelManager? = nil,
+                liveActivityDriver: VoxtLiveActivityDriving? = nil,
                 microphoneAllowed: @escaping @Sendable () async -> Bool) {
         self.aneModelManager = aneModelManager ?? Qwen3ASRANEModelManager()
         self.saveDelay = saveDelay
@@ -251,6 +341,7 @@ public final class AppModel: ObservableObject {
             from: defaults,
             alreadySetUp: initialHistoryCount > 0 || initialKeyboardAdded || loaded.keyboard.ready
         )
+        featureOnboarding = FeatureOnboardingState.load(from: defaults)
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
         var env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: historyStore,
                                      speech: SessionEnvironment.speechEngine(core: core, scratch: scratch),
@@ -259,6 +350,9 @@ public final class AppModel: ObservableObject {
         env.archiveDeliveredAudio = true
         var mainEnv = env
         mainEnv.pauseOnInterruption = true
+        mainEnv.enableSpeakerDiarization = true
+        mainEnv.captureProfile = .ambientMeeting
+        mainEnv.useLongSessionSpeechOverride = true
         #if os(iOS)
         mainEnv.setScreenAwake = { awake in
             UIApplication.shared.isIdleTimerDisabled = awake
@@ -293,22 +387,41 @@ public final class AppModel: ObservableObject {
         // long/background recordings surface Dynamic Island & Lock Screen controls.
         let coordinator = VoxtLiveActivityCoordinator(
             channel: channel,
+            driver: liveActivityDriver,
             onStop: { [weak self] in
-                guard let self, self.session.state == .recording else { return }
+                guard let self, self.session.state == .recording || self.session.state == .paused else { return }
                 self.session.stop()
             },
             onCancel: { [weak self] in
-                guard let self, self.session.state == .recording || self.session.state == .recognizing || self.session.state == .composing else { return }
+                guard let self,
+                      self.session.state == .recording
+                        || self.session.state == .paused
+                        || self.session.state == .recognizing
+                        || self.session.state == .composing else { return }
                 self.session.cancel()
+            },
+            onTogglePause: { [weak self] in
+                guard let self else { return }
+                if self.session.state == .recording {
+                    self.session.pause()
+                } else if self.session.state == .paused {
+                    Task { await self.session.resume() }
+                }
             }
         )
-        coordinator.bind(to: session, cancellables: &liveActivityCancellables)
+        coordinator.cleanupOrphansOnLaunch()
+        coordinator.bind(
+            to: session,
+            engineLabel: { [weak self] in self?.speechDisplayName ?? "" },
+            cancellables: &liveActivityCancellables
+        )
         #if os(iOS)
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            DiagnosticsLog.shared.record(.app, "app.memory_warning")
             Task { @MainActor [weak self] in
                 self?.aneModelManager.unloadWeightsNow()
             }
@@ -343,8 +456,10 @@ public final class AppModel: ObservableObject {
     public static func live() -> AppModel {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Voxt", isDirectory: true)
+        VoxtCrashRecorder.shared.install(in: support.appendingPathComponent("crashes", isDirectory: true))
+        let model: AppModel
         if let testAudioPath = ProcessInfo.processInfo.environment["VOXT_TEST_AUDIO_FILE"], !testAudioPath.isEmpty {
-            return AppModel(
+            model = AppModel(
                 core: VoxtCore(),
                 keys: KeychainStore(),
                 recorder: FileAudioRecorder(url: URL(fileURLWithPath: testAudioPath)),
@@ -353,10 +468,73 @@ public final class AppModel: ObservableObject {
                 cloudSync: ICloudSettingsSync(),
                 microphoneAllowed: { true }
             )
+        } else {
+            model = AppModel(core: VoxtCore(), keys: KeychainStore(), recorder: MicRecorder(), directory: support,
+                             channel: DictationChannel.shared(), cloudSync: ICloudSettingsSync(),
+                             microphoneAllowed: { await MicRecorder.requestPermission() })
         }
-        return AppModel(core: VoxtCore(), keys: KeychainStore(), recorder: MicRecorder(), directory: support,
-                        channel: DictationChannel.shared(), cloudSync: ICloudSettingsSync(),
-                        microphoneAllowed: { await MicRecorder.requestPermission() })
+        DiagnosticsLog.shared.record(.app, "app.launch", fields: [
+            "version": AppBuildInfo.currentDisplay,
+            "previousUncleanExit": VoxtCrashRecorder.shared.previousUncleanExit ? "true" : "false",
+            "crashArtifacts": "\(VoxtCrashRecorder.shared.collectArtifacts().count)"
+        ])
+        return model
+    }
+
+    public func noteScenePhaseActive() {
+        VoxtProcessLifecycle.shared.isBackground = false
+        VoxtCrashRecorder.shared.markActive()
+        DiagnosticsLog.shared.record(.app, "app.foreground")
+        liveActivityCoordinator?.retryIfNeeded()
+    }
+
+    public func noteScenePhaseBackground() {
+        VoxtProcessLifecycle.shared.isBackground = true
+        VoxtCrashRecorder.shared.markCleanBackground()
+        DiagnosticsLog.shared.record(.app, "app.background")
+    }
+
+    /// Synchronously starts or refreshes the Live Activity for the active session
+    /// (required before `AudioRecordingIntent.perform()` returns on iOS 18+).
+    public var hasActiveLiveActivity: Bool {
+        liveActivityCoordinator?.isLiveActivityActive ?? false
+    }
+
+    public var areLiveActivitiesEnabled: Bool {
+        liveActivityCoordinator?.areLiveActivitiesEnabled ?? false
+    }
+
+    @discardableResult
+    public func ensureLiveActivityStartedForActiveSession(overrideState: SessionState? = nil) -> Bool {
+        guard let coordinator = liveActivityCoordinator else { return false }
+        return coordinator.sync(
+            state: overrideState ?? session.state,
+            feature: session.feature,
+            startedAt: session.startedAt ?? Date(),
+            liveTranscript: session.liveTranscript,
+            inputDevice: session.activeInputDevice,
+            elapsedSeconds: Int(session.elapsedRecordedSeconds.rounded()),
+            segments: session.liveSegments,
+            pausedByInterruption: session.pausedByInterruption,
+            engineLabel: speechDisplayName
+        )
+    }
+
+    public func scheduleForegroundAutoStartRecording(feature: Feature) {
+        pendingForegroundRecordFeature = feature
+    }
+
+    public func consumePendingForegroundAutoStartRecording() async {
+        guard let feature = pendingForegroundRecordFeature else { return }
+        pendingForegroundRecordFeature = nil
+        requestedRootTab = 0
+        if session.state == .paused {
+            await session.resume()
+            return
+        }
+        guard !session.isBusy else { return }
+        session.feature = feature
+        await session.start()
     }
 
     /// The app came to the screen: refreshes system keyboard detection and turns
@@ -482,11 +660,17 @@ public final class AppModel: ObservableObject {
     public func advanceOnboarding() {
         onboarding.advance()
         onboarding.save(to: defaults)
+        if onboarding.isDone {
+            featureOnboarding.markSeen(FeatureSpotlightID.allCases)
+            featureOnboarding.save(to: defaults)
+        }
     }
 
     public func finishOnboarding() {
         onboarding.finish()
         onboarding.save(to: defaults)
+        featureOnboarding.markSeen(FeatureSpotlightID.allCases)
+        featureOnboarding.save(to: defaults)
     }
 
     public func setUpOnboardingAgain() {
@@ -499,20 +683,86 @@ public final class AppModel: ObservableObject {
         onboarding.save(to: defaults)
     }
 
+    /// Detects features already used in persisted app state so upgraders are never shown
+    /// onboarding highlights for workflows they have already adopted.
+    public func runtimeUsedFeatures() -> Set<FeatureSpotlightID> {
+        var used = Set<FeatureSpotlightID>()
+        if settings.connectors.contains(where: \.connected) || !settings.autoSendConnectorIDs.isEmpty {
+            used.insert(.connectorsAutoSave)
+        }
+        let recentArtifacts = historyStore.artifactPage(kind: .summary, limit: 30, offset: 0).artifacts
+        if recentArtifacts.contains(where: { $0.sourceRecordingIDs.count > 1 }) {
+            used.insert(.multiRecordingSummaries)
+        }
+        return used
+    }
+
+    /// Presents the skippable feature onboarding sheet once when idle and unseen, unused
+    /// highlights exist for an existing user who already completed initial onboarding.
+    public func evaluateFeatureOnboardingIfNeeded() {
+        guard onboarding.isDone,
+              session.state == .idle,
+              activeFeatureOnboarding == nil,
+              pendingLibrary == nil,
+              !showAppUpdateSheet else {
+            return
+        }
+        let pending = featureOnboarding.pendingFeatures(runtimeUsed: runtimeUsedFeatures())
+        guard !pending.isEmpty else { return }
+        activeFeatureOnboarding = pending
+    }
+
+    public func markFeatureUsed(_ id: FeatureSpotlightID) {
+        guard !featureOnboarding.usedIDs.contains(id) else { return }
+        featureOnboarding.markUsed(id)
+        featureOnboarding.save(to: defaults)
+    }
+
+    public func dismissFeatureOnboarding(markShownAsSeen: Bool = true) {
+        if markShownAsSeen {
+            let shown = activeFeatureOnboarding ?? FeatureSpotlightID.allCases
+            featureOnboarding.markSeen(shown)
+            featureOnboarding.save(to: defaults)
+        }
+        activeFeatureOnboarding = nil
+    }
+
+    public func presentFeatureOnboardingReplay() {
+        activeFeatureOnboarding = FeatureSpotlightID.allCases
+    }
+
+    public func openFeatureFromOnboarding(_ feature: FeatureSpotlightID) {
+        dismissFeatureOnboarding(markShownAsSeen: true)
+        switch feature {
+        case .systemVoiceAccess:
+            requestedRootTab = 2
+            openSystemShortcutsRequested = true
+        case .connectorsAutoSave:
+            requestedRootTab = 2
+            openConnectorsRequested = true
+        case .multiRecordingSummaries:
+            requestedRootTab = 1
+        }
+    }
+
     /// Toggles iCloud sync for API keys (iCloud Keychain) and non-secret settings (iCloud KVS).
     public func setICloudSyncEnabled(_ enabled: Bool) {
         guard iCloudSyncEnabled != enabled else { return }
         iCloudSyncEnabled = enabled
         defaults.set(enabled, forKey: ICloudSettingsSync.enabledDefaultsKey)
         if let syncKeys = keys as? SyncCapableKeyStore {
-            var accounts = presets.map { KeyAccount.languageModel($0.id) }
+            // Keep rotating OAuth sessions (`codex`, `codex-*`) strictly device-local per Sync Primitive 2.
+            func isSyncableAccount(_ account: String) -> Bool {
+                !(account == "llm.codex" || account.hasPrefix("llm.codex-"))
+            }
+            var accounts = presets.filter { !($0.signIn ?? false) }.map { KeyAccount.languageModel($0.id) }
             accounts += speechPresets.map { KeyAccount.speech($0.id) }
             accounts += settings.savedLanguageModels.map { KeyAccount.languageModel($0.id) }
             accounts += settings.savedSpeechServices.map { KeyAccount.speech($0.id) }
             accounts.append(KeyAccount.languageModel(settings.languageModel.preset))
             accounts.append(KeyAccount.speech(settings.speech.preset))
             accounts.append(KeyAccount.speech)
-            syncKeys.migrateKeys(accounts: Array(Set(accounts)), toSynchronizable: enabled)
+            syncKeys.migrateKeys(accounts: Array(Set(accounts.filter(isSyncableAccount))), toSynchronizable: enabled)
         }
         if enabled {
             pullFromICloud()
@@ -635,6 +885,7 @@ public final class AppModel: ObservableObject {
             languagesByCode = Dictionary(list.map { ($0.code, $0) }, uniquingKeysWith: { first, _ in first })
         }
         syncExperimentalKeyboardMicConfig()
+        await refreshCodexAuthStatus()
     }
 
     func reloadHistory() {
@@ -642,17 +893,28 @@ public final class AppModel: ObservableObject {
         unsent = takes.takes()
     }
 
-    /// Runs a paginated SQLite query (feature filter + case-insensitive search across all stored history),
+    func reloadHistory(feature: Feature?, search: String) {
+        let normalizedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        historyQueryFeature = feature
+        historyQuerySearch = normalizedSearch
+        summaryQuerySearch = normalizedSearch
+        reloadHistory()
+    }
+
+    /// Runs a paginated SQLite query (feature filter + case-insensitive search across stored recordings),
     /// loading only the first page (`historyPageSize` entries) into memory.
     public func queryHistory(feature: Feature?, search: String) {
         let normalizedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard feature != historyQueryFeature || normalizedSearch != historyQuerySearch || historyPageEntries.isEmpty else {
+        guard feature != historyQueryFeature
+                || normalizedSearch != historyQuerySearch
+                || historyPageEntries.isEmpty else {
             return
         }
         historyQueryFeature = feature
         historyQuerySearch = normalizedSearch
         let page = historyStore.page(
             feature: feature,
+            summariesOnly: false,
             search: normalizedSearch,
             limit: Self.historyPageSize,
             offset: 0
@@ -660,6 +922,86 @@ public final class AppModel: ObservableObject {
         historyPageEntries = page.entries
         historyFilteredTotal = page.totalMatching
         hasMoreHistory = page.hasMore
+        refreshRecordingSummaryCounts()
+    }
+
+    /// Runs a paginated SQLite query over first-class summary artifacts (`kind == .summary`).
+    public func querySummaries(search: String) {
+        let normalizedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalizedSearch != summaryQuerySearch || summaryPageEntries.isEmpty else {
+            return
+        }
+        summaryQuerySearch = normalizedSearch
+        let page = historyStore.artifactPage(
+            kind: .summary,
+            search: normalizedSearch,
+            limit: Self.historyPageSize,
+            offset: 0
+        )
+        summaryPageEntries = page.artifacts
+        summaryTotalCount = historyStore.artifactTotalCount(kind: .summary)
+        hasMoreSummaries = page.hasMore
+    }
+
+    public func loadMoreSummaries() {
+        guard hasMoreSummaries else { return }
+        let page = historyStore.artifactPage(
+            kind: .summary,
+            search: summaryQuerySearch,
+            limit: Self.historyPageSize,
+            offset: summaryPageEntries.count
+        )
+        if !page.artifacts.isEmpty {
+            let existingIDs = Set(summaryPageEntries.map(\.id))
+            summaryPageEntries.append(contentsOf: page.artifacts.filter { !existingIDs.contains($0.id) })
+        }
+        hasMoreSummaries = page.hasMore
+    }
+
+    public func reloadSummaries() {
+        refreshSummaryState(resetPagination: false)
+    }
+
+    private func refreshSummaryState(resetPagination: Bool) {
+        summaryTotalCount = historyStore.artifactTotalCount(kind: .summary)
+        let limit = resetPagination ? Self.historyPageSize : max(Self.historyPageSize, summaryPageEntries.count)
+        let page = historyStore.artifactPage(
+            kind: .summary,
+            search: summaryQuerySearch,
+            limit: limit,
+            offset: 0
+        )
+        summaryPageEntries = page.artifacts
+        hasMoreSummaries = page.hasMore
+        refreshRecordingSummaryCounts()
+    }
+
+    private func refreshRecordingSummaryCounts() {
+        var ids = historyPageEntries.map(\.id)
+        ids.append(contentsOf: recentHistory.map(\.id))
+        summaryCountLoadedRecordingIDs = Set(ids)
+        recordingSummaryCounts = ids.isEmpty ? [:] : historyStore.artifactCounts(forRecordingIDs: ids, kind: .summary)
+    }
+
+    /// Looks up a single history entry by UUID in O(1) (used to trace N:M artifacts back to source recordings).
+    public func historyEntry(id: UUID) -> HistoryEntry? {
+        historyStore.entry(id: id)
+    }
+
+    public func artifact(id: UUID) -> HistoryArtifact? {
+        historyStore.artifact(id: id)
+    }
+
+    public func artifacts(forRecordingID id: UUID, kind: HistoryArtifactKind = .summary) -> [HistoryArtifact] {
+        historyStore.artifacts(forRecordingID: id, kind: kind)
+    }
+
+    public func summaryCount(forRecordingID id: UUID) -> Int {
+        if summaryCountLoadedRecordingIDs.contains(id) {
+            return recordingSummaryCounts[id] ?? 0
+        }
+        summaryCountFallbackQueryCount += 1
+        return historyStore.artifactCounts(forRecordingIDs: [id], kind: .summary)[id] ?? 0
     }
 
     /// Appends the next SQLite page (`historyPageSize` entries) for the current History filter & search.
@@ -667,17 +1009,29 @@ public final class AppModel: ObservableObject {
         guard hasMoreHistory else { return }
         let page = historyStore.page(
             feature: historyQueryFeature,
+            summariesOnly: false,
             search: historyQuerySearch,
             limit: Self.historyPageSize,
             offset: historyPageEntries.count
         )
+        var freshIDs: [UUID] = []
         if !page.entries.isEmpty {
             let existingIDs = Set(historyPageEntries.map(\.id))
             let fresh = page.entries.filter { !existingIDs.contains($0.id) }
             historyPageEntries.append(contentsOf: fresh)
+            freshIDs = fresh.map(\.id)
         }
         historyFilteredTotal = page.totalMatching
         hasMoreHistory = page.hasMore
+        if !freshIDs.isEmpty {
+            let newCounts = historyStore.artifactCounts(forRecordingIDs: freshIDs, kind: .summary)
+            var merged = recordingSummaryCounts
+            for (id, count) in newCounts {
+                merged[id] = count
+            }
+            recordingSummaryCounts = merged
+            summaryCountLoadedRecordingIDs.formUnion(freshIDs)
+        }
     }
 
     private func refreshHistoryState(resetPagination: Bool) {
@@ -689,6 +1043,7 @@ public final class AppModel: ObservableObject {
             : max(Self.historyPageSize, historyPageEntries.count)
         let page = historyStore.page(
             feature: historyQueryFeature,
+            summariesOnly: false,
             search: historyQuerySearch,
             limit: limit,
             offset: 0
@@ -696,6 +1051,7 @@ public final class AppModel: ObservableObject {
         historyPageEntries = page.entries
         historyFilteredTotal = page.totalMatching
         hasMoreHistory = page.hasMore
+        refreshSummaryState(resetPagination: resetPagination)
     }
 
     /// Runs a saved take again and reloads History.
@@ -794,10 +1150,40 @@ public final class AppModel: ObservableObject {
         let translateSys = settings.developer.translateSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? defaultTranslate
             : settings.developer.translateSystemPromptOverride
+        let providerSummaries = configuredProviderAccounts.map { account in
+            DiagnosticsProviderSummary(
+                id: account.id,
+                providerID: account.providerID,
+                supportsSpeech: account.supportsSpeech,
+                supportsLanguage: account.supportsLanguage,
+                enabledModelCount: account.enabledModels.count
+            )
+        }
+        let connectorSummaries = settings.connectors.map { cfg in
+            DiagnosticsConnectorSummary(
+                id: cfg.id,
+                kind: cfg.kind,
+                connected: cfg.connected,
+                needsReconnect: cfg.needsReconnect,
+                defaultTool: cfg.defaultTool,
+                discoveredToolCount: cfg.discoveredTools.count,
+                hasDestination: cfg.destination != nil
+            )
+        }
         return DiagnosticsConfigSnapshot(
             settings: settings,
             transcribeSystemPrompt: transcribeSys,
-            translateSystemPrompt: translateSys
+            translateSystemPrompt: translateSys,
+            providers: providerSummaries.isEmpty ? nil : providerSummaries,
+            connectors: connectorSummaries.isEmpty ? nil : connectorSummaries
+        )
+    }
+
+    func currentDiagnosticsSystemSnapshot() -> DiagnosticsSystemSnapshot {
+        DiagnosticsSystemSnapshot.current(
+            previousUncleanExit: VoxtCrashRecorder.shared.previousUncleanExit,
+            historyCount: historyTotalCount,
+            unsentTakeCount: unsent.count
         )
     }
 
@@ -816,6 +1202,8 @@ public final class AppModel: ObservableObject {
             keyboardEvents: kbEntries,
             timeRange: timeRange,
             snapshot: diagnosticSnapshot(prompts: prompts),
+            systemSnapshot: currentDiagnosticsSystemSnapshot(),
+            crashArtifacts: VoxtCrashRecorder.shared.collectArtifacts(),
             anonymize: anonymize,
             compactPrompts: compactPrompts
         )
@@ -868,6 +1256,8 @@ public final class AppModel: ObservableObject {
             keyboardEvents: kbEntries,
             timeRange: timeRange,
             snapshot: diagnosticSnapshot(prompts: prompts),
+            systemSnapshot: currentDiagnosticsSystemSnapshot(),
+            crashArtifacts: VoxtCrashRecorder.shared.collectArtifacts(),
             extraAudioFiles: extraAudio,
             recentHistoryEntries: Array(matchingHistory.prefix(20)),
             preferZip: true,
@@ -976,6 +1366,7 @@ public final class AppModel: ObservableObject {
     func clearDiagnostics() {
         DiagnosticsLog.shared.clear()
         channel?.clearKeyboardDiagnostics()
+        VoxtCrashRecorder.shared.clearCrashArtifacts()
     }
 
     var totalDiagnosticEventCount: Int {
@@ -983,8 +1374,13 @@ public final class AppModel: ObservableObject {
     }
 
     /// Re-runs speech recognition + language model processing on a history entry's saved audio
-    /// using the currently configured ASR and LLM settings.
-    public func retranscribeHistory(_ entry: HistoryEntry, feature: Feature? = nil) async throws -> HistoryEntry {
+    /// using the currently configured ASR and LLM settings (or an optional one-off Speech override
+    /// that leaves global defaults untouched).
+    public func retranscribeHistory(
+        _ entry: HistoryEntry,
+        feature: Feature? = nil,
+        speechOverride: SpeechModelSelection? = nil
+    ) async throws -> HistoryEntry {
         guard let audioID = entry.audioID else {
             throw SpeechError.noSpeech
         }
@@ -992,7 +1388,31 @@ public final class AppModel: ObservableObject {
         let recording = try await Task.detached(priority: .userInitiated) {
             try takesStore.recording(audioID)
         }.value
-        let snapshot = settings
+        var snapshot = settings
+        if let speechOverride {
+            switch speechOverride {
+            case .local(let localEngine):
+                snapshot.speech.engine = localEngine
+            case .remote(let accountID, let modelID):
+                if let account = configuredSpeechAccounts.first(where: { $0.id == accountID }),
+                   let speechSlot = speechSlotID(for: account) {
+                    let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+                    let effectiveEP = account.speechEndpoint.isEmpty && account.providerID == "custom"
+                        ? account.llmBaseURL
+                        : account.speechEndpoint
+                    let profile = SavedProviderProfile(
+                        id: speechSlot,
+                        preset: canonical,
+                        label: account.label,
+                        endpoint: effectiveEP,
+                        model: modelID,
+                        appID: account.appID
+                    )
+                    snapshot.speech.engine = .remote
+                    snapshot.upsertSavedSpeechService(profile, activate: true)
+                }
+            }
+        }
         let targetFeature = feature ?? entry.feature
         let language = VoiceSession.speechLanguage(for: snapshot, feature: targetFeature)
         let languageHints = VoiceSession.speechLanguageHints(for: snapshot)
@@ -1007,10 +1427,564 @@ public final class AppModel: ObservableObject {
     }
 
     /// Re-runs only the language model step on a history entry's existing transcript text
-    /// using the currently configured LLM settings.
-    public func reprocessHistoryText(_ entry: HistoryEntry, feature: Feature? = nil) async throws -> HistoryEntry {
+    /// using the currently configured LLM settings (or a one-off Language override that leaves
+    /// global defaults untouched).
+    public func reprocessHistoryText(
+        _ entry: HistoryEntry,
+        feature: Feature? = nil,
+        languageOverride: LanguageModelSelection? = nil
+    ) async throws -> HistoryEntry {
         let speechText = entry.speech.isEmpty ? entry.result : entry.speech
-        return try await reprocessHistory(entry, speech: speechText, feature: feature ?? entry.feature, snapshot: settings)
+        var snapshot = settings
+        if let languageOverride {
+            switch languageOverride {
+            case .off:
+                snapshot.transcribe.cleanup = false
+            case .remote(let accountID, let modelID):
+                if let account = configuredLanguageAccounts.first(where: { $0.id == accountID }),
+                   let llmSlot = llmSlotID(for: account) {
+                    let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
+                    let profile = SavedProviderProfile(
+                        id: llmSlot,
+                        preset: canonical,
+                        label: account.label,
+                        endpoint: account.llmBaseURL,
+                        model: modelID
+                    )
+                    snapshot.transcribe.cleanup = true
+                    snapshot.upsertSavedLanguageModel(profile, activate: true)
+                }
+            }
+        }
+        return try await reprocessHistory(entry, speech: speechText, feature: feature ?? entry.feature, snapshot: snapshot)
+    }
+
+    /// Options for generating or regenerating a meeting summary (template, steering instruction,
+    /// and optional one-off configured provider/model override).
+    public struct SummaryRegenerateOptions: Equatable, Sendable {
+        public var templateID: String
+        public var instruction: String
+        public var overrideAccountID: String?
+        public var overrideSlotID: String?
+        public var overrideModel: String?
+
+        public init(
+            templateID: String = "default",
+            instruction: String = "",
+            overrideAccountID: String? = nil,
+            overrideSlotID: String? = nil,
+            overrideModel: String? = nil
+        ) {
+            self.templateID = templateID
+            self.instruction = instruction
+            self.overrideAccountID = overrideAccountID
+            self.overrideSlotID = overrideSlotID
+            self.overrideModel = overrideModel
+        }
+    }
+
+    /// Generates (or regenerates) a structured summary `HistoryArtifact` linked to a recording
+    /// via streaming `meeting.summarize.start/poll`, recording an immutable `KotoSummaryVersion`
+    /// and persisting to SQLite `artifacts` + `artifact_sources` without duplicating summary text in `history`.
+    public func generateMeetingSummary(
+        for entry: HistoryEntry,
+        existingArtifact: HistoryArtifact? = nil,
+        options: SummaryRegenerateOptions = SummaryRegenerateOptions(),
+        onDraft: (@MainActor (KotoMeetingSummary) -> Void)? = nil
+    ) async throws -> HistoryArtifact {
+        let existingSegments = entry.meeting?.segments ?? []
+        let existingNotes = entry.meeting?.notes ?? []
+        let existingRoster = entry.meeting?.roster ?? KotoSpeakerRoster()
+        let fallback = entry.result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? entry.speech
+            : entry.result
+        let resolved: (provider: CoreProvider, keyAccount: String, modelLabel: String)
+        if let slotID = options.overrideSlotID,
+           let custom = settings.resolvedLanguageProvider(
+               slotID: slotID,
+               accountID: options.overrideAccountID,
+               modelOverride: options.overrideModel,
+               keys: keys
+           ) {
+            resolved = custom
+        } else {
+            resolved = settings.resolvedLLMForSummary(keys: keys)
+        }
+        let wireNotes = existingNotes.map(CoreSessionNote.init(from:))
+        let cleanTemplate = options.templateID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanInstruction = options.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let req = MeetingSummaryRequest(
+            segments: existingSegments.isEmpty ? nil : existingSegments,
+            transcript: existingSegments.isEmpty ? fallback : nil,
+            speakerNames: existingRoster.confirmedNames.isEmpty ? nil : existingRoster.confirmedNames,
+            durationMS: Int64(max(0, entry.seconds) * 1000),
+            mainLanguage: settings.mainLanguage(),
+            templateID: cleanTemplate.isEmpty || cleanTemplate == "default" ? nil : cleanTemplate,
+            instruction: cleanInstruction.isEmpty ? nil : cleanInstruction,
+            notes: wireNotes.isEmpty ? nil : wireNotes,
+            provider: resolved.provider
+        )
+        var working = existingArtifact?.summary.mergingRecordingMetadata(from: entry.meeting) ?? KotoMeetingSummary(
+            title: entry.title,
+            segments: existingSegments,
+            roster: existingRoster,
+            notes: existingNotes
+        )
+        var finalResult: MeetingSummaryResult?
+        for try await event in core.streamMeetingSummary(req) {
+            switch event {
+            case .draft(let draft):
+                if let t = draft.title, !t.isEmpty { working.title = t }
+                if let b = draft.body, !b.isEmpty { working.body = b }
+                if let tk = draft.takeaways, !tk.isEmpty { working.takeaways = tk }
+                if let td = draft.todos, !td.isEmpty { working.todos = td }
+                onDraft?(working)
+            case .completed(let res):
+                finalResult = res
+            }
+        }
+        guard let res = finalResult else {
+            throw CoreError(code: CoreError.empty, message: L("Summary response was empty."))
+        }
+        if let rotated = res.rotatedKey, !rotated.isEmpty {
+            try? keys.setKey(rotated, for: resolved.keyAccount)
+        }
+        var artifact = existingArtifact ?? HistoryArtifact(
+            kind: .summary,
+            sourceRecordingIDs: [entry.id],
+            seconds: entry.seconds,
+            summary: KotoMeetingSummary()
+        )
+        artifact.updatedAt = Date()
+        artifact.seconds = max(artifact.seconds, entry.seconds)
+        artifact.summary.recordVersion(
+            title: res.title,
+            body: res.body,
+            takeaways: res.takeaways ?? [],
+            todos: res.todos ?? [],
+            templateID: cleanTemplate.isEmpty ? "default" : cleanTemplate,
+            modelLabel: resolved.modelLabel,
+            instruction: cleanInstruction
+        )
+        try historyStore.saveArtifact(artifact)
+        markFeatureUsed(.multiRecordingSummaries)
+        refreshSummaryState(resetPagination: false)
+        if existingArtifact == nil && !settings.autoSendConnectorIDs.isEmpty {
+            let created = artifact
+            Task { @MainActor [weak self] in
+                _ = await self?.autoSendArtifactToEnabledConnectors(created)
+            }
+        }
+        return artifact
+    }
+
+    /// Regenerates an existing `HistoryArtifact` (1-source or N-source) using its surviving source recordings.
+    public func regenerateArtifact(
+        _ artifact: HistoryArtifact,
+        options: SummaryRegenerateOptions = SummaryRegenerateOptions(),
+        onDraft: (@MainActor (KotoMeetingSummary) -> Void)? = nil
+    ) async throws -> HistoryArtifact {
+        let surviving = artifact.sourceRecordingIDs.compactMap { historyStore.entry(id: $0) }
+        if surviving.count == 1 {
+            return try await generateMeetingSummary(for: surviving[0], existingArtifact: artifact, options: options, onDraft: onDraft)
+        }
+        guard !surviving.isEmpty else {
+            throw CoreError(code: CoreError.noText, message: L("Source recordings were removed."))
+        }
+        let sources = buildSummarySources(from: surviving.sorted { $0.date < $1.date })
+        guard !sources.isEmpty else {
+            throw CoreError(code: CoreError.noText, message: L("Source recordings were removed."))
+        }
+        let resolved: (provider: CoreProvider, keyAccount: String, modelLabel: String)
+        if let slotID = options.overrideSlotID,
+           let custom = settings.resolvedLanguageProvider(
+               slotID: slotID,
+               accountID: options.overrideAccountID,
+               modelOverride: options.overrideModel,
+               keys: keys
+           ) {
+            resolved = custom
+        } else {
+            resolved = settings.resolvedLLMForSummary(keys: keys)
+        }
+        let totalSeconds = surviving.reduce(0.0) { $0 + max(0, $1.seconds) }
+        let cleanTemplate = options.templateID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanInstruction = options.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let req = MeetingSummaryRequest(
+            durationMS: Int64(max(0, totalSeconds) * 1000),
+            mainLanguage: settings.mainLanguage(),
+            templateID: cleanTemplate.isEmpty || cleanTemplate == "default" ? nil : cleanTemplate,
+            instruction: cleanInstruction.isEmpty ? nil : cleanInstruction,
+            sources: sources,
+            provider: resolved.provider
+        )
+        var working = artifact.summary
+        var finalResult: MeetingSummaryResult?
+        for try await event in core.streamMeetingSummary(req) {
+            switch event {
+            case .draft(let draft):
+                if let t = draft.title, !t.isEmpty { working.title = t }
+                if let b = draft.body, !b.isEmpty { working.body = b }
+                if let tk = draft.takeaways, !tk.isEmpty { working.takeaways = tk }
+                if let td = draft.todos, !td.isEmpty { working.todos = td }
+                onDraft?(working)
+            case .completed(let res):
+                finalResult = res
+            }
+        }
+        guard let res = finalResult else {
+            throw CoreError(code: CoreError.empty, message: L("Summary response was empty."))
+        }
+        if let rotated = res.rotatedKey, !rotated.isEmpty {
+            try? keys.setKey(rotated, for: resolved.keyAccount)
+        }
+        var updated = artifact
+        updated.updatedAt = Date()
+        updated.seconds = max(updated.seconds, totalSeconds)
+        updated.summary.recordVersion(
+            title: res.title,
+            body: res.body,
+            takeaways: res.takeaways ?? [],
+            todos: res.todos ?? [],
+            templateID: cleanTemplate.isEmpty ? "default" : cleanTemplate,
+            modelLabel: resolved.modelLabel,
+            instruction: cleanInstruction
+        )
+        try historyStore.saveArtifact(updated)
+        refreshSummaryState(resetPagination: false)
+        return updated
+    }
+
+    /// Switches the active summary version (`v1` / `v2` / ...) on a `HistoryArtifact` and persists it.
+    public func selectSummaryVersion(id versionID: String, for artifact: HistoryArtifact) -> HistoryArtifact {
+        var updated = artifact
+        guard updated.summary.selectVersion(id: versionID) else { return artifact }
+        updated.updatedAt = Date()
+        if (try? historyStore.saveArtifact(updated)) != nil {
+            refreshSummaryState(resetPagination: false)
+        }
+        return updated
+    }
+
+    /// Permanently deletes derived artifacts (`artifacts` + `artifact_sources`) while leaving
+    /// every underlying recording and audio file untouched.
+    public func deleteArtifacts(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        _ = try? historyStore.deleteArtifacts(ids)
+        for id in ids {
+            session.clearSummaryIfMatching(artifactID: id)
+        }
+        refreshSummaryState(resetPagination: false)
+    }
+
+    /// Binds a human-confirmed display name for a speaker in a saved recording and persists it.
+    public func renameSpeaker(speakerID: String, displayName: String, for entry: HistoryEntry) -> HistoryEntry {
+        var meeting = entry.meeting ?? KotoMeetingSummary()
+        meeting.clearSummary()
+        meeting.roster.bind(speakerID: speakerID, displayName: displayName)
+        var updated = entry
+        updated.meeting = meeting
+        if (try? historyStore.replace(updated)) != nil {
+            reloadHistory()
+        }
+        return updated
+    }
+
+    /// Answers a grounded follow-up question for a `HistoryArtifact` using its summary and
+    /// any surviving source recordings.
+    public func askArtifactFollowUp(
+        for artifact: HistoryArtifact,
+        question: String,
+        history: [MeetingFollowUpMessage] = []
+    ) async throws -> MeetingFollowUpResult {
+        let resolved = settings.resolvedLLMForSummary(keys: keys)
+        let surviving = artifact.sourceRecordingIDs.compactMap { historyStore.entry(id: $0) }
+        let single = surviving.count == 1 ? surviving[0] : nil
+        let segments = single?.meeting?.segments ?? []
+        let fallback = surviving.map { rec -> String in
+            let text = rec.result.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? rec.speech : text
+        }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let req = MeetingFollowUpRequest(
+            segments: segments.isEmpty ? nil : segments,
+            transcript: segments.isEmpty ? (fallback.isEmpty ? nil : fallback) : nil,
+            speakerNames: single?.meeting?.roster.confirmedNames,
+            summaryTitle: artifact.summary.title,
+            summaryBody: artifact.summary.body,
+            takeaways: artifact.summary.takeaways,
+            todos: artifact.summary.todos,
+            history: history.isEmpty ? nil : history,
+            question: question,
+            mainLanguage: settings.mainLanguage(),
+            provider: resolved.provider
+        )
+        let res = try await core.followUpMeeting(req)
+        if let rotated = res.rotatedKey, !rotated.isEmpty {
+            try? keys.setKey(rotated, for: resolved.keyAccount)
+        }
+        return res
+    }
+
+    /// Answers a grounded follow-up question for a saved recording using the summary LLM role.
+    public func askMeetingFollowUp(
+        for entry: HistoryEntry,
+        summary: KotoMeetingSummary? = nil,
+        question: String,
+        history: [MeetingFollowUpMessage] = []
+    ) async throws -> MeetingFollowUpResult {
+        let resolved = settings.resolvedLLMForSummary(keys: keys)
+        let segments = entry.meeting?.segments ?? []
+        let fallback = entry.result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? entry.speech
+            : entry.result
+        let activeSummary = summary ?? entry.meeting
+        let req = MeetingFollowUpRequest(
+            segments: segments.isEmpty ? nil : segments,
+            transcript: segments.isEmpty ? fallback : nil,
+            speakerNames: entry.meeting?.roster.confirmedNames,
+            summaryTitle: activeSummary?.title,
+            summaryBody: activeSummary?.body,
+            takeaways: activeSummary?.takeaways,
+            todos: activeSummary?.todos,
+            history: history.isEmpty ? nil : history,
+            question: question,
+            mainLanguage: settings.mainLanguage(),
+            provider: resolved.provider
+        )
+        let res = try await core.followUpMeeting(req)
+        if let rotated = res.rotatedKey, !rotated.isEmpty {
+            try? keys.setKey(rotated, for: resolved.keyAccount)
+        }
+        return res
+    }
+
+    /// Synthesizes a first-class combined `HistoryArtifact` (`kind = .summary`) across 2..N selected
+    /// recordings in chronological order, persisting N:M links in `artifact_sources` without adding
+    /// any fake row to `history`.
+    public func combineHistorySummaries(
+        _ entries: [HistoryEntry],
+        options: SummaryRegenerateOptions = SummaryRegenerateOptions(),
+        onDraft: (@MainActor (KotoMeetingSummary) -> Void)? = nil
+    ) async throws -> HistoryArtifact {
+        let chronological = entries.sorted { $0.date < $1.date }
+        let sources = buildSummarySources(from: chronological)
+        guard !sources.isEmpty else {
+            throw CoreError(code: CoreError.noText, message: L("No transcripts selected."))
+        }
+        let resolved: (provider: CoreProvider, keyAccount: String, modelLabel: String)
+        if let slotID = options.overrideSlotID,
+           let custom = settings.resolvedLanguageProvider(
+               slotID: slotID,
+               accountID: options.overrideAccountID,
+               modelOverride: options.overrideModel,
+               keys: keys
+           ) {
+            resolved = custom
+        } else {
+            resolved = settings.resolvedLLMForSummary(keys: keys)
+        }
+        let totalSeconds = chronological.reduce(0.0) { $0 + max(0, $1.seconds) }
+        let cleanTemplate = options.templateID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanInstruction = options.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let req = MeetingSummaryRequest(
+            durationMS: Int64(max(0, totalSeconds) * 1000),
+            mainLanguage: settings.mainLanguage(),
+            templateID: cleanTemplate.isEmpty || cleanTemplate == "default" ? nil : cleanTemplate,
+            instruction: cleanInstruction.isEmpty ? nil : cleanInstruction,
+            sources: sources,
+            provider: resolved.provider
+        )
+        var working = KotoMeetingSummary()
+        var finalResult: MeetingSummaryResult?
+        for try await event in core.streamMeetingSummary(req) {
+            switch event {
+            case .draft(let draft):
+                if let t = draft.title, !t.isEmpty { working.title = t }
+                if let b = draft.body, !b.isEmpty { working.body = b }
+                if let tk = draft.takeaways, !tk.isEmpty { working.takeaways = tk }
+                if let td = draft.todos, !td.isEmpty { working.todos = td }
+                onDraft?(working)
+            case .completed(let res):
+                finalResult = res
+            }
+        }
+        guard let res = finalResult else {
+            throw CoreError(code: CoreError.empty, message: L("Summary response was empty."))
+        }
+        if let rotated = res.rotatedKey, !rotated.isEmpty {
+            try? keys.setKey(rotated, for: resolved.keyAccount)
+        }
+        var summary = KotoMeetingSummary()
+        summary.recordVersion(
+            title: res.title,
+            body: res.body,
+            takeaways: res.takeaways ?? [],
+            todos: res.todos ?? [],
+            templateID: cleanTemplate.isEmpty ? "default" : cleanTemplate,
+            modelLabel: resolved.modelLabel,
+            instruction: cleanInstruction
+        )
+        let artifact = HistoryArtifact(
+            kind: .summary,
+            sourceRecordingIDs: chronological.map(\.id),
+            seconds: totalSeconds,
+            summary: summary
+        )
+        try historyStore.saveArtifact(artifact)
+        markFeatureUsed(.multiRecordingSummaries)
+        refreshSummaryState(resetPagination: false)
+        if !settings.autoSendConnectorIDs.isEmpty {
+            let created = artifact
+            Task { @MainActor [weak self] in
+                _ = await self?.autoSendArtifactToEnabledConnectors(created)
+            }
+        }
+        return artifact
+    }
+
+    /// Combines 2..N selected `HistoryArtifact` summaries by taking the chronological union of their
+    /// surviving source recordings (falling back to the artifacts' markdown if all sources were removed).
+    public func combineArtifacts(
+        _ artifacts: [HistoryArtifact],
+        options: SummaryRegenerateOptions = SummaryRegenerateOptions(),
+        onDraft: (@MainActor (KotoMeetingSummary) -> Void)? = nil
+    ) async throws -> HistoryArtifact {
+        var seenRecs = Set<UUID>()
+        var surviving: [HistoryEntry] = []
+        for art in artifacts {
+            for rid in art.sourceRecordingIDs where seenRecs.insert(rid).inserted {
+                if let rec = historyStore.entry(id: rid) {
+                    surviving.append(rec)
+                }
+            }
+        }
+        if surviving.count >= 2 {
+            return try await combineHistorySummaries(surviving, options: options, onDraft: onDraft)
+        }
+        let formatter = DateFormatter()
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        let sorted = artifacts.sorted { $0.createdAt < $1.createdAt }
+        let sources: [MeetingSummarySource] = sorted.compactMap { art in
+            let md = art.summary.markdownSummary().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !md.isEmpty else { return nil }
+            return MeetingSummarySource(
+                id: art.id.uuidString,
+                title: art.displayTitle.isEmpty ? nil : art.displayTitle,
+                dateLabel: formatter.string(from: art.createdAt),
+                durationMS: Int64(max(0, art.seconds) * 1000),
+                transcript: md
+            )
+        }
+        guard !sources.isEmpty else {
+            throw CoreError(code: CoreError.noText, message: L("No summaries selected."))
+        }
+        let resolved: (provider: CoreProvider, keyAccount: String, modelLabel: String)
+        if let slotID = options.overrideSlotID,
+           let custom = settings.resolvedLanguageProvider(
+               slotID: slotID,
+               accountID: options.overrideAccountID,
+               modelOverride: options.overrideModel,
+               keys: keys
+           ) {
+            resolved = custom
+        } else {
+            resolved = settings.resolvedLLMForSummary(keys: keys)
+        }
+        let hasOverlap: Bool = {
+            var seen = Set<UUID>()
+            for art in sorted {
+                for rid in art.sourceRecordingIDs {
+                    if !seen.insert(rid).inserted { return true }
+                }
+            }
+            return false
+        }()
+        let totalSeconds: Double
+        if let only = surviving.first, surviving.count == 1, sorted.allSatisfy({ $0.sourceRecordingIDs.contains(only.id) }) {
+            totalSeconds = max(0, only.seconds)
+        } else if hasOverlap {
+            let uniqueRecSeconds = surviving.reduce(0.0) { $0 + max(0, $1.seconds) }
+            totalSeconds = max(uniqueRecSeconds, sorted.map { max(0, $0.seconds) }.max() ?? 0)
+        } else {
+            totalSeconds = sorted.reduce(0.0) { $0 + max(0, $1.seconds) }
+        }
+        let cleanTemplate = options.templateID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanInstruction = options.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let req = MeetingSummaryRequest(
+            durationMS: Int64(max(0, totalSeconds) * 1000),
+            mainLanguage: settings.mainLanguage(),
+            templateID: cleanTemplate.isEmpty || cleanTemplate == "default" ? nil : cleanTemplate,
+            instruction: cleanInstruction.isEmpty ? nil : cleanInstruction,
+            sources: sources,
+            provider: resolved.provider
+        )
+        var working = KotoMeetingSummary()
+        var finalResult: MeetingSummaryResult?
+        for try await event in core.streamMeetingSummary(req) {
+            switch event {
+            case .draft(let draft):
+                if let t = draft.title, !t.isEmpty { working.title = t }
+                if let b = draft.body, !b.isEmpty { working.body = b }
+                if let tk = draft.takeaways, !tk.isEmpty { working.takeaways = tk }
+                if let td = draft.todos, !td.isEmpty { working.todos = td }
+                onDraft?(working)
+            case .completed(let res):
+                finalResult = res
+            }
+        }
+        guard let res = finalResult else {
+            throw CoreError(code: CoreError.empty, message: L("Summary response was empty."))
+        }
+        if let rotated = res.rotatedKey, !rotated.isEmpty {
+            try? keys.setKey(rotated, for: resolved.keyAccount)
+        }
+        var summary = KotoMeetingSummary()
+        summary.recordVersion(
+            title: res.title,
+            body: res.body,
+            takeaways: res.takeaways ?? [],
+            todos: res.todos ?? [],
+            templateID: cleanTemplate.isEmpty ? "default" : cleanTemplate,
+            modelLabel: resolved.modelLabel,
+            instruction: cleanInstruction
+        )
+        let combined = HistoryArtifact(
+            kind: .summary,
+            sourceRecordingIDs: surviving.map(\.id),
+            seconds: totalSeconds,
+            summary: summary
+        )
+        try historyStore.saveArtifact(combined)
+        markFeatureUsed(.multiRecordingSummaries)
+        refreshSummaryState(resetPagination: false)
+        return combined
+    }
+
+    private func buildSummarySources(from entries: [HistoryEntry]) -> [MeetingSummarySource] {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        return entries.compactMap { item in
+            let segments = item.meeting?.segments ?? []
+            let fallback = item.result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? item.speech
+                : item.result
+            let trimmedFallback = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !segments.isEmpty || !trimmedFallback.isEmpty else { return nil }
+            let notes = (item.meeting?.notes ?? []).map(CoreSessionNote.init(from:))
+            let names = item.meeting?.roster.confirmedNames ?? [:]
+            return MeetingSummarySource(
+                id: item.id.uuidString,
+                title: item.title.isEmpty ? nil : item.title,
+                dateLabel: formatter.string(from: item.date),
+                durationMS: Int64(max(0, item.seconds) * 1000),
+                segments: segments.isEmpty ? nil : segments,
+                transcript: segments.isEmpty ? trimmedFallback : nil,
+                speakerNames: names.isEmpty ? nil : names,
+                notes: notes.isEmpty ? nil : notes
+            )
+        }
     }
 
     /// Summary of a batch history re-transcribe or re-process operation.
@@ -1020,6 +1994,221 @@ public final class AppModel: ObservableObject {
         public let skipped: Int
         public let failed: Int
         public let firstError: String?
+    }
+
+    public func dismissHistoryFeedbackNotice() {
+        historyFeedbackNotice = nil
+    }
+
+    public func cancelHistoryBatchJob() {
+        historyBatchTask?.cancel()
+        historyBatchTask = nil
+        historyBatchTaskID = nil
+        activeHistoryBatchJob = nil
+    }
+
+    public func startHistoryBatchCombine(entries: [HistoryEntry]) {
+        guard !entries.isEmpty else {
+            historyFeedbackNotice = HistoryFeedbackNotice(tone: .warning, message: L("No transcripts selected."))
+            return
+        }
+        historyBatchTask?.cancel()
+        historyFeedbackNotice = nil
+        let isSingle = entries.count == 1
+        let token = UUID()
+        historyBatchTaskID = token
+        activeHistoryBatchJob = HistoryBatchJobState(
+            kind: .combine,
+            title: isSingle ? L("Generating summary…") : L("Combining %d items…", entries.count),
+            completed: 0,
+            total: entries.count
+        )
+        let beginBG = SessionEnvironment.defaultBeginBackgroundTask
+        historyBatchTask = Task { @MainActor [weak self] in
+            var endBG: (() -> Void)?
+            endBG = beginBG?("voxt.history.combine") { [weak self] in
+                Task { @MainActor in self?.historyBatchTask?.cancel() }
+            }
+            defer {
+                endBG?()
+                if self?.historyBatchTaskID == token {
+                    self?.activeHistoryBatchJob = nil
+                    self?.historyBatchTask = nil
+                    self?.historyBatchTaskID = nil
+                }
+            }
+            guard let self else { return }
+            do {
+                let created: HistoryArtifact
+                if isSingle {
+                    created = try await self.generateMeetingSummary(for: entries[0], existingArtifact: nil)
+                } else {
+                    created = try await self.combineHistorySummaries(entries)
+                }
+                guard !Task.isCancelled, self.historyBatchTaskID == token else { return }
+                self.pendingCombinedArtifact = created
+                self.historyFeedbackNotice = HistoryFeedbackNotice(
+                    tone: .success,
+                    message: isSingle ? L("Summary created") : L("Combined summary created")
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.historyBatchTaskID == token else { return }
+                let msg = VoxtErrorDisplay.message(for: error)
+                let tone: VoxtNoticeTone = Self.isWarningLikeError(error) ? .warning : .error
+                self.historyFeedbackNotice = HistoryFeedbackNotice(tone: tone, message: msg)
+            }
+        }
+    }
+
+    public func startHistoryBatchCombine(artifacts: [HistoryArtifact]) {
+        guard !artifacts.isEmpty else {
+            historyFeedbackNotice = HistoryFeedbackNotice(tone: .warning, message: L("No summaries selected."))
+            return
+        }
+        historyBatchTask?.cancel()
+        historyFeedbackNotice = nil
+        let token = UUID()
+        historyBatchTaskID = token
+        activeHistoryBatchJob = HistoryBatchJobState(
+            kind: .combine,
+            title: L("Combining %d items…", artifacts.count),
+            completed: 0,
+            total: artifacts.count
+        )
+        let beginBG = SessionEnvironment.defaultBeginBackgroundTask
+        historyBatchTask = Task { @MainActor [weak self] in
+            var endBG: (() -> Void)?
+            endBG = beginBG?("voxt.history.combineArtifacts") { [weak self] in
+                Task { @MainActor in self?.historyBatchTask?.cancel() }
+            }
+            defer {
+                endBG?()
+                if self?.historyBatchTaskID == token {
+                    self?.activeHistoryBatchJob = nil
+                    self?.historyBatchTask = nil
+                    self?.historyBatchTaskID = nil
+                }
+            }
+            guard let self else { return }
+            do {
+                let created = try await self.combineArtifacts(artifacts)
+                guard !Task.isCancelled, self.historyBatchTaskID == token else { return }
+                self.pendingCombinedArtifact = created
+                self.historyFeedbackNotice = HistoryFeedbackNotice(tone: .success, message: L("Combined summary created"))
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.historyBatchTaskID == token else { return }
+                let msg = VoxtErrorDisplay.message(for: error)
+                let tone: VoxtNoticeTone = Self.isWarningLikeError(error) ? .warning : .error
+                self.historyFeedbackNotice = HistoryFeedbackNotice(tone: tone, message: msg)
+            }
+        }
+    }
+
+    public func startHistoryBatchRetranscribe(entries: [HistoryEntry], unsentTakes: [Take]) {
+        let total = entries.count + unsentTakes.count
+        guard total > 0 else { return }
+        historyBatchTask?.cancel()
+        historyFeedbackNotice = nil
+        let token = UUID()
+        historyBatchTaskID = token
+        activeHistoryBatchJob = HistoryBatchJobState(
+            kind: .retranscribe,
+            title: L("Re-transcribing %d/%d…", 1, total),
+            completed: 0,
+            total: total
+        )
+        let beginBG = SessionEnvironment.defaultBeginBackgroundTask
+        historyBatchTask = Task { @MainActor [weak self] in
+            var endBG: (() -> Void)?
+            endBG = beginBG?("voxt.history.retranscribe") { [weak self] in
+                Task { @MainActor in self?.historyBatchTask?.cancel() }
+            }
+            defer {
+                endBG?()
+                if self?.historyBatchTaskID == token {
+                    self?.activeHistoryBatchJob = nil
+                    self?.historyBatchTask = nil
+                    self?.historyBatchTaskID = nil
+                }
+            }
+            guard let self else { return }
+            let result = await self.batchRetranscribeSelection(entries: entries, unsentTakes: unsentTakes) { current, count in
+                guard self.historyBatchTaskID == token else { return }
+                self.activeHistoryBatchJob?.completed = max(0, current - 1)
+                self.activeHistoryBatchJob?.total = count
+                self.activeHistoryBatchJob?.title = L("Re-transcribing %d/%d…", current, count)
+            }
+            guard !Task.isCancelled, self.historyBatchTaskID == token else { return }
+            self.historyFeedbackNotice = self.feedbackNotice(for: result, skipIsAudio: true)
+        }
+    }
+
+    public func startHistoryBatchReprocess(entries: [HistoryEntry]) {
+        let total = entries.count
+        guard total > 0 else { return }
+        historyBatchTask?.cancel()
+        historyFeedbackNotice = nil
+        let token = UUID()
+        historyBatchTaskID = token
+        activeHistoryBatchJob = HistoryBatchJobState(
+            kind: .reprocess,
+            title: L("Re-processing %d/%d…", 1, total),
+            completed: 0,
+            total: total
+        )
+        let beginBG = SessionEnvironment.defaultBeginBackgroundTask
+        historyBatchTask = Task { @MainActor [weak self] in
+            var endBG: (() -> Void)?
+            endBG = beginBG?("voxt.history.reprocess") { [weak self] in
+                Task { @MainActor in self?.historyBatchTask?.cancel() }
+            }
+            defer {
+                endBG?()
+                if self?.historyBatchTaskID == token {
+                    self?.activeHistoryBatchJob = nil
+                    self?.historyBatchTask = nil
+                    self?.historyBatchTaskID = nil
+                }
+            }
+            guard let self else { return }
+            let result = await self.batchReprocessHistoryText(entries) { current, count in
+                guard self.historyBatchTaskID == token else { return }
+                self.activeHistoryBatchJob?.completed = max(0, current - 1)
+                self.activeHistoryBatchJob?.total = count
+                self.activeHistoryBatchJob?.title = L("Re-processing %d/%d…", current, count)
+            }
+            guard !Task.isCancelled, self.historyBatchTaskID == token else { return }
+            self.historyFeedbackNotice = self.feedbackNotice(for: result, skipIsAudio: false)
+        }
+    }
+
+    private func feedbackNotice(for result: BatchHistoryResult, skipIsAudio: Bool) -> HistoryFeedbackNotice {
+        if result.failed > 0, let err = result.firstError {
+            let tone: VoxtNoticeTone = result.succeeded == 0 ? .error : .warning
+            return HistoryFeedbackNotice(
+                tone: tone,
+                message: L("Updated %d, failed %d: %@", result.succeeded, result.failed, err)
+            )
+        }
+        if result.skipped > 0 {
+            let msg = skipIsAudio
+                ? L("Updated %d (%d skipped without audio)", result.succeeded, result.skipped)
+                : L("Updated %d items (%d skipped)", result.succeeded, result.skipped)
+            return HistoryFeedbackNotice(tone: .neutral, message: msg)
+        }
+        return HistoryFeedbackNotice(tone: .success, message: L("Updated %d items", result.succeeded))
+    }
+
+    private static func isWarningLikeError(_ error: Error) -> Bool {
+        if let core = error as? CoreError, core.code == CoreError.config, core.field == "sign_in" {
+            return true
+        }
+        let lower = error.localizedDescription.lowercased()
+        return lower.contains("llm.sign_in") || lower.contains("sign-in expired")
     }
 
     /// Exports selected history entries as text and/or WAV audio files ready for iOS sharing.
@@ -1097,11 +2286,12 @@ public final class AppModel: ObservableObject {
         )
         let llmStart = ContinuousClock.now
         let answer = try await core.process(request)
+        persistRotatedLanguageModelKey(answer.rotatedKey, preset: snapshot.languageModel.preset)
         let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
                         + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
         let speechLabel: String = {
             if snapshot.speech.engine == .onDevice {
-                return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
+                return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
             }
             let label = snapshot.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             return label.isEmpty ? snapshot.speech.preset : label
@@ -1212,7 +2402,8 @@ public final class AppModel: ObservableObject {
                         } catch is CancellationError {
                             return .cancelled
                         } catch {
-                            let msg = error.localizedDescription.isEmpty ? L("Transcription failed.") : error.localizedDescription
+                            let display = VoxtErrorDisplay.message(for: error)
+                            let msg = display.isEmpty ? L("Transcription failed.") : display
                             return .failed(msg)
                         }
                     case .history(let entry):
@@ -1223,7 +2414,8 @@ public final class AppModel: ObservableObject {
                         } catch is CancellationError {
                             return .cancelled
                         } catch {
-                            let msg = error.localizedDescription.isEmpty ? L("Transcription failed.") : error.localizedDescription
+                            let display = VoxtErrorDisplay.message(for: error)
+                            let msg = display.isEmpty ? L("Transcription failed.") : display
                             return .failed(msg)
                         }
                     }
@@ -1300,7 +2492,7 @@ public final class AppModel: ObservableObject {
                     } catch is CancellationError {
                         return .cancelled
                     } catch {
-                        return .failed(error.localizedDescription)
+                        return .failed(VoxtErrorDisplay.message(for: error))
                     }
                 }
             }
@@ -1349,11 +2541,12 @@ public final class AppModel: ObservableObject {
         )
         let llmStart = ContinuousClock.now
         let answer = try await core.process(request)
+        persistRotatedLanguageModelKey(answer.rotatedKey, preset: snapshot.languageModel.preset)
         let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
                         + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
         let speechLabel: String = {
             if snapshot.speech.engine == .onDevice {
-                return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
+                return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
             }
             let label = snapshot.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             return label.isEmpty ? snapshot.speech.preset : label
@@ -1905,6 +3098,8 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    private var keyboardMicSyncTask: Task<Void, Never>?
+
     /// Syncs the non-secret Developer Option snapshot (including pre-rendered Go
     /// `internal/compose` system prompts) for optional experimental in-keyboard capture.
     /// API keys stay strictly in shared Keychain.
@@ -1970,11 +3165,12 @@ public final class AppModel: ObservableObject {
             transcribeSystemPromptEN: transcribeOverride.isEmpty ? (existing?.transcribeSystemPromptEN ?? "") : transcribeOverride,
             translateSystemPromptZH: translateOverride.isEmpty ? (existing?.translateSystemPromptZH ?? "") : translateOverride,
             translateSystemPromptEN: translateOverride.isEmpty ? (existing?.translateSystemPromptEN ?? "") : translateOverride,
-            asrPlan: existing?.asrPlan
+            asrPlan: existing?.asrPlan,
+            llmPlan: existing?.llmPlan?.preset == settings.languageModel.preset ? existing?.llmPlan : nil
         )
         try? channel.setExperimentalMicConfig(cfg)
 
-        // Refresh exact Go-rendered prompts + declarative ResolvedASRPlan asynchronously
+        // Refresh exact Go-rendered prompts + declarative ResolvedASRPlan & ResolvedLLMPlan asynchronously
         // (<1 ms local cgo calls) so the zero-Go keyboard stays 100% byte-for-byte identical
         // to desktop/Route A templates and wire protocols.
         let snapshotCfg = cfg
@@ -1990,17 +3186,27 @@ public final class AppModel: ObservableObject {
                 terms: settings.activeTerms
             )
             : nil
-        Task { [weak self] in
+        let llmPlanRequest = LLMPlanRequest(
+            preset: SavedProviderProfile.canonicalPreset(for: settings.languageModel.preset),
+            baseURL: resolvedLLMBase.isEmpty ? nil : resolvedLLMBase,
+            model: resolvedLLMModel.isEmpty ? nil : resolvedLLMModel
+        )
+        keyboardMicSyncTask?.cancel()
+        keyboardMicSyncTask = Task { [weak self] in
             guard let self else { return }
             let rendered = await self.loadDefaultComposePrompts()
+            guard !Task.isCancelled else { return }
             let resolvedPlan: ResolvedASRPlan?
             if let planRequest {
                 resolvedPlan = try? await self.core.resolveASRPlan(planRequest)
             } else {
                 resolvedPlan = nil
             }
+            guard !Task.isCancelled else { return }
+            let resolvedLLMPlan = try? await self.core.resolveLLMPlan(llmPlanRequest)
+            guard !Task.isCancelled else { return }
             let hasPrompts = !rendered.transcribeZH.isEmpty || !rendered.transcribeEN.isEmpty
-            guard hasPrompts || resolvedPlan != nil else { return }
+            guard hasPrompts || resolvedPlan != nil || resolvedLLMPlan != nil else { return }
             var updated = snapshotCfg
             if hasPrompts {
                 if transcribeOverride.isEmpty {
@@ -2014,6 +3220,9 @@ public final class AppModel: ObservableObject {
             }
             if let resolvedPlan {
                 updated.asrPlan = resolvedPlan
+            }
+            if let resolvedLLMPlan {
+                updated.llmPlan = resolvedLLMPlan
             }
             try? channel.setExperimentalMicConfig(updated)
         }
@@ -2202,7 +3411,7 @@ public final class AppModel: ObservableObject {
                 self.pendingLibrary = library
             } catch {
                 guard !Task.isCancelled else { return }
-                self.libraryMessage = L("Could not import the settings: %@", error.localizedDescription)
+                self.libraryMessage = L("Could not import the settings: %@", VoxtErrorDisplay.message(for: error))
             }
         }
     }
@@ -2319,7 +3528,7 @@ public final class AppModel: ObservableObject {
             let result = try applyLibrary(library)
             libraryMessage = libraryImportSummary(result)
         } catch {
-            libraryMessage = L("Could not save the imported settings: %@", error.localizedDescription)
+            libraryMessage = L("Could not save the imported settings: %@", VoxtErrorDisplay.message(for: error))
         }
     }
 
@@ -2367,6 +3576,8 @@ public final class AppModel: ObservableObject {
         var accounts: [String] = []
         var seen: Set<String> = []
         func add(_ account: String) {
+            // OAuth refresh tokens (`codex`, `codex-*`) stay strictly device-local and never export to `.voxtlibrary`.
+            if account == "llm.codex" || account.hasPrefix("llm.codex-") { return }
             if seen.insert(account).inserted {
                 accounts.append(account)
             }

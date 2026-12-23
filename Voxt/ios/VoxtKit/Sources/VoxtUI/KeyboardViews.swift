@@ -19,12 +19,7 @@ struct InKeyboardMicPromptCard: View {
                     Text(L("Record right in the keyboard"))
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(theme.colors.textPrimary.color)
-                    Text(L("Experimental"))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(theme.colors.control.color))
+                    VoxtBadge(L("Experimental"))
                     Spacer(minLength: 0)
                 }
 
@@ -76,25 +71,6 @@ struct InKeyboardMicPromptCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("keyboard.inKeyboardMicPrompt")
-    }
-}
-
-/// Above every tab while the keyboard's session is on: the app holds the
-/// microphone for the keyboard in every app.
-struct KeyboardBanner: View {
-    @ObservedObject var host: DictationHost
-    var language = ""
-    var onTurnOff: () -> Void = {}
-
-    var body: some View {
-        if host.active {
-            VoxtLiveStrip(
-                label: L("Voxt keyboard is ready"),
-                actionTitle: L("Turn off"),
-                actionIdentifier: "keyboard.turnOff",
-                onAction: onTurnOff
-            )
-        }
     }
 }
 
@@ -184,21 +160,22 @@ struct KeyboardSettings: View {
                         Text(L("Off: Voxt only starts background mic the first time you tap the keyboard mic."))
                             .voxtText(.footnote)
                             .foregroundStyle(theme.colors.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
                 Section {
                     VoxtStepRow(
                         step: 1,
-                        text: L("1. In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere).")
+                        text: L("In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere).")
                     )
                     VoxtStepRow(
                         step: 2,
-                        text: L("2. Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here.")
+                        text: L("Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here.")
                     )
                     VoxtStepRow(
                         step: 3,
-                        text: L("3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again.")
+                        text: L("Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again.")
                     )
                 }
 
@@ -231,6 +208,8 @@ struct KeyboardSettings: View {
             }
             .voxtGroupedSurface()
             .navigationTitle(L("Voxt keyboard"))
+            .inlineTitle()
+            .hideTabBarOnPush()
             .onAppear {
                 if focusMicToggle {
                     triggerMicToggleFocus(proxy: proxy)

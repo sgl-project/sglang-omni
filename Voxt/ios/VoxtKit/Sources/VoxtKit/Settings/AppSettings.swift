@@ -1,4 +1,5 @@
 import Foundation
+import KotoSessionKit
 import VoxtBridge
 
 public typealias ChineseSpacingMode = VoxtBridge.ChineseSpacingMode
@@ -102,22 +103,204 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
         return true
     }
 
-    /// Maps `"custom-2"` -> `"custom"`, and standard preset IDs to themselves.
+    /// Maps any numbered multi-account slot (`"custom-2"`, `"openai-2"`, `"codex-2"`, `"dashscope-2"`)
+    /// back to its canonical Go preset ID (`"custom"`, `"openai"`, `"codex"`, `"dashscope"`).
     public static func canonicalPreset(for id: String) -> String {
-        isCustomID(id) ? "custom" : id
+        if let dash = id.lastIndex(of: "-") {
+            let suffix = String(id[id.index(after: dash)...])
+            if let n = Int(suffix), n >= 2, String(n) == suffix {
+                let prefix = String(id[..<dash])
+                if !prefix.isEmpty {
+                    return prefix
+                }
+            }
+        }
+        return id
+    }
+
+    /// Returns the numeric slot suffix (`>= 2`) for a numbered multi-account slot, or `nil` for default slots.
+    public static func slotNumber(for id: String) -> Int? {
+        guard let dash = id.lastIndex(of: "-") else { return nil }
+        let suffix = String(id[id.index(after: dash)...])
+        guard let n = Int(suffix), n >= 2, String(n) == suffix else { return nil }
+        return n
+    }
+
+    /// Generates the next unused slot ID for any base preset (`"<base>"`, `"<base>-2"`, `"<base>-3"`, ...).
+    public static func nextSlotID(base: String, existingIDs: Set<String>) -> String {
+        if !existingIDs.contains(base) {
+            return base
+        }
+        var n = 2
+        while existingIDs.contains("\(base)-\(n)") {
+            n += 1
+        }
+        return "\(base)-\(n)"
     }
 
     /// Generates the next unused custom slot ID (`"custom"`, `"custom-2"`, `"custom-3"`, ...),
     /// matching macOS `providers.NextCustom`.
     public static func nextCustomID(existingIDs: Set<String>) -> String {
-        if !existingIDs.contains("custom") {
-            return "custom"
+        nextSlotID(base: "custom", existingIDs: existingIDs)
+    }
+}
+
+/// Sync policy for a `ProviderCredentialRef` (Voxt Cross-Platform Sync Primitive 2).
+public enum CredentialSyncPolicy: String, Codable, Equatable, Hashable, Sendable {
+    /// API keys synced via encrypted OS Keychain / E2EE Vault.
+    case syncedVault = "synced_vault"
+    /// Device-bound OAuth refresh tokens (never exported or synced across devices).
+    case deviceLocal = "device_local"
+}
+
+/// Non-secret pointer to a provider account's Keychain credential (`CredentialRef`).
+public struct ProviderCredentialRef: Codable, Equatable, Hashable, Sendable {
+    public var credID: String
+    /// `"api_key"`, `"oauth_token"`, or `"none"`.
+    public var kind: String
+    public var syncPolicy: CredentialSyncPolicy
+
+    public init(credID: String, kind: String, syncPolicy: CredentialSyncPolicy) {
+        self.credID = credID
+        self.kind = kind
+        self.syncPolicy = syncPolicy
+    }
+}
+
+/// First-class configured provider account/instance stored in `AppSettings.providerAccounts`.
+/// Follows Voxt's 5-Primitive Sync Protocol:
+/// - Stable `id` + open capability strings (`capabilities`)
+/// - Non-secret `credentialRef` separating `synced_vault` API keys from `device_local` OAuth tokens
+/// - Lossless `unknownFields` passthrough so newer platforms never get clobbered on round-trip.
+public struct ProviderAccount: Codable, Equatable, Identifiable, Sendable {
+    /// Slot ID: default slot equals `providerID` (`"openai"`, `"codex"`, `"aliyun"`, `"custom"`),
+    /// additional accounts append `-2`, `-3`, ... (`"openai-2"`, `"codex-2"`, `"custom-2"`).
+    public var id: String
+    /// Canonical brand ID in `AIProviderCatalog` (e.g. `"codex"`, `"openai"`, `"aliyun"`, `"volcengine"`, `"custom"`).
+    public var providerID: String
+    /// Optional user-facing label (e.g. `"Personal"`, `"Work"`, `"Company Proxy"`).
+    public var label: String
+    /// Optional custom LLM base URL override (required for `"custom"`).
+    public var llmBaseURL: String
+    /// Optional custom remote ASR endpoint override (falls back to `llmBaseURL` for `"custom"`).
+    public var speechEndpoint: String
+    /// Optional ASR App ID (e.g. Volcengine/Doubao legacy console).
+    public var appID: String
+    /// Cached OAuth identity email for display (ChatGPT Sign-In).
+    public var email: String
+    /// Cached OAuth account UID (`chatgpt_account_id`) for deduplication across re-logins.
+    public var accountUID: String
+    /// Whether this instance exposes Speech models (editable for `"custom"`, fixed by brand for built-ins).
+    public var supportsSpeech: Bool
+    /// Whether this instance exposes Language models (editable for `"custom"`, fixed by brand for built-ins).
+    public var supportsLanguage: Bool
+    /// Open capability tags (e.g. `["speech", "language", "runtime.cloud.http"]`).
+    public var capabilities: [String]
+    /// Non-secret credential reference (separates `synced_vault` vs `device_local`).
+    public var credentialRef: ProviderCredentialRef?
+    /// Curated enabled model IDs for Layer 2 -> Layer 3 filtering (empty = smart starter defaults).
+    public var enabledModels: [String]
+    /// User-added custom model IDs for this provider instance.
+    public var customModelIDs: [String]
+    /// Unknown string metadata preserved verbatim across cross-platform round-trips.
+    public var unknownFields: [String: String]?
+
+    public init(
+        id: String,
+        providerID: String,
+        label: String = "",
+        llmBaseURL: String = "",
+        speechEndpoint: String = "",
+        appID: String = "",
+        email: String = "",
+        accountUID: String = "",
+        supportsSpeech: Bool = false,
+        supportsLanguage: Bool = true,
+        capabilities: [String]? = nil,
+        credentialRef: ProviderCredentialRef? = nil,
+        enabledModels: [String] = [],
+        customModelIDs: [String] = [],
+        unknownFields: [String: String]? = nil
+    ) {
+        self.id = id
+        self.providerID = providerID
+        self.label = label
+        self.llmBaseURL = llmBaseURL
+        self.speechEndpoint = speechEndpoint
+        self.appID = appID
+        self.email = email
+        self.accountUID = accountUID
+        self.supportsSpeech = supportsSpeech
+        self.supportsLanguage = supportsLanguage
+        if let capabilities {
+            self.capabilities = capabilities
+        } else {
+            var caps: [String] = []
+            if supportsSpeech { caps.append("speech") }
+            if supportsLanguage { caps.append("language") }
+            caps.append(providerID == "codex" ? "runtime.cloud.oauth" : "runtime.cloud.http")
+            self.capabilities = caps
         }
-        var n = 2
-        while existingIDs.contains("custom-\(n)") {
-            n += 1
+        self.credentialRef = credentialRef
+        self.enabledModels = enabledModels
+        self.customModelIDs = customModelIDs
+        self.unknownFields = unknownFields
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, providerID, label, llmBaseURL, speechEndpoint, appID, email, accountUID
+        case supportsSpeech, supportsLanguage, capabilities, credentialRef
+        case enabledModels, customModelIDs, unknownFields
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        providerID = try c.decodeIfPresent(String.self, forKey: .providerID) ?? SavedProviderProfile.canonicalPreset(for: id)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        llmBaseURL = try c.decodeIfPresent(String.self, forKey: .llmBaseURL) ?? ""
+        speechEndpoint = try c.decodeIfPresent(String.self, forKey: .speechEndpoint) ?? ""
+        appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? ""
+        email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
+        accountUID = try c.decodeIfPresent(String.self, forKey: .accountUID) ?? ""
+        supportsSpeech = try c.decodeIfPresent(Bool.self, forKey: .supportsSpeech) ?? false
+        supportsLanguage = try c.decodeIfPresent(Bool.self, forKey: .supportsLanguage) ?? true
+        if let decodedCaps = try c.decodeIfPresent([String].self, forKey: .capabilities) {
+            capabilities = decodedCaps
+        } else {
+            var caps: [String] = []
+            if supportsSpeech { caps.append("speech") }
+            if supportsLanguage { caps.append("language") }
+            caps.append(providerID == "codex" ? "runtime.cloud.oauth" : "runtime.cloud.http")
+            capabilities = caps
         }
-        return "custom-\(n)"
+        credentialRef = try c.decodeIfPresent(ProviderCredentialRef.self, forKey: .credentialRef)
+        enabledModels = try c.decodeIfPresent([String].self, forKey: .enabledModels) ?? []
+        customModelIDs = try c.decodeIfPresent([String].self, forKey: .customModelIDs) ?? []
+        unknownFields = try c.decodeIfPresent([String: String].self, forKey: .unknownFields)
+    }
+
+    /// True when this account's secret is strictly device-local (e.g. rotating OAuth refresh token).
+    public var isDeviceLocalSecret: Bool {
+        credentialRef?.syncPolicy == .deviceLocal || providerID == "codex"
+    }
+
+    /// Derives the LLM slot ID (`"dashscope"`, `"dashscope-2"`, `"openai"`, `"openai-2"`, `"codex"`, `"codex-2"`, `"custom-2"`).
+    public func llmSlotID(canonicalLLMPreset: String?) -> String? {
+        guard supportsLanguage, let base = canonicalLLMPreset, !base.isEmpty else { return nil }
+        if let n = SavedProviderProfile.slotNumber(for: id) {
+            return "\(base)-\(n)"
+        }
+        return base
+    }
+
+    /// Derives the Speech slot ID (`"aliyun"`, `"aliyun-2"`, `"doubao"`, `"doubao-2"`, `"openai"`, `"openai-2"`, `"custom-2"`).
+    public func speechSlotID(canonicalSpeechPreset: String?) -> String? {
+        guard supportsSpeech, let base = canonicalSpeechPreset, !base.isEmpty else { return nil }
+        if let n = SavedProviderProfile.slotNumber(for: id) {
+            return "\(base)-\(n)"
+        }
+        return base
     }
 }
 
@@ -299,6 +482,44 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var translateSystemPromptOverride = ""
     }
 
+    /// Optional speech-model override for long / Main App sessions (`speech.long` role).
+    /// When `nil`, inherits the primary `speech` setting (zero breaking change).
+    public struct SpeechRoleOverride: Codable, Equatable, Sendable {
+        public var engine: SpeechEngineKind
+        public var localModel: LocalSpeechModelID
+        public var accountID: String
+        public var slotID: String
+        public var model: String
+
+        public init(
+            engine: SpeechEngineKind = .remote,
+            localModel: LocalSpeechModelID = .appleSpeech,
+            accountID: String = "",
+            slotID: String = "",
+            model: String = ""
+        ) {
+            self.engine = engine
+            self.localModel = localModel
+            self.accountID = accountID
+            self.slotID = slotID
+            self.model = model
+        }
+    }
+
+    /// Optional language-model override for meeting summaries & follow-up Q&A (`llm.reasoning` role).
+    /// When `nil`, inherits the primary `languageModel` setting (zero breaking change).
+    public struct LanguageRoleOverride: Codable, Equatable, Sendable {
+        public var accountID: String
+        public var slotID: String
+        public var model: String
+
+        public init(accountID: String, slotID: String, model: String = "") {
+            self.accountID = accountID
+            self.slotID = slotID
+            self.model = model
+        }
+    }
+
     public static let currentVersion = 3
 
     public var version = AppSettings.currentVersion
@@ -321,6 +542,25 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var keyboard = Keyboard()
     public var developer = Developer()
     public var diagnostics = DiagnosticsConfig()
+    /// Unified configured provider accounts/instances (default + multi-account + custom OpenAI-compatible).
+    /// Non-secret metadata only; secrets live strictly in Keychain.
+    public var providerAccounts: [ProviderAccount] = []
+    /// Connected external apps & custom MCP servers (non-secret metadata only; tokens live in Keychain).
+    public var connectors: [KotoMCPServerConfig] = []
+    /// Connector IDs that automatically receive newly generated summary artifacts (defaults to empty = OFF).
+    public var autoSendConnectorIDs: [String] = []
+    /// Pinned Speech models (`"<accountID>::<modelID>"` or `"local::apple"` / `"local::qwen"`).
+    public var pinnedSpeechModels: [String] = []
+    /// Pinned Language models (`"<accountID>::<modelID>"`).
+    public var pinnedLanguageModels: [String] = []
+    /// Recently selected Speech models (ring buffer, max 5).
+    public var recentSpeechModels: [String] = []
+    /// Recently selected Language models (ring buffer, max 5).
+    public var recentLanguageModels: [String] = []
+    /// Optional speech override for long / Main App recordings (`nil` = inherit primary `speech`).
+    public var speechLongOverride: SpeechRoleOverride? = nil
+    /// Optional language model override for meeting summaries & follow-up Q&A (`nil` = inherit primary `languageModel`).
+    public var summaryLLMOverride: LanguageRoleOverride? = nil
     /// The feature the voice screen opens with.
     public var lastFeature = Feature.transcribe
 
@@ -329,7 +569,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case version, general, transcribe, translate, rewrite, languageModel, speech
         case savedLanguageModels, activeLanguageModelID, savedSpeechServices, activeSpeechServiceID
-        case dictionary, snippets, keyboard, developer, diagnostics, lastFeature
+        case dictionary, snippets, keyboard, developer, diagnostics, providerAccounts, connectors, autoSendConnectorIDs
+        case pinnedSpeechModels, pinnedLanguageModels, recentSpeechModels, recentLanguageModels
+        case speechLongOverride, summaryLLMOverride
+        case lastFeature
     }
 
     public init(from decoder: Decoder) throws {
@@ -350,6 +593,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.keyboard = try c.decodeIfPresent(Keyboard.self, forKey: .keyboard) ?? Keyboard()
         self.developer = try c.decodeIfPresent(Developer.self, forKey: .developer) ?? Developer()
         self.diagnostics = try c.decodeIfPresent(DiagnosticsConfig.self, forKey: .diagnostics) ?? DiagnosticsConfig()
+        self.providerAccounts = try c.decodeIfPresent([ProviderAccount].self, forKey: .providerAccounts) ?? []
+        self.connectors = try c.decodeIfPresent([KotoMCPServerConfig].self, forKey: .connectors) ?? []
+        self.autoSendConnectorIDs = try c.decodeIfPresent([String].self, forKey: .autoSendConnectorIDs) ?? []
+        self.pinnedSpeechModels = try c.decodeIfPresent([String].self, forKey: .pinnedSpeechModels) ?? []
+        self.pinnedLanguageModels = try c.decodeIfPresent([String].self, forKey: .pinnedLanguageModels) ?? []
+        self.recentSpeechModels = try c.decodeIfPresent([String].self, forKey: .recentSpeechModels) ?? []
+        self.recentLanguageModels = try c.decodeIfPresent([String].self, forKey: .recentLanguageModels) ?? []
+        self.speechLongOverride = try c.decodeIfPresent(SpeechRoleOverride.self, forKey: .speechLongOverride)
+        self.summaryLLMOverride = try c.decodeIfPresent(LanguageRoleOverride.self, forKey: .summaryLLMOverride)
         self.lastFeature = try c.decodeIfPresent(Feature.self, forKey: .lastFeature) ?? .transcribe
 
         if let decodedLLMs {
@@ -659,6 +911,127 @@ public extension AppSettings {
         return true
     }
 
+    /// Resolves a configured language model provider for an explicit slot + model override
+    /// (used both by `summaryLLMOverride` and by one-off Regenerate sheet model overrides).
+    func resolvedLanguageProvider(
+        slotID: String,
+        accountID: String? = nil,
+        modelOverride: String? = nil,
+        keys: KeyStore
+    ) -> (provider: CoreProvider, keyAccount: String, modelLabel: String)? {
+        let trimmedSlot = slotID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSlot.isEmpty else { return nil }
+        let saved = savedLanguageModels.first(where: { $0.id == trimmedSlot })
+        let account = accountID.flatMap { aid in providerAccounts.first(where: { $0.id == aid }) }
+            ?? providerAccounts.first(where: { $0.id == trimmedSlot })
+        let canonical = saved?.preset.isEmpty == false
+            ? saved!.preset
+            : SavedProviderProfile.canonicalPreset(for: trimmedSlot)
+        let baseURLRaw: String = {
+            if let ep = account?.llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines), !ep.isEmpty {
+                return ep
+            }
+            if let ep = saved?.endpoint.trimmingCharacters(in: .whitespacesAndNewlines), !ep.isEmpty {
+                return ep
+            }
+            return trimmedSlot == languageModel.preset ? languageModel.baseURL : ""
+        }()
+        let modelRaw: String = {
+            if let m = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
+                return m
+            }
+            if let m = saved?.model.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
+                return m
+            }
+            return trimmedSlot == languageModel.preset ? languageModel.model : ""
+        }()
+        let keyAccount = KeyAccount.languageModel(trimmedSlot)
+        let provider = CoreProvider(
+            preset: canonical,
+            baseURL: baseURLRaw.isEmpty ? nil : baseURLRaw,
+            model: modelRaw.isEmpty ? nil : modelRaw,
+            key: keys.key(keyAccount)
+        )
+        let label = modelRaw.isEmpty ? canonical : modelRaw
+        return (provider, keyAccount, label)
+    }
+
+    /// Resolves the language model used for meeting summaries and follow-up Q&A (`llm.reasoning` role).
+    /// Inherits primary `languageModel` whenever `summaryLLMOverride` is `nil`.
+    func resolvedLLMForSummary(keys: KeyStore) -> (provider: CoreProvider, keyAccount: String, modelLabel: String) {
+        if let override = summaryLLMOverride,
+           let resolved = resolvedLanguageProvider(
+               slotID: override.slotID,
+               accountID: override.accountID,
+               modelOverride: override.model,
+               keys: keys
+           ) {
+            return resolved
+        }
+        let primary = languageModel.provider(keys: keys)
+        let keyAccount = KeyAccount.languageModel(languageModel.preset)
+        let modelRaw = languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = modelRaw.isEmpty ? primary.preset : modelRaw
+        return (primary, keyAccount, label)
+    }
+
+    /// True when the user has a usable model configured for automatic meeting summaries.
+    /// - When an explicit `summaryLLMOverride` is set, only checks that override (independent of dictation `transcribe.cleanup`).
+    /// - When inheriting the default language model, requires `transcribe.cleanup == true` and a usable provider.
+    public func hasConfiguredSummaryModel(keys: KeyStore) -> Bool {
+        if let override = summaryLLMOverride {
+            guard let resolved = resolvedLanguageProvider(
+                slotID: override.slotID,
+                accountID: override.accountID,
+                modelOverride: override.model,
+                keys: keys
+            ) else {
+                return false
+            }
+            return Self.isUsableSummaryProvider(resolved.provider)
+        }
+        guard transcribe.cleanup else { return false }
+        return Self.isUsableSummaryProvider(languageModel.provider(keys: keys))
+    }
+
+    private static func isUsableSummaryProvider(_ provider: CoreProvider) -> Bool {
+        let preset = provider.preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !preset.isEmpty, preset != "none", preset != "off" else { return false }
+        let hasKey = !(provider.key?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasCustomBase = (preset == "custom" || preset == "ollama")
+            && !(provider.baseURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return hasKey || hasCustomBase
+    }
+
+    /// Resolves the speech configuration for long / Main App recordings (`speech.long` role).
+    /// Inherits primary `speech` whenever `speechLongOverride` is `nil`.
+    func resolvedSpeechForLongSession() -> AppSettings.Speech {
+        guard let override = speechLongOverride else { return speech }
+        var resolved = speech
+        resolved.engine = override.engine
+        if override.engine == .onDevice || override.engine == .localANE {
+            resolved.localModel = override.engine == .localANE ? .qwen3ASR17BANE : override.localModel
+            return resolved
+        }
+        let slotID = override.slotID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !slotID.isEmpty else { return speech }
+        let saved = savedSpeechServices.first(where: { $0.id == slotID })
+        let account = providerAccounts.first(where: { $0.id == override.accountID })
+        resolved.preset = slotID
+        if let ep = account?.speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines), !ep.isEmpty {
+            resolved.endpoint = ep
+        } else if account?.providerID == "custom",
+                  let ep = account?.llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines), !ep.isEmpty {
+            resolved.endpoint = ep
+        } else {
+            resolved.endpoint = saved?.endpoint ?? ""
+        }
+        let m = override.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        resolved.model = m.isEmpty ? (saved?.model ?? "") : m
+        resolved.appID = (account?.appID.isEmpty == false ? account?.appID : saved?.appID) ?? ""
+        return resolved
+    }
+
     /// Resets developer tuning toggles and custom feature rules back to factory defaults
     /// without hiding the Developer section or clearing API keys/dictionary.
     mutating func resetDeveloperDefaults() {
@@ -743,9 +1116,15 @@ internal extension AppSettings {
 
 public extension AppSettings.LanguageModel {
     /// The core's setup of this language model, with its key.
+    /// Uses per-slot Keychain account (`KeyAccount.languageModel(preset)`) while passing
+    /// the canonical Go preset (`"openai"` for `"openai-2"`, `"codex"` for `"codex-2"`, `"custom"` for `"custom-2"`).
     func provider(keys: KeyStore) -> CoreProvider {
-        CoreProvider(preset: preset, baseURL: baseURL.isEmpty ? nil : baseURL,
-                     model: model.isEmpty ? nil : model, key: keys.key(KeyAccount.languageModel(preset)))
+        CoreProvider(
+            preset: SavedProviderProfile.canonicalPreset(for: preset),
+            baseURL: baseURL.isEmpty ? nil : baseURL,
+            model: model.isEmpty ? nil : model,
+            key: keys.key(KeyAccount.languageModel(preset))
+        )
     }
 }
 

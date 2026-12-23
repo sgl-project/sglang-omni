@@ -287,8 +287,8 @@ func TestAliyunQwen3ASRFlashRoutesToChatCompletionsWithSystemContext(t *testing.
 
 func TestSpeechPresetsDeclarativeCapabilities(t *testing.T) {
 	presets := SpeechPresets()
-	if len(presets) != 13 {
-		t.Fatalf("expected 13 speech presets, got %d", len(presets))
+	if len(presets) != 16 {
+		t.Fatalf("expected 16 speech presets, got %d", len(presets))
 	}
 	wantContext := map[string]bool{
 		"soniox":      true,
@@ -296,6 +296,9 @@ func TestSpeechPresetsDeclarativeCapabilities(t *testing.T) {
 		"openai":      true,
 		"doubao":      true,
 		"custom":      true,
+		"groq":        true,
+		"mistral":     false,
+		"fireworks":   false,
 		"siliconflow": false,
 		"mimo":        false,
 		"gemini":      false,
@@ -314,6 +317,9 @@ func TestSpeechPresetsDeclarativeCapabilities(t *testing.T) {
 		"moss":        "m4a",
 		"stepfun":     "m4a",
 		"zhipu":       "m4a",
+		"groq":        "m4a",
+		"mistral":     "m4a",
+		"fireworks":   "m4a",
 		"aliyun":      "wav",
 		"doubao":      "wav",
 		"mimo":        "wav",

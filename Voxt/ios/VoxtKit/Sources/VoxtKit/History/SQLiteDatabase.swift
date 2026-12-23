@@ -116,8 +116,13 @@ final class SQLiteDatabase: @unchecked Sendable {
         }
 
         deinit {
+            finalize()
+        }
+
+        func finalize() {
             if let stmt {
                 sqlite3_finalize(stmt)
+                self.stmt = nil
             }
         }
 

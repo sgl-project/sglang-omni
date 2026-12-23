@@ -1,4 +1,128 @@
 import Foundation
+import KotoSessionKit
+
+public extension KotoMeetingSummary {
+    /// True when actual summary text, takeaways, or action items exist (distinct from `hasMeetingView`,
+    /// which is also true for diarized-only recordings without a summary).
+    var hasSummaryContent: Bool {
+        !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !takeaways.isEmpty
+            || !todos.isEmpty
+    }
+
+    /// True when non-summary metadata (diarization, speaker roster, notes, send receipts, refinement tag)
+    /// exists and must be retained when clearing a summary.
+    var hasNonSummaryData: Bool {
+        !segments.isEmpty
+            || !roster.bindings.isEmpty
+            || !sentReceipts.isEmpty
+            || !notes.isEmpty
+            || (refinedBy?.isEmpty == false)
+    }
+
+    /// Clears summary text, title, takeaways, todos, and saved versions while preserving transcript
+    /// segments, speaker roster, notes, send receipts, and refinement provenance.
+    mutating func clearSummary() {
+        title = ""
+        body = ""
+        takeaways = []
+        todos = []
+        generatedAt = nil
+        versions = []
+        activeVersionID = nil
+    }
+
+    /// Returns a copy carrying only summary-level payload fields (for storage in the `artifacts` table)
+    /// without duplicating recording-level diarization, roster, notes, or refinement tags.
+    func summaryOnlyCopy() -> KotoMeetingSummary {
+        KotoMeetingSummary(
+            title: title,
+            body: body,
+            takeaways: takeaways,
+            todos: todos,
+            generatedAt: generatedAt,
+            refinedBy: nil,
+            segments: [],
+            roster: KotoSpeakerRoster(),
+            sentReceipts: sentReceipts,
+            notes: [],
+            versions: versions,
+            activeVersionID: activeVersionID
+        )
+    }
+
+    /// Overlays recording-level metadata (diarization, roster, notes, refinement provenance, and
+    /// recording receipts) onto this summary payload for unified dual-tab display.
+    func mergingRecordingMetadata(from recordingMeeting: KotoMeetingSummary?) -> KotoMeetingSummary {
+        guard let recordingMeeting else { return self }
+        var merged = self
+        if merged.segments.isEmpty { merged.segments = recordingMeeting.segments }
+        if merged.roster.bindings.isEmpty { merged.roster = recordingMeeting.roster }
+        if merged.notes.isEmpty { merged.notes = recordingMeeting.notes }
+        if merged.refinedBy == nil { merged.refinedBy = recordingMeeting.refinedBy }
+        if !recordingMeeting.sentReceipts.isEmpty {
+            let existingIDs = Set(merged.sentReceipts.map(\.id))
+            merged.sentReceipts.append(contentsOf: recordingMeeting.sentReceipts.filter { !existingIDs.contains($0.id) })
+        }
+        return merged
+    }
+}
+
+/// Kind of derived artifact aggregated from 1..N underlying recordings.
+public enum HistoryArtifactKind: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
+    case summary
+}
+
+/// First-class derived artifact (e.g. a summary with takeaways & action items) linked N:M
+/// to zero, one, or many underlying recordings via `artifact_sources`.
+/// Deleting an artifact never touches any underlying recording; deleting a recording never
+/// deletes or corrupts any artifact referencing it.
+public struct HistoryArtifact: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var kind: HistoryArtifactKind
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var sourceRecordingIDs: [UUID]
+    public var seconds: Double
+    public var summary: KotoMeetingSummary
+
+    public init(
+        id: UUID = UUID(),
+        kind: HistoryArtifactKind = .summary,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        sourceRecordingIDs: [UUID] = [],
+        seconds: Double = 0,
+        summary: KotoMeetingSummary = KotoMeetingSummary()
+    ) {
+        self.id = id
+        self.kind = kind
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.sourceRecordingIDs = sourceRecordingIDs
+        self.seconds = seconds
+        self.summary = summary
+    }
+
+    public var displayTitle: String {
+        let trimmedTitle = summary.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty { return trimmedTitle }
+        return summary.body.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Paginated slice of `HistoryArtifact` rows returned by SQLite (`LIMIT` / `OFFSET`).
+public struct HistoryArtifactPage: Equatable, Sendable {
+    public let artifacts: [HistoryArtifact]
+    public let totalMatching: Int
+    public let hasMore: Bool
+
+    public init(artifacts: [HistoryArtifact], totalMatching: Int, hasMore: Bool) {
+        self.artifacts = artifacts
+        self.totalMatching = totalMatching
+        self.hasMore = hasMore
+    }
+}
 
 /// Per-session processing timing & model telemetry persisted alongside a `HistoryEntry`.
 public struct HistoryPerformanceMetrics: Codable, Equatable, Sendable {
@@ -59,16 +183,21 @@ public enum HistoryPerformanceFormatter {
     }
 
     public static func inlinePill(for metrics: HistoryPerformanceMetrics, chinese: Bool) -> String {
+        let totalLabel = formatDuration(ms: metrics.totalMs)
         var parts: [String] = [
-            "\(chinese ? "总" : "Total") \(formatDuration(ms: metrics.totalMs))"
+            "\(chinese ? "总" : "Total") \(totalLabel)"
         ]
         if let asrMs = metrics.asrMs {
             parts.append("ASR \(formatDuration(ms: asrMs))")
         }
         if let llmMs = metrics.llmMs {
-            parts.append("LLM \(formatDuration(ms: llmMs))")
+            let llmLabel = formatDuration(ms: llmMs)
+            // Omit redundant LLM duration when ASR is absent and LLM equals total duration.
+            if !(metrics.asrMs == nil && llmLabel == totalLabel) {
+                parts.append("LLM \(llmLabel)")
+            }
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: "  ")
     }
 }
 
@@ -95,10 +224,15 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     public var speechLevelDB: Double?
     /// Per-stage latency & engine telemetry (DSP / ASR / LLM / Total).
     public var metrics: HistoryPerformanceMetrics?
+    /// Structured meeting summary, action items & diarized timeline (`KotoCore` `KotoMeetingSummary`).
+    public var meeting: KotoMeetingSummary?
+    /// Ordered source recording IDs when this entry is a multi-session combined summary (N:M `artifact_sources`).
+    public var sourceEntryIDs: [UUID]
 
     public init(id: UUID = UUID(), date: Date = Date(), feature: Feature, speech: String, source: String = "",
                 result: String, title: String = "", warning: String = "", seconds: Double = 0, audioID: UUID? = nil,
-                noiseFloorDB: Double? = nil, speechLevelDB: Double? = nil, metrics: HistoryPerformanceMetrics? = nil) {
+                noiseFloorDB: Double? = nil, speechLevelDB: Double? = nil, metrics: HistoryPerformanceMetrics? = nil,
+                meeting: KotoMeetingSummary? = nil, sourceEntryIDs: [UUID] = []) {
         self.id = id
         self.date = date
         self.feature = feature
@@ -112,6 +246,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         self.noiseFloorDB = noiseFloorDB
         self.speechLevelDB = speechLevelDB
         self.metrics = metrics
+        self.meeting = meeting
+        self.sourceEntryIDs = sourceEntryIDs
     }
 
     public init(from decoder: Decoder) throws {
@@ -129,6 +265,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         noiseFloorDB = try values.decodeIfPresent(Double.self, forKey: .noiseFloorDB)
         speechLevelDB = try values.decodeIfPresent(Double.self, forKey: .speechLevelDB)
         metrics = try values.decodeIfPresent(HistoryPerformanceMetrics.self, forKey: .metrics)
+        meeting = try values.decodeIfPresent(KotoMeetingSummary.self, forKey: .meeting)
+        sourceEntryIDs = try values.decodeIfPresent([UUID].self, forKey: .sourceEntryIDs) ?? []
     }
 }
 
@@ -145,28 +283,30 @@ public struct HistoryPage: Equatable, Sendable {
     }
 }
 
-/// High-performance SQLite3 WAL history store (newest first, bounded by `limit`).
+/// High-performance SQLite3 WAL history store (newest first, unlimited text retention by default).
 ///
 /// Automatically and losslessly migrates legacy `history.json` files on first open
-/// (or whenever an external `history.json` appears), then performs O(1) WAL writes
-/// instead of rewriting the full JSON array on every dictation.
+/// (or whenever an external `history.json` appears), maintains N:M `artifact_sources`
+/// links for multi-session combined summaries, and performs O(1) WAL writes.
 public final class HistoryStore: @unchecked Sendable {
     private let directory: URL
     private let dbURL: URL
     private let legacyURL: URL
-    private let limit: Int
+    /// Optional row cap for tests; production defaults to `nil` (no hard text deletion).
+    private let limit: Int?
     private let lock = NSLock()
     private let decoder: JSONDecoder
     private var db: SQLiteDatabase?
     private var cached: [HistoryEntry]?
     private var cachedDataVersion: Int64?
     private var nextSeq: Int64 = 1
+    private var nextArtifactSeq: Int64 = 1
 
-    public init(directory: URL, limit: Int = 500) {
+    public init(directory: URL, limit: Int? = nil) {
         self.directory = directory
         self.dbURL = directory.appendingPathComponent("history.sqlite3")
         self.legacyURL = directory.appendingPathComponent("history.json")
-        self.limit = max(limit, 1)
+        self.limit = limit.map { max($0, 1) }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         self.decoder = decoder
@@ -200,11 +340,36 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
-    /// Returns a single paginated slice from SQLite (`LIMIT` / `OFFSET`), pushing both
-    /// feature filtering and case-insensitive substring search directly into SQLite across
-    /// the entire stored history without loading all rows into memory.
+    /// Returns a single history entry by UUID in O(1) via primary key lookup.
+    public func entry(id: UUID) -> HistoryEntry? {
+        lock.withLock {
+            let legacyPresent = fileExists(legacyURL)
+            if !legacyPresent && !fileExists(dbURL) { return nil }
+            do {
+                let db = try ensureDBLocked()
+                if legacyPresent {
+                    _ = try migrateLegacyJSONLocked(db: db, moveCorruptAside: false)
+                }
+                let stmt = try db.prepare("""
+                    SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json
+                    FROM history
+                    WHERE id = ?
+                    LIMIT 1;
+                    """)
+                stmt.bind(1, text: id.uuidString)
+                return try readEntries(from: stmt, db: db).first
+            } catch {
+                return nil
+            }
+        }
+    }
+
+    /// Returns a single paginated slice from SQLite (`LIMIT` / `OFFSET`), pushing feature,
+    /// summary-only filtering, and case-insensitive substring search directly into SQLite
+    /// without loading all rows into memory.
     public func page(
         feature: Feature? = nil,
+        summariesOnly: Bool = false,
         search: String = "",
         limit pageLimit: Int = 40,
         offset: Int = 0
@@ -226,8 +391,11 @@ public final class HistoryStore: @unchecked Sendable {
                 if feature != nil {
                     clauses.append("feature = ?")
                 }
+                if summariesOnly {
+                    clauses.append("has_summary = 1")
+                }
                 if !trimmed.isEmpty {
-                    clauses.append("(result LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR speech LIKE ? ESCAPE '\\' OR source LIKE ? ESCAPE '\\')")
+                    clauses.append("(result LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR speech LIKE ? ESCAPE '\\' OR source LIKE ? ESCAPE '\\' OR COALESCE(meeting_json, '') LIKE ? ESCAPE '\\')")
                 }
                 let whereSQL = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
 
@@ -240,7 +408,7 @@ public final class HistoryStore: @unchecked Sendable {
                     bindIdx += 1
                 }
                 if let likePattern {
-                    for _ in 0..<4 {
+                    for _ in 0..<5 {
                         countStmt.bind(bindIdx, text: likePattern)
                         bindIdx += 1
                     }
@@ -251,7 +419,7 @@ public final class HistoryStore: @unchecked Sendable {
                 }
 
                 let stmt = try db.prepare("""
-                    SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json
+                    SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json
                     FROM history
                     \(whereSQL)
                     ORDER BY seq DESC
@@ -263,7 +431,7 @@ public final class HistoryStore: @unchecked Sendable {
                     bindIdx += 1
                 }
                 if let likePattern {
-                    for _ in 0..<4 {
+                    for _ in 0..<5 {
                         stmt.bind(bindIdx, text: likePattern)
                         bindIdx += 1
                     }
@@ -271,7 +439,7 @@ public final class HistoryStore: @unchecked Sendable {
                 stmt.bind(bindIdx, int64: Int64(safeLimit))
                 stmt.bind(bindIdx + 1, int64: Int64(safeOffset))
 
-                let rows = try readEntries(from: stmt)
+                let rows = try readEntries(from: stmt, db: db)
                 return HistoryPage(
                     entries: rows,
                     totalMatching: totalMatching,
@@ -387,8 +555,8 @@ public final class HistoryStore: @unchecked Sendable {
             try db.withTransaction {
                 let insertStmt = try db.prepare("""
                     INSERT OR REPLACE INTO history
-                    (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json, meeting_json, has_summary)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """)
                 var deltaSessions: Int64 = 0
                 var deltaUnits: Int64 = 0
@@ -437,7 +605,7 @@ public final class HistoryStore: @unchecked Sendable {
                     }
                     current.insert(entry, at: 0)
                 }
-                if current.count > limit {
+                if let limit, current.count > limit {
                     current.removeLast(current.count - limit)
                 }
                 cached = current
@@ -465,7 +633,7 @@ public final class HistoryStore: @unchecked Sendable {
                         UPDATE history
                         SET date = ?, feature = ?, speech = ?, source = ?, result = ?, title = ?,
                             warning = ?, seconds = ?, audio_id = ?, noise_floor_db = ?, speech_level_db = ?,
-                            unit_count = ?, is_noisy = ?, is_whisper = ?, metrics_json = ?
+                            unit_count = ?, is_noisy = ?, is_whisper = ?, metrics_json = ?, meeting_json = ?, has_summary = ?
                         WHERE id = ?;
                         """)
                     stmt.bind(1, double: entry.date.timeIntervalSinceReferenceDate)
@@ -483,7 +651,9 @@ public final class HistoryStore: @unchecked Sendable {
                     stmt.bind(13, int64: newM.isNoisy)
                     stmt.bind(14, int64: newM.isWhisper)
                     stmt.bind(15, text: Self.encodeMetrics(entry.metrics))
-                    stmt.bind(16, text: entry.id.uuidString)
+                    stmt.bind(16, text: Self.encodeMeeting(entry.meeting))
+                    stmt.bind(17, int64: Self.hasSummaryFlag(entry))
+                    stmt.bind(18, text: entry.id.uuidString)
                     try stmt.stepDone()
 
                     try applyStatsDeltaLocked(
@@ -498,8 +668,8 @@ public final class HistoryStore: @unchecked Sendable {
                 } else {
                     let insertStmt = try db.prepare("""
                         INSERT INTO history
-                        (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json, meeting_json, has_summary)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """)
                     let seq = nextSeq
                     nextSeq += 1
@@ -522,7 +692,7 @@ public final class HistoryStore: @unchecked Sendable {
                     current[idx] = entry
                 } else {
                     current.insert(entry, at: 0)
-                    if current.count > limit {
+                    if let limit, current.count > limit {
                         current.removeLast(current.count - limit)
                     }
                 }
@@ -549,10 +719,14 @@ public final class HistoryStore: @unchecked Sendable {
                 // only an explicit `resetLifetimeStats()` resets lifetime speaking milestones.
                 try db.withTransaction {
                     let stmt = try db.prepare("DELETE FROM history WHERE id = ?;")
+                    let srcStmt = try db.prepare("DELETE FROM artifact_sources WHERE recording_id = ?;")
                     for id in ids {
                         stmt.reset()
                         stmt.bind(1, text: id.uuidString)
                         try stmt.stepDone()
+                        srcStmt.reset()
+                        srcStmt.bind(1, text: id.uuidString)
+                        try srcStmt.stepDone()
                     }
                 }
             }
@@ -581,11 +755,278 @@ public final class HistoryStore: @unchecked Sendable {
                 _ = try migrateLegacyJSONLocked(db: db, moveCorruptAside: true)
             }
             try db.withTransaction {
+                try db.exec("DELETE FROM artifact_sources;")
+                try db.exec("DELETE FROM artifacts;")
                 try db.exec("DELETE FROM history;")
             }
             cached = []
             cachedDataVersion = db.dataVersion()
             return []
+        }
+    }
+
+    // MARK: - First-Class Artifacts (`artifacts` + N:M `artifact_sources`)
+
+    /// Inserts or updates a derived artifact and replaces its ordered N:M `artifact_sources` links.
+    /// Updating an existing artifact preserves its display order (`seq`).
+    public func saveArtifact(_ artifact: HistoryArtifact) throws {
+        try lock.withLock {
+            let db = try ensureDBLocked()
+            let cleanSummary = artifact.summary.summaryOnlyCopy()
+            let payloadJSON = Self.encodeMeeting(cleanSummary) ?? "{}"
+            let titleText = artifact.displayTitle
+            try db.withTransaction {
+                let existsStmt = try db.prepare("SELECT 1 FROM artifacts WHERE id = ? LIMIT 1;")
+                existsStmt.bind(1, text: artifact.id.uuidString)
+                let exists = try existsStmt.stepRow()
+                if exists {
+                    let upd = try db.prepare("""
+                        UPDATE artifacts
+                        SET kind = ?, updated_at = ?, seconds = ?, title = ?, payload_json = ?
+                        WHERE id = ?;
+                        """)
+                    upd.bind(1, text: artifact.kind.rawValue)
+                    upd.bind(2, double: artifact.updatedAt.timeIntervalSinceReferenceDate)
+                    upd.bind(3, double: artifact.seconds)
+                    upd.bind(4, text: titleText)
+                    upd.bind(5, text: payloadJSON)
+                    upd.bind(6, text: artifact.id.uuidString)
+                    try upd.stepDone()
+                } else {
+                    let seq = nextArtifactSeq
+                    nextArtifactSeq += 1
+                    let ins = try db.prepare("""
+                        INSERT INTO artifacts (id, seq, kind, created_at, updated_at, seconds, title, payload_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                        """)
+                    ins.bind(1, text: artifact.id.uuidString)
+                    ins.bind(2, int64: seq)
+                    ins.bind(3, text: artifact.kind.rawValue)
+                    ins.bind(4, double: artifact.createdAt.timeIntervalSinceReferenceDate)
+                    ins.bind(5, double: artifact.updatedAt.timeIntervalSinceReferenceDate)
+                    ins.bind(6, double: artifact.seconds)
+                    ins.bind(7, text: titleText)
+                    ins.bind(8, text: payloadJSON)
+                    try ins.stepDone()
+                }
+                try saveArtifactSourcesLocked(artifactID: artifact.id, sourceRecordingIDs: artifact.sourceRecordingIDs, db: db)
+            }
+        }
+    }
+
+    public func artifact(id: UUID) -> HistoryArtifact? {
+        lock.withLock {
+            guard fileExists(dbURL) else { return nil }
+            do {
+                let db = try ensureDBLocked()
+                let stmt = try db.prepare("""
+                    SELECT id, kind, created_at, updated_at, seconds, payload_json
+                    FROM artifacts
+                    WHERE id = ?
+                    LIMIT 1;
+                    """)
+                stmt.bind(1, text: id.uuidString)
+                return try readArtifacts(from: stmt, db: db).first
+            } catch {
+                return nil
+            }
+        }
+    }
+
+    public func artifacts(forRecordingID recordingID: UUID, kind: HistoryArtifactKind? = nil) -> [HistoryArtifact] {
+        lock.withLock {
+            guard fileExists(dbURL) else { return [] }
+            do {
+                let db = try ensureDBLocked()
+                let stmt: SQLiteDatabase.Statement
+                if let kind {
+                    stmt = try db.prepare("""
+                        SELECT a.id, a.kind, a.created_at, a.updated_at, a.seconds, a.payload_json
+                        FROM artifacts a
+                        INNER JOIN artifact_sources s ON s.artifact_id = a.id
+                        WHERE s.recording_id = ? AND a.kind = ?
+                        ORDER BY a.seq DESC;
+                        """)
+                    stmt.bind(1, text: recordingID.uuidString)
+                    stmt.bind(2, text: kind.rawValue)
+                } else {
+                    stmt = try db.prepare("""
+                        SELECT a.id, a.kind, a.created_at, a.updated_at, a.seconds, a.payload_json
+                        FROM artifacts a
+                        INNER JOIN artifact_sources s ON s.artifact_id = a.id
+                        WHERE s.recording_id = ?
+                        ORDER BY a.seq DESC;
+                        """)
+                    stmt.bind(1, text: recordingID.uuidString)
+                }
+                return try readArtifacts(from: stmt, db: db)
+            } catch {
+                return []
+            }
+        }
+    }
+
+    public func artifactCounts(forRecordingIDs recordingIDs: [UUID], kind: HistoryArtifactKind? = nil) -> [UUID: Int] {
+        lock.withLock {
+            guard !recordingIDs.isEmpty, fileExists(dbURL) else { return [:] }
+            do {
+                let db = try ensureDBLocked()
+                var counts: [UUID: Int] = [:]
+                let uniqueIDs = Array(Set(recordingIDs))
+                let chunkSize = 400
+                var start = 0
+                while start < uniqueIDs.count {
+                    let end = min(start + chunkSize, uniqueIDs.count)
+                    let chunk = uniqueIDs[start..<end]
+                    let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                    let sql: String
+                    if kind != nil {
+                        sql = """
+                            SELECT s.recording_id, COUNT(*)
+                            FROM artifact_sources s
+                            INNER JOIN artifacts a ON a.id = s.artifact_id
+                            WHERE s.recording_id IN (\(placeholders)) AND a.kind = ?
+                            GROUP BY s.recording_id;
+                            """
+                    } else {
+                        sql = """
+                            SELECT recording_id, COUNT(*)
+                            FROM artifact_sources
+                            WHERE recording_id IN (\(placeholders))
+                            GROUP BY recording_id;
+                            """
+                    }
+                    let stmt = try db.prepare(sql)
+                    var idx: Int32 = 1
+                    for uid in chunk {
+                        stmt.bind(idx, text: uid.uuidString)
+                        idx += 1
+                    }
+                    if let kind {
+                        stmt.bind(idx, text: kind.rawValue)
+                    }
+                    while try stmt.stepRow() {
+                        if let raw = stmt.columnText(0), let uid = UUID(uuidString: raw) {
+                            counts[uid] = Int(stmt.columnInt64(1) ?? 0)
+                        }
+                    }
+                    start = end
+                }
+                return counts
+            } catch {
+                return [:]
+            }
+        }
+    }
+
+    public func artifactPage(
+        kind: HistoryArtifactKind? = nil,
+        search: String = "",
+        limit pageLimit: Int = 40,
+        offset: Int = 0
+    ) -> HistoryArtifactPage {
+        lock.withLock {
+            guard fileExists(dbURL) else {
+                return HistoryArtifactPage(artifacts: [], totalMatching: 0, hasMore: false)
+            }
+            do {
+                let db = try ensureDBLocked()
+                let safeLimit = max(1, pageLimit)
+                let safeOffset = max(0, offset)
+                let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+                var clauses: [String] = []
+                if kind != nil {
+                    clauses.append("kind = ?")
+                }
+                if !trimmed.isEmpty {
+                    clauses.append("(title LIKE ? ESCAPE '\\' OR payload_json LIKE ? ESCAPE '\\')")
+                }
+                let whereSQL = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
+                let likePattern = trimmed.isEmpty ? nil : "%\(Self.escapeLike(trimmed))%"
+
+                let countStmt = try db.prepare("SELECT COUNT(*) FROM artifacts \(whereSQL);")
+                var bindIdx: Int32 = 1
+                if let kind {
+                    countStmt.bind(bindIdx, text: kind.rawValue)
+                    bindIdx += 1
+                }
+                if let likePattern {
+                    countStmt.bind(bindIdx, text: likePattern)
+                    countStmt.bind(bindIdx + 1, text: likePattern)
+                }
+                let totalMatching = (try countStmt.stepRow()) ? Int(countStmt.columnInt64(0) ?? 0) : 0
+                guard totalMatching > 0, safeOffset < totalMatching else {
+                    return HistoryArtifactPage(artifacts: [], totalMatching: totalMatching, hasMore: false)
+                }
+
+                let stmt = try db.prepare("""
+                    SELECT id, kind, created_at, updated_at, seconds, payload_json
+                    FROM artifacts
+                    \(whereSQL)
+                    ORDER BY seq DESC
+                    LIMIT ? OFFSET ?;
+                    """)
+                bindIdx = 1
+                if let kind {
+                    stmt.bind(bindIdx, text: kind.rawValue)
+                    bindIdx += 1
+                }
+                if let likePattern {
+                    stmt.bind(bindIdx, text: likePattern)
+                    stmt.bind(bindIdx + 1, text: likePattern)
+                    bindIdx += 2
+                }
+                stmt.bind(bindIdx, int64: Int64(safeLimit))
+                stmt.bind(bindIdx + 1, int64: Int64(safeOffset))
+                let items = try readArtifacts(from: stmt, db: db)
+                return HistoryArtifactPage(
+                    artifacts: items,
+                    totalMatching: totalMatching,
+                    hasMore: safeOffset + items.count < totalMatching
+                )
+            } catch {
+                return HistoryArtifactPage(artifacts: [], totalMatching: 0, hasMore: false)
+            }
+        }
+    }
+
+    public func artifactTotalCount(kind: HistoryArtifactKind? = nil) -> Int {
+        lock.withLock {
+            guard fileExists(dbURL) else { return 0 }
+            do {
+                let db = try ensureDBLocked()
+                let stmt: SQLiteDatabase.Statement
+                if let kind {
+                    stmt = try db.prepare("SELECT COUNT(*) FROM artifacts WHERE kind = ?;")
+                    stmt.bind(1, text: kind.rawValue)
+                } else {
+                    stmt = try db.prepare("SELECT COUNT(*) FROM artifacts;")
+                }
+                return (try stmt.stepRow()) ? Int(stmt.columnInt64(0) ?? 0) : 0
+            } catch {
+                return 0
+            }
+        }
+    }
+
+    /// Permanently removes the given artifact rows and their `artifact_sources` links.
+    /// Never modifies or deletes any underlying recording in `history`.
+    public func deleteArtifacts(_ ids: Set<UUID>) throws {
+        guard !ids.isEmpty else { return }
+        try lock.withLock {
+            let db = try ensureDBLocked()
+            try db.withTransaction {
+                let linkStmt = try db.prepare("DELETE FROM artifact_sources WHERE artifact_id = ?;")
+                let delStmt = try db.prepare("DELETE FROM artifacts WHERE id = ?;")
+                for id in ids {
+                    linkStmt.reset()
+                    linkStmt.bind(1, text: id.uuidString)
+                    try linkStmt.stepDone()
+                    delStmt.reset()
+                    delStmt.bind(1, text: id.uuidString)
+                    try delStmt.stepDone()
+                }
+            }
         }
     }
 
@@ -643,10 +1084,24 @@ public final class HistoryStore: @unchecked Sendable {
                 unit_count INTEGER NOT NULL DEFAULT 0,
                 is_noisy INTEGER NOT NULL DEFAULT 0,
                 is_whisper INTEGER NOT NULL DEFAULT 0,
-                metrics_json TEXT
+                metrics_json TEXT,
+                meeting_json TEXT,
+                has_summary INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_history_seq ON history(seq DESC);
             CREATE INDEX IF NOT EXISTS idx_history_feature_seq ON history(feature, seq DESC);
+            CREATE TABLE IF NOT EXISTS artifacts (
+                id TEXT PRIMARY KEY NOT NULL,
+                seq INTEGER NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'summary',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                seconds REAL NOT NULL DEFAULT 0,
+                title TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_artifacts_kind_seq ON artifacts(kind, seq DESC);
+            CREATE INDEX IF NOT EXISTS idx_artifacts_seq ON artifacts(seq DESC);
             CREATE TABLE IF NOT EXISTS history_stats (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 total_sessions INTEGER NOT NULL DEFAULT 0,
@@ -680,6 +1135,64 @@ public final class HistoryStore: @unchecked Sendable {
         if !columns.contains("metrics_json") {
             try database.exec("ALTER TABLE history ADD COLUMN metrics_json TEXT;")
         }
+        if !columns.contains("meeting_json") {
+            try database.exec("ALTER TABLE history ADD COLUMN meeting_json TEXT;")
+        }
+        if !columns.contains("has_summary") {
+            try database.exec("ALTER TABLE history ADD COLUMN has_summary INTEGER NOT NULL DEFAULT 0;")
+        }
+        try database.exec("CREATE INDEX IF NOT EXISTS idx_history_summary_seq ON history(has_summary, seq DESC);")
+
+        let userVersion: Int64
+        do {
+            let versionStmt = try database.prepare("PRAGMA user_version;")
+            defer { versionStmt.finalize() }
+            userVersion = (try versionStmt.stepRow()) ? (versionStmt.columnInt64(0) ?? 0) : 0
+        }
+
+        var srcColumns: Set<String> = []
+        do {
+            let srcColsStmt = try database.prepare("PRAGMA table_info(artifact_sources);")
+            defer { srcColsStmt.finalize() }
+            while try srcColsStmt.stepRow() {
+                if let name = srcColsStmt.columnText(1) { srcColumns.insert(name) }
+            }
+        }
+        let hasLegacySources = srcColumns.contains("artifact_entry_id")
+
+        if hasLegacySources || userVersion < 2 {
+            let historyCount: Int64
+            do {
+                let countStmt = try database.prepare("SELECT COUNT(*) FROM history;")
+                defer { countStmt.finalize() }
+                historyCount = (try countStmt.stepRow()) ? (countStmt.columnInt64(0) ?? 0) : 0
+            }
+            if !hasLegacySources && historyCount == 0 {
+                try database.exec("""
+                    DROP TABLE IF EXISTS artifact_sources;
+                    CREATE TABLE IF NOT EXISTS artifact_sources (
+                        artifact_id TEXT NOT NULL,
+                        recording_id TEXT NOT NULL,
+                        sort_order INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (artifact_id, recording_id)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_artifact_sources_recording ON artifact_sources(recording_id);
+                    PRAGMA user_version = 2;
+                    """)
+            } else {
+                try migrateLegacyArtifactsLocked(db: database, hasLegacySources: hasLegacySources)
+            }
+        } else {
+            try database.exec("""
+                CREATE TABLE IF NOT EXISTS artifact_sources (
+                    artifact_id TEXT NOT NULL,
+                    recording_id TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (artifact_id, recording_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_artifact_sources_recording ON artifact_sources(recording_id);
+                """)
+        }
 
         let statsCheck = try database.prepare("SELECT 1 FROM history_stats WHERE id = 1;")
         let hasStatsRow = try statsCheck.stepRow()
@@ -695,6 +1208,10 @@ public final class HistoryStore: @unchecked Sendable {
         let seqStmt = try database.prepare("SELECT COALESCE(MAX(seq), 0) FROM history;")
         if try seqStmt.stepRow() {
             nextSeq = (seqStmt.columnInt64(0) ?? 0) + 1
+        }
+        let artSeqStmt = try database.prepare("SELECT COALESCE(MAX(seq), 0) FROM artifacts;")
+        if try artSeqStmt.stepRow() {
+            nextArtifactSeq = (artSeqStmt.columnInt64(0) ?? 0) + 1
         }
         self.db = database
         return database
@@ -718,6 +1235,236 @@ public final class HistoryStore: @unchecked Sendable {
         stmt.bind(15, int64: metrics.isNoisy)
         stmt.bind(16, int64: metrics.isWhisper)
         stmt.bind(17, text: Self.encodeMetrics(entry.metrics))
+        stmt.bind(18, text: Self.encodeMeeting(entry.meeting))
+        stmt.bind(19, int64: Self.hasSummaryFlag(entry))
+    }
+
+    private static func hasSummaryFlag(_ entry: HistoryEntry) -> Int64 {
+        (entry.meeting?.hasSummaryContent == true || !entry.sourceEntryIDs.isEmpty) ? 1 : 0
+    }
+
+    /// One-time lossless migration from Build ≤117 databases (`PRAGMA user_version < 2`)
+    /// into first-class `artifacts` + N:M `artifact_sources(artifact_id, recording_id, sort_order)`.
+    private func migrateLegacyArtifactsLocked(db: SQLiteDatabase, hasLegacySources: Bool) throws {
+        var legacyLinksByArtifact: [String: [UUID]] = [:]
+        if hasLegacySources {
+            do {
+                let linkSel = try db.prepare("""
+                    SELECT artifact_entry_id, source_entry_id
+                    FROM artifact_sources
+                    ORDER BY artifact_entry_id ASC, sort_order ASC;
+                    """)
+                defer { linkSel.finalize() }
+                while try linkSel.stepRow() {
+                    guard let artID = linkSel.columnText(0),
+                          let srcRaw = linkSel.columnText(1),
+                          let srcID = UUID(uuidString: srcRaw) else { continue }
+                    legacyLinksByArtifact[artID, default: []].append(srcID)
+                }
+            }
+        }
+
+        var artSeq: Int64 = 1
+        do {
+            let maxSeqStmt = try db.prepare("SELECT COALESCE(MAX(seq), 0) FROM artifacts;")
+            defer { maxSeqStmt.finalize() }
+            if try maxSeqStmt.stepRow() {
+                artSeq = (maxSeqStmt.columnInt64(0) ?? 0) + 1
+            }
+        }
+
+        try db.withTransaction {
+            try db.exec("""
+                DROP TABLE IF EXISTS artifact_sources;
+                CREATE TABLE IF NOT EXISTS artifact_sources (
+                    artifact_id TEXT NOT NULL,
+                    recording_id TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (artifact_id, recording_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_artifact_sources_recording ON artifact_sources(recording_id);
+                """)
+
+            let insArt = try db.prepare("""
+                INSERT OR REPLACE INTO artifacts (id, seq, kind, created_at, updated_at, seconds, title, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """)
+            let delHistory = try db.prepare("DELETE FROM history WHERE id = ?;")
+            let updHistory = try db.prepare("UPDATE history SET title = ?, meeting_json = ?, has_summary = 0 WHERE id = ?;")
+
+            var removedFakeRows = false
+
+            // 1. Promote legacy combined summary rows referenced by old `artifact_sources`.
+            if !legacyLinksByArtifact.isEmpty {
+                let selCombined = try db.prepare("""
+                    SELECT id, date, title, seconds, meeting_json
+                    FROM history
+                    WHERE id = ?
+                    LIMIT 1;
+                    """)
+                for (legacyID, sourceIDs) in legacyLinksByArtifact.sorted(by: { $0.key < $1.key }) {
+                    guard let artUUID = UUID(uuidString: legacyID) else { continue }
+                    selCombined.reset()
+                    selCombined.bind(1, text: legacyID)
+                    guard try selCombined.stepRow() else { continue }
+                    let dateRef = selCombined.columnDouble(1) ?? Date().timeIntervalSinceReferenceDate
+                    let rowTitle = selCombined.columnText(2) ?? ""
+                    let seconds = selCombined.columnDouble(3) ?? 0
+                    let decoded = Self.decodeMeeting(selCombined.columnText(4)) ?? KotoMeetingSummary()
+                    let summaryOnly = decoded.summaryOnlyCopy()
+                    let artTitle = summaryOnly.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? rowTitle
+                        : summaryOnly.title
+                    let payload = Self.encodeMeeting(summaryOnly) ?? "{}"
+
+                    insArt.reset()
+                    insArt.bind(1, text: artUUID.uuidString)
+                    insArt.bind(2, int64: artSeq)
+                    insArt.bind(3, text: HistoryArtifactKind.summary.rawValue)
+                    insArt.bind(4, double: dateRef)
+                    insArt.bind(5, double: dateRef)
+                    insArt.bind(6, double: seconds)
+                    insArt.bind(7, text: artTitle)
+                    insArt.bind(8, text: payload)
+                    try insArt.stepDone()
+                    artSeq += 1
+
+                    try saveArtifactSourcesLocked(artifactID: artUUID, sourceRecordingIDs: sourceIDs, db: db)
+
+                    delHistory.reset()
+                    delHistory.bind(1, text: legacyID)
+                    try delHistory.stepDone()
+                    removedFakeRows = true
+                }
+            }
+
+            // 2. Promote remaining inline single-recording summaries from `history.meeting_json`.
+            let selInline = try db.prepare("""
+                SELECT id, date, title, seconds, meeting_json
+                FROM history
+                WHERE COALESCE(meeting_json, '') != ''
+                ORDER BY seq ASC;
+                """)
+            var inlineRows: [(id: UUID, dateRef: Double, title: String, seconds: Double, meeting: KotoMeetingSummary)] = []
+            while try selInline.stepRow() {
+                guard let idRaw = selInline.columnText(0),
+                      let recID = UUID(uuidString: idRaw),
+                      let meeting = Self.decodeMeeting(selInline.columnText(4)),
+                      meeting.hasSummaryContent else { continue }
+                inlineRows.append((
+                    id: recID,
+                    dateRef: selInline.columnDouble(1) ?? Date().timeIntervalSinceReferenceDate,
+                    title: selInline.columnText(2) ?? "",
+                    seconds: selInline.columnDouble(3) ?? 0,
+                    meeting: meeting
+                ))
+            }
+
+            for row in inlineRows {
+                let artUUID = UUID()
+                let summaryOnly = row.meeting.summaryOnlyCopy()
+                let prevSummaryTitle = row.meeting.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let artTitle = prevSummaryTitle.isEmpty ? row.title : prevSummaryTitle
+                let payload = Self.encodeMeeting(summaryOnly) ?? "{}"
+
+                insArt.reset()
+                insArt.bind(1, text: artUUID.uuidString)
+                insArt.bind(2, int64: artSeq)
+                insArt.bind(3, text: HistoryArtifactKind.summary.rawValue)
+                insArt.bind(4, double: row.dateRef)
+                insArt.bind(5, double: row.dateRef)
+                insArt.bind(6, double: row.seconds)
+                insArt.bind(7, text: artTitle)
+                insArt.bind(8, text: payload)
+                try insArt.stepDone()
+                artSeq += 1
+
+                try saveArtifactSourcesLocked(artifactID: artUUID, sourceRecordingIDs: [row.id], db: db)
+
+                var remaining = row.meeting
+                remaining.clearSummary()
+                let newMeetingJSON = remaining.hasNonSummaryData ? Self.encodeMeeting(remaining) : nil
+                let newTitle = (!prevSummaryTitle.isEmpty && row.title.trimmingCharacters(in: .whitespacesAndNewlines) == prevSummaryTitle)
+                    ? ""
+                    : row.title
+
+                updHistory.reset()
+                updHistory.bind(1, text: newTitle)
+                updHistory.bind(2, text: newMeetingJSON)
+                updHistory.bind(3, text: row.id.uuidString)
+                try updHistory.stepDone()
+            }
+
+            // 3. Clear any remaining stale `has_summary` flags on diarized-only rows.
+            try db.exec("UPDATE history SET has_summary = 0 WHERE has_summary != 0;")
+
+            if removedFakeRows {
+                try rebuildStatsLocked(db: db)
+            }
+            try db.exec("PRAGMA user_version = 2;")
+        }
+        nextArtifactSeq = artSeq
+    }
+
+    private func saveArtifactSourcesLocked(artifactID: UUID, sourceRecordingIDs: [UUID], db: SQLiteDatabase) throws {
+        let del = try db.prepare("DELETE FROM artifact_sources WHERE artifact_id = ?;")
+        del.bind(1, text: artifactID.uuidString)
+        try del.stepDone()
+        guard !sourceRecordingIDs.isEmpty else { return }
+        let ins = try db.prepare("""
+            INSERT OR REPLACE INTO artifact_sources (artifact_id, recording_id, sort_order)
+            VALUES (?, ?, ?);
+            """)
+        var seen = Set<UUID>()
+        var order: Int64 = 0
+        for sid in sourceRecordingIDs where seen.insert(sid).inserted {
+            ins.reset()
+            ins.bind(1, text: artifactID.uuidString)
+            ins.bind(2, text: sid.uuidString)
+            ins.bind(3, int64: order)
+            try ins.stepDone()
+            order += 1
+        }
+    }
+
+    private func readArtifacts(from stmt: SQLiteDatabase.Statement, db: SQLiteDatabase) throws -> [HistoryArtifact] {
+        var out: [HistoryArtifact] = []
+        while try stmt.stepRow() {
+            guard let idRaw = stmt.columnText(0), let id = UUID(uuidString: idRaw) else { continue }
+            let kind = HistoryArtifactKind(rawValue: stmt.columnText(1) ?? "") ?? .summary
+            let createdAt = Date(timeIntervalSinceReferenceDate: stmt.columnDouble(2) ?? 0)
+            let updatedAt = Date(timeIntervalSinceReferenceDate: stmt.columnDouble(3) ?? 0)
+            let seconds = stmt.columnDouble(4) ?? 0
+            let summary = Self.decodeMeeting(stmt.columnText(5)) ?? KotoMeetingSummary()
+            out.append(HistoryArtifact(
+                id: id,
+                kind: kind,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+                sourceRecordingIDs: [],
+                seconds: seconds,
+                summary: summary
+            ))
+        }
+        guard !out.isEmpty else { return out }
+        let srcStmt = try db.prepare("""
+            SELECT recording_id
+            FROM artifact_sources
+            WHERE artifact_id = ?
+            ORDER BY sort_order ASC;
+            """)
+        for idx in out.indices {
+            srcStmt.reset()
+            srcStmt.bind(1, text: out[idx].id.uuidString)
+            var sources: [UUID] = []
+            while try srcStmt.stepRow() {
+                if let raw = srcStmt.columnText(0), let uid = UUID(uuidString: raw) {
+                    sources.append(uid)
+                }
+            }
+            out[idx].sourceRecordingIDs = sources
+        }
+        return out
     }
 
     private static func encodeMetrics(_ metrics: HistoryPerformanceMetrics?) -> String? {
@@ -728,6 +1475,16 @@ public final class HistoryStore: @unchecked Sendable {
     private static func decodeMetrics(_ json: String?) -> HistoryPerformanceMetrics? {
         guard let json, !json.isEmpty, let data = json.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(HistoryPerformanceMetrics.self, from: data)
+    }
+
+    private static func encodeMeeting(_ meeting: KotoMeetingSummary?) -> String? {
+        guard let meeting, let data = try? JSONEncoder().encode(meeting) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func decodeMeeting(_ json: String?) -> KotoMeetingSummary? {
+        guard let json, !json.isEmpty, let data = json.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(KotoMeetingSummary.self, from: data)
     }
 
     private func fetchRowMetricsLocked(id: UUID, db: SQLiteDatabase) throws -> RowMetrics? {
@@ -819,7 +1576,8 @@ public final class HistoryStore: @unchecked Sendable {
     }
 
     private func trimLocked(db: SQLiteDatabase) throws {
-        // Trimming old rows beyond `limit` intentionally preserves lifetime cumulative `history_stats`.
+        guard let limit else { return }
+        // Trimming old rows beyond explicit `limit` intentionally preserves lifetime cumulative `history_stats`.
         let trimStmt = try db.prepare("""
             DELETE FROM history
             WHERE id NOT IN (
@@ -828,20 +1586,33 @@ public final class HistoryStore: @unchecked Sendable {
             """)
         trimStmt.bind(1, int64: Int64(limit))
         try trimStmt.stepDone()
+        try db.exec("""
+            DELETE FROM artifact_sources
+            WHERE recording_id NOT IN (SELECT id FROM history);
+            """)
     }
 
     private func fetchAllLocked(db: SQLiteDatabase) throws -> [HistoryEntry] {
-        let stmt = try db.prepare("""
-            SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json
-            FROM history
-            ORDER BY seq DESC
-            LIMIT ?;
-            """)
-        stmt.bind(1, int64: Int64(limit))
-        return try readEntries(from: stmt)
+        let stmt: SQLiteDatabase.Statement
+        if let limit {
+            stmt = try db.prepare("""
+                SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json
+                FROM history
+                ORDER BY seq DESC
+                LIMIT ?;
+                """)
+            stmt.bind(1, int64: Int64(limit))
+        } else {
+            stmt = try db.prepare("""
+                SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json
+                FROM history
+                ORDER BY seq DESC;
+                """)
+        }
+        return try readEntries(from: stmt, db: db)
     }
 
-    private func readEntries(from stmt: SQLiteDatabase.Statement) throws -> [HistoryEntry] {
+    private func readEntries(from stmt: SQLiteDatabase.Statement, db: SQLiteDatabase) throws -> [HistoryEntry] {
         var out: [HistoryEntry] = []
         while try stmt.stepRow() {
             guard let idStr = stmt.columnText(0), let id = UUID(uuidString: idStr) else { continue }
@@ -857,6 +1628,7 @@ public final class HistoryStore: @unchecked Sendable {
             let noiseFloorDB = stmt.columnDouble(10)
             let speechLevelDB = stmt.columnDouble(11)
             let metrics = Self.decodeMetrics(stmt.columnText(12))
+            let meeting = Self.decodeMeeting(stmt.columnText(13))
             out.append(HistoryEntry(
                 id: id,
                 date: date,
@@ -870,7 +1642,8 @@ public final class HistoryStore: @unchecked Sendable {
                 audioID: audioID,
                 noiseFloorDB: noiseFloorDB,
                 speechLevelDB: speechLevelDB,
-                metrics: metrics
+                metrics: metrics,
+                meeting: meeting
             ))
         }
         return out
@@ -902,13 +1675,13 @@ public final class HistoryStore: @unchecked Sendable {
         }
 
         // Preserve exact order of `history.json` (index 0 = newest).
-        let bounded = Array(decoded.prefix(limit))
+        let bounded = limit.map { Array(decoded.prefix($0)) } ?? decoded
         try db.withTransaction {
             try db.exec("DELETE FROM history;")
             let insertStmt = try db.prepare("""
                 INSERT OR REPLACE INTO history
-                (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json, meeting_json, has_summary)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """)
             for (idx, entry) in bounded.enumerated() {
                 let seq = Int64(bounded.count - idx)

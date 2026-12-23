@@ -20,6 +20,8 @@ public enum KeyAccount {
     public static func speech(_ preset: String) -> String {
         preset.isEmpty || preset == "openai" ? speech : "asr.\(preset)"
     }
+    /// Keychain account for a connected MCP app's secret (OAuth JSON bundle or Bearer/custom token).
+    public static func mcp(_ serverID: String) -> String { "mcp.\(serverID)" }
 }
 
 /// The keys in the device's Keychain (service "Voxt"), readable after the
@@ -116,27 +118,49 @@ public struct KeychainStore: SyncCapableKeyStore {
         }
     }
 
+    /// Returns true for credentials that MUST remain strictly device-local (e.g. rotating
+    /// single-use OAuth refresh tokens like `llm.codex` / `llm.codex-2`) and never sync
+    /// through iCloud Keychain.
+    public static func isDeviceLocalAccount(_ account: String) -> Bool {
+        let lower = account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "llm.codex" || lower.hasPrefix("llm.codex-")
+    }
+
     public func key(_ account: String) -> String? {
-        let cached = cache.get(account)
-        if cached.hit {
-            return cached.value
+        let deviceLocalOnly = Self.isDeviceLocalAccount(account)
+        if !deviceLocalOnly {
+            let cached = cache.get(account)
+            if cached.hit {
+                return cached.value
+            }
         }
-        let preferSync = syncEnabled()
+        let preferSync = deviceLocalOnly ? false : syncEnabled()
         if let primary = read(account, synchronizable: preferSync) {
-            cache.set(primary, for: account)
+            if !deviceLocalOnly {
+                cache.set(primary, for: account)
+            }
             return primary
         }
         if let fallback = read(account, synchronizable: !preferSync) {
-            // Silently migrate legacy device-only keys into iCloud Keychain when sync is enabled.
-            if preferSync {
+            if deviceLocalOnly {
+                // Demote any legacy iCloud-synced OAuth token back to device-local Keychain.
+                if (try? write(fallback, for: account, synchronizable: false)) != nil {
+                    try? delete(account, synchronizable: true)
+                }
+            } else if preferSync {
+                // Silently migrate legacy device-only API keys into iCloud Keychain when sync is enabled.
                 if (try? write(fallback, for: account, synchronizable: true)) != nil {
                     try? delete(account, synchronizable: false)
                 }
             }
-            cache.set(fallback, for: account)
+            if !deviceLocalOnly {
+                cache.set(fallback, for: account)
+            }
             return fallback
         }
-        cache.set(nil, for: account)
+        if !deviceLocalOnly {
+            cache.set(nil, for: account)
+        }
         return nil
     }
 
@@ -147,7 +171,7 @@ public struct KeychainStore: SyncCapableKeyStore {
             cache.set(nil, for: account)
             return
         }
-        let targetSync = syncEnabled()
+        let targetSync = Self.isDeviceLocalAccount(account) ? false : syncEnabled()
         try write(key, for: account, synchronizable: targetSync)
         // Remove any copy in the opposite scope so turning sync on/off leaves one source of truth.
         try? delete(account, synchronizable: !targetSync)
@@ -156,10 +180,11 @@ public struct KeychainStore: SyncCapableKeyStore {
 
     public func migrateKeys(accounts: [String], toSynchronizable synchronizable: Bool) {
         for account in Set(accounts) {
-            let existing = read(account, synchronizable: !synchronizable) ?? read(account, synchronizable: synchronizable)
+            let targetSync = Self.isDeviceLocalAccount(account) ? false : synchronizable
+            let existing = read(account, synchronizable: !targetSync) ?? read(account, synchronizable: targetSync)
             guard let existing, !existing.isEmpty else { continue }
-            if (try? write(existing, for: account, synchronizable: synchronizable)) != nil {
-                try? delete(account, synchronizable: !synchronizable)
+            if (try? write(existing, for: account, synchronizable: targetSync)) != nil {
+                try? delete(account, synchronizable: !targetSync)
             }
         }
         cache.invalidateAll()

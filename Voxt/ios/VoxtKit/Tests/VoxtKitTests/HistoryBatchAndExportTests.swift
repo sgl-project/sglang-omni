@@ -1,4 +1,5 @@
 import Foundation
+import KotoSessionKit
 import Testing
 @testable import VoxtBridge
 @testable import VoxtKit
@@ -356,7 +357,91 @@ import Testing
         // Formatting check (English & Chinese).
         #expect(HistoryPerformanceFormatter.formatDuration(ms: 140) == "140ms")
         #expect(HistoryPerformanceFormatter.formatDuration(ms: 1_120) == "1.1s")
-        #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, chinese: false) == "Total 3.7s · ASR 1.1s · LLM 2.5s")
-        #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, chinese: true) == "总 3.7s · ASR 1.1s · LLM 2.5s")
+        #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, chinese: false) == "Total 3.7s  ASR 1.1s  LLM 2.5s")
+        #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, chinese: true) == "总 3.7s  ASR 1.1s  LLM 2.5s")
+    }
+
+    @Test @MainActor func singleAndMultipleAlreadySummarizedRecordingsCreateNewOverlappingSummaries() async throws {
+        final class SummaryStubCore: CoreService, @unchecked Sendable {
+            private let lock = NSLock()
+            private var seq = 0
+            func process(_ request: ProcessRequest) async throws -> ProcessResult { ProcessResult(text: request.text, latencyMillis: 5) }
+            func transcribe(_ request: SpeechRequest) async throws -> SpeechResult { SpeechResult(text: "ok", latencyMillis: 5) }
+            func testProvider(_ provider: CoreProvider) async throws -> TestResult { TestResult(latencyMillis: 1) }
+            func testSpeech(_ provider: SpeechProvider) async throws -> TestResult { TestResult(latencyMillis: 1) }
+            func presets() async throws -> [Preset] {
+                [Preset(id: "openai", name: "OpenAI", baseURL: "https://api.openai.com/v1", signIn: false, models: ["gpt-5.4"], defaultModel: "gpt-5.4")]
+            }
+            func speechPresets() async throws -> [SpeechPreset] { [] }
+            func languages() async throws -> [Language] { [] }
+            func meetingSummarizeStart(_ request: MeetingSummaryRequest) async throws -> MeetingSummaryStartResult {
+                let n = lock.withLock { seq += 1; return seq }
+                return MeetingSummaryStartResult(jobID: "sum-\(n)")
+            }
+            func meetingSummarizePoll(_ request: MeetingSummaryPollRequest) async throws -> MeetingSummaryPollResult {
+                MeetingSummaryPollResult(
+                    seq: 1,
+                    done: true,
+                    result: MeetingSummaryResult(
+                        title: "Summary \(request.jobID)",
+                        body: "Body for \(request.jobID).",
+                        takeaways: ["Point \(request.jobID)"],
+                        todos: ["Task \(request.jobID)"],
+                        latencyMillis: 10
+                    )
+                )
+            }
+            func meetingSummarizeCancel(_ request: MeetingSummaryCancelRequest) async throws -> MeetingSummaryCancelResult {
+                MeetingSummaryCancelResult(cancelled: true)
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-nm-sum-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = "voxt.nm.sum.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(
+            core: SummaryStubCore(),
+            keys: MemoryKeyStore([KeyAccount.languageModel("openai"): "sk-test"]),
+            recorder: FakeRecorder(),
+            directory: dir,
+            defaults: defaults,
+            microphoneAllowed: { true }
+        )
+        model.settings.languageModel = AppSettings.LanguageModel(preset: "openai", model: "gpt-5.4")
+
+        let a = HistoryEntry(date: Date(timeIntervalSince1970: 100), feature: .transcribe, speech: "First note", result: "First note", seconds: 20)
+        let b = HistoryEntry(date: Date(timeIntervalSince1970: 200), feature: .transcribe, speech: "Second note", result: "Second note", seconds: 25)
+        _ = try model.historyStore.addAll([a, b])
+
+        // Seed existing individual summaries for both recordings.
+        let sA = HistoryArtifact(kind: .summary, sourceRecordingIDs: [a.id], seconds: 20, summary: KotoMeetingSummary(title: "Old A", body: "Body A"))
+        let sB = HistoryArtifact(kind: .summary, sourceRecordingIDs: [b.id], seconds: 25, summary: KotoMeetingSummary(title: "Old B", body: "Body B"))
+        try model.historyStore.saveArtifact(sA)
+        try model.historyStore.saveArtifact(sB)
+
+        // 1) Summarizing 1 already-summarized physical recording adds a NEW solo summary without deleting Old A.
+        model.startHistoryBatchCombine(entries: [a])
+        for _ in 0..<80 where model.activeHistoryBatchJob != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let linkedAfterSingle = model.artifacts(forRecordingID: a.id, kind: .summary)
+        #expect(linkedAfterSingle.count == 2)
+        #expect(linkedAfterSingle.contains(where: { $0.id == sA.id }))
+
+        // 2) Combining 2 already-summarized physical recordings creates an overlapping N:M summary without deleting Old A or Old B.
+        model.startHistoryBatchCombine(entries: [a, b])
+        for _ in 0..<80 where model.activeHistoryBatchJob != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let linkedA = model.artifacts(forRecordingID: a.id, kind: .summary)
+        let linkedB = model.artifacts(forRecordingID: b.id, kind: .summary)
+        #expect(linkedA.count == 3)
+        #expect(linkedB.count == 2)
+        #expect(linkedA.contains(where: { $0.id == sA.id }))
+        #expect(linkedB.contains(where: { $0.id == sB.id }))
+        #expect(linkedA.contains(where: { $0.sourceRecordingIDs.count == 2 }))
     }
 }

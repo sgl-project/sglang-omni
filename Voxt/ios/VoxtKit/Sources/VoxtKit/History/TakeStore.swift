@@ -55,6 +55,10 @@ public final class TakeStore: @unchecked Sendable {
     private var audioIDsCache: Set<UUID>?
     private var unsentCache: [Take]?
     private var cachedDataVersion: Int64?
+    private var lastDataVersionCheckUptime: TimeInterval = 0
+    internal var dataVersionCheckMinInterval: TimeInterval = 0.20
+    private var lastSyncUptimeByTake: [UUID: TimeInterval] = [:]
+    internal var appendSyncInterval: TimeInterval = 15.0
     private var openHandles: [UUID: FileHandle] = [:]
     private let jsonEncoder = JSONEncoder()
     private let jsonDecoder = JSONDecoder()
@@ -120,7 +124,16 @@ public final class TakeStore: @unchecked Sendable {
             let file = try openHandleLocked(for: id)
             do {
                 try file.write(contentsOf: data)
-                try file.synchronize()
+                let now = ProcessInfo.processInfo.systemUptime
+                if let lastSync = lastSyncUptimeByTake[id] {
+                    if now - lastSync >= appendSyncInterval {
+                        try file.synchronize()
+                        lastSyncUptimeByTake[id] = now
+                    }
+                } else {
+                    try file.synchronize()
+                    lastSyncUptimeByTake[id] = now
+                }
             } catch {
                 closeHandleLocked(id)
                 throw error
@@ -396,19 +409,31 @@ public final class TakeStore: @unchecked Sendable {
     /// by streaming 64 KB chunks directly from `<id>.pcm` (O(1) RAM, zero `[Float]` decoding).
     public func exportWAV(_ id: UUID, to directory: URL = FileManager.default.temporaryDirectory) throws -> URL {
         let pcmURL = url(id, "pcm")
-        let pcmBytes: Int64 = try lock.withLock {
-            if let handle = openHandles[id] {
+        let (pcmBytes, isOpen): (Int64, Bool) = try lock.withLock {
+            let handle = openHandles[id]
+            if let handle {
                 try? handle.synchronize()
             }
             let bytes = actualPCMBytes(id)
             guard bytes >= 0 else {
                 throw CocoaError(.fileReadNoSuchFile)
             }
-            return bytes
+            return (bytes, handle != nil)
         }
 
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let target = directory.appendingPathComponent("voxt-\(id.uuidString).wav")
+        let fm = FileManager.default
+        if !isOpen,
+           let targetAttrs = try? fm.attributesOfItem(atPath: target.path),
+           let pcmAttrs = try? fm.attributesOfItem(atPath: pcmURL.path),
+           let targetSize = (targetAttrs[.size] as? NSNumber)?.int64Value,
+           let targetMtime = targetAttrs[.modificationDate] as? Date,
+           let pcmMtime = pcmAttrs[.modificationDate] as? Date,
+           targetSize == 44 + pcmBytes,
+           targetMtime >= pcmMtime {
+            return target
+        }
         let temp = directory.appendingPathComponent(".voxt-\(id.uuidString)-\(UUID().uuidString).wav.tmp")
 
         let dataBytes = UInt32(clamping: pcmBytes)
@@ -441,7 +466,6 @@ public final class TakeStore: @unchecked Sendable {
             storeU32(dataBytes, at: 40)
         }
 
-        let fm = FileManager.default
         do {
             let reader = try FileHandle(forReadingFrom: pcmURL)
             defer { try? reader.close() }
@@ -479,7 +503,7 @@ public final class TakeStore: @unchecked Sendable {
     /// Backed by an indexed SQLite query + in-memory cache so switching to History never scans archived files.
     public func takes() -> [Take] {
         lock.withLock {
-            invalidateCachesIfDBChangedLocked()
+            invalidateCachesIfDBChangedLocked(force: true)
             if let unsentCache {
                 return unsentCache
             }
@@ -498,7 +522,14 @@ public final class TakeStore: @unchecked Sendable {
         }
     }
 
-    private func invalidateCachesIfDBChangedLocked() {
+    private func invalidateCachesIfDBChangedLocked(force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force,
+           (audioIDsCache != nil || unsentCache != nil),
+           (now - lastDataVersionCheckUptime) < dataVersionCheckMinInterval {
+            return
+        }
+        lastDataVersionCheckUptime = now
         if let db {
             let ver = db.dataVersion()
             if cachedDataVersion != ver {
@@ -817,7 +848,9 @@ public final class TakeStore: @unchecked Sendable {
     }
 
     private func closeHandleLocked(_ id: UUID) {
+        lastSyncUptimeByTake.removeValue(forKey: id)
         if let handle = openHandles.removeValue(forKey: id) {
+            try? handle.synchronize()
             try? handle.close()
         }
     }

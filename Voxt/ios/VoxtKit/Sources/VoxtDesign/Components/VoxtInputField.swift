@@ -151,6 +151,66 @@ public struct VoxtSecretField: View {
     }
 }
 
+/// Inline monochrome search bar rendered inside list/form content on frame 0,
+/// avoiding iOS 26 navigation-bar drawer push border flicker and modal bottom overlap.
+public struct VoxtSearchField: View {
+    public let prompt: String
+    @Binding public var text: String
+    public var identifier: String?
+
+    @Environment(\.voxtTheme) private var theme
+
+    public init(
+        _ prompt: String,
+        text: Binding<String>,
+        identifier: String? = nil
+    ) {
+        self.prompt = prompt
+        self._text = text
+        self.identifier = identifier
+    }
+
+    public var body: some View {
+        HStack(spacing: VoxtSpacing.sp2) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(theme.colors.textMuted.color)
+
+            TextField(prompt, text: $text)
+                .voxtText(.callout)
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                #endif
+                .modifier(OptionalIdentifierModifier(identifier: identifier))
+
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(theme.colors.textMuted.color)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, VoxtSpacing.sp3)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: VoxtRadius.control, style: .continuous)
+                .fill(theme.colors.elevatedCard.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: VoxtRadius.control, style: .continuous)
+                .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+        )
+    }
+}
+
 private struct OptionalIdentifierModifier: ViewModifier {
     let identifier: String?
 

@@ -236,6 +236,8 @@ struct DictionarySettings: View {
             .voxtGroupedSurface()
             .searchable(text: $search, prompt: L("Search terms"))
             .navigationTitle(L("Dictionary"))
+            .inlineTitle()
+            .hideTabBarOnPush()
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -293,6 +295,7 @@ struct DictionarySettings: View {
                         }
                     }
                 }
+                .voxtThemed()
                 .presentationDetents([.medium])
             }
         }
@@ -379,5 +382,7 @@ struct SnippetSettings: View {
         }
         .voxtGroupedSurface()
         .navigationTitle(L("Snippets"))
+        .inlineTitle()
+        .hideTabBarOnPush()
     }
 }

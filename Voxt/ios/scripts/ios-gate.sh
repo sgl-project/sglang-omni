@@ -46,8 +46,8 @@ if git -C "$REPO_DIR" diff HEAD -- . ':(exclude)Voxt/ios/scripts/ios-gate.sh' | 
 fi
 echo "PASS: privacy audit clean"
 
-echo "=== [2/6] Go unit & regression tests (asr, providers, dsp, textfmt, voxtcore) ==="
-(cd "$VOXT_DIR" && go test -count=1 ./internal/asr/... ./internal/providers/... ./internal/dsp/... ./internal/textfmt/... ./ios/voxtcore/...)
+echo "=== [2/6] Go unit & regression tests (all iOS-linked Go packages) ==="
+(cd "$VOXT_DIR" && go test -count=1 ./internal/asr/... ./internal/providers/... ./internal/llm/... ./internal/codexauth/... ./internal/meeting/... ./internal/compose/... ./internal/dsp/... ./internal/textfmt/... ./ios/voxtcore/...)
 
 echo "=== [3/6] DSP Apple Speech E2E eval gate (FP=0/22, code-switch 9/9, 5-min endurance) ==="
 if [[ "$(uname -s)" == "Darwin" ]]; then
@@ -123,7 +123,7 @@ h = hashlib.sha256()
 head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
 h.update(f"HEAD:{head}\n".encode())
 status = subprocess.check_output(
-    ["git", "-C", str(repo), "status", "--porcelain=v1", "-uall", "--", "Voxt/ios", "Voxt/internal/asr", "Voxt/internal/dsp"],
+    ["git", "-C", str(repo), "status", "--porcelain=v1", "-uall", "--", "Voxt/ios", "Voxt/internal"],
     text=True,
 )
 for line in sorted(status.splitlines()):

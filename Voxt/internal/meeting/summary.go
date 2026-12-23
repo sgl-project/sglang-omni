@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -23,7 +22,7 @@ const (
 	wholeMeeting       = 1 << 30
 )
 
-// DefaultSummaryPrompt is the built-in meeting summary template (Voxt 1.x en-transcript-summary.txt).
+// DefaultSummaryPrompt is the built-in meeting summary template.
 const DefaultSummaryPrompt = `Your task is to generate a clear, credible, and concise transcript summary based on the provided transcript and return one valid JSON object. Please strictly follow the requirements below:
 
 User's main language:
@@ -41,13 +40,14 @@ When generating the summary, please adhere to the following specifications:
    - Decisions reached or clear conclusions
    - Risks, blockers, and unresolved issues
    - Follow-up items that still need attention
-4. If there are explicit or strongly implied to-do tasks in the transcript, include them in the "todo_list" field of the JSON.
-5. Strictly base on the content of the transcript; do not fabricate any unmentioned facts. If information is insufficient, use conservative expressions. When a speaker corrects themselves ("ten, no, twenty"), take what they said last: a self-correction is not a disagreement.
-6. The title should be brief and accurately summarize the transcript theme.
-7. Translation rules:
+4. Put the key points, decisions reached, and major risks/blockers as concise items in the "takeaways" array inside "transcript_summary".
+5. If there are explicit or strongly implied to-do tasks in the transcript, include them in the "todo_list" field of the JSON.
+6. Strictly base on the content of the transcript; do not fabricate any unmentioned facts. If information is insufficient, use conservative expressions. When a speaker corrects themselves ("ten, no, twenty"), take what they said last: a self-correction is not a disagreement.
+7. The title should be brief and accurately summarize the transcript theme.
+8. Translation rules:
    - Non-user-main-language content in the transcript must be translated into the user's main language.
    - Proper nouns, product names, URLs, and code snippets can be kept in their original form.
-8. The content field is plain text only. Do not use markdown, bullets, tables, code fences, or HTML. If paragraph breaks are needed inside the JSON string, use normal JSON newline escapes. Do not double-escape line breaks.
+9. The summary field and takeaway items are plain text only. Do not use markdown, bullets, tables, code fences, or HTML. If paragraph breaks are needed inside the JSON string, use normal JSON newline escapes. Do not double-escape line breaks.
 
 The output must be JSON only, with no surrounding markdown or explanation, and must conform exactly to this JSON Schema:
 {
@@ -58,7 +58,7 @@ The output must be JSON only, with no surrounding markdown or explanation, and m
     "transcript_summary": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["title", "content"],
+      "required": ["title", "summary", "takeaways"],
       "properties": {
         "title": {
           "type": "string",
@@ -66,10 +66,18 @@ The output must be JSON only, with no surrounding markdown or explanation, and m
           "maxLength": 80,
           "description": "Brief transcript theme"
         },
-        "content": {
+        "summary": {
           "type": "string",
           "minLength": 1,
-          "description": "Plain-text summary covering context, key points, decisions, risks or blockers, and unresolved issues. Use JSON newline escapes only when paragraph breaks improve readability."
+          "description": "Plain-text summary covering context, key discussion flow, and outcome. Use JSON newline escapes only when paragraph breaks improve readability."
+        },
+        "takeaways": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One concise key point, decision reached, or risk/blocker"
+          }
         }
       }
     },
@@ -84,12 +92,13 @@ The output must be JSON only, with no surrounding markdown or explanation, and m
   }
 }
 
-Note: If there are no to-do tasks, the "todo_list" field must be an empty array. Ensure the JSON is properly formatted, with no trailing commas, and the content accurately reflects the transcript in fluent, natural language conforming to the user's main language expression habits.`
+Note: If there are no takeaways or to-do tasks, use empty arrays. Ensure the JSON is properly formatted, with no trailing commas, and the content accurately reflects the transcript in fluent, natural language conforming to the user's main language expression habits.`
 
 // Summary is a generated meeting summary.
 type Summary struct {
 	Title       string
 	Body        string
+	Takeaways   []string `json:"takeaways,omitempty"`
 	Todos       []string
 	GeneratedAt time.Time
 }
@@ -99,11 +108,13 @@ func (s Summary) EncodeJSON() (string, error) {
 	var doc struct {
 		Title       string   `json:"title"`
 		Body        string   `json:"body"`
+		Takeaways   []string `json:"takeaways,omitempty"`
 		Todos       []string `json:"todos"`
 		GeneratedAt int64    `json:"generated_at"`
 	}
 	doc.Title = s.Title
 	doc.Body = s.Body
+	doc.Takeaways = s.Takeaways
 	doc.Todos = s.Todos
 	if s.GeneratedAt.IsZero() {
 		doc.GeneratedAt = time.Now().UnixMilli()
@@ -123,13 +134,14 @@ func ParseStoredSummary(raw string) (Summary, bool) {
 	var doc struct {
 		Title       string   `json:"title"`
 		Body        string   `json:"body"`
+		Takeaways   []string `json:"takeaways,omitempty"`
 		Todos       []string `json:"todos"`
 		GeneratedAt int64    `json:"generated_at"`
 	}
 	if json.Unmarshal([]byte(raw), &doc) != nil {
 		return Summary{}, false
 	}
-	s := Summary{Title: doc.Title, Body: doc.Body, Todos: doc.Todos}
+	s := Summary{Title: doc.Title, Body: doc.Body, Takeaways: doc.Takeaways, Todos: doc.Todos}
 	if doc.GeneratedAt > 0 {
 		s.GeneratedAt = time.UnixMilli(doc.GeneratedAt)
 	}
@@ -181,24 +193,7 @@ func SummaryChars(length time.Duration) int {
 // RenderSummaryPrompt fills template variables for a summary request;
 // chars is the length limit for {{SUMMARY_CHARS}} (0: the shortest).
 func RenderSummaryPrompt(template, mainLanguage, transcriptRecord string, chars int) string {
-	if strings.TrimSpace(template) == "" {
-		template = DefaultSummaryPrompt
-	}
-	out := strings.TrimSpace(template)
-	if !strings.Contains(out, asr.VarUserMainLanguage) {
-		out += "\n\nUser main language: " + strings.TrimSpace(mainLanguage)
-	} else {
-		out = strings.ReplaceAll(out, asr.VarUserMainLanguage, strings.TrimSpace(mainLanguage))
-	}
-	out = strings.ReplaceAll(out, VarSummaryChars, strconv.Itoa(max(chars, SummaryChars(0))))
-	if strings.Contains(out, VarTranscriptRecord) {
-		out = strings.ReplaceAll(out, VarTranscriptRecord, transcriptRecord)
-	} else {
-		out += "\n\nTranscript:\n" + transcriptRecord
-	}
-	// The labels are the transcript's, not words for the summary: a
-	// Chinese summary said 由 Me 负责 (11-15).
-	return strings.TrimSpace(out) + "\n\n" + summarySpeakers + "\n\n" + OwnWordsRule
+	return RenderSummaryPromptWithOptions(template, mainLanguage, transcriptRecord, chars, "", "", nil)
 }
 
 // summarySpeakers says who the transcript's labels are, after any template.
@@ -233,7 +228,7 @@ func ParseSummary(raw string) (Summary, error) {
 	}
 	var payload summaryPayload
 	if json.Unmarshal([]byte(raw), &payload) == nil {
-		if s := summaryFromPayload(payload); s.Body != "" || len(s.Todos) > 0 {
+		if s := summaryFromPayload(payload); s.Body != "" || len(s.Takeaways) > 0 || len(s.Todos) > 0 {
 			if s.Title == "" {
 				s.Title = "Transcript Summary"
 			}
@@ -254,8 +249,10 @@ func ParseSummary(raw string) (Summary, error) {
 // some put the to-dos in there too.
 type summaryBlock struct {
 	Title     string   `json:"title"`
+	Summary   string   `json:"summary"`
 	Body      string   `json:"body"`
 	Content   string   `json:"content"`
+	Takeaways []string `json:"takeaways"`
 	TodoList  []string `json:"todo_list"`
 	TodoItems []string `json:"todoItems"`
 	Todos     []string `json:"todos"`
@@ -272,14 +269,20 @@ func summaryFromPayload(p summaryPayload) Summary {
 		block = &summaryBlock{}
 	}
 	title := pickText(block.Title, p.Title)
-	body := pickText(block.Content, block.Body, p.Body, p.Content)
+	body := pickText(block.Summary, block.Content, block.Body, p.Summary, p.Body, p.Content)
+	var takeaways []string
+	for _, list := range [][]string{block.Takeaways, p.Takeaways} {
+		if takeaways = cleanTodos(list); len(takeaways) > 0 {
+			break
+		}
+	}
 	var todos []string
 	for _, list := range [][]string{p.TodoList, p.TodoItems, p.Todos, block.TodoList, block.TodoItems, block.Todos} {
 		if todos = cleanTodos(list); len(todos) > 0 {
 			break
 		}
 	}
-	return Summary{Title: title, Body: body, Todos: todos}
+	return Summary{Title: title, Body: body, Takeaways: takeaways, Todos: todos}
 }
 
 func pickText(parts ...string) string {
@@ -375,19 +378,76 @@ type SummaryChat interface {
 	Chat(ctx context.Context, req llm.Request) (llm.Response, error)
 }
 
+// SummarizeOptions configures standalone meeting summarization (e.g. iOS / CLI)
+// using the same whole-meeting-first + duration-scaled + tooLong-window-fallback
+// pipeline as desktop Manager.
+type SummarizeOptions struct {
+	Template     string
+	TemplateID   string
+	Instruction  string
+	Notes        []SessionNote
+	Segments     []Segment
+	SpeakerNames map[string]string
+	MainLanguage string
+	Transcript   string
+	Duration     time.Duration
+	LocalLLM     bool
+	OnDraft      func(Summary)
+}
+
+type summaryPromptConfig struct {
+	template    string
+	templateID  string
+	instruction string
+	notes       []SessionNote
+}
+
+// Summarize runs whole-meeting-first summarization with duration-scaled target
+// length (`SummaryChars`), falling back to 3000-word hierarchical windows only
+// when the provider reports context-length overflow (or when LocalLLM is true).
+func Summarize(ctx context.Context, chat SummaryChat, opts SummarizeOptions) (Summary, error) {
+	mainLang := strings.TrimSpace(opts.MainLanguage)
+	if mainLang == "" {
+		mainLang = "the language most of the transcript is in"
+	}
+	record := strings.TrimSpace(opts.Transcript)
+	if len(opts.Segments) > 0 {
+		if formatted := TranscriptRecordWithNotes(opts.Segments, opts.SpeakerNames, opts.Notes); formatted != "" {
+			record = formatted
+		}
+	}
+	var draft func(string)
+	if opts.OnDraft != nil {
+		draft = func(raw string) { opts.OnDraft(partialSummary(raw)) }
+	}
+	cfg := summaryPromptConfig{
+		template:    opts.Template,
+		templateID:  opts.TemplateID,
+		instruction: opts.Instruction,
+		notes:       opts.Notes,
+	}
+	chars := SummaryChars(opts.Duration)
+	first := wholeMeeting
+	if opts.LocalLLM {
+		first = summaryWindowWords
+	}
+	sum, err := generateSummaryWithConfig(ctx, chat, cfg, mainLang, record, first, 1, chars, draft)
+	if err != nil && !opts.LocalLLM && first != summaryWindowWords && tooLong(err) {
+		sum, err = generateSummaryWithConfig(ctx, chat, cfg, mainLang, record, summaryWindowWords, 1, chars, draft)
+	}
+	return sum, err
+}
+
 // GenerateSummary runs a hierarchical summary over transcriptRecord (Voxt 1.x flow).
 func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string) (Summary, error) {
 	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowWords, 1, 0, nil)
 }
 
-// generateSummary is GenerateSummary with windows of at most window words
-// (settings.MeetingTuning.SummaryWindowWords), together of a round's
-// requests at once (Config.together): each window is summarised on its
-// own, then the summaries are joined, round after round, into one.
-// draft, when set, gets the answer so far of a round of one request: the
-// summary itself. chars is the summary's length limit (SummaryChars); the
-// windows and the joining rounds before the last write the shortest.
 func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window, together, chars int, draft func(text string)) (Summary, error) {
+	return generateSummaryWithConfig(ctx, chat, summaryPromptConfig{template: template}, mainLanguage, transcriptRecord, window, together, chars, draft)
+}
+
+func generateSummaryWithConfig(ctx context.Context, chat SummaryChat, cfg summaryPromptConfig, mainLanguage, transcriptRecord string, window, together, chars int, draft func(text string)) (Summary, error) {
 	if chat == nil {
 		return Summary{}, fmt.Errorf("meeting: no language model")
 	}
@@ -396,7 +456,7 @@ func generateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
 	for joining := false; ; joining = true {
-		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together, chars, joining, draft)
+		outputs, err := summarizeWindowGroup(ctx, chat, cfg, mainLanguage, units, window, together, chars, joining, draft)
 		if err != nil {
 			return Summary{}, err
 		}
@@ -427,13 +487,16 @@ func summaryPart(i int, output string) string {
 		return fmt.Sprintf("Part %d:\n%s", i+1, output)
 	}
 	text := fmt.Sprintf("Part %d: %s\n%s", i+1, s.Title, s.Body)
+	if len(s.Takeaways) > 0 {
+		text += "\nKey takeaways:\n- " + strings.Join(s.Takeaways, "\n- ")
+	}
 	if len(s.Todos) > 0 {
 		text += "\nTo-dos:\n- " + strings.Join(s.Todos, "\n- ")
 	}
 	return text
 }
 
-func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window, together, chars int, joining bool, draft func(string)) ([]string, error) {
+func summarizeWindowGroup(ctx context.Context, chat SummaryChat, cfg summaryPromptConfig, mainLanguage string, units []string, window, together, chars int, joining bool, draft func(string)) ([]string, error) {
 	groups := groupSummaryUnits(units, window)
 	if len(groups) > 1 {
 		chars = 0 // a window's summary: the meeting's length is for the last round
@@ -441,7 +504,7 @@ func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainL
 	out := make([]string, len(groups))
 	errs := make([]error, len(groups))
 	llm.Together(len(groups), together, func(i int) {
-		prompt := RenderSummaryPrompt(template, mainLanguage, strings.Join(groups[i], "\n\n"), chars)
+		prompt := RenderSummaryPromptWithOptions(cfg.template, mainLanguage, strings.Join(groups[i], "\n\n"), chars, cfg.templateID, cfg.instruction, cfg.notes)
 		if joining {
 			prompt = summaryJoin + prompt
 		}
@@ -476,8 +539,27 @@ func groupSummaryUnits(units []string, limit int) [][]string {
 	return groups
 }
 
-// partialSummary is the title and text of a summary the model is still
-// writing: the JSON's "title" and "content" strings so far, even unclosed.
+// partialSummary is the title, body, takeaways, and to-dos of a summary the
+// model is still writing: the JSON fields so far, even unclosed.
 func partialSummary(text string) Summary {
-	return Summary{Title: compose.PartialField(text, "title"), Body: compose.PartialField(text, "content")}
+	body := compose.PartialField(text, "summary")
+	if body == "" {
+		body = compose.PartialField(text, "content")
+	}
+	if body == "" {
+		body = compose.PartialField(text, "body")
+	}
+	todos := compose.PartialStringArray(text, "todo_list")
+	if len(todos) == 0 {
+		todos = compose.PartialStringArray(text, "todoItems")
+	}
+	if len(todos) == 0 {
+		todos = compose.PartialStringArray(text, "todos")
+	}
+	return Summary{
+		Title:     compose.PartialField(text, "title"),
+		Body:      body,
+		Takeaways: cleanTodos(compose.PartialStringArray(text, "takeaways")),
+		Todos:     cleanTodos(todos),
+	}
 }

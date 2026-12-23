@@ -109,9 +109,10 @@ type ProcessResult struct {
 	WarningField string `json:"warningField,omitempty"`
 	// Retried: Translate asked again, strictly.
 	Retried          bool  `json:"retried,omitempty"`
-	PromptTokens     int   `json:"promptTokens,omitempty"`
-	CompletionTokens int   `json:"completionTokens,omitempty"`
-	LatencyMillis    int64 `json:"latencyMillis"`
+	PromptTokens     int    `json:"promptTokens,omitempty"`
+	CompletionTokens int    `json:"completionTokens,omitempty"`
+	LatencyMillis    int64  `json:"latencyMillis"`
+	RotatedKey       string `json:"rotatedKey,omitempty"`
 }
 
 // SpeechRequest is one recording for a remote speech service (any preset
@@ -157,6 +158,17 @@ type SpeechPreset struct {
 	MaxPromptBytes  int      `json:"maxPromptBytes,omitempty"`
 }
 
+// SpeakerSegment is one timed, speaker-attributed turn wire-compatible with
+// KotoCore (`kotocore/1`) `KotoSpeakerSegment`.
+type SpeakerSegment struct {
+	ID      string `json:"id,omitempty"`
+	Speaker string `json:"speaker,omitempty"`
+	StartMS int64  `json:"start_ms"`
+	EndMS   int64  `json:"end_ms"`
+	Text    string `json:"text"`
+	Final   bool   `json:"final"`
+}
+
 // SpeechResult is the recognised text.
 type SpeechResult struct {
 	Text          string              `json:"text"`
@@ -164,6 +176,7 @@ type SpeechResult struct {
 	Model         string              `json:"model,omitempty"`
 	LatencyMillis int64               `json:"latencyMillis"`
 	AudioReport   *dsp.AdaptiveReport `json:"audioReport,omitempty"`
+	Segments      []SpeakerSegment    `json:"segments,omitempty"`
 }
 
 // Preset is a language model service the settings offer.
@@ -172,6 +185,7 @@ type Preset struct {
 	Name         string   `json:"name"`
 	BaseURL      string   `json:"baseURL,omitempty"`
 	KeyOptional  bool     `json:"keyOptional,omitempty"`
+	SignIn       bool     `json:"signIn,omitempty"`
 	Models       []string `json:"models,omitempty"`
 	DefaultModel string   `json:"defaultModel,omitempty"`
 	KeyURL       string   `json:"keyURL,omitempty"`
@@ -179,7 +193,8 @@ type Preset struct {
 
 // TestResult is a connection test's.
 type TestResult struct {
-	LatencyMillis int64 `json:"latencyMillis"`
+	LatencyMillis int64  `json:"latencyMillis"`
+	RotatedKey    string `json:"rotatedKey,omitempty"`
 }
 
 func terms(list []Term) []compose.Term {

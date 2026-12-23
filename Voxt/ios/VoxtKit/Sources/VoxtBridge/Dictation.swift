@@ -338,6 +338,152 @@ public struct ResolvedASRPlan: Codable, Equatable, Sendable {
     }
 }
 
+/// Request sent to Go `llm.plan` RPC to compile a secret-free execution plan
+/// for any language model preset so zero-Go clients (Keyboard Extension) never
+/// branch on provider IDs.
+public struct LLMPlanRequest: Codable, Equatable, Sendable {
+    public var preset: String
+    public var baseURL: String?
+    public var model: String?
+    public var api: String?
+
+    public init(preset: String, baseURL: String? = nil, model: String? = nil, api: String? = nil) {
+        self.preset = preset
+        self.baseURL = baseURL
+        self.model = model
+        self.api = api
+    }
+}
+
+/// Declarative OAuth2 refresh-token exchange contract used by `LLMAuthPlan`
+/// when `kind == "oauth_refresh"`.
+public struct LLMOAuthRefreshPlan: Codable, Equatable, Sendable {
+    public var tokenEndpoint: String
+    public var clientID: String
+    public var contentType: String
+    public var refreshField: String
+    public var accountField: String?
+    public var emailField: String?
+    public var accountHeader: String?
+    public var clientIDField: String?
+    public var tokenEndpointField: String?
+    public var resourceField: String?
+    public var modeField: String?
+
+    public init(
+        tokenEndpoint: String,
+        clientID: String,
+        contentType: String = "application/json",
+        refreshField: String = "r",
+        accountField: String? = "a",
+        emailField: String? = "e",
+        accountHeader: String? = nil,
+        clientIDField: String? = nil,
+        tokenEndpointField: String? = nil,
+        resourceField: String? = nil,
+        modeField: String? = nil
+    ) {
+        self.tokenEndpoint = tokenEndpoint
+        self.clientID = clientID
+        self.contentType = contentType
+        self.refreshField = refreshField
+        self.accountField = accountField
+        self.emailField = emailField
+        self.accountHeader = accountHeader
+        self.clientIDField = clientIDField
+        self.tokenEndpointField = tokenEndpointField
+        self.resourceField = resourceField
+        self.modeField = modeField
+    }
+}
+
+/// Declarative credential attachment strategy for `ResolvedLLMPlan`.
+public struct LLMAuthPlan: Codable, Equatable, Sendable {
+    /// `"bearer"`, `"header"`, `"oauth_refresh"`, or `"none"`.
+    public var kind: String
+    public var headerName: String?
+    public var oauth: LLMOAuthRefreshPlan?
+
+    public init(kind: String, headerName: String? = nil, oauth: LLMOAuthRefreshPlan? = nil) {
+        self.kind = kind
+        self.headerName = headerName
+        self.oauth = oauth
+    }
+}
+
+/// Deterministic, secret-free wire plan compiled by Go `llm.plan` from
+/// `internal/llm/presets.json`. Executed generically by `UniversalLLMExecutor`
+/// with zero provider-ID conditionals.
+public struct ResolvedLLMPlan: Codable, Equatable, Sendable {
+    public var preset: String
+    public var model: String
+    /// `"chat_completions"`, `"responses"`, or `"anthropic_messages"`.
+    public var wireAPI: String
+    public var endpoint: String
+    public var auth: LLMAuthPlan
+    public var headers: [String: String]?
+    public var extraBodyJSON: String?
+    public var maxTokensField: String?
+    public var bareBody: Bool
+    public var streamRequired: Bool
+    public var supportsPredictedOutputs: Bool
+    public var keyOptional: Bool
+    public var skipPrewarm: Bool
+
+    public init(
+        preset: String,
+        model: String,
+        wireAPI: String,
+        endpoint: String,
+        auth: LLMAuthPlan,
+        headers: [String: String]? = nil,
+        extraBodyJSON: String? = nil,
+        maxTokensField: String? = nil,
+        bareBody: Bool = false,
+        streamRequired: Bool = false,
+        supportsPredictedOutputs: Bool = false,
+        keyOptional: Bool = false,
+        skipPrewarm: Bool = false
+    ) {
+        self.preset = preset
+        self.model = model
+        self.wireAPI = wireAPI
+        self.endpoint = endpoint
+        self.auth = auth
+        self.headers = headers
+        self.extraBodyJSON = extraBodyJSON
+        self.maxTokensField = maxTokensField
+        self.bareBody = bareBody
+        self.streamRequired = streamRequired
+        self.supportsPredictedOutputs = supportsPredictedOutputs
+        self.keyOptional = keyOptional
+        self.skipPrewarm = skipPrewarm
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case preset, model, wireAPI, endpoint, auth, headers, extraBodyJSON
+        case maxTokensField, bareBody, streamRequired, supportsPredictedOutputs
+        case keyOptional, skipPrewarm
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        preset = try c.decode(String.self, forKey: .preset)
+        model = try c.decode(String.self, forKey: .model)
+        wireAPI = try c.decode(String.self, forKey: .wireAPI)
+        endpoint = try c.decode(String.self, forKey: .endpoint)
+        auth = try c.decode(LLMAuthPlan.self, forKey: .auth)
+        headers = try c.decodeIfPresent([String: String].self, forKey: .headers)
+        extraBodyJSON = try c.decodeIfPresent(String.self, forKey: .extraBodyJSON)
+        maxTokensField = try c.decodeIfPresent(String.self, forKey: .maxTokensField)
+        bareBody = try c.decodeIfPresent(Bool.self, forKey: .bareBody) ?? false
+        streamRequired = try c.decodeIfPresent(Bool.self, forKey: .streamRequired) ?? false
+        supportsPredictedOutputs = try c.decodeIfPresent(Bool.self, forKey: .supportsPredictedOutputs) ?? false
+        keyOptional = try c.decodeIfPresent(Bool.self, forKey: .keyOptional) ?? false
+        skipPrewarm = try c.decodeIfPresent(Bool.self, forKey: .skipPrewarm) ?? false
+    }
+}
+
 /// Non-secret runtime snapshot synced from the app to the keyboard extension
 /// only when the Developer Option "Experimental in-keyboard mic (WebKit)" is
 /// enabled. API keys stay strictly in the shared Keychain and are never written here.
@@ -381,6 +527,8 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
     public var translateSystemPromptEN: String
     /// Optional secret-free ASR wire plan compiled by Go `speech.plan` RPC (100% backward-compatible).
     public var asrPlan: ResolvedASRPlan?
+    /// Optional secret-free LLM wire plan compiled by Go `llm.plan` RPC (100% backward-compatible).
+    public var llmPlan: ResolvedLLMPlan?
 
     public init(
         enabled: Bool = false,
@@ -418,7 +566,8 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         transcribeSystemPromptEN: String = "",
         translateSystemPromptZH: String = "",
         translateSystemPromptEN: String = "",
-        asrPlan: ResolvedASRPlan? = nil
+        asrPlan: ResolvedASRPlan? = nil,
+        llmPlan: ResolvedLLMPlan? = nil
     ) {
         self.enabled = enabled
         self.speechEngine = speechEngine
@@ -456,6 +605,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         self.translateSystemPromptZH = translateSystemPromptZH
         self.translateSystemPromptEN = translateSystemPromptEN
         self.asrPlan = asrPlan
+        self.llmPlan = llmPlan
     }
 
     public init(from decoder: Decoder) throws {
@@ -496,6 +646,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         translateSystemPromptZH = try c.decodeIfPresent(String.self, forKey: .translateSystemPromptZH) ?? ""
         translateSystemPromptEN = try c.decodeIfPresent(String.self, forKey: .translateSystemPromptEN) ?? ""
         asrPlan = try c.decodeIfPresent(ResolvedASRPlan.self, forKey: .asrPlan)
+        llmPlan = try c.decodeIfPresent(ResolvedLLMPlan.self, forKey: .llmPlan)
     }
 
     /// Ordered, deduplicated 2-letter ISO-639-1 language hints for multilingual-capable
@@ -751,6 +902,7 @@ public struct InterruptedInKeyboardRecording: Codable, Equatable, Sendable {
 public enum LiveActivityAction: String, Codable, Equatable, Sendable {
     case stop
     case cancel
+    case togglePause
 }
 
 /// Persisted App Group command from the zero-Go Live Activity Widget Extension.

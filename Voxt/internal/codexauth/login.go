@@ -13,7 +13,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -21,14 +20,11 @@ import (
 	"time"
 )
 
-// callbackPorts are the ports the Codex CLI's client allows in its redirect
-// address, the usual one first.
+// callbackPorts are the preferred loopback ports for OpenAI SIWC callbacks.
 var callbackPorts = []int{1455, 1457}
 
 const (
 	callbackPath = "/auth/callback"
-	scope        = "openid profile email offline_access"
-	originator   = "codex_cli_rs"
 	loginTimeout = 5 * time.Minute
 	// shutdownGrace lets the browser's page finish before the listener goes.
 	shutdownGrace = 2 * time.Second
@@ -110,21 +106,9 @@ func (s *Session) listen() (net.Listener, int, error) {
 	return nil, 0, &Error{Kind: KindPortInUse, Port: last}
 }
 
-// authorizeURL is the page the browser opens.
-func (s *Session) authorizeURL(redirect, state, challenge string) string {
-	q := url.Values{
-		"response_type":              {"code"},
-		"client_id":                  {ClientID},
-		"redirect_uri":               {redirect},
-		"scope":                      {scope},
-		"state":                      {state},
-		"code_challenge":             {challenge},
-		"code_challenge_method":      {"S256"},
-		"id_token_add_organizations": {"true"},
-		"codex_cli_simplified_flow":  {"true"},
-		"originator":                 {originator},
-	}
-	return s.cfg.Endpoints.Authorize + "?" + q.Encode()
+// authorizeURL is the page the browser opens (official OpenAI SIWC only).
+func (s *Session) authorizeURL(redirect, state, challenge, nonce string) string {
+	return s.AuthorizeSIWCURL(redirect, state, challenge, nonce, s.cfg.ClientID, false)
 }
 
 // Login signs in through the browser: it listens on the loopback, has open
@@ -137,6 +121,10 @@ func (s *Session) Login(ctx context.Context, open func(url string) error) (strin
 		return "", &Error{Kind: KindExchange, Err: err}
 	}
 	state, err := randomString(32)
+	if err != nil {
+		return "", &Error{Kind: KindExchange, Err: err}
+	}
+	nonce, err := randomString(24)
 	if err != nil {
 		return "", &Error{Kind: KindExchange, Err: err}
 	}
@@ -165,7 +153,7 @@ func (s *Session) Login(ctx context.Context, open func(url string) error) (strin
 		<-served
 	}()
 
-	if err := open(s.authorizeURL(redirect, state, base64.RawURLEncoding.EncodeToString(sum[:]))); err != nil {
+	if err := open(s.authorizeURL(redirect, state, base64.RawURLEncoding.EncodeToString(sum[:]), nonce)); err != nil {
 		return "", &Error{Kind: KindExchange, Err: err}
 	}
 	select {
@@ -173,7 +161,7 @@ func (s *Session) Login(ctx context.Context, open func(url string) error) (strin
 		if r.err != nil {
 			return "", r.err
 		}
-		return s.finishLogin(r.tokens)
+		return s.finishLoginWith(s.siwcStored(r.clientID), r.tokens)
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", &Error{Kind: KindTimeout}
@@ -182,11 +170,26 @@ func (s *Session) Login(ctx context.Context, open func(url string) error) (strin
 	}
 }
 
+// AuthorizeURL builds the official OpenAI SIWC PKCE S256 authorization URL.
+func (s *Session) AuthorizeURL(redirect, state, challenge string) string {
+	return s.authorizeURL(redirect, state, challenge, "")
+}
+
+// AuthorizeURLWithPrompt builds the authorization URL and appends prompt=login
+// when promptLogin is true so adding a second account prompts for credentials.
+func (s *Session) AuthorizeURLWithPrompt(redirect, state, challenge string, promptLogin bool) string {
+	return s.AuthorizeSIWCURL(redirect, state, challenge, "", s.cfg.ClientID, promptLogin)
+}
+
 func (s *Session) finishLogin(t tokens) (string, error) {
+	return s.finishLoginWith(stored{}, t)
+}
+
+func (s *Session) finishLoginWith(base stored, t tokens) (string, error) {
 	if t.Refresh == "" || t.Access == "" {
 		return "", &Error{Kind: KindExchange, Code: "missing_token"}
 	}
-	st := s.merge(stored{}, t)
+	st := s.merge(base, t)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.save(st); err != nil {
@@ -198,8 +201,9 @@ func (s *Session) finishLogin(t tokens) (string, error) {
 }
 
 type loginResult struct {
-	tokens tokens
-	err    error
+	tokens   tokens
+	clientID string
+	err      error
 }
 
 // callback is the loopback server's handler.
@@ -230,7 +234,11 @@ func (cb *callback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case code == "":
 		res.err = &Error{Kind: KindExchange, Code: "missing_code"}
 	default:
-		res.tokens, res.err = cb.s.postExchange(cb.ctx, code, cb.redirect, cb.verifier)
+		cid := strings.TrimSpace(q.Get("client_id"))
+		if cid == "" {
+			cid = strings.TrimSpace(cb.s.cfg.ClientID)
+		}
+		res.tokens, res.clientID, res.err = cb.s.postSIWCExchange(cb.ctx, code, cb.redirect, cb.verifier, cid)
 	}
 	if res.err != nil {
 		cb.page(w, http.StatusBadRequest, cb.s.cfg.Failure)
@@ -255,52 +263,6 @@ func oauthCode(c string) string {
 		return c
 	}
 	return "other"
-}
-
-// postExchange trades the authorization code for tokens.
-func (s *Session) postExchange(ctx context.Context, code, redirect, verifier string) (tokens, error) {
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {code},
-		"redirect_uri":  {redirect},
-		"client_id":     {ClientID},
-		"code_verifier": {verifier},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.Endpoints.Token, strings.NewReader(form.Encode()))
-	if err != nil {
-		return tokens{}, &Error{Kind: KindExchange, Err: err}
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	t, status, oc, err := s.postToken(req)
-	switch {
-	case err != nil:
-		return tokens{}, &Error{Kind: KindNetwork, Err: err}
-	case status/100 != 2:
-		return tokens{}, &Error{Kind: KindExchange, Status: status, Code: oc}
-	}
-	return t, nil
-}
-
-// postRefresh gets a new access token. A refusal of the refresh token
-// itself is ErrSignedOut's kind; anything else leaves the sign-in alone.
-func (s *Session) postRefresh(ctx context.Context, refresh string) (tokens, error) {
-	body, _ := json.Marshal(map[string]string{"client_id": ClientID, "grant_type": "refresh_token", "refresh_token": refresh})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.Endpoints.Token, strings.NewReader(string(body)))
-	if err != nil {
-		return tokens{}, &Error{Kind: KindNetwork, Err: err}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	t, status, oc, err := s.postToken(req)
-	switch {
-	case err != nil:
-		return tokens{}, &Error{Kind: KindNetwork, Err: err}
-	case status == 400 || status == 401:
-		return tokens{}, &Error{Kind: KindSignedOut, Status: status, Code: oc}
-	case status/100 != 2 || t.Access == "":
-		return tokens{}, &Error{Kind: KindNetwork, Status: status, Code: oc}
-	}
-	return t, nil
 }
 
 // postToken sends a token request and returns its tokens, status and OAuth

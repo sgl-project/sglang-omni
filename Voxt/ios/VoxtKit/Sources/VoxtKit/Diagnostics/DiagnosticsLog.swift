@@ -26,6 +26,52 @@ public enum DiagnosticsTimeRange: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Secret-free provider summary attached to `config.json` in diagnostics exports.
+public struct DiagnosticsProviderSummary: Codable, Equatable, Sendable {
+    public var id: String
+    public var providerID: String
+    public var supportsSpeech: Bool
+    public var supportsLanguage: Bool
+    public var enabledModelCount: Int
+
+    public init(id: String, providerID: String, supportsSpeech: Bool, supportsLanguage: Bool, enabledModelCount: Int) {
+        self.id = id
+        self.providerID = providerID
+        self.supportsSpeech = supportsSpeech
+        self.supportsLanguage = supportsLanguage
+        self.enabledModelCount = enabledModelCount
+    }
+}
+
+/// Secret-free connector summary attached to `config.json` in diagnostics exports.
+public struct DiagnosticsConnectorSummary: Codable, Equatable, Sendable {
+    public var id: String
+    public var kind: String
+    public var connected: Bool
+    public var needsReconnect: Bool
+    public var defaultTool: String
+    public var discoveredToolCount: Int
+    public var hasDestination: Bool
+
+    public init(
+        id: String,
+        kind: String,
+        connected: Bool,
+        needsReconnect: Bool,
+        defaultTool: String,
+        discoveredToolCount: Int,
+        hasDestination: Bool
+    ) {
+        self.id = id
+        self.kind = kind
+        self.connected = connected
+        self.needsReconnect = needsReconnect
+        self.defaultTool = defaultTool
+        self.discoveredToolCount = discoveredToolCount
+        self.hasDestination = hasDestination
+    }
+}
+
 /// Non-secret snapshot of runtime settings attached to diagnostics exports.
 /// Prompt fields are stripped/omitted unless `DiagnosticsConfig.includePrompts` is true.
 public struct DiagnosticsConfigSnapshot: Codable, Equatable, Sendable {
@@ -53,6 +99,8 @@ public struct DiagnosticsConfigSnapshot: Codable, Equatable, Sendable {
     public var translateSystemPrompt: String?
     public var customTranscribeRules: String?
     public var customTranslateRules: String?
+    public var providers: [DiagnosticsProviderSummary]?
+    public var connectors: [DiagnosticsConnectorSummary]?
 
     public init(
         speechEngine: String = "",
@@ -78,7 +126,9 @@ public struct DiagnosticsConfigSnapshot: Codable, Equatable, Sendable {
         transcribeSystemPrompt: String? = nil,
         translateSystemPrompt: String? = nil,
         customTranscribeRules: String? = nil,
-        customTranslateRules: String? = nil
+        customTranslateRules: String? = nil,
+        providers: [DiagnosticsProviderSummary]? = nil,
+        connectors: [DiagnosticsConnectorSummary]? = nil
     ) {
         self.speechEngine = speechEngine
         self.speechPreset = speechPreset
@@ -104,12 +154,16 @@ public struct DiagnosticsConfigSnapshot: Codable, Equatable, Sendable {
         self.translateSystemPrompt = translateSystemPrompt
         self.customTranscribeRules = customTranscribeRules
         self.customTranslateRules = customTranslateRules
+        self.providers = providers
+        self.connectors = connectors
     }
 
     public init(
         settings: AppSettings,
         transcribeSystemPrompt: String? = nil,
-        translateSystemPrompt: String? = nil
+        translateSystemPrompt: String? = nil,
+        providers: [DiagnosticsProviderSummary]? = nil,
+        connectors: [DiagnosticsConnectorSummary]? = nil
     ) {
         self.init(
             speechEngine: settings.speech.engine.rawValue,
@@ -135,7 +189,9 @@ public struct DiagnosticsConfigSnapshot: Codable, Equatable, Sendable {
             transcribeSystemPrompt: transcribeSystemPrompt ?? (settings.developer.transcribeSystemPromptOverride.isEmpty ? nil : settings.developer.transcribeSystemPromptOverride),
             translateSystemPrompt: translateSystemPrompt ?? (settings.developer.translateSystemPromptOverride.isEmpty ? nil : settings.developer.translateSystemPromptOverride),
             customTranscribeRules: settings.transcribe.prompt.isEmpty ? nil : settings.transcribe.prompt,
-            customTranslateRules: settings.translate.prompt.isEmpty ? nil : settings.translate.prompt
+            customTranslateRules: settings.translate.prompt.isEmpty ? nil : settings.translate.prompt,
+            providers: providers,
+            connectors: connectors
         )
     }
 
@@ -163,6 +219,10 @@ public enum DiagnosticsCategory: String, Codable, Sendable {
     case llm
     case keyboard
     case session
+    case connector
+    case provider
+    case ui
+    case crash
 }
 
 public struct DiagnosticsConfig: Codable, Equatable, Sendable {
@@ -644,6 +704,8 @@ public final class DiagnosticsLog: @unchecked Sendable {
         keyboardEvents: [DictationChannel.KeyboardDiagnosticEntry] = [],
         timeRange: DiagnosticsTimeRange = .all,
         snapshot: DiagnosticsConfigSnapshot? = nil,
+        systemSnapshot: DiagnosticsSystemSnapshot? = nil,
+        crashArtifacts: [DiagnosticsCrashArtifact] = [],
         anonymize: Bool = false,
         compactPrompts: Bool = false,
         now: Date = Date()
@@ -666,6 +728,8 @@ public final class DiagnosticsLog: @unchecked Sendable {
             keyboardEvents: keyboardEvents,
             timeRange: timeRange,
             snapshot: snapshot,
+            systemSnapshot: systemSnapshot,
+            crashArtifacts: crashArtifacts,
             anonymize: anonymize,
             compactPrompts: compactPrompts,
             now: now
@@ -675,7 +739,7 @@ public final class DiagnosticsLog: @unchecked Sendable {
     /// Exports a single-file diagnostics bundle into `directory`:
     /// - When audio snapshots exist OR `preferZip` is `true`, creates
     ///   `voxt-diagnostics-<timestamp>.zip` containing `report.txt`, `config.json`,
-    ///   `eval_samples.json`, and any opt-in `audio/*.wav` snapshots.
+    ///   `system.json`, `events.json`, `eval_samples.json`, `crashes/*`, and any opt-in `audio/*.wav`.
     /// - When text-only and `preferZip == false`, writes `voxt-diagnostics-<timestamp>.txt`.
     public func exportBundle(
         appVersion: String,
@@ -686,6 +750,8 @@ public final class DiagnosticsLog: @unchecked Sendable {
         keyboardEvents: [DictationChannel.KeyboardDiagnosticEntry] = [],
         timeRange: DiagnosticsTimeRange = .all,
         snapshot: DiagnosticsConfigSnapshot? = nil,
+        systemSnapshot: DiagnosticsSystemSnapshot? = nil,
+        crashArtifacts: [DiagnosticsCrashArtifact] = [],
         extraAudioFiles: [AudioSnapshotReference] = [],
         recentHistoryEntries: [HistoryEntry] = [],
         preferZip: Bool = true,
@@ -733,6 +799,8 @@ public final class DiagnosticsLog: @unchecked Sendable {
             keyboardEvents: keyboardEvents,
             timeRange: timeRange,
             snapshot: snapshot,
+            systemSnapshot: systemSnapshot,
+            crashArtifacts: crashArtifacts,
             anonymize: anonymize,
             compactPrompts: false,
             now: now
@@ -809,12 +877,38 @@ public final class DiagnosticsLog: @unchecked Sendable {
                 samples: samples
             )
             let evalData = try encoder.encode(evalBundle)
+            let exportedEvents: [DiagnosticsEvent] = {
+                let matching = cutoff.map { cut in allEvents.filter { $0.timestamp >= cut } } ?? allEvents
+                let source = matching.isEmpty ? Array(allEvents.suffix(50)) : matching
+                guard anonymize else { return source }
+                return source.map { ev in
+                    DiagnosticsEvent(
+                        id: ev.id,
+                        timestamp: ev.timestamp,
+                        category: ev.category,
+                        name: ev.name,
+                        durationMs: ev.durationMs,
+                        fields: ev.fields.mapValues { DiagnosticsRedactor.anonymize($0).text }
+                    )
+                }
+            }()
+            let eventEncoder = JSONEncoder()
+            eventEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            eventEncoder.dateEncodingStrategy = .iso8601
+            let eventsData = try eventEncoder.encode(exportedEvents)
 
             var entries: [(name: String, data: Data)] = [
                 ("report.txt", Data(report.utf8)),
                 ("config.json", configData),
+                ("events.json", eventsData),
                 ("eval_samples.json", evalData),
             ]
+            if let systemSnapshot, let sysData = try? encoder.encode(systemSnapshot) {
+                entries.append(("system.json", sysData))
+            }
+            for artifact in crashArtifacts {
+                entries.append((artifact.archivePath, artifact.data))
+            }
             for ref in audioRefs {
                 if let audioData = try? Data(contentsOf: ref.fileURL) {
                     entries.append((ref.archivePath, audioData))
@@ -842,6 +936,8 @@ public final class DiagnosticsLog: @unchecked Sendable {
         keyboardEvents: [DictationChannel.KeyboardDiagnosticEntry],
         timeRange: DiagnosticsTimeRange,
         snapshot: DiagnosticsConfigSnapshot?,
+        systemSnapshot: DiagnosticsSystemSnapshot?,
+        crashArtifacts: [DiagnosticsCrashArtifact],
         anonymize: Bool,
         compactPrompts: Bool,
         now: Date
@@ -877,6 +973,23 @@ public final class DiagnosticsLog: @unchecked Sendable {
             "Privacy: text=\(cfg.includeTextContent ? "on" : "redacted") prompts=\(cfg.includePrompts ? "on" : "redacted") audio=\(cfg.includeAudioDiagnostics ? "on" : "off") anonymized=\(anonymize ? "on" : "off")",
         ]
 
+        if let sys = systemSnapshot {
+            lines.append("")
+            lines.append("--- System ---")
+            lines.append(String(
+                format: "device=%@ ram=%.1fGB disk=%.1fGB footprint=%.1fMB thermal=%@ lowPower=%@ previousUncleanExit=%@ history=%d unsent=%d",
+                sys.deviceModel.isEmpty ? "unknown" : sys.deviceModel,
+                sys.physicalMemoryGB,
+                sys.availableDiskGB,
+                sys.residentMemoryMB,
+                sys.thermalState,
+                sys.lowPowerMode ? "true" : "false",
+                sys.previousUncleanExit ? "true" : "false",
+                sys.historyCount,
+                sys.unsentTakeCount
+            ))
+        }
+
         if let rawSnapshot = snapshot {
             let safe = rawSnapshot.sanitized(includePrompts: cfg.includePrompts)
             lines.append("")
@@ -890,6 +1003,15 @@ public final class DiagnosticsLog: @unchecked Sendable {
             lines.append("translate: cleanup=\(safe.translateCleanup) target=\(safe.translateTargetLanguage)")
             lines.append("dictionary: terms=\(safe.dictionaryTermCount)")
             lines.append("developer: liveStreaming=\(safe.liveStreamingEnabled) speculativeHeadStart=\(safe.speculativeHeadStartEnabled) predictedOutputs=\(safe.predictedOutputsEnabled) experimentalInKeyboardMic=\(safe.experimentalInKeyboardMic)")
+
+            if let providers = safe.providers, !providers.isEmpty {
+                let pDesc = providers.map { "\($0.id)(\($0.providerID),asr=\($0.supportsSpeech),llm=\($0.supportsLanguage),models=\($0.enabledModelCount))" }.joined(separator: ", ")
+                lines.append("providers: \(pDesc)")
+            }
+            if let connectors = safe.connectors, !connectors.isEmpty {
+                let cDesc = connectors.map { "\($0.id)(kind=\($0.kind),connected=\($0.connected),reconnect=\($0.needsReconnect),tool=\($0.defaultTool.isEmpty ? "none" : $0.defaultTool),tools=\($0.discoveredToolCount),dest=\($0.hasDestination))" }.joined(separator: ", ")
+                lines.append("connectors: \(cDesc)")
+            }
 
             if cfg.includePrompts {
                 lines.append("")
@@ -916,9 +1038,24 @@ public final class DiagnosticsLog: @unchecked Sendable {
             }
         }
 
+        if !crashArtifacts.isEmpty {
+            lines.append("")
+            lines.append("--- Crash Diagnostics (\(crashArtifacts.count)) ---")
+            for artifact in crashArtifacts {
+                lines.append("- \(artifact.archivePath): \(artifact.summary)")
+            }
+        }
+
         lines.append("")
-        lines.append("Events (\(filteredEvents.count)):")
-        for event in filteredEvents {
+        let eventsToRender: [DiagnosticsEvent]
+        if filteredEvents.isEmpty && !allEvents.isEmpty && cutoff != nil {
+            eventsToRender = Array(allEvents.suffix(50))
+            lines.append("Events (0 in \(timeRange.rawValue); showing latest \(eventsToRender.count) of \(allEvents.count) total):")
+        } else {
+            eventsToRender = filteredEvents
+            lines.append("Events (\(filteredEvents.count)):")
+        }
+        for event in eventsToRender {
             var line = "[\(iso.string(from: event.timestamp))] [\(event.category.rawValue)] \(event.name)"
             if let ms = event.durationMs {
                 line += " (\(ms)ms)"
