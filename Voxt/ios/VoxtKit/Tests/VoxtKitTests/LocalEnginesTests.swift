@@ -1459,8 +1459,8 @@ extension LocalEnginesTests {
         var r = LocalEngines.readiness
         r.asr = .ready
         UILanguage.current = "zh-Hans"
-        #expect(LocalModelStatus.stage(r) == .init(step: 3, text: "正在恢复润色", fraction: nil))
-        #expect(SessionProblem.cleanupSkipped(.restoring).message == "仅识别结果：润色还在恢复。")
+        #expect(LocalModelStatus.stage(r) == .init(step: 3, text: "正在恢复整理", fraction: nil))
+        #expect(SessionProblem.cleanupSkipped(.restoring).message == "仅识别结果：整理还在恢复。")
         LocalEngines.update { $0.cleanup = .installing(0.5) }
         LocalEngines.update { $0.cleanup = .loading }
         #expect(!LocalEngines.readiness.restoringCleanup, "new files")
