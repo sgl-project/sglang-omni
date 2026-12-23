@@ -256,14 +256,14 @@ extension LocalEnginesTests {
         #expect(!LocalEngines.fitsBoth(3400 << 20) && !LocalEngines.fitsBoth(0) && LocalEngines.fitsBoth(5800 << 20))
         let dir = scratchDirectory(), fixture = try makeModelsFixture(dir, files: sampleModels)
         defer {
-            LocalEngines.oneModelAtATime = false
+            LocalEngines.littleMemory = false
             LocalEngines.update { $0 = LocalReadiness() }
             try? FileManager.default.removeItem(at: dir)
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ChunkServer.self]
         func card(_ little: Bool, _ readiness: LocalReadiness) throws -> LocalSetup? {
-            LocalEngines.oneModelAtATime = little
+            LocalEngines.littleMemory = little
             let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: "https://models.example/m",
                                                                    models: dir.appendingPathComponent("Models"),
                                                                    root: dir.appendingPathComponent("staging"), configuration: configuration))
@@ -278,7 +278,7 @@ extension LocalEnginesTests {
         #expect(try card(true, none)?.lines.first == L("Voxt's speech recognition runs on this iPhone, with no API key. Download: %@.", LocalSetup.bytes(16)))
         let offer = try card(true, recognition)
         #expect(offer?.lines == [L("You can add cleanup with %@. Download: %@.", "Qwen3-4B", LocalSetup.bytes(21)),
-                                 L("This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs.")])
+                                 L("This iPhone gives Voxt little memory, so the cleanup is a trial here: iOS may close Voxt while it runs.")])
         #expect(offer?.actions == [.prepare])
         LocalEngines.update { $0.cleanup = .notInstalled }
         #expect(LocalEngines.readiness.cleanup == .notInstalled, "not refused for its memory")
@@ -293,14 +293,14 @@ extension LocalEnginesTests {
         let fixture = try makeModelsFixture(dir, files: sampleModels)
         LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
         defer {
-            LocalEngines.oneModelAtATime = false
+            LocalEngines.littleMemory = false
             LocalEngines.factory = nil
             LocalEngines.update { $0 = LocalReadiness() }
             try? FileManager.default.removeItem(at: dir)
         }
         let asr = Set(fixture.catalog.recognitionOnly.files.flatMap(\.chunks)), all = Set(fixture.catalog.files.flatMap(\.chunks))
         func launch(littleMemory: Bool) throws -> (AppModel, ModelDownloader) {
-            LocalEngines.oneModelAtATime = littleMemory
+            LocalEngines.littleMemory = littleMemory
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChunkServer.self]
             let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: fixture.base.absoluteString,
@@ -1077,9 +1077,9 @@ extension LocalEnginesTests {
         let dir = scratchDirectory(), models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("staging")
         let fixture = try makeModelsFixture(dir, files: sampleModels)
         LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
-        LocalEngines.oneModelAtATime = true
+        LocalEngines.littleMemory = true
         defer {
-            LocalEngines.oneModelAtATime = false
+            LocalEngines.littleMemory = false
             LocalEngines.factory = nil
             LocalEngines.update { $0 = LocalReadiness() }
             try? FileManager.default.removeItem(at: dir)

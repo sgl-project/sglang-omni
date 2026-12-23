@@ -111,7 +111,7 @@ struct LocalSetup: Equatable {
     static func cleanupOffer(_ download: DownloadState, installed: Bool, readiness: LocalReadiness) -> LocalSetup? {
         guard download.cleanupBytes > 0, installed || download.phase == .ready, readiness.cleanup == .notInstalled else { return nil }
         return LocalSetup(lines: [L("You can add cleanup with %@. Download: %@.", download.cleanupModel.name, bytes(download.cleanupBytes))]
-                              + (LocalEngines.oneModelAtATime ? [L("This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs.")] : []),
+                              + (LocalEngines.littleMemory ? [L("This iPhone gives Voxt little memory, so the cleanup is a trial here: iOS may close Voxt while it runs.")] : []),
                           network: true, actions: [.prepare])
     }
 

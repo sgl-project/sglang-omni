@@ -16,6 +16,14 @@ public enum LocalCleanupChoice: String, Codable, CaseIterable, Sendable {
     public var parts: [String] { self == .qwen3_4B ? [folder, vocab] : [folder] }
 }
 
+/// How recognition and clean-up share the memory. The user's choice; Voxt only recommends one.
+public enum LocalMemoryMode: String, Codable, CaseIterable, Sendable {
+    /// Both stay loaded: the clean-up starts at once.
+    case together
+    /// One at a time: the clean-up loads after the user stops speaking, and the recognition comes back after it.
+    case turns
+}
+
 /// Experimental, off by default: Voxt's own models on this iPhone. A build with VoxtLocal registers a factory at
 /// launch; without one, choosing the local models fails with a message and never falls back to Apple's recognition
 /// or a remote service.
@@ -24,7 +32,7 @@ public enum LocalEngines {
     public struct Loaded: Sendable {
         public var speech: SpeechEngine
         public var cleanup: LocalLanguageModel?
-        /// Called when a take's processing ends, however it ends: the recognition comes back (`oneModelAtATime`).
+        /// Called when a take's processing ends, however it ends: the recognition comes back (`LocalMemoryMode.turns`).
         public var ended: (@Sendable () -> Void)?
 
         public init(speech: SpeechEngine, cleanup: LocalLanguageModel?, ended: (@Sendable () -> Void)? = nil) {
@@ -41,20 +49,27 @@ public enum LocalEngines {
 
     public static var available: Bool { factory != nil }
 
-    /// Whether the recognition and the 4B take turns in memory: the 4B loads after the user stops speaking, and the
-    /// recognition comes back after the clean-up. From what the system lets this app use, read at launch (VoxtApp.init)
-    /// before anything loads; an unknown amount (0) takes turns too. The limit depends on the phone and on whether the
+    /// Whether this iPhone gives Voxt too little memory for the recognition and the 4B together: Voxt then recommends
+    /// taking turns and asks before it downloads the 4B. From what the system lets this app use, read at launch
+    /// (VoxtApp.init) before anything loads; an unknown amount (0) counts as little. The limit depends on the phone and on whether the
     /// build was signed with increased-memory-limit: a 12 GB iPhone gives about 6 GB with it and 3.4 GB without. The
     /// simulator and a Mac have no such limit.
     #if os(iOS) && !targetEnvironment(simulator)
-    nonisolated(unsafe) public static var oneModelAtATime = !fitsBoth(os_proc_available_memory())
+    nonisolated(unsafe) public static var littleMemory = !fitsBoth(launchMemory)
+    public static let launchMemory = os_proc_available_memory()
     nonisolated(unsafe) public static var availableMemory: () -> Int = { os_proc_available_memory() }
     #else
-    nonisolated(unsafe) public static var oneModelAtATime = false
+    nonisolated(unsafe) public static var littleMemory = false
+    public static let launchMemory = 0
     nonisolated(unsafe) public static var availableMemory: () -> Int = { 0 }
     #endif
     /// Both took 4 GB on a phone (from samples, not a peak), so 5 GB.
-    static func fitsBoth(_ available: Int) -> Bool { available >= 5 << 30 }
+    static func fitsBoth(_ available: Int) -> Bool { available >= bothNeed }
+    // shortcut: one amount for every pair of models, measured with the 0.6B and the 4B; per pair once a phone measured them
+    public static let bothNeed = 5 << 30
+    public static var recommendedMemory: LocalMemoryMode { littleMemory ? .turns : .together }
+    /// The mode of the newest load. Under stateLock.
+    nonisolated(unsafe) private static var loadedMode: LocalMemoryMode?
 
     /// Lets a model go and waits, a second at most, until iOS has taken its memory back: that comes late (about 70 ms,
     /// measured on an iPhone), and a model loaded before it is counted on top of the one let go. `available` reads 0 where the
@@ -163,14 +178,14 @@ public enum LocalEngines {
     /// Off the caller's thread too: the take's end comes on the main thread, and letting go waits for a 4B call in flight.
     static func takeEnded() {
         // taking turns, the take's own 4B may bring the warning, and it goes with the take
-        if stateLock.withLock({ defer { relievePending = false }; return relievePending }), !oneModelAtATime {
+        if stateLock.withLock({ defer { relievePending = false }; return relievePending && (loadedMode ?? recommendedMemory) == .together }) {
             DispatchQueue.global(qos: .userInitiated).async { relieveMemory?() }
         }
     }
 
     static func load(_ s: AppSettings.Speech) throws -> Loaded {
         guard let factory else { throw LocalEngineError.notInThisBuild }
-        let id = stateLock.withLock { started += 1; return started }
+        let id = stateLock.withLock { started += 1; loadedMode = s.memoryMode; return started }
         // a load that finds the models in memory returns at once: a ready ASR does not blink to loading; nor does a
         // noSpace failure the loader refuses to retry (it says loading itself when it does load)
         update(load: id) { if $0.asr != .ready && PackageProblem($0.asr.reason ?? "") != .noSpace { $0.asr = .loading } }

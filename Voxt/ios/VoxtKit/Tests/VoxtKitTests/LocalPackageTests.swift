@@ -421,7 +421,7 @@ extension LocalEnginesTests {
     @Test func a4BInstalledWithMoreMemoryIsLeftOutWithLittle() async throws {
         let fm = FileManager.default, root = scratchDirectory(), models = root.appendingPathComponent("Models"), src = root.appendingPathComponent("Small")
         defer {
-            LocalEngines.oneModelAtATime = false
+            LocalEngines.littleMemory = false
             LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.forgetFailures = nil; LocalEngines.relieveMemory = nil
             LocalEngines.update { $0 = LocalReadiness() }
             try? fm.removeItem(at: root)
@@ -440,7 +440,7 @@ extension LocalEnginesTests {
         }
         let full = try pack(models, embed: "full"), small = try pack(src, embed: "small")
         func launch(_ build: ModelsFixture, little: Bool) throws -> ModelDownloader {
-            LocalEngines.oneModelAtATime = little
+            LocalEngines.littleMemory = little
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChunkServer.self]
             let downloader = try #require(ModelDownloader.forBuild(catalog: build.catalogData, baseURL: build.base.absoluteString,
@@ -452,7 +452,7 @@ extension LocalEnginesTests {
         #expect(LocalEngines.readiness.cleanup == .released(.idle))
         // Builds that list no 4B, or cannot download, leave it out too; the matching 4B needs no download address.
         let ownCatalog = full.catalogData
-        LocalEngines.oneModelAtATime = true
+        LocalEngines.littleMemory = true
         let recognition = try makeModelsFixture(root.appendingPathComponent("recognition"), files: ["qasr06am/config.json": Data("{}".utf8)])
         for catalog in [nil, Data("{".utf8), recognition.catalogData] {
             #expect(ModelDownloader.forBuild(catalog: catalog, baseURL: nil, models: models) == nil)
@@ -485,12 +485,12 @@ extension LocalEnginesTests {
         let staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
         let mark = LocalInstall.loadMark(staged)
         defer {
-            LocalEngines.oneModelAtATime = false
+            LocalEngines.littleMemory = false
             LocalEngines.update { $0 = LocalReadiness() }
             try? FileManager.default.removeItem(at: mark)
         }
         for little in [false, true] {
-            LocalEngines.oneModelAtATime = little
+            LocalEngines.littleMemory = little
             let cache = LocalInstall.Cache(refused: { little ? .notInstalled : nil })
             let models = try cache.models(folder: staged, cleanup: true)
             for _ in 0..<12000 where LocalEngines.readiness.cleanup == .loading || cache.loadInFlight { try await Task.sleep(nanoseconds: 5_000_000) }
@@ -532,11 +532,11 @@ extension LocalEnginesTests {
         for name in try fm.contentsOfDirectory(atPath: staged.path) where !name.hasPrefix(".") {
             try fm.createSymbolicLink(at: folder.appendingPathComponent(name), withDestinationURL: staged.appendingPathComponent(name).resolvingSymlinksInPath())
         }
-        LocalEngines.oneModelAtATime = true
+        LocalEngines.littleMemory = true
         try "1".write(to: LocalInstall.loadMark(folder), atomically: true, encoding: .utf8)  // ended in a take before
         LocalInstall.register(models: folder)
         defer {
-            LocalEngines.oneModelAtATime = false
+            LocalEngines.littleMemory = false
             LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.forgetFailures = nil; LocalEngines.relieveMemory = nil
             LocalEngines.update { $0 = LocalReadiness() }
             try? fm.removeItem(at: folder)

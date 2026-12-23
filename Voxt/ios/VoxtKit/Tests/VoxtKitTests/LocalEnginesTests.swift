@@ -827,6 +827,19 @@ struct NegatedChangeTests {
         }
     }
 
+    /// On real models: the user's memory mode reloads the same files in that mode, there and back; the same mode keeps them.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func theMemoryModeReloadsTheModels() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!), cache = LocalInstall.Cache()
+        for turns in [false, true, false] {
+            let models = try cache.models(folder: folder, cleanup: true, takesTurns: turns)
+            for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+            #expect(models.takesTurns == turns && LocalEngines.readiness.cleanup == .ready)
+            #expect(try await models.run { models.clean != nil } == !turns, "taking turns: the clean-up is out until it is needed")
+            #expect(try cache.models(folder: folder, cleanup: true, takesTurns: turns) === models)
+        }
+    }
+
     /// QUAL-03: markdown line breaks (two spaces before a newline) are not typed; the paragraphs stay.
 @Test func trailingLineBreakSpacesAreNotTyped() {
     let input = "周一整理文档。周二做压力测试。"
@@ -1393,5 +1406,23 @@ extension LocalEnginesTests {
     #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: saved).localCleanupModel == .qwen35_08B)
     for json in ["{}", #"{"localCleanupModel": "later"}"#] {
         #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: Data(json.utf8)).localCleanupModel == .qwen3_4B)
+    }
+}
+
+extension LocalEnginesTests {
+    /// The memory this iPhone gives only recommends a mode: a choice of either one stays, also after a relaunch.
+    @Test func theMemoryModeIsTheUsersChoice() throws {
+        defer { LocalEngines.littleMemory = false }
+        var speech = AppSettings().speech
+        for little in [false, true] {
+            LocalEngines.littleMemory = little
+            speech.localMemory = nil
+            #expect(speech.memoryMode == (little ? .turns : .together), "not chosen: the recommendation")
+            for mode in LocalMemoryMode.allCases {
+                speech.localMemory = mode
+                #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: JSONEncoder().encode(speech)).memoryMode == mode)
+            }
+        }
+        #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: Data(#"{"localMemory": "later"}"#.utf8)).localMemory == nil)
     }
 }

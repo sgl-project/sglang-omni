@@ -447,7 +447,7 @@ public final class AppModel: ObservableObject {
         self.snapshot = snapshot
         // Dictation runs on the local models only while the settings choose them (engine .local).
         let routed: CoreService = (wiredCore as? CoreService & LocalProcessing)
-            .map { LocalSwitchCore(base: $0, settings: { snapshot.current }) } ?? core
+            .map { LocalSwitchCore(base: $0, settings: { snapshot.current }) } ?? wiredCore
         let existingKey = keys.key(KeyAccount.languageModel(loaded.languageModel.preset)) ?? ""
         if syncOn && !existingKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             restoredCloud = true

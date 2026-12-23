@@ -174,7 +174,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// `root` and `configuration`: tests only; the app's are the defaults of `background`.
     public static func forBuild(catalog: Data?, baseURL: String?, models: URL, root: URL? = nil,
                                 configuration: URLSessionConfiguration? = nil) -> ModelDownloader? {
-        let asks = LocalEngines.oneModelAtATime
+        let asks = LocalEngines.littleMemory
         guard let base = baseURL.flatMap(URL.init(string:)), base.scheme == "https",
               let catalog = catalog.flatMap({ try? ModelCatalog(data: $0) }) else { return nil }
         guard let root, let configuration else { return background(catalog: catalog, baseURL: base, asksForCleanup: asks, reuseFolders: [models]) }
@@ -185,7 +185,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// build's 4B (`catalog`: its catalog.json) is known to fit: another one installed before it could end the app. A build
     /// that lists no 4B refuses any, also when it cannot download.
     public static func refusedCleanup(in models: URL, catalog: Data?) -> LocalReadiness.Model? {
-        guard LocalEngines.oneModelAtATime else { return nil }
+        guard LocalEngines.littleMemory else { return nil }
         let cleanup = catalog.flatMap { try? ModelCatalog(data: $0) }?.cleaning(with: .qwen3_4B).files.filter { $0.part != ModelCatalog.firstPart } ?? []
         let listed = ModelCatalog.listed(models)
         return !cleanup.isEmpty && cleanup.allSatisfy { ModelCatalog.lists(listed, $0) } ? nil : .notInstalled

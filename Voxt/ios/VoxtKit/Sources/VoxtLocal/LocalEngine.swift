@@ -19,7 +19,7 @@ public final class LocalModels: @unchecked Sendable {
     // drained after each call, so nothing keeps a model that was let go
     let queue = DispatchQueue(label: "voxt.local.model", autoreleaseFrequency: .workItem)
 
-    /// LocalEngines.oneModelAtATime: the recognition and the 4B never share the memory. The 4B loads for a take's
+    /// LocalMemoryMode.turns: the recognition and the 4B never share the memory. The 4B loads for a take's
     /// final clean-up and goes when the recognition is asked for again, so nothing is cleaned while recording.
     let takesTurns: Bool
     /// Taking turns: the 4B's folder once `prepare` ran it, nil before. Under cleanLock.

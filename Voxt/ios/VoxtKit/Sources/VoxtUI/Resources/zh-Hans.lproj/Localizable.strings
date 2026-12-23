@@ -949,7 +949,7 @@
 "Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@." = "Voxt 的语音识别和润色在这台 iPhone 上运行，不需要 API 密钥。下载量：%@。";
 "Voxt's speech recognition runs on this iPhone, with no API key. Download: %@." = "Voxt 的语音识别在这台 iPhone 上运行，不需要 API 密钥。下载量：%@。";
 "You can add cleanup with %@. Download: %@." = "可以加装 %@ 做润色。需下载：%@。";
-"This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs." = "这台 iPhone 给 Voxt 的内存较少，4B 润色在这里属于试用：说完后才开始润色，运行时 iOS 可能会关闭 Voxt。";
+"This iPhone gives Voxt little memory, so the cleanup is a trial here: iOS may close Voxt while it runs." = "这台 iPhone 给 Voxt 的内存较少，润色在这里属于试用：运行时 iOS 可能会关闭 Voxt。";
 "Not enough space: free up %@ more." = "空间不足：还需腾出 %@。";
 "Enough free space." = "空间足够。";
 "Use cellular data" = "使用蜂窝数据";
@@ -977,3 +977,10 @@
 "Recognition only" = "仅识别";
 "Recognition: Qwen3-ASR 0.6B" = "识别：Qwen3-ASR 0.6B";
 "Voxt's models on this iPhone (experimental)" = "本机运行 Voxt 模型（实验）";
+"Memory" = "内存";
+"Keep both loaded" = "两个模型都留在内存里";
+"Load in turns" = "轮流加载";
+"Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "都留在内存里：润色开始得更快，但占内存多，iOS 可能会关闭 Voxt。";
+"In turns: uses less memory, but cleanup starts later." = "轮流加载：占内存少，但润色开始得晚一些。";
+"Recommended: %@." = "推荐：%@。";
+"Recommended: %@. iOS gives Voxt %@ of memory here; both models together need about %@." = "推荐：%@。iOS 在这台 iPhone 上给 Voxt %@ 内存，两个模型一起约需 %@。";

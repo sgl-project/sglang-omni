@@ -397,6 +397,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var localCleanup = true
         /// Which local model does it.
         public var localCleanupModel = LocalCleanupChoice.qwen3_4B
+        /// Whether recognition and clean-up stay in memory together; nil: not chosen, so Voxt's recommendation.
+        public var localMemory: LocalMemoryMode?
+        /// The mode in use.
+        public var memoryMode: LocalMemoryMode { localMemory ?? LocalEngines.recommendedMemory }
 
         /// Effective local model even if an in-memory caller still sets legacy `engine = .localANE`.
         public var effectiveLocalModel: LocalSpeechModelID {
@@ -404,7 +408,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup, localCleanupModel
+            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup, localCleanupModel, localMemory
         }
 
         public init(from decoder: Decoder) throws {
@@ -427,6 +431,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             self.localCleanup = try c.decodeIfPresent(Bool.self, forKey: .localCleanup) ?? true
             // a model this build does not know (settings synced from a newer one) reads as the default
             self.localCleanupModel = try c.decodeIfPresent(String.self, forKey: .localCleanupModel).flatMap(LocalCleanupChoice.init) ?? .qwen3_4B
+            self.localMemory = try c.decodeIfPresent(String.self, forKey: .localMemory).flatMap(LocalMemoryMode.init)
         }
     }
 
