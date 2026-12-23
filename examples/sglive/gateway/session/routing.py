@@ -519,6 +519,7 @@ class Routing:
                     may_act=self.executor.may_act,
                     stopped=self.executor.stopped,
                     expected_hits=self.executor.approved_desktop_hits,
+                    expected_text_focus=self.executor.approved_desktop_text_focus,
                 )
             elif kind == "type_text":
                 await page.keyboard.type(action["text"])
