@@ -288,9 +288,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     item
                     async for item in agent.ask_tools_model(client, "test", "", "image")
                 ]
-        # The line style ends a reply at a leaked </think>, but the action of a model that thinks comes after that tag.
-        stops = [body.pop("stop", None) for body in bodies]
-        self.assertEqual(stops, [["</think>"]] + [None] * 5)
+        # A stop string would end the reply of a model that thinks before it writes its action.
+        self.assertFalse(any("stop" in body for body in bodies))
         plain = bodies[:2]
         efforts = ("low", "low", "none", "none")
         for before, after, effort in zip(plain * 2, bodies[2:], efforts):

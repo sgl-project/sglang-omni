@@ -267,8 +267,6 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     if reasoning:
         body.pop("chat_template_kwargs", None)
-        # A server without a reasoning parser sends the thinking as text, and the action comes after this tag.
-        body.pop("stop", None)
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
@@ -480,8 +478,6 @@ def line_body(
         "model": model,
         "temperature": 0,
         "max_tokens": LINE_MAX_TOKENS,
-        # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for work it has not finished.
-        "stop": ["</think>"],
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": system},
@@ -1614,7 +1610,7 @@ class Executor:
                     yield action, call
             return
         text = await self.step_text(task, history) + note
-        pending, yielded, done = "", 0, None
+        pending, yielded, done, leaked = "", 0, None, False
         # A type or append line and the lines of its text after it, until the next command.
         held: list[str] = []
         question: list[str] = []
@@ -1649,6 +1645,14 @@ class Executor:
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
                     pending += delta
+                    while "</think>" in pending and not self.reasoning:
+                        # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
+                        # unfinished work. As a stop string it would also end a model that thinks before it acts.
+                        before, _, after = pending.partition("</think>")
+                        leaked = bool(yielded or done) or any(
+                            map(is_command, before.splitlines())
+                        )
+                        pending = before if leaked else after
                     while (
                         done is None
                         and "\n" in pending
@@ -1695,6 +1699,8 @@ class Executor:
                             yield self.read_action(line), line.strip()
                     if yielded == MAX_LINES and not held and not question:
                         return
+                    if leaked:
+                        break
         except (httpx.HTTPError, anthropic.APIError):
             # A reply cut off after its done line still has that answer.
             if done is None:
