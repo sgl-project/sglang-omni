@@ -922,6 +922,41 @@ console.log(JSON.stringify({passed: true}));
             self.run_client_harness(MIC_CONTROL_SCENARIO_JS), {"passed": True}
         )
 
+    def test_microphone_pause_clears_pending_speech_and_preserves_task(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+activeWs.onopen();
+emit({ type: "speech_started" });
+emit({ type: "speech_stopped" });
+assert.equal(getElement("voiceState").textContent, "正在识别语音…");
+emit({ type: "mic_state", active: false, pending: true });
+assert.equal(getElement("voiceState").textContent, "正在识别语音…");
+emit({ type: "mic_state", active: false, pending: false });
+assert.equal(getElement("voiceState").textContent, "已暂停监听");
+assert.equal(getElement("heard").textContent, "—");
+assert.equal(vm.runInNewContext("pendingSpeech", sandbox), false);
+
+emit({ type: "task", text: "Existing task", route: "look" });
+emit({ type: "speech_started" });
+emit({ type: "speech_stopped" });
+emit({ type: "mic_state", active: false, pending: false });
+assert.equal(getElement("voiceState").textContent, "已暂停监听");
+assert.equal(getElement("task").textContent, "Existing task");
+assert.equal(vm.runInNewContext("taskActive", sandbox), true);
+emit({ type: "user_text", text: "Committed request", partial: false });
+emit({ type: "task", text: "Committed request", route: "look" });
+assert.equal(getElement("voiceState").textContent, "指令已接收");
+assert.equal(getElement("task").textContent, "Committed request");
+assert.equal(vm.runInNewContext("taskActive", sandbox), true);
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
+        )
+
     def test_native_fallback_keeps_browser_controls_and_microphone(self) -> None:
         self.assertEqual(
             self.run_client_harness(NATIVE_FALLBACK_SCENARIO_JS), {"passed": True}
