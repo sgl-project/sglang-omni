@@ -3125,9 +3125,9 @@ async def main() -> None:
     parser.add_argument("task")
     parser.add_argument(
         "--base-url",
-        default=os.environ.get("EXECUTOR_BASE_URL", "http://localhost:30000/v1"),
+        default="http://localhost:30000/v1",
     )
-    parser.add_argument("--model", default=os.environ.get("EXECUTOR_MODEL", "default"))
+    parser.add_argument("--model", default="default")
     parser.add_argument(
         "--start-url",
         default=(Path(__file__).parent.parent / "testpage" / "form.html").as_uri(),

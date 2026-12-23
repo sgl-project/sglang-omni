@@ -1,10 +1,8 @@
-"""The gateway's settings: launch arguments, an optional YAML file, then the old environment variables."""
+"""The gateway's settings: launch arguments, then an optional YAML file."""
 
 from __future__ import annotations
 
 import argparse
-import os
-import sys
 from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
 
@@ -13,50 +11,11 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    PrivateAttr,
     ValidationError,
     field_validator,
     model_validator,
 )
 from pydantic.fields import FieldInfo
-
-# These also have an old environment variable of the same name in capitals. A new setting does not get one.
-OLD_VARIABLES = (
-    "executor_base_url",
-    "executor_model",
-    "executor_reasoning",
-    "vision_base_url",
-    "vision_model",
-    "vision_reasoning",
-    "asr_base_url",
-    "asr_model",
-    "front_ws",
-    "vocabulary",
-    "vad_rms",
-    "executor_style",
-    "max_steps",
-    "desktop",
-    "headed",
-    "start_url",
-    "status_bar",
-    "native_client",
-    "native_capture_helper",
-    "dump_dir",
-    "vad_trace",
-    "session_log_dir",
-    "cdp_port",
-)
-# These are fixed now, so setting one has no effect.
-REMOVED_VARIABLES = (
-    "REASONING_TOKENS",
-    "KEPT_SCREENSHOTS",
-    "CALLS_PER_STEP",
-    "EXECUTOR_THINKING",
-    "PARTIAL_EVERY_S",
-    "FRONT_FRAME_PERIOD_S",
-    "MEMORY_RECENT_EVENTS",
-    "MEMORY_BUDGET_CHARACTERS",
-)
 
 
 def option(
@@ -131,8 +90,6 @@ class Settings(BaseModel):
         None, "debug", "port for a test or recorder to attach to the browser"
     )
 
-    _from_environment: list[str] = PrivateAttr(default_factory=list)
-
     @field_validator("front_ws", mode="before")
     @classmethod
     def front_off(cls, value: object) -> object:
@@ -154,42 +111,6 @@ class Settings(BaseModel):
     def native_client_url(self) -> str:
         host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(self.host, self.host)
         return f"ws://{f'[{host}]' if ':' in host else host}:{self.port}/ws"
-
-    def warn_old_variables(self) -> None:
-        for name in self._from_environment:
-            prefix = "--no-" if getattr(self, name) is False else "--"
-            flag = prefix + name.replace("_", "-")
-            print(
-                f"{name.upper()} is an old environment variable; use {flag} instead.",
-                file=sys.stderr,
-            )
-        for variable in REMOVED_VARIABLES:
-            if os.environ.get(variable):
-                print(f"{variable} no longer has an effect.", file=sys.stderr)
-            else:
-                pass
-
-
-def from_environment() -> dict[str, str | bool]:
-    values: dict[str, str | bool] = {}
-    for name in OLD_VARIABLES:
-        value = os.environ.get(name.upper())
-        if not value:
-            pass
-        elif name == "status_bar":
-            values[name] = value.casefold() not in ("0", "off")
-        elif Settings.model_fields[name].annotation is bool:
-            values[name] = value == "1"
-        else:
-            values[name] = value
-    return values
-
-
-def load(chosen: dict[str, object]) -> Settings:
-    old = from_environment()
-    loaded = Settings.model_validate(old | chosen)
-    loaded._from_environment = [name for name in old if name not in chosen]
-    return loaded
 
 
 def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
@@ -228,7 +149,7 @@ def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
     chosen = vars(parser.parse_args(arguments))
     path = chosen.pop("config", None)
     try:
-        return load((read_file(path) if path else {}) | chosen)
+        return Settings.model_validate((read_file(path) if path else {}) | chosen)
     except ValidationError as error:
         # Without the values: a key put in the wrong place must not be printed.
         parser.error(
@@ -250,9 +171,5 @@ def read_file(path: str) -> dict[str, object]:
         return {name: value for name, value in values.items() if value is not None}
 
 
-def __getattr__(name: str) -> Settings:
-    # Read on first use, so python -m gateway can set it first and an argument can replace a malformed variable.
-    if name == "settings":
-        return globals().setdefault(name, load({}))
-    else:
-        raise AttributeError(name)
+# python -m gateway replaces this before it imports the modules that read it.
+settings = Settings()

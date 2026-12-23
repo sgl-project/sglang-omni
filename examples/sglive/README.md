@@ -54,7 +54,7 @@ max_steps: 40
 vocabulary: SGLang, SGLive, vLLM
 ```
 
-A launch argument wins over the file, and the file over the environment. A misspelled name stops the start. API keys (`EXECUTOR_API_KEY`, `VISION_API_KEY`, `ANTHROPIC_API_KEY`) and the experimental switches written as `NAME=1` below are read only from the environment. The environment variables that the launch arguments replace, such as `--max-steps` for `--max-steps`, and `python -m uvicorn gateway.server:app` still work for now; each such variable prints a line naming its argument. An empty one counts as unset.
+A launch argument wins over the file. A misspelled name stops the start. API keys (`EXECUTOR_API_KEY`, `VISION_API_KEY`, `ANTHROPIC_API_KEY`) and the experimental switches written as `NAME=1` below are read from the environment; nothing else is.
 
 * `--executor-base-url`, `--executor-model`: the router and fast path (default Qwen3.8-27B on :28903).
   For a Claude router, pass `--executor-base-url https://api.anthropic.com/v1`, a `claude-*` model as `--executor-model`, and set
@@ -125,7 +125,7 @@ Connect one client at `http://127.0.0.1:8900`. Keep the server on loopback and u
 
 On a Mac, try “打开文本编辑”, then “新建文档”, then “开始听写，今天下午三点开会” and “结束听写”. In English, say “Start dictation” and “Stop dictation”, each as a sentence of its own. The gateway uses Accessibility for named controls and editable selections, Quartz for pointer and shortcut events, and the pasteboard when a field requires pasting. A key press, click, Esc or disconnect stops a running task. For a confirmation, keep the target in front and say “确认” or “取消”. The native capsule shows these reply instructions above the complete, wrapping action description; descriptions longer than the available screen height can be scrolled. Changes to the target can invalidate the action. Confirmation uses labels and shortcuts and cannot identify every sensitive operation.
 
-To run checks without model services, install `pytest` and run `python -m pytest tests/test_desktop.py tests/test_session_memory.py tests/test_status_bar.py`. For an opt-in Mac smoke test, run `DESKTOP=1 python -m tests.macos_run`. It opens a temporary AppKit window, captures the current display in memory, types test text, operates a checkbox and posts an unmarked Escape. Keep the keyboard and mouse idle during that test.
+To run checks without model services, install `pytest` and run `python -m pytest tests/test_desktop.py tests/test_session_memory.py tests/test_status_bar.py`. For an opt-in Mac smoke test, run `python -m tests.macos_run`. It opens a temporary AppKit window, captures the current display in memory, types test text, operates a checkbox and posts an unmarked Escape. Keep the keyboard and mouse idle during that test.
 
 ## How it works
 

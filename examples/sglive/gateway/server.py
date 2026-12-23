@@ -52,7 +52,6 @@ elif DESKTOP and sys.platform == "win32":
 elif DESKTOP:
     raise RuntimeError("--desktop requires macOS or Windows")
 
-settings.warn_old_variables()
 ROOT = Path(__file__).parent.parent
 EXECUTOR_URL = settings.executor_base_url
 EXECUTOR_MODEL = settings.executor_model
@@ -1518,11 +1517,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             else None
         )
         native_client = (
-            asyncio.create_task(
-                NativeDesktopClient(
-                    os.environ.get("NATIVE_CLIENT_URL") or settings.native_client_url
-                ).run()
-            )
+            asyncio.create_task(NativeDesktopClient(settings.native_client_url).run())
             if NATIVE_CLIENT
             else None
         )

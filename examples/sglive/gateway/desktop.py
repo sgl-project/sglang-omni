@@ -1,4 +1,4 @@
-"""The real Windows desktop behind the subset of Playwright's Page API that the executor uses. Opt-in with DESKTOP=1."""
+"""The real Windows desktop behind the subset of Playwright's Page API that the executor uses. Opt-in with --desktop."""
 
 from __future__ import annotations
 

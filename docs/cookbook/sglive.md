@@ -89,7 +89,7 @@ about 250 ms per request:
 
 Screenshot executor bench, 14 Slay the Spire 2 game states:
 
-| `VISION_MODEL` | Correct | First action p50 |
+| `--vision-model` | Correct | First action p50 |
 | --- | --- | --- |
 | claude-fable-5-2 | 14/14 | 0.7 s |
 | claude-opus-5-5 | 14/14 | 1.1 s |
