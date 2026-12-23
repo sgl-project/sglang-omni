@@ -158,7 +158,8 @@ public enum ScreenRules {
     /// element as a control, without its state; nil when it is none, is
     /// disabled, a password field, without a name, or off display.
     private static func read<T: ScreenTree>(_ element: T.Element, role: String, in tree: T, display: CGRect) -> ScreenControl? {
-        guard let kind = roles[role], (tree.number(element, "AXEnabled") ?? 0) != 0 else { return nil }
+        // Note (Jiaxin Deng): a text area has no AXEnabled, for example the document in TextEdit; only an explicit 0 is disabled.
+        guard let kind = roles[role], (tree.number(element, "AXEnabled") ?? 1) != 0 else { return nil }
         let subrole = tree.string(element, "AXSubrole") ?? ""
         guard subrole != "AXSecureTextField" else { return nil }
         var name = ""

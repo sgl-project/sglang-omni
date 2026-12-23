@@ -127,6 +127,15 @@ final class ScreenRulesTests: XCTestCase {
         XCTAssertEqual(found.listed.map(\.element), ["row2"])
     }
 
+    /// The document in TextEdit is a text area without AXEnabled.
+    func testAControlWithoutAnEnabledStateIsListed() {
+        let found = look([
+            "window": Node(role: "AXWindow", children: ["document"]),
+            "document": Node(role: "AXTextArea", numbers: [:]),
+        ])
+        XCTAssertEqual(found.listed.map(\.element), ["document"])
+    }
+
     func testNamesAndStates() {
         let found = look([
             "window": Node(role: "AXWindow", children: ["close", "field", "menu", "long", "on", "off", "mixed", "box"]),
