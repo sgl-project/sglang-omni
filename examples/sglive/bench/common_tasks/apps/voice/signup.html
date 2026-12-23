@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workshop signup</title>
+<style>
+  * { box-sizing: border-box; }
+  body { max-width: 640px; margin: 32px auto; padding: 0 20px; font: 17px/1.5 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; color: #1f2430; }
+  h1 { font-size: 28px; }
+  label { display: block; margin: 18px 0 6px; }
+  input[type=text], select { width: 100%; padding: 9px 12px; font: inherit; border: 1px solid #c9ced8; border-radius: 8px; background: #fff; }
+  .tick { display: flex; align-items: center; gap: 12px; margin-top: 24px; }
+  .tick input { width: 20px; height: 20px; }
+  button { margin-top: 26px; padding: 10px 26px; border: 0; border-radius: 8px; font: inherit; background: #2f6fed; color: #fff; }
+  #notice { color: #1a7f4b; }
+</style>
+</head>
+<body>
+<h1 data-text="title"></h1>
+<form id="signup">
+  <label for="name" data-text="name"></label><input type="text" id="name" autocomplete="off">
+  <label for="email" data-text="email"></label><input type="text" id="email" autocomplete="off">
+  <label for="track" data-text="track"></label><select id="track"></select>
+  <label class="tick"><input type="checkbox" id="lunch"><span data-text="lunch"></span></label>
+  <button data-text="submit"></button>
+</form>
+<p id="notice" role="status"></p>
+<script>
+const LANGUAGE = new URLSearchParams(location.search).get("lang") || "en";
+const TEXT = {
+  en: {title: "Workshop signup", name: "Full name", email: "Email", track: "Track", choose: "Choose a track", lunch: "I need a vegetarian lunch", submit: "Submit", thanks: "Thank you, you are signed up."},
+  zh: {title: "工作坊报名", name: "姓名", email: "邮箱", track: "赛道", choose: "请选择赛道", lunch: "我需要素食午餐", submit: "提交", thanks: "报名成功，谢谢。"},
+}[LANGUAGE];
+const find = id => document.getElementById(id);
+const submitted = [];
+const written = () => ({name: find("name").value, email: find("email").value, track: find("track").value, lunch: find("lunch").checked});
+
+// Read by the benchmark; nothing on the page shows it.
+function appState() {
+  return {form: written(), submitted};
+}
+
+document.documentElement.lang = LANGUAGE === "zh" ? "zh-CN" : "en";
+document.title = TEXT.title;
+for (const element of document.querySelectorAll("[data-text]")) element.textContent = TEXT[element.dataset.text];
+find("track").append(new Option(TEXT.choose, ""), ...["Inference", "Training", "Agents"].map(name => new Option(name, name)));
+find("signup").onsubmit = event => {
+  event.preventDefault();
+  submitted.push(written());
+  find("notice").textContent = TEXT.thanks;
+};
+</script>
+</body>
+</html>

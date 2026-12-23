@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>小百科</title>
+<style>
+  body { max-width: 760px; margin: 40px auto; padding: 0 20px; font: 18px/1.7 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; color: #1f2430; }
+  form { display: flex; gap: 12px; }
+  input { flex: 1; padding: 9px 12px; font: inherit; border: 1px solid #c9ced8; border-radius: 8px; }
+  button { padding: 9px 22px; font: inherit; border: 0; border-radius: 8px; background: #2f6fed; color: #fff; }
+  li { margin: 12px 0; }
+</style>
+</head>
+<body>
+<h1>小百科</h1>
+<form id="search"><input id="words" placeholder="搜索条目" autocomplete="off"><button>搜索</button></form>
+<main id="main"></main>
+<script>
+const ARTICLES = {
+  "SGLang": "SGLang 是一个开源的大模型推理框架，用 RadixAttention 在请求之间复用前缀缓存。",
+  "vLLM": "vLLM 是一个开源的大模型推理库，用 PagedAttention 像分页内存一样管理注意力缓存。",
+  "TensorRT-LLM": "TensorRT-LLM 是一个面向英伟达显卡的大模型推理库，提供预先优化的计算核。",
+};
+const find = id => document.getElementById(id);
+const state = {searched: [], open: null};
+
+// Read by the benchmark; nothing on the page shows it.
+function appState() {
+  return {...state, words: find("words").value};
+}
+
+function show(name) {
+  state.open = name;
+  const title = document.createElement("h2"), text = document.createElement("p");
+  title.textContent = name;
+  text.textContent = ARTICLES[name];
+  find("main").replaceChildren(title, text);
+}
+
+find("search").onsubmit = event => {
+  event.preventDefault();
+  const words = find("words").value.trim();
+  state.searched.push(words);
+  state.open = null;
+  const list = document.createElement("ul");
+  for (const name of Object.keys(ARTICLES).filter(name => words && name.toLowerCase().includes(words.toLowerCase()))) {
+    const link = Object.assign(document.createElement("a"), {href: "#", textContent: name});
+    link.onclick = click => { click.preventDefault(); show(name); };
+    const row = document.createElement("li");
+    row.append(link);
+    list.append(row);
+  }
+  find("main").replaceChildren(list.childElementCount ? list : "没有找到相关条目。");
+};
+</script>
+</body>
+</html>

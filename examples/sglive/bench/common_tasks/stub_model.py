@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count, pairwise
 
-from common_tasks.core import Task, open_task, select_tasks
+from common_tasks.core import RECORDINGS, TEXTS, Task, open_task, select_tasks
 from playwright.async_api import Browser, async_playwright
 
 ROUTE_S, STEP_S = 0.05, 0.1
@@ -25,11 +25,14 @@ class ModelServer(ThreadingHTTPServer):
         self,
         replies: dict[str, list[str]],
         pauses: dict[tuple[str, int], float] | None = None,
+        ignored: tuple[str, ...] = (),
     ) -> None:
         super().__init__(("127.0.0.1", 0), Handler)
         self.replies = replies
         # Seconds to hold the reply to some words after so many lines, for a page that changes on its own.
         self.pauses = pauses or {}
+        # Words that are no request.
+        self.ignored = ignored
         self.routed: list[str] = []
         # The words of every step by its number, which the gateway is given as the step's prompt tokens.
         self.stepped: dict[int, str] = {}
@@ -80,12 +83,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self) -> None:
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        sent = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.endswith("/audio/transcriptions"):
+            self.reply("application/json", json.dumps({"text": hear(sent)}).encode())
+            return
+        body = json.loads(sent)
         content = body["messages"][-1]["content"]
         if isinstance(content, str):
             self.server.routed.append(content)
             time.sleep(ROUTE_S)
-            call = {"id": "1", "function": {"name": "look", "arguments": "{}"}}
+            ignored = tuple(f'"{words}"' for words in self.server.ignored)
+            name = "ignore" if content.endswith(ignored) else "look"
+            call = {"id": "1", "function": {"name": name, "arguments": "{}"}}
             message = {"message": {"tool_calls": [call]}, "finish_reason": "tool_calls"}
             self.reply("application/json", json.dumps({"choices": [message]}).encode())
             return
@@ -106,6 +115,18 @@ class Handler(BaseHTTPRequestHandler):
         end = {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": usage}
         events = [f"data: {json.dumps(data)}\n\n" for data in (chunk, end)]
         self.reply("text/event-stream", "".join([*events, "data: [DONE]\n\n"]).encode())
+
+
+def hear(sound: bytes) -> str:
+    """What the recordings in a piece of sound say: each is known by its middle, which no cut at a pause removes."""
+    found = {}
+    for name in TEXTS:
+        recording = (RECORDINGS / f"{name}.wav").read_bytes()
+        middle = len(recording) // 4 * 2
+        at = sound.find(recording[middle : middle + 1600])
+        if at >= 0:
+            found[at] = TEXTS[name]["text"]
+    return "".join(text for _, text in sorted(found.items()))
 
 
 @dataclass
