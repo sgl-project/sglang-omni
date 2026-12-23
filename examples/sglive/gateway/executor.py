@@ -24,6 +24,7 @@ from typing import Awaitable, Callable, Protocol
 import anthropic
 import httpx
 from gateway.click_review import ClickReview, HasExpectedClicks, basic_round
+from gateway.config import settings
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -36,16 +37,16 @@ from playwright.async_api import BrowserContext, ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page, Request, async_playwright
 
-DESKTOP = os.environ.get("DESKTOP") == "1"
+DESKTOP = settings.desktop
 MACOS = DESKTOP and sys.platform == "darwin"
 COMPUTER = "Mac" if MACOS else "Windows computer"
 SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
 VIEWPORT = {"width": 1280, "height": 800}
-MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
+MAX_STEPS = settings.max_steps
 # How many steps in a row may be skipped because the screen changed under them, before the request is given up.
 SKIPS_IN_A_ROW = 3
 # Debugging aid: every screenshot and the actions taken on it are written here.
-DUMP_DIR = os.environ.get("DUMP_DIR")
+DUMP_DIR = settings.dump_dir
 if DUMP_DIR:
     Path(DUMP_DIR).mkdir(parents=True, exist_ok=True)
 DUMP_COUNTER = itertools.count(1)
@@ -125,7 +126,7 @@ IGNORED = "ignored"
 NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
 
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
-STYLE = os.environ.get("EXECUTOR_STYLE", "line")
+STYLE = settings.executor_style
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 SETTLE_S = 0.4
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
