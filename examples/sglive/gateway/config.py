@@ -19,9 +19,28 @@ from pydantic.fields import FieldInfo
 
 
 def option(
-    default: str | int | float | bool | None, group: str, text: str
+    default: str | int | float | bool | None,
+    group: str,
+    text: str,
+    *,
+    ge: int | float | None = None,
+    le: int | float | None = None,
+    gt: int | float | None = None,
+    allow_inf_nan: bool | None = None,
 ) -> FieldInfo:
-    return Field(default, description=text, json_schema_extra={"group": group})
+    return Field(
+        default,
+        description=text,
+        json_schema_extra={"group": group},
+        ge=ge,
+        le=le,
+        gt=gt,
+        allow_inf_nan=allow_inf_nan,
+    )
+
+
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+WILDCARD_TO_LOOPBACK = {"0.0.0.0": "127.0.0.1", "::": "::1"}
 
 
 class Settings(BaseModel):
@@ -30,7 +49,7 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     host: str = option("127.0.0.1", "server", "address to listen on")
-    port: int = option(8900, "server", "port to listen on")
+    port: int = option(8900, "server", "port to listen on", ge=1, le=65535)
 
     executor_base_url: str = option(
         "http://127.0.0.1:28903/v1", "models", "router and fast path endpoint"
@@ -59,12 +78,18 @@ class Settings(BaseModel):
     vocabulary: str = option(
         "SGLang, SGLive, vLLM", "voice", "names the recognizer tends to mangle"
     )
-    vad_rms: float = option(500, "voice", "how loud a chunk must be to count as speech")
+    vad_rms: float = option(
+        500,
+        "voice",
+        "how loud a chunk must be to count as speech",
+        gt=0,
+        allow_inf_nan=False,
+    )
 
     executor_style: Literal["line", "tools"] = option(
         "line", "executor", "action lines or streamed function calls"
     )
-    max_steps: int = option(25, "executor", "most steps in one request")
+    max_steps: int = option(25, "executor", "most steps in one request", ge=1)
     executor_notes: bool = option(
         False, "executor", "keep notes across pages, in line style"
     )
@@ -90,7 +115,11 @@ class Settings(BaseModel):
         None, "debug", "folder for browser session logs (default: results/sessions)"
     )
     cdp_port: int | None = option(
-        None, "debug", "port for a test or recorder to attach to the browser"
+        None,
+        "debug",
+        "port for a test or recorder to attach to the browser",
+        ge=1,
+        le=65535,
     )
 
     @field_validator("executor_base_url", "vision_base_url", "asr_base_url")
@@ -102,7 +131,12 @@ class Settings(BaseModel):
     @classmethod
     def front_off(cls, value: object) -> object:
         # YAML reads a bare off as false.
-        return "" if value is False or value == "off" else value
+        if value is False or (
+            isinstance(value, str) and value.strip().casefold() == "off"
+        ):
+            return ""
+        else:
+            return value
 
     @model_validator(mode="before")
     @classmethod
@@ -115,9 +149,38 @@ class Settings(BaseModel):
             )
         return values
 
+    @field_validator("port", "cdp_port", "max_steps", "vad_rms", mode="before")
+    @classmethod
+    def reject_bool_number(cls, value: object) -> object:
+        # YAML reads bare on/yes as booleans, which Python treats as 1.
+        if isinstance(value, bool):
+            raise ValueError("Input should be a valid number")
+        else:
+            return value
+
+    @model_validator(mode="after")
+    def validate_native_client(self) -> Settings:
+        if not self.native_client:
+            return self
+        elif not self.desktop:
+            raise ValueError("--native-client requires --desktop")
+        elif self.front_ws:
+            raise ValueError(
+                "Native audio playback is unsupported; use --front-ws off with --native-client."
+            )
+        elif (
+            WILDCARD_TO_LOOPBACK.get(self.host, self.host).lower() not in LOOPBACK_HOSTS
+        ):
+            raise ValueError(
+                "--native-client requires a loopback or wildcard --host "
+                "(127.0.0.1, localhost, ::1, 0.0.0.0, or ::)"
+            )
+        else:
+            return self
+
     @property
     def native_client_url(self) -> str:
-        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(self.host, self.host)
+        host = WILDCARD_TO_LOOPBACK.get(self.host, self.host)
         return f"ws://{f'[{host}]' if ':' in host else host}:{self.port}/ws"
 
 
@@ -168,7 +231,11 @@ def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
         # Without the values: a key put in the wrong place must not be printed.
         parser.error(
             "; ".join(
-                f"{'.'.join(map(str, item['loc']))}: {item['msg']}"
+                (
+                    f"{'.'.join(map(str, item['loc']))}: {item['msg']}"
+                    if item["loc"]
+                    else item["msg"]
+                )
                 for item in error.errors()
             )
         )
