@@ -268,14 +268,14 @@ class DesktopPage:
         from gateway import uia
 
         window = self.foreground()
-        if window in self.no_controls:
+        if not window or window in self.no_controls:
             return []
         try:
             found = await asyncio.get_running_loop().run_in_executor(
                 uia.THREAD, uia.read, window
             )
         except Exception:
-            found = []
+            return []
         if not found:
             self.no_controls.add(window)
         return found
