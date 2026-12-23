@@ -1164,15 +1164,17 @@ class Gateway:
             # The few editing words that stay commands inside the mode; everything else is text.
             phrase = text.strip().rstrip("。.!！ ")
             editing_key: str | None
-            if ENGLISH_UNDO.match(phrase):
+            if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
                 editing_key = shortcut_key("z")
-            elif ENGLISH_SELECT_ALL.match(phrase):
+            elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
                 editing_key = shortcut_key("a")
             elif ENGLISH_NEWLINE.match(phrase):
                 editing_key = "Enter"
             else:
                 editing_key = KEYS.get(phrase)
-            self.memory.record(EventKind.DICTATION, text)
+            self.memory.record(
+                EventKind.INSTRUCTION if editing_key else EventKind.DICTATION, text
+            )
             await self.fast(
                 (
                     {"action": "press_key", "key": editing_key}
