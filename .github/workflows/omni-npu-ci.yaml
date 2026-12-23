@@ -72,7 +72,7 @@ jobs:
   preflight:
     name: npu-ci-gate
     needs: [check-changes, secbot-gate]
-    if: always() && needs.check-changes.result == 'success' && needs.check-changes.outputs.npu == 'true' && needs.secbot-gate.result != 'cancelled'
+    if: always() && !cancelled() && needs.check-changes.result == 'success' && needs.check-changes.outputs.npu == 'true' && needs.secbot-gate.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -200,6 +200,7 @@ jobs:
     name: ${{ matrix.model }} (NPU)
     needs: preflight
     if: >-
+      (success() || ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !cancelled())) &&
       needs.preflight.result == 'success' &&
       needs.preflight.outputs.approved == 'true' &&
       needs.preflight.outputs.run_npu == 'true'
@@ -258,6 +259,7 @@ jobs:
         run: |
           mkdir -p npu-ci-results
           printf '%s\n' "$NPU_CI_IMAGE" > npu-ci-results/image.txt
+          git config --global --add safe.directory "$PWD"
           git rev-parse HEAD > npu-ci-results/source-sha.txt
           git status --short > npu-ci-results/source-status.txt
           source "${ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit}/set_env.sh"
@@ -323,6 +325,10 @@ jobs:
           fi
           if ${{ contains(needs.*.result, 'cancelled') }}; then
             echo 'A required NPU CI job was cancelled.'
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request_target" && "$MODELS" == "skipped" ]]; then
+            echo 'NPU model tests were unexpectedly skipped.'
             exit 1
           fi
           echo 'NPU CI passed (ran, or skipped as not selected).'

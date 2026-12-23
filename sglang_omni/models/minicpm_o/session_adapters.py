@@ -88,6 +88,8 @@ logger = logging.getLogger(__name__)
 
 # note (ruoyu): A client's truncate follows its stop within a unit or two; this many listen units after a reply's last spoken unit, a cut would re-feed more audio than any stop needs, so the reply is no longer cut.
 TRUNCATE_WINDOW_UNITS = 10
+# note (CuzMi): A stacked unit carries its first frame and one stacked frame of the rest.
+STACKED_UNIT_IMAGES = 2
 DELEGATE_FUNCTION_NAME = "delegate"
 # note (cuzmi): The checkpoint's own task runner hands the model no longer result than this.
 MAX_CALL_OUTPUT_CHARS = 3000
@@ -226,16 +228,19 @@ class ThinkerAdapter(ARSessionAdapter):
             state = self.states[session_identity]
             payload = event.payload
             if isinstance(payload, dict):
-                role = payload.get("role", "system")
-                text = payload.get("text", "")
-                if isinstance(role, str) and isinstance(text, str):
-                    self.queue_pending_tokens(
-                        state,
-                        self.encode_injected_text(text, role=role),
-                        is_injection=True,
-                    )
+                if payload.get("clear"):
+                    state.injected_token_ids = []
                 else:
-                    pass
+                    role = payload.get("role", "system")
+                    text = payload.get("text", "")
+                    if isinstance(role, str) and isinstance(text, str):
+                        self.queue_pending_tokens(
+                            state,
+                            self.encode_injected_text(text, role=role),
+                            is_injection=True,
+                        )
+                    else:
+                        pass
             else:
                 pass
         else:
@@ -259,6 +264,8 @@ class ThinkerAdapter(ARSessionAdapter):
             # note (cuzmi): Like a hold, a result's wait may follow units the detector never heard, so it starts the detector afresh.
             state.speech_detector.reset()
         if is_injection:
+            # Explicit mid-session text injection arriving after a stop should be spoken on the next idle unit rather than staying blocked behind the cancelled reply's listen hold.
+            state.is_listen_held = False
             state.injected_token_ids += token_ids
         else:
             state.backend_token_ids += token_ids
@@ -1050,7 +1057,19 @@ class RealtimeAdapter(CoordinatorAdapter):
         assert self.session_identity is not None
         kept_reply = self.output_converter.cancel()
         if kept_reply is None:
-            pass
+            # No open reply to cut, but still clear any queued mid-session text injections so a cancelled prompt is not spoken on the next idle unit.
+            await self.client.control_session(
+                self.session_identity,
+                TimedChunk(
+                    CONTROL,
+                    0,
+                    0,
+                    0,
+                    {"type": INJECT_TEXT, "clear": True},
+                    format=SESSION_CONTROL,
+                ),
+                stages=[THINKER_STAGE],
+            )
         else:
             await self.client.control_session(
                 self.session_identity,
@@ -1178,6 +1197,7 @@ def build_realtime_deployment(
                     "max_slice_nums": session.get("sglang", {}).get(
                         "max_slice_nums", config.vision.max_slice_nums
                     ),
+                    "stack_frames": session.get("sglang", {}).get("stack_frames", 1),
                 },
             ),
             output_converter=OutputConverter(),
@@ -1190,21 +1210,31 @@ def build_realtime_deployment(
             atomic_consumption=True,
         )
 
+    image_frames_per_unit = tuple(
+        min(
+            config.vision.max_frames_per_unit,
+            config.vision.max_tiles_per_unit // (1 if slices == 1 else slices + 1),
+        )
+        for slices in range(1, config.vision.max_slice_nums_limit + 1)
+    )
+    stacking_slice_counts = [
+        slice_count
+        for slice_count, frame_count in enumerate(image_frames_per_unit, start=1)
+        if frame_count >= STACKED_UNIT_IMAGES
+    ]
     return RealtimeDeployment(
         Capabilities(
             native_unit_ms=UNIT_MS,
             output_sample_rate_hz=OUTPUT_SAMPLE_RATE,
             output_modalities=("audio", "text"),
             input_modalities=("audio", "image"),
-            image_frames_per_unit=tuple(
-                min(
-                    config.vision.max_frames_per_unit,
-                    config.vision.max_tiles_per_unit
-                    // (1 if slices == 1 else slices + 1),
-                )
-                for slices in range(1, config.vision.max_slice_nums_limit + 1)
-            ),
+            image_frames_per_unit=image_frames_per_unit,
             default_max_slice_nums=config.vision.max_slice_nums,
+            # note (CuzMi): A deployment without room for two frames per unit cannot carry a stacked frame.
+            max_stack_frames=(
+                config.vision.stack_frames_limit if stacking_slice_counts else 1
+            ),
+            max_stack_slice_nums=max(stacking_slice_counts, default=1),
             tail_policy="pad",
             supports_natural_finish=True,
             supports_reference_audio=True,

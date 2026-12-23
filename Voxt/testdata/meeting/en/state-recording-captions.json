@@ -204,6 +204,12 @@
     ],
     "more_items": [
       {
+        "id": "dictionary",
+        "label": "Dictionary…",
+        "selected": false,
+        "danger": false
+      },
+      {
         "id": "cancel",
         "label": "Cancel meeting",
         "selected": false,

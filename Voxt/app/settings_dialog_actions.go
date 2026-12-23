@@ -10,6 +10,7 @@ type settingsDialogActions interface {
 	settingsOverlayActions
 	settingsShortcutsActions
 	settingsExperimentalActions
+	settingsTasksActions
 	settingsAppearanceActions
 	settingsPrivacyActions
 	settingsStorageActions

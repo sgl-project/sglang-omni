@@ -223,13 +223,13 @@ func (r *run) selectionSource() proto.App {
 
 // canSelect says whether the session reads the selection: Translate and
 // Rewrite with a selector (a Rewrite follow-up too: the user may have
-// selected more text since, #3816), not a try, in an app that is not
-// VoxtNew.
+// selected more text since, #3816), and a task, which takes it along as
+// its context; not a try, in an app that is not VoxtNew.
 func (r *run) canSelect() bool {
 	cfg := r.m.cfg
 	t := r.selectionSource()
 	return cfg.Select != nil && !r.req.Try && t.PID != 0 && (cfg.Self == 0 || t.PID != cfg.Self) &&
-		(r.req.Kind == store.KindTranslate || r.req.Kind == store.KindRewrite)
+		(r.req.Kind == store.KindTranslate || r.req.Kind == store.KindRewrite || r.req.Task)
 }
 
 // main is the session's goroutine: the selection, recording,
@@ -302,6 +302,8 @@ func (r *run) main() {
 			r.previewClip()
 			selDone <- sel
 		}()
+	case r.req.Task && r.canSelect():
+		selDone, listened = r.taskSelection() // run_selection.go
 	}
 
 	raw, ok := r.listen()
@@ -317,6 +319,9 @@ func (r *run) main() {
 	text := r.spoken(raw)
 	switch kind {
 	case store.KindTranscribe:
+		if _, ok := r.awaitSelection(selDone); !ok { // a task's is in the snapshot before it ends
+			return
+		}
 		if !r.insertSnippet(text) {
 			if r.init.split && !r.awaitCleanupReadiness() {
 				if r.ctx.Err() != nil || r.cancelled.Load() {
@@ -330,14 +335,9 @@ func (r *run) main() {
 	case store.KindTranslate:
 		r.write(text, "")
 	case store.KindRewrite:
-		sel := ""
-		if selDone != nil {
-			select {
-			case sel = <-selDone:
-			case <-r.ctx.Done():
-				r.endCancelled(nil)
-				return
-			}
+		sel, ok := r.awaitSelection(selDone)
+		if !ok {
+			return
 		}
 		r.write(text, sel)
 	}
@@ -352,14 +352,14 @@ type finishOpts struct {
 	replace bool
 }
 
-// finish delivers result (unless it is a try or empty; a note's is
+// finish delivers result (unless it is a try, a task or empty; a note's is
 // saved), keeps the history entry and ends the session.
 func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 	cfg := r.m.cfg
 	var dres deliver.Result
 	noted := false
 	switch {
-	case result == "" || r.req.Try:
+	case result == "" || r.req.Try || r.req.Task:
 	case r.req.Note:
 		if err := r.saveNote(result); err != nil {
 			r.logf("error", "note not saved, the card shows it: %v", err)
@@ -429,7 +429,7 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		// A text that did not go in shows in the card only when it must (a
 		// forced card, an unsaved note, Rewrite's follow-ups) or the
 		// feature's card is on; else the app copies it and says so.
-		s.Card = result != "" && !r.req.Try && !dres.Inserted && !noted &&
+		s.Card = result != "" && !r.req.Try && !r.req.Task && !dres.Inserted && !noted &&
 			(o.card != "" || r.req.Note || r.req.Kind == store.KindRewrite || r.settings.Features.ShowsCard(string(r.req.Kind)))
 		s.Delivery = dres.Reason
 		s.Timings.Deliver, s.Timings.Total = dres.Elapsed, total

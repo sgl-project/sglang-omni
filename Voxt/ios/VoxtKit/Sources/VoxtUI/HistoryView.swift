@@ -59,6 +59,9 @@ struct HistoryView: View {
                         .foregroundStyle(.secondary)
                         Text(entry.title.isEmpty ? entry.result : entry.title)
                             .lineLimit(3)
+                        if let skip = entry.cleanupSkip {
+                            Text(skip.message).font(.caption).foregroundStyle(.orange)
+                        }
                     }
                 }
             }
@@ -107,7 +110,9 @@ struct HistoryDetail: View {
                 }
                 .buttonStyle(.borderless)
             }
-            if !entry.warning.isEmpty {
+            if let skip = entry.cleanupSkip {
+                Section { Text(skip.message).font(.callout) }
+            } else if !entry.warning.isEmpty {
                 Section(L("Kept as recognised")) { Text(entry.warning).font(.callout) }
             }
             if !entry.source.isEmpty {

@@ -54,10 +54,12 @@ func (s *live) finalPass() {
 			// on, and its dictionary (recognisePieces).
 			known.session = s.session
 			if done == 0 {
+				s.mu.Lock()
+				preview := s.asm.text()
+				s.mu.Unlock()
+				known.heard = preview != ""
 				if hint != "" {
-					s.mu.Lock()
-					known.text = s.asm.text()
-					s.mu.Unlock()
+					known.text = preview
 				} else if !s.req.LiveResult {
 					// note (chenye): an auto-language Final generates a language
 					// header. Let the server propose it with the preview text.
@@ -102,18 +104,14 @@ func (s *live) finalPass() {
 }
 
 // maxSilentTail is the longest tail after the pieces that is left out when it
-// holds no speech.
+// holds no speech, for a model without SkipSpeechFree.
 const maxSilentTail = time.Second
 
 // silentTail says whether the tail the pieces left is short and without speech
-// (Silero's): the pieces hold the text, and a model with a dictionary in its
-// context reads the dictionary out of the silence.
+// (speechFree): the pieces hold the text, and a model writes words for the
+// silence. With SkipSpeechFree the Final asks, about a tail of any length.
 func (s *live) silentTail(tail []byte) bool {
-	if s.a.vad == nil || asr.Duration(tail, sampleRate) > maxSilentTail {
-		return false
-	}
-	segments, err := s.a.vad.Speech(s.ctx, tail, sampleRate)
-	return err == nil && len(segments) == 0
+	return !s.a.spec.ASR.SkipSpeechFree && asr.Duration(tail, sampleRate) <= maxSilentTail && s.a.speechFree(s.ctx, tail)
 }
 
 // slowFinal: a Final after Stop this long gets the Mac's memory in its

@@ -172,6 +172,120 @@ def test_thinker_interrupt_clears_queued_injections_but_preserves_delegate_resul
 
 
 @pytest.mark.asyncio
+async def test_realtime_adapter_cancel_clears_injections_when_no_reply_open() -> None:
+    client = MagicMock()
+    client.control_session = AsyncMock()
+    adapter = object.__new__(RealtimeAdapter)
+    adapter.client = client
+    adapter.session_identity = IDENTITY
+    adapter.output_converter = MagicMock()
+    adapter.output_converter.cancel.return_value = None
+
+    await adapter.cancel()
+    client.control_session.assert_awaited_once()
+    _, chunk = client.control_session.call_args.args
+    assert client.control_session.call_args.kwargs == {"stages": [THINKER_STAGE]}
+    assert chunk.payload == {"type": INJECT_TEXT, "clear": True}
+
+    thinker, state = make_thinker_adapter(with_delegate=True)
+    state.is_listen_held = False
+    thinker.control(
+        IDENTITY,
+        tool_response_chunk(
+            [ToolResponse(id="call-1", name="delegate", response="Delegate done")],
+            None,
+        ),
+    )
+    thinker.control(
+        IDENTITY,
+        TimedChunk(
+            CONTROL,
+            0,
+            0,
+            0,
+            {"type": INJECT_TEXT, "role": "system", "text": "Confirm Submit?"},
+            format=SESSION_CONTROL,
+        ),
+    )
+    saved_backend = list(state.backend_token_ids)
+    thinker.control(IDENTITY, chunk)
+    assert state.injected_token_ids == []
+    assert state.backend_token_ids == saved_backend
+    assert state.is_listen_held is False
+
+
+def test_injected_text_after_interrupt_releases_listen_hold_on_next_idle_unit() -> None:
+    adapter, _ = make_thinker_adapter(with_delegate=False)
+    state = MagicMock()
+    state.backend_token_ids = []
+    state.injected_token_ids = []
+    state.reply_units = []
+    state.speech_detector = MagicMock()
+    state.sampling = MiniCPMODuplexSampling(force_listen_count=0)
+    state.is_interrupt_pending = False
+    state.is_listen_held = False
+    state.drain_units_left = 0
+    state.is_prefix_pending = True
+    state.refill_token_ids = []
+    state.refill_embedding_spans = []
+    state.force_listen_counter = 0
+    state.built_unit_count = 0
+    state.draft_token_ids = []
+    state.generated_history = []
+    state.is_turn_ended = True
+    adapter.states = {IDENTITY: state}
+    adapter.unit_request = lambda req_id, token_ids, sampling: MagicMock()
+
+    # Interrupt sets listen hold, then a new task/result injection arrives.
+    adapter.control(
+        IDENTITY,
+        TimedChunk(
+            CONTROL,
+            0,
+            0,
+            0,
+            {"type": INTERRUPT, "keep_through_unit": None},
+            format=SESSION_CONTROL,
+        ),
+    )
+    assert state.is_listen_held is True
+    adapter.control(
+        IDENTITY,
+        TimedChunk(
+            CONTROL,
+            0,
+            0,
+            0,
+            {"type": INJECT_TEXT, "role": "system", "text": "Current task: open docs"},
+            format=SESSION_CONTROL,
+        ),
+    )
+    assert state.is_listen_held is False
+
+    def run_silent_unit(seq: int) -> list[int]:
+        state.speech_detector.score.return_value = [0.0]
+        state.speech_detector.step.return_value = None
+        payload = StagePayload(
+            request_id=f"req-{seq}",
+            request=OmniRequest(inputs=None),
+            data={"token_ids": [adapter.special.unit], "embedding_spans": []},
+        )
+        chunk = TimedChunk(
+            "audio", seq, seq * 1000, (seq + 1) * 1000, b"\x00\x00" * 16000
+        )
+        return adapter.build(IDENTITY, chunk, payload).input_ids.tolist()
+
+    # Unit 0 processes the interrupt as forced listen; unit 1 drains the injected text on silence.
+    ids0 = run_silent_unit(0)
+    assert state.injected_token_ids
+    assert ids0 == [adapter.special.unit]
+    ids1 = run_silent_unit(1)
+    assert state.injected_token_ids == []
+    expected = [ord(ch) for ch in "[system] Current task: open docs\n"]
+    assert ids1 == [adapter.special.unit, *expected]
+
+
+@pytest.mark.asyncio
 async def test_realtime_adapter_create_item_sends_control_chunk() -> None:
     client = MagicMock()
     client.control_session = AsyncMock()

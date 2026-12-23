@@ -65,6 +65,8 @@ class GPTSoVITSEngineFactoryArgs(FactoryArgs):
     compile_sampler: bool = True
     # note (XXXXRT666): CUDA only and needs cuda_graph; replays the whole per-step draw as one CUDA graph per padded batch size
     sampler_cuda_graph: bool = True
+    # note (XXXXRT666): Linux only; keeps every CPU the stage may run on out of deep C-states, whose ~150 us exit delays each thread wakeup, at the cost of holding those CPUs at full load. B200 host with C6 on, V2 Pro AR32: C128 786x -> 972x; no change on an H200 host with C6 off.
+    keep_cpus_awake: bool = False
 
 
 class GPTSoVITSEngineStageConfig(EngineStageConfig):

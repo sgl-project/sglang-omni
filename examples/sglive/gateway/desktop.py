@@ -1,4 +1,4 @@
-"""The real Windows desktop behind the subset of Playwright's Page API that the executor uses. Opt-in with DESKTOP=1."""
+"""The real Windows desktop behind the subset of Playwright's Page API that the executor uses. Opt-in with --desktop."""
 
 from __future__ import annotations
 
@@ -54,6 +54,9 @@ kernel32.GlobalAlloc.restype, kernel32.GlobalAlloc.argtypes = wintypes.HGLOBAL, 
     wintypes.UINT,
     ctypes.c_size_t,
 ]
+kernel32.GlobalFree.restype, kernel32.GlobalFree.argtypes = wintypes.HGLOBAL, [
+    wintypes.HGLOBAL
+]
 kernel32.GlobalLock.restype, kernel32.GlobalLock.argtypes = ctypes.c_void_p, [
     wintypes.HGLOBAL
 ]
@@ -80,15 +83,30 @@ def swap_clipboard(text: str | None) -> str | None:
     try:
         previous = None
         if handle := user32.GetClipboardData(UNICODE_TEXT):
-            previous = ctypes.wstring_at(kernel32.GlobalLock(handle))
-            kernel32.GlobalUnlock(handle)
-        user32.EmptyClipboard()
+            locked = kernel32.GlobalLock(handle)
+            if locked:
+                try:
+                    previous = ctypes.wstring_at(locked)
+                finally:
+                    kernel32.GlobalUnlock(handle)
+        if not user32.EmptyClipboard():
+            raise PlaywrightError("could not clear the clipboard")
         if text is not None:
             data = ctypes.create_unicode_buffer(text)
             handle = kernel32.GlobalAlloc(0x0002, ctypes.sizeof(data))
-            ctypes.memmove(kernel32.GlobalLock(handle), data, ctypes.sizeof(data))
-            kernel32.GlobalUnlock(handle)
-            user32.SetClipboardData(UNICODE_TEXT, handle)
+            if not handle:
+                raise PlaywrightError("could not allocate clipboard memory")
+            locked = kernel32.GlobalLock(handle)
+            if not locked:
+                kernel32.GlobalFree(handle)
+                raise PlaywrightError("could not lock clipboard memory")
+            try:
+                ctypes.memmove(locked, data, ctypes.sizeof(data))
+            finally:
+                kernel32.GlobalUnlock(handle)
+            if not user32.SetClipboardData(UNICODE_TEXT, handle):
+                kernel32.GlobalFree(handle)
+                raise PlaywrightError("could not write to the clipboard")
         return previous
     finally:
         user32.CloseClipboard()
@@ -98,6 +116,9 @@ HOVER_S = 0.15
 HOLD_S = 0.08
 # A click chained to the next one (a card, then its target) needs no settling; the executor settles before it looks.
 CLICK_SETTLE_S = 0.05
+DRAG_STEP_COUNT = 16
+DRAG_STEP_S = 0.01
+SCROLL_PIXELS_PER_STEP = 100
 
 
 class DesktopMouse:
@@ -117,8 +138,10 @@ class DesktopMouse:
         # Slay the Spire left every skill card selected but unplayed. A hover and a held press make the click visible.
         await asyncio.sleep(HOVER_S)
         self.controller.press(mouse.Button.left)
-        await asyncio.sleep(HOLD_S)
-        self.controller.release(mouse.Button.left)
+        try:
+            await asyncio.sleep(HOLD_S)
+        finally:
+            self.controller.release(mouse.Button.left)
         await asyncio.sleep(CLICK_SETTLE_S)
 
     async def dblclick(self, x: float, y: float) -> None:
@@ -126,9 +149,38 @@ class DesktopMouse:
         self.controller.click(mouse.Button.left, 2)
         await asyncio.sleep(SETTLE_S)
 
+    async def drag(
+        self, start_x: float, start_y: float, end_x: float, end_y: float
+    ) -> None:
+        self.move(start_x, start_y)
+        await asyncio.sleep(HOVER_S)
+        self.controller.press(mouse.Button.left)
+        try:
+            await asyncio.sleep(HOLD_S)
+            for step_index in range(1, DRAG_STEP_COUNT + 1):
+                progress = step_index / DRAG_STEP_COUNT
+                self.move(
+                    start_x + (end_x - start_x) * progress,
+                    start_y + (end_y - start_y) * progress,
+                )
+                await asyncio.sleep(DRAG_STEP_S)
+        finally:
+            self.controller.release(mouse.Button.left)
+        await asyncio.sleep(CLICK_SETTLE_S)
+
     async def wheel(self, dx: float, dy: float) -> None:
-        self.controller.scroll(0, -int(dy / 100))
+        steps_x, steps_y = scroll_steps(dx), -scroll_steps(dy)
+        if steps_x or steps_y:
+            self.controller.scroll(steps_x, steps_y)
         await asyncio.sleep(SETTLE_S)
+
+
+def scroll_steps(delta_pixels: float) -> int:
+    """Keep the existing pixel scale and send at least one step per nonzero axis."""
+    if not delta_pixels:
+        return 0
+    steps = max(1, int(abs(delta_pixels) / SCROLL_PIXELS_PER_STEP))
+    return steps if delta_pixels > 0 else -steps
 
 
 class DesktopKeyboard:
@@ -141,10 +193,14 @@ class DesktopKeyboard:
         if unknown:
             raise PlaywrightError(f"unknown key {unknown[0]!r}")
         keys = [KEYS.get(name, name) for name in names]
-        for key in keys:
-            self.controller.press(key)
-        for key in reversed(keys):
-            self.controller.release(key)
+        pressed = []
+        try:
+            for key in keys:
+                self.controller.press(key)
+                pressed.append(key)
+        finally:
+            for key in reversed(pressed):
+                self.controller.release(key)
         # A lone arrow or letter key opens nothing, so a game is not held to the pace of window animations.
         await asyncio.sleep(
             0.12
@@ -224,6 +280,17 @@ class DesktopPage:
             self.no_controls.add(window)
         return found
 
+    async def focused_label(self) -> str:
+        """The name of the focused control, for judging whether Enter or Space would send something."""
+        from gateway import uia
+
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.focused
+            )
+        except Exception:
+            return ""
+
     async def open_app(self, name: str) -> None:
         # Note (Jiaxin Deng): through Start search, as a person would. A direct launch from this background process is
         # not allowed to take the foreground (Windows only flashes its taskbar button), so typing would land elsewhere.
@@ -257,17 +324,35 @@ class DesktopPage:
         )
 
 
+WM_KEYDOWN = 0x0100
+WM_SYSKEYDOWN = 0x0104
+LLKHF_INJECTED = 0x10
+LLMHF_INJECTED = 0x01
+MOUSE_INTERRUPTS = (
+    mouse.Listener.WM_LBUTTONDOWN,
+    mouse.Listener.WM_RBUTTONDOWN,
+    mouse.Listener.WM_MBUTTONDOWN,
+    mouse.Listener.WM_XBUTTONDOWN,
+    mouse.Listener.WM_MOUSEWHEEL,
+    mouse.Listener.WM_MOUSEHWHEEL,
+)
+
+
 def on_physical_input(callback) -> tuple:
-    """Calls callback(is_escape) when the user (not this program) presses a key or a mouse button."""
+    """Call callback(is_escape) for physical key presses, mouse clicks and scrolling."""
 
     def key_filter(message: int, data) -> bool:
-        if message == 0x100 and not data.flags & 0x10:
+        if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
             callback(data.vkCode == 0x1B)
+        else:
+            pass
         return True
 
     def mouse_filter(message: int, data) -> bool:
-        if message in (0x201, 0x204) and not data.flags & 0x01:
+        if message in MOUSE_INTERRUPTS and not data.flags & LLMHF_INJECTED:
             callback(False)
+        else:
+            pass
         return True
 
     listeners = keyboard.Listener(win32_event_filter=key_filter), mouse.Listener(

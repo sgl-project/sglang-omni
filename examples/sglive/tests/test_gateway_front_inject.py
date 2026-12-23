@@ -77,12 +77,17 @@ async def test_gateway_injects_done_and_confirm_when_front_supports_it() -> None
     assert broadcasts[-1]["spoken_by_front"] is True
     gw.pending_confirm.set_result(True)
     assert await confirm_task is True
+    assert front.sent[2]["type"] == "response.cancel"
 
     gw.pending = asyncio.current_task()
     await gw.begin_task("search SGLang", since=None, vision=False)
-    assert len(front.sent) == 3
-    assert front.sent[2]["type"] == "conversation.item.create"
-    assert front.sent[2]["item"]["content"][0]["text"] == "Current task: search SGLang"
+    assert len(front.sent) == 4
+    assert front.sent[3]["type"] == "conversation.item.create"
+    assert front.sent[3]["item"]["content"][0]["text"] == "Current task: search SGLang"
+
+    # Long text is clipped to 3000 characters so the server never rejects it.
+    assert await gw.front_inject("a" * 3500) is True
+    assert len(front.sent[4]["item"]["content"][0]["text"]) == 3000
 
 
 @pytest.mark.asyncio
