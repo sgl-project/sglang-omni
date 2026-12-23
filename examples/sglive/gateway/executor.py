@@ -23,6 +23,7 @@ from typing import Awaitable, Callable
 
 import anthropic
 import httpx
+from gateway.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -111,6 +112,7 @@ IGNORED = "ignored"
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
+REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 SETTLE_S = 0.4
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 REPEATED_BATCHES = 3
@@ -321,8 +323,12 @@ def parse_tool_call(content: str) -> dict:
     return tool_action(name, arguments)
 
 
-def line_body(model: str, image: str, text: str) -> dict:
+LineImages = str | tuple[str, str, str]
+
+
+def line_body(model: str, image: LineImages, text: str) -> dict:
     """The request of one line-style step."""
+    images = [image] if isinstance(image, str) else image
     return {
         "model": model,
         "temperature": 0,
@@ -333,7 +339,10 @@ def line_body(model: str, image: str, text: str) -> dict:
             {
                 "role": "user",
                 "content": [
-                    {"type": "image_url", "image_url": {"url": image}},
+                    *[
+                        {"type": "image_url", "image_url": {"url": url}}
+                        for url in images
+                    ],
                     {"type": "text", "text": text},
                 ],
             },
@@ -1243,6 +1252,7 @@ class Executor:
         history: list[str],
         outcome: str,
         shot: bytes,
+        review: ClickReview | None = None,
     ):
         image = data_url(shot)
         if STYLE == "tools":
@@ -1257,6 +1267,21 @@ class Executor:
         held: list[str] = []
         fenced = False
         try:
+            if review is not None:
+                text += (
+                    f"\nProposed clicks {review.proposal} have NOT been executed. Reconsider them. "
+                    "Image 1 is the latest full screen. Images 2 and 3 show the last click location "
+                    "before and after the previous step. Use only image 1 for coordinates. "
+                    "Respect explicit repetitions. If the requested result is already visible, finish. "
+                    "Otherwise correct the action. A visual change alone does not prove success."
+                )
+                image = (
+                    image,
+                    data_url(review.crop(review.before)),
+                    data_url(review.crop(shot)),
+                )
+            else:
+                pass
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
                     pending += delta
@@ -1328,9 +1353,15 @@ class Executor:
         text = await self.step_text(task, history)
         return self.request(line_body(self.model, data_url(shot), text))
 
-    async def deltas(self, client: httpx.AsyncClient, image: str, text: str):
+    async def deltas(
+        self,
+        client: httpx.AsyncClient,
+        image: LineImages,
+        text: str,
+    ):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
         if self.model.startswith("claude-"):
+            assert isinstance(image, str)
             # Note (Jiaxin Deng): Claude places clicks far better in pixels than on a normalized grid.
             system = SYSTEM_PROMPT.replace(
                 GRID_COORDS,
@@ -1443,6 +1474,15 @@ class Executor:
         else:
             pass
         return action
+
+    def resolve_control(self, action: dict, entry: dict, fence) -> None:
+        left, top, right, bottom = entry["rect"]
+        width, height = fence.size if MACOS else self.page.mouse.size
+        action.update(
+            element=entry["name"],
+            x=round((left + right) / 2 / width * 1000),
+            y=round((top + bottom) / 2 / height * 1000),
+        )
 
     async def snap(self, action: dict) -> None:
         """Moves a click that misses its named control onto the nearest control with that name, within SNAP_RADIUS_PX."""
@@ -1962,6 +2002,12 @@ class Executor:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         history: list[str] = []
         previous_shot = None
+        review = None
+        review_context = None
+        unconfirmed_done = False
+        review_enabled = (
+            REVIEW_REPEAT and STYLE == "line" and not self.claude and MAX_STEPS >= 3
+        )
         clicked_at = None
         outcome = ""
         guessed = ""
@@ -2012,6 +2058,12 @@ class Executor:
                         "The front window is on no display; action cancelled"
                     )
                 focus = self.page.focus(fence) if MACOS else None
+                # A changed control table invalidates NO EFFECT, but review still needs the before image.
+                review_before = (
+                    previous_shot.data
+                    if review_enabled and step == 1 and previous_shot is not None
+                    else None
+                )
                 if MACOS:
                     self.image_size = fence.image_size
                     screenshot_task = asyncio.create_task(
@@ -2062,6 +2114,17 @@ class Executor:
                         self.table = controls
                 else:
                     shot = await self.screenshot()
+                if review_enabled and step <= 2:
+                    context = (self.page, fence if DESKTOP else self.page.url)
+                    if step == 0:
+                        review_context = context
+                    elif context != review_context:
+                        review_enabled = False
+                        review = None
+                    else:
+                        pass
+                else:
+                    pass
                 await self.release()
                 focused = self.read_focus()
                 layout = None if DESKTOP else await self.laid_out()
@@ -2100,6 +2163,45 @@ class Executor:
                     else:
                         pass
                 self.load_stopped = False
+                if (
+                    review_enabled
+                    and review_before is not None
+                    and not self.irreversible
+                    # A same-turn done adds a confirmation note, not an action.
+                    and len(self.metrics) + int(unconfirmed_done) == len(history)
+                ):
+                    previous = [metric.action for metric in self.metrics]
+                    if previous and previous[-1]["action"] == "wait":
+                        previous.pop()
+                    else:
+                        pass
+                    if (
+                        previous
+                        and all(
+                            action["action"] == "click"
+                            and not action.get("disabled")
+                            and 0 <= action["x"] <= 1000
+                            and 0 <= action["y"] <= 1000
+                            for action in previous
+                        )
+                        and all(
+                            "   FAILED:" not in line and "   UNSURE:" not in line
+                            for line in history
+                        )
+                    ):
+                        review = ClickReview(
+                            review_before,
+                            [(action["x"], action["y"]) for action in previous],
+                            expected=(
+                                self.expected_clicks
+                                if isinstance(self, HasExpectedClicks)
+                                else ()
+                            ),
+                        )
+                    else:
+                        pass
+                else:
+                    pass
                 previous_shot = sample
                 if (
                     len(history) >= 3
@@ -2125,15 +2227,36 @@ class Executor:
                     await self.prefill.claim(
                         await self.step_request(task, history, shot)
                     )
-                    if self.prefill
+                    if self.prefill and not (review and review.proposal)
                     else None
                 )
                 calls, results = [], []
                 batch: list[tuple[int, int]] = []
                 self.usage = {}
-                async with aclosing(
-                    self.ask_model(client, task, history, outcome, shot)
-                ) as stream:
+                if review is not None and review.proposal:
+                    response = self.ask_model(
+                        client, task, history, outcome, shot, review=review
+                    )
+                    review = None
+                else:
+                    response = self.ask_model(client, task, history, outcome, shot)
+                    if review is not None:
+
+                        async def resolve(click: dict) -> None:
+                            if "id" in click:
+                                if 1 <= click["id"] <= len(self.table):
+                                    self.resolve_control(
+                                        click, self.table[click["id"] - 1], fence
+                                    )
+                                else:
+                                    return
+                            if not DESKTOP and "x" in click:
+                                await self.snap(click)
+
+                        response = review.filter_proposal(response, resolve)
+                    else:
+                        pass
+                async with aclosing(response) as stream:
                     async for action, call in stream:
                         model_ms = (time.perf_counter() - started) * 1000
                         line = (
@@ -2189,18 +2312,10 @@ class Executor:
                                 break
                             # The control's own name and centre replace anything the model would have guessed.
                             entry = self.table[action.pop("id") - 1]
-                            left, top, right, bottom = entry["rect"]
-                            width, height = (
-                                fence.size if MACOS else self.page.mouse.size
-                            )
+                            self.resolve_control(action, entry, fence)
                             # Note (Jiaxin Deng): the history names the control. A bare "#3" means another control once the
                             # window changes, and the model then clicked "Add New Tab" a second time.
                             line = f'{entry["role"]} "{entry["name"]}" ({action["action"]})'
-                            action.update(
-                                element=entry["name"],
-                                x=round((left + right) / 2 / width * 1000),
-                                y=round((top + bottom) / 2 / height * 1000),
-                            )
                         if action["action"] == "unreadable":
                             history.append(
                                 f"{line}   FAILED: not a valid command, write it exactly in one of the forms above"
@@ -2230,6 +2345,7 @@ class Executor:
                             history.append(
                                 "done   NOT CONFIRMED YET: if this screenshot shows the request finished, write done again"
                             )
+                            unconfirmed_done = True
                             guessed = action.get("answer") or guessed
                             break
                         if action["action"] == "done" and not action.get("answer"):
@@ -2536,6 +2652,17 @@ class Executor:
                     if len(results) == 1 and results[0].endswith("   ok")
                     else None
                 )
+                if review is not None and review.proposal:
+                    # The next step captures a fresh full frame and controls. The discarded plan never enters history.
+                    await self.may_act.wait()
+                    if self.stopped.is_set():
+                        return None
+                    else:
+                        needs_settle = False
+                        previous_shot = None
+                        continue
+                else:
+                    review = None
                 if DUMP_DIR:
                     with open(Path(DUMP_DIR, "log.txt"), "a", encoding="utf-8") as log:
                         log.write(
@@ -2586,16 +2713,8 @@ class Executor:
                     ):
                         count -= 1
                     if len(batch) == count and len(set(batch)) >= 2:
-                        # A single reply can contain more than one complete round.
-                        rounds = 1
-                        for width in range(2, len(batch) // 2 + 1):
-                            if (
-                                len(batch) % width == 0
-                                and batch[:width] * (len(batch) // width) == batch
-                            ):
-                                rounds = len(batch) // width
-                                batch = batch[:width]
-                                break
+                        batch = basic_round(batch)
+                        rounds = count // len(batch)
                         repetitions = (
                             repetitions + rounds if batch == last_batch else rounds
                         )
