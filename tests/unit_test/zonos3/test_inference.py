@@ -12,6 +12,7 @@ import torch.nn.functional as F
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.zonos3.backbone_kernels import store_and_mix_values
+from sglang_omni.models.zonos3.components import codec_layers
 from sglang_omni.models.zonos3.components.codec import (
     CODEBOOK_COUNT,
     EXTERNAL_SAMPLES_PER_FRAME,
@@ -24,8 +25,11 @@ from sglang_omni.models.zonos3.components.istft_head import (
     IstftHead,
 )
 from sglang_omni.models.zonos3.model_runner import Zonos3ModelRunner
+from sglang_omni.models.zonos3.prompt import ReferenceAudio, external_waveform
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from tests.unit_test.fixtures.accelerator import require_cuda
+
+KEPT_SAMPLES = 4 * EXTERNAL_SAMPLES_PER_FRAME
 
 
 @pytest.mark.accelerator
@@ -78,6 +82,35 @@ def test_padded_spectra_preserve_the_end_of_each_clip() -> None:
         )
         torch.testing.assert_close(waveforms[row, :sample_count], expected[0])
         assert not waveforms[row, sample_count:].count_nonzero()
+
+
+@pytest.mark.parametrize("sample_rate", [16000, 22050, 44100, 48000])
+def test_a_long_clip_reads_only_the_samples_it_keeps(sample_rate: int) -> None:
+    torch.manual_seed(42)
+    samples = torch.randn(sample_rate) / 8
+    whole = external_waveform(
+        ReferenceAudio(samples, sample_rate, 44100), torch.device("cpu")
+    )
+    # 0.3 s covers the kept 0.27 s and the resampler's lookahead.
+    samples[int(0.3 * sample_rate) :] = torch.nan
+    kept = external_waveform(
+        ReferenceAudio(samples, sample_rate, KEPT_SAMPLES), torch.device("cpu")
+    )
+    assert kept.shape == (1, KEPT_SAMPLES)
+    torch.testing.assert_close(kept, whole[:, :KEPT_SAMPLES])
+
+
+@pytest.mark.accelerator
+def test_block_resampling_on_cuda_matches_the_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_cuda()
+    monkeypatch.setattr(codec_layers, "RESAMPLE_BLOCK_VALUES", 4096)
+    torch.manual_seed(42)
+    reference = ReferenceAudio(torch.randn(22050) / 8, 22050, 44100)
+    expected = external_waveform(reference, torch.device("cpu"))
+    actual = external_waveform(reference, torch.device("cuda"))
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=1e-6)
 
 
 @pytest.mark.parametrize("captures_synthesis", [True, False])

@@ -158,11 +158,14 @@ class ReferenceAudio:
 
 
 def external_waveform(reference: ReferenceAudio, device: torch.device) -> torch.Tensor:
-    """The clip's (1, samples) 44.1 kHz waveform on device, cut to its kept samples."""
-    waveform = reference.samples.to(device)[None]
-    if reference.sample_rate != SAMPLE_RATE_HZ:
+    """The (1, samples) 44.1 kHz waveform of the clip's kept samples, resampled on device from only the input those samples read."""
+    if reference.sample_rate == SAMPLE_RATE_HZ:
+        return reference.samples[None, : reference.kept_samples].to(device)
+    else:
         divisor = math.gcd(reference.sample_rate, SAMPLE_RATE_HZ)
-        kernel, _ = resample_kernel(
+        input_ratio = reference.sample_rate // divisor
+        output_ratio = SAMPLE_RATE_HZ // divisor
+        kernel, kernel_half_width = resample_kernel(
             reference.sample_rate,
             SAMPLE_RATE_HZ,
             divisor,
@@ -170,15 +173,17 @@ def external_waveform(reference: ReferenceAudio, device: torch.device) -> torch.
             torch.device("cpu"),
             torch.float32,
         )
-        waveform = sinc_resample(
-            waveform,
-            kernel,
-            reference.sample_rate // divisor,
-            SAMPLE_RATE_HZ // divisor,
+        read_samples = (
+            math.ceil(reference.kept_samples / output_ratio) * input_ratio
+            + kernel_half_width
         )
-    else:
-        pass
-    return waveform[:, : reference.kept_samples].contiguous()
+        waveform = sinc_resample(
+            reference.samples[None, :read_samples].to(device),
+            kernel,
+            input_ratio,
+            output_ratio,
+        )
+        return waveform[:, : reference.kept_samples]
 
 
 class Zonos3ReferenceHook(TensorReferenceEncodeHook[ReferenceAudio, ReferenceAudio]):

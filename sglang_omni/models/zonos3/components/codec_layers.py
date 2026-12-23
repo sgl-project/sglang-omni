@@ -80,6 +80,10 @@ def patch_up(hidden_states: torch.Tensor, patch_size: int) -> torch.Tensor:
     )
 
 
+# Input window values one resampling matmul copies out: 64 MiB of float32.
+RESAMPLE_BLOCK_VALUES = 1 << 24
+
+
 @functools.lru_cache(maxsize=16)
 def phase_matrix_on(kernel: torch.Tensor, device: torch.device) -> torch.Tensor:
     """Reuse the fixed resampling kernel as a [taps, phases] device matrix."""
@@ -94,17 +98,26 @@ def sinc_resample(
 ) -> torch.Tensor:
     """Polyphase resample (B, samples) by output_ratio / input_ratio with a fixed float32 CPU sinc kernel.
 
-    On CUDA the strided convolution is one float32 matmul of the input windows against the kernel's phases, copied there once: no cuDNN plan per input length, and no TF32 while torch's float32 matmul precision is the default "highest".
+    On CUDA the strided convolution is a float32 matmul of the input windows against the kernel's phases, copied there once: no cuDNN plan per input length, and no TF32 while torch's float32 matmul precision is the default "highest".
     """
     batch, sample_count = waveform.shape
-    kernel_half_width = (kernel.shape[-1] - input_ratio) // 2
+    tap_count = kernel.shape[-1]
+    kernel_half_width = (tap_count - input_ratio) // 2
     padded = F.pad(
         waveform[:, None], (kernel_half_width, kernel_half_width + input_ratio)
     )
     if waveform.is_cuda:
-        resampled = (
-            padded[:, 0].unfold(-1, kernel.shape[-1], input_ratio)
-            @ phase_matrix_on(kernel, waveform.device)
+        phase_matrix = phase_matrix_on(kernel, waveform.device)
+        windows = padded[:, 0].unfold(-1, tap_count, input_ratio)
+        # The matmul copies its overlapping windows out, up to tap_count values per input sample, so a long clip goes in blocks.
+        resampled = torch.cat(
+            [
+                block @ phase_matrix
+                for block in windows.split(
+                    RESAMPLE_BLOCK_VALUES // (batch * tap_count), dim=1
+                )
+            ],
+            dim=1,
         ).reshape(batch, -1)
     else:
         phases = F.conv1d(padded, kernel, stride=input_ratio)
