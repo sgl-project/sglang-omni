@@ -25,7 +25,12 @@ from gateway.executor.options import DESKTOP, MACOS, NOTES, STYLE, VIEWPORT
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.prompts import NOTE_PLACE
 from gateway.executor.requests import data_url, line_body
-from gateway.executor.screen import SMALL_CHANGE_REPEATS, STOPPED_NOTE, ScreenSample
+from gateway.executor.screen import (
+    SMALL_CHANGE_REPEATS,
+    STOPPED_NOTE,
+    ScreenSample,
+    small_change,
+)
 from gateway.executor.tabs import Tabs
 from gateway.executor.targets import control_key
 from playwright.async_api import Error as PlaywrightError
@@ -266,7 +271,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         continue
                     else:
                         pass
-                    if controls != self.table:
+                    # A small change stays comparable: told nothing after a switch renamed itself, the model clicked it back.
+                    if controls != self.table and not (
+                        previous_shot is not None
+                        and fence == last_fence
+                        and shot != previous_shot.data
+                        and small_change(ScreenSample(shot), previous_shot)
+                    ):
                         previous_shot = None
                     else:
                         pass
@@ -503,6 +514,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                 )
                 calls, results = [], []
+                typed = ""
                 batch: list[tuple[int, int]] = []
                 communication_results = 0
                 last_screen_result = ""
@@ -725,7 +737,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             "or write done and say so if it is not there any more"
                         )
                         if DESKTOP and self.page.foreground() != fence:
-                            history.append(f"SKIPPED: the active window {changed}")
+                            # Small text is hard to read in the screenshot, and without this the model typed it again.
+                            retype = (
+                                f". {typed!r} was typed before that; if it is there, do not type it again"
+                                if typed
+                                else ""
+                            )
+                            history.append(
+                                f"SKIPPED: the active window {changed}{retype}"
+                            )
                             results.append(history[-1])
                             action_id += 1
                             await self.emit(
@@ -1057,6 +1077,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         started = time.perf_counter()
+                        if action["action"] == "type" and status == "succeeded":
+                            typed = action["text"]
                         # A failed call ends the step too: the calls after it were planned on its success.
                         if action["action"] in ENDS_STEP or any(
                             word in history[-1] for word in ("FAILED", "UNSURE")

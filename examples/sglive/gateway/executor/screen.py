@@ -82,6 +82,12 @@ def sequence_feedback(
     return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
 
 
+WAITED_NOTE = (
+    "NOTHING HAPPENED yet. What you did before this wait still counts: do not do it again while the screen "
+    "says that it is running. Wait again, or make a different move"
+)
+
+
 def no_effect(
     sample: ScreenSample,
     previous: ScreenSample | None,
@@ -100,7 +106,9 @@ def no_effect(
     ):
         return ""
     elif history[-1] == "wait":
-        return "NOTHING HAPPENED: it is your move"
+        # A line of text or a clock moves the thumbnails too little to count, and "your move" after it had Start clicked again.
+        moved = sample is not previous and small_change(sample, previous)
+        return "" if moved else WAITED_NOTE
     elif sample is not previous and (
         area := small_change(sample, previous, pixels=pixels)
     ):

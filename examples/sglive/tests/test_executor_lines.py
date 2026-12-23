@@ -1596,6 +1596,9 @@ def test_a_counter_that_changes_is_not_said_to_have_had_no_effect(
 
     seen = screen.no_effect(sample(True), sample(False), ["click 160 215 Green"])
     assert seen.startswith(note) and bool(seen) == bool(note)
+    # After a wait the same small changes say that something did happen.
+    waited = screen.no_effect(sample(True), sample(False), ["wait"])
+    assert waited == (screen.WAITED_NOTE if note == "NO EFFECT" else "")
 
 
 @pytest.mark.parametrize("wanted", [8, 99])

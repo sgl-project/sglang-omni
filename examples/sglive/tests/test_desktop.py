@@ -2605,6 +2605,34 @@ def test_the_note_about_a_changed_window_leaves_out_the_old_place(
     assert line not in texts[1]
 
 
+@pytest.mark.parametrize("typed", [True, False])
+def test_the_note_about_a_changed_window_says_what_was_typed_before_it(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, typed: bool
+) -> None:
+    class Editor(ButtonDesktop):
+        def foreground(self) -> LargeDisplay:
+            return LargeDisplay(display_id=self.window)
+
+        async def act(self, target, action, control=None, **kwargs) -> None:
+            await super().act(target, action, control, **kwargs)
+            self.window += 1  # another application comes to the front
+
+    page, texts = Editor(), []
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        texts.append(text)
+        first = "type milk" if typed else "click #1"
+        yield f"{first}\nkey Command+s\n" if len(texts) == 1 else "done looked again"
+
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    asyncio.run(runner.run("write milk and save"))
+    assert "the active window changed before key" in texts[1]
+    assert ("'milk' was typed before that" in texts[1]) == typed
+
+
 @pytest.mark.parametrize("line", ["type hello", "enter"])
 @pytest.mark.parametrize("settles", [True, False])
 def test_the_focus_moving_away_costs_one_more_look_not_the_request(
@@ -3736,6 +3764,52 @@ def test_review_after_checkbox_state_changes(
     else:
         assert not reviews
         assert page.actions == ["click", "click"]
+
+
+@pytest.mark.parametrize(
+    "drawn,moves,noted",
+    [(True, False, True), (False, False, False), (True, True, False)],
+)
+def test_small_change_is_noted_when_the_switch_renames_itself(
+    monkeypatch, desktop, drawn, moves, noted
+):
+    class Switch(Desktop):
+        on = False
+
+        def foreground(self):
+            return LargeDisplay(display_id=self.window)
+
+        async def elements(self, target):
+            name = "On" if self.on else "Off"
+            return [{"role": "button", "name": name, "rect": (1240, 708, 1320, 732)}]
+
+        async def screenshot(self, *, target):
+            buffer = io.BytesIO()
+            image = Image.new("RGB", target.image_size, "white")
+            if self.on and drawn:
+                ImageDraw.Draw(image).rectangle((634, 354, 646, 366), fill="black")
+            image.save(buffer, "PNG")
+            return buffer.getvalue()
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.on = not self.on
+            if moves:
+                self.window += 1
+
+    prompts = []
+
+    async def deltas(self, client, image, text):
+        prompts.append(text)
+        yield "click #1\n" if len(prompts) == 1 else "done It is on."
+
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([Switch()]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    asyncio.run(runner.run("turn it on"))
+    assert "button On" in prompts[1]
+    assert ("SMALL CHANGE" in prompts[1]) is noted
+    assert "NO EFFECT" not in prompts[1]
 
 
 @pytest.mark.parametrize("total", [3, 7])
