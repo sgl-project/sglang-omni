@@ -492,7 +492,7 @@ def fallback_reason(reply: dict | None) -> str | None:
     if calls is None or calls == []:
         try:
             parsed = router.parse_tool_call(message.get("content") or "")
-        except AttributeError:
+        except (AttributeError, ValueError):
             return "missing_tool_call"
         return None if parsed.get("action") == "look" else "missing_tool_call"
     if isinstance(calls, list):
@@ -501,7 +501,7 @@ def fallback_reason(reply: dict | None) -> str | None:
         first = calls[0]
         fn = first.get("function") if isinstance(first, dict) else None
         name = fn.get("name") if isinstance(fn, dict) else None
-        return None if name == "look" else "unexpected_tool_call"
+        return None if name == "look" else "missing_tool_call"
     return None
 
 
@@ -568,7 +568,7 @@ async def run_set(
                 latencies_ms.append(elapsed_ms)
                 reason = (
                     fallback_reason(recording_client.last_reply)
-                    if route.get("action") == "look"
+                    if route.get("action") == "look" and "click_count" not in route
                     else None
                 )
                 fallback_look = reason is not None
