@@ -227,7 +227,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
     def __init__(
         self,
         *,
-        encoder_attention_backend: Literal["auto", "sdpa", "fa4"],
+        encoder_attention_backend: Literal["auto", "sdpa", "fa4", "intel_amx"],
         max_running_requests: int,
         max_new_tokens: int,
         stream_emit_interval_s: float = 0.05,
@@ -254,7 +254,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         pre_lm_max_batch_wait_ms: int = 0,
         pre_lm_cache_pin_host_memory: bool = True,
     ) -> None:
-        if encoder_attention_backend not in ("auto", "sdpa", "fa4"):
+        if encoder_attention_backend not in ("auto", "sdpa", "fa4", "intel_amx"):
             raise ValueError(
                 f"Unknown Whisper encoder attention backend: {encoder_attention_backend}"
             )
@@ -600,11 +600,31 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
                 "Whisper speculative decoding supports STANDALONE, with a Whisper "
                 "draft decoder that shares the target's encoder"
             )
-        elif not current_platform.is_cuda() or overrides.get("tp_size", 1) != 1:
-            raise ValueError("Whisper speculative decoding requires one CUDA GPU")
+        elif (
+            not (current_platform.is_cuda() or current_platform.is_cpu())
+            or overrides.get("tp_size", 1) != 1
+        ):
+            raise ValueError(
+                "Whisper speculative decoding requires one CUDA GPU or CPU (tp_size=1)"
+            )
         else:
-            # note (wilsonzheng0327): the draft modules import SGLang's speculative
-            # workers, which need the CUDA kernels.
+            if current_platform.is_cpu():
+                for key in (
+                    "attention_backend",
+                    "prefill_attention_backend",
+                    "decode_attention_backend",
+                ):
+                    backend = overrides.get(key)
+                    if backend is not None and backend != "intel_amx":
+                        raise ValueError(
+                            "Whisper speculative decoding on CPU requires the "
+                            f"intel_amx attention backend, got {key}={backend!r}"
+                        )
+                    else:
+                        pass
+                overrides["enable_torch_compile"] = False
+            else:
+                pass
             from sglang_omni.models.whisper_asr.speculative import (
                 materialize_draft_checkpoint,
             )

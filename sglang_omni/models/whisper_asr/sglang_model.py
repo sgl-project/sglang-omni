@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import torch
 import torch.nn.functional as F
 from sglang.srt.layers.amx_utils import PackWeightMethod
+from sglang.srt.layers.conv import Conv1dLayer
 from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.radix_attention import RadixAttention
@@ -24,9 +25,8 @@ from sglang.srt.mem_cache.memory_pool import KVWriteLoc
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.forward_context import get_attn_backend
 from sglang.srt.model_loader.weight_utils import default_weight_loader
-from sglang.srt.utils.common import use_intel_amx_backend
-from sglang.srt.utils import async_h2d
-from sglang.srt.utils import async_h2d, is_flashinfer_available
+from sglang.srt.utils import async_h2d, cpu_has_amx_support, is_flashinfer_available
+from sglang.srt.utils.device import use_intel_amx_backend
 from torch import nn
 from transformers import WhisperConfig
 from transformers.activations import ACT2FN
@@ -67,6 +67,7 @@ logger = logging.getLogger(__name__)
 
 _QKV_SHARDS = {"q_proj": 0, "k_proj": 1, "v_proj": 2}
 _KV_SHARDS = {"k_proj": 0, "v_proj": 1}
+AMX_LINEAR_OUTPUT_TILE = 16
 
 
 class WhisperAMXLinear(nn.Linear):
@@ -92,9 +93,96 @@ class WhisperAMXLinear(nn.Linear):
             return super().forward(hidden_states)
 
 
-class WhisperDecoderLayerNorm(nn.LayerNorm):
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        if (
+class WhisperAMXLMHead(nn.Module):
+    """Pre-packed CPU AMX LM head mirroring tied embed_tokens weights."""
+
+    def __init__(self, embedding_weight: torch.Tensor) -> None:
+        super().__init__()
+        vocab_size, hidden_size = embedding_weight.shape
+        remainder = vocab_size % AMX_LINEAR_OUTPUT_TILE
+        if remainder != 0:
+            padded_vocab_size = vocab_size + (AMX_LINEAR_OUTPUT_TILE - remainder)
+            weight_data = torch.zeros(
+                (padded_vocab_size, hidden_size),
+                dtype=embedding_weight.dtype,
+                device=embedding_weight.device,
+            )
+            weight_data[:vocab_size].copy_(embedding_weight.detach())
+        else:
+            weight_data = embedding_weight.detach().clone()
+        self.weight = nn.Parameter(weight_data, requires_grad=False)
+        self.amx_weight_method = PackWeightMethod(weight_names=["weight"])
+        self.amx_weight_method.process_weights_after_loading(self)
+
+
+class WhisperLayerNorm(nn.LayerNorm):
+    """LayerNorm that dispatches eligible CPU inference inputs to SGLang."""
+
+    def can_use_cpu_kernel(self, hidden_states: torch.Tensor) -> bool:
+        return (
+            hidden_states.device.type == "cpu"
+            and hidden_states.dtype in (torch.float16, torch.bfloat16)
+            and hidden_states.ndim in (2, 3)
+            and hidden_states.numel() > 0
+            and hidden_states.is_contiguous()
+            and len(self.normalized_shape) == 1
+            and hidden_states.shape[-1] == self.normalized_shape[0]
+            and self.weight is not None
+            and self.bias is not None
+            and self.weight.device == hidden_states.device
+            and self.bias.device == hidden_states.device
+            and self.weight.dtype == hidden_states.dtype
+            and self.bias.dtype == hidden_states.dtype
+            and self.weight.is_contiguous()
+            and self.bias.is_contiguous()
+            and not torch.is_grad_enabled()
+            and not torch.is_autocast_enabled("cpu")
+            and cpu_has_amx_support()
+        )
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        residual: torch.Tensor | None = None,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        if residual is not None:
+            if (
+                # fused_add_layernorm_cpu mutates residual in-place without a
+                # Tensor(a!) schema annotation, so skip it under torch.compile.
+                not torch.compiler.is_compiling()
+                and self.can_use_cpu_kernel(hidden_states)
+                and residual.device == hidden_states.device
+                and residual.dtype == hidden_states.dtype
+                and residual.shape == hidden_states.shape
+                and residual.is_contiguous()
+                and hasattr(torch.ops.sgl_kernel, "fused_add_layernorm_cpu")
+            ):
+                normalized = torch.ops.sgl_kernel.fused_add_layernorm_cpu(
+                    hidden_states, residual, self.weight, self.bias, self.eps
+                )
+                return normalized, residual
+            else:
+                residual = residual + hidden_states
+                return self.forward(residual), residual
+        elif self.can_use_cpu_kernel(hidden_states) and hasattr(
+            torch.ops.sgl_kernel, "layernorm_cpu"
+        ):
+            return torch.ops.sgl_kernel.layernorm_cpu(
+                hidden_states, self.weight, self.bias, self.eps
+            )
+        else:
+            return super().forward(hidden_states)
+
+
+class WhisperDecoderLayerNorm(WhisperLayerNorm):
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        residual: torch.Tensor | None = None,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        if residual is not None:
+            return super().forward(hidden_states, residual)
+        elif (
             not torch.compiler.is_compiling()
             and flashinfer_layer_norm is not None
             and os.environ.get("FLASHINFER_USE_CUDA_NORM") != "1"
@@ -140,10 +228,20 @@ def whisper_encoder_attention(
     query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, backend: str
 ) -> torch.Tensor:
     """Non-causal attention over [batch, frames, heads, head_dim] encoder states."""
-    if backend not in ("auto", "sdpa", "fa4"):
+    if backend not in ("auto", "sdpa", "fa4", "intel_amx"):
         raise ValueError(f"Unknown Whisper encoder attention backend: {backend}")
     else:
         pass
+    can_use_amx = (
+        backend in ("auto", "intel_amx")
+        and query.device.type == "cpu"
+        and query.dtype in (torch.float16, torch.bfloat16)
+        and query.shape[-1] % 2 == 0
+        and query.shape[0] > 0
+        and query.shape[1] > 0
+        and cpu_has_amx_support()
+        and hasattr(torch.ops.sgl_kernel, "flash_attn_varlen_func")
+    )
     can_use_fa4 = (
         flash_attn_func is not None
         and query.device.type == "cuda"
@@ -151,7 +249,29 @@ def whisper_encoder_attention(
         and query.shape[-1] == 64
         and torch.cuda.get_device_capability(query.device)[0] >= 9
     )
-    if backend == "fa4" and not can_use_fa4:
+    if backend == "intel_amx" and not can_use_amx:
+        raise RuntimeError(
+            "Intel AMX requires the SGLang CPU kernel and eligible CPU inputs"
+        )
+    elif can_use_amx:
+        batch_size, sequence_length, num_heads, head_dim = query.shape
+        cumulative_sequence_lengths = torch.arange(
+            0, (batch_size + 1) * sequence_length, sequence_length, dtype=torch.int32
+        )
+        attention_output = torch.ops.sgl_kernel.flash_attn_varlen_func(
+            query.reshape(-1, num_heads, head_dim),
+            key.reshape(-1, num_heads, head_dim),
+            value.reshape(-1, num_heads, head_dim),
+            cumulative_sequence_lengths,
+            cumulative_sequence_lengths,
+            sequence_length,
+            sequence_length,
+            False,
+        )
+        return attention_output.reshape(
+            batch_size, sequence_length, num_heads, head_dim
+        ).contiguous()
+    elif backend == "fa4" and not can_use_fa4:
         raise RuntimeError("FA4 requires an installed backend and eligible CUDA inputs")
     elif backend != "sdpa" and can_use_fa4:
         attention_output = flash_attn_func(query, key, value, causal=False)
@@ -209,35 +329,40 @@ class WhisperEncoderLayer(nn.Module):
     def __init__(self, config: WhisperConfig) -> None:
         super().__init__()
         self.self_attn = WhisperEncoderAttention(config)
-        self.self_attn_layer_norm = nn.LayerNorm(config.d_model)
+        self.self_attn_layer_norm = WhisperLayerNorm(config.d_model)
         self.fc1 = whisper_linear(config.d_model, config.encoder_ffn_dim)
         self.fc2 = whisper_linear(config.encoder_ffn_dim, config.d_model)
-        self.final_layer_norm = nn.LayerNorm(config.d_model)
+        self.final_layer_norm = WhisperLayerNorm(config.d_model)
         self.activation_fn = ACT2FN[config.activation_function]
 
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        residual = hidden_states
-        hidden_states = self.self_attn_layer_norm(hidden_states)
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        residual: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if residual is None:
+            residual = hidden_states
+            hidden_states = self.self_attn_layer_norm(hidden_states)
+        else:
+            hidden_states, residual = self.self_attn_layer_norm(hidden_states, residual)
         hidden_states = self.self_attn(hidden_states)
-        hidden_states = residual + hidden_states
 
-        residual = hidden_states
-        hidden_states = self.final_layer_norm(hidden_states)
+        hidden_states, residual = self.final_layer_norm(hidden_states, residual)
         hidden_states = self.fc2(self.activation_fn(self.fc1(hidden_states)))
-        return residual + hidden_states
+        return hidden_states, residual
 
 
 class WhisperEncoder(nn.Module):
     def __init__(self, config: WhisperConfig) -> None:
         super().__init__()
         self.config = config
-        self.conv1 = nn.Conv1d(
+        self.conv1 = Conv1dLayer(
             config.num_mel_bins,
             config.d_model,
             kernel_size=3,
             padding=1,
         )
-        self.conv2 = nn.Conv1d(
+        self.conv2 = Conv1dLayer(
             config.d_model,
             config.d_model,
             kernel_size=3,
@@ -248,7 +373,7 @@ class WhisperEncoder(nn.Module):
         self.layers = nn.ModuleList(
             [WhisperEncoderLayer(config) for _ in range(config.encoder_layers)]
         )
-        self.layer_norm = nn.LayerNorm(config.d_model)
+        self.layer_norm = WhisperLayerNorm(config.d_model)
 
     def forward(self, input_features: torch.Tensor) -> torch.Tensor:
         # Note:(Chenchen Hong) move input_features to the conv weight's device
@@ -257,18 +382,32 @@ class WhisperEncoder(nn.Module):
             device=self.conv1.weight.device, dtype=self.conv1.weight.dtype
         )
         hidden_states = F.gelu(self.conv1(hidden_states))
-        hidden_states = F.gelu(self.conv2(hidden_states))
-        # note (ericligit05): elementwise ops keep their first input's strides, so a
-        # permuted view here would leave every residual add and LayerNorm input of all
-        # encoder layers in the conv's [B, C, T] layout.
-        hidden_states = hidden_states.permute(0, 2, 1).contiguous()
+        if (
+            use_intel_amx_backend(self.conv2)
+            and hidden_states.device.type == "cpu"
+            and hasattr(self.conv2, "forward_cpu_nhwc")
+        ):
+            hidden_states = F.gelu(
+                self.conv2.forward_cpu_nhwc(hidden_states.contiguous())
+            )
+        else:
+            hidden_states = F.gelu(self.conv2(hidden_states))
+            # note (ericligit05): elementwise ops keep their first input's strides, so a
+            # permuted view here would leave every residual add and LayerNorm input of all
+            # encoder layers in the conv's [B, C, T] layout.
+            hidden_states = hidden_states.permute(0, 2, 1).contiguous()
 
         embed_pos = self.embed_positions.weight[: hidden_states.shape[1]]
         hidden_states = hidden_states + embed_pos.to(hidden_states.device)
 
+        residual: torch.Tensor | None = None
         for layer in self.layers:
-            hidden_states = layer(hidden_states)
-        return self.layer_norm(hidden_states)
+            hidden_states, residual = layer(hidden_states, residual)
+        if residual is not None:
+            hidden_states, _ = self.layer_norm(hidden_states, residual)
+            return hidden_states
+        else:
+            return self.layer_norm(hidden_states)
 
 
 class WhisperSGLangSelfAttention(nn.Module):
@@ -405,21 +544,21 @@ class WhisperDecoderLayer(nn.Module):
         self,
         hidden_states: torch.Tensor,
         forward_batch: ForwardBatch,
-    ) -> torch.Tensor:
-        residual = hidden_states
-        hidden_states = self.self_attn_layer_norm(hidden_states)
+        residual: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if residual is None:
+            residual = hidden_states
+            hidden_states = self.self_attn_layer_norm(hidden_states)
+        else:
+            hidden_states, residual = self.self_attn_layer_norm(hidden_states, residual)
         hidden_states = self.self_attn(hidden_states, forward_batch)
-        hidden_states = residual + hidden_states
 
-        residual = hidden_states
-        hidden_states = self.encoder_attn_layer_norm(hidden_states)
+        hidden_states, residual = self.encoder_attn_layer_norm(hidden_states, residual)
         hidden_states = self.encoder_attn(hidden_states, forward_batch)
-        hidden_states = residual + hidden_states
 
-        residual = hidden_states
-        hidden_states = self.final_layer_norm(hidden_states)
+        hidden_states, residual = self.final_layer_norm(hidden_states, residual)
         hidden_states = self.fc2(self.activation_fn(self.fc1(hidden_states)))
-        return residual + hidden_states
+        return hidden_states, residual
 
 
 class WhisperDecoder(nn.Module):
@@ -454,9 +593,14 @@ class WhisperDecoder(nn.Module):
             if input_embeds is None
             else input_embeds
         )
+        residual: torch.Tensor | None = None
         for layer in self.layers:
-            hidden_states = layer(hidden_states, forward_batch)
-        return self.layer_norm(hidden_states)
+            hidden_states, residual = layer(hidden_states, forward_batch, residual)
+        if residual is not None:
+            hidden_states, _ = self.layer_norm(hidden_states, residual)
+            return hidden_states
+        else:
+            return self.layer_norm(hidden_states)
 
     def embed_input_ids(
         self,
@@ -757,7 +901,7 @@ class WhisperForConditionalGeneration(nn.Module):
                     rows.prompt_keys,
                     self.start_of_transcript.score(
                         hidden_states.index_select(0, hidden_rows),
-                        self.lm_head.weight,
+                        self.proj_out.weight,
                     ),
                 )
             else:
@@ -767,6 +911,24 @@ class WhisperForConditionalGeneration(nn.Module):
         return self.logits_processor(
             input_ids, hidden_states, self.lm_head, forward_batch
         )
+
+    def pack_amx_lm_head(self) -> None:
+        """Build a pre-packed AMX LM head on CPU while keeping embed_tokens unpacked."""
+        embedding_weight = self.proj_out.weight
+        if (
+            current_platform.is_cpu()
+            and embedding_weight.device.type == "cpu"
+            and embedding_weight.dtype in (torch.float16, torch.bfloat16)
+            and cpu_has_amx_support()
+            and hasattr(torch.ops.sgl_kernel, "weight_packed_linear")
+        ):
+            packed_lm_head = WhisperAMXLMHead(embedding_weight)
+            if use_intel_amx_backend(packed_lm_head):
+                self.lm_head = packed_lm_head
+            else:
+                pass
+        else:
+            pass
 
     def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
         params_dict = dict(self.named_parameters(remove_duplicate=False))
@@ -808,6 +970,7 @@ class WhisperForConditionalGeneration(nn.Module):
             weight_loader = getattr(param, "weight_loader", default_weight_loader)
             weight_loader(param, loaded_weight)
         self.model.pack_amx_weights()
+        self.pack_amx_lm_head()
 
 
 def whisper_linear(input_features: int, output_features: int) -> nn.Linear:

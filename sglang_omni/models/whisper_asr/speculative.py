@@ -173,6 +173,7 @@ class WhisperVerifyInput(DFlashVerifyInput):
     """
 
     kv_start_idx: torch.Tensor | None = None
+    tree_topk: int = 1
 
     def generate_attn_arg_prefill(
         self,
@@ -607,10 +608,12 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
 
     def init_attention_backends(self) -> None:
         super().init_attention_backends()
-        wrap_call_begin_forward(
-            self.target_worker.model_runner.attn_backend.indices_updater_prefill
-        )
-        wrap_call_begin_forward(self.draft_runner.attn_backend.indices_updater_prefill)
+        for runner in (self.target_worker.model_runner, self.draft_runner):
+            updater = getattr(runner.attn_backend, "indices_updater_prefill", None)
+            if updater is not None:
+                wrap_call_begin_forward(updater)
+            else:
+                pass
 
     def alloc_memory_pool(
         self,
@@ -636,7 +639,8 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
         self.draft_worker.init_cuda_graphs()
         # note (Haoling Pu): the draft graphs follow the draft's decode graphs, so disable_cuda_graph turns them off too, and their attention reads the KV cache without scales, so it needs the model's dtype there.
         if (
-            self.speculative_num_steps > 1
+            getattr(self, "device", "cuda") != "cpu"
+            and self.speculative_num_steps > 1
             and self.draft_runner.decode_cuda_graph_runner is not None
             and self.draft_runner.kv_cache_dtype == self.draft_runner.dtype
         ):
