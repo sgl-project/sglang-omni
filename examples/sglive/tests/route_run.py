@@ -202,6 +202,20 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "ignore",
             {},
         ),
+        RouteCase(
+            (),
+            "Active window: Safari",
+            "Open Calculator and calculate 25 times 17.",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Active window: Untitled - TextEdit",
+            "Press Enter.",
+            "press_key",
+            {"key": "Enter"},
+        ),
     ],
     "windows": [
         RouteCase(
@@ -274,6 +288,20 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "ignore",
             {},
         ),
+        RouteCase(
+            (),
+            "Active window: Untitled - Notepad",
+            "Launch Paint.",
+            "open_app",
+            {"name": "mspaint"},
+        ),
+        RouteCase(
+            ('User: "type hello"', "  you: type_text hello"),
+            "Active window: Untitled - Notepad",
+            "Delete the sentence I just typed.",
+            "look",
+            {},
+        ),
     ],
     "browser": [
         RouteCase(
@@ -331,6 +359,27 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "Sounds good, thank you.",
             "ignore",
             {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Mail (active)  [2] 2048  [3] Calendar",
+            "玩一会儿 2048",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Mail  [2] 2048 (active)",
+            "Play 2048 for a while.",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Mail (active)  [2] Calendar",
+            "把日历那个标签页切到前台",
+            "switch_tab",
+            {"index": 2},
         ),
     ],
 }
