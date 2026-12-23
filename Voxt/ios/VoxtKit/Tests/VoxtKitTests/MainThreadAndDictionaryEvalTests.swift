@@ -236,7 +236,7 @@ import AppKit
         }
         #expect(summary.total == 4 && summary.succeeded == 4 && summary.failed == 0)
         #expect(model.unsent.isEmpty && model.history.count == 4)
-        // One after another they take at least 4 s; four at once about 1 s, and 2.5 s on a slow CI Mac.
+        // One after another they take at least 4 s; two at once, the limit of the app, 2 s and up to 2.6 s on a slow CI Mac.
         #expect(elapsed < .seconds(4), "Expected parallel batch < 4 s, took \(elapsed)")
     }
 
