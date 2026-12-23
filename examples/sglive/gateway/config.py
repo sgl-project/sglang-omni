@@ -185,6 +185,16 @@ class Settings(BaseModel):
         else:
             return self
 
+    @model_validator(mode="after")
+    def validate_browser_profile(self) -> Settings:
+        # A script sends no Origin, so any machine that reaches the port could act with the saved sign-ins.
+        if self.browser_profile and self.host.lower() not in LOOPBACK_HOSTS:
+            raise ValueError(
+                "--browser-profile requires a loopback --host (127.0.0.1, localhost or ::1)"
+            )
+        else:
+            return self
+
     @property
     def native_client_url(self) -> str:
         host = WILDCARD_TO_LOOPBACK.get(self.host, self.host)

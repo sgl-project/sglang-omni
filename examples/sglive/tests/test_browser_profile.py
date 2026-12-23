@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from gateway import server
+from playwright.async_api import async_playwright
 
 
 class SignInHandler(BaseHTTPRequestHandler):
@@ -57,3 +58,24 @@ def test_a_sign_in_outlives_the_gateway_only_with_a_profile(
     first = asyncio.run(titles_of_a_session())
     assert (first[0], len(first)) == ("new", 2)
     assert asyncio.run(titles_of_a_session()) == [second_visit, "signed in"]
+
+
+def test_a_sign_in_of_the_full_browser_is_kept_without_a_window(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, site: str
+) -> None:
+    """--headed opens the full Chromium, whose cookies Playwright's headless shell does not find on macOS."""
+
+    async def sign_in() -> str:
+        async with async_playwright() as playwright:
+            context = await playwright.chromium.launch_persistent_context(
+                str(tmp_path), channel="chromium"
+            )
+            await context.pages[0].goto(site)
+            title = await context.pages[0].title()
+            await context.close()
+            return title
+
+    monkeypatch.setattr(server, "START_URL", site)
+    monkeypatch.setattr(server, "BROWSER_PROFILE", str(tmp_path))
+    assert asyncio.run(sign_in()) == "new"
+    assert asyncio.run(titles_of_a_session()) == ["signed in"]

@@ -1639,8 +1639,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         [f"--remote-debugging-port={settings.cdp_port}"] if settings.cdp_port else []
     )
     if BROWSER_PROFILE:
+        # Playwright's headless shell does not find the sign-ins that --headed saved on macOS, so both use the full browser.
         context = await playwright.chromium.launch_persistent_context(
-            BROWSER_PROFILE, headless=not HEADED, args=debug, viewport=VIEWPORT
+            BROWSER_PROFILE,
+            channel="chromium",
+            headless=not HEADED,
+            args=debug,
+            viewport=VIEWPORT,
         )
     else:
         browser = await playwright.chromium.launch(headless=not HEADED, args=debug)

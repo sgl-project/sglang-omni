@@ -301,6 +301,29 @@ def test_native_client_accepts_desktop_loopback_hosts_and_off_front(
     assert NativeDesktopClient(loaded.native_client_url).url == loaded.native_client_url
 
 
+@pytest.mark.parametrize(
+    ("host", "is_allowed"),
+    [
+        ("127.0.0.1", True),
+        ("LOCALHOST", True),
+        ("::1", True),
+        ("0.0.0.0", False),
+        ("::", False),
+        ("192.168.1.5", False),
+    ],
+)
+def test_a_browser_profile_is_only_served_to_this_machine(
+    capsys: pytest.CaptureFixture[str], host: str, is_allowed: bool
+) -> None:
+    arguments = ["--browser-profile", "profile", "--host", host]
+    if is_allowed:
+        assert config.from_command_line(arguments).browser_profile == "profile"
+    else:
+        with pytest.raises(SystemExit):
+            config.from_command_line(arguments)
+        assert "--browser-profile requires a loopback --host" in capsys.readouterr().err
+
+
 def test_non_native_modes_keep_accepting_remote_host_and_front_ws() -> None:
     front = "ws://127.0.0.1:28900/v1/realtime"
     browser = config.from_command_line(["--host", "192.168.1.5", "--front-ws", front])
