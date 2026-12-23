@@ -149,7 +149,7 @@ class ModelCalls:
                 "content": [
                     {
                         "type": "text",
-                        "text": f"<observation>\n{await self.tabs.describe()}\n",
+                        "text": f"<observation>\n{await self.tabs.describe_for_executor()}\n",
                     },
                     {"type": "image_url", "image_url": {"url": image}},
                     {"type": "text", "text": "\n</observation>"},
@@ -433,7 +433,7 @@ class ModelCalls:
                 "in the same reply as the action that leaves it again\n"
             )
         return (
-            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor()}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(history[-12:]) or "none")
         )

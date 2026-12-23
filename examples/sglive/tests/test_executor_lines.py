@@ -2068,6 +2068,7 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     original = Mock(size=(1280, 800), image_size=(1280, 800))
     other = Mock(size=(1280, 800), image_size=(1280, 800))
     page.foreground.return_value = original
+    page.apps_on_other_screens.return_value = []
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()
     page.screenshot = AsyncMock(return_value=b"same")
@@ -2106,6 +2107,7 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     built, prompts = [], []
     page = Mock()
     page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
+    page.apps_on_other_screens.return_value = []
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()
     page.screenshot = AsyncMock(return_value=b"same")

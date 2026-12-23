@@ -858,6 +858,8 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
         async def describe(self) -> str:
             return "1. Example"
 
+        describe_for_executor = describe
+
     async def noop(*args, **kwargs) -> None:
         return None
 
