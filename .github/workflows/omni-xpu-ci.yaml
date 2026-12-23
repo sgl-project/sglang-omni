@@ -111,6 +111,7 @@ jobs:
               - 'tests/unit_test/arkasr/**'
               - 'tests/unit_test/whisper_asr/**'
               - 'tests/unit_test/qwen3_tts/**'
+              - 'tests/unit_test/fixtures/qwen3_tts_codec.py'
               - 'tests/unit_test/cohere_asr_v2/**'
               - 'tests/unit_test/flashhead/test_flashhead_model.py'
               - 'tests/unit_test/liveact/test_liveact_fp8_kernels.py'
