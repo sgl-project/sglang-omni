@@ -290,6 +290,15 @@ func (a *app) openMeetingSpeechModels() {
 	a.navigate(modelsPath)
 }
 
+// openMeetingDictionary opens the Dictionary page from the meeting card's
+// More menu (the main window may be hidden) or from a meeting's page.
+func (a *app) openMeetingDictionary() {
+	a.meetOvUI.menu = meetingMenuNone
+	a.syncMeetingOverlay()
+	a.showMainWindow()
+	a.navigate("/dictionary")
+}
+
 func (a *app) openMeetingLanguageModels() {
 	a.navigate(remotePath)
 }

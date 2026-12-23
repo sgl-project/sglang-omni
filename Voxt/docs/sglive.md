@@ -69,7 +69,7 @@ The client refuses a request while a confirmation is open. The gateway would rea
 | `dictation` | Dictation mode went on or off. In this mode a text has no `task` event. | Yes | `dictation.txt` |
 | `frame` | A picture of the screen, five times a second. | No | The client drops it. |
 
-The client ignores the `speech_started`, `speech_stopped`, and `front_*` events. They belong to audio that it does not send.
+The client ignores the `speech_started`, `speech_stopped`, and `front_*` events. They belong to audio that it does not send. It also ignores `session_state`, `action_started`, and `action_feedback`, which the page uses to draw the pointer.
 
 ## Gaps in the protocol
 
@@ -81,9 +81,8 @@ The prototype works around these gaps or cannot handle them. They are input for 
 4. **A request can disappear.** A sound at the microphone cancels a typed request that is still being routed, and no event says so.
 5. **A new connection learns nothing.** The gateway sends no protocol version, running task, or open confirmation, so a client cannot recover after it reconnects. On the desktop, the gateway stops the task and drops the open confirmation when the client leaves. **Try again** therefore sends the request again, with the instruction to do only what is left, and the gateway asks for a new approval.
 6. **The client cannot say that the user is speaking.** The gateway pauses its actions for speech that it hears itself. When Voxt recognises the speech, the gateway hears about it only after the sentence ends.
-7. **Browser mode ignores the id of a confirmation.** A late answer can approve a different action. https://github.com/sgl-project/sglang-omni/pull/5431 checks the id. The client already sends it.
-8. **Frames cannot be turned off.** Each one is a base64 JPEG inside a JSON message, so a client needs a large read limit (`readLimit`).
-9. **An `error` has only a text.** It has no code, so the app cannot translate it or decide whether to retry.
+7. **Frames cannot be turned off.** Each one is a base64 JPEG inside a JSON message, so a client needs a large read limit (`readLimit`).
+8. **An `error` has only a text.** It has no code, so the app cannot translate it or decide whether to retry.
 
 ## Record the sessions again
 

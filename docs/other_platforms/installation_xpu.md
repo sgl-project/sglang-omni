@@ -676,6 +676,18 @@ AuK uses 32 sampling steps by default; AuK-Flash uses its fixed four-step recipe
 
 **Expected result:** Play `out.wav` to hear a 24 kHz recording of the input text.
 
+**Serial offload**
+
+`--stage-offload-components conditioning,dit,vae` keeps one AuK component on the card at a time. It needs `torch_memory_saver` built for XPU, as described for MiniMax Music 3 below:
+
+```bash
+ZE_AFFINITY_MASK=0 sgl-omni serve --model-path tencent/AuK --port 8000 \
+  --stage-offload-components conditioning,dit,vae \
+  --conditioning.factory.serial_offload_cache_dir /path/on/local/disk
+```
+
+On an Arc Pro B60, peak device memory falls from about 21 GiB to 16 GiB, and the DiT and VAE phases use under 5 GiB. Each request spends about 2.2 s bringing components back (1.4 s for the 13.9 GiB text encoder), so a 3-second clip takes about 3.4 s instead of 1.1 s. The audio is byte-identical to the resident server. The DiT step graph stays off under offload on XPU, for the same driver reason as MiniMax Music 3's AR graph.
+
 ### Fun-CosyVoice3 (text-to-speech, single XPU)
 
 Fun-CosyVoice3 needs the `[fun-cosyvoice3]` extra and the CosyVoice sources. Install the
@@ -1560,6 +1572,25 @@ curl -X POST http://localhost:8000/v1/audio/speech \
 
 **Expected result:** Play `rock_1.wav` to hear the generated music.
 
+**One XPU with serial offload**
+
+The AR backbone (17.2 GiB) and DIT/DAV (9.4 GiB) do not fit on one 24 GB card together. `--stage-offload-components ar,dit` keeps one of them on the card and swaps the other through host memory. It needs `torch_memory_saver` built for XPU; the Docker image ships it, and an existing environment builds it with `icpx` on `PATH`:
+
+```bash
+TMS_PLATFORM=xpu pip install --no-build-isolation --no-deps \
+  git+https://github.com/fzyzcjy/torch_memory_saver.git@v0.0.10
+ZE_AFFINITY_MASK=0 sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 --port 8000 \
+  --stage-offload-components ar,dit \
+  --minimax_music3_ar.engine.kv_cache_bytes 1073741824 \
+  --minimax_music3_ar.factory.serial_offload_cache_dir /path/on/local/disk
+```
+
+- Keep the KV budget at 1 GiB. A 750-frame request needs about 200 MB, and a 4 GiB budget leaves no device memory for the driver once AR is back, so requests fail with `UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY`.
+- The first launch writes a 27 GB runtime weight cache to the cache directory; later launches reuse it.
+- AR decodes eagerly under offload on XPU: the Level Zero driver faults replaying a graph whose weights were swapped out and back.
+- Each request brings DIT/DAV back in about 1.5 s and AR in about 2.7 s on an Arc Pro B60.
+- With deterministic inference on (the default), DIT/DAV shares the AR's process and SGLang's batch-invariant matmuls, which run about 7x slower on XPU. A 100-frame request takes about 128 s on one card against about 90 s on two. With `--minimax_music3_ar.engine.enable_deterministic_inference false` it takes about 20 s on one card against about 17 s on two, at the cost of batch invariance.
+
 ### YuE2 (text-to-music, single XPU)
 
 The AR stage runs the bf16 transformer on the SGLang engine with decode graphs, which capture on XPU and stay on by default, as on CUDA. Cross-process weight sharing reduces a tensor to an IPC handle only on CUDA, so here the acoustic stage loads its own copy of the AR weights instead: both stages together hold about 21 GB of a 24 GB card, so give the model an otherwise-idle card, move the acoustic stage to a second one with `--yue2_acoustic.gpu 1`, or shrink the 65,536-token KV cache with `--yue2_ar.engine.max_total_tokens`. The acoustic stage's `fused_kernels` option needs sgl-kernel's CUDA kernels and stays off; `fuse_projections` works.
@@ -1638,7 +1669,7 @@ curl -s -X POST http://localhost:8000/v1/chat/completions \
 ```
 **Expected result:** Check `choices[0].message.content` for a text reply to the chat request.
 
-Speech needs a voice preset, and the published checkpoint ships no `talker/data`. Register a short
+The published checkpoint ships no `talker/data`, so speech uses SGLang-Omni's bundled `DB30` preset by default. To use your own voice instead, register a short
 reference recording and its transcript in the downloaded checkpoint, then select it with
 `--talker.factory.voice`; the talker takes a second card:
 **Launch**

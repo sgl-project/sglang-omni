@@ -14,8 +14,11 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
@@ -38,6 +41,42 @@ const MaxBytes = 25 << 20
 
 // maxPrompt bounds the prompt: Whisper reads its last 224 tokens only.
 const maxPrompt = 800
+
+// The hotword contract of docs/asr-protocol-proposal.md, for
+// MOSS-Transcribe-Diarize on a hosted or self-hosted server: the terms go
+// in "keyterms", at most keytermsMax of at most keytermMaxRunes characters,
+// and the server appends them to the model's instruction.
+const (
+	keytermsMax     = 20
+	keytermMaxRunes = 30
+	hostedMoss      = "api.mosi.cn" // takes keyterms, reports no applied_keyterms
+	// mossInstruction is the model's own instruction (omni's
+	// mossDiarizePrompt): a prompt replaces it, so one with hotwords repeats it.
+	mossInstruction = "Transcribe the audio into text. Start each segment with the start timestamp and speaker label ([S01], [S02], [S03], ...), write the corresponding spoken content, and end each segment with the ending timestamp to clearly mark the segment range."
+)
+
+// noKeyterms holds the endpoints whose answer to a request with keyterms
+// carried no applied_keyterms: a self-hosted server older than the
+// contract, which ignores the field. Until the app quits they get the
+// hotwords in the prompt.
+var noKeyterms sync.Map
+
+// Keyterms are the hints a MOSS server takes: the first keytermsMax, a
+// longer term or one with the model's markup ("<|") left out (the server
+// answers 400 for it).
+func Keyterms(hints []string) []string {
+	var out []string
+	for _, h := range hints {
+		h = strings.TrimSpace(h)
+		if h == "" || utf8.RuneCountInString(h) > keytermMaxRunes || strings.Contains(h, "<|") || strings.ContainsAny(h, "\r\n") {
+			continue
+		}
+		if out = append(out, h); len(out) == keytermsMax {
+			break
+		}
+	}
+	return out
+}
 
 // Client is a configured transcriber. Goroutine-safe.
 type Client struct {
@@ -126,14 +165,14 @@ func (c *Client) transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 	if len(audio) > MaxBytes {
 		return asr.Result{}, asr.Errorf(ID, asr.KindAudio, "the recording is %d MB, over the 25 MB limit", len(audio)>>20)
 	}
-	body, ctype, err := c.form(audio, name, req)
+	body, ctype, keyterms, err := c.form(audio, name, req)
 	if err != nil {
 		return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: "multipart", Err: err}
 	}
 	start := time.Now()
 	var res asr.Result
 	for attempt := 1; ; attempt++ {
-		res, err = c.post(ctx, body, ctype)
+		res, err = c.post(ctx, body, ctype, keyterms)
 		e, _ := err.(*asr.Error)
 		if err == nil || attempt >= 2 || e == nil || !e.Retryable || ctx.Err() != nil {
 			break
@@ -149,8 +188,11 @@ func (c *Client) transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 }
 
 // form builds the multipart body: file, model, response_format, then
-// language and prompt when there are any.
-func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, string, error) {
+// language and prompt when there are any. A diarizing model takes no
+// prompt (it would replace its instruction); MOSS takes the hints as
+// keyterms (true: the body has them), or, from a server that ignores
+// them, in a prompt after its instruction.
+func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, string, bool, error) {
 	var b bytes.Buffer
 	b.Grow(len(audio) + 1024)
 	w := multipart.NewWriter(&b)
@@ -159,7 +201,7 @@ func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, s
 	h.Set("Content-Type", mimeType(name))
 	fw, err := w.CreatePart(h)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	fw.Write(audio)
 	fields := [][2]string{{"model", c.model}}
@@ -169,21 +211,34 @@ func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, s
 	if lang := isoLanguage(req.Lang); lang != "" && !c.Basic {
 		fields = append(fields, [2]string{"language", lang})
 	}
-	if p := Prompt(req.Prompt, req.Hints); p != "" && !strings.Contains(c.model, "diarize") {
-		fields = append(fields, [2]string{"prompt", p})
+	keyterms := false
+	model := strings.ToLower(c.model) // "OpenMOSS-Team/MOSS-Transcribe-Diarize" on a self-hosted server
+	if !strings.Contains(model, "diarize") {
+		if p := Prompt(req.Prompt, req.Hints); p != "" {
+			fields = append(fields, [2]string{"prompt", p})
+		}
+	} else if terms := Keyterms(req.Hints); len(terms) > 0 && strings.Contains(model, "moss") {
+		if _, old := noKeyterms.Load(c.endpoint); old {
+			fields = append(fields, [2]string{"prompt", mossInstruction + " Hotwords: " + strings.Join(terms, ", ")})
+		} else {
+			list, _ := json.Marshal(terms)
+			fields = append(fields, [2]string{"keyterms", string(list)})
+			keyterms = true
+		}
 	}
 	for _, f := range fields {
 		if err := w.WriteField(f[0], f[1]); err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 	}
 	if err := w.Close(); err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
-	return b.Bytes(), w.FormDataContentType(), nil
+	return b.Bytes(), w.FormDataContentType(), keyterms, nil
 }
 
-func (c *Client) post(ctx context.Context, body []byte, ctype string) (asr.Result, error) {
+// post sends the request; keyterms says the body carries them.
+func (c *Client) post(ctx context.Context, body []byte, ctype string, keyterms bool) (asr.Result, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 120*time.Second)
@@ -217,6 +272,11 @@ func (c *Client) post(ctx context.Context, body []byte, ctype string) (asr.Resul
 			return asr.Result{}, nil // silence: nothing was said (StepFun's 400 "no speech found")
 		}
 		return asr.Result{}, asr.HTTPError(ID, resp.StatusCode, code, msg)
+	}
+	// shortcut: this request went without hotwords; resend it with the
+	// prompt if one lost request per endpoint and run turns out to matter.
+	if u, err := url.Parse(c.endpoint); keyterms && !bytes.Contains(raw, []byte(`"applied_keyterms"`)) && err == nil && u.Hostname() != hostedMoss {
+		noKeyterms.Store(c.endpoint, true)
 	}
 	return parse(raw)
 }
