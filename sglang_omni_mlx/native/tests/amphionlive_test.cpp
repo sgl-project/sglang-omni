@@ -17,6 +17,7 @@
 #include "common/audio.h"
 #include "mlx/backend/metal/metal.h"
 #include "mlx/mlx.h"
+#include "qwen3_tts/qwen3_tts_model.h"
 
 namespace {
 
@@ -608,6 +609,92 @@ void TestFusedMetalKernelsParity() {
   std::cout << "[PASS] TestFusedMetalKernelsParity\n";
 }
 
+void TestQwen3TtsStreamingParity(const std::filesystem::path &tts_dir) {
+  namespace mx = mlx::core;
+  qwen3_tts::Qwen3TtsModel model(tts_dir);
+  std::atomic<bool> cancel{false};
+  qwen3_tts::SamplingConfig sc;
+  sc.talker = {0.0f, 0, 1.0f};
+  sc.code_predictor = {0.0f, 0, 1.0f};
+  sc.repetition_penalty = 1.05f;
+  sc.seed = 42;
+
+  auto batch_prompt = model.BuildPrompt("The capital of France is Paris.",
+                                        "serena", "english", "");
+  batch_prompt.text_up_front = false;
+  std::vector<mx::array> batch_codes;
+  model.Generate(batch_prompt, sc, 40, cancel,
+                 [&](const mx::array &c) { batch_codes.push_back(c); });
+
+  const auto stream_prompt =
+      model.BuildStreamingPrompt("serena", "english", "");
+  const auto prefix = model.PrepareStreamingPrefix(stream_prompt);
+  const std::vector<std::string> deltas = {"The", " capital", " of", " France",
+                                           " is", " Paris",   "."};
+  std::vector<int> ids;
+  for (const auto &d : deltas) {
+    const auto d_ids = model.EncodeTextDelta(d);
+    ids.insert(ids.end(), d_ids.begin(), d_ids.end());
+  }
+  size_t pos = 0;
+  std::vector<mx::array> stream_codes;
+  model.GenerateStreaming(
+      stream_prompt, sc, 40, cancel,
+      [&]() -> qwen3_tts::StreamingTextToken {
+        if (pos < ids.size()) {
+          return {qwen3_tts::StreamingTextToken::Kind::kToken, ids[pos++]};
+        }
+        return {qwen3_tts::StreamingTextToken::Kind::kEndOfText, 0};
+      },
+      [&](const mx::array &c) { stream_codes.push_back(c); }, nullptr, &prefix);
+
+  Expect(!batch_codes.empty() && !stream_codes.empty(),
+         "GenerateStreaming produced no frames");
+  const int count_diff = std::abs(static_cast<int>(batch_codes.size()) -
+                                  static_cast<int>(stream_codes.size()));
+  Expect(count_diff <= 4, "GenerateStreaming frame count diverged from batch");
+  int c0_prefix_matches = 0;
+  const size_t prefix_n = std::min<size_t>(
+      ids.size(), std::min(batch_codes.size(), stream_codes.size()));
+  for (size_t i = 0; i < prefix_n; ++i) {
+    mx::eval({batch_codes[i], stream_codes[i]});
+    if (batch_codes[i].data<int32_t>()[0] ==
+        stream_codes[i].data<int32_t>()[0]) {
+      ++c0_prefix_matches;
+    }
+  }
+  std::cout << "[TTS STREAM] batch=" << batch_codes.size()
+            << " stream=" << stream_codes.size()
+            << " text_prefix_c0_match=" << c0_prefix_matches << "/" << prefix_n
+            << "\n";
+  Expect(c0_prefix_matches == static_cast<int>(prefix_n),
+         "GenerateStreaming text-conditioned codebook-0 mismatch");
+
+  const mx::array ref_arr =
+      model.speech_decoder().Decode(mx::stack(batch_codes, 0));
+  mx::eval(ref_arr);
+  const std::vector<float> ref(ref_arr.data<float>(),
+                               ref_arr.data<float>() + ref_arr.size());
+  auto dec_state = model.speech_decoder().NewStreamState();
+  std::vector<float> got;
+  for (const auto &c : batch_codes) {
+    const mx::array a =
+        model.speech_decoder().DecodeStep(mx::reshape(c, {1, -1}), dec_state);
+    got.insert(got.end(), a.data<float>(), a.data<float>() + a.size());
+  }
+  double sig = 0.0, err = 0.0;
+  for (size_t i = 0; i < std::min(ref.size(), got.size()); ++i) {
+    sig += static_cast<double>(ref[i]) * ref[i];
+    const double d = static_cast<double>(ref[i]) - got[i];
+    err += d * d;
+  }
+  const double snr_db = 10.0 * std::log10((sig + 1e-12) / (err + 1e-12));
+  std::cout << "[VOCODER STATEFUL] frames=" << batch_codes.size()
+            << " SNR=" << snr_db << " dB\n";
+  Expect(snr_db > 45.0, "Stateful SpeechDecoder::DecodeStep SNR too low");
+  std::cout << "[PASS] TestQwen3TtsStreamingParity\n";
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -622,6 +709,7 @@ int main(int argc, char **argv) {
   std::filesystem::path encoder_dir;
   std::filesystem::path vad_dir;
   std::filesystem::path wav_path;
+  std::filesystem::path talker_dir;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--model-path" && i + 1 < argc) {
@@ -632,6 +720,8 @@ int main(int argc, char **argv) {
       vad_dir = argv[++i];
     } else if (arg == "--wav" && i + 1 < argc) {
       wav_path = argv[++i];
+    } else if (arg == "--talker-model-path" && i + 1 < argc) {
+      talker_dir = argv[++i];
     }
   }
   if (!encoder_dir.empty() && !wav_path.empty()) {
@@ -639,6 +729,9 @@ int main(int argc, char **argv) {
   }
   if (!model_dir.empty() && !encoder_dir.empty()) {
     TestDuplexHeadsCacheParity(model_dir, encoder_dir);
+  }
+  if (!talker_dir.empty()) {
+    TestQwen3TtsStreamingParity(talker_dir);
   }
 
   if (g_failures > 0) {

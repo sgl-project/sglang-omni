@@ -6,8 +6,10 @@
 
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
+#include "common/kv_cache.h"
 #include "common/layers.h"
 #include "mlx/mlx.h"
 #include "nlohmann/json.hpp"
@@ -16,12 +18,26 @@ namespace qwen3_tts {
 
 class SpeechDecoder {
 public:
+  // Stateful causal streaming state for O(1)-per-frame decoding.
+  struct StreamState {
+    int position = 0;
+    std::vector<omni_common::KVCache> transformer_caches;
+    std::unordered_map<std::string, mlx::core::array> conv_tails;
+  };
+
   // Reads speech_tokenizer/config.json and its safetensors.
   explicit SpeechDecoder(
       const std::filesystem::path &speech_tokenizer_directory);
 
   // Codes [frames, codebooks] to float32 samples [frames * samples_per_frame].
   mlx::core::array Decode(const mlx::core::array &codes) const;
+  // Allocates a fresh causal streaming state.
+  StreamState NewStreamState() const;
+  // Decodes a chunk of new frames [frames, codebooks] incrementally using
+  // cached conv tails and sliding-window transformer KV state. Evaluates the
+  // output waveform and updated state in one pass.
+  mlx::core::array DecodeStep(const mlx::core::array &codes,
+                              StreamState &state) const;
   int samples_per_frame() const { return samples_per_frame_; }
   int sample_rate() const { return sample_rate_; }
   int codebook_count() const { return codebook_count_; }
@@ -33,16 +49,27 @@ private:
   static omni_common::WeightMap PrepareWeights(const nlohmann::json &config,
                                                omni_common::WeightMap weights);
   mlx::core::array TransformerLayer(const mlx::core::array &x, int layer) const;
+  mlx::core::array TransformerLayerStateful(const mlx::core::array &x,
+                                            int layer, int position,
+                                            omni_common::KVCache &cache) const;
   mlx::core::array Snake(const mlx::core::array &x,
                          const std::string &prefix) const;
   // A causal convolution: left padding of the dilated kernel's reach.
   mlx::core::array CausalConvolution(const mlx::core::array &x,
                                      const std::string &prefix, int dilation,
                                      int groups) const;
+  mlx::core::array CausalConvolutionStateful(const mlx::core::array &x,
+                                             const std::string &prefix,
+                                             int dilation, int groups,
+                                             StreamState &state) const;
   // A transposed convolution trimmed on the right to stride times its input.
   mlx::core::array TransposedConvolution(const mlx::core::array &x,
                                          const std::string &prefix,
                                          int stride) const;
+  mlx::core::array TransposedConvolutionStateful(const mlx::core::array &x,
+                                                 const std::string &prefix,
+                                                 int stride,
+                                                 StreamState &state) const;
 
   omni_common::Checkpoint checkpoint_;
   int codebook_count_;

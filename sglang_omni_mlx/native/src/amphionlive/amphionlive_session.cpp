@@ -1102,6 +1102,11 @@ void AmphionLiveSession::RunHeaderAndDecisionBurst(FrameResult &res) {
   EmitFirstDecisionToken(res, first_tok);
 }
 
+bool AmphionLiveSession::WillSubBlockTriggerEncoder(int sample_count) const {
+  return engine_.perception().WillSubBlockTriggerEncoder(perception_state_,
+                                                         sample_count);
+}
+
 void AmphionLiveSession::FeedAudioSubBlock(const float *samples,
                                            int sample_count) {
   (void)engine_.perception().FeedAudioSubBlock(perception_state_, samples,

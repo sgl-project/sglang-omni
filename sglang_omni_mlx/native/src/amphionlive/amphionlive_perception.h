@@ -89,6 +89,8 @@ public:
   std::pair<double, double> FeedAudioSubBlock(PerceptionSessionState &state,
                                               const float *samples,
                                               int sample_count) const;
+  bool WillSubBlockTriggerEncoder(const PerceptionSessionState &state,
+                                  int sample_count) const;
 
   // Finalize an 80 ms block whose audio was already fed via FeedAudioSubBlock:
   // runs Silero VAD on the full 80 ms block and pops the already-encoded frame!

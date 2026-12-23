@@ -427,7 +427,7 @@ int main(int argc, char **argv) {
       [&](bool speaking, int rid) {
         session.UpdateTalkerSpeaking(speaking, rid);
       },
-      gate_ptr);
+      gate_ptr, opts.default_language);
 
   std::vector<double> total_ms, vad_ms, mel_ms, enc_ms, fuse_ms, bb_ms, yld_ms,
       burst_ms;
@@ -473,10 +473,12 @@ int main(int argc, char **argv) {
                   static_cast<int64_t>(sub_idx + 1) * subblock_ms);
           std::this_thread::sleep_until(sub_time);
         }
-        if (gate_ptr)
+        const bool needs_gpu =
+            gate_ptr && session.WillSubBlockTriggerEncoder(take);
+        if (needs_gpu)
           gate_ptr->BeginThinker();
         session.FeedAudioSubBlock(blk_ptr + fed, take);
-        if (gate_ptr)
+        if (needs_gpu)
           gate_ptr->EndThinker(block_release);
         fed += take;
         ++sub_idx;
@@ -485,8 +487,6 @@ int main(int argc, char **argv) {
         gate_ptr->BeginThinker();
       fr = session.StepBufferedBlock(blk_ptr, amphionlive::kFrameSamples,
                                      is_last);
-      if (gate_ptr)
-        gate_ptr->EndThinker(next_release);
     } else {
       if (paced) {
         std::this_thread::sleep_until(block_release);
@@ -494,25 +494,6 @@ int main(int argc, char **argv) {
       if (gate_ptr)
         gate_ptr->BeginThinker();
       fr = session.StepBlock(blk_ptr, amphionlive::kFrameSamples, is_last);
-      if (gate_ptr)
-        gate_ptr->EndThinker(next_release);
-    }
-    if (fr.has_frame) {
-      ++active_frames;
-      total_ms.push_back(fr.timing.total_ms);
-      vad_ms.push_back(fr.timing.vad_ms);
-      mel_ms.push_back(fr.timing.mel_ms);
-      enc_ms.push_back(fr.timing.encoder_ms);
-      if (fr.timing.encoder_ms > 0.0) {
-        ++enc_runs;
-      }
-      fuse_ms.push_back(fr.timing.fusion_ms);
-      bb_ms.push_back(fr.timing.backbone_ms);
-      yld_ms.push_back(fr.timing.yield_ms);
-      burst_ms.push_back(fr.timing.burst_ms);
-      if (fr.timing.total_ms > 80.0) {
-        ++miss_80ms;
-      }
     }
     if (fr.reply_started && fr.reply_id.has_value()) {
       if (!got_first_reply) {
@@ -533,6 +514,25 @@ int main(int argc, char **argv) {
         talker_stream.FinishReply(*fr.reply_id);
       }
       replies.push_back(fr.reply_text);
+    }
+    if (gate_ptr)
+      gate_ptr->EndThinker(next_release);
+    if (fr.has_frame) {
+      ++active_frames;
+      total_ms.push_back(fr.timing.total_ms);
+      vad_ms.push_back(fr.timing.vad_ms);
+      mel_ms.push_back(fr.timing.mel_ms);
+      enc_ms.push_back(fr.timing.encoder_ms);
+      if (fr.timing.encoder_ms > 0.0) {
+        ++enc_runs;
+      }
+      fuse_ms.push_back(fr.timing.fusion_ms);
+      bb_ms.push_back(fr.timing.backbone_ms);
+      yld_ms.push_back(fr.timing.yield_ms);
+      burst_ms.push_back(fr.timing.burst_ms);
+      if (fr.timing.total_ms > 80.0) {
+        ++miss_80ms;
+      }
     }
     for (const auto &tc : fr.tool_calls) {
       all_tool_calls.push_back(tc);
