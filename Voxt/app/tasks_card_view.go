@@ -396,8 +396,7 @@ func disclosure(c *ui.Context, label string, local *tasksLocalUI, key string) bo
 	return local.open[key]
 }
 
-// taskPermissionBlock is a request for a permission: what it would do,
-// where, and the proposed changes. Keep warnings above long previews.
+// Keep permission warnings above long previews.
 func taskPermissionBlock(c *ui.Context, task string, ask *taskAskViewState, local *tasksLocalUI, actions tasksActions) {
 	k := tok(c.Theme())
 	line := k.Accent
@@ -464,9 +463,7 @@ func taskPermissionBlock(c *ui.Context, task string, ask *taskAskViewState, loca
 	})
 }
 
-// taskPermissionButtons are a request's Don't allow and Allow once. With
-// the keyboard ⌘⏎ allows and Esc refuses; Enter alone does nothing, so a
-// slip of the hand allows nothing.
+// ⌘⏎ allows once and Esc refuses. Enter alone never grants permission.
 func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, actions tasksActions, keys bool) {
 	ui.Row(c.Key("buttons-" + ask.ID)).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		if ask.Mail != nil {
