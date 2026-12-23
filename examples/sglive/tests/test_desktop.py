@@ -516,6 +516,45 @@ def test_dual_display_window_owner(window, display) -> None:
     assert macos.display_for_window(window, dict(DUAL)) == display
 
 
+def page_on_fake_displays(monkeypatch: pytest.MonkeyPatch, state: dict):
+    """A page whose front app has the window in state, or none, on the displays in state."""
+
+    class Rect:
+        def __init__(self, rect):
+            self.origin = rect[:2]
+            self.size = Mock(width=rect[2] - rect[0], height=rect[3] - rect[1])
+
+    def windows(options, relative):
+        if state["window"] is None:
+            return []
+        x1, y1, x2, y2 = state["window"]
+        bounds = {"X": x1, "Y": y1, "Width": x2 - x1, "Height": y2 - y1}
+        return [
+            {
+                "kCGWindowOwnerPID": 5,
+                "kCGWindowLayer": state.get("layer", 0),
+                "kCGWindowNumber": 11,
+                "kCGWindowBounds": bounds,
+            }
+        ]
+
+    app = Mock(processIdentifier=lambda: 5, localizedName=lambda: "Finder")
+    monkeypatch.setattr(macos, "front_app", lambda: app)
+    monkeypatch.setattr(macos.Q, "CGWindowListCopyWindowInfo", windows)
+    monkeypatch.setattr(
+        macos.Q,
+        "CGGetActiveDisplayList",
+        lambda n, a, b: (0, list(state["displays"]), len(state["displays"])),
+    )
+    monkeypatch.setattr(
+        macos.Q, "CGDisplayBounds", lambda i: Rect(state["displays"][i])
+    )
+    monkeypatch.setattr(macos.ax, "attribute", lambda element, name: None)
+    page = object.__new__(macos.DesktopPage)
+    page.monitor, page.asked = Mock(generation=0), {5}
+    return page
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
 @pytest.mark.parametrize(
     "change",
@@ -531,37 +570,7 @@ def test_a_window_change_across_displays_invalidates_the_target(
     monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     state = {"window": (-1200, 100, -300, 700), "displays": dict(DUAL)}
-
-    class Rect:
-        def __init__(self, rect):
-            self.origin = rect[:2]
-            self.size = Mock(width=rect[2] - rect[0], height=rect[3] - rect[1])
-
-    def windows(options, relative):
-        x1, y1, x2, y2 = state["window"]
-        bounds = {"X": x1, "Y": y1, "Width": x2 - x1, "Height": y2 - y1}
-        return [
-            {
-                "kCGWindowOwnerPID": 5,
-                "kCGWindowLayer": 0,
-                "kCGWindowNumber": 11,
-                "kCGWindowBounds": bounds,
-            }
-        ]
-
-    monkeypatch.setattr(macos, "front_app", lambda: Mock(processIdentifier=lambda: 5))
-    monkeypatch.setattr(macos.Q, "CGWindowListCopyWindowInfo", windows)
-    monkeypatch.setattr(
-        macos.Q,
-        "CGGetActiveDisplayList",
-        lambda n, a, b: (0, list(state["displays"]), len(state["displays"])),
-    )
-    monkeypatch.setattr(
-        macos.Q, "CGDisplayBounds", lambda i: Rect(state["displays"][i])
-    )
-    monkeypatch.setattr(macos.ax, "attribute", lambda element, name: None)
-    page = object.__new__(macos.DesktopPage)
-    page.monitor, page.asked = Mock(generation=0), {5}
+    page = page_on_fake_displays(monkeypatch, state)
     before = page.foreground()
     assert before.display_id == 2 and before.display == DUAL[2]
     assert page.foreground() == before
@@ -588,6 +597,132 @@ def test_a_window_change_across_displays_invalidates_the_target(
             page.check(nowhere)
         return
     assert page.foreground() != before
+
+
+DUAL_ORDERS = [dict(DUAL), dict(reversed(DUAL.items()))]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+@pytest.mark.parametrize("displays", DUAL_ORDERS, ids=["main first", "main second"])
+@pytest.mark.parametrize("used", [1, 2])
+def test_a_front_app_without_a_window_stays_on_the_last_display(
+    monkeypatch: pytest.MonkeyPatch, displays: dict, used: int
+) -> None:
+    on_display = {1: (300, 100, 1200, 700), 2: (-1200, 100, -300, 700)}
+    state = {"window": None, "displays": displays}
+    page = page_on_fake_displays(monkeypatch, state)
+    assert page.foreground().display_id == next(iter(displays))
+    state["window"] = on_display[used]
+    assert page.foreground().display_id == used
+    assert asyncio.run(page.title()) == "Finder"
+    state["window"] = None
+    bare = page.foreground()
+    assert (bare.window, bare.display_id, bare.display) == (0, used, DUAL[used])
+    assert page.foreground() == bare
+    assert asyncio.run(page.title()) == "Finder (no window on screen)"
+    # A window that is still sliding in is on no display, so it does not count as the last one.
+    state["window"] = (-9000, 100, -8000, 700)
+    assert page.foreground().display_id == 0
+    state["window"] = None
+    assert page.foreground() == bare
+    other = 3 - used
+    state["window"] = on_display[other]
+    assert page.foreground().display_id == other
+    state["window"], state["displays"] = None, {used: DUAL[used]}
+    assert page.foreground().display_id == used
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+@pytest.mark.parametrize("displays", DUAL_ORDERS, ids=["main first", "main second"])
+@pytest.mark.parametrize("used", [1, 2])
+def test_only_a_focused_window_on_the_screen_moves_the_display(
+    monkeypatch: pytest.MonkeyPatch, displays: dict, used: int
+) -> None:
+    on_display = {1: (300, 100, 1200, 700), 2: (-1200, 100, -300, 700)}
+    other = 3 - used
+    state = {"window": on_display[used], "displays": displays}
+    page = page_on_fake_displays(monkeypatch, state)
+    page.foreground()
+    focused = {}
+    monkeypatch.setattr(
+        macos.ax,
+        "attribute",
+        lambda element, name: (
+            "focused" if name == "AXFocusedWindow" else focused.get(name)
+        ),
+    )
+    monkeypatch.setattr(macos.ax, "bounds", lambda element: focused["bounds"])
+    state["window"] = None
+    # The desktop of Finder covers all displays; a window of another Space or a minimized one keeps its place, and an
+    # app without windows can report one far away.
+    for bounds in (
+        (-1920, 0, 1920, 1080),
+        on_display[other],
+        (-15000, 16000, -14999, 16001),
+    ):
+        focused["bounds"] = bounds
+        assert page.foreground().display_id == used
+        assert asyncio.run(page.title()) == "Finder (no window on screen)"
+    state.update(window=(-15000, 16000, -14999, 16001), layer=1)
+    assert page.foreground().display_id == used
+    # An alert is on the screen, above the normal windows.
+    state.update(window=on_display[other], layer=8)
+    focused.update(AXTitle="Alert", bounds=on_display[other])
+    alert = page.foreground()
+    assert (alert.window, alert.bounds, alert.display_id) == (
+        11,
+        on_display[other],
+        other,
+    )
+    assert asyncio.run(page.title()) == "Finder — Alert"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+@pytest.mark.parametrize("displays", DUAL_ORDERS, ids=["main first", "main second"])
+@pytest.mark.parametrize("used", [1, 2])
+def test_a_click_on_the_wallpaper_keeps_the_model_on_its_display(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, displays: dict, used: int
+) -> None:
+    on_display = {1: (300, 100, 1200, 700), 2: (-1200, 100, -300, 700)}
+    other = 3 - used
+    state = {"window": on_display[used], "displays": displays}
+    page = page_on_fake_displays(monkeypatch, state)
+    # The wallpaper is clicked, then a click there opens a window on the other display.
+    after_click = iter([None, on_display[other]])
+    shots, clicks, looks, prompts = [], [], [], []
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 40)).save(buffer, "JPEG")
+
+    async def screenshot(*, target, **_) -> bytes:
+        shots.append(target.display_id)
+        return buffer.getvalue()
+
+    async def act(target, action, *_, **__) -> None:
+        assert page.foreground() == target
+        clicks.append(target.display_id)
+        state["window"] = next(after_click)
+
+    monkeypatch.setattr(page, "screenshot", screenshot)
+    monkeypatch.setattr(page, "act", act)
+    monkeypatch.setattr(page, "elements", AsyncMock(return_value=[]))
+    monkeypatch.setattr(page, "page_ready", AsyncMock(return_value=False))
+    monkeypatch.setattr(page, "action_hits", AsyncMock(return_value=(None,)))
+    monkeypatch.setattr(page, "focus", lambda target: None)
+    replies = iter(["click 900 900 Desktop\n", "click 500 500 Disk\n", "done ok\n"])
+
+    class Scripted(executor.Executor):
+        async def deltas(self, client, image, text):
+            looks.append(shots[-1])
+            prompts.append(text)
+            yield next(replies)
+
+    run = Scripted("", "fake", Tabs([page]), AsyncMock(), AsyncMock(return_value=False))
+    run.may_act.set()
+    asyncio.run(run.run("Open the disk"))
+    assert looks == [used, used, other]
+    assert clicks == [used, used]
+    assert "Active window: Finder (no window on screen)\n" in prompts[1]
+    assert "Active window: Finder\n" in prompts[2]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
