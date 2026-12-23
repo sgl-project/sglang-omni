@@ -116,7 +116,6 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
 @pytest.mark.parametrize(
     ("arguments", "expected_field"),
     [
-        (["--port", "0"], "port"),
         (["--port", "-1"], "port"),
         (["--port", "65536"], "port"),
         (["--cdp-port", "0"], "cdp_port"),
@@ -143,11 +142,12 @@ def test_invalid_numeric_arguments_are_rejected(
 @pytest.mark.parametrize(
     ("line", "expected_field"),
     [
-        ("port: 0", "port"),
+        ("port: -1", "port"),
         ("port: 65536", "port"),
         ("port: true", "port"),
         ("port: false", "port"),
         ("port: on", "port"),
+        ("cdp_port: 0", "cdp_port"),
         ("cdp_port: -5", "cdp_port"),
         ("cdp_port: 65536", "cdp_port"),
         ("cdp_port: true", "cdp_port"),
@@ -179,7 +179,12 @@ def test_invalid_numeric_yaml_values_are_rejected(
     assert "Value error, " not in error
 
 
-def test_numeric_boundary_values_are_accepted() -> None:
+def test_numeric_boundary_values_are_accepted(tmp_path: Path) -> None:
+    ephemeral = config.from_command_line(["--port", "0"])
+    assert ephemeral.port == 0
+    file = tmp_path / "ephemeral.yaml"
+    file.write_text("port: 0\n")
+    assert config.from_command_line(["--config", str(file)]).port == 0
     low = config.from_command_line(
         ["--port", "1", "--cdp-port", "65535", "--max-steps", "1", "--vad-rms", "0.5"]
     )
@@ -229,6 +234,8 @@ def test_front_ws_url_is_preserved() -> None:
         (["--native-client", "--no-desktop"], "desktop: true\n", "--desktop"),
         (["--desktop", "--native-client", "--no-status-bar"], None, "--status-bar"),
         (["--desktop", "--native-client"], "status_bar: false\n", "--status-bar"),
+        (["--desktop", "--native-client", "--port", "0"], None, "--port"),
+        ([], "desktop: true\nnative_client: true\nport: 0\n", "--port"),
         (["--desktop", "--native-client", "--host", "192.168.1.5"], None, "--host"),
         (["--desktop", "--native-client", "--host", "127.0.0.2"], None, "--host"),
         (["--desktop", "--native-client", "--host", "[::1]"], None, "--host"),

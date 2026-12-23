@@ -49,7 +49,7 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     host: str = option("127.0.0.1", "server", "address to listen on")
-    port: int = option(8900, "server", "port to listen on", ge=1, le=65535)
+    port: int = option(8900, "server", "port to listen on", ge=0, le=65535)
 
     executor_base_url: str = option(
         "http://127.0.0.1:28903/v1", "models", "router and fast path endpoint"
@@ -166,6 +166,8 @@ class Settings(BaseModel):
             raise ValueError("--native-client requires --desktop")
         elif not self.status_bar:
             raise ValueError("--native-client requires --status-bar")
+        elif self.port == 0:
+            raise ValueError("--native-client requires a nonzero --port")
         elif self.front_ws:
             raise ValueError(
                 "Native audio playback is unsupported; use --front-ws off with --native-client."
