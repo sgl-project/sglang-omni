@@ -1899,7 +1899,8 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.memory.reset()
             # Nor may its speech still being transcribed be carried into the next client's first utterance.
             gateway.carried = gateway.pending_audio = b""
-            if gateway.speech:
+            # Speech can still be awaiting transcription or routing after the buffer is cleared.
+            if gateway.speech or (gateway.pending and gateway.pending_text is None):
                 # Cut off mid-sentence: a running task must not stay held for speech that will never end.
                 gateway.drop_speech()
                 if gateway.pending:

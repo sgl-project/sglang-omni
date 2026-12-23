@@ -88,6 +88,39 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         router.assert_awaited_once()
         self.assertEqual(router.await_args.args[3], "Open settings.")
 
+    async def test_late_transcript_cannot_start_dictation_after_disconnect(
+        self,
+    ) -> None:
+        gateway = self.gateway
+
+        async def transcribe(pcm: bytes) -> str:
+            self.started.set()
+            await self.resume.wait()
+            return "开始听写"
+
+        gateway.transcribe = transcribe
+        await self.start_partial_utterance()
+        await asyncio.wait_for(self.started.wait(), timeout=2)
+        for _ in range(10):
+            await gateway.on_mic(bytes(4096))
+        self.assertTrue(gateway.utterance_final.is_set())
+        self.assertFalse(gateway.speech)
+        pending = gateway.pending
+
+        with patch.object(server, "DESKTOP", False):
+            await self.send({"type": "hello"})
+        self.resume.set()
+        await asyncio.gather(pending, return_exceptions=True)
+        self.assertFalse(gateway.dictating)
+        self.assertTrue(pending.cancelled())
+
+        gateway.clients.add(AsyncMock())
+        gateway.tabs.pages.append(AsyncMock())
+        gateway.start_text("切换到第二个标签页", 0.0)
+        await gateway.pending
+        self.assertEqual(gateway.tabs.index, 1)
+        self.page.keyboard.type.assert_not_awaited()
+
     async def test_browser_dictation_ends_before_disconnect_cleanup(self) -> None:
         """A reconnect during browser cleanup could still inherit dictation mode."""
         gateway = self.gateway
