@@ -96,6 +96,9 @@ class Settings(BaseModel):
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
     headed: bool = option(False, "screen", "show the browser window")
+    browser_profile: str | None = option(
+        None, "screen", "folder that keeps the browser's sign-ins between runs"
+    )
     start_url: str | None = option(
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )

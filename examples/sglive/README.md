@@ -85,6 +85,7 @@ A launch argument wins over the file. A misspelled name stops the start. API key
   `--vad-trace <file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
   in an `utterances/` folder beside it, never deleted.
 * `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in this folder). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.
+* `--browser-profile` (browser mode): a folder that keeps the browser's cookies and sign-ins between runs. Start once with `--headed` and sign in to the sites you want to use by voice. Use a folder of its own, never the profile of your everyday browser. The agent then acts with your accounts: actions recognized as send, submit, delete or pay still ask first, everything else does not.
 * `--vad-rms` (500): how loud a microphone chunk must be to count as speech. When the microphone has gone 12 s without a 0.6 s pause below it, usually because people talk nearby, speech must also be 8 times as loud as the quietest moments of those 12 s to start and 3 times to continue, so that the talkers do not hold the agent. One loud voice next to you, such as a video, and loud typing still count as your speech.
 * Set `SPECULATE=1` to start the first screenshot step while the router decides. It acts only when the route is `look` on a finished utterance and is discarded otherwise, at the cost of one extra executor request per discarded utterance.
 * Set `LISTEN_AHEAD=1` (browser mode only) to draft the first step from partial transcripts while the user is still talking. The draft runs once the utterance ends if it still matches the final transcript and the page; a step that could submit, send or delete never runs from a draft. Use it together with `SPECULATE=1`: alone, the first action comes sooner but the whole task takes longer. It needs about 1.6x the model calls of `SPECULATE=1` per voice request, and a speech recognizer that serves requests concurrently: with one that takes them one at a time, a partial still running when the user stops delays the final transcript.
@@ -151,7 +152,7 @@ To run checks without model services, install `pytest` and run `python -m pytest
   other reply declines and is not taken as a new request. The browser mode also accepts a button click.
 * **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that
   page must be opened as `localhost`, `127.0.0.1` or `::1`, so a local reverse proxy with another host name is refused.
-* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile. `--desktop`
+* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile unless `--browser-profile` names one. `--desktop`
   operates your real desktop; run it on a machine and account you are willing to hand over.
 
 ## Results, gaps
