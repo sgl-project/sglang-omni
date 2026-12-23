@@ -18,6 +18,7 @@ asr/gemini asr
 asr/mimo asr
 asr/openai asr
 asr/openai core
+asr/soniox asr
 compose lang
 compose snippet
 datadir core
@@ -113,6 +114,7 @@ providers asr/doubao
 providers asr/gemini
 providers asr/mimo
 providers asr/openai
+providers asr/soniox
 providers codexauth
 providers core
 providers llm
