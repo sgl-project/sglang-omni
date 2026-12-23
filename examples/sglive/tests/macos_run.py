@@ -1,4 +1,4 @@
-"""Opt-in smoke test on a disposable macOS window. Run with python -m tests.macos_run."""
+"""Opt-in disposable macOS window test; use python -m tests.macos_run --clicks-only for click checks."""
 
 from __future__ import annotations
 
@@ -57,7 +57,9 @@ async def run() -> None:
     pointer = Q.CGEventGetLocation(Q.CGEventCreate(None))
     interrupted = asyncio.Event()
     loop = asyncio.get_running_loop()
-    monitor = InputMonitor(lambda escape: loop.call_soon_threadsafe(interrupted.set))
+    monitor = InputMonitor(
+        lambda escape, bar_input: loop.call_soon_threadsafe(interrupted.set)
+    )
     process = subprocess.Popen([sys.executable, "-m", "tests.macos_run", "--fixture"])
     try:
         page = DesktopPage(monitor, None)
@@ -87,21 +89,47 @@ async def run() -> None:
         check = next(
             control for control in controls if control["name"] == "Enable demo"
         )
-        element = page.focus(target)
-        assert element and ax.attribute(element, "AXRole") == "AXTextField"
-        await page.act(target, {"action": "type", "text": "Hello, 世界"})
-        assert ax.attribute(element, "AXValue") == "Hello, 世界"
-        await page.act(target, {"action": "key", "key": "Command+a"})
-        await asyncio.sleep(0.2)
-        assert ax.selection(element) == (0, 9), ax.selection(element)
-        print("Unicode text and Command+A passed")
+        if "--clicks-only" not in sys.argv:
+            element = page.focus(target)
+            assert element and ax.attribute(element, "AXRole") == "AXTextField"
+            await page.act(target, {"action": "type", "text": "Hello, 世界"})
+            assert ax.attribute(element, "AXValue") == "Hello, 世界"
+            await page.act(target, {"action": "key", "key": "Command+a"})
+            await asyncio.sleep(0.2)
+            assert ax.selection(element) == (0, 9), ax.selection(element)
+            print("Unicode text and Command+A passed")
+        else:
+            pass
+
+        action_events: list[dict] = []
 
         async def emit(event: dict) -> None:
             if event["type"] == "action":
                 assert event["action"]["element"] == "Enable demo"
+                action_events.append(event)
 
         async def decline(action: dict) -> bool:
             return False
+
+        left, top, right, bottom = check["rect"]
+        width, height = target.size
+        miss_x = round((right + 40) / width * 1000)
+        miss_y = round((top + bottom) / 2 / height * 1000)
+
+        class MissedClickExecutor(Executor):
+            async def deltas(self, client, image: str, text: str):
+                page.check(target)
+                if not self.metrics:
+                    yield f"click {miss_x} {miss_y} Enable demo\n"
+                else:
+                    yield "done inspected\n"
+
+        runner = MissedClickExecutor("", "", Tabs([page]), emit, decline)
+        runner.may_act.set()
+        assert await runner.run("Toggle Enable demo") == "inspected"
+        assert action_events[-1]["status"] == "failed", action_events[-1]
+        assert ax.attribute(check["element"], "AXValue") == 0
+        print("Missed named coordinate click failed without toggling the checkbox")
 
         class ScriptedExecutor(Executor):
             async def deltas(self, client, image: str, text: str):
@@ -121,6 +149,7 @@ async def run() -> None:
         runner.may_act.set()
         assert await runner.run("Toggle Enable demo") == "ok"
         assert ax.attribute(check["element"], "AXValue") == 1
+        assert action_events[-1]["status"] == "succeeded", action_events[-1]
         print("AX control ID passed")
         x1, y1, x2, y2 = check["rect"]
         width, height = target.size

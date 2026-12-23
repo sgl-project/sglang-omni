@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -594,6 +594,7 @@ class DesktopPage:
         action: dict,
         control: ax.Control | None = None,
         *,
+        listed_controls: Sequence[ax.Control] = (),
         may_act: asyncio.Event | None = None,
         stopped: asyncio.Event | None = None,
         expected_hits: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
@@ -646,6 +647,58 @@ class DesktopPage:
                 await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
             elif kind in ("click", "double_click"):
                 double = kind == "double_click"
+                if control is None and listed_controls:
+                    name = " ".join(action.get("element", "").split()).casefold()
+                    matches = [
+                        entry
+                        for entry in listed_controls
+                        if name and " ".join(entry["name"].split()).casefold() == name
+                    ]
+                    screen_x, screen_y = target.point(action["x"], action["y"])
+                    local_x = screen_x - target.display[0]
+                    local_y = screen_y - target.display[1]
+                    if matches and not any(
+                        left <= local_x < right and top <= local_y < bottom
+                        for entry in matches
+                        for left, top, right, bottom in [entry["rect"]]
+                    ):
+                        hit = self.hit(target, action)
+                        element = hit[0] if hit is not None else None
+                        background = element is not None and ax.attribute(
+                            element, "AXRole"
+                        ) in (*ax.PAGE_ROLES, "AXGroup")
+                        for _ in range(ax.MAX_DEPTH):
+                            if not background:
+                                break
+                            elif element is None:
+                                background = False
+                                break
+                            elif ax.attribute(element, "AXRole") in ax.PRESSED_ROLES:
+                                background = False
+                                break
+                            elif ax.attribute(element, "AXRole") in ax.PAGE_ROLES:
+                                break
+                            else:
+                                error, actions = AX.AXUIElementCopyActionNames(
+                                    element, None
+                                )
+                                if error or "AXPress" in (actions or ()):
+                                    background = False
+                                    break
+                                else:
+                                    element = ax.attribute(element, "AXParent")
+                        else:
+                            background = False
+                        if background:
+                            raise PlaywrightError(
+                                f"Click missed {action['element']!r}: the point is outside its listed bounds and hits background; look again"
+                            )
+                        else:
+                            pass
+                    else:
+                        pass
+                else:
+                    pass
                 if control is None or not await self.press_listed(
                     target, action, control, double, still_ours
                 ):
