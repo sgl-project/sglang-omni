@@ -27,6 +27,10 @@ DEFAULT_EXECUTOR_MODEL = "Qwen/Qwen3.8-27B"
 DEFAULT_VOCABULARY = "SGLang, SGLive, vLLM"
 
 
+class UnknownPlatformError(ValueError):
+    """A requested platform has no routing case set."""
+
+
 @dataclass(frozen=True)
 class RouteCase:
     log: tuple[str, ...]
@@ -557,8 +561,8 @@ async def run_all(
     modes = list(selected) if selected else list(CASE_SETS)
     for mode in modes:
         if mode not in CASE_SETS:
-            raise ValueError(
-                f"Unknown case set {mode!r}; choose from {', '.join(CASE_SETS)}"
+            raise UnknownPlatformError(
+                f"Unknown platform {mode!r}; choose from {', '.join(CASE_SETS)}"
             )
     output = [
         f"Model: {resolved_model}",
@@ -596,7 +600,11 @@ async def run_all(
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    ok, lines = asyncio.run(run_all(args or None))
+    try:
+        ok, lines = asyncio.run(run_all(args or None))
+    except UnknownPlatformError as error:
+        print(error, file=sys.stderr)
+        return 2
     for line in lines:
         print(line)
     return 0 if ok else 1

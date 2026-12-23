@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,6 +18,22 @@ for path in (TESTS_DIR.parent, TESTS_DIR):
 
 import route_run
 from gateway import router
+
+
+def test_cli_reports_unknown_platform_without_traceback() -> None:
+    """A misspelled platform should produce a usage error without a traceback."""
+    result = subprocess.run(
+        [sys.executable, str(TESTS_DIR / "route_run.py"), "windwos"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "Traceback" not in result.stderr
+    assert "windwos" in result.stderr
+    for platform in ("macos", "windows", "browser"):
+        assert platform in result.stderr
 
 
 def test_case_sets_are_split_have_english_cases_and_bypass_instant() -> None:
