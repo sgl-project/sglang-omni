@@ -138,6 +138,11 @@ DICTATE = re.compile(
     + r"(?:再|接着|继续)?(?:打字|输入|键入|写上|写下|写一句话?|打一句话?|写[，,:：\s])[，,:：\s]*(.+)$",
     re.DOTALL,
 )
+# "写上明天见，然后保存" asks for a key after the text, so the model has to split it.
+DICTATE_THEN_ACT = re.compile(
+    r"(?:[，,。；;\s]|然后|接着|再|并且?)(?:按(?:一下|下)?)?(?:保存|发送|发出去|提交|换行|回车|关掉|关闭)"
+    r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$"
+)
 # Words that make a dictation's leading skip an instruction rather than part of the text
 INSTRUCTION_WORDS = re.compile(
     r"打字|输入|写|记|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
@@ -286,7 +291,11 @@ def instant(text: str) -> dict[str, str | int] | None:
             "action": "switch_tab",
             "index": TAB_NUMBERS[match.group(1).lower()],
         }
-    elif DESKTOP and (match := DICTATE.match(text.strip())):
+    elif (
+        DESKTOP
+        and (match := DICTATE.match(text.strip()))
+        and not DICTATE_THEN_ACT.search(match.group(1))
+    ):
         # Only on the desktop, where typing goes to whatever has the cursor; a browser field has to be found first.
         return {"action": "type_text", "text": match.group(1)}
     else:

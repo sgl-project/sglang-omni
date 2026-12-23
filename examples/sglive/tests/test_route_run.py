@@ -339,3 +339,28 @@ def test_switch_tab_is_offered_only_for_a_plain_switch() -> None:
     )
     assert "the whole request" in switch_tab["description"]
     assert "look when" in switch_tab["description"]
+
+
+@pytest.mark.parametrize(
+    "text,typed",
+    [
+        ("写上明天见，然后保存", None),
+        ("输入你好，再按回车。", None),
+        ("打字今天下雨，然后换行", None),
+        ("帮我写下会议改到三点，保存一下", None),
+        ("写上明天见并保存", None),
+        ("输入密码提示，然后关掉窗口", None),
+        ("写上明天见", "明天见"),
+        ("输入保存", "保存"),
+        ("帮我打字请大家及时保存", "请大家及时保存"),
+        ("写下我先备份，然后保存体力", "我先备份，然后保存体力"),
+        ("打字先洗菜，然后切菜", "先洗菜，然后切菜"),
+    ],
+)
+def test_dictation_that_ends_in_a_command_goes_to_the_model(
+    monkeypatch: pytest.MonkeyPatch, text: str, typed: str | None
+) -> None:
+    """ "写上明天见，然后保存" typed "明天见，然后保存" and saved nothing."""
+    monkeypatch.setattr(router, "DESKTOP", True)
+    expected = None if typed is None else {"action": "type_text", "text": typed}
+    assert router.instant(text) == expected
