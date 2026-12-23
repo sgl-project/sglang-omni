@@ -792,6 +792,23 @@ FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
     "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
 )
+# Note (Jiaxin Deng): a list puts a dropped item before or after another by the middle of that one, and the model aims at
+# the middle, so a card dragged onto the first one often stayed second. null where the drop is not onto a sibling.
+PAST_MIDDLE_JS = (
+    "([x,y,u,v])=>{const from=document.elementFromPoint(x,y),to=document.elementFromPoint(u,v);"
+    "if(!(from instanceof HTMLElement)||!to)return null;"
+    "for(let item=from;item.parentElement&&item!==document.body;item=item.parentElement){"
+    "if(item.contains(to))return null;"
+    "const other=[...item.parentElement.children].find(e=>e!==item&&e.localName===item.localName&&e.contains(to));"
+    "if(!other)continue;"
+    "const a=item.getBoundingClientRect(),b=other.getBoundingClientRect(),near=(m,n)=>m<n*2&&n<m*2;"
+    # A folder or a column next to a file, or a window that can be put anywhere, is not a place in a list, and a drag over
+    # paragraphs selects text.
+    "if(item.localName==='p'||from.isContentEditable||/absolute|fixed/.test(getComputedStyle(other).position)||!near(a.width,b.width)||!near(a.height,b.height))return null;"
+    "const past=(p,start,size,after)=>after?Math.max(p,start+size*.8):Math.min(p,start+size*.2);"
+    "return Math.abs(b.top-a.top)>=Math.abs(b.left-a.left)?[u,past(v,b.top,b.height,b.top>a.top)]"
+    ":[past(u,b.left,b.width,b.left>a.left),v]}return null}"
+)
 # Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
 # 0/5 in text mode); "screen did not change" alone did not tell it why.
 FIELD_NOTE = (
@@ -1901,6 +1918,17 @@ class Executor:
         except asyncio.TimeoutError:
             raise PlaywrightError("The page did not answer") from None
 
+    async def drop_point(
+        self, start_x: float, start_y: float, end_x: float, end_y: float
+    ) -> list[float]:
+        """Where to let go: past the middle of a list item that another item of the list is dropped on."""
+        points = [start_x, start_y, end_x, end_y]
+        try:
+            past = await self.answered(self.page.evaluate(PAST_MIDDLE_JS, points))
+        except PlaywrightError:
+            past = None
+        return past or [end_x, end_y]
+
     async def held(self, script: str) -> JSHandle | None:
         """What a script reads from the page, kept in the page until release; None while the page cannot be read."""
         try:
@@ -2077,6 +2105,7 @@ class Executor:
             if DESKTOP:
                 await self.page.mouse.drag(start_x, start_y, end_x, end_y)
             else:
+                end_x, end_y = await self.drop_point(start_x, start_y, end_x, end_y)
                 step_x = 4 if end_x >= start_x else -4
                 step_y = 4 if end_y >= start_y else -4
                 await self.page.mouse.move(start_x, start_y)
