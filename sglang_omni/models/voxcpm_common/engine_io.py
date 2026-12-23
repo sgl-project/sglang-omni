@@ -159,6 +159,9 @@ class VoxCPMSGLangRequestData(SGLangARRequestData):
     audio_error: str | None = None
     noise_generator: torch.Generator | None = None
     decoder_history: list[torch.Tensor] = field(default_factory=list)
+    streaming_window_history: torch.Tensor | None = None
+    pending_vae_latents: list[torch.Tensor] = field(default_factory=list)
+    is_decoder_initialized: bool = False
     step_count_done: int = 0
     stop_step: int | None = None
     finish_kind: str | None = None
