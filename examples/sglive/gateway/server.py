@@ -54,6 +54,7 @@ elif DESKTOP:
 ROOT = Path(__file__).parent.parent
 EXECUTOR_URL = os.environ.get("EXECUTOR_BASE_URL", "http://127.0.0.1:28903/v1")
 EXECUTOR_MODEL = os.environ.get("EXECUTOR_MODEL", "Qwen/Qwen3.8-27B")
+EXECUTOR_REASONING = os.environ.get("EXECUTOR_REASONING") or None
 # The screenshot executor can be a different model (for example claude-sonnet-5-5); the text router stays local.
 VISION_MODEL = os.environ.get("VISION_MODEL", EXECUTOR_MODEL)
 VISION_URL = os.environ.get("VISION_BASE_URL", EXECUTOR_URL)
@@ -622,7 +623,7 @@ class Gateway:
             confirm or self.ask_confirm,
             http=self.http,
             key_variable="VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
-            reasoning=VISION_REASONING if vision else None,
+            reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
         )
 
     async def begin_task(
@@ -754,6 +755,7 @@ class Gateway:
                     self.memory.recent_lines(),
                     await self.tabs.describe(),
                     VOCABULARY,
+                    EXECUTOR_REASONING,
                 )
                 draft = None
                 if self.listen_ahead:
