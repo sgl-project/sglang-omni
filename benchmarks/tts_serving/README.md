@@ -345,9 +345,26 @@ The defaults are the production rule the maintainers set ([discussion](https://g
 
 The last two checks catch a step that never delivered its load, for example because `--max-concurrency` capped the client; such a step says nothing about the server. The planned QPM comes from the step's own arrival plan, so Poisson spacing does not fail a step. Every step reuses one `--arrival-seed`, so a Poisson schedule runs above or below the target QPM by the same factor at every step; `summary.md` shows that planned QPM next to the target and the achieved QPM. The max sustainable QPM is the highest step of the unbroken run of passing steps from the lowest QPM; a pass above the first failure does not count.
 
-Each step starts at its own corpus row through `--text-offset`, where the previous step's measured requests ended, so a step does not replay prompts the server has already seen. Replayed prompts hit the server's prefix cache and make a step look better than real traffic: on one H100, CosyVoice3 and Higgs passed 1680 and 1920 QPM in a sweep with replayed prompts and failed 1440 on a fresh server. Once the steps have used up the corpus they reuse its rows, and `summary.md` notes the step where that starts, so give the sweep a corpus with at least as many lines as the steps send in total. Before you share a result, confirm the reported maximum on a fresh server: restart the server, warm it up, and run that one QPM again, for example with `--qpm-steps <max> --warmup 10`.
+Each step starts at its own corpus row through `--text-offset`, where the previous step's measured requests ended, so a step does not replay prompts the server has already seen. Replayed prompts hit the server's prefix cache and make a step look better than real traffic: on one H100, CosyVoice3 and Higgs passed 1680 and 1920 QPM in a sweep with replayed prompts and failed 1440 on a fresh server. Once the steps have used up the corpus they reuse its rows, and `summary.md` notes the step where that starts, so give the sweep a corpus with at least as many lines as the steps send in total.
 
 `--sweep-dir` holds one `qpm_<n>/` directory per step with that step's `records.jsonl` and `summary.json` (and `audio/` with `--save-audio`, for `score_wer`), plus `sweep.json` with every step's metrics, the pass rule, the git commit and the GPU, and `summary.md` with a table ready to paste into a pull request. `--dry-run` prints every step's plan without sending requests. `--min-sustainable-qpm` makes the sweep exit 1 when the result is below that value. The sweep sets `--qpm`, `--output`, `--summary-json`, `--save-audio-dir`, `--text-offset` and `--run-id` for each step and rejects them and `--strict` as pass-through flags.
+
+### Recommended Procedure for Shared Results
+
+1. Start a fresh server and prewarm it before the sweep. The SGLang runtime compiles a kernel the first time the server has two requests in flight, and that one-time compile stalls the streams in progress. `--warmup` cannot trigger it, because run_stress sends its warm-up requests one at a time, and an evenly spaced load rarely overlaps two requests either. A short Poisson load does, so the compile happens before anything is measured:
+
+   ```bash
+   python -m benchmarks.tts_serving.stream_stress.run_stress \
+       --port 8000 --qpm 120 --total-requests 64 --warmup 0 \
+       --max-concurrency 0 --arrival-mode poisson \
+       --text-jsonl <prewarm corpus> <the sweep's request flags>
+   ```
+
+   Prewarm with prompts the sweep will not measure, so they do not warm its prefix cache: for example the ZH split from `export_seedtts_corpus --split zh` for a model that speaks Chinese, or the corpus rows past the last one the steps reach, selected with `--text-offset`.
+2. Run the sweep.
+3. Rerun the highest passing QPM three times, each on a fresh server prewarmed the same way, as a single step (`--qpm-steps <qpm>`). Record the highest QPM that passes all three reruns; when a rerun fails, move to the next lower QPM. Under the zero-stall rule one short stall decides a step, and on one H100 two QPMs passed the sweep but only two of their three reruns.
+
+The prewarm does not reach a second one-time compile, which comes the first time 16 requests are in flight, so on empty kernel caches it can fail the first step that reaches that concurrency: on one H100, Qwen3-TTS 0.6B Base failed 1440 in a first sweep and passed 1920 in all three reruns. The compiled kernels stay in the on-disk cache, so later sweeps and reruns on the same machine do not pay for it again; a first sweep that fails well below the reruns' result is the sign of it.
 
 ## Results
 
