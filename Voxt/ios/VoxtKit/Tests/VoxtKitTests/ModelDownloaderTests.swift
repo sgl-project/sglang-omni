@@ -103,11 +103,11 @@ let sampleModels: [String: Data] = [
 ]
 
 func makeDownloader(_ fixture: ModelsFixture, root: URL, concurrency: Int = 3, backoff: ManualBackoff = ManualBackoff(),
-                    reuseFolders: [URL] = [],
+                    reuseFolders: [URL] = [], mirrors: [URL] = [],
                     freeBytes: @escaping @Sendable (URL) -> Int64 = { _ in .max }) -> ModelDownloader {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ChunkServer.self]
-    return ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, root: root, configuration: configuration,
+    return ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, mirrors: mirrors, root: root, configuration: configuration,
                            maximumConcurrentChunks: concurrency, reserveBytes: 0, reuseFolders: reuseFolders,
                            freeBytes: freeBytes, after: { delay, work in backoff.schedule(delay, work) })
 }
@@ -362,6 +362,32 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         downloader.networkChanged(.wifi)
         await waitFor(downloader) { $0.phase == .ready }
         #expect(backoff.delays.count == 2)
+    }
+
+    /// The official host cannot be reached but the mirror can: after one failure the download finishes from the mirror.
+    @Test func anUnreachableHostFallsBackToItsMirror() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        fixture.site.lock.withLock { fixture.site.offline = true }
+        let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
+        let backoff = ManualBackoff()
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"), concurrency: 1, backoff: backoff,
+                                        mirrors: [mirrorBase])
+        downloader.start()
+        await waitFor(downloader) { $0.phase == .waitingForNetwork && backoff.delays.count == 1 }
+        backoff.fire()
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(fixture.site.requests.count == 1)
+        #expect(Set(mirror.requests) == Set(fixture.catalog.files.flatMap(\.chunks)))
+    }
+
+    /// A build that downloads from Hugging Face gets hf-mirror.com as its mirror, same path; any other host gets none.
+    @Test func onlyAHuggingFaceBaseHasAMirror() {
+        let base = URL(string: "https://huggingface.co/someone/models/resolve/0123abcd")!
+        #expect(ModelDownloader.mirrors(of: base) == [URL(string: "https://hf-mirror.com/someone/models/resolve/0123abcd")!])
+        #expect(ModelDownloader.mirrors(of: URL(string: "https://github.com/someone/models/releases/download/v2")!) == [])
+        #expect(ModelDownloader.mirrors(of: URL(string: "https://huggingface.co.example.com/x")!) == [])
     }
 
     /// A relaunch while a chunk still transfers in the background, and a network change before the session has listed
