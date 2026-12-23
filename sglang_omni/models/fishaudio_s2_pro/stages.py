@@ -19,7 +19,11 @@ from typing import TYPE_CHECKING
 import torch
 
 from sglang_omni.models.fishaudio_s2_pro.payload_types import S2ProState
-from sglang_omni.preprocessing.audio import decode_audio_bytes_av, parse_wav_bytes
+from sglang_omni.preprocessing.audio import (
+    NonFiniteAudioError,
+    decode_audio_bytes_av,
+    parse_wav_bytes,
+)
 from sglang_omni.preprocessing.cache_key import hash_bytes as _hash_bytes
 from sglang_omni.preprocessing.cache_key import (
     reference_path_cache_key as _reference_path_cache_key,
@@ -292,6 +296,8 @@ class FishReferenceEncodeHook(TensorReferenceEncodeHook[FishReferenceInput]):
                 audio_bytes = base64.b64decode(item.source)
             try:
                 audio, sample_rate = parse_wav_bytes(audio_bytes, source="bytes")
+            except NonFiniteAudioError:
+                raise
             except ValueError:
                 audio, sample_rate = decode_audio_bytes_av(audio_bytes)
             audio_tensor = torch.from_numpy(audio).float().reshape(1, -1)

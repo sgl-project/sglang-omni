@@ -11,7 +11,11 @@ import torch
 import torchaudio
 import whisper
 
-from sglang_omni.preprocessing.audio import decode_audio_bytes_av, parse_wav_bytes
+from sglang_omni.preprocessing.audio import (
+    NonFiniteAudioError,
+    decode_audio_bytes_av,
+    parse_wav_bytes,
+)
 from sglang_omni.preprocessing.base import MediaIO
 
 
@@ -19,6 +23,8 @@ class AudioMediaIO(MediaIO[torch.Tensor]):
     def load_bytes(self, data: bytes) -> torch.Tensor:
         try:
             waveform, sample_rate = parse_wav_bytes(data)
+        except NonFiniteAudioError:
+            raise
         except ValueError:
             waveform, sample_rate = decode_audio_bytes_av(data)
         writable_waveform = np.array(waveform, dtype=np.float32, copy=True)

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for model-agnostic audio decoding."""
 
+import asyncio
+import base64
 import io
 import struct
 
@@ -8,12 +10,17 @@ import av
 import numpy as np
 import pytest
 import soundfile as sf
+import torch
 
 from sglang_omni.preprocessing.audio import (
+    NonFiniteAudioError,
     decode_audio_bytes,
     decode_audio_bytes_av,
+    ensure_audio_list_async,
     parse_wav_bytes,
 )
+from sglang_omni.preprocessing.resource_connector import MultiModalResourceConnector
+from sglang_omni.serve.openai_errors import generation_error_status_code
 
 SAMPLE_RATE = 16_000
 LOSSY_TOLERANCE = 1 / 32768
@@ -170,3 +177,130 @@ def test_pyav_float_audio_above_full_scale_keeps_its_amplitude() -> None:
 
     assert sample_rate == 8_000
     np.testing.assert_array_equal(decoded, source)
+
+
+def encode_ieee_float_wav(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Build a mono or stereo IEEE float WAV preserving NaN and Inf bit patterns."""
+    subtype = "DOUBLE" if samples.dtype == np.float64 else "FLOAT"
+    return encode_audio(samples, "WAV", subtype, sample_rate)
+
+
+def nonfinite_samples(nonfinite_case: str) -> np.ndarray:
+    samples = np.zeros(1600, dtype=np.float32)
+    if nonfinite_case == "single-nan":
+        samples[0] = np.nan
+        return samples
+    elif nonfinite_case == "all-nan":
+        return np.full(1600, np.nan, dtype=np.float32)
+    elif nonfinite_case == "pos-inf":
+        samples[10] = np.inf
+        return samples
+    elif nonfinite_case == "neg-inf":
+        samples[10] = -np.inf
+        return samples
+    elif nonfinite_case == "float64-overflow":
+        overflow = np.zeros(1600, dtype=np.float64)
+        overflow[0] = 1e300
+        return overflow
+    else:
+        raise ValueError(f"Unknown sample case: {nonfinite_case}")
+
+
+@pytest.mark.parametrize(
+    "nonfinite_case",
+    ["single-nan", "all-nan", "pos-inf", "neg-inf", "float64-overflow"],
+)
+@pytest.mark.parametrize(
+    "decoder", [decode_audio_bytes, decode_audio_bytes_av, parse_wav_bytes]
+)
+def test_decoders_reject_nonfinite_audio(nonfinite_case: str, decoder) -> None:
+    """Float WAV clips with NaN or Inf decoded silently and reached inference."""
+    wav_bytes = encode_ieee_float_wav(nonfinite_samples(nonfinite_case))
+
+    with pytest.raises(NonFiniteAudioError, match="non-finite"):
+        decoder(wav_bytes)
+
+
+@pytest.mark.parametrize(
+    "nonfinite_case", ["single-nan", "all-nan", "pos-inf", "neg-inf"]
+)
+def test_nonfinite_data_uri_rejected_as_bad_request(nonfinite_case: str) -> None:
+    """A data-URI float WAV with NaN poisoned the prefix cache instead of returning HTTP 400."""
+    wav_bytes = encode_ieee_float_wav(nonfinite_samples(nonfinite_case))
+    encoded = base64.b64encode(wav_bytes).decode("ascii")
+    data_uri = f"data:audio/wav;base64,{encoded}"
+
+    with pytest.raises(NonFiniteAudioError) as raised:
+        asyncio.run(
+            ensure_audio_list_async(
+                [data_uri],
+                target_sr=SAMPLE_RATE,
+                resource_connector=MultiModalResourceConnector(),
+            )
+        )
+
+    assert generation_error_status_code(raised.value) == 400
+    assert generation_error_status_code(RuntimeError(str(raised.value))) == 400
+
+
+def test_ensure_audio_list_async_rejects_nonfinite_ndarray() -> None:
+    """Pre-decoded numpy waveforms with NaN bypassed decode-time validation."""
+    with pytest.raises(NonFiniteAudioError) as raised:
+        asyncio.run(
+            ensure_audio_list_async(
+                [nonfinite_samples("single-nan")],
+                target_sr=SAMPLE_RATE,
+                resource_connector=MultiModalResourceConnector(),
+            )
+        )
+
+    assert generation_error_status_code(raised.value) == 400
+
+
+def test_ensure_audio_list_async_rejects_nonfinite_tensor() -> None:
+    """Pre-decoded torch tensors with NaN bypassed decode-time validation."""
+    waveform = torch.zeros(1600, dtype=torch.float32)
+    waveform[0] = float("nan")
+
+    with pytest.raises(NonFiniteAudioError) as raised:
+        asyncio.run(
+            ensure_audio_list_async(
+                [waveform],
+                target_sr=SAMPLE_RATE,
+                resource_connector=MultiModalResourceConnector(),
+            )
+        )
+
+    assert generation_error_status_code(raised.value) == 400
+
+
+@pytest.mark.parametrize(
+    "decoder", [decode_audio_bytes, decode_audio_bytes_av, parse_wav_bytes]
+)
+def test_decoders_reject_stereo_wav_with_nan_in_one_channel(decoder) -> None:
+    """A NaN in one stereo channel must still be rejected after mono averaging."""
+    samples = np.zeros((1600, 2), dtype=np.float32)
+    samples[5, 1] = np.nan
+    wav_bytes = encode_ieee_float_wav(samples)
+
+    with pytest.raises(NonFiniteAudioError, match="non-finite"):
+        decoder(wav_bytes)
+
+
+def test_all_zero_silence_data_uri_decodes_cleanly() -> None:
+    """Genuine all-zero silence must remain accepted."""
+    silence = np.zeros(1600, dtype=np.float32)
+    wav_bytes = encode_ieee_float_wav(silence)
+    encoded = base64.b64encode(wav_bytes).decode("ascii")
+    data_uri = f"data:audio/wav;base64,{encoded}"
+
+    audios = asyncio.run(
+        ensure_audio_list_async(
+            [data_uri],
+            target_sr=SAMPLE_RATE,
+            resource_connector=MultiModalResourceConnector(),
+        )
+    )
+
+    assert len(audios) == 1
+    np.testing.assert_array_equal(audios[0], silence)

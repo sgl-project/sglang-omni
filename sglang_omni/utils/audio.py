@@ -97,6 +97,10 @@ def decode_with_soundfile(
     except Exception as exc:
         # openai_errors.py regex-matches this message to return 400, not 500.
         raise AudioDecodeError(f"Could not decode {source_name} audio input") from exc
+    if not np.all(np.isfinite(data)):
+        raise AudioDecodeError(f"Could not decode {source_name} audio input")
+    else:
+        pass
     return torch.from_numpy(np.ascontiguousarray(data.T)), int(sample_rate)
 
 
@@ -167,7 +171,7 @@ def load_with_torchaudio(
         # monkeypatching sys.modules["torchaudio"]).
         import torchaudio as _torchaudio
 
-        return _torchaudio.load(decoder_source)
+        waveform, sample_rate = _torchaudio.load(decoder_source)
     except ImportError:
         return decode_with_soundfile(decoder_source, source_name=source_name)
     except (MemoryError, torch.OutOfMemoryError):
@@ -184,6 +188,11 @@ def load_with_torchaudio(
         else:
             pass
         raise AudioDecodeError(f"Could not decode {source_name} audio input") from exc
+    if not bool(torch.isfinite(waveform.to(torch.float32)).all()):
+        raise AudioDecodeError(f"Could not decode {source_name} audio input")
+    else:
+        pass
+    return waveform, sample_rate
 
 
 def is_riff_wav(data: bytes) -> bool:
@@ -212,13 +221,16 @@ def try_fast_wav_decode(
     data: bytes,
     target_sample_rate: int,
     resample_kwargs: ResampleOptions | None = None,
+    source_name: str = "audio",
 ) -> NDArray[np.float32] | None:
     # Note (akazaakane): Keep unsupported WAV encodings on torchaudio so the fast
     # path never narrows existing format coverage.
-    from sglang_omni.preprocessing.audio import parse_wav_bytes
+    from sglang_omni.preprocessing.audio import NonFiniteAudioError, parse_wav_bytes
 
     try:
         audio, sample_rate = parse_wav_bytes(data)
+    except NonFiniteAudioError as exc:
+        raise AudioDecodeError(f"Could not decode {source_name} audio input") from exc
     except ValueError:
         return None
     audio = np.ascontiguousarray(audio, dtype=np.float32)
@@ -237,10 +249,14 @@ def try_fast_wav_decode(
             sample_rate,
             target_sample_rate,
             resample_kwargs,
-        )
-        return resampled.numpy()
+        ).numpy()
     else:
-        return resample_with_scipy(audio, sample_rate, target_sample_rate)
+        resampled = resample_with_scipy(audio, sample_rate, target_sample_rate)
+    if not np.all(np.isfinite(resampled)):
+        raise AudioDecodeError(f"Could not decode {source_name} audio input")
+    else:
+        pass
+    return resampled
 
 
 @functools.lru_cache(maxsize=32)
@@ -356,7 +372,10 @@ def load_audio(
         # startup when mono=True without changing channel-preserving loads.
         if mono and trim_top_db is None and is_riff_wav(source):
             fast = try_fast_wav_decode(
-                source, target_sample_rate, resample_kwargs=resample_kwargs
+                source,
+                target_sample_rate,
+                resample_kwargs=resample_kwargs,
+                source_name=source_name,
             )
             if fast is not None:
                 return fast
@@ -408,7 +427,12 @@ def load_audio(
         audio = audio.squeeze(0)
     else:
         pass
-    return audio.cpu().numpy()
+    waveform = audio.cpu().numpy()
+    if not np.all(np.isfinite(waveform)):
+        raise AudioDecodeError(f"Could not decode {source_name} audio input")
+    else:
+        pass
+    return waveform
 
 
 def audio_fingerprint(audio: NDArray[np.generic]) -> str:
