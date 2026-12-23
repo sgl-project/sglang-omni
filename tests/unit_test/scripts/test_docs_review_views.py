@@ -6,12 +6,15 @@ from __future__ import annotations
 import hashlib
 import json
 import zlib
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from scripts.docs_review import sources as source_module
 from scripts.docs_review.audit_labels import AuditLabel, AuditLabelSet
+from scripts.docs_review.collect import review_input_sha256
 from scripts.docs_review.evaluate import EvaluationThresholds
 from scripts.docs_review.matching import (
     EVIDENCE_V2,
@@ -20,9 +23,9 @@ from scripts.docs_review.matching import (
     ReplayDefect,
     finding_key,
 )
-from scripts.docs_review.models import Finding, Report
+from scripts.docs_review.models import Finding, ModelSettings, Report, ReviewChanges
 from scripts.docs_review.provenance import LabelSource
-from scripts.docs_review.replay import ReplayCase, rescore_run
+from scripts.docs_review.replay import ReplayCase, build_request, rescore_run
 from scripts.docs_review.sources import (
     AuditRerun,
     SourceRecords,
@@ -939,10 +942,15 @@ def test_without_a_valid_label_a_partial_audit_is_still_not_computable(
 def test_a_report_written_without_collecting_the_change_shows_the_audit_did_not_run(
     tmp_path: Path,
 ) -> None:
-    # The failed_case report replay writes has no policy version and no input hash.
+    # A generic replay error alone does not identify the stage that failed.
     case = make_case("failed")
     raw = json.loads(make_report([], complete=False).model_dump_json())
-    raw.update(policy_version="", review_input_sha256="", prompt_version="")
+    raw.update(
+        policy_version="",
+        review_input_sha256="",
+        prompt_version="",
+        audit_execution="not_executed",
+    )
     run = write_run(tmp_path / "run", [(case, raw)])
 
     result = score_views(
@@ -960,6 +968,38 @@ def test_a_report_written_without_collecting_the_change_shows_the_audit_did_not_
     assert audit.audit_detail["execution_states"] == {"not_executed": 1}
     assert audit.audit_detail["missing_by_reason"] == {"audit not executed": 2}
     assert result.audit_execution == {"not_executed": 1}
+
+
+@pytest.mark.parametrize("recorded", ["error", "skipped", "FAILED", "executed"])
+def test_an_unknown_audit_execution_value_leaves_the_audit_unconfirmed(
+    tmp_path: Path, recorded: str
+) -> None:
+    case = make_case("odd")
+    raw = json.loads(make_report([]).model_dump_json())
+    raw["audit_execution"] = recorded
+    run = write_run(tmp_path / "run", [(case, raw)])
+    sources = recover_run_sources(
+        run,
+        [case.sample_id],
+        audit_rerun_for=lambda sample_id: lambda report: AuditRerun(
+            findings=[], input_hash_check="matched"
+        ),
+    )
+
+    result = score_views(
+        [case],
+        run,
+        THRESHOLDS,
+        LINES_V1,
+        source_records=sources,
+        audit_labels=sample_audit_labels([case]),
+        allow_partial_audit=True,
+    )
+
+    assert result.audit_execution == {"unconfirmed": 1}
+    audit = figure(result.figures, "audit_only", "held_out")
+    assert audit.audit_detail is not None
+    assert audit.audit_detail["valid_label_count"] == 0
 
 
 def test_a_label_judged_under_another_policy_version_is_missing(
@@ -1323,6 +1363,147 @@ def test_protocol_cannot_hide_bad_or_incompatible_matching(tmp_path, matching):
     assert "overrides" in result.scoring_protocol_source
     assert repr(matching) in render_views(result)
     assert result.require_rule is False
+
+
+@pytest.mark.parametrize(
+    "outcome", ["prefix", "hash_missing", "audit_failed", "rerun_failed", "bad_policy"]
+)
+def test_missing_audit_proof_blocks_scoring(tmp_path, outcome):
+    case = make_case("invalid")
+    raw = make_report([]).model_dump(mode="json")
+    if outcome == "audit_failed":
+        raw["audit_execution"] = "failed"
+    run = write_run(tmp_path / "run", [(case, raw)])
+
+    def rerun(report):
+        if outcome == "rerun_failed":
+            raise RuntimeError("audit crashed")
+        return AuditRerun(
+            findings=[],
+            input_hash_check="differs" if outcome == "prefix" else "matched",
+        )
+
+    sources = recover_run_sources(run, ["invalid"], lambda _: rerun)
+    if outcome == "hash_missing":
+        sources.cases[0].input_hash_check = "not_checked"
+    if outcome == "bad_policy":
+        sources.cases[0].policy_version = "different"
+    if outcome == "rerun_failed":
+        assert sources.cases[0].audit_rerun == "failed"
+    result = score_views(
+        [case],
+        run,
+        THRESHOLDS,
+        source_records=sources,
+        audit_labels=sample_audit_labels([case]),
+        allow_partial_audit=True,
+    )
+    expected = "failed" if outcome == "audit_failed" else "unconfirmed"
+    assert result.audit_execution == {expected: 1}
+    audit = figure(result.figures, "audit_only", "total")
+    assert audit.effective_case_count == 0 and audit.effective_coverage.value == 0
+    assert counts(audit) == (None, None, None)
+    assert audit.audit_detail["missing_label_count"] == 2
+
+
+@pytest.mark.parametrize("proof", ["absent", "changed", "matched"])
+def test_legacy_audit_proof_is_bound_to_the_case_input(tmp_path, proof):
+    case = make_case("legacy")
+    run = write_run(tmp_path / "run", [(case, make_report([]))])
+    rows = json.loads((run / "cases.json").read_text(encoding="utf-8"))
+    rows[0].pop("input_sha256")
+    (run / "cases.json").write_text(json.dumps(rows), encoding="utf-8")
+    records = verified_sources(run, ["legacy"])
+    if proof != "absent":
+        records.cases[0].verified_case_input_sha256 = (
+            case.input_sha256 if proof == "matched" else "other"
+        )
+    result = score_views(
+        [case],
+        run,
+        THRESHOLDS,
+        source_records=records,
+        audit_labels=sample_audit_labels([case]),
+    )
+    assert figure(result.figures, "legacy", "total").effective_case_count == 0
+    audit = figure(result.figures, "audit_only", "total")
+    assert audit.effective_case_count == int(proof == "matched")
+    assert counts(audit) == ((0, 0, 2) if proof == "matched" else (None, None, None))
+
+
+@pytest.mark.parametrize("version", ["review-input-v1", "review-input-v2"])
+def test_hash_verification_uses_saved_identity_and_pinned_settings(
+    tmp_path, monkeypatch, version
+):
+    case = make_case("portable")
+    report = make_report([])
+    settings = ModelSettings(
+        model_name="demo",
+        endpoint_url="offline",
+        max_output_tokens=50,
+        api_key_environment_variable="UNUSED",
+        max_tool_rounds=20,
+    )
+    changes = ReviewChanges(
+        repository_identity=report.repository_identity,
+        base_commit_sha=BASE,
+        head_commit_sha=HEAD,
+        merge_base_commit_sha=BASE,
+        reviewed_paths=[GUIDE],
+        added_documentation_text="",
+        anchor_file_path=GUIDE,
+        anchor_quote="",
+    )
+    request = build_request(case, tmp_path, tmp_path / "unused", settings, None)
+    report.review_input_sha256 = review_input_sha256(
+        changes,
+        request,
+        "input",
+        report.prompt_version,
+        report.policy_version,
+        legacy_model_settings=version == "review-input-v1",
+    )
+    monkeypatch.setattr(
+        source_module,
+        "collect_changes",
+        lambda request: replace(
+            changes, repository_identity="another/path\\nother-origin"
+        ),
+    )
+    monkeypatch.setattr(source_module, "render_review_input", lambda *args: "input")
+    monkeypatch.setattr(source_module, "audit_changes", lambda *args: [])
+    check = source_module.audit_rerun_for_case(
+        case, tmp_path, settings, input_hash_version=version
+    )
+    assert check(report).input_hash_check == "matched"
+    other = "review-input-v1" if version == "review-input-v2" else "review-input-v2"
+    assert (
+        source_module.audit_rerun_for_case(
+            case, tmp_path, settings, input_hash_version=other
+        )(report).input_hash_check
+        == "differs"
+    )
+    assert (
+        check(
+            report.model_copy(update={"repository_identity": "unrelated"})
+        ).input_hash_check
+        == "differs"
+    )
+    monkeypatch.setattr(source_module, "render_review_input", lambda *args: "edited")
+    assert check(report).input_hash_check == "differs"
+
+
+def test_ambiguous_replay_failure_does_not_prove_audit_was_skipped(tmp_path):
+    case = make_case("placeholder")
+    report = make_report([], complete=False).model_copy(
+        update={"policy_version": "", "review_input_sha256": ""}
+    )
+    run = write_run(tmp_path / "run", [(case, report)])
+    result = score_views(
+        [case], run, THRESHOLDS, audit_labels=sample_audit_labels([case])
+    )
+    assert result.audit_execution == {"unconfirmed": 1}
+    assert figure(result.figures, "audit_only", "total").effective_case_count == 0
 
 
 def test_rescore_requires_explicit_protocol_on_conflict_and_records_it(tmp_path):

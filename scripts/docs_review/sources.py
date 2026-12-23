@@ -29,6 +29,7 @@ import hashlib
 import json
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -48,8 +49,9 @@ SourceMethod = Literal["native", "audit_rerun", "marker"]
 # be checked or differs (for example because the model settings model gained a
 # field since the run), so the input is not proven to be the same.
 AuditRerunStatus = Literal[
-    "not_run", "matched", "prefix_matched", "differs", "not_comparable"
+    "not_run", "matched", "prefix_matched", "differs", "not_comparable", "failed"
 ]
+InputHashVersion = Literal["review-input-v1", "review-input-v2"]
 InputHashCheck = Literal["matched", "differs", "not_checked"]
 SOURCES_SCHEMA = "finding-sources/1"
 # The rules audit.py reports under; a leading "introduced" finding under any
@@ -86,6 +88,8 @@ class CaseSources(BaseModel):
     audit_rerun: AuditRerunStatus = "not_run"
     input_hash_check: InputHashCheck = "not_checked"
     audit_rerun_note: str = ""
+    input_hash_version: InputHashVersion | None = None
+    verified_case_input_sha256: str | None = None
     findings: list[FindingSourceRecord] = Field(default_factory=list)
 
 
@@ -122,6 +126,7 @@ class AuditRerun(BaseModel):
     """What re-running the audit on a case gave: its findings, or why there are none to compare."""
 
     findings: list[Finding] | None = None
+    input_hash_version: InputHashVersion | None = None
     input_hash_check: InputHashCheck = "not_checked"
     reason: str = ""
 
@@ -220,13 +225,18 @@ def recover_case_sources(
             )
             for index, (finding, value) in enumerate(zip(report.findings, natives))
         ]
-        return case
     else:
         case.findings = recover_by_marker(report.findings)
     if audit_rerun is None:
         return case
     else:
-        rerun = audit_rerun(report)
+        try:
+            rerun = audit_rerun(report)
+        except (OSError, RuntimeError, ValueError) as error:
+            case.audit_rerun = "failed"
+            case.audit_rerun_note = f"{type(error).__name__}: {error}"
+            return case
+    case.input_hash_version = rerun.input_hash_version
     audit_count = sum(
         1 for f in case.findings if f.finding_source == "deterministic_audit"
     )
@@ -333,7 +343,11 @@ def sources_for_report(
 
 
 def audit_rerun_for_case(
-    case: ReplayCase, repository: Path, model_settings: ModelSettings | None
+    case: ReplayCase,
+    repository: Path,
+    model_settings: ModelSettings | None,
+    *,
+    input_hash_version: InputHashVersion = "review-input-v2",
 ) -> Callable[[Report], AuditRerun]:
     """Re-run this checkout's audit on the case's input, offline; a reason instead when the result would not say anything.
 
@@ -343,7 +357,15 @@ def audit_rerun_for_case(
     audit findings are compared.
     """
 
+    if input_hash_version not in ("review-input-v1", "review-input-v2"):
+        raise ValueError(f"unknown input hash version {input_hash_version!r}")
+
     def rerun(report: Report) -> AuditRerun:
+        if (case.base_commit_sha, case.head_commit_sha) != (
+            report.base_commit_sha,
+            report.head_commit_sha,
+        ):
+            return AuditRerun(reason="the case and report refer to different commits")
         if report.policy_version != POLICY_VERSION:
             return AuditRerun(
                 reason=f"the report's audit policy {report.policy_version!r} is not "
@@ -369,17 +391,32 @@ def audit_rerun_for_case(
                 request.pull_request_title,
                 request.pull_request_text,
             )
+            # Use the saved identity only as hash data. All git operations use the local checkout.
             recomputed = review_input_sha256(
-                changes, request, review_input, report.prompt_version, POLICY_VERSION
+                replace(changes, repository_identity=report.repository_identity),
+                request,
+                review_input,
+                report.prompt_version,
+                POLICY_VERSION,
+                legacy_model_settings=input_hash_version == "review-input-v1",
             )
-            if recomputed == report.review_input_sha256:
-                return AuditRerun(findings=findings, input_hash_check="matched")
+            if (
+                report.repository_identity
+                and changes.merge_base_commit_sha == report.merge_base_commit_sha
+                and recomputed == report.review_input_sha256
+            ):
+                return AuditRerun(
+                    findings=findings,
+                    input_hash_check="matched",
+                    input_hash_version=input_hash_version,
+                )
             else:
                 return AuditRerun(
                     findings=findings,
                     input_hash_check="differs",
-                    reason="the review input hash differs from the report's: the input "
-                    "or this checkout's model settings fields differ from the run's",
+                    input_hash_version=input_hash_version,
+                    reason="input not verified against the saved repository identity, "
+                    "merge base, rendered diff and model settings; check the input hash version",
                 )
         else:
             return AuditRerun(

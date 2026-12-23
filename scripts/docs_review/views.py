@@ -83,9 +83,13 @@ VIEWS_SCHEMA = "evaluation-views/1"
 PROCESS_RULE_IDS = frozenset({"CONTRIBUTOR_CHECKLIST"})
 NotComputable = Literal["not_computable"]
 TECHNICAL_VIEWS: tuple[ViewName, ...] = ("legacy", "model_only", "e2e_technical")
-# The four things a run can say about the audit on one case.
+# Execution evidence is independent of the model review.
 AuditExecution = Literal[
-    "executed_with_findings", "executed_without_findings", "not_executed", "unconfirmed"
+    "executed_with_findings",
+    "executed_without_findings",
+    "not_executed",
+    "failed",
+    "unconfirmed",
 ]
 # Why a case of the dataset is not scored, as counted per view.
 NO_REPORT = "no report"
@@ -121,9 +125,8 @@ def audit_observation(
     Executed with findings: at least one finding is attributed to the audit
     and none is of unknown source. Executed without findings: no finding is
     the audit's and a re-run of the audit on the same input (input hash
-    matched) reproduced that. A report written without collecting the change
-    (no policy version, no input hash) shows the audit did not run.
-    Anything else is unconfirmed.
+    matched) reproduced that. An incomplete placeholder alone cannot locate the failure.
+    An explicit audit failure is distinct from failure to verify a saved report.
     """
     unknown = sum(1 for r in sources if r.finding_source == "unknown")
     audit_rules = {
@@ -135,12 +138,25 @@ def audit_observation(
             execution="unconfirmed",
             missing=f"unknown source: {unknown} findings could not be attributed",
         )
-    elif not report.policy_version and not report.review_input_sha256:
+    elif not report.policy_version or not report.review_input_sha256:
         return AuditObservation(
             split=split,
-            execution="not_executed",
-            missing="audit not executed: the report was written without collecting "
-            "the change",
+            execution="unconfirmed",
+            missing="audit execution unconfirmed: missing policy or review input hash",
+        )
+    elif (
+        case_sources is not None
+        and case_sources.audit_rerun != "not_run"
+        and (
+            case_sources.audit_rerun != "matched"
+            or case_sources.input_hash_check != "matched"
+            or case_sources.policy_version != report.policy_version
+        )
+    ):
+        return AuditObservation(
+            split=split,
+            execution="unconfirmed",
+            missing=f"audit execution unconfirmed: verification {case_sources.audit_rerun}, input hash {case_sources.input_hash_check}",
         )
     elif audit_rules:
         return AuditObservation(
@@ -782,7 +798,8 @@ def score_views(
             )
             continue
         else:
-            report = Report.model_validate_json(report_path.read_text(encoding="utf-8"))
+            raw_report = json.loads(report_path.read_text(encoding="utf-8-sig"))
+            report = Report.model_validate(raw_report)
             reports_present[case.split] += 1
         recorded_input = entry.get("input_sha256")
         if (report.base_commit_sha, report.head_commit_sha) != (
@@ -811,28 +828,57 @@ def score_views(
             unverified_inputs.append(case.sample_id)
         else:
             pass
-        if recorded_input is None and not allow_unverified_inputs:
-            statuses[key] = (case.split, INPUT_UNVERIFIED)
-            observations[key] = AuditObservation(
-                split=case.split,
-                missing=f"{INPUT_UNVERIFIED}: the run did not record the input it "
-                "reviewed",
-            )
-            continue
-        else:
-            pass
         sources = sources_for_report(
             source_records, case.sample_id, report_path, report
         )
+        evidence = case_records.get(key)
+        recorded_execution = raw_report.get("audit_execution")
+        if recorded_execution == "not_executed":
+            observation = AuditObservation(
+                split=case.split,
+                execution="not_executed",
+                missing="audit not executed: recorded by the report",
+            )
+        elif recorded_execution == "failed":
+            observation = AuditObservation(
+                split=case.split,
+                execution="failed",
+                missing="audit failed: the saved report records a failure",
+            )
+        elif recorded_execution is not None:
+            # A value this code does not know is not read as a run that succeeded.
+            observation = AuditObservation(
+                split=case.split,
+                execution="unconfirmed",
+                missing="audit execution unconfirmed: the report records "
+                f"audit_execution={recorded_execution!r}",
+            )
+        else:
+            observation = audit_observation(case.split, report, sources, evidence)
+        verified_input = evidence.verified_case_input_sha256 if evidence else None
+        if not observation.missing and (
+            (verified_input is not None and verified_input != case.input_sha256)
+            or (
+                recorded_input is None
+                and (
+                    evidence is None
+                    or evidence.audit_rerun != "matched"
+                    or verified_input is None
+                )
+            )
+        ):
+            observation = AuditObservation(
+                split=case.split,
+                execution="unconfirmed",
+                missing=f"{INPUT_UNVERIFIED}: no matching verification for this case input",
+            )
+        observations[key] = observation
+        if recorded_input is None and not allow_unverified_inputs:
+            statuses[key] = (case.split, INPUT_UNVERIFIED)
+            continue
         statuses[key] = (
             case.split,
             "complete" if report.execution == "complete" else INCOMPLETE_REVIEW,
-        )
-        observations[key] = audit_observation(
-            case.split,
-            report,
-            sources,
-            case_records.get((case.sample_id, report.head_commit_sha)),
         )
         case_decisions = (decisions or {}).get((case.sample_id, case.head_commit_sha))
         case_groups = [

@@ -213,6 +213,11 @@ def run_command(argv: list[str] | None) -> int:
     )
     sources_parser.add_argument("--repository", type=Path)
     sources_parser.add_argument(
+        "--input-hash-version",
+        choices=("review-input-v1", "review-input-v2"),
+        help="Use review-input-v1 for settings before max_tool_result_bytes. Default: review-input-v2.",
+    )
+    sources_parser.add_argument(
         "--model-file",
         type=Path,
         help="The run's model settings, to also check the review input hash.",
@@ -840,6 +845,8 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
 
 
 def run_sources_command(parsed: argparse.Namespace) -> int:
+    if parsed.input_hash_version and (not parsed.verify_audit or not parsed.model_file):
+        raise ValueError("--input-hash-version needs --verify-audit and --model-file")
     if parsed.verify_audit and parsed.repository is None:
         raise ValueError("--verify-audit needs --repository")
     else:
@@ -852,13 +859,19 @@ def run_sources_command(parsed: argparse.Namespace) -> int:
         (
             (
                 lambda sample_id: audit_rerun_for_case(
-                    cases[sample_id], parsed.repository, settings
+                    cases[sample_id],
+                    parsed.repository,
+                    settings,
+                    input_hash_version=parsed.input_hash_version or "review-input-v2",
                 )
             )
             if parsed.verify_audit
             else None
         ),
     )
+    for record in records.cases:
+        if record.audit_rerun == "matched" and record.input_hash_check == "matched":
+            record.verified_case_input_sha256 = cases[record.sample_id].input_sha256
     parsed.output.parent.mkdir(parents=True, exist_ok=True)
     parsed.output.write_text(records.model_dump_json(indent=2) + "\n", encoding="utf-8")
     reruns: dict[str, int] = {}
