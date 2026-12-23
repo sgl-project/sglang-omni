@@ -378,6 +378,7 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Start dictating. Meeting at three.", "Meeting at three."),
         ("Let's start dictation now. Hello", "Hello"),
         ("Start dictation. Now, take a breath.", "Now, take a breath."),
+        ("Start dictation: Please, call me.", "Please, call me."),
         ("Hey, start dictation is the first button.", None),
         ("Start dictation is the first button.", None),
         ("Start dictation settings", None),
