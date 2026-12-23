@@ -341,6 +341,27 @@ and passed again; rows left blank stay undecided. The file quotes the
 labels, so treat it like the case files. A finding decided as `none`
 then goes through the `findings` worksheet like any other unmatched one.
 
+To decide a `stale_decision` question again, keep the old file and pass the
+filled-in new `undecided.json` after it, older file first:
+
+```
+python -m scripts.review_docs rescore --cases scripts/docs_review/replay_cases \
+  --run replay-out --match-decisions decided-before.json \
+  --match-decisions undecided.json --output-directory replay-redecided
+```
+
+A later decision replaces an earlier one only when the earlier one is stale
+against the current labels (its label was deleted, or is now skip) and the
+later one names a label the case scores, or `none`. A label downgraded to a
+nit is still scored, so a decision naming it is not stale. `coverage.json`
+lists every replacement under `replaced_decisions`, with both decisions,
+who made them, the files they came from and why the old one was stale.
+Anything else that decides a finding twice is refused: two decisions that
+are both still valid, a later decision that names a label the case does not
+score (pass the older file first), or a case not among `--cases`. `views`
+and `ablation` read decision files the same way: `views.json` lists the
+replacements under `replaced_decisions`, and `ablation` notes each one.
+
 The wording threshold was set on the dev split only. Do not tune it on the
 holdout. A label note that names the problem in concrete terms (the flag,
 the value, the file) matches by itself; a vague one always needs a person.
@@ -359,7 +380,8 @@ ran on the same cases. The gate measures the noise instead:
 
 ```
 python -m scripts.review_docs gate --baseline-run a1 --baseline-run a2 \
-  --candidate-run b1 --output-directory gate-out
+  --candidate-run b1 --cases scripts/docs_review/replay_cases \
+  --output-directory gate-out
 ```
 
 - **A/A test.** The baseline runs are at least two independent runs of the
@@ -375,10 +397,11 @@ python -m scripts.review_docs gate --baseline-run a1 --baseline-run a2 \
   less than one finding. A pass also needs a frozen dataset version and a
   candidate that completed every case the current version completes.
 - **Needs a person.** Anything else, with each reason listed.
-- **Incomplete.** Fewer cases than the configuration's
-  `minimum_paired_coverage` were completed by every run. Never a pass.
+- **Incomplete.** Every run completed a smaller share of the dataset's cases in the split than the configuration's `minimum_paired_coverage`. Never a pass. The share is measured against the cases given with `--cases`, not only those the runs list: a rescored run leaves the cases it could not score out of its `cases.json`, so a case absent from every run would otherwise not count. The cases must be the ones the runs were scored on: every run must record the fingerprint of `--cases`, and list each case at the pull request, commits and split `--cases` gives it. Without `--cases`, or with runs that record no fingerprint, the coverage is not computable and a configured minimum is refused.
 
-`--config` takes an `eval-gate-config/1` file. Its default, and the mode
+`--config` takes an `eval-gate-config/1` file; a misspelled setting is
+refused, and the noise multiplier is set in the file, not with
+`--noise-multiplier`. Its default, and the mode
 without a file, is `dry_run`: the verdict is advisory and the command exits
 with 0 unless there is an error (1). `enforce` exits with 3 for anything but
 a pass, and is refused until `thresholds_confirmed_by` and
@@ -391,7 +414,8 @@ points), `maximum_false_positive_rise_per_case`, `minimum_paired_coverage`.
 different protocols are always refused. The gate reads each run's
 `cases.json`, the `legacy` view; a configuration that requires another view
 is refused until the gate reads `views.json`. `gate.json` records the mode,
-whether the verdict was binding, the configuration and the coverage.
+whether the verdict was binding, the configuration, the coverage and the
+number of the dataset's cases in the split it was measured against.
 
 The gate refuses runs scored on other labels, commits or matching rules,
 repeats with other settings, and runs that are copies of each other: a
@@ -555,11 +579,18 @@ scoring setting. `coverage.json` lists
 - `stale_match_decisions`: a person's match decisions that name a label the
   case no longer scores (deleted, or now skip). The finding is undecided
   again and is asked in `undecided.json` with the old decision; it is never
-  matched to another label in its place.
+  matched to another label in its place;
+- `replaced_decisions`: stale decisions a later decision file replaced (see
+  [Undecided matches](#undecided-matches)); present only when there are any.
 
 The new `baseline.json` keeps the run id, the reviewer commit, the model and
 the prompt of the run that called the model, and names the scorer apart, in
-`scoring_protocol`, `scoring_commit_sha` and `scoring_code_sha256`.
+`scoring_protocol`, `scoring_commit_sha` and `scoring_code_sha256`. A replay
+also records `reviewer_files_dirty` and `reviewer_dirty_files`: the reviewer
+files (`agent.py`, `audit.py`, `collect.py`, `memory.md`, `models.py`,
+`review.py`, `skill.md`, `transport.py`) that had uncommitted changes when it
+called the model, since the reviewer commit alone does not say what ran
+then. A rescore keeps them; runs from before they existed have neither.
 `--latency-from` keeps the latencies of an earlier run for cases a rerun
 served from the ledger cache.
 
@@ -591,21 +622,12 @@ kinds of source are kept apart:
 ```
 python -m scripts.review_docs sources --cases scripts/docs_review/replay_cases \
   --run replay-out --output finding_sources.json \
-  [--verify-audit --repository . [--model-file model.json]]
+  [--verify-audit --repository . [--model-file model.json [--input-hash-version review-input-v1]]]
 ```
 
-writes the source of every finding to `finding_sources.json` next to the
-run; `report.json` is never rewritten, and each entry carries the hash of
-the report it was made from. A finding field `finding_source` (or
-`source`) is used when a report has one. Otherwise the audit's findings
-are the leading findings marked `introduced` under `CONTRIBUTOR_CHECKLIST`
-or `PERFORMANCE_EVIDENCE`, and the model's are marked `undetermined`;
-anything else is `unknown` and is never folded into either source.
-`--verify-audit` runs this checkout's `audit.py` again, offline, when its
-policy version is the report's: `matched` means the audit findings and the
-review input hash were reproduced, `prefix_matched` that the findings were
-but the hash could not be checked, `differs` turns every finding of the case
-to `unknown`.
+writes the source of every finding to `finding_sources.json` next to the run; `report.json` is never rewritten, and each entry carries the hash of the report it was made from. A finding's own field `finding_source` (or `source`) is used as it is, and never overridden, even when other findings of the report lack it. A finding without one is placed by the markers: the audit's findings are the leading findings marked `introduced` under `CONTRIBUTOR_CHECKLIST` or `PERFORMANCE_EVIDENCE`, and the model's are marked `undetermined`; a native source other than the audit ends that leading run. Anything else is `unknown` and is never folded into either source. `--verify-audit` runs this checkout's `audit.py` again, offline, when its policy version is the report's, and compares it with the findings attributed to the audit: `matched` means they and the review input hash were reproduced, `prefix_matched` that the findings were but the hash could not be checked, and `differs` turns every finding the markers placed to `unknown`. A native source stays, but the audit's execution on that case is then unconfirmed.
+
+Verification uses the report's stored repository identity only as data in the original hash. Git reads the local checkout at the pinned commits. The default review-input-v2 includes max_tool_result_bytes. Select review-input-v1 only for a historical reviewer whose model settings predate that field, and supply the original settings including the tool round limit. Neither version changes saved hashes. A differing rendered diff, configuration or merge base cannot establish a match. Verified source records also bind the case title and visible text to the verified input.
 
 ```
 python -m scripts.review_docs views --cases scripts/docs_review/replay_cases \
@@ -613,32 +635,27 @@ python -m scripts.review_docs views --cases scripts/docs_review/replay_cases \
   [--sources finding_sources.json] [--duplicates groups.json] [--match-decisions undecided.json]
 ```
 
-scores the run four ways on the same cases and writes `views.json` and
-`views.md`:
+scores the run three ways on the same cases and writes `views.json` and `views.md`:
 
-| view | findings scored | labels |
-| --- | --- | --- |
-| `legacy` | every finding, as the published figures counted them; equals `rescore` | technical |
-| `model_only` | the model's | technical |
-| `audit_only` | the audit's | audit labels; without them, counts only |
-| `e2e_technical` | the model's and those of unknown source, with a warning | technical |
+| view | findings scored | labels | for |
+| --- | --- | --- | --- |
+| `legacy` | every finding, as the published figures counted them; equals `rescore` | technical | reproducing the published figures |
+| `model_only` | the model's | technical | the reviewer itself, and ablations |
+| `audit_only` | the audit's | audit labels; without them, counts only | the deterministic rules |
 
-The audit's findings are pull request process checks and are out of scope
-in the technical views. The model's `CONTRIBUTOR_CHECKLIST` findings are
-listed as pending scope and count neither way, as `ignored_rule_ids` already
-treats them, until a person says whether any describes a documentation
-defect. `e2e_technical` is not the whole reviewer: process compliance has
-no labels yet. A metric without a denominator, and every `audit_only`
-metric until audit labels exist, is `not_computable` with the reason;
-false positives per case divide by the complete cases of the split, which
-are the same in every view.
+The audit's findings are pull request process checks and are out of scope in `model_only`. Findings of unknown source are left out of `model_only` and `audit_only`, with a warning, and only `legacy` scores them. The model's `CONTRIBUTOR_CHECKLIST` findings are listed as pending scope and count neither way, as `ignored_rule_ids` already treats them, until a person says whether any describes a documentation defect. A metric without a denominator, and every `audit_only` metric until audit labels exist, is `not_computable` with the reason; false positives per case divide by the complete cases of the split, which are the same in every view.
 
-Duplicate groups name findings of one case that report one underlying
-issue. Only a group with `status` `confirmed` and a `decided_by` merges
-findings, and never in `legacy`: a credited member stands for the group,
-otherwise the first one, and the others are dropped. `views.json` lists
-findings of different sources on overlapping lines as
-`duplicate_candidates` for a person; they merge nothing.
+There is no end-to-end view yet. One would merge the model's and the audit's findings, deduplicate across the two sources and judge the whole report on both kinds of labels, from the reader's side; it waits until the audit labels are final.
+
+Every view reports its declared, effective and excluded cases with the reasons and the effective coverage. The run-level case counts and the cases themselves (sample id and head) must be the same in every view. `legacy` and `model_only` are also scored on their common effective sample, the cases scored in both; with none in common they are not computable there. `views.md` reports `audit_only` with audit labels in a section of its own, per split: the sampled cases the audit is proven to have run on, the final labels scored, and whether its metrics are computable.
+
+Without `--scoring`, `views` uses the run's `scoring_protocol`, or, for an
+older run without it, the protocol its `matching` field names (`file and
+lines` and `file, lines and rule`: lines-v1; the evidence-v2 description:
+evidence-v2). A run that records neither needs `--scoring`; `views` never
+falls back to a default. Unknown or conflicting metadata requires explicit scoring. A recorded lines-v1 rule requirement is retained. Views and rescored baselines record explicit overrides. Rescore keeps its evidence-v2 default for compatible records and reports when it overrides them. Paired lines-v1 runs must agree on whether the rule must match.
+
+Duplicate groups name findings of one case that report one underlying issue. Only a group with `status` `confirmed` and a `decided_by` merges findings, and never in `legacy`: a credited member stands for the group, otherwise the first one, and the others are dropped. `ablation --duplicates` applies the same groups to both arms. `views.json` lists findings of different sources on overlapping lines as `duplicate_candidates` for a person; they merge nothing.
 
 ### Audit labels
 
@@ -649,17 +666,34 @@ declared sample, how it was drawn, and for each sampled case and rule
 fire, should not, did not apply, or is pending, under which rule version,
 decided by whom. A case scores per rule: the audit fired on it or did not.
 A rule that did not apply is left out of the denominators and listed when
-the audit fired anyway. Until every sampled case and rule has a final label
-that names who decided it, every `audit_only` metric is `not_computable`;
-`--allow-partial-audit` computes the final ones and marks the result
-partial. A sample drawn to cover edge cases is not the audit's overall
-rate, and the output repeats how it was drawn.
+the audit fired anyway. A sample drawn to cover edge cases is not the
+audit's overall rate, and the output repeats how it was drawn.
+
+`audit_only` scores the audit over the whole declared sample of the split;
+a sampled case belongs to its dataset case's split, and the total counts
+each case once. A label is *missing*, never a false positive or a false
+negative, when it is not final, when the audit ran under another policy
+version than the label is judged under, or when its case cannot be scored:
+no report, a report of other commits, a changed or unverified input, a case
+the dataset lacks, findings of unknown source, or no proof that the audit
+ran. With any missing label every audit metric is `not_computable`;
+`--allow-partial-audit` computes the rest, lists every missing label with
+its reason, reports the declared, valid and missing label counts and the
+coverage, and marks the result `partial` in `views.json` and `views.md`.
+With no valid label it is still not computable.
+
+A case is scored only when the run proves the audit ran on it: findings
+attributed to the audit (native field, marker or re-run), or, with none, a
+re-run of the audit on the same input (`sources --verify-audit
+--model-file`, input hash matched) that reproduced the empty result. An
+empty finding list alone proves nothing. An explicit audit_execution of failed or not_executed excludes the case, and any other recorded value leaves execution unconfirmed. Replay does not write this field yet. A generic replay failure or an unsuccessful verification leaves historical execution unconfirmed. A model failure alone does not exclude a confirmed audit. A case without a legacy cases.json input hash needs a matched audit re-run bound to the current case input, even if technical scoring permits unverified inputs. Execution coverage and final label coverage are separate.
 
 Whether a rule version applies to a case follows the revision, not the
 date the pull request was opened: it applies when the commit that
 introduced it is in the merge base, does not apply when it is in neither
 the merge base nor the head and the review cutoff precedes it, and is
-transitional otherwise.
+transitional otherwise. `rule_applicability` computes this, but no scoring
+command calls it yet, so `not_applicable` labels are entered by hand.
 
 ### Evidence and label sources
 
@@ -671,7 +705,10 @@ report finding may carry `evidence_refs`; a finding without them is
 `not_recorded`. A label may list several sources (a review comment, a
 person's adjudication, a reviewer run), and the private benchmark's
 `human:`, `comment:` and `reviewer:<version>/<run id>` notation converts
-both ways. A label whose only source is the evaluated run itself is named,
+both ways for those three. Any other source, such as an AI-assisted
+adjudication or a multi-agent review, is refused rather than written as
+`human:`, which would read it back as an independent person's decision.
+A label whose only source is the evaluated run itself is named,
 so that it can be kept out of that run's held-out score.
 
 ## Ablation runs
@@ -687,27 +724,12 @@ python -m scripts.review_docs experiment-manifest --cases scripts/docs_review/re
 python -m scripts.review_docs ablation --cases scripts/docs_review/replay_cases \
   --baseline-run base-run --baseline-manifest base.json \
   --candidate-run arm-run --candidate-manifest inspect_ci_runs.json \
-  --split held_out --output-directory ablation-out
+  --split held_out [--duplicates groups.json] --output-directory ablation-out
 ```
 
-The manifest records the dataset and label fingerprints, protocol, view,
-reviewer commit, model settings without endpoint or key, and the skill,
-memory and tool definitions hashed apart, because the prompt version hashes
-them together. The arm's owner adds the memory version, the pull requests
-the memory was built from and a seed when the model supports one. Arms on
-different labels, protocol, view or cases are refused; any other
-difference the candidate did not declare is listed as a confound, so an
-arm that also changed the base prompt is not presented as a
-single-variable change.
+The manifest records the dataset and label fingerprints, protocol, view, reviewer commit, model settings without endpoint or key, and the skill, memory and tool definitions hashed apart, because the prompt version hashes them together. The arm's owner adds the memory version, the pull requests the memory was built from and a seed when the model supports one; a misspelled field is refused. Arms on different labels, protocol, view or cases are refused, and so is a manifest whose labels or dataset are not those of `--cases`, or whose run is not the run directory given (a run scored on another dataset is rescored with these cases first). An ablation is scored in `model_only`, the default, or in `legacy`. `experiment-manifest` does not offer `audit_only`, and `ablation` refuses a manifest that names it: the audit is judged by labels of its own rules, with `views --audit-labels`. Any other difference the candidate did not declare is listed as a confound, so an arm that also changed the base prompt is not presented as a single-variable change. A component git could not read for an arm (no `--repository`, or its commit is not in the local clone) is shown as `unavailable`, never as unchanged, and so is the tool list read from it; tool names given as module constants, such as `submit_findings`, are listed. The manifest also carries the run's `reviewer_dirty_files`, and the comparison warns about an arm that ran with uncommitted reviewer files.
 
-The comparison pairs the cases both arms completed and reports, per arm,
-precision, recall, F1, false positives per case, completion and failure
-reasons over every case of the split, latency, requests, tool calls,
-tokens and cost when the run recorded them (`not_recorded` otherwise),
-and the cases that gained or lost a caught defect or false positives. It
-claims no significance: repeat each arm to estimate run-to-run noise. It
-also reports memory built from held-out pull requests and tool evidence
-read after a case's cutoff or from another revision.
+The comparison pairs the cases both arms completed and reports, per arm, precision, recall, F1, false positives per case, completion and failure reasons over every case of the split, latency, requests, tool calls, tokens and cost when the run recorded them (`not_recorded` otherwise), and the cases that gained or lost a caught defect or false positives. `--duplicates` takes the duplicate groups `views` takes and applies them to both arms, so each arm's figures equal those `views` gives for its run on the paired cases; `merged_duplicate_count` says how many findings a confirmed group merged. The comparison claims no significance: repeat each arm to estimate run-to-run noise. It also reports memory built from held-out pull requests and tool evidence read after a case's cutoff or from another revision as leakage, and lists apart the evidence references too incomplete to check (no commit, no capture time, no policy version). The memory check needs the arm's `memory_source_pull_requests`: when a manifest records none, the comparison says "Leakage not checked" for that arm, in `memory_leakage_check` and the notes of `comparison.json` and in `comparison.md`, never a passed check.
 
 ## Growing the dataset
 
