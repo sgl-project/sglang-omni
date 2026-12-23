@@ -521,28 +521,54 @@ def test_hold_during_command_then_confirm_once(
     asyncio.run(run())
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
 @pytest.mark.parametrize(
-    "hello,is_escape,acts",
-    [(True, False, True), (False, False, False), (True, True, False)],
+    "pid,kind,target,acts",
+    [
+        (77, "LeftMouseDown", 77, True),
+        (77, "LeftMouseDown", 78, False),
+        (77, "ScrollWheel", 78, False),
+        (77, "KeyDown", 77, True),
+        (77, "KeyDown", 78, False),
+        (77, "Escape", 77, False),
+        (None, "LeftMouseDown", 77, False),
+        ("77", "LeftMouseDown", 77, False),
+    ],
 )
-def test_click_on_the_confirm_button_is_not_a_takeover(
-    desktop: Desktop,
+def test_only_input_on_the_client_answers_a_confirmation(
     monkeypatch: pytest.MonkeyPatch,
-    hello: bool,
-    is_escape: bool,
+    pid: int | str | None,
+    kind: str,
+    target: int,
     acts: bool,
 ) -> None:
-    """Only a client that says it has the button is spared, and Esc still stops."""
+    """Other input during the question stops the task, so a yes cannot act on what the user changed meanwhile."""
+    q = macos_input.Q
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.generation = 0
+    monitor.composing = False
+    monitor.ignored_process_id = monitor.client_process_id = None
 
     class CountingDesktop(Desktop):
         def foreground(self) -> tuple[int, int]:
             return self.window, self.monitor.generation
 
-    page = CountingDesktop()
+    page = CountingDesktop(monitor=monitor)
+    escape = kind == "Escape"
+    fields = {
+        q.kCGEventSourceUserData: 0,
+        q.kCGKeyboardEventKeycode: macos_input.KEYS["escape" if escape else "a"],
+        q.kCGEventTargetUnixProcessID: target,
+    }
+    monkeypatch.setattr(q, "CGEventGetIntegerValueField", lambda _, key: fields[key])
+    monkeypatch.setattr(macos_input, "process_at", lambda x, y: target)
+    event_kind = getattr(q, "kCGEvent" + ("KeyDown" if escape else kind))
+    monkeypatch.setattr(q, "CGEventGetLocation", lambda _: Mock(x=1, y=1))
 
     async def run() -> None:
         gateway = Gateway()
         gateway.tabs = Tabs([page])
+        monitor.callback = gateway.on_input
         inbox: asyncio.Queue[dict] = asyncio.Queue()
         asked, finished = asyncio.Event(), asyncio.Event()
 
@@ -554,6 +580,7 @@ def test_click_on_the_confirm_button_is_not_a_takeover(
 
         monkeypatch.setattr(gateway, "broadcast", record)
         monkeypatch.setattr(server, "gateway", gateway)
+        monkeypatch.setattr(server, "MACOS", True)
         monkeypatch.setattr(server, "FRONT_WS", "")
         monkeypatch.setattr(server, "own_page", lambda socket: True)
         monkeypatch.setattr(server, "local_client", lambda socket: True)
@@ -569,19 +596,18 @@ def test_click_on_the_confirm_button_is_not_a_takeover(
         client = asyncio.create_task(
             server.client_socket(AsyncMock(receive=AsyncMock(side_effect=inbox.get)))
         )
-        if hello:
-            send(type="hello", confirm_button=True)
+        send(type="hello", pid=pid)
         send(type="text", text="close the window")
         await asyncio.wait_for(asked.wait(), 1)
-        page.monitor.generation += 1
-        gateway.on_input(is_escape)
+        monitor.receive(None, event_kind, None, None)
         await asyncio.sleep(0)
         send(type="confirm", id=gateway.confirmation_id, ok=True)
         await asyncio.wait_for(finished.wait(), 1)
         assert page.actions == (["press_key"] if acts else [])
+        assert monitor.client_process_id is None
         inbox.put_nowait({"type": "websocket.disconnect"})
         await client
-        assert not gateway.confirm_button
+        assert gateway.client_process_id is None
         await gateway.http.aclose()
 
     asyncio.run(run())

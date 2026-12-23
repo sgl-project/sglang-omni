@@ -60,6 +60,7 @@ type taskRun interface {
 type taskItem struct {
 	id, dir string
 	model   settings.TaskModel
+	sglive  bool // the SGLive gateway does it, not DeepSeek Harness
 	turns   []taskTurn
 	snap    harness.Snapshot
 	// sessions are the conversations dsh keeps of it (tasks_forget.go).
@@ -69,15 +70,14 @@ type taskItem struct {
 	followedSteps int    // steps already present when a follow-up was sent
 	// Insert needs both the app and the helper’s original field and selection.
 	// Neither is saved with the task.
-	target        proto.App
-	field         string
-	inserting     bool      // Insert is on its way
-	sending       bool      // the user's words are
-	sendStopped   bool      // Stop took precedence before the words reached the runtime.
-	resumeStarted time.Time // first words of this turn are a generated resume request
-	waitingDraft  *waitingTaskDraft
-	unseen        bool            // a result or failure the panel hasn't shown yet
-	sleeping      <-chan struct{} // closes after idle cleanup releases this run
+	target             proto.App
+	field              string
+	inserting, sending bool      // Insert is on its way, or the user's words are
+	sendStopped        bool      // Stop took precedence before the words reached the runtime.
+	resumeStarted      time.Time // first words of this turn are a generated resume request
+	waitingDraft       *waitingTaskDraft
+	unseen             bool            // a result or failure the panel hasn't shown yet
+	sleeping           <-chan struct{} // closes after idle cleanup releases this run
 	// run is nil for a task of an earlier run of Voxt, until it is said
 	// something; asks tells whether it runs with Ask me first, and gone
 	// ends its watchTask.

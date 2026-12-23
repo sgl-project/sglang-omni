@@ -100,7 +100,7 @@ func (a *app) sendTask() {
 		return // keep the draft until the user chooses to resume
 	}
 	if item == nil {
-		item = &taskItem{model: a.prefs.Features.TaskModel, id: core.NewID(time.Now()), dir: a.tasksDir()}
+		item = &taskItem{model: a.prefs.Features.TaskModel, sglive: a.tasks.sglive, id: core.NewID(time.Now()), dir: a.tasksDir()}
 	}
 	a.tasks.sendingDraft, a.tasks.sendingTo = words, item.id
 	a.sayToTask(item, words, taskContext(a.tasks.selection))

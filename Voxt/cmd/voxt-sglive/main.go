@@ -1,6 +1,5 @@
 // Command voxt-sglive sends requests to an SGLive gateway on this computer
-// and prints what it does. It is the prototype of Voxt's SGLive client: the app
-// does not use it yet.
+// and prints what it does. The app uses the same client (docs/sglive.md).
 package main
 
 import (
@@ -129,6 +128,9 @@ func print(out io.Writer, u sglive.Update) {
 	case "dictation":
 		detail = map[bool]string{true: "on", false: "off"}[e.On]
 	default:
+		if e.Text == "" && !u.Ended {
+			return // for the page: phase, action_started and others
+		}
 		detail = e.Text
 	}
 	fmt.Fprintf(out, "%s %s\n", e.Type, detail)

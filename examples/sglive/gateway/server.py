@@ -189,8 +189,7 @@ class Gateway:
         self.carried_bytes = 0
         self.input_target = self.input_focus = None
         self.confirmation_id = 0
-        self.confirm_button = False
-        self.confirm_generation: int | None = None
+        self.client_process_id: int | None = None
         self.fast_action_id = 0
         self.executor: Executor | None = None
         self.pending_confirm: asyncio.Future | None = None
@@ -323,15 +322,6 @@ class Gateway:
 
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
         if is_bar_input and not is_escape:
-            return
-        # A client with a button for the confirmation is itself clicked to answer it. Nothing acts while the
-        # question is open, and the target is checked again after the answer.
-        if (
-            not is_escape
-            and self.confirm_button
-            and self.pending_confirm
-            and not self.pending_confirm.done()
-        ):
             return
         if (
             is_escape
@@ -500,7 +490,9 @@ class Gateway:
     async def ask_confirm(self, action: dict) -> bool:
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
-        self.confirm_generation = self.tabs.page.monitor.generation if MACOS else None
+        if MACOS:
+            # The question is answered with a click on the client's own window, which is not a takeover.
+            self.tabs.page.monitor.client_process_id = self.client_process_id
         try:
             await self.broadcast(
                 {
@@ -513,12 +505,8 @@ class Gateway:
             return await self.pending_confirm
         finally:
             self.pending_confirm = None
-
-    def answer_confirmation(self, ok: bool) -> None:
-        if ok and self.confirm_button and self.confirm_generation is not None:
-            # The click on that button is not a takeover either.
-            self.tabs.page.monitor.generation = self.confirm_generation
-        self.pending_confirm.set_result(ok)
+            if MACOS:
+                self.tabs.page.monitor.client_process_id = None
 
     def remember_cancelled_response(self, response_id: str) -> None:
         self.cancelled_response_ids[response_id] = None
@@ -1476,11 +1464,12 @@ async def client_socket(socket: WebSocket) -> None:
                     and gateway.pending_confirm
                     and not gateway.pending_confirm.done()
                 ):
-                    gateway.answer_confirmation(event.get("ok") is True)
+                    gateway.pending_confirm.set_result(event.get("ok") is True)
                 elif event["type"] == "text":
                     gateway.start_text(event["text"], received)
                 elif event["type"] == "hello":
-                    gateway.confirm_button = event.get("confirm_button") is True
+                    pid = event.get("pid")
+                    gateway.client_process_id = pid if type(pid) is int else None
                 elif event["type"] == "goto" and not DESKTOP:
                     await gateway.tabs.page.goto(event["url"])
     except WebSocketDisconnect:
@@ -1499,7 +1488,7 @@ async def client_socket(socket: WebSocket) -> None:
             await gateway.broadcast({"type": "session_state", "connected": False})
             gateway.set_composing(False)
             gateway.desktop_connected = gateway.desktop_ending = False
-            gateway.confirm_button = False
+            gateway.client_process_id = None
         elif not gateway.clients:
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()

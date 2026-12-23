@@ -70,8 +70,15 @@ func Serve(t *testing.T, lines []string) string {
 				t.Errorf("waiting for %s: %v", line, err)
 				return
 			}
-			var a, b any
-			if json.Unmarshal(got, &a) != nil || json.Unmarshal([]byte(line[2:]), &b) != nil || !reflect.DeepEqual(a, b) {
+			var a, b map[string]any
+			if json.Unmarshal(got, &a) != nil || json.Unmarshal([]byte(line[2:]), &b) != nil {
+				t.Errorf("client sent %s, recorded %s", got, line[2:])
+				continue
+			}
+			if _, ok := b["pid"]; ok {
+				b["pid"] = float64(os.Getpid()) // the recording has another process's
+			}
+			if !reflect.DeepEqual(a, b) {
 				t.Errorf("client sent %s, recorded %s", got, line[2:])
 			}
 		}

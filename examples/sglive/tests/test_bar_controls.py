@@ -355,6 +355,7 @@ def test_panel_mouse_events_do_not_invalidate_actions(
         monitor = macos.InputMonitor.__new__(macos.InputMonitor)
         monitor.callback = gateway.on_input
         monitor.ignored_process_id = 42
+        monitor.client_process_id = None
         monitor.generation = 1
         monitor.composing = False
         from gateway import macos_input

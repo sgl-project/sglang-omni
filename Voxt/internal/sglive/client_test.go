@@ -3,6 +3,8 @@ package sglive
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +25,7 @@ func step(t *testing.T, c *Client, recorded string) {
 	}
 	var err error
 	switch m.Type {
-	case "hello": // Dial sent it
+	case "hello": // Dial sent it, and sglivetest.Serve checked it
 	case "text":
 		err = c.SendText(t.Context(), m.Text)
 	case "confirm":
@@ -42,17 +44,19 @@ func step(t *testing.T, c *Client, recorded string) {
 // client sends what the recording has, and knows which event ends each request.
 func TestRecordedSessions(t *testing.T) {
 	for name, want := range map[string][]string{
-		"look":           {"done"},
-		"declined":       {"declined"},
-		"confirmed":      {"done"},
-		"routed":         {"action"},
-		"ignored":        {"ignored"},
-		"stopped":        {"stopped"},
-		"replaced":       {"done"},
-		"stop_then_send": {"done"},
-		"dictation":      {"dictation", "action", "dictation"},
-		"failed":         {"done"},
-		"error":          {"error"},
+		"look":              {"done"},
+		"declined":          {"declined"},
+		"confirmed":         {"done"},
+		"routed":            {"done"},
+		"routed_failed":     {"error"},
+		"ignored_follow_up": {"stopped"},
+		"ignored":           {"ignored"},
+		"stopped":           {"stopped"},
+		"replaced":          {"done"},
+		"stop_then_send":    {"done"},
+		"dictation":         {"dictation", "done", "dictation"},
+		"failed":            {"done"},
+		"error":             {"error"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lines := sglivetest.Lines(t, "testdata/"+name+".txt")
@@ -119,6 +123,68 @@ func TestLateEventsOfAReplacedTask(t *testing.T) {
 		if s.Apply(event) || s.Phase != Routing {
 			t.Errorf("%s of the replaced task moved the new request to phase %v", event.Type, s.Phase)
 		}
+	}
+}
+
+// A follow-up that the gateway does not take leaves the earlier task as it was,
+// with a confirmation that it opened meanwhile.
+func TestARequestThatDoesNotStart(t *testing.T) {
+	confirm := Event{Type: "confirm_request", ID: 3, Action: map[string]any{"action": "click", "element": "Submit"}}
+	running, failed := Event{Type: "task", Route: "look"}, Event{Type: "error"}
+	for name, tc := range map[string]struct {
+		before, during []Event // the follow-up is sent between them
+		want           Phase
+	}{
+		"ignored":                    {[]Event{running}, []Event{{Type: "ignored"}}, Running},
+		"not routed":                 {[]Event{running}, []Event{failed}, Running},
+		"asked meanwhile":            {[]Event{running}, []Event{confirm, {Type: "ignored"}}, Confirming},
+		"nothing ran":                {nil, []Event{{Type: "ignored"}}, Idle},
+		"finished meanwhile":         {[]Event{running}, []Event{{Type: "done"}, {Type: "ignored"}}, Idle},
+		"failed meanwhile":           {[]Event{running}, []Event{{Type: "error", Terminal: true}}, Routing},
+		"both failed":                {[]Event{running}, []Event{{Type: "error", Terminal: true}, {Type: "error", Terminal: true}}, Idle},
+		"ignored by the task itself": {[]Event{running}, []Event{running, {Type: "ignored", Terminal: true}}, Idle},
+		"a sound during the task":    {[]Event{running}, []Event{running, {Type: "ignored"}}, Running},
+	} {
+		var s State
+		s.sent()
+		for _, e := range tc.before {
+			s.Apply(e)
+		}
+		if tc.before == nil {
+			s = State{}
+		}
+		s.sent()
+		var ended bool
+		for _, e := range tc.during {
+			ended = s.Apply(e)
+		}
+		if s.Phase != tc.want || ended != (tc.want == Idle) {
+			t.Errorf("%s: phase %v, ended %v, want phase %v", name, s.Phase, ended, tc.want)
+		}
+		if s.Phase == Confirming && (s.ConfirmID != 3 || s.ConfirmText != "click Submit") {
+			t.Errorf("%s: confirmation %d %q", name, s.ConfirmID, s.ConfirmText)
+		}
+	}
+}
+
+// A single action that failed sends its action first, then the error.
+func TestAFailedSingleActionEndsWithItsError(t *testing.T) {
+	var s State
+	s.sent()
+	s.Apply(Event{Type: "task", Route: "open_app"})
+	if s.Apply(Event{Type: "action", Status: "failed"}) || !s.Apply(Event{Type: "error", Terminal: true}) {
+		t.Errorf("phase %v, want the error to end the request", s.Phase)
+	}
+}
+
+func TestDialFollowsNoRedirect(t *testing.T) {
+	reached := false
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	defer other.Close()
+	server := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer server.Close()
+	if _, err := Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")); err == nil || reached {
+		t.Errorf("error %v, reached the other address: %v", err, reached)
 	}
 }
 

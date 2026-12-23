@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -131,7 +132,7 @@ func TestSGLiveLateEvents(t *testing.T) {
 // and Try again must say what was asked, for a new approval.
 func TestSGLiveBreaksWhileAsking(t *testing.T) {
 	const (
-		hello   = `> {"type":"hello","confirm_button":true}`
+		hello   = `> {"type":"hello","pid":1}`
 		ask     = `< {"type":"confirm_request","action":{"action":"click","element":"Submit"},"id":1,"desktop":true}`
 		typed   = `< {"type":"action","action":{"action":"type","text":"Ada"}}`
 		look    = `< {"type":"task","text":"","route":"look"}`
@@ -170,6 +171,83 @@ func TestSGLiveBreaksWhileAsking(t *testing.T) {
 	}
 }
 
+// A follow-up that the gateway ignores or cannot route leaves the task running:
+// its card keeps working, shows the question asked meanwhile, and can stop. On
+// another card, the new request ends and the first task is stopped, as its card says.
+func TestSGLiveRequestThatDoesNotStart(t *testing.T) {
+	const (
+		hello = `> {"type":"hello","pid":1}`
+		first = `> {"type":"text","text":"send the form"}`
+		next  = `> {"type":"text","text":"nice weather"}`
+		look  = `< {"type":"task","text":"","route":"look"}`
+		typed = `< {"type":"action","action":{"action":"type","text":"Ada"},"status":"succeeded"}`
+		ask   = `< {"type":"confirm_request","action":{"action":"click","element":"Submit"},"id":1}`
+		stop  = `> {"type":"stop"}`
+		ended = `< {"type":"stopped","reason":"button"}`
+	)
+	for name, refused := range map[string]string{
+		"ignored":    `< {"type":"ignored","text":"nice weather"}`,
+		"not routed": `< {"type":"error","message":"busy","terminal":false}`,
+	} {
+		t.Run(name+", same card", func(t *testing.T) {
+			a, item := speakToSGLive(t, sglivetest.Serve(t, []string{hello, first, look, typed, next, ask, refused, stop, ended}), "send the form")
+			a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
+			a.tasksUI.draft, a.tasks.to = "nice weather", item.id
+			a.sendTask()
+			a.pump("the question", func() bool { return item.snap.State == harness.Asking })
+			if card := sgliveCard(a, item); len(card.Asks) != 1 || card.Asks[0].Command != "click Submit" || len(item.snap.Said) != 1 {
+				t.Fatalf("asks %+v, said %+v", card.Asks, item.snap.Said)
+			}
+			a.stopTask(item.id)
+			a.pump("the stop", func() bool { return item.snap.State == harness.Stopped })
+		})
+		t.Run(name+", another card", func(t *testing.T) {
+			a, item := speakToSGLive(t, sglivetest.Serve(t, []string{hello, first, look, typed, next, refused, stop, ended,
+				first, look, `< {"type":"done","answer":"Sent."}`}), "send the form")
+			a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
+			a.tasksUI.draft, a.tasks.to = "nice weather", ""
+			a.sendTask()
+			a.pump("the refusal", func() bool { return len(a.tasks.items) == 2 && !a.tasks.items[0].snap.State.Busy() })
+			second := a.tasks.items[0]
+			want := harness.Waiting
+			if name == "not routed" {
+				want = harness.Failed
+			}
+			// The recording takes the next words only after the stop.
+			a.pump("the stop", func() bool {
+				link := second.run.(*sgliveRun).link
+				link.mu.Lock()
+				defer link.mu.Unlock()
+				return !item.snap.State.Busy() && !link.replaces && link.client.State().Phase == sglive.Idle
+			})
+			if item.snap.State != harness.Stopped || second.snap.State != want {
+				t.Fatalf("first %s, second %s", item.snap.State, second.snap.State)
+			}
+			a.tasksUI.draft, a.tasks.to = "send the form", ""
+			a.sendTask()
+			a.pump("the third task", func() bool { return len(a.tasks.items) == 3 && a.tasks.items[0].snap.Result == "Sent." })
+		})
+	}
+}
+
+// A task goes on only with what began it, also after Voxt opens again.
+func TestSGLiveTaskKeepsItsBackend(t *testing.T) {
+	a := newSessionApp(t, "", func(*settings.Settings) {}, nil)
+	for _, sglive := range []bool{true, false} {
+		data, err := json.Marshal((&taskItem{id: "one", sglive: sglive}).saved(time.Now()))
+		var saved savedTask
+		if err != nil || json.Unmarshal(data, &saved) != nil {
+			t.Fatal(err)
+		}
+		for _, now := range []bool{true, false} {
+			a.tasks.sglive = now
+			if problem := a.taskModelProblem(saved.item()); (problem != nil) != (sglive != now) {
+				t.Errorf("began with SGLive %v, now %v: %+v", sglive, now, problem)
+			}
+		}
+	}
+}
+
 func TestSGLiveProblems(t *testing.T) {
 	t.Run("failed step", func(t *testing.T) {
 		a, item := speakToSGLive(t, sgliveEndpoint(t, "failed"), "choose the missing option")
@@ -183,6 +261,16 @@ func TestSGLiveProblems(t *testing.T) {
 		a.pump("the failure", func() bool { return item.snap.State == harness.Failed })
 		if problem := sgliveCard(a, item).Problem; problem == nil || problem.Text != "SGLive could not do this request." || !strings.Contains(problem.Detail, "500") {
 			t.Fatalf("problem %+v", problem)
+		}
+	})
+	t.Run("failed single action", func(t *testing.T) {
+		a, item := speakToSGLive(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"open Foo"}`,
+			`< {"type":"task","text":"open Foo","route":"open_app"}`,
+			`< {"type":"action","action":{"action":"open_app","name":"Foo"},"status":"failed","message":"no such app"}`,
+			`< {"type":"error","message":"Error: no such app","terminal":true}`}), "open Foo")
+		a.pump("the failure", func() bool { return !item.snap.State.Busy() })
+		if card := sgliveCard(a, item); item.snap.State != harness.Failed || card.Problem == nil || !strings.Contains(card.Problem.Detail, "no such app") || !slices.Equal(card.Details, []string{"Step failed: open_app Foo"}) {
+			t.Fatalf("state %s, problem %+v, details %q", item.snap.State, card.Problem, card.Details)
 		}
 	})
 	t.Run("no gateway", func(t *testing.T) {

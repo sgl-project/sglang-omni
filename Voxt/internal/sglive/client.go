@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,8 @@ type Update struct {
 	State State
 	// Ended: the event ended the request sent last.
 	Ended bool
+	// Resumed: that request did not start, and the task before it runs on.
+	Resumed bool
 }
 
 // Client is one connection to a gateway.
@@ -65,17 +68,21 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 	}
 	hctx, done := context.WithTimeout(ctx, dialTimeout)
 	defer done()
-	// Its own transport: a system proxy must not see a loopback connection.
-	conn, _, err := websocket.Dial(hctx, endpoint, &websocket.DialOptions{HTTPClient: &http.Client{Transport: &http.Transport{}}})
+	conn, _, err := websocket.Dial(hctx, endpoint, &websocket.DialOptions{HTTPClient: &http.Client{
+		// Its own transport: a system proxy must not see a loopback connection.
+		Transport: &http.Transport{},
+		// A redirect could lead to another host.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}})
 	if err != nil {
 		return nil, fmt.Errorf("sglive: %w", err)
 	}
 	conn.SetReadLimit(readLimit)
 	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	c := &Client{conn: conn, updates: make(chan Update, 64), cancel: cancel}
-	// On the desktop a click stops the task, unless the gateway knows that the
-	// client has a button to answer a confirmation with.
-	if err := c.write(ctx, map[string]any{"type": "hello", "confirm_button": true}); err != nil {
+	// On the desktop a click stops the task, except a click on this process's
+	// windows while a confirmation is open: that is how the user answers it.
+	if err := c.write(ctx, map[string]any{"type": "hello", "pid": os.Getpid()}); err != nil {
 		_ = c.Close() // err is the one to report
 		return nil, fmt.Errorf("sglive: %w", err)
 	}
@@ -131,7 +138,7 @@ func (c *Client) Confirm(ctx context.Context, id int, ok bool) error {
 	if err := c.write(ctx, map[string]any{"type": "confirm", "id": id, "ok": ok}); err != nil {
 		return err
 	}
-	c.state.Phase, c.state.ConfirmID = Running, 0
+	c.state.enter(task{phase: Running})
 	return nil
 }
 
@@ -175,8 +182,10 @@ func (c *Client) read(ctx context.Context) {
 					continue
 				}
 				c.mu.Lock()
-				ended := c.state.Apply(e)
-				u := Update{Event: e, State: c.state, Ended: ended}
+				routing := c.state.Phase == Routing
+				u := Update{Event: e, Ended: c.state.Apply(e)}
+				u.State = c.state
+				u.Resumed = routing && e.Type != "task" && (u.State.Phase == Running || u.State.Phase == Confirming)
 				c.mu.Unlock()
 				select {
 				case c.updates <- u:

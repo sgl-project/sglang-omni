@@ -53,6 +53,9 @@ type sgliveLink struct {
 	client  *sglive.Client
 	run     *sgliveRun // the task that spoke last
 	request int        // its sglive.State.Request, 0 until the words are sent
+	// replaces: the gateway may still work for another card, which already says
+	// that it stopped.
+	replaces bool
 }
 
 // sgliveRun is one task's view of the gateway: a taskRun.
@@ -90,6 +93,7 @@ func (r *sgliveRun) SayWithBackup(words, _, _ string) error {
 		return sglive.ErrConfirming
 	} else if other != nil && other != r && other.snap.State.Busy() {
 		other.finish(harness.Stopped)
+		l.replaces = true
 	}
 	if r.snap.State.Busy() {
 		r.snap.Words = append(slices.Clip(r.snap.Words), words)
@@ -155,8 +159,34 @@ func (l *sgliveLink) take(client *sglive.Client, u sglive.Update) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	// An event from before the newest request belongs to an earlier task.
-	if l.client == client && l.run != nil && u.State.Request == l.request {
-		l.run.take(u)
+	if l.client != client || l.run == nil || u.State.Request != l.request || !l.run.snap.State.Busy() {
+		return
+	}
+	if l.replaces && u.Resumed { // for the other card
+		u.Ended, u.Resumed = true, false
+		go l.stopReplaced(client, l.run, l.run.turn)
+	} else if u.State.Phase != sglive.Routing {
+		l.replaces = false
+	}
+	l.run.take(u)
+}
+
+// stopReplaced stops the task of a card that says it stopped, unless r already
+// has a newer request, which replaces that task or comes back here.
+func (l *sgliveLink) stopReplaced(client *sglive.Client, r *sgliveRun, turn int) {
+	l.wire.Lock()
+	defer l.wire.Unlock()
+	l.mu.Lock()
+	current := l.run == r && r.turn == turn
+	if current {
+		l.replaces = false
+	}
+	l.mu.Unlock()
+	if !current {
+		return
+	}
+	if err := client.Stop(context.Background()); err != nil {
+		l.drop(client, reasonSGLiveAway, err)
 	}
 }
 
@@ -167,7 +197,7 @@ func (l *sgliveLink) drop(client *sglive.Client, reason harness.Reason, err erro
 	if l.client != client {
 		return
 	}
-	l.client = nil
+	l.client, l.replaces = nil, false
 	_ = client.Close() // the reason is err
 	if l.run != nil && l.run.snap.State.Busy() {
 		l.run.fail(reason, err)
@@ -266,15 +296,19 @@ func (r *sgliveRun) take(u sglive.Update) {
 	case !own:
 		return
 	case e.Type == "action":
-		step.Failed = e.Failed
+		step.Failed = e.Status == "failed"
 		r.snap.Steps = append(slices.Clip(r.snap.Steps), step)
 	case e.Type == "declined":
 		step.Denied = true
 		r.snap.Steps = append(slices.Clip(r.snap.Steps), step)
-	case e.Type == "confirm_request" && r.snap.State == harness.Working:
-		step.Done = false
+	case u.Resumed:
+		r.snap.Said = append(slices.Clip(r.snap.Said), harness.Said{Text: refusal(e), At: now, Reply: true})
+	}
+	// Also after a follow-up that did not start: the question was asked meanwhile.
+	if u.State.Phase == sglive.Confirming && (e.Type == "confirm_request" || u.Resumed) && r.snap.State == harness.Working {
+		step.Done, step.Detail = false, u.State.ConfirmText
 		r.snap.State = harness.Asking
-		r.snap.Asks = []harness.Ask{{ID: strconv.Itoa(e.ID), Step: step}}
+		r.snap.Asks = []harness.Ask{{ID: strconv.Itoa(u.State.ConfirmID), Step: step}}
 	}
 	if !u.Ended {
 		r.touch()
@@ -286,12 +320,20 @@ func (r *sgliveRun) take(u sglive.Update) {
 	case "stopped", "declined":
 		r.finish(harness.Stopped)
 	case "ignored":
-		r.snap.Result = i18n.T("SGLive did not take this as a request.")
+		r.snap.Result = refusal(e)
 		r.finish(harness.Waiting)
 	default:
 		r.snap.Result = e.Answer
 		r.finish(harness.Waiting)
 	}
+}
+
+// refusal says why a request did not start.
+func refusal(e sglive.Event) string {
+	if e.Type == "error" {
+		return i18n.T("SGLive could not do this request.") + " " + e.Message
+	}
+	return i18n.T("SGLive did not take this as a request.")
 }
 
 func (r *sgliveRun) fail(reason harness.Reason, err error) {
