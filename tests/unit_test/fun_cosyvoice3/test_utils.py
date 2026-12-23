@@ -10,7 +10,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+import whisper
 from huggingface_hub import try_to_load_from_cache
+from torchaudio.compliance import kaldi
 
 from sglang_omni.models.fun_cosyvoice3 import reference_encoders, utils
 from sglang_omni.models.fun_cosyvoice3.sglang_model import (
@@ -176,14 +178,24 @@ def test_short_speaker_reference_is_a_bad_request(samples: int) -> None:
     assert generation_error_status_code(failure.value) == 400
 
 
+def test_long_reference_is_a_bad_request() -> None:
+    audio = np.zeros(31 * 16000, dtype=np.float32)
+    speech = object.__new__(utils.SpeechTokenizerV3)
+    speaker = object.__new__(utils.SpeakerEncoder)
+    speaker.encoder = object.__new__(reference_encoders.TorchReferenceEncoder)
+    speaker.encoder.kind = "speaker"
+    for encode in (speech.enqueue_speech_token, speaker.enqueue_embedding):
+        with pytest.raises(ValueError, match="30") as failure:
+            encode(audio)
+        assert generation_error_status_code(failure.value) == 400
+
+
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_cuda_reference_features_mask_padding_at_waveform_boundaries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Compare the captured front ends to CPU features before S3 quantization."""
-    import whisper
-    from torchaudio.compliance import kaldi
 
     def return_features(features, frames, weights):
         # Keep the entire feature plane under the speech output's token slice.

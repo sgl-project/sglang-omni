@@ -8,6 +8,8 @@ from typing import Callable
 
 import numpy as np
 import torch
+import whisper
+from torchaudio.compliance import kaldi
 
 from sglang_omni.models.fun_cosyvoice3.reference_encoders import (
     ReferenceResult,
@@ -119,7 +121,7 @@ class SpeechTokenizerV3:
         if self.encoder is not None:
             return self.encoder(torch.from_numpy(audio))
         else:
-            import whisper
+            pass
 
         feat = whisper.log_mel_spectrogram(torch.from_numpy(audio), n_mels=128)
         feat_len = feat.shape[2]
@@ -190,7 +192,7 @@ class SpeakerEncoder:
             else:
                 return self.encoder(speech)
         else:
-            import torchaudio.compliance.kaldi as kaldi
+            pass
 
         feat = kaldi.fbank(
             speech, num_mel_bins=80, dither=0, sample_frequency=sample_rate

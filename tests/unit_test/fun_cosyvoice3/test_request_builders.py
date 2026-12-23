@@ -14,6 +14,7 @@ import msgpack
 import numpy as np
 import pytest
 import torch
+import torchaudio
 
 from sglang_omni.models.fun_cosyvoice3 import request_builders
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State
@@ -164,8 +165,6 @@ def test_build_cosyvoice3_state_rejects_non_integer_sampling_seed() -> None:
 
 @pytest.mark.parametrize("rate", [16000, 24000, 44100, 48000])
 def test_reference_audio_resamples_both_rates_from_source(rate: int) -> None:
-    import torchaudio
-
     pcm = np.random.default_rng(123).integers(
         -20000, 20000, (rate // 4 + 7, 2), dtype="<i2"
     )
