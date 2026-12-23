@@ -147,14 +147,15 @@ type Todo struct {
 
 // Step is one use of a tool.
 type Step struct {
-	ID      string
-	Tool    string // dsh's name for it, such as "bash"
-	Detail  string // its main argument on one line, shortened: a label only
-	Input   string // all of its arguments, as JSON
-	Done    bool
-	Failed  bool
-	Denied  bool `json:",omitempty"` // the user refused this call, even before its result arrives
-	Started time.Time
+	sessionID string // the originating session, including a helper
+	ID        string
+	Tool      string // dsh's name for it, such as "bash"
+	Detail    string // its main argument on one line, shortened: a label only
+	Input     string // all of its arguments, as JSON
+	Done      bool
+	Failed    bool
+	Denied    bool `json:",omitempty"` // the user refused this call, even before its result arrives
+	Started   time.Time
 }
 
 // Ask is what dsh waits for, however long it takes: the user's permission

@@ -71,7 +71,7 @@ func generalSettings(c *ui.Context, state settingsGeneralViewState, actions sett
 		ui.Row(c).Gap(px(t, sp3)).Wrap().AlignItems(ui.Center).Children(func() {
 			for _, feature := range state.Features {
 				shown := feature.Shown
-				if ui.Checkbox(c.Key("feature-"+feature.ID), &shown, feature.Title).Label(i18n.T("Show %s", feature.Title)).Changed() {
+				if ui.Checkbox(c.Key("feature-"+feature.ID), &shown, feature.Title).Disabled(feature.ID == "tasks" && state.TasksBusy).Label(i18n.T("Show %s", feature.Title)).Changed() {
 					actions.setFeatureShown(feature.ID, shown)
 				}
 			}

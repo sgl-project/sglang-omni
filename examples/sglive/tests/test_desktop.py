@@ -335,6 +335,7 @@ def test_only_the_gateway_page_may_connect(
         monkeypatch.setattr(server, "MACOS", False)
         monkeypatch.setattr(server, "FRONT_WS", "")
         socket.accept, socket.close = AsyncMock(), AsyncMock()
+        socket.send_text = AsyncMock()
         socket.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
         await server.client_socket(socket)
         assert socket.accept.await_count == allowed
@@ -1157,7 +1158,12 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             gateway.dictating = True
             await server.client_socket(client)
             client.accept.assert_awaited_once()
-            assert json.loads(client.send_text.await_args_list[0].args[0]) == {
+            ready, state = (
+                json.loads(call.args[0])
+                for call in client.send_text.await_args_list[:2]
+            )
+            assert ready == {"type": "ready", "screen": "desktop"}
+            assert state == {
                 "type": "session_state",
                 "connected": True,
                 "native_controls": native_enabled,

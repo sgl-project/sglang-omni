@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -199,7 +198,7 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		}
 		if d.taskKeyOnly {
 			state.TaskKey = true
-			state.Subtitle = translator.T("Tasks · %s", harness.TaskModel)
+			state.Subtitle = translator.T("Tasks · %s", "deepseek-flash")
 			state.What = translator.T("Save your DeepSeek key to return to your draft.")
 			if d.endpoint != "" {
 				state.What = translator.T("DeepSeek in Language models shares this key. Check its custom address before replacing the key.")
