@@ -1893,20 +1893,27 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.set_composing(False)
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
-            if gateway.dictating or gateway.pending_question is not None:
+            # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
+            unresolved_speech = (
+                gateway.pending and gateway.pending_text is None and not gateway.speech
+            )
+            if (
+                gateway.dictating
+                or gateway.pending_question is not None
+                or (unresolved_speech and gateway.task and not gateway.task.done())
+            ):
                 await gateway.stop("disconnect")
-            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
-            gateway.memory.reset()
-            # Nor may its speech still being transcribed be carried into the next client's first utterance.
-            gateway.carried = gateway.pending_audio = b""
-            # Speech can still be awaiting transcription or routing after the buffer is cleared.
-            if gateway.speech or (gateway.pending and gateway.pending_text is None):
+            elif gateway.speech or unresolved_speech:
                 # Cut off mid-sentence: a running task must not stay held for speech that will never end.
                 gateway.drop_speech()
                 if gateway.pending:
                     gateway.pending.cancel()
                     gateway.pending = None
                 gateway.release()
+            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
+            gateway.memory.reset()
+            # Nor may its speech still being transcribed be carried into the next client's first utterance.
+            gateway.carried = gateway.pending_audio = b""
         if sender is not None:
             await sender.stop()
         else:
