@@ -76,9 +76,13 @@ final class CoreMLClean {
         guard last == first + checkNext.count - 2 else { throw LlamaClean.fail("the self-check text has \(rows.count) tokens") }
         var got = [try decoder.prefill(rows[..<first], start: 0)]
         for a in stride(from: first, to: last, by: decoder.q) { got += try decoder.verify(rows[a..<min(a + decoder.q, last)], start: a) }
-        got.append(try decoder.decode(rows[last], pos: last))
-        let wrong = zip(got, checkNext).filter { $1 >= 0 && $0 != $1 }.count
-        CoreMLDecoder.trace?("self-check \(wrong) wrong")
+        // One token at a time is a separate compiled function, and most replies use it: its own rows, its own limit.
+        let single = try (last - 5...last).map { try decoder.decode(rows[$0], pos: $0) }
+        got.append(single.last!)
+        func misses(_ a: some Sequence<Int>, _ b: some Sequence<Int>) -> Int { zip(a, b).filter { $1 >= 0 && $0 != $1 }.count }
+        let wrong = misses(got, checkNext), wrongSingle = misses(single, checkNext.suffix(6))
+        CoreMLDecoder.trace?("self-check \(wrong) wrong, \(wrongSingle) one at a time")
+        guard wrongSingle <= 2 else { throw LlamaClean.fail("the compiled clean-up model gives wrong answers one token at a time (\(wrongSingle) of 5)") }
         guard wrong <= 8 else { throw LlamaClean.fail("the compiled clean-up model gives wrong answers (\(wrong) of 46)") }
     }
     private static let checkedLock = NSLock()

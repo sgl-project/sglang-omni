@@ -97,8 +97,8 @@ import Testing
     /// Answers each row with the token the self-check wants, except the first `wrong` compared ones.
     final class Scripted: CleanDecoder {
         let maxLen = 2048, hidden = 1, canVerify = true, q: Int
-        var wrong: Int, calls: [String] = []
-        init(q: Int, wrong: Int) { (self.q, self.wrong) = (q, wrong) }
+        var wrong: Int, badDecode: Bool, calls: [String] = []
+        init(q: Int, wrong: Int, badDecode: Bool = false) { (self.q, self.wrong, self.badDecode) = (q, wrong, badDecode) }
         func next(_ row: Int) -> Int {
             let want = CoreMLClean.checkNext[row - 63]
             guard want >= 0, wrong > 0 else { return want >= 0 ? want : 7 }
@@ -106,16 +106,17 @@ import Testing
         }
         func prefill(_ rows: ArraySlice<[Float16]>, start: Int) throws -> Int { calls.append("prefill \(rows.count)"); return next(start + rows.count - 1) }
         func verify(_ rows: ArraySlice<[Float16]>, start: Int) throws -> [Int] { calls.append("verify \(rows.count)"); return (start..<start + rows.count).map(next) }
-        func decode(_ row: [Float16], pos: Int) throws -> Int { calls.append("decode"); return next(pos) }
+        func decode(_ row: [Float16], pos: Int) throws -> Int { calls.append("decode"); return badDecode ? 7 : next(pos) }
         func reset() {}
     }
 
-    @Test(arguments: [(24, ["prefill 64", "verify 24", "verify 24", "decode"]), (64, ["prefill 64", "verify 48", "decode"])])
+    @Test(arguments: [(24, ["prefill 64", "verify 24", "verify 24"]), (64, ["prefill 64", "verify 48"])])
     func theSelfCheckRefusesAModelThatAnswersWrong(q: Int, calls: [String]) throws {
         let rows = [[Float16]](repeating: [0], count: 113), good = Scripted(q: q, wrong: 8)
         try CoreMLClean.selfCheck(good, rows)
-        #expect(good.calls == calls)
+        #expect(good.calls == calls + [String](repeating: "decode", count: 6))
         #expect(throws: (any Error).self) { try CoreMLClean.selfCheck(Scripted(q: q, wrong: 9), rows) }
+        #expect(throws: (any Error).self) { try CoreMLClean.selfCheck(Scripted(q: q, wrong: 0, badDecode: true), rows) }
         #expect(throws: (any Error).self) { try CoreMLClean.selfCheck(Scripted(q: q, wrong: 0), Array(rows.dropLast())) }
     }
 
