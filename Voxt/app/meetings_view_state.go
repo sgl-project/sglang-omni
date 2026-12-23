@@ -123,6 +123,8 @@ type meetingDetailViewState struct {
 	Playback           meetingPlaybackViewState  `json:"playback"`
 	// Voices are the numbered voices of the other side, for naming them.
 	Voices []meetingVoiceViewState `json:"voices,omitempty"`
+	// Context is what the user wrote for this meeting (store.Meeting.Context).
+	Context string `json:"context,omitempty"`
 }
 
 // meetingVoiceViewState is one voice in the naming panel.
@@ -145,6 +147,8 @@ type meetingsViewState struct {
 	MeetingCount      int                     `json:"meeting_count"`
 	Items             []meetingItemViewState  `json:"items"`
 	Detail            *meetingDetailViewState `json:"detail,omitempty"`
+	// NextContext is the context written for the next meeting (settings).
+	NextContext string `json:"next_context,omitempty"`
 }
 
 type meetingPlaybackStateInput struct {
@@ -190,12 +194,15 @@ type meetingsViewStateInput struct {
 	Live       meeting.Snapshot
 	Now        time.Time
 	Detail     *meetingDetailStateInput
+	// NextContext is settings' context for the next meeting.
+	NextContext string
 }
 
 func buildMeetingsViewState(translator *i18n.Translator, input meetingsViewStateInput) meetingsViewState {
 	state := meetingsViewState{
 		Read: input.Read, Loading: input.Loading, Error: input.Error, Query: input.Query,
 		Page: input.Page, HasMore: input.HasMore, Active: input.Active, SettingsAvailable: true, MeetingCount: len(input.List),
+		NextContext: input.NextContext,
 	}
 	lastGroup := ""
 	for index := range input.List {
@@ -251,13 +258,13 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		DeleteDisabled: input.MeetingActive && stored.Status == store.MeetingRecording,
 		HasTranscript:  len(input.Segments) > 0,
 		ReadingFont:    input.ReadingFont,
+		Context:        stored.Context,
 		Playback: meetingPlaybackViewState{
 			Available: input.AudioReady, Playing: input.Playback.Playing, Highlight: input.Playback.Highlight,
 		},
 	}
 	state.CanReprocessSpeech = state.CanReprocess && input.OnNeuralEngine
-	// The menu shows only with something in it.
-	state.ShowMore = state.CanReprocess || state.CanCorrect || state.CanRevealAudio
+	state.ShowMore = true // Dictionary… is always in the menu
 	if !input.FinishingSince.IsZero() {
 		state.Working = &meetingWork{Doing: "finishing", Since: input.FinishingSince, Percent: input.FinishingPercent}
 	}

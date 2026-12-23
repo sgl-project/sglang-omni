@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/ane"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -277,8 +278,15 @@ func TestMeetingDetailOffersSpeechModel(t *testing.T) {
 		t.Errorf("on the GPU: %+v", s)
 	}
 	in.OnNeuralEngine = true
-	if s := buildMeetingDetailViewState(tr, in); !s.CanReprocessSpeech {
+	s := buildMeetingDetailViewState(tr, in)
+	if !s.CanReprocessSpeech {
 		t.Errorf("on the Neural Engine: %+v", s)
+	}
+	// The page then says what the dictionary still does.
+	tt := ui.NewTester(func(c *ui.Context) { meetingDetailHeader(c, *s, nil, &meetingsLocalUI{}) }, 600, 200)
+	frames(tt)
+	if _, ok := tt.Find("In power saving, recognition does not get the dictionary's terms. Reprocess with the speech model to use them."); !ok {
+		t.Errorf("no dictionary line on the Neural Engine (texts %q)", tt.Texts())
 	}
 	in.Meeting.Audio = ""
 	if s := buildMeetingDetailViewState(tr, in); s.CanReprocessSpeech {
