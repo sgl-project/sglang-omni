@@ -62,7 +62,9 @@ PAGE_JS = (
     "!a.matches('input[type=submit],input[type=button],input[type=reset],input[type=image],input[type=checkbox],input[type=radio]'));"
     "const r=c&&(c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement);"
     "const row=r?(r.innerText||'').slice(0,200):'';"
-    "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row}}"
+    "const field=c&&c.matches('textarea,input')&&['text','search','email','tel','url','textarea'].includes(c.type)"
+    "&&!c.disabled&&!c.readOnly?(c.getAttribute('aria-label')||c.placeholder||'').slice(0,100):'';"
+    "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row,field}}"
 )
 
 
@@ -90,6 +92,7 @@ class Draft:
     used: bool = False
     generation: int = 0
     queued: bool = False
+    field: str = ""
 
     def key(self) -> tuple:
         return (self.action["action"], self.elem) if self.elem else (self.line,)
@@ -221,6 +224,7 @@ class ListenAhead:
                 await planner.snap(draft.action)
             if draft.action:
                 state = await self.read_page(planner, draft.action)
+                draft.field = state["field"]
                 draft.url, draft.elem, draft.row, draft.focus = (
                     state["url"],
                     state["elem"],
@@ -286,6 +290,10 @@ class ListenAhead:
         # words that only continue the sentence add later steps, which the text verifier wrongly refused.
         if (
             action["action"] != "type"
+            and (
+                action["action"] != "click"
+                or (norm(draft.field) and norm(draft.field) in norm(draft.text))
+            )
             and self.agreeing(draft) >= 2
             and norm(text).startswith(norm(draft.text))
             and not REVISION.search(text)
@@ -333,7 +341,11 @@ class ListenAhead:
             return "page changed"
         if state["url"] != draft.url:
             return "page changed"
-        if state["elem"] != draft.elem or state["row"] != draft.row:
+        if (
+            state["elem"] != draft.elem
+            or state["row"] != draft.row
+            or state["field"] != draft.field
+        ):
             return "target changed"
         if state["submits"] or RISKY.search(state["elem"]):
             return "submits or risky"
