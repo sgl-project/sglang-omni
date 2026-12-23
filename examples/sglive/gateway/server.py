@@ -1154,6 +1154,25 @@ class Gateway:
                     expected_hits=self.executor.approved_desktop_hits,
                 )
             elif kind == "type_text":
+                if not DESKTOP:
+                    # Note (tyui99): the browser can deliver the first keys to BODY before autofocus runs.
+                    try:
+                        async with asyncio.timeout(0.6):
+                            while await self.executor.read_pressed(
+                                "e=>[!!e&&!e.matches(':disabled,[readonly]')&&"
+                                "(e.isContentEditable||e.matches('textarea')||"
+                                "e.localName==='input'&&['text','search','email','url','tel','password','number'].includes(e.type))]"
+                            ) != [True]:
+                                await asyncio.sleep(0.02)
+                    except TimeoutError as exc:
+                        raise ValueError(
+                            "No focused text field; focus a field before dictating"
+                        ) from exc
+                    if (
+                        self.executor.stopped.is_set()
+                        or not self.executor.may_act.is_set()
+                    ):
+                        return
                 await page.keyboard.type(action["text"])
             elif kind == "press_key":
                 async with released_on_cancel(page):

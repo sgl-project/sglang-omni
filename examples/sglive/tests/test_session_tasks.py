@@ -412,9 +412,17 @@ def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
     assert (text[: leaving.start()] if leaving else None) == kept
 
 
-def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
+@pytest.mark.parametrize("delayed_focus", [False, True])
+def test_english_dictation_types_what_comes_between_the_two_phrases(
+    delayed_focus: bool,
+) -> None:
     async def run() -> None:
-        async with session("<input autofocus>") as (gateway, client, page):
+        content = "<input>" if delayed_focus else "<input autofocus>"
+        async with session(content) as (gateway, client, page):
+            if delayed_focus:
+                await page.evaluate(
+                    "() => setTimeout(() => document.querySelector('input').focus(), 120)"
+                )
             await ask(gateway, "Start dictation. Press stop dictation to end")
             assert gateway.dictating
             await ask(gateway, ", then rest. Stop dictation.")
@@ -424,5 +432,56 @@ def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
                 await page.locator("input").input_value()
                 == "Press stop dictation to end, then rest."
             )
+
+    asyncio.run(run())
+
+
+def test_browser_dictation_without_focus_does_not_send_keys() -> None:
+    async def run() -> None:
+        content = "<input id=field><script>window.keys=0;onkeydown=()=>keys++</script>"
+        async with session(content) as (gateway, client, page):
+            await ask(gateway, "Start dictation. Hello world")
+            assert await page.locator("#field").input_value() == ""
+            assert await page.evaluate("keys") == 0
+            assert client.of("error")
+            assert not client.of("done")
+
+    asyncio.run(run())
+
+
+def test_browser_dictation_stops_while_waiting_for_focus() -> None:
+    async def run() -> None:
+        content = "<input id=field><script>window.keys=0;onkeydown=()=>keys++</script>"
+        async with session(content) as (gateway, client, page):
+            gateway.start_text("Start dictation. Hello world", 0)
+            await asyncio.wait_for(
+                page.wait_for_function("document.activeElement===document.body"), 2
+            )
+            for _ in range(100):
+                if client.of("action_started"):
+                    break
+                await asyncio.sleep(0.01)
+            assert client.of("action_started")
+            await gateway.stop("user")
+            await page.locator("#field").focus()
+            assert await page.locator("#field").input_value() == ""
+            assert await page.evaluate("keys") == 0
+            assert not client.of("done")
+
+    asyncio.run(run())
+
+
+def test_browser_dictation_can_type_in_an_already_focused_frame() -> None:
+    async def run() -> None:
+        async with session('<iframe srcdoc="<textarea></textarea>"></iframe>') as (
+            gateway,
+            client,
+            page,
+        ):
+            field = page.frame_locator("iframe").locator("textarea")
+            await field.focus()
+            await ask(gateway, "Start dictation. Hello world")
+            assert await field.input_value() == "Hello world"
+            assert client.of("done")
 
     asyncio.run(run())
