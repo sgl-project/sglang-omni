@@ -288,6 +288,9 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                     state = {1: " [checked]", 0: " [unchecked]"}.get(
                         attribute(element, "AXValue"), ""
                     )
+                elif attribute(element, "AXSelected"):
+                    # Note (Wilson Zheng): System Settings draws choices such as Light and Dark as buttons, and without this the model clicked the chosen one again.
+                    state = " [selected]"
                 group = (
                     found
                     if in_page or raw_role == "AXWebArea"
