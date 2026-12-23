@@ -368,6 +368,8 @@ jobs:
               tests/unit_test/ming3_tts/test_ming3_tts_runtime.py \
               tests/unit_test/dots_tts/test_flow_head.py \
               tests/unit_test/dots_tts/test_tail.py \
+              tests/unit_test/dots_tts/test_vocoder.py \
+              tests/unit_test/dots_tts/test_incremental_codec.py \
               tests/unit_test/ming3_audio/test_talker.py \
               tests/unit_test/nemotron3_5_asr/test_hf_compat.py \
               tests/unit_test/nemotron3_5_asr/test_model_runner.py \
