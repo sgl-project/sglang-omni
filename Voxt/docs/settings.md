@@ -312,6 +312,7 @@ And their own fields:
 | `features.meeting.mode` | string | `""` | `""` (meeting: microphone and system audio), `translate` (a meeting with each line translated), `captions` (Subtitles: captions with their translation, microphone and system audio), `recording` (microphone only, the audio kept). `subtitles` (system audio only) is a choice saved by an earlier version; it is kept until you pick another | Capture mode |
 | `features.meeting.lang` | string | `""` | a language code; `""` = the main language | Spoken language |
 | `features.meeting.correctionStyle` | string | `""` | correction rules for the language model; `""` = the built-in rules | Transcript correction |
+| `features.meeting.nextContext` | string | `""` | free text for the next meeting (topic, names, terms); the meeting that starts takes it as its own context and this is cleared | Meetings → Context for the next meeting |
 | `features.meeting.noDetect` | bool | `false` | | Detect meetings (the switch is on while this is `false`). The detected-meeting card’s “Don't remind me again” saves `true`; enable this switch again to restore detection |
 | `features.meeting.autoStart` | bool | `false` | | Start recording automatically (shown while Detect meetings is on; also set by the card's menu). Feishu/Lark, DingTalk, WeCom, Slack and Discord always require confirmation after two minutes of microphone use because they can also record voice messages |
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |

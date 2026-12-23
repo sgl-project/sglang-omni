@@ -94,6 +94,10 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 	if err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	id := m.id
+	m.mu.Unlock()
+	ta = ta.withContext(m.cfg.ownContext(ctx, id))
 	if ta.Stereo != nil {
 		return nil, m.openMerged(ctx, ta, owner)
 	}

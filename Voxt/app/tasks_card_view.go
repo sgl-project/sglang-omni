@@ -430,7 +430,7 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 		if ask.ToolDetails {
 			show = i18n.T("Show request details")
 		}
-		if (ask.Warning != "" && !ask.ToolDetails) || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
+		if ask.ShowCommand || (ask.Warning != "" && !ask.ToolDetails) || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
 			ui.Text(c.Key("what"), ask.Command).Font("monospace").FontSize(11.5).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).Selectable()
 			// Harness's reason speaks of sandboxes and workspaces: last in
 			// what opens, for whoever wants it.
