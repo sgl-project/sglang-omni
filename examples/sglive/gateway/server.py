@@ -132,7 +132,7 @@ DICTATION_ON = re.compile(
 DICTATION_OFF = re.compile(
     rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
     rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE})*"
-    r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|stop\s+dictating)"
+    r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:stop|end|finish)\s+dictating)"
     rf"(?:{DICTATION_PAUSE}(?:now|please|thanks|thank you))*[^\w?？]*$",
     re.IGNORECASE,
 )
