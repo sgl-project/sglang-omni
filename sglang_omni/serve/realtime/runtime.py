@@ -97,6 +97,22 @@ class PendingCallOutput:
             self.completion.set_result(None)
 
 
+@dataclass(kw_only=True)
+class PendingTextInjection:
+    before_unit_index: int
+    role: Literal["user", "system"]
+    text: str
+    completion: asyncio.Future[None]
+
+    def finish(self, error: ProtocolError | None = None) -> None:
+        if self.completion.cancelled():
+            return
+        elif error is not None:
+            self.completion.set_exception(error)
+        else:
+            self.completion.set_result(None)
+
+
 class SessionRuntime:
     def __init__(
         self,
@@ -127,7 +143,9 @@ class SessionRuntime:
         self.unit_bytes = capabilities.native_unit_bytes
         self.pending_pcm = bytearray()
         self.pending_commits = 0
-        self.pending_call_outputs: deque[PendingCallOutput] = deque()
+        self.pending_ordered_inputs: deque[PendingCallOutput | PendingTextInjection] = (
+            deque()
+        )
         self.pending_frames: dict[int, list[tuple[float, bytes]]] = {}
         self.ready_observations: dict[int, SessionUnitReadyObservation] | None = None
         self.next_unit_index = 0
@@ -164,6 +182,25 @@ class SessionRuntime:
     def uncut_unit_bytes(self) -> int:
         """Bytes from the start of the next unit to cut, including its audio already handed to the adapter."""
         return self.open_unit_samples * self.bytes_per_sample + len(self.pending_pcm)
+
+    def audio_boundary(self, *, include_queued: bool) -> int:
+        """Monotonic counter of audio units, frames, or samples already cut or ready to cut."""
+        frame_samples = self.capabilities.native_input_frame_samples
+        if self.forwards_partial_units:
+            if include_queued:
+                return self.accepted_samples
+            else:
+                return self.accepted_samples - self.pending_samples
+        elif frame_samples is not None:
+            queued = (
+                len(self.pending_pcm) // (frame_samples * self.bytes_per_sample)
+                if include_queued
+                else 0
+            )
+            return self.next_frame_sequence + queued
+        else:
+            queued = self.uncut_unit_bytes // self.unit_bytes if include_queued else 0
+            return self.next_unit_index + queued
 
     def mark_ready_units(
         self, first_ready_unit_index: int, ready_unit_count: int
@@ -520,8 +557,9 @@ class SessionRuntime:
                     )
             else:
                 pass
-            for pending_output in self.pending_call_outputs:
-                pending_output.before_unit_index = self.next_unit_index
+            boundary = self.audio_boundary(include_queued=False)
+            for pending_input in self.pending_ordered_inputs:
+                pending_input.before_unit_index = boundary
             self.ready_observations = None
             self.discarded_samples += cleared_samples
             self.notify(
@@ -557,24 +595,33 @@ class SessionRuntime:
             elif self.is_input_ended:
                 raise ProtocolError("invalid_state", "audio input has ended")
             else:
-                queued_units = len(self.pending_pcm) // self.unit_bytes
                 pending_output = PendingCallOutput(
-                    before_unit_index=self.next_unit_index + queued_units,
+                    before_unit_index=self.audio_boundary(include_queued=True),
                     call_id=call_id,
                     output=output,
                     completion=asyncio.get_running_loop().create_future(),
                 )
-                self.pending_call_outputs.append(pending_output)
+                self.pending_ordered_inputs.append(pending_output)
                 self.input_ready.set()
         await pending_output.completion
 
     async def create_item(self, role: Literal["user", "system"], text: str) -> None:
-        """Inject a text message into the open session."""
+        """Inject a text message into the open session at the current audio boundary."""
         async with self.command_lock:
             self.require_open()
             assert self.adapter is not None
-            await self.adapter.create_item(role, text)
-            self.mark_activity()
+            if self.is_input_ended:
+                raise ProtocolError("invalid_state", "audio input has ended")
+            else:
+                pending_injection = PendingTextInjection(
+                    before_unit_index=self.audio_boundary(include_queued=True),
+                    role=role,
+                    text=text,
+                    completion=asyncio.get_running_loop().create_future(),
+                )
+                self.pending_ordered_inputs.append(pending_injection)
+                self.input_ready.set()
+        await pending_injection.completion
 
     async def commit(self) -> None:
         """End the user's turn where the client says it ends, after the audio appended before it."""
@@ -655,7 +702,7 @@ class SessionRuntime:
         is_eos = (
             self.is_input_ended
             and not self.pending_pcm
-            and not self.pending_call_outputs
+            and not self.pending_ordered_inputs
             and not (self.capabilities.separate_audio_eos and real_samples > 0)
         )
         if self.open_unit_samples:
@@ -741,8 +788,10 @@ class SessionRuntime:
         has_full_unit = (
             self.open_unit_samples + self.open_unit_padding_samples
         ) * self.bytes_per_sample == self.unit_bytes
-        is_eos = has_input_ended and (
-            has_full_unit or not needs_padding or self.open_unit_samples == 0
+        is_eos = (
+            has_input_ended
+            and not self.pending_ordered_inputs
+            and (has_full_unit or not needs_padding or self.open_unit_samples == 0)
         )
         ready_observation = (
             self.ready_observations.pop(self.next_frame_sequence, None)
@@ -786,20 +835,20 @@ class SessionRuntime:
                 await self.input_ready.wait()
                 async with self.command_lock:
                     self.input_ready.clear()
-                    pending_output = None
+                    pending_input: PendingCallOutput | PendingTextInjection | None = (
+                        None
+                    )
                     while (
-                        self.pending_call_outputs
-                        and self.pending_call_outputs[0].completion.cancelled()
+                        self.pending_ordered_inputs
+                        and self.pending_ordered_inputs[0].completion.cancelled()
                     ):
-                        self.pending_call_outputs.popleft()
+                        self.pending_ordered_inputs.popleft()
                     if self.state != "OPEN":
                         return
-                    elif (
-                        self.pending_call_outputs
-                        and self.pending_call_outputs[0].before_unit_index
-                        == self.next_unit_index
-                    ):
-                        pending_output = self.pending_call_outputs[0]
+                    elif self.pending_ordered_inputs and self.pending_ordered_inputs[
+                        0
+                    ].before_unit_index <= self.audio_boundary(include_queued=False):
+                        pending_input = self.pending_ordered_inputs[0]
                         unit = None
                     elif (
                         not self.is_input_ended
@@ -825,19 +874,24 @@ class SessionRuntime:
                     self.is_unit_in_flight = True
                 if unit is None:
                     try:
-                        if pending_output is None:
+                        if pending_input is None:
                             await self.adapter.commit()
                         else:
                             self.processing_unit.set(None)
                             try:
-                                await self.adapter.answer_call(
-                                    pending_output.call_id, pending_output.output
-                                )
+                                if isinstance(pending_input, PendingCallOutput):
+                                    await self.adapter.answer_call(
+                                        pending_input.call_id, pending_input.output
+                                    )
+                                else:
+                                    await self.adapter.create_item(
+                                        pending_input.role, pending_input.text
+                                    )
                             except ProtocolError as exc:
-                                pending_output.finish(exc)
+                                pending_input.finish(exc)
                             else:
-                                pending_output.finish()
-                            self.pending_call_outputs.popleft()
+                                pending_input.finish()
+                            self.pending_ordered_inputs.popleft()
                     finally:
                         self.is_unit_in_flight = False
                     self.mark_activity()
@@ -947,8 +1001,8 @@ class SessionRuntime:
             )
             self.fail(str(exc), code)
         finally:
-            while self.pending_call_outputs:
-                self.pending_call_outputs.popleft().finish(
+            while self.pending_ordered_inputs:
+                self.pending_ordered_inputs.popleft().finish(
                     ProtocolError("invalid_state", "session is closing")
                 )
 

@@ -101,3 +101,34 @@ async def test_gateway_skips_injection_when_front_lacks_capability() -> None:
 
     assert await gw.front_inject("hello") is False
     assert front.sent == []
+
+
+@pytest.mark.asyncio
+async def test_ask_confirm_cancellation_during_front_inject_clears_pending_confirm() -> (
+    None
+):
+    from gateway.server import Gateway
+
+    gw = Gateway()
+    inject_started = asyncio.Event()
+    release_inject = asyncio.Event()
+
+    class BlockingFront:
+        async def send(self, raw: str) -> None:
+            inject_started.set()
+            await release_inject.wait()
+
+    gw.front = BlockingFront()
+    gw.front_supports_inject = True
+
+    confirm_task = asyncio.create_task(
+        gw.ask_confirm({"action": "click", "target": "Delete"})
+    )
+    await asyncio.wait_for(inject_started.wait(), timeout=2)
+    assert gw.pending_confirm is not None
+
+    confirm_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await confirm_task
+
+    assert gw.pending_confirm is None

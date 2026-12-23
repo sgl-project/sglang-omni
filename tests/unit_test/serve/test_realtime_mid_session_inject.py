@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -207,3 +209,98 @@ def test_websocket_wire_injects_message_and_updates_instructions() -> None:
     assert adapter.injected == [("system", "Task result: first paragraph")]
     assert len(adapter.updates) == 1
     assert adapter.updates[0]["instructions"] == "Current task: search SGLang"
+
+
+@pytest.mark.asyncio
+async def test_runtime_orders_create_item_after_queued_audio_units() -> None:
+    events: list[str] = []
+    unit_0_started = asyncio.Event()
+    release_unit_0 = asyncio.Event()
+
+    class OrderingAdapter(InteractionAdapter):
+        async def open(
+            self, session_id: str, config: SessionConfiguration, emit: OutputSink
+        ) -> None:
+            pass
+
+        async def process(self, unit: Unit) -> int:
+            events.append(f"audio:{unit.index}")
+            if unit.index == 0:
+                unit_0_started.set()
+                await release_unit_0.wait()
+            else:
+                pass
+            return unit.real_samples
+
+        async def create_item(self, role: str, text: str) -> None:
+            events.append(f"text:{role}:{text}")
+
+        async def close(self) -> None:
+            pass
+
+    capabilities = Capabilities(supports_text_injection=True)
+    runtime = SessionRuntime(
+        model="test-model",
+        capabilities=capabilities,
+        adapter_factory=OrderingAdapter,
+        limits=RuntimeLimits(),
+    )
+    await runtime.update({}, "evt-open")
+    unit_pcm = b"\x00\x01" * (capabilities.native_unit_bytes // 2)
+
+    await runtime.append(unit_pcm, 0, None, "evt-a0")
+    await asyncio.wait_for(unit_0_started.wait(), timeout=2)
+
+    # Queue an entire second audio unit while unit 0 is still in flight, then inject text.
+    await runtime.append(unit_pcm, 1, None, "evt-a1")
+    inject_task = asyncio.create_task(runtime.create_item("system", "After audio 1"))
+    await asyncio.sleep(0.02)
+    assert events == ["audio:0"]
+    assert not inject_task.done()
+
+    release_unit_0.set()
+    await asyncio.wait_for(inject_task, timeout=2)
+    await runtime.close("client_closed", "evt-close")
+
+    assert events == ["audio:0", "audio:1", "text:system:After audio 1"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_delivers_queued_create_item_before_eos() -> None:
+    events: list[str] = []
+
+    class OrderingAdapter(InteractionAdapter):
+        async def open(
+            self, session_id: str, config: SessionConfiguration, emit: OutputSink
+        ) -> None:
+            pass
+
+        async def process(self, unit: Unit) -> int:
+            events.append(f"audio:{unit.index}:eos={unit.eos}")
+            return unit.real_samples
+
+        async def create_item(self, role: str, text: str) -> None:
+            events.append(f"text:{role}:{text}")
+
+        async def close(self) -> None:
+            pass
+
+    capabilities = Capabilities(supports_text_injection=True)
+    runtime = SessionRuntime(
+        model="test-model",
+        capabilities=capabilities,
+        adapter_factory=OrderingAdapter,
+        limits=RuntimeLimits(),
+    )
+    await runtime.update({}, "evt-open")
+    unit_pcm = b"\x00\x01" * (capabilities.native_unit_bytes // 2)
+
+    await runtime.append(unit_pcm, 0, None, "evt-a0")
+    inject_task = asyncio.create_task(runtime.create_item("system", "Final note"))
+    await asyncio.sleep(0)
+    await runtime.end("evt-end")
+    await asyncio.wait_for(inject_task, timeout=2)
+    await runtime.close("client_closed", "evt-close")
+
+    assert events[:2] == ["audio:0:eos=False", "text:system:Final note"]
+    assert events[-1].endswith("eos=True")

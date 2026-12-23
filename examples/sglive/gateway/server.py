@@ -567,10 +567,11 @@ class Gateway:
         if MACOS:
             # The question is answered with a click on the client's own window, which is not a takeover.
             self.tabs.page.monitor.client_process_id = self.client_process_id
-        spoken_by_front = await self.front_inject(
-            f"Confirmation needed before running action: {json.dumps(action, ensure_ascii=False)}. Ask the user to confirm or cancel."
-        )
+        spoken_by_front = False
         try:
+            spoken_by_front = await self.front_inject(
+                f"Confirmation needed before running action: {json.dumps(action, ensure_ascii=False)}. Ask the user to confirm or cancel."
+            )
             await self.broadcast(
                 {
                     "type": "confirm_request",
