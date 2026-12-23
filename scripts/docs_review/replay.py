@@ -77,6 +77,15 @@ MaterialKind = Literal["pull_request", "comment", "evidence"]
 Split = Literal["calibration", "held_out"]
 SPLITS: tuple[Split, ...] = ("calibration", "held_out")
 LINES_AND_RULE_MATCHING = "file, lines and rule"
+# What a run's baseline.json "matching" field says about the scoring
+# protocol, for runs written before baseline.json recorded scoring_protocol.
+# Only the exact strings replay has written are read; anything else needs
+# --scoring.
+MATCHING_FIELD_PROTOCOLS: dict[str, ScoringProtocol] = {
+    "file and lines": LINES_V1,
+    LINES_AND_RULE_MATCHING: LINES_V1,
+    "evidence-v2: file, lines and wording, one to one": EVIDENCE_V2,
+}
 # The rule ids the review skill lets a finding cite; a labeled defect names
 # one of them so a finding can be matched by rule.
 RULE_IDS = frozenset(
@@ -873,6 +882,7 @@ def finish_run(
     judge_model_name: str | None = None,
     scoring: ScoringProtocol = EVIDENCE_V2,
     match_decisions_sha256: str | None = None,
+    scoring_protocol_source: str = "",
     run_id: str | None = None,
 ) -> ReplayRun:
     """Score the results and write every output file of a run.
@@ -956,6 +966,8 @@ def finish_run(
         f"{str(baseline['model_config_sha256'])[:8]}"
     )
     baseline["scoring_protocol"] = scoring
+    if scoring_protocol_source:
+        baseline["scoring_protocol_source"] = scoring_protocol_source
     baseline["scoring_commit_sha"] = checkout_commit_sha()
     baseline["call_cost_cents"] = call_cost_cents
     baseline["dataset"] = dataset or {"version": "unversioned"}
@@ -978,6 +990,48 @@ def finish_run(
     )
 
 
+def resolve_scoring_protocol(
+    explicit: str | None,
+    baseline: dict[str, object],
+    *,
+    origin: str = "given with --scoring",
+) -> tuple[ScoringProtocol, str]:
+    """The scoring protocol for a saved run, and where it came from.
+
+    In order: the protocol asked for; the run's scoring_protocol; a matching
+    field of an older run that names one protocol; otherwise an error, never
+    a silent default.
+    """
+    recorded = baseline.get("scoring_protocol")
+    matching = baseline.get("matching")
+    historical = (
+        MATCHING_FIELD_PROTOCOLS.get(matching) if isinstance(matching, str) else None
+    )
+    metadata = f"scoring_protocol={recorded!r}, matching={matching!r}"
+    if explicit is not None:
+        if explicit not in (LINES_V1, EVIDENCE_V2):
+            raise ValueError(f"unknown scoring protocol {explicit!r}")
+        source = f"{origin} {explicit}"
+        if (recorded is not None and recorded != explicit) or (
+            matching is not None and historical != explicit
+        ):
+            source += f" (overrides {metadata})"
+        return explicit, source  # type: ignore[return-value]
+    if recorded is not None and recorded not in (LINES_V1, EVIDENCE_V2):
+        raise ValueError(f"unknown scoring_protocol ({metadata}); pass --scoring")
+    if matching is not None and historical is None:
+        raise ValueError(f"unknown matching ({metadata}); pass --scoring")
+    if recorded is not None:
+        if historical is not None and historical != recorded:
+            raise ValueError(
+                f"conflicting scoring settings ({metadata}); pass --scoring"
+            )
+        return recorded, "the run's scoring_protocol"  # type: ignore[return-value]
+    if historical is not None:
+        return historical, f"the run's matching field {matching!r}"
+    raise ValueError("the run records no readable protocol; pass --scoring")
+
+
 def rescore_run(
     cases: list[ReplayCase],
     run_directory: Path,
@@ -986,7 +1040,7 @@ def rescore_run(
     latency_from: Path | None = None,
     require_rule: bool | None = None,
     cases_path: Path | None = None,
-    scoring: ScoringProtocol = EVIDENCE_V2,
+    scoring: ScoringProtocol | None = None,
     decisions: dict[tuple[str, str], dict[str, str]] | None = None,
     allow_unverified_inputs: bool = False,
     replaced_decisions: list[ReplacedDecision] | None = None,
@@ -1026,10 +1080,22 @@ def rescore_run(
         raise ValueError(f"{run_directory}: not a replay output directory")
     else:
         pass
-    if require_rule is None:
-        require_rule = baseline.get("matching") == LINES_AND_RULE_MATCHING
+    if scoring is None:
+        if (
+            baseline.get("matching") is not None
+            or baseline.get("scoring_protocol") is not None
+        ):
+            resolve_scoring_protocol(None, baseline)
+        scoring = EVIDENCE_V2
+        _, protocol_source = resolve_scoring_protocol(
+            scoring, baseline, origin="rescore default"
+        )
     else:
-        pass
+        _, protocol_source = resolve_scoring_protocol(scoring, baseline)
+    recorded_rule = baseline.get("matching") == LINES_AND_RULE_MATCHING
+    if scoring == LINES_V1 and recorded_rule and require_rule is False:
+        raise ValueError("cannot disable the recorded rule requirement for lines-v1")
+    require_rule = scoring == LINES_V1 and (recorded_rule or bool(require_rule))
     earlier: dict[str, dict[str, object]] = {}
     if latency_from is not None:
         raw: object = json.loads(
@@ -1130,6 +1196,7 @@ def rescore_run(
         ),
         scoring=scoring,
         run_id=run_id if isinstance(run_id, str) else None,
+        scoring_protocol_source=protocol_source,
         match_decisions_sha256=(
             hashlib.sha256(
                 json.dumps(

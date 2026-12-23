@@ -180,6 +180,7 @@ def run_command(argv: list[str] | None) -> int:
     )
     rescore_parser.add_argument("--output-directory", required=True, type=Path)
     add_scoring_argument(rescore_parser)
+    rescore_parser.set_defaults(scoring=None)
     rescore_parser.add_argument(
         "--allow-unverified-inputs",
         action="store_true",
@@ -234,7 +235,14 @@ def run_command(argv: list[str] | None) -> int:
         type=Path,
         help="JSON list of duplicate groups; only confirmed groups merge findings.",
     )
-    add_scoring_argument(views_parser)
+    views_parser.add_argument(
+        "--scoring",
+        choices=(EVIDENCE_V2, LINES_V1),
+        default=None,
+        help="How findings are matched to labels. Without it, the run's own "
+        "protocol: baseline.json's scoring_protocol, or for an older run its "
+        "matching field; a run that records neither needs --scoring.",
+    )
     views_parser.add_argument("--allow-unverified-inputs", action="store_true")
     views_parser.add_argument(
         "--audit-labels",

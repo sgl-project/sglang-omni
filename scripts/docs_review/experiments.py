@@ -289,6 +289,7 @@ class AblationComparison(BaseModel):
     split: str
     view: ViewName
     scoring_protocol: ScoringProtocol
+    scoring_sources: dict[str, str] = Field(default_factory=dict)
     baseline: ArmFigures
     candidate: ArmFigures
     manifest_differences: list[ManifestDifference]
@@ -466,6 +467,8 @@ def compare_arms(
     view = baseline_manifest.evaluation_view
     scoring = baseline_manifest.scoring_protocol
     scored = {}
+    scoring_sources = {}
+    rule_requirements = set()
     for name, run, sources in (
         ("baseline", baseline_run, baseline_sources),
         ("candidate", candidate_run, candidate_sources),
@@ -478,7 +481,14 @@ def compare_arms(
             source_records=sources,
             decisions=decisions,
             allow_unverified_inputs=allow_unverified_inputs,
+            scoring_origin="recorded in the arm manifests",
         )
+        scoring_sources[name] = result.scoring_protocol_source
+        rule_requirements.add(result.require_rule)
+        if len(rule_requirements) > 1:
+            raise ValueError(
+                "the runs disagree on whether lines-v1 requires the same rule"
+            )
         scored[name] = {
             str(row["sample_id"]): row["views"][view]  # type: ignore[index]
             for row in result.cases
@@ -542,6 +552,7 @@ def compare_arms(
         split=split,
         view=view,
         scoring_protocol=scoring,
+        scoring_sources=scoring_sources,
         baseline=arm_figures(
             baseline_manifest.arm,
             baseline_run,
@@ -620,6 +631,10 @@ def render_comparison(comparison: AblationComparison) -> str:
         "",
         f"Split `{comparison.split}`, view `{comparison.view}`, scoring "
         f"`{comparison.scoring_protocol}`.",
+        *(
+            f"{arm} scoring: {source}"
+            for arm, source in comparison.scoring_sources.items()
+        ),
         "",
         f"| figure | {comparison.baseline.arm} | {comparison.candidate.arm} |",
         "| --- | --- | --- |",

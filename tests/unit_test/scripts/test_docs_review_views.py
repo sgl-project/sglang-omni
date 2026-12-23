@@ -36,6 +36,7 @@ from scripts.docs_review.views import (
     check_same_denominators,
     load_duplicate_groups,
     render_views,
+    resolve_scoring_protocol,
     score_views,
 )
 from scripts.review_docs import main
@@ -641,6 +642,63 @@ def test_views_use_only_reports_of_the_same_input(tmp_path: Path) -> None:
 # Inputs a view refuses
 
 
+def test_views_refuse_match_decisions_that_lines_v1_would_ignore(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = make_case("s")
+    claim = model("DOCS_MATCH_CODE", 5, PORT_CLAIM)
+    run = write_run(tmp_path / "run", [(case, make_report([claim]))])
+    decisions = {("s", HEAD): {finding_key(claim): "port"}}
+
+    # lines-v1 never leaves a match to a person: a decision would be announced, not used.
+    with pytest.raises(ValueError, match="need the evidence-v2 scoring"):
+        score_views([case], run, THRESHOLDS, LINES_V1, decisions=decisions)
+    assert (
+        score_views(
+            [case], run, THRESHOLDS, EVIDENCE_V2, decisions=decisions
+        ).match_decisions_count
+        == 1
+    )
+
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(json.dumps([case.model_dump(mode="json")]), encoding="utf-8")
+    question = MatchQuestion(
+        sample_id="s",
+        head_commit_sha=HEAD,
+        finding_id=finding_key(claim),
+        rule_id=claim.rule_id,
+        file_path=claim.file_path,
+        line_start=5,
+        line_end=5,
+        quote=claim.quote,
+        claim=claim.claim,
+        ambiguity="lines_only",
+        labels=[port_label()],
+        decision="port",
+        decided_by="maintainer",
+    )
+    decided = tmp_path / "decided.json"
+    decided.write_text(json.dumps([question.model_dump(mode="json")]), encoding="utf-8")
+    arguments = [
+        "--cases",
+        str(cases_file),
+        "--run",
+        str(run),
+        "--scoring",
+        "lines-v1",
+        "--match-decisions",
+        str(decided),
+    ]
+    capsys.readouterr()
+
+    # The same refusal and exit code as rescore.
+    assert (
+        main(["views", *arguments, "--output-directory", str(tmp_path / "views")]) == 1
+    )
+    assert main(["rescore", *arguments, "--output-directory", str(tmp_path / "r")]) == 1
+    assert capsys.readouterr().err.count("need the evidence-v2 scoring") == 2
+
+
 def test_views_refuse_a_run_that_lists_a_case_twice(tmp_path: Path) -> None:
     case = make_case("s")
     run = write_run(tmp_path / "run", [(case, make_report([audit_pe()]))])
@@ -1030,6 +1088,122 @@ def test_the_common_sample_repeats_the_views_when_they_scored_the_same_cases(
         ) == counts(f)
 
 
+# The scoring protocol of a saved run
+
+# Key sets of the baseline.json files of the historical runs: v1 (2026-12-19
+# baseline), v1.1 and v1.2 fresh baselines. None records scoring_protocol.
+V1_BASELINE_KEYS = (
+    "call_cost_cents case_count complete_case_count dataset endpoint_url "
+    "max_output_tokens mean_latency_seconds model_name model_settings "
+    "policy_versions prompt_versions reasoning_effort total_cost_cents "
+    "total_latency_seconds"
+).split()
+V1_2_BASELINE_KEYS = [
+    *V1_BASELINE_KEYS,
+    "model_config_sha256",
+    "reviewer_commit_sha",
+    "run_id",
+]
+
+
+def historical_baseline(keys: list[str]) -> dict[str, object]:
+    baseline: dict[str, object] = {key: "x" for key in keys}
+    baseline["matching"] = "file and lines"
+    return baseline
+
+
+@pytest.mark.parametrize(
+    "keys", [V1_BASELINE_KEYS, V1_2_BASELINE_KEYS], ids=["v1", "v1.1 and v1.2"]
+)
+def test_a_historical_run_is_scored_with_the_protocol_its_matching_field_names(
+    keys: list[str],
+) -> None:
+    protocol, source = resolve_scoring_protocol(None, historical_baseline(keys))
+
+    assert protocol == LINES_V1
+    assert "matching field 'file and lines'" in source
+
+
+def test_explicit_scoring_records_a_conflict_that_would_block_inference() -> None:
+    recorded = {"matching": "file and lines", "scoring_protocol": EVIDENCE_V2}
+
+    protocol, source = resolve_scoring_protocol(LINES_V1, recorded)
+    assert protocol == LINES_V1
+    assert (
+        "overrides" in source and "evidence-v2" in source and "file and lines" in source
+    )
+    with pytest.raises(ValueError, match="conflicting"):
+        resolve_scoring_protocol(None, recorded)
+    assert (
+        resolve_scoring_protocol(
+            None, {"matching": "evidence-v2: file, lines and wording, one to one"}
+        )[0]
+        == EVIDENCE_V2
+    )
+
+
+@pytest.mark.parametrize(
+    "baseline",
+    [
+        {},
+        {"matching": "file, lines and something else"},
+        {"scoring_protocol": "lines-v9"},
+    ],
+    ids=["nothing recorded", "unknown matching", "unknown protocol"],
+)
+def test_a_run_without_a_readable_protocol_needs_scoring(
+    baseline: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError, match="--scoring"):
+        resolve_scoring_protocol(None, baseline)
+
+
+def test_views_without_scoring_follow_the_run_and_never_default_silently(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = make_case("s")
+    claim = model("DOCS_MATCH_CODE", 5, PORT_CLAIM)
+    run = write_run(tmp_path / "run", [(case, make_report([claim]))])
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(json.dumps([case.model_dump(mode="json")]), encoding="utf-8")
+
+    assert (
+        main(
+            [
+                "views",
+                "--cases",
+                str(cases_file),
+                "--run",
+                str(run),
+                "--output-directory",
+                str(tmp_path / "views"),
+            ]
+        )
+        == 0
+    )
+    written = json.loads((tmp_path / "views" / "views.json").read_text("utf-8"))
+    assert written["scoring_protocol"] == LINES_V1
+    assert "matching field" in written["scoring_protocol_source"]
+
+    (run / "baseline.json").write_text(json.dumps({"run_id": "r"}), encoding="utf-8")
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "views",
+                "--cases",
+                str(cases_file),
+                "--run",
+                str(run),
+                "--output-directory",
+                str(tmp_path / "views2"),
+            ]
+        )
+        == 1
+    )
+    assert "--scoring" in capsys.readouterr().err
+
+
 def test_views_accept_a_re_answered_stale_decision_like_rescore(
     tmp_path: Path,
 ) -> None:
@@ -1101,3 +1275,68 @@ def test_views_accept_a_re_answered_stale_decision_like_rescore(
     assert new_only["replaced_decisions"] == []
     # The stale decision given last cannot replace the valid one, as in rescore.
     assert views_with("reversed", "new.json", "old.json") == 1
+
+
+@pytest.mark.parametrize(
+    ("matching", "protocol", "same_rule"),
+    [
+        ("file and lines", LINES_V1, False),
+        ("file, lines and rule", LINES_V1, True),
+        ("evidence-v2: file, lines and wording, one to one", EVIDENCE_V2, False),
+    ],
+)
+def test_historical_protocol_and_rule_gate(tmp_path, matching, protocol, same_rule):
+    case = make_case("old")
+    run = write_run(
+        tmp_path / "run",
+        [(case, make_report([model("PERFORMANCE_EVIDENCE", 5, PORT_CLAIM)]))],
+    )
+    (run / "baseline.json").write_text(
+        json.dumps({"matching": matching}), encoding="utf-8"
+    )
+    result = score_views([case], run, THRESHOLDS)
+    assert result.scoring_protocol == protocol
+    assert result.require_rule is same_rule
+    if protocol == LINES_V1:
+        assert counts(figure(result.figures, "legacy", "held_out")) == (
+            (0, 1, 1) if same_rule else (1, 0, 0)
+        )
+    if same_rule:
+        with pytest.raises(ValueError, match="cannot disable"):
+            score_views([case], run, THRESHOLDS, require_rule=False)
+        assert "same rule required" in render_views(result)
+
+
+@pytest.mark.parametrize(
+    "matching", ["typo", 17, ["file and lines"], "file, lines and rule"]
+)
+def test_protocol_cannot_hide_bad_or_incompatible_matching(tmp_path, matching):
+    case = make_case("conflict")
+    run = write_run(tmp_path / "run", [(case, make_report([]))])
+    (run / "baseline.json").write_text(
+        json.dumps({"matching": matching, "scoring_protocol": EVIDENCE_V2}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="--scoring"):
+        score_views([case], run, THRESHOLDS)
+    result = score_views([case], run, THRESHOLDS, scoring=EVIDENCE_V2)
+    assert "overrides" in result.scoring_protocol_source
+    assert repr(matching) in render_views(result)
+    assert result.require_rule is False
+
+
+def test_rescore_requires_explicit_protocol_on_conflict_and_records_it(tmp_path):
+    case = make_case("old")
+    run = write_run(tmp_path / "run", [(case, make_report([]))])
+    (run / "baseline.json").write_text(
+        json.dumps(
+            {"matching": "file, lines and rule", "scoring_protocol": EVIDENCE_V2}
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="conflicting"):
+        rescore_run([case], run, tmp_path / "bad", THRESHOLDS)
+    rescore_run([case], run, tmp_path / "ok", THRESHOLDS, scoring=LINES_V1)
+    saved = json.loads((tmp_path / "ok" / "baseline.json").read_text(encoding="utf-8"))
+    assert saved["matching"] == "file, lines and rule"
+    assert "overrides" in saved["scoring_protocol_source"]

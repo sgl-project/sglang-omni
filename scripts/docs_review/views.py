@@ -50,7 +50,12 @@ from scripts.docs_review.evaluate import (
     EvaluationThresholds,
     evaluate_samples,
 )
-from scripts.docs_review.matching import ReplacedDecision, ScoringProtocol, finding_key
+from scripts.docs_review.matching import (
+    LINES_V1,
+    ReplacedDecision,
+    ScoringProtocol,
+    finding_key,
+)
 from scripts.docs_review.models import Finding, Report
 from scripts.docs_review.replay import (
     LINES_AND_RULE_MATCHING,
@@ -58,6 +63,7 @@ from scripts.docs_review.replay import (
     CaseResult,
     ReplayCase,
     Split,
+    resolve_scoring_protocol,
     score_report,
 )
 from scripts.docs_review.sources import (
@@ -631,6 +637,9 @@ class ViewsResult(BaseModel):
     run_id: str | None
     dataset: dict[str, object]
     scoring_protocol: ScoringProtocol
+    # Where the protocol came from: --scoring, or the run's own record.
+    scoring_protocol_source: str = ""
+    require_rule: bool = False
     # Per split: dataset cases, those with a report in the run, those scored
     # (same commits and input) and those whose model review completed.
     case_coverage: dict[str, dict[str, int]] = Field(default_factory=dict)
@@ -704,7 +713,7 @@ def score_views(
     cases: list[ReplayCase],
     run_directory: Path,
     thresholds: EvaluationThresholds,
-    scoring: ScoringProtocol,
+    scoring: ScoringProtocol | None = None,
     source_records: SourceRecords | None = None,
     decisions: dict[tuple[str, str], dict[str, str]] | None = None,
     duplicate_groups: list[DuplicateGroup] | None = None,
@@ -713,11 +722,13 @@ def score_views(
     require_rule: bool | None = None,
     audit_labels: AuditLabelSet | None = None,
     allow_partial_audit: bool = False,
+    scoring_origin: str = "given with --scoring",
 ) -> ViewsResult:
     """Every view of a saved run, on the same cases and the same reports.
 
     A case is used only under the conditions rescore_run applies: its report
     reviewed the same commits and, when the run recorded it, the same input.
+    Without a scoring protocol the run's own is used (resolve_scoring_protocol).
     """
     groups = duplicate_groups or []
     summary: object = json.loads(
@@ -733,11 +744,20 @@ def score_views(
     if len(entries) != len(summary):
         raise ValueError(f"{run_directory}: cases.json repeats a sample id")
     else:
-        pass
-    if require_rule is None:
-        require_rule = baseline.get("matching") == LINES_AND_RULE_MATCHING
+        protocol, protocol_source = resolve_scoring_protocol(
+            scoring, baseline, origin=scoring_origin
+        )
+    if decisions and protocol == LINES_V1:
+        # As rescore: lines-v1 has no undecided matches, so decisions would be ignored.
+        raise ValueError("match decisions need the evidence-v2 scoring")
     else:
         pass
+    recorded_rule = baseline.get("matching") == LINES_AND_RULE_MATCHING
+    if protocol == LINES_V1 and recorded_rule and require_rule is False:
+        raise ValueError("cannot disable the recorded rule requirement for lines-v1")
+    require_rule = protocol == LINES_V1 and (recorded_rule or bool(require_rule))
+    if require_rule:
+        protocol_source += " (same rule required)"
     case_records = source_records.by_case() if source_records is not None else {}
     unverified_inputs: list[str] = []
     per_view: dict[ViewName, list[ViewCase]] = {view: [] for view in VIEWS}
@@ -845,7 +865,7 @@ def score_views(
                 case,
                 report,
                 sources,
-                scoring,
+                protocol,
                 case_decisions,
                 case_groups,
                 require_rule,
@@ -907,7 +927,9 @@ def score_views(
     return ViewsResult(
         run_id=run_id if isinstance(run_id, str) else None,
         dataset=dataset or {},
-        scoring_protocol=scoring,
+        scoring_protocol=protocol,
+        scoring_protocol_source=protocol_source,
+        require_rule=require_rule,
         case_coverage={
             split: {
                 "declared": sum(
@@ -1092,6 +1114,10 @@ def render_views(result: ViewsResult) -> str:
         f"{result.match_decisions_count} match decisions; "
         f"dataset `{result.dataset.get('version', 'unrecorded')}`.",
     ]
+    if result.scoring_protocol_source:
+        lines.append(f"The protocol is {result.scoring_protocol_source}.")
+    else:
+        pass
     if result.replaced_decisions:
         lines.append(
             f"{len(result.replaced_decisions)} stale decisions were replaced by later "

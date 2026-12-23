@@ -321,6 +321,27 @@ def test_the_labels_hash_follows_the_labels_not_the_inputs() -> None:
     )
 
 
+def test_ablation_refuses_match_decisions_lines_v1_would_ignore(
+    tmp_path: Path,
+) -> None:
+    cases = [make_case("a")]
+    run = arm_run(tmp_path / "run", cases, {"a"}, {})
+    base = manifest(run, cases, "base", scoring_protocol="lines-v1")
+    cand = manifest(run, cases, "cand", scoring_protocol="lines-v1")
+
+    with pytest.raises(ValueError, match="need the evidence-v2 scoring"):
+        compare_arms(
+            cases,
+            run,
+            run,
+            base,
+            cand,
+            "held_out",
+            THRESHOLDS,
+            decisions={("a", HEAD): {"finding": "port"}},
+        )
+
+
 def test_the_ablation_command_reads_manifests_saved_with_a_byte_order_mark(
     tmp_path: Path,
 ) -> None:
@@ -405,3 +426,42 @@ def test_a_replaced_stale_decision_is_noted_in_the_comparison(tmp_path: Path) ->
         )
         for note in comparison.notes
     )
+
+
+def test_paired_lines_runs_cannot_disagree_about_rule_matching(tmp_path):
+    cases = [make_case("rule")]
+    left = arm_run(tmp_path / "left", cases, set(), {})
+    right = arm_run(tmp_path / "right", cases, set(), {})
+    path = right / "baseline.json"
+    baseline = json.loads(path.read_text(encoding="utf-8"))
+    baseline["matching"] = "file, lines and rule"
+    path.write_text(json.dumps(baseline), encoding="utf-8")
+    with pytest.raises(ValueError, match="same rule"):
+        compare_arms(
+            cases,
+            left,
+            right,
+            manifest(left, cases, "a", scoring_protocol="lines-v1"),
+            manifest(right, cases, "b", scoring_protocol="lines-v1"),
+            "held_out",
+            THRESHOLDS,
+        )
+
+
+def test_the_protocol_from_the_manifests_is_not_reported_as_given_with_scoring(
+    tmp_path,
+):
+    cases = [make_case("origin")]
+    run = arm_run(tmp_path / "run", cases, set(), {})
+    comparison = compare_arms(
+        cases,
+        run,
+        run,
+        manifest(run, cases, "a"),
+        manifest(run, cases, "b"),
+        "held_out",
+        THRESHOLDS,
+    )
+    for source in comparison.scoring_sources.values():
+        assert source.startswith("recorded in the arm manifests")
+        assert "--scoring" not in source
