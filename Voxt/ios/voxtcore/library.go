@@ -42,19 +42,19 @@ const (
 // Library is the iOS app's view of a library file's settings. API keys
 // are in Keys only when the file was exported with "Include API keys".
 type Library struct {
-	MainLanguage   string          `json:"mainLanguage,omitempty"`
-	OtherLanguages []string        `json:"otherLanguages,omitempty"`
-	Transcribe     Feature         `json:"transcribe"`
-	Translate      Feature         `json:"translate"`
-	TargetLanguage string          `json:"targetLanguage,omitempty"`
+	MainLanguage    string           `json:"mainLanguage,omitempty"`
+	OtherLanguages  []string         `json:"otherLanguages,omitempty"`
+	Transcribe      Feature          `json:"transcribe"`
+	Translate       Feature          `json:"translate"`
+	TargetLanguage  string           `json:"targetLanguage,omitempty"`
 	Rewrite         Feature          `json:"rewrite"`
 	LanguageModel   *Provider        `json:"languageModel,omitempty"`
 	LanguageModels  []Provider       `json:"languageModels,omitempty"`
 	Speech          *SpeechProvider  `json:"speech,omitempty"`
 	SpeechProviders []SpeechProvider `json:"speechProviders,omitempty"`
 	Dictionary      LibraryDict      `json:"dictionary"`
-	Snippets       []Snippet       `json:"snippets,omitempty"`
-	Skipped        []string        `json:"skipped,omitempty"`
+	Snippets        []Snippet        `json:"snippets,omitempty"`
+	Skipped         []string         `json:"skipped,omitempty"`
 	// Keys are API keys by the iPhone's Keychain account ("llm.openai",
 	// "asr.remote"), when the file has them: the other device ticked
 	// "Include API keys".
