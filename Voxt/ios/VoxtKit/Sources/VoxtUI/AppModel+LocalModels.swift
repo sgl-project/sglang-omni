@@ -85,7 +85,7 @@ extension AppModel {
         settings.speech.engine = .local
     }
 
-    /// What the Voice screen's "Use Voxt on this iPhone" card shows; nil: nothing (or no local models in this build).
+    /// What the "Use Voxt on this iPhone" card shows; nil: nothing (or no local models in this build).
     var localSetup: LocalSetup? {
         guard LocalEngines.available else { return nil }
         var speech = preparedSpeech
@@ -93,6 +93,12 @@ extension AppModel {
         return LocalSetup.make(download: download, installed: modelsInstalled, started: downloader?.wasStarted ?? false,
                                shortfall: downloader?.shortfall ?? 0, readiness: localReadiness, speech: speech,
                                acknowledged: setupAcknowledged)
+    }
+
+    /// The same on the Voice screen, for a user who chose the local models or began their download; the others find the
+    /// offer in Settings.
+    var voiceSetup: LocalSetup? {
+        preparedSpeech.engine == .local || downloader?.wasStarted == true ? localSetup : nil
     }
 
     /// The clean-up's offer in Speech models, whichever cleanup is chosen: declining it once is not for good.
