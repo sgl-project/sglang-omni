@@ -96,3 +96,37 @@ def test_shortcuts_and_host_state(monkeypatch, mac_save, windows_save, exit_code
     monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
     assert asyncio.run(runner["main"]()) == exit_code
     assert next(replies, None) is None
+
+
+def test_only_explicit_look_passes(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    runner = runpy.run_path(SCRIPT)
+    call = {"function": {"name": "look", "arguments": "{}"}}
+    choices = [
+        {"finish_reason": "length", "message": {"tool_calls": [call]}},
+        {"message": {"content": "", "tool_calls": []}},
+        {"message": {"content": None}},
+        {"message": {"content": "No tool here."}},
+        {"message": {"tool_calls": [call, call]}},
+        {"message": {"content": None, "tool_calls": [call]}},
+        {"message": {"content": "<function=look></function>", "tool_calls": []}},
+    ]
+    cases = runner["CASES"]
+    cases.clear()
+    cases["browser"] = [
+        ([], "Tabs: [1] Mail (active)", "Click the Compose button.", {"action": "look"})
+    ] * len(choices)
+    replies = iter(choices)
+
+    def respond(request):
+        return httpx.Response(200, request=request, json={"choices": [next(replies)]})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    assert asyncio.run(runner["main"]()) == 1
+    output = capsys.readouterr().out
+    assert "2/7 passed" in output and "fallbacks=5" in output
+    assert output.count("FAIL fallback") == 5
+    assert "FAIL fallback (truncated)" in output
+    assert output.count("FAIL fallback (empty response)") == 2
+    assert output.count("PASS") == 2
