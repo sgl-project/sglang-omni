@@ -319,7 +319,8 @@ class OmniPlatform(DeviceMixin):
         """Check if current platform support torchaudio.functional.resample"""
         return True
 
-    def supports_graph_captured_fft(self) -> bool:
+    def supports_graph_captured_fft(self, n_fft: int | None = None) -> bool:
+        """Whether a device graph records an n_fft-point FFT, or any FFT when n_fft is None."""
         return True
 
     def supports_paged_fa3(self, device: torch.device) -> bool:
