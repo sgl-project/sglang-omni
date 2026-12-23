@@ -9,8 +9,12 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from gateway import executor, server
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session import routing
+from gateway.session.gateway import Gateway
+from patching import patch_all, patched
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -21,13 +25,13 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
-    for module in (server, executor):
-        monkeypatch.setattr(module, "DESKTOP", True)
-        monkeypatch.setattr(
-            module, "MACOS", True
+    for module in ("session", "executor"):
+        patch_all(monkeypatch, module, "DESKTOP", True)
+        patch_all(
+            monkeypatch, module, "MACOS", True
         )  # the macOS desktop path, with a fake page: runs on any platform
-    monkeypatch.setattr(executor, "STYLE", "line")
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
 
 
 @dataclass(frozen=True)
@@ -103,13 +107,13 @@ def scripted(line: str, gate: asyncio.Event | None = None, started: list | None 
     return Scripted
 
 
-def gateway(desktop: Desktop, transcribe) -> server.Gateway:
-    g = server.Gateway()
+def gateway(desktop: Desktop, transcribe) -> Gateway:
+    g = Gateway()
     g.tabs, g.broadcast, g.transcribe = Tabs([desktop]), AsyncMock(), transcribe
     return g
 
 
-async def speak(g: server.Gateway) -> None:
+async def speak(g: Gateway) -> None:
     await g.on_mic(array("h", [2000] * 2048).tobytes())
     for _ in range(5):
         await g.on_mic(bytes(4096))
@@ -133,8 +137,8 @@ def test_a_transcript_that_arrives_after_stop_starts_no_task(
         g = gateway(desktop, transcribe)
         route = AsyncMock(return_value={"action": "look"})
         with (
-            patch.object(server, "Executor", scripted("click 500 500 Save")),
-            patch.object(server, "route_request", route),
+            patched("session", "Executor", scripted("click 500 500 Save")),
+            patch.object(routing, "route_request", route),
         ):
             await speak(g)
             await asyncio.wait_for(sent.wait(), 5)
@@ -158,10 +162,10 @@ def test_a_reply_for_a_replaced_task_is_never_injected() -> None:
         g = gateway(desktop, AsyncMock(return_value="save the draft"))
         route = AsyncMock(return_value={"action": "look"})
         with (
-            patch.object(
-                server, "Executor", scripted("click 500 500 Save", gate, started)
+            patched(
+                "session", "Executor", scripted("click 500 500 Save", gate, started)
             ),
-            patch.object(server, "route_request", route),
+            patch.object(routing, "route_request", route),
         ):
             await speak(g)
             for _ in range(300):

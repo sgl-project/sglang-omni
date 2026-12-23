@@ -8,7 +8,7 @@ import io
 import time
 from ctypes import wintypes
 
-from gateway.executor import VIEWPORT
+from gateway.executor.options import VIEWPORT
 from PIL import ImageGrab
 from playwright.async_api import Error as PlaywrightError
 from pynput import keyboard, mouse
@@ -265,7 +265,7 @@ class DesktopPage:
 
     async def elements(self) -> list[dict]:
         """The controls of the window in front; empty for windows that expose none (custom-drawn apps, games)."""
-        from gateway import uia
+        from gateway.desktop import uia
 
         window = self.foreground()
         if not window or window in self.no_controls:
@@ -282,7 +282,7 @@ class DesktopPage:
 
     async def focused_label(self) -> str:
         """The name of the focused control, for judging whether Enter or Space would send something."""
-        from gateway import uia
+        from gateway.desktop import uia
 
         try:
             return await asyncio.get_running_loop().run_in_executor(

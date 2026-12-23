@@ -12,8 +12,12 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from gateway import executor
-from gateway.executor import Ask, Executor, Tabs
+from gateway.executor import browser as executor_browser
+from gateway.executor import executor
+from gateway.executor import prompts as executor_prompts
+from gateway.executor.executor import Ask, Executor
+from gateway.executor.tabs import Tabs
+from patching import patch_all
 from PIL import Image
 
 
@@ -57,13 +61,13 @@ def test_cli_main_enables_execution_and_asks_free_text_separately_from_confirmat
 def line_executor(
     monkeypatch: pytest.MonkeyPatch, replies: list[str], ask: Ask | None = None
 ) -> tuple[Executor, list[str], list[asyncio.Event]]:
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "MACOS", False)
-    monkeypatch.setattr(executor, "STYLE", "line")
-    monkeypatch.setattr(executor, "PREFILL", False)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    monkeypatch.setattr(executor_browser, "PREFILL", False)
     monkeypatch.setattr(executor, "DUMP_DIR", None)
     monkeypatch.setattr(executor, "MAX_STEPS", 30)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     page = Mock()
     page.foreground.return_value = "window"
     page.elements = AsyncMock(return_value=[])
@@ -101,10 +105,10 @@ def line_executor(
 def test_browser_dialogue_rules_stay_on_their_command_lines() -> None:
     # Next to the typing rules, they made Qwen submit a form with its dropdown still on the placeholder.
     for word in ("question", "progress", "clarification"):
-        assert word not in executor.LINE_RULES.lower()
+        assert word not in executor_prompts.LINE_RULES.lower()
     commands = dict(
         line.split(" ", 1)
-        for line in executor.BROWSER_LINES.splitlines()
+        for line in executor_prompts.BROWSER_LINES.splitlines()
         if " " in line
     )
     assert "then continue" in commands["progress"]
@@ -113,8 +117,8 @@ def test_browser_dialogue_rules_stay_on_their_command_lines() -> None:
 
 
 def test_desktop_rules_say_to_ask_instead_of_guessing() -> None:
-    assert executor.COMMUNICATION_RULES in executor.DESKTOP_RULES
-    assert "instead of guessing" in executor.COMMUNICATION_RULES
+    assert executor_prompts.COMMUNICATION_RULES in executor_prompts.DESKTOP_RULES
+    assert "instead of guessing" in executor_prompts.COMMUNICATION_RULES
 
 
 def test_progress_is_not_a_screen_action_or_an_unverified_done(
@@ -350,7 +354,7 @@ def test_native_question_reply_is_paired_with_its_call_id_and_kept_in_task_conte
             return "Personal account"
 
         agent, prompts, closed = line_executor(monkeypatch, [], ask)
-        monkeypatch.setattr(executor, "STYLE", "tools")
+        patch_all(monkeypatch, "executor", "STYLE", "tools")
         agent.may_act.set()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent.http = client
@@ -395,7 +399,7 @@ def test_xml_question_resumes_with_its_reply_and_discards_later_calls(
             return "Europe"
 
         agent, prompts, closed = line_executor(monkeypatch, [], ask)
-        monkeypatch.setattr(executor, "STYLE", "tools")
+        patch_all(monkeypatch, "executor", "STYLE", "tools")
         agent.may_act.set()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent.http = client
@@ -465,7 +469,7 @@ def test_progress_after_gui_keeps_screen_feedback_on_its_matching_result(
             )
 
         agent, prompts, closed = line_executor(monkeypatch, [])
-        monkeypatch.setattr(executor, "STYLE", "tools")
+        patch_all(monkeypatch, "executor", "STYLE", "tools")
         agent.may_act.set()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent.http = client
@@ -574,7 +578,7 @@ def test_done_after_copy_does_not_claim_the_click_had_no_effect(
             assert await agent.run("Copy the link") == "Copied"
             assert "NO EFFECT:" not in prompts[1]
         else:
-            monkeypatch.setattr(executor, "STYLE", "tools")
+            patch_all(monkeypatch, "executor", "STYLE", "tools")
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(respond)
             ) as client:

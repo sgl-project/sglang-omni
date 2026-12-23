@@ -5,10 +5,16 @@ import time
 from unittest.mock import AsyncMock
 
 import pytest
-from gateway import executor, server
-from gateway.bar import describe
-from gateway.executor import Executor, Tabs, parse_action
+from gateway.bar.state import describe
+from gateway.executor import actions
+from gateway.executor import browser as executor_browser
+from gateway.executor import options, prompts
+from gateway.executor.actions import parse_action
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session.gateway import Gateway
 from gateway.tool_calls import ToolCall
+from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
@@ -25,9 +31,9 @@ def on_page(check, allow: bool = True) -> None:
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            page = await browser.new_page(viewport=executor.VIEWPORT)
+            page = await browser.new_page(viewport=options.VIEWPORT)
             await page.set_content(PAGE)
-            gateway = server.Gateway()
+            gateway = Gateway()
             gateway.tabs, gateway.broadcast = Tabs([page]), AsyncMock()
             gateway.executor = Executor(
                 "", "local", gateway.tabs, AsyncMock(), AsyncMock(return_value=allow)
@@ -50,8 +56,8 @@ def script(monkeypatch: pytest.MonkeyPatch, *replies: str) -> list[str]:
         yield replies[len(texts) - 1]
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
-    monkeypatch.setattr(executor, "STYLE", "line")
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
     return texts
 
 
@@ -220,19 +226,19 @@ def test_a_risky_hold_asks_first(keys: str, focus: str | None, asks: bool) -> No
 
 def test_the_browser_prompt_explains_hold_last() -> None:
     # In the command list it made Qwen3.8-27B fail ordinary tasks, such as submitting a filled form.
-    *commands, last = executor.BROWSER_LINES.splitlines()
+    *commands, last = prompts.BROWSER_LINES.splitlines()
     assert "hold ArrowRight+d 800" in last
     assert not any(line.startswith("hold ") for line in commands)
 
 
 def test_only_the_exact_form_is_a_command(monkeypatch: pytest.MonkeyPatch) -> None:
     for line in ("hold d 800", "hold ArrowRight+d 800", "hold Shift+ArrowUp 800 ms"):
-        assert executor.is_command(line)
+        assert actions.is_command(line)
     for line in ("hold on 5", "hold the key", "hold ArrowRight 0.8", "hold d"):
-        assert not executor.is_command(line)
+        assert not actions.is_command(line)
     # The desktop prompt does not offer it and its keyboards cannot hold a key.
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    assert not executor.is_command("hold d 800")
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    assert not actions.is_command("hold d 800")
 
 
 def test_the_tool_call_is_the_same_action() -> None:
@@ -241,6 +247,6 @@ def test_the_tool_call_is_the_same_action() -> None:
     )
     text = "<function=hold><parameter=key>ArrowRight+d</parameter><parameter=ms>800</parameter></function>"
     action = parse_action("hold ArrowRight+d 800")
-    assert call.action(executor.EXECUTOR_PARAMETERS) == action
-    assert executor.parse_tool_call(text) == action
+    assert call.action(actions.EXECUTOR_PARAMETERS) == action
+    assert actions.parse_tool_call(text) == action
     assert describe(action) == "hold ArrowRight+d 800 ms"

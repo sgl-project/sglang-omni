@@ -12,7 +12,7 @@ import AppKit
 import ApplicationServices as AX
 import objc
 from ApplicationServices import AXUIElementRef
-from gateway.executor import Unanswered
+from gateway.executor.checks import Unanswered
 from playwright.async_api import Error as PlaywrightError
 
 ROLES = {

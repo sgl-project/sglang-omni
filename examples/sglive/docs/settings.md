@@ -1,0 +1,63 @@
+# Settings
+
+The README shows [how to pass these](../README.md#settings). Defaults are in `python -m gateway --help`.
+
+## Models
+
+* `--executor-base-url`, `--executor-model`: the router and fast path (default Qwen3.8-27B on :28903).
+  For a Claude router, pass `--executor-base-url https://api.anthropic.com/v1`, a `claude-*` model as `--executor-model`, and set
+  `EXECUTOR_API_KEY` to the Anthropic key; the router then omits `temperature`, which that endpoint rejects, and
+  `priority`, which is for an SGLang server.
+
+* Set `EXECUTOR_API_KEY` to the raw token if the Chat Completions server requires Bearer authentication. Both the router and the screenshot executor use it for requests to `--executor-base-url` in line and tools modes. Leave it unset for servers without authentication. ASR, realtime and the Anthropic SDK use separate connections.
+
+* `--vision-model`: the screenshot executor. A `claude-*` name uses the Anthropic API (`ANTHROPIC_API_KEY`); anything else
+  goes to `--vision-base-url`. Defaults to `--executor-model`.
+
+* `--vision-base-url`, `VISION_API_KEY`: a separate Chat Completions server for the screenshot executor, so the vision model can run on another host than the router. `--vision-base-url` defaults to `--executor-base-url`; `VISION_API_KEY` is used only when the two differ, otherwise `EXECUTOR_API_KEY` applies.
+
+* `--vision-reasoning`: a `reasoning_effort` (for example `low`) for a reasoning vision model. It replaces the thinking switch in the request and adds 2000 to `max_tokens`, since the thinking shares that budget. Unset by default, which leaves thinking on at DeepSeek's hosted API; `none` turns it off there and keeps the larger limit, which a long typed text needs.
+
+* `--executor-reasoning`: the same for `--executor-model`, on the requests that carry no screenshot: the router and the `LISTEN_AHEAD` check, whose `max_tokens` does not grow with `none`. Set it to `none` when DeepSeek's hosted API serves the router, which otherwise thinks before every route.
+
+* The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
+
+## Executor
+
+* Set `EXPLICIT_CLICK_COUNT=1` to let the router request an explicit total of identical clicks or ordered click groups (off by default). Totals and group widths range from 2 to `--max-steps`. The executor matches ordered coordinates and model-provided names in the same tab or desktop window. For desktop `click #N`, it matches the role and native handle within the window, even when the label or button size changes. Without a handle it matches role and bounds, so resizing can reset the count and a replacement in the same place can look identical. Changes to the URL within a tab or to the page's live button text do not reset the count. Only successfully dispatched clicks advance it. Skipped inputs do not count. Failed or uncertain dispatches cancel the count. Reaching the total stops the request even if the application ignored a click. It never generates clicks. Only repeated single clicks can defer the no-effect stop. A wrong count may cut a task short or delay loop detection.
+  With `LISTEN_AHEAD=1`, an accepted draft bypasses the router result, so the executor gets no `click_count` and cannot enforce the requested total for that utterance.
+
+* Set `SGLIVE_CLICK_SEQUENCE_HINT=1` to report consecutive rounds of identical ordered clicks within a request. From the third round the model sees the count. A round must involve two or more distinct positions. Multiple complete rounds in a reply count separately. The count is appended to existing feedback, including `NO EFFECT` and `SMALL CHANGE`. Refreshing the macOS controls alone preserves the count. Only byte-identical consecutive screenshots trigger extra guidance about possible stalls and requested repeats. Background animation can hide a stall. The count describes inputs already executed. It cannot interrupt a reply in progress, enforce a requested limit, or determine task success. Off by default.
+
+* Pass `--executor-style tools` for a vision model that streams function calls. The executor assembles argument fragments by index and pairs each result with its call ID. Coordinates accept numbers or numeric strings. Desktop clicks can omit the element description. The default executor still uses action lines.
+
+* Set `SGLIVE_REVIEW_REPEAT=1` to review a possible repeat on the second step of a request (off by default). For OpenAI-compatible line mode with multi-image support, a reply starting with the first click sequence or its final click is discarded before dispatch. If the first reply contains complete identical rounds such as A B A B, the next A B is enough to trigger review. An explicitly expected group keeps its requested width. The next step uses a fresh screen and before/after crops around the last click. This costs one extra model request within the step limit and may delay an intentional repeat. The model can still choose to repeat. Tools mode and the Claude SDK are unchanged.
+
+* Pass `--executor-notes` for requests that need facts from several pages or desktop windows. In line style, the executor can write `note TEXT` before it leaves a page or window, and every later step of the request shows all notes. The first `tab`, `goto` or `open` away from a page or window without a note is held once to ask for one, which can cost one extra step. On the desktop, a click or shortcut that already switched windows is reported next to the notes instead, so the model can go back. Notes last for one request.
+
+## Speed
+
+* Set `EXECUTOR_PREFILL=1` to prefill a screenshot while a click settles. In browser mode, in line style, with a non-Claude model, the executor sends an early frame with the next step's prompt and `max_tokens=1`. If the next step sends the same frame, it reuses its KV cache. When SGLang's `/v1/loads` shows other requests, nothing is sent, because on a busy server a prefill slows every session down.
+
+* Set `EXECUTOR_DRAFT=1` with `EXECUTOR_PREFILL=1` to let that request write its whole reply. The next step uses the finished reply only if it would send exactly the same request, with every action check and confirmation unchanged. The step's `action` and `done` events then carry `drafted`, and `cached_tokens` is the drafted request's own count, so it is low on a hit.
+
+* Set `LISTEN_PREFILL=1` to prefill the current screen and session text while the user speaks, so the first screenshot step mostly prefills the new words. It serves microphone requests in browser mode and line style, and only when `--vision-base-url` is a loopback or private address, so a hosted endpoint never gets these requests. Each new frame costs up to two extra image requests, and none are sent while the server has other requests. At most 12 are sent per utterance, and a request with a 0.6 s pause in it, or a correction, is more than one utterance. The gateway does not start with both this and `LISTEN_AHEAD=1`. A server with a small Mamba state pool may gain nothing.
+
+* Set `SPECULATE=1` to start the first screenshot step while the router decides. It acts only when the route is `look` on a finished utterance and is discarded otherwise, at the cost of one extra executor request per discarded utterance.
+
+* Set `LISTEN_AHEAD=1` (browser mode only) to draft the first step from partial transcripts while the user is still talking. The draft runs once the utterance ends if it still matches the final transcript and the page; a step that could submit, send or delete never runs from a draft. Use it together with `SPECULATE=1`: alone, the first action comes sooner but the whole task takes longer. It needs about 1.6x the model calls of `SPECULATE=1` per voice request, and a speech recognizer that serves requests concurrently: with one that takes them one at a time, a partial still running when the user stops delays the final transcript.
+
+## Voice
+
+* `--vad-rms` (500): how loud a microphone chunk must be to count as speech. When the microphone has gone 12 s without a 0.6 s pause below it, usually because people talk nearby, speech must also be 8 times as loud as the quietest moments of those 12 s to start and 3 times to continue, so that the talkers do not hold the agent. One loud voice next to you, such as a video, and loud typing still count as your speech.
+
+## Screen, logs and the rest
+
+* Pass `--desktop` to operate the Mac or Windows desktop. See [Desktop setup](../README.md#desktop-setup) for permissions and additional dependencies.
+
+* `--asr-base-url`, `--asr-model`, `--front-ws` (off by default), `--start-url`, `--vocabulary` (names the recognizer tends to
+  mangle), `--headed` to watch the browser window (with the status bar of [Desktop setup](../README.md#desktop-setup)), `--dump-dir` to keep screenshots and the action log, `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode),
+  `--vad-trace <file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
+  in an `utterances/` folder beside it, never deleted.
+
+* `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in `examples/sglive`). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.
