@@ -45,6 +45,8 @@ targets:
         product: VoxtBridge
       - package: KotoCore
         product: KotoLiveActivityKit
+      - package: KotoCore
+        product: KotoSessionKit
       - target: VoxtKeyboardExtension
       - target: VoxtLiveActivityExtension
     preBuildScripts:
@@ -61,7 +63,7 @@ targets:
         PRODUCT_NAME: Voxt
         PRODUCT_BUNDLE_IDENTIFIER: $(VOXT_BUNDLE_ID)
         MARKETING_VERSION: 1.0.0
-        CURRENT_PROJECT_VERSION: 100
+        CURRENT_PROJECT_VERSION: 105
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
@@ -101,7 +103,7 @@ targets:
         PRODUCT_NAME: VoxtKeyboardExtension
         PRODUCT_BUNDLE_IDENTIFIER: $(VOXT_BUNDLE_ID).keyboard
         MARKETING_VERSION: 1.0.0
-        CURRENT_PROJECT_VERSION: 100
+        CURRENT_PROJECT_VERSION: 105
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
@@ -110,7 +112,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Support/Keyboard.entitlements
         INFOPLIST_KEY_CFBundleDisplayName: Voxt
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-  # Zero-Go Live Activity Widget Extension powered by KotoLiveActivityKit.
+  # Zero-Go Live Activity Widget Extension powered by KotoLiveActivityKit (WANG-316).
   VoxtLiveActivityExtension:
     type: app-extension
     platform: iOS
@@ -128,7 +130,7 @@ targets:
         PRODUCT_NAME: VoxtLiveActivityExtension
         PRODUCT_BUNDLE_IDENTIFIER: $(VOXT_BUNDLE_ID).liveactivity
         MARKETING_VERSION: 1.0.0
-        CURRENT_PROJECT_VERSION: 100
+        CURRENT_PROJECT_VERSION: 105
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic

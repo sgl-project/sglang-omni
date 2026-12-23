@@ -420,12 +420,13 @@ func TestMiniMaxRootURLAndStrictHeaderFormat(t *testing.T) {
 }
 
 func TestMOSSDiarizeStripsInlineTimestampAndSpeakerTags(t *testing.T) {
-	var gotPrompt string
+	var gotKeyterms, gotPrompt string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(10 << 20); err != nil {
 			http.Error(w, err.Error(), 400)
 			return
 		}
+		gotKeyterms = r.FormValue("keyterms")
 		gotPrompt = r.FormValue("prompt")
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"text":"[0.11] [S01] 今天测试一下 vLLM [1.03]\n[1.11] [S02] 还有 Qwen3 ASR [2.42]"}`))
@@ -439,8 +440,8 @@ func TestMOSSDiarizeStripsInlineTimestampAndSpeakerTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MOSS transcribe failed: %v", err)
 	}
-	if !strings.Contains(gotPrompt, "vLLM") {
-		t.Errorf("MOSS prompt should include dictionary hints, got %q", gotPrompt)
+	if !strings.Contains(gotKeyterms, "vLLM") || gotPrompt != "" {
+		t.Errorf("self-hosted MOSS should send keyterms without overwriting prompt: keyterms=%q prompt=%q", gotKeyterms, gotPrompt)
 	}
 	if res.Text != "今天测试一下 vLLM 还有 Qwen3 ASR" {
 		t.Errorf("MOSS diarized text not cleaned: got %q", res.Text)

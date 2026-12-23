@@ -673,4 +673,146 @@ struct DiagnosticsBundleTests {
         #expect(sample.rawASR == "他好像没有自动继续")
         #expect(sample.cleanedOutput == "它好像没有自动继续。")
     }
+
+    @Test func exportSingleEntryBundleCompressesLongAudioToM4AAndUsesHistoryMetrics() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-single-m4a-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // 6 seconds of 16 kHz audio (~192 KB WAV -> ~24 KB M4A on demand).
+        let samples = (0..<(6 * 16_000)).map { sin(Float($0) * 0.05) * 0.25 }
+        let wavBytes = WAV.encode(samples, sampleRate: 16_000)
+        let wavURL = root.appendingPathComponent("long-case.wav")
+        try wavBytes.write(to: wavURL)
+
+        let metrics = HistoryPerformanceMetrics(
+            totalMs: 3_720,
+            dspMs: 140,
+            asrMs: 1_120,
+            llmMs: 2_460,
+            speechEngine: "Qwen3-ASR 1.7B (ANE)",
+            llmProvider: "openai",
+            path: "stream",
+            headStart: "miss",
+            tokPerSec: 23.4,
+            rtf: 0.175,
+            ttftMs: 420,
+            chunks: 3
+        )
+        let entry = HistoryEntry(
+            id: UUID(),
+            date: Date(timeIntervalSince1970: 1_765_000_500),
+            feature: .transcribe,
+            speech: "Hello world",
+            result: "Hello, world.",
+            seconds: 6.0,
+            metrics: metrics
+        )
+
+        let log = DiagnosticsLog(maxEvents: 10, audioComparisonDir: root.appendingPathComponent("audio-cache"))
+        let zipURL = try log.exportSingleEntryBundle(
+            entry: entry,
+            audioWAVURL: wavURL,
+            appVersion: "1.0.0 (101)",
+            osVersion: "iOS 27.3",
+            speechSummary: "Qwen3-ASR 1.7B (ANE)",
+            llmSummary: "openai",
+            keyboardEvents: [],
+            snapshot: DiagnosticsConfigSnapshot(speechEngine: "onDevice", llmPreset: "openai", mainLanguage: "zh"),
+            anonymize: false,
+            now: Date(timeIntervalSince1970: 1_765_000_510),
+            to: root.appendingPathComponent("out")
+        )
+
+        let entries = try parseStoredZip(Data(contentsOf: zipURL))
+        let audioEntry = try #require(entries.first(where: { $0.name == "audio/raw.m4a" }))
+        // Lossless ALAC .m4a must be strictly smaller than raw PCM16 WAV (zero quality loss!).
+        #expect(audioEntry.data.count < wavBytes.count)
+        #expect(audioEntry.data.count >= 12)
+
+        let reportText = String(decoding: try #require(entries.first(where: { $0.name == "report.txt" })?.data), as: UTF8.self)
+        #expect(reportText.contains("Timing:"))
+        #expect(reportText.contains("asrMs=1120"))
+        #expect(reportText.contains("llmMs=2460"))
+        #expect(reportText.contains("totalStopMs=3720"))
+
+        let evalData = try #require(entries.first(where: { $0.name == "eval_samples.json" })?.data)
+        let bundle = try JSONDecoder().decode(DiagnosticsEvalBundle.self, from: evalData)
+        let sample = try #require(bundle.samples.first)
+        #expect(sample.audioFile == "audio/raw.m4a")
+        #expect(sample.timing?.asrMs == 1_120)
+        #expect(sample.timing?.llmMs == 2_460)
+        #expect(sample.timing?.totalStopMs == 3_720)
+        #expect(sample.timing?.path == "stream")
+    }
+
+    @Test func exportSingleEntryBundlePackagesDualTrackALACRawAndCleanedWithDSPReport() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-dual-alac-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // 2 seconds of realistic speech-like audio (both raw and cleaned).
+        let rawSamples = (0..<(2 * 16_000)).map { sin(Float($0) * 0.04) * 0.18 + sin(Float($0) * 0.19) * 0.04 }
+        let cleanedSamples = (0..<(2 * 16_000)).map { sin(Float($0) * 0.04) * 0.24 }
+        let rawWAV = WAV.encode(rawSamples, sampleRate: 16_000)
+        let cleanedWAV = WAV.encode(cleanedSamples, sampleRate: 16_000)
+        let rawURL = root.appendingPathComponent("raw.wav")
+        let cleanedURL = root.appendingPathComponent("cleaned.wav")
+        try rawWAV.write(to: rawURL)
+        try cleanedWAV.write(to: cleanedURL)
+
+        // Direct ALAC lossless encoder contract check: smaller than raw PCM16 & valid MP4 ftyp header.
+        let rawPCM = WAV.encodePCM16(rawSamples[...])
+        let alac = try #require(AudioCompressor.compressPCM16ToALAC(pcm16: rawPCM))
+        #expect(alac.count < rawPCM.count)
+        #expect(alac[4] == 0x66 && alac[5] == 0x74 && alac[6] == 0x79 && alac[7] == 0x70)
+
+        let dspReport = AudioCleanReport(
+            preFloorDB: -31.4,
+            preSNRDB: 19.2,
+            floorDB: -33.2,
+            postSNRDB: 20.5,
+            gainDB: 2.5,
+            denoiseWetMix: 0.19,
+            denoiseTrigger: "floor",
+            processMs: 42.0
+        )
+        let entry = HistoryEntry(
+            id: UUID(),
+            date: Date(timeIntervalSince1970: 1_765_000_600),
+            feature: .transcribe,
+            speech: "noisy sample",
+            result: "Noisy sample.",
+            seconds: 2.0
+        )
+
+        let log = DiagnosticsLog(maxEvents: 10, audioComparisonDir: root.appendingPathComponent("audio-cache"))
+        let zipURL = try log.exportSingleEntryBundle(
+            entry: entry,
+            audioWAVURL: rawURL,
+            cleanedAudioWAVURL: cleanedURL,
+            dspReport: dspReport,
+            appVersion: "1.0.0 (102)",
+            osVersion: "iOS 27.3",
+            speechSummary: "Qwen3-ASR 1.7B (ANE)",
+            llmSummary: "openai",
+            keyboardEvents: [],
+            snapshot: DiagnosticsConfigSnapshot(speechEngine: "onDevice", llmPreset: "openai", mainLanguage: "zh"),
+            anonymize: false,
+            now: Date(timeIntervalSince1970: 1_765_000_610),
+            to: root.appendingPathComponent("out")
+        )
+
+        let entries = try parseStoredZip(Data(contentsOf: zipURL))
+        let rawEntry = try #require(entries.first(where: { $0.name == "audio/raw.m4a" }))
+        let cleanedEntry = try #require(entries.first(where: { $0.name == "audio/cleaned.m4a" }))
+        #expect(rawEntry.data.count < rawWAV.count)
+        #expect(cleanedEntry.data.count < cleanedWAV.count)
+
+        let reportText = String(decoding: try #require(entries.first(where: { $0.name == "report.txt" })?.data), as: UTF8.self)
+        #expect(reportText.contains("DSP:"))
+        #expect(reportText.contains("wetMix=0.19"))
+        #expect(reportText.contains("audio/raw.m4a"))
+        #expect(reportText.contains("audio/cleaned.m4a"))
+    }
 }

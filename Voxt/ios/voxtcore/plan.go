@@ -293,9 +293,17 @@ func resolveOpenAICompatPlan(plan ResolvedASRPlan, pr providers.Speech, rawEP st
 	}
 	lowModel := strings.ToLower(plan.Model)
 	mossHosted := openai.IsMOSSHostedTarget(plan.Endpoint, plan.Model)
+	mossSelfHosted := !mossHosted && openai.IsMOSSDiarizeModel(plan.Model)
 	if mossHosted {
 		if kt := openai.MOSSKeytermsJSON(termStrings(req.Terms)); kt != "" {
 			fields["keyterms"] = kt
+		}
+	} else if mossSelfHosted {
+		if kt := openai.SelfHostedKeytermsJSON(termStrings(req.Terms)); kt != "" {
+			fields["keyterms"] = kt
+		}
+		if p := strings.TrimSpace(req.Prompt); p != "" {
+			plan.Prompt, fields["prompt"] = p, p
 		}
 	} else if !miniMax && !(strings.Contains(lowModel, "gpt-4o") && strings.Contains(lowModel, "diarize")) {
 		if p := openai.Prompt(req.Prompt, termStrings(req.Terms)); p != "" {

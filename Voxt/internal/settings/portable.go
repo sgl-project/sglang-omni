@@ -21,16 +21,18 @@ type Portable struct {
 	Dictionary     PortableDictText `json:"dictionary"`
 }
 
-// PortableFeature is a feature's portable settings. Enhance and Structure
-// are Transcribe's, Target Translate's.
+// PortableFeature is a feature's portable settings. Enhance, Structure,
+// OmitTrailingPeriod and ChineseSpacing are Transcribe's, Target Translate's.
 type PortableFeature struct {
-	LLM       string `json:"llm,omitempty"`
-	ASR       string `json:"asr,omitempty"`
-	Prompt    string `json:"prompt,omitempty"`
-	Enhance   bool   `json:"enhance,omitempty"`
-	Cleanup   bool   `json:"cleanup"`
-	Structure bool   `json:"structure,omitempty"`
-	Target    string `json:"target,omitempty"`
+	LLM                string `json:"llm,omitempty"`
+	ASR                string `json:"asr,omitempty"`
+	Prompt             string `json:"prompt,omitempty"`
+	Enhance            bool   `json:"enhance,omitempty"`
+	Cleanup            bool   `json:"cleanup"`
+	Structure          bool   `json:"structure,omitempty"`
+	OmitTrailingPeriod bool   `json:"omitTrailingPeriod,omitempty"`
+	ChineseSpacing     string `json:"chineseSpacing,omitempty"`
+	Target             string `json:"target,omitempty"`
 }
 
 // PortableDictText is the dictionary's switch, speech context, and notes; its
@@ -48,7 +50,8 @@ func PortableOf(s Settings) Portable {
 		MainLanguage:   s.General.MainLanguage,
 		OtherLanguages: slices.Clone(s.General.OtherLanguages),
 		Transcribe: PortableFeature{LLM: f.Transcribe.LLM, ASR: f.Transcribe.ASR, Prompt: f.Transcribe.Prompt,
-			Enhance: f.Transcribe.Enhance, Cleanup: f.Transcribe.Cleanup, Structure: f.Transcribe.Structure},
+			Enhance: f.Transcribe.Enhance, Cleanup: f.Transcribe.Cleanup, Structure: f.Transcribe.Structure,
+			OmitTrailingPeriod: f.Transcribe.OmitTrailingPeriod, ChineseSpacing: f.Transcribe.ChineseSpacing},
 		Translate: PortableFeature{LLM: f.Translate.LLM, ASR: f.Translate.ASR, Prompt: f.Translate.Prompt,
 			Cleanup: f.Translate.Cleanup, Target: f.Translate.Target},
 		Rewrite: PortableFeature{LLM: f.Rewrite.LLM, ASR: f.Rewrite.ASR, Prompt: f.Rewrite.Prompt,
@@ -83,6 +86,10 @@ func (p Portable) ApplyKeys(s *Settings, hasKey func(account string) bool) {
 	f := &s.Features
 	p.Transcribe.applyTo(&f.Transcribe.Feature, s)
 	f.Transcribe.Enhance, f.Transcribe.Cleanup, f.Transcribe.Structure = p.Transcribe.Enhance, p.Transcribe.Cleanup, p.Transcribe.Structure
+	f.Transcribe.OmitTrailingPeriod = p.Transcribe.OmitTrailingPeriod
+	if p.Transcribe.ChineseSpacing != "" {
+		f.Transcribe.ChineseSpacing = p.Transcribe.ChineseSpacing
+	}
 	p.Translate.applyTo(&f.Translate.Feature, s)
 	f.Translate.Cleanup = p.Translate.Cleanup
 	if p.Translate.Target != "" {

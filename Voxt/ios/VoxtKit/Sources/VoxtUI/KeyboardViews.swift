@@ -141,30 +141,39 @@ struct KeyboardSettings: View {
                     .padding(.vertical, 4)
                 }
 
-                if model.canSupportInKeyboardMic {
-                    Section {
-                        Toggle(L("Record right in the keyboard"), isOn: $model.settings.developer.experimentalInKeyboardMic)
-                            .voxtText(.body)
-                            .accessibilityIdentifier("keyboard.experimentalInKeyboardMic")
-                            .padding(.vertical, 2)
-                            .listRowBackground(
+                Section {
+                    Toggle(
+                        L("Record right in the keyboard"),
+                        isOn: Binding(
+                            get: { model.canSupportInKeyboardMic && model.settings.developer.experimentalInKeyboardMic },
+                            set: { model.settings.developer.experimentalInKeyboardMic = $0 }
+                        )
+                    )
+                    .voxtText(.body)
+                    .disabled(!model.canSupportInKeyboardMic)
+                    .accessibilityIdentifier("keyboard.experimentalInKeyboardMic")
+                    .padding(.vertical, 2)
+                    .listRowBackground(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(theme.colors.elevatedCard.color)
+                            .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(theme.colors.elevatedCard.color)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .strokeBorder(
-                                                highlightMicToggle ? theme.colors.ink.color : Color.clear,
-                                                lineWidth: highlightMicToggle ? 1.5 : 0
-                                            )
+                                    .strokeBorder(
+                                        highlightMicToggle ? theme.colors.ink.color : Color.clear,
+                                        lineWidth: highlightMicToggle ? 1.5 : 0
                                     )
                             )
-                    } footer: {
-                        Text(L("No switching back to Voxt and no persistent mic indicator. Pauses when the keyboard closes or screen locks. Turn off if you want recording to continue while closed."))
-                            .voxtText(.footnote)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                    }
-                    .id("keyboard.micToggle")
+                    )
+                } footer: {
+                    Text(
+                        model.canSupportInKeyboardMic
+                            ? L("No switching back to Voxt and no persistent mic indicator. Pauses when the keyboard closes or screen locks. Turn off if you want recording to continue while closed.")
+                            : L("Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording.")
+                    )
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
                 }
+                .id("keyboard.micToggle")
 
                 if !inKeyboardMicActive {
                     Section {

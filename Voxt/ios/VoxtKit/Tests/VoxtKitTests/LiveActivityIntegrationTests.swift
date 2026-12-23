@@ -20,7 +20,7 @@ private final class FakeLiveActivityDriver: VoxtLiveActivityDriving {
 }
 
 @MainActor
-@Suite("KotoLiveActivityKit Integration")
+@Suite("WANG-316 KotoLiveActivityKit Integration")
 struct LiveActivityIntegrationTests {
     @Test func liveActivityChannelCommandsRoundTripAndConsumeOnce() {
         let dir = scratchDirectory()

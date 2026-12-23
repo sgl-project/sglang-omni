@@ -10,6 +10,99 @@ import os
 import CoreAI
 #endif
 
+/// Actor-safe single-flight cache so concurrent ANE cold loads (`warmLoad`, `transcribeChunk`,
+/// `prepareAndCompile`) share one in-flight load instead of competing over 2 GB of Core AI
+/// weights and IOSurface allocations simultaneously.
+public actor Qwen3ASRANESingleFlight<Value: Sendable> {
+    private var cached: Value?
+    private var inFlight: Task<Value, Error>?
+
+    public init() {}
+
+    public var isLoaded: Bool {
+        cached != nil
+    }
+
+    public func load(_ operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        if let cached {
+            return cached
+        }
+        if let existing = inFlight {
+            return try await existing.value
+        }
+        let task = Task<Value, Error> {
+            try await operation()
+        }
+        inFlight = task
+        do {
+            let value = try await task.value
+            // Only cache if this task is still the active in-flight load (not invalidated by reset()).
+            if inFlight == task {
+                cached = value
+                inFlight = nil
+            }
+            return value
+        } catch {
+            if inFlight == task {
+                inFlight = nil
+            }
+            throw error
+        }
+    }
+
+    public func reset() {
+        inFlight?.cancel()
+        inFlight = nil
+        cached = nil
+    }
+}
+
+/// Detects runaway autoregressive greedy-decode n-gram loops (e.g. `"那，是同一些人，"` repeated
+/// 20+ times on a language/prompt mismatch) so ANE decoding breaks immediately instead of burning
+/// the remaining KV budget and polluting downstream LLM cleanup.
+public enum Qwen3ASRANERepetitionGuard {
+    /// Returns the prefix length to keep (retaining the first occurrence of the repeated phrase)
+    /// when `tokens` ends in a consecutive repetition loop, or `nil` when no loop is present.
+    public static func detectLoopTrimIndex(
+        _ tokens: [Int],
+        maxPeriod: Int = 12
+    ) -> Int? {
+        let count = tokens.count
+        guard count >= 6 else { return nil }
+        let cappedPeriod = min(maxPeriod, count / 3)
+        guard cappedPeriod >= 1 else { return nil }
+
+        for period in 1...cappedPeriod {
+            let requiredRepeats: Int
+            switch period {
+            case 1: requiredRepeats = 6 // avoids false positives on "000", "...", "嗯嗯嗯"
+            case 2: requiredRepeats = 4 // avoids false positives on "ha ha ha" / "yes, yes, yes"
+            default: requiredRepeats = 3
+            }
+            let window = period * requiredRepeats
+            guard count >= window else { continue }
+
+            let tailStart = count - period
+            var matchesAll = true
+            for r in 1..<requiredRepeats {
+                let cmpStart = count - (r + 1) * period
+                for i in 0..<period {
+                    if tokens[cmpStart + i] != tokens[tailStart + i] {
+                        matchesAll = false
+                        break
+                    }
+                }
+                if !matchesAll { break }
+            }
+            if matchesAll {
+                // Keep the first copy of the repeated phrase and drop the (requiredRepeats - 1) duplicates.
+                return count - (requiredRepeats - 1) * period
+            }
+        }
+        return nil
+    }
+}
+
 /// Performance and resource telemetry captured on each on-device ANE transcription run.
 public struct Qwen3ASRANETelemetry: Equatable, Sendable {
     public let audioSeconds: Double
@@ -303,7 +396,7 @@ public actor Qwen3ASRANERuntime {
         }
     }
 
-    private var resources: LoadedResources?
+    private let loader = Qwen3ASRANESingleFlight<LoadedResources>()
     private var idleUnloadTask: Task<Void, Never>?
     private var idleUnloadSeconds: TimeInterval
     private var lastTelemetryValue: Qwen3ASRANETelemetry?
@@ -313,7 +406,7 @@ public actor Qwen3ASRANERuntime {
     }
 
     public var isLoaded: Bool {
-        resources != nil
+        get async { await loader.isLoaded }
     }
 
     public var lastTelemetry: Qwen3ASRANETelemetry? {
@@ -321,10 +414,10 @@ public actor Qwen3ASRANERuntime {
     }
 
     /// Releases all Core AI / Core ML weights and IOSurface buffers immediately.
-    public func unload() {
+    public func unload() async {
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
-        resources = nil
+        await loader.reset()
     }
 
     /// Explicitly loads, specializes/compiles on ANE, and runs a 1-second warmup pass.
@@ -358,7 +451,7 @@ public actor Qwen3ASRANERuntime {
         systemPrompt: String?,
         store: Qwen3ASRANEModelStore
     ) async throws -> (text: String, telemetry: Qwen3ASRANETelemetry) {
-        let wasCold = (resources == nil)
+        let wasCold = !(await loader.isLoaded)
         let loadStart = CFAbsoluteTimeGetCurrent()
         let res = try await ensureLoaded(store: store)
         let loadMs = wasCold ? (CFAbsoluteTimeGetCurrent() - loadStart) * 1000.0 : 0.0
@@ -388,9 +481,12 @@ public actor Qwen3ASRANERuntime {
     }
 
     private func ensureLoaded(store: Qwen3ASRANEModelStore) async throws -> LoadedResources {
-        if let existing = resources {
-            return existing
+        try await loader.load {
+            try await Self.loadResources(store: store)
         }
+    }
+
+    private static func loadResources(store: Qwen3ASRANEModelStore) async throws -> LoadedResources {
         guard store.isDownloaded else {
             throw SpeechError.unavailable("Qwen3-ASR ANE model is not downloaded yet.")
         }
@@ -442,7 +538,7 @@ public actor Qwen3ASRANERuntime {
 
         let (ropeCos, ropeSin) = Self.buildRoPETables()
 
-        let loaded = LoadedResources(
+        return LoadedResources(
             encoder: encoder,
             embeddings: embeddings,
             tokenizer: tokenizer,
@@ -464,11 +560,9 @@ public actor Qwen3ASRANERuntime {
             ropeCos: ropeCos,
             ropeSin: ropeSin
         )
-        self.resources = loaded
-        return loaded
     }
 
-    private func loadCoreAIDecoderWithRetry(
+    private static func loadCoreAIDecoderWithRetry(
         decoderDir: URL
     ) async throws -> ([AIModel], [InferenceFunction], AIModel, InferenceFunction) {
         do {
@@ -480,7 +574,7 @@ public actor Qwen3ASRANERuntime {
         }
     }
 
-    private func loadCoreAIDecoderOnce(
+    private static func loadCoreAIDecoderOnce(
         decoderDir: URL
     ) async throws -> ([AIModel], [InferenceFunction], AIModel, InferenceFunction) {
         let opts = SpecializationOptions(preferredComputeUnitKind: .neuralEngine)
@@ -729,6 +823,11 @@ public actor Qwen3ASRANERuntime {
         while !Qwen3ASRBPE.eosTokenIDs.contains(nextToken), generated.count < decodeLimit {
             try Task.checkCancellation()
             generated.append(nextToken)
+
+            if let trimIndex = Qwen3ASRANERepetitionGuard.detectLoopTrimIndex(generated) {
+                generated = Array(generated.prefix(trimIndex))
+                break
+            }
 
             let tok = nextToken
             try await runDecoderBlock(

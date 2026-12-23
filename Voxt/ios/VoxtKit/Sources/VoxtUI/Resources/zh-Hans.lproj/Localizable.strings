@@ -70,8 +70,6 @@
 "App language" = "界面语言";
 "Main language" = "主要语言";
 "Other languages I speak" = "我说的其他语言";
-"With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys sync through iCloud Keychain, end-to-end encrypted by Apple." = "开启“仅在这台 iPhone 上”时，语音只在本机识别；关闭后可能经由 Apple 服务器协助识别，选择远程语音识别模型则发送给对应服务。文本只发送给你设置的语言模型；API 密钥通过 iCloud 钥匙串同步，由 Apple 端到端加密。";
-"With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay only on this iPhone." = "开启“仅在这台 iPhone 上”时，语音只在本机识别；关闭后可能经由 Apple 服务器协助识别，选择远程语音识别模型则发送给对应服务。文本只发送给你设置的语言模型；API 密钥只保存在这台 iPhone 上。";
 "Service" = "服务";
 "API address, https://…/v1" = "API 地址，https://…/v1";
 "Model" = "模型";
@@ -144,8 +142,6 @@
 "Voxt keyboard is ready" = "Voxt 键盘已就绪";
 "2. Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "2. 打开一次 Voxt。它会在后台保持麦克风就绪（状态栏会显示麦克风指示），之后在任何 App 里都能直接用键盘，不用再回到这里。";
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. 点“关闭”即可结束。如果 iOS 关掉了 Voxt（重启手机或你手动关闭），再打开一次 Voxt 即可。";
-"Tap below to record a voice note." = "点按下方麦克风，随时记录一条语音笔记。";
-"Tap to speak" = "点按开始说话";
 "Speak to translate" = "开口翻译";
 "Speak instruction" = "说出改写指令";
 "Set up again" = "重新引导设置";
@@ -185,17 +181,11 @@
 "Also use this OpenAI key for speech recognition" = "同时用这个 OpenAI 密钥做高精度语音识别";
 "No AI model connected yet. Tap here to connect one for full AI polish." = "尚未连接 AI 模型，轻点此处配置以体验完整 AI 润色。";
 "iCloud sync" = "iCloud 同步";
-"Keys in iCloud Keychain, settings in iCloud" = "密钥存 iCloud 钥匙串，配置存 iCloud";
 "Stored only on this iPhone" = "仅保存在这台 iPhone 上";
 "Sync & backup" = "同步与备份";
-"API keys sync end-to-end encrypted through iCloud Keychain, and settings sync via iCloud across your iPhone and iPad. Use .voxtlibrary files to transfer settings both ways with Voxt on Mac (Settings → Storage) or keep a local backup." = "API 密钥通过 iCloud 钥匙串端到端加密同步，配置会在你的 iPhone 与 iPad 间自动同步。也可使用 .voxtlibrary 文件与 Mac 版 Voxt（设置 → 存储）双向互传，或保留本地备份。";
-"API keys and settings stay strictly on this iPhone. Use .voxtlibrary files to transfer settings both ways with Voxt on Mac (Settings → Storage) or keep a local backup." = "API 密钥与配置仅保存在这台 iPhone 本地。可使用 .voxtlibrary 文件与 Mac 版 Voxt（设置 → 存储）双向互传，或保留本地备份。";
 "Import settings…" = "导入配置…";
-"From Mac or another iPhone (.voxtlibrary)" = "来自 Mac 或另一台 iPhone（.voxtlibrary）";
 "Export & share settings…" = "导出并分享配置…";
-"Set up Mac or back up as .voxtlibrary" = "用来配置 Mac 或备份为 .voxtlibrary";
 "Include API keys in export" = "导出时包含 API 密钥";
-"Off by default; resets after sharing" = "默认关闭，分享后自动复位";
 "The exported file will hold your API keys in plain text. Send it only to your own devices via AirDrop, and delete it once imported." = "导出的文件会以明文保存你的 API 密钥。请仅通过隔空投送发给你自己的设备，导入后尽快删除。";
 "Could not export the settings: %@" = "没能导出配置：%@";
 "Could not import the settings: %@" = "没能导入配置：%@";
@@ -278,11 +268,9 @@
 "Dismiss" = "知道了";
 "Live preview" = "实时字幕";
 "Developer options" = "开发者选项";
-"Latency tuning and prompt overrides" = "延迟调优与提示词微调";
 "Live streaming recognition" = "边说边流式识别";
 "Speculative pre-cleanup" = "停顿预测预整理";
 "Latency & pipeline" = "延迟与管线";
-"Prompt rules" = "提示词规则";
 "Default" = "默认";
 "Custom" = "自定义";
 "Reset developer options to defaults" = "一键恢复默认设置";
@@ -311,9 +299,7 @@
 "Copied diagnostic logs will contain your custom prompt rules. Only turn this on when debugging formatting behavior." = "复制出的诊断日志将包含你自定义的提示词规则，请仅在排查排版效果时开启。";
 "Allows attaching recent recordings when troubleshooting speech recognition issues. Turn off when finished." = "排查语音识别异常时允许附带最近录音，排查完毕后建议关闭。";
 "Could not start the Voxt keyboard session. Check Microphone access in Settings." = "无法启动 Voxt 键盘会话，请检查系统设置中的麦克风权限。";
-"In-keyboard mic (experimental)" = "键盘内直接录音（实验性）";
 "Experimental" = "实验功能";
-"Captures audio directly in the keyboard via an isolated WebKit bridge so the mic indicator only lights while speaking. Works standalone with OpenAI-compatible remote speech services and falls back to the Voxt app automatically if unavailable." = "在键盘内通过隔离的 WebKit 通道直接收音，仅在说话时点亮麦克风橙点、说完立即熄灭。使用 OpenAI 兼容远程语音服务时可免跳转独立完成，不可用或失败时自动无缝降级回主 App。";
 "Edit" = "编辑";
 "Edit transcript" = "编辑转录内容";
 "Add to Dictionary" = "加入词典";
@@ -388,13 +374,11 @@
 
 /* Developer System Prompts & Predicted Outputs */
 "Predicted outputs (OpenAI)" = "预测加速（OpenAI）";
-"Streams audio while you speak, pre-runs cleanup on pauses, and uses OpenAI Predicted Outputs on supported models to accelerate cleanup." = "说话时边录边传、停顿预判整理，并在支持的 OpenAI 模型上启用 Predicted Outputs 加速出字。";
 "Built-in system prompts" = "内置系统 Prompt 模板";
 "Transcribe system prompt" = "转录系统 Prompt";
 "Translate system prompt" = "翻译系统 Prompt";
 "Built-in" = "内置";
 "Overridden" = "已覆盖";
-"Inspect the exact shared system prompts built into Voxt or override them completely. Leave empty to use the built-in template." = "查看 Voxt 与桌面端共用的完整内置系统 Prompt，或完全覆盖自定义。留空即使用内置模板。";
 "Custom system prompt override" = "自定义系统 Prompt 覆盖";
 "Copy built-in template into editor" = "载入内置模板到编辑框";
 "Restore built-in template" = "恢复内置模板";
@@ -416,7 +400,6 @@
 /* Full Data & Milestones Reset */
 "Reset all data…" = "重置全部数据与战绩…";
 "Clear history, recordings, and lifetime voice milestones" = "清空历史记录、录音与累计语音战绩";
-"Clearing history keeps your lifetime voice milestones. Only this reset zeroes your milestones too. Model settings and API keys are kept." = "在历史页清空记录时仍会保留累计语音战绩；只有在这里重置才会一并将战绩清零。模型配置与 API Key 不会被删除。";
 "Reset all voice data and milestones?" = "重置全部语音数据与战绩？";
 "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "此操作将永久删除全部历史记录、已保存录音、诊断日志，以及累计语音战绩（字数、时长与省下打字时间）。模型配置与 API Key 会保留。";
 "Permanently reset everything?" = "最后确认：彻底清零？";
@@ -434,7 +417,7 @@
 "Noise reduction ready — switch back to speak" = "系统降噪已开启，切回刚才的 App 即可说话";
 "Background mic ready — switch back to speak" = "后台收音已就绪，切回刚才的 App 即可说话";
 
-/* In-App Update Detection */
+/* In-App Update Detection (WANG-322) */
 "Update · Build %d" = "新版本 · Build %d";
 "TestFlight" = "TestFlight";
 "App Store" = "App Store";
@@ -517,3 +500,36 @@
 "Decode speed" = "解码速度";
 "App footprint / Thermal" = "内存占用 / 热态";
 "Acknowledgements" = "开源致谢";
+"Show timings" = "显示耗时";
+"Show timings in History" = "在历史记录中显示耗时";
+"Performance" = "性能耗时";
+"Total" = "总耗时";
+"Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "仅支持远程语音识别服务。当前使用本机识别模型时，自动改由主 App 后台收音。收起键盘或锁屏会停止键盘内录音。";
+
+/* Settings & Developer cleanup */
+"Keys encrypted via iCloud Keychain; settings sync across iPhone & iPad" = "密钥经钥匙串端到端加密，配置在 iPhone 与 iPad 间同步";
+"Supports .voxtlibrary files from Mac (Settings → Storage) or another iPhone" = "支持 Mac 版（设置 → 存储）或其他 iPhone 导出的 .voxtlibrary";
+"Includes plain-text keys when on; resets automatically after sharing" = "开启后文件含明文密钥，分享完自动关闭";
+"On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain." = "本机模型完全离线识别；远程服务仅向你选定的服务商发送数据，API 密钥存放在 Apple 钥匙串中。";
+"Keeps model settings and API keys; clearing History keeps milestones" = "保留模型配置与 API 密钥；历史页清空不会清零战绩";
+"Applies to streaming remote services and on-device ANE; falls back to full-clip recognition otherwise" = "仅对支持流式的远程服务和本机 ANE 生效，其余自动整段识别";
+"Cuts post-stop wait, but frequent pauses can increase language model API calls" = "缩短停录后等待，但说话停顿多时会增加语言模型调用次数";
+"Sends the ASR draft as a reference so OpenAI reuses unchanged words; supported non-reasoning models only" = "传识别草稿供模型复用未改词句提速；仅限支持的非推理模型";
+"History & timings" = "历史与耗时";
+"Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "与桌面端共用；填写后完全替换内置指令，留空恢复默认。";
+"Additional prompt rules" = "附加提示词规则";
+"Appended after the built-in template without overriding core instructions." = "在内置模板后追加偏好，不覆盖内置指令。";
+"Formatting" = "排版格式";
+"Omit trailing period" = "省略句末句号";
+"Auto-space English & numbers" = "英文、数字前后加空格";
+"English only" = "仅英文";
+"English & numbers" = "英文和数字";
+"Applied after cleanup; also applies when Clean up speech is off." = "在整理完成后自动应用；关闭「整理语音」时同样生效。";
+"More" = "更多";
+"Paste & rewrite" = "粘贴并改写";
+"Pause" = "暂停";
+"Paused" = "已暂停";
+"Paused by interruption" = "因系统中断已暂停";
+"Ready whenever you are" = "准备好随时开说";
+"Resume" = "继续";
+"Short notes or meetings, cleaned up automatically" = "短口述或会议录音，自动整理";

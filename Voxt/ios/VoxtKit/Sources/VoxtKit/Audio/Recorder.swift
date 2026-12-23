@@ -166,9 +166,9 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
         let session = AVAudioSession.sharedInstance()
         // Always use standard Bluetooth HFP (.allowBluetoothHFP) rather than iOS 26+
         // .bluetoothHighQualityRecording ("Studio-Quality" 48 kHz room capture):
-        // Studio-Quality disables VoiceProcessingIO and captures unfiltered mall/subway
-        // ambient noise, whereas HFP + VoiceProcessingIO engages AirPods H2 beamforming
-        // and Apple hardware Voice Isolation for reliable noisy-environment dictation.
+        // Studio-Quality disables AirPods H2 onboard beamforming and captures unfiltered
+        // mall/subway room noise, whereas HFP 24 kHz engages AirPods H2 hardware beamforming
+        // once (while host VoiceProcessingIO stays OFF on Bluetooth HFP to prevent double-gating).
         do {
             try session.setCategory(.playAndRecord, mode: .default, options: standard)
             DiagnosticsLog.shared.record(.audio, "audio.session.category", fields: [
@@ -242,9 +242,11 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
         let inputPort = AVAudioSession.sharedInstance().currentRoute.inputs.first
         let currentPort = inputPort?.portType.rawValue
         let btHQActive = Self.isBluetoothHighQualityRecordingActive(on: inputPort)
+        let hwVoiceCallProc = inputPort?.hasHardwareVoiceCallProcessing ?? false
         let wantVP = MicRecorder.shouldEnableVoiceProcessing(
             portType: currentPort,
-            isBluetoothHighQualityRecordingEnabled: btHQActive
+            isBluetoothHighQualityRecordingEnabled: btHQActive,
+            hasHardwareVoiceCallProcessing: hwVoiceCallProc
         )
         if wantVP {
             do {
@@ -422,19 +424,23 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         return BuiltInMicChoice(id: best.0.id, pattern: best.1)
     }
 
-    /// Enables Apple's hardware VoiceProcessingIO (multi-mic spatial beamforming,
-    /// ambient noise suppression, and Control Center Voice Isolation) across the
-    /// built-in iPhone mic, wired EarPods, USB mics, and third-party Bluetooth HFP
-    /// headsets, skipping it ONLY when iOS 26+ Studio-Quality Bluetooth recording
-    /// (`bluetoothMicrophoneExtension.highQualityRecording.isEnabled`) is actively
-    /// engaged on H2 AirPods (which provide their own earbud beamforming & Voice Isolation
-    /// at 48 kHz and are incompatible with VoIP VoiceProcessingIO).
+    /// Enables Apple's host-side hardware `VoiceProcessingIO` (multi-mic spatial beamforming
+    /// and ambient noise suppression) ONLY on the built-in iPhone microphone when no hardware
+    /// voice-call DSP is already active.
+    ///
+    /// Bluetooth HFP/LE headsets (e.g., AirPods H1/H2 reporting `hasHardwareVoiceCallProcessing == true`)
+    /// already run onboard dual-mic beamforming inside the earbuds at 24 kHz AAC-ELD: stacking
+    /// host `VoiceProcessingIO` + `AVAudioSessionModeVoiceChat` + Control Center `voiceIsolation`
+    /// on top double-gates speech into literal `-120 dB` digital zeros and locks Phone Call volume.
+    /// Wired/USB close-mic headsets also stay on `RemoteIO` to avoid `.voiceChat` and hard gating.
     static func shouldEnableVoiceProcessing(
         portType: String?,
-        isBluetoothHighQualityRecordingEnabled: Bool
+        isBluetoothHighQualityRecordingEnabled: Bool,
+        hasHardwareVoiceCallProcessing: Bool = false
     ) -> Bool {
         guard let portType, !portType.isEmpty else { return false }
-        return !isBluetoothHighQualityRecordingEnabled
+        guard !isBluetoothHighQualityRecordingEnabled, !hasHardwareVoiceCallProcessing else { return false }
+        return portType == "MicrophoneBuiltIn"
     }
 
     private let session: AudioSessionDriver

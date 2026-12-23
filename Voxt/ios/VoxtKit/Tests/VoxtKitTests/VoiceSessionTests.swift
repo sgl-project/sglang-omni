@@ -299,4 +299,18 @@ import Testing
         }
         #expect(session.state == .idle && h.history.entries().isEmpty)
     }
+
+    @Test func historyEntryRecordsActualRecordingDurationExcludingPostStopProcessingWait() async throws {
+        let h = Harness()
+        // Recording is 2.0 seconds long; wall-clock elapsed during test is < 0.05s.
+        h.recorder.seconds = 2.0
+        let session = h.session(.transcribe)
+        await session.start()
+        session.stop()
+        await session.settled()
+
+        let entry = try #require(h.history.entries().first)
+        // Must reflect the actual 2.0s audio duration, NOT elapsed wall clock (which included processing wait)!
+        #expect(abs(entry.seconds - 2.0) < 0.05)
+    }
 }

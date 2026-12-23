@@ -40,6 +40,8 @@ public struct DiagnosticsConfigSnapshot: Codable, Equatable, Sendable {
     public var otherLanguages: [String]
     public var transcribeCleanup: Bool
     public var transcribeStructure: Bool
+    public var transcribeOmitTrailingPeriod: Bool?
+    public var transcribeChineseSpacing: String?
     public var translateCleanup: Bool
     public var translateTargetLanguage: String
     public var dictionaryTermCount: Int
@@ -64,6 +66,8 @@ public struct DiagnosticsConfigSnapshot: Codable, Equatable, Sendable {
         otherLanguages: [String] = [],
         transcribeCleanup: Bool = true,
         transcribeStructure: Bool = false,
+        transcribeOmitTrailingPeriod: Bool? = nil,
+        transcribeChineseSpacing: String? = nil,
         translateCleanup: Bool = true,
         translateTargetLanguage: String = "en",
         dictionaryTermCount: Int = 0,
@@ -87,6 +91,8 @@ public struct DiagnosticsConfigSnapshot: Codable, Equatable, Sendable {
         self.otherLanguages = otherLanguages
         self.transcribeCleanup = transcribeCleanup
         self.transcribeStructure = transcribeStructure
+        self.transcribeOmitTrailingPeriod = transcribeOmitTrailingPeriod
+        self.transcribeChineseSpacing = transcribeChineseSpacing
         self.translateCleanup = translateCleanup
         self.translateTargetLanguage = translateTargetLanguage
         self.dictionaryTermCount = dictionaryTermCount
@@ -117,6 +123,8 @@ public struct DiagnosticsConfigSnapshot: Codable, Equatable, Sendable {
             otherLanguages: settings.general.otherLanguages,
             transcribeCleanup: settings.transcribe.cleanup,
             transcribeStructure: settings.transcribe.structure,
+            transcribeOmitTrailingPeriod: settings.transcribe.omitTrailingPeriod,
+            transcribeChineseSpacing: settings.transcribe.chineseSpacing.rawValue,
             translateCleanup: settings.translate.cleanup,
             translateTargetLanguage: settings.translate.targetLanguage,
             dictionaryTermCount: settings.activeTerms.count,
@@ -459,16 +467,42 @@ public final class DiagnosticsLog: @unchecked Sendable {
         guard !samples.isEmpty, sampleRate > 0 else { return ["samples": "0"] }
         let minDB = -120.0
         let frameSamples = max(sampleRate * 20 / 1000, 1)
+        let zeroThreshold = 1e-4 // ~ -80 dBFS hard digital-zero gate floor
         var totalSq = 0.0
         var maxAbs = 0.0
         var clipped = 0
+        var exactZeroCount = 0
         for s in samples {
             let v = Double(s)
             totalSq += v * v
             let a = abs(v)
             if a > maxAbs { maxAbs = a }
             if a >= 0.99 { clipped += 1 }
+            if a < zeroThreshold { exactZeroCount += 1 }
         }
+        let exactZeroPct = Double(exactZeroCount) / Double(samples.count) * 100.0
+        let zeroFrameSamples = max(sampleRate / 100, 1) // 10 ms frames
+        let zeroFrameCount = samples.count / zeroFrameSamples
+        var maxZeroRunFrames = 0
+        var currentZeroRunFrames = 0
+        for zf in 0..<zeroFrameCount {
+            let start = zf * zeroFrameSamples
+            let end = start + zeroFrameSamples
+            var framePeak = 0.0
+            for i in start..<end {
+                let a = abs(Double(samples[i]))
+                if a > framePeak { framePeak = a }
+            }
+            if framePeak < zeroThreshold {
+                currentZeroRunFrames += 1
+                if currentZeroRunFrames > maxZeroRunFrames {
+                    maxZeroRunFrames = currentZeroRunFrames
+                }
+            } else {
+                currentZeroRunFrames = 0
+            }
+        }
+        let maxZeroRunMs = maxZeroRunFrames * 10
         let rms = sqrt(totalSq / Double(samples.count))
         let rmsDB = rms > 0 ? max(20.0 * log10(rms), minDB) : minDB
         let peakDB = maxAbs > 0 ? max(20.0 * log10(maxAbs), minDB) : minDB
@@ -509,6 +543,9 @@ public final class DiagnosticsLog: @unchecked Sendable {
         if p10 > -36.0 { warnings.append("highNoiseFloor") }
         if snr < 10.0 && p90 > -55.0 { warnings.append("lowSNR") }
         if clipped > 0 { warnings.append("clipping") }
+        if (maxZeroRunMs >= 180 && exactZeroPct >= 10.0) || maxZeroRunMs >= 300 {
+            warnings.append("zeroGated")
+        }
 
         var fields: [String: String] = [
             "durMs": "\(samples.count * 1000 / sampleRate)",
@@ -521,6 +558,8 @@ public final class DiagnosticsLog: @unchecked Sendable {
             "leadSilMs": "\(leadSilMs)",
             "trailSilMs": "\(trailSilMs)",
             "clipped": "\(clipped)",
+            "exactZeroPct": String(format: "%.1f%%", exactZeroPct),
+            "maxZeroRunMs": "\(maxZeroRunMs)",
         ]
         if !warnings.isEmpty {
             fields["warn"] = warnings.joined(separator: ",")
@@ -846,7 +885,8 @@ public final class DiagnosticsLog: @unchecked Sendable {
             lines.append("llm: preset=\(safe.llmPreset) model=\(safe.llmModel.isEmpty ? "(default)" : safe.llmModel) baseURL=\(safe.llmBaseURL.isEmpty ? "(default)" : safe.llmBaseURL)")
             let otherLangs = safe.otherLanguages.isEmpty ? "(none)" : safe.otherLanguages.joined(separator: ",")
             lines.append("languages: main=\(safe.mainLanguage.isEmpty ? "(auto)" : safe.mainLanguage) other=\(otherLangs)")
-            lines.append("transcribe: cleanup=\(safe.transcribeCleanup) structure=\(safe.transcribeStructure)")
+            let fmtSuffix = " omitTrailingPeriod=\(safe.transcribeOmitTrailingPeriod.map(String.init(describing:)) ?? "n/a") chineseSpacing=\(safe.transcribeChineseSpacing ?? "n/a")"
+            lines.append("transcribe: cleanup=\(safe.transcribeCleanup) structure=\(safe.transcribeStructure)\(fmtSuffix)")
             lines.append("translate: cleanup=\(safe.translateCleanup) target=\(safe.translateTargetLanguage)")
             lines.append("dictionary: terms=\(safe.dictionaryTermCount)")
             lines.append("developer: liveStreaming=\(safe.liveStreamingEnabled) speculativeHeadStart=\(safe.speculativeHeadStartEnabled) predictedOutputs=\(safe.predictedOutputsEnabled) experimentalInKeyboardMic=\(safe.experimentalInKeyboardMic)")

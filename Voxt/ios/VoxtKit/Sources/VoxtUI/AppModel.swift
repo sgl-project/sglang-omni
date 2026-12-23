@@ -63,6 +63,8 @@ public final class AppModel: ObservableObject {
                 || (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
             if wasANE && !isANE {
                 aneModelManager.unloadWeightsNow()
+            } else if !wasANE && isANE {
+                aneModelManager.prewarmIfCompiled()
             }
             syncExperimentalKeyboardMicConfig()
             scheduleSave()
@@ -109,7 +111,7 @@ public final class AppModel: ObservableObject {
     /// Incremented whenever `voxt://settings/mic` arrives so `KeyboardSettings` scrolls to and highlights the mic toggle.
     @Published public var keyboardMicFocusNonce: Int = 0
     /// Experimental on-device Qwen3-ASR-1.7B ANE model downloader / compiler / telemetry controller.
-    public let aneModelManager = Qwen3ASRANEModelManager()
+    public let aneModelManager: Qwen3ASRANEModelManager
     /// Persisted first-open walkthrough progress.
     @Published public private(set) var onboarding: OnboardingProgress
     /// Number of history entries fetched per SQLite page in `HistoryView`.
@@ -173,7 +175,9 @@ public final class AppModel: ObservableObject {
                 cloudSync: ICloudSettingsSync? = nil,
                 defaults: UserDefaults = .standard,
                 updateChecker: AppUpdateChecker? = nil,
+                aneModelManager: Qwen3ASRANEModelManager? = nil,
                 microphoneAllowed: @escaping @Sendable () async -> Bool) {
+        self.aneModelManager = aneModelManager ?? Qwen3ASRANEModelManager()
         self.saveDelay = saveDelay
         self.core = core
         self.keys = keys
@@ -254,6 +258,7 @@ public final class AppModel: ObservableObject {
         env.takes = takes
         env.archiveDeliveredAudio = true
         var mainEnv = env
+        mainEnv.pauseOnInterruption = true
         #if os(iOS)
         mainEnv.setScreenAwake = { awake in
             UIApplication.shared.isIdleTimerDisabled = awake
@@ -371,6 +376,15 @@ public final class AppModel: ObservableObject {
         } else if dictation?.active == true {
             dictation?.end()
         }
+        prewarmANEModelIfActive()
+    }
+
+    private func prewarmANEModelIfActive() {
+        let isANE = settings.speech.engine == .localANE
+            || (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
+        if isANE {
+            aneModelManager.prewarmIfCompiled()
+        }
     }
 
     /// Handles a deep link from the keyboard extension (`voxt://dictation`).
@@ -398,6 +412,7 @@ public final class AppModel: ObservableObject {
                 saveNow()
             }
             await dictation?.open(url)
+            prewarmANEModelIfActive()
             if dictation?.active == true {
                 keyboardWakeError = nil
                 keyboardJustWoken = true
@@ -862,20 +877,55 @@ public final class AppModel: ObservableObject {
         )
     }
 
-    /// Packages one History entry (exact WAV + raw ASR + cleaned output + correlated
-    /// keyboard timing/SNR metrics + non-secret config) into a single `.zip` for 1-tap sharing.
+    /// Packages one History entry (lossless ALAC raw + on-demand DSP-cleaned comparison track +
+    /// raw ASR + cleaned output + correlated keyboard timing/SNR + DSP report + config) into a `.zip`.
     func exportHistoryEntryDebugBundle(
         _ entry: HistoryEntry,
         anonymize: Bool = false
     ) async -> URL? {
         ingestPendingKeyboardHistory()
         let wavURL = exportAudioWAV(for: entry)
+        var cleanedWAVURL: URL?
+        var dspReport: AudioCleanReport?
+        if let audioID = entry.audioID,
+           let recording = try? takes.recording(audioID),
+           !recording.samples.isEmpty {
+            let rawSamples = recording.samples
+            let pcmBase64 = await Task.detached(priority: .userInitiated) {
+                WAV.encodePCM16(rawSamples[...]).base64EncodedString()
+            }.value
+            if let res = try? await core.cleanAudio(AudioCleanRequest(
+                pcmBase64: pcmBase64,
+                sampleRate: Recording.sampleRate
+            )) {
+                dspReport = res.report
+                let cleanedB64 = res.pcmBase64
+                cleanedWAVURL = await Task.detached(priority: .userInitiated) { () -> URL? in
+                    guard let pcm = Data(base64Encoded: cleanedB64), !pcm.isEmpty else { return nil }
+                    let cleanedSamples = WAV.decodePCM16(pcm)
+                    guard !cleanedSamples.isEmpty else { return nil }
+                    let url = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("voxt-cleaned-\(UUID().uuidString).wav")
+                    do {
+                        try WAV.encode(cleanedSamples, sampleRate: Recording.sampleRate).write(to: url, options: .atomic)
+                        return url
+                    } catch {
+                        return nil
+                    }
+                }.value
+            }
+        }
+        defer {
+            if let cleanedWAVURL { try? FileManager.default.removeItem(at: cleanedWAVURL) }
+        }
         let kbEntries = channel?.keyboardDiagnostics() ?? []
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("voxt-case-export", isDirectory: true)
         return try? DiagnosticsLog.shared.exportSingleEntryBundle(
             entry: entry,
             audioWAVURL: wavURL,
+            cleanedAudioWAVURL: cleanedWAVURL,
+            dspReport: dspReport,
             appVersion: AppBuildInfo.currentDisplay,
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             speechSummary: speechDisplayName,
@@ -944,18 +994,16 @@ public final class AppModel: ObservableObject {
         }.value
         let snapshot = settings
         let targetFeature = feature ?? entry.feature
-        let language: String?
-        if snapshot.speech.engine == .onDevice {
-            language = snapshot.general.mainLanguage.isEmpty ? nil : snapshot.general.mainLanguage
-        } else {
-            language = targetFeature == .rewrite || snapshot.general.otherLanguages.isEmpty ? snapshot.mainLanguage() : nil
-        }
+        let language = VoiceSession.speechLanguage(for: snapshot, feature: targetFeature)
         let languageHints = VoiceSession.speechLanguageHints(for: snapshot)
         let prompt = VoiceSession.speechPrompt(for: snapshot, resolvedLanguage: language)
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
         let engine = SessionEnvironment.speechEngine(core: core, scratch: scratch)(snapshot, keys)
+        let asrStart = ContinuousClock.now
         let speechText = try await engine.transcribe(SpeechInput(recording: recording, language: language, languageHints: languageHints, terms: snapshot.activeTerms, prompt: prompt))
-        return try await reprocessHistory(entry, speech: speechText, feature: targetFeature, snapshot: snapshot)
+        let asrMs = Int(asrStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                        + asrStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+        return try await reprocessHistory(entry, speech: speechText, feature: targetFeature, snapshot: snapshot, asrMs: asrMs)
     }
 
     /// Re-runs only the language model step on a history entry's existing transcript text
@@ -1020,16 +1068,12 @@ public final class AppModel: ObservableObject {
             try takesStore.recording(take.id)
         }.value
         let targetFeature = take.feature
-        let language: String?
-        if snapshot.speech.engine == .onDevice {
-            language = snapshot.general.mainLanguage.isEmpty ? nil : snapshot.general.mainLanguage
-        } else {
-            language = targetFeature == .rewrite || snapshot.general.otherLanguages.isEmpty ? snapshot.mainLanguage() : nil
-        }
+        let language = VoiceSession.speechLanguage(for: snapshot, feature: targetFeature)
         let languageHints = VoiceSession.speechLanguageHints(for: snapshot)
         let prompt = VoiceSession.speechPrompt(for: snapshot, resolvedLanguage: language)
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
         let engine = SessionEnvironment.speechEngine(core: core, scratch: scratch)(snapshot, keys)
+        let asrStart = ContinuousClock.now
         let speechText: String
         do {
             speechText = try await engine.transcribe(SpeechInput(recording: recording, language: language, languageHints: languageHints, terms: snapshot.activeTerms, prompt: prompt))
@@ -1041,6 +1085,8 @@ public final class AppModel: ObservableObject {
             unsent = takes.takes()
             throw error
         }
+        let asrMs = Int(asrStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                        + asrStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
         let request = VoiceSession.request(
             feature: targetFeature,
             speech: speechText,
@@ -1049,7 +1095,36 @@ public final class AppModel: ObservableObject {
             settings: snapshot,
             keys: keys
         )
+        let llmStart = ContinuousClock.now
         let answer = try await core.process(request)
+        let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                        + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+        let speechLabel: String = {
+            if snapshot.speech.engine == .onDevice {
+                return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
+            }
+            let label = snapshot.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? snapshot.speech.preset : label
+        }()
+        let llmLabel: String = {
+            let label = snapshot.activeLanguageModelProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? snapshot.languageModel.preset : label
+        }()
+        let aneRun = (snapshot.speech.engine == .onDevice && snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE)
+            ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
+            : nil
+        let metrics = HistoryPerformanceMetrics(
+            totalMs: asrMs + llmMs,
+            asrMs: asrMs,
+            llmMs: llmMs,
+            speechEngine: speechLabel,
+            llmProvider: llmLabel,
+            path: "retry",
+            tokPerSec: aneRun?.tokPerSec,
+            rtf: aneRun?.rtf,
+            ttftMs: aneRun?.ttftMs,
+            chunks: aneRun?.chunks
+        )
         try? takes.mark(take.id, .archived, feature: take.feature, source: take.source, turns: take.turns, problem: nil)
         let audioID: UUID? = take.id
         dictation?.forget(take.id)
@@ -1062,7 +1137,8 @@ public final class AppModel: ObservableObject {
             title: answer.title ?? "",
             warning: answer.degraded == true ? (answer.warning ?? "") : "",
             seconds: take.seconds,
-            audioID: audioID
+            audioID: audioID,
+            metrics: metrics
         )
         _ = try? historyStore.add(entry)
         refreshHistoryState(resetPagination: false)
@@ -1256,7 +1332,13 @@ public final class AppModel: ObservableObject {
         return BatchHistoryResult(total: total, succeeded: succeeded, skipped: skipped, failed: failed, firstError: firstError)
     }
 
-    private func reprocessHistory(_ entry: HistoryEntry, speech: String, feature: Feature, snapshot: AppSettings) async throws -> HistoryEntry {
+    private func reprocessHistory(
+        _ entry: HistoryEntry,
+        speech: String,
+        feature: Feature,
+        snapshot: AppSettings,
+        asrMs: Int? = nil
+    ) async throws -> HistoryEntry {
         let request = VoiceSession.request(
             feature: feature,
             speech: speech,
@@ -1265,13 +1347,43 @@ public final class AppModel: ObservableObject {
             settings: snapshot,
             keys: keys
         )
+        let llmStart = ContinuousClock.now
         let answer = try await core.process(request)
+        let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                        + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+        let speechLabel: String = {
+            if snapshot.speech.engine == .onDevice {
+                return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
+            }
+            let label = snapshot.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? snapshot.speech.preset : label
+        }()
+        let llmLabel: String = {
+            let label = snapshot.activeLanguageModelProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? snapshot.languageModel.preset : label
+        }()
+        let aneRun = (asrMs != nil && snapshot.speech.engine == .onDevice && snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE)
+            ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
+            : nil
+        let metrics = HistoryPerformanceMetrics(
+            totalMs: (asrMs ?? 0) + llmMs,
+            asrMs: asrMs,
+            llmMs: llmMs,
+            speechEngine: asrMs != nil ? speechLabel : entry.metrics?.speechEngine,
+            llmProvider: llmLabel,
+            path: asrMs != nil ? "rerun" : "llm_rerun",
+            tokPerSec: aneRun?.tokPerSec,
+            rtf: aneRun?.rtf,
+            ttftMs: aneRun?.ttftMs,
+            chunks: aneRun?.chunks
+        )
         var updated = entry
         updated.feature = feature
         updated.speech = speech
         updated.result = answer.text
         updated.title = answer.title ?? ""
         updated.warning = answer.degraded == true ? (answer.warning ?? "") : ""
+        updated.metrics = metrics
         _ = try? historyStore.replace(updated)
         refreshHistoryState(resetPagination: false)
         return updated
@@ -1839,6 +1951,8 @@ public final class AppModel: ObservableObject {
             transcribeCleanup: settings.transcribe.cleanup,
             transcribeStructure: settings.transcribe.structure,
             transcribePrompt: settings.transcribe.prompt,
+            transcribeOmitTrailingPeriod: settings.transcribe.omitTrailingPeriod,
+            transcribeChineseSpacing: settings.transcribe.chineseSpacing.rawValue,
             translateCleanup: settings.translate.cleanup,
             translateTargetLanguage: settings.translate.targetLanguage,
             translatePrompt: settings.translate.prompt,

@@ -42,7 +42,8 @@ public enum VoxtLiveActivityMapper {
         feature: Feature,
         startedAt: Date?,
         liveTranscript: String,
-        inputDevice: String?
+        inputDevice: String?,
+        elapsedSeconds: Int = 0
     ) -> KotoLiveState? {
         let trimmed = liveTranscript
             .replacingOccurrences(of: "\n", with: " ")
@@ -55,8 +56,19 @@ public enum VoxtLiveActivityMapper {
                 state: "active",
                 stage: feature.rawValue,
                 controlMode: "passive",
-                elapsedSeconds: 0,
+                elapsedSeconds: elapsedSeconds,
                 startedAt: startedAt ?? Date(),
+                primaryLine: tail,
+                secondaryLine: device,
+                progress: 0
+            )
+        case .paused:
+            return KotoLiveState(
+                state: "paused",
+                stage: feature.rawValue,
+                controlMode: "passive",
+                elapsedSeconds: elapsedSeconds,
+                startedAt: nil,
                 primaryLine: tail,
                 secondaryLine: device,
                 progress: 0
@@ -114,14 +126,16 @@ public final class VoxtLiveActivityCoordinator {
         feature: Feature,
         startedAt: Date?,
         liveTranscript: String,
-        inputDevice: String?
+        inputDevice: String?,
+        elapsedSeconds: Int = 0
     ) {
         if let mapped = VoxtLiveActivityMapper.liveState(
             for: state,
             feature: feature,
             startedAt: startedAt,
             liveTranscript: liveTranscript,
-            inputDevice: inputDevice
+            inputDevice: inputDevice,
+            elapsedSeconds: elapsedSeconds
         ) {
             isLive = true
             driver.startOrUpdate(sessionId: Self.defaultSessionID, title: "Voxt", state: mapped)
@@ -149,11 +163,13 @@ public final class VoxtLiveActivityCoordinator {
                 feature: session.feature,
                 startedAt: session.startedAt,
                 liveTranscript: session.liveTranscript,
-                inputDevice: session.activeInputDevice
+                inputDevice: session.activeInputDevice,
+                elapsedSeconds: Int(session.elapsedRecordedSeconds.rounded())
             )
         }
         session.$state.dropFirst().sink { _ in push() }.store(in: &cancellables)
         session.$liveTranscript.dropFirst().sink { _ in push() }.store(in: &cancellables)
         session.$activeInputDevice.dropFirst().sink { _ in push() }.store(in: &cancellables)
+        session.$elapsedRecordedSeconds.dropFirst().sink { _ in push() }.store(in: &cancellables)
     }
 }

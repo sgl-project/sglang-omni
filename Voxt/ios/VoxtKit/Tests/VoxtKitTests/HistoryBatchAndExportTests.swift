@@ -320,4 +320,43 @@ import Testing
         #expect(model.unsent.isEmpty)
         #expect(model.history.contains { $0.result == "Recovered speech." })
     }
+
+    @Test func historyStorePersistsPerformanceMetricsAndFormatsSummaryPill() throws {
+        let dir = scratchDirectory()
+        let store = HistoryStore(directory: dir)
+        let metrics = HistoryPerformanceMetrics(
+            totalMs: 3_720,
+            dspMs: 140,
+            asrMs: 1_120,
+            llmMs: 2_460,
+            speechEngine: "Qwen3-ASR 1.7B (ANE)",
+            llmProvider: "openai",
+            path: "stream",
+            headStart: "hit",
+            tokPerSec: 22.8,
+            rtf: 0.16,
+            ttftMs: 390,
+            chunks: 4
+        )
+        let entry = HistoryEntry(
+            feature: .transcribe,
+            speech: "raw text",
+            result: "Clean text.",
+            seconds: 12.5,
+            metrics: metrics
+        )
+        try store.add(entry)
+
+        // Re-open fresh HistoryStore against the same SQLite DB to verify persistence.
+        let reopened = HistoryStore(directory: dir)
+        let loaded = try #require(reopened.entries().first)
+        #expect(loaded.id == entry.id)
+        #expect(loaded.metrics == metrics)
+
+        // Formatting check (English & Chinese).
+        #expect(HistoryPerformanceFormatter.formatDuration(ms: 140) == "140ms")
+        #expect(HistoryPerformanceFormatter.formatDuration(ms: 1_120) == "1.1s")
+        #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, chinese: false) == "Total 3.7s · ASR 1.1s · LLM 2.5s")
+        #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, chinese: true) == "总 3.7s · ASR 1.1s · LLM 2.5s")
+    }
 }

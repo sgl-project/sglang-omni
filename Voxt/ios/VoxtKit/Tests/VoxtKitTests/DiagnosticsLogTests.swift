@@ -300,4 +300,51 @@ struct DiagnosticsLogTests {
         ch.clearKeyboardDiagnostics()
         #expect(ch.keyboardDiagnostics().isEmpty)
     }
+
+    @Test func analyzeRawAudioFlagsZeroGatedCaptureAndPassesCleanSpeech() {
+        let sr = 16_000
+        // 1. Clean speech with natural low ambient floor (-48 dBFS) and 40 ms brief quiet pauses -> NOT zeroGated.
+        var clean = [Float](repeating: 0, count: sr * 2)
+        for i in 0..<clean.count {
+            let t = Double(i) / Double(sr)
+            let floor: Float = 0.004 * Float(sin(2 * Double.pi * 60 * t))
+            let inPause = (i >= sr / 2 && i < sr / 2 + sr / 25) // 40 ms pause
+            clean[i] = inPause ? floor : floor + 0.15 * Float(sin(2 * Double.pi * 240 * t))
+        }
+        let cleanStats = DiagnosticsLog.analyzeRawAudio(clean, sampleRate: sr)
+        #expect(cleanStats["exactZeroPct"] != nil)
+        #expect(cleanStats["maxZeroRunMs"] == "0")
+        #expect(!(cleanStats["warn"]?.contains("zeroGated") ?? false))
+
+        // 2. Normal quiet mic with scattered near-zero samples (25% samples < 1e-4) but NO long zero run -> NOT zeroGated.
+        var scattered = [Float](repeating: 0, count: sr * 2)
+        for i in 0..<scattered.count {
+            scattered[i] = (i % 4 == 0) ? 0.0 : 0.08 * Float(sin(2 * Double.pi * 300 * Double(i) / Double(sr)))
+        }
+        let scatteredStats = DiagnosticsLog.analyzeRawAudio(scattered, sampleRate: sr)
+        #expect(scatteredStats["maxZeroRunMs"] == "0")
+        #expect(!(scatteredStats["warn"]?.contains("zeroGated") ?? false))
+
+        // 3. Severely zero-gated capture (AirPods HFP + VPIO + VoiceIsolation: 60% digital zeros, 600 ms run) -> zeroGated.
+        var gated = [Float](repeating: 0, count: sr * 2)
+        for i in 0..<gated.count {
+            let inSpeech = (i >= 0 && i < Int(Double(sr) * 0.4)) || (i >= Int(Double(sr) * 1.0) && i < Int(Double(sr) * 1.4))
+            gated[i] = inSpeech ? 0.12 * Float(sin(2 * Double.pi * 220 * Double(i) / Double(sr))) : 0.0
+        }
+        let gatedStats = DiagnosticsLog.analyzeRawAudio(gated, sampleRate: sr)
+        let gatedRun = Int(gatedStats["maxZeroRunMs"] ?? "0") ?? 0
+        #expect(gatedRun >= 500)
+        #expect(gatedStats["warn"]?.contains("zeroGated") == true)
+
+        // 4. Moderately zero-gated capture (~15% digital zeros, 230 ms contiguous zero run like raw.wav) -> zeroGated.
+        var modGated = [Float](repeating: 0, count: sr * 2)
+        for i in 0..<modGated.count {
+            let inZero = (i >= sr / 2 && i < sr / 2 + Int(Double(sr) * 0.25)) // 250 ms = 12.5%
+            modGated[i] = inZero ? 0.0 : 0.12 * Float(sin(2 * Double.pi * 260 * Double(i) / Double(sr)))
+        }
+        let modStats = DiagnosticsLog.analyzeRawAudio(modGated, sampleRate: sr)
+        let modRun = Int(modStats["maxZeroRunMs"] ?? "0") ?? 0
+        #expect(modRun >= 200)
+        #expect(modStats["warn"]?.contains("zeroGated") == true)
+    }
 }

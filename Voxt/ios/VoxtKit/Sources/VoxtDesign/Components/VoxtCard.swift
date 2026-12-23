@@ -122,6 +122,10 @@ public struct VoxtSettingRow: View {
     public var statusActive: Bool?
     /// nil lets a value that names more than one thing wrap instead of hiding its end.
     public var valueLineLimit: Int?
+    /// nil lets a subtitle that carries scope or trade-off guidance wrap cleanly.
+    public var subtitleLineLimit: Int?
+    /// Optional override for destructive or emphasized titles (defaults to theme textPrimary).
+    public var titleColor: Color?
 
     @Environment(\.voxtTheme) private var theme
 
@@ -131,7 +135,9 @@ public struct VoxtSettingRow: View {
         subtitle: String? = nil,
         value: String? = nil,
         statusActive: Bool? = nil,
-        valueLineLimit: Int? = 1
+        valueLineLimit: Int? = 1,
+        subtitleLineLimit: Int? = 1,
+        titleColor: Color? = nil
     ) {
         self.symbol = symbol
         self.title = title
@@ -139,6 +145,8 @@ public struct VoxtSettingRow: View {
         self.value = value
         self.statusActive = statusActive
         self.valueLineLimit = valueLineLimit
+        self.subtitleLineLimit = subtitleLineLimit
+        self.titleColor = titleColor
     }
 
     public var body: some View {
@@ -147,15 +155,16 @@ public struct VoxtSettingRow: View {
                 VoxtIconBadge(symbol)
             }
 
-            VStack(alignment: .leading, spacing: 1.5) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .foregroundStyle(titleColor ?? theme.colors.textPrimary.color)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(theme.colors.textSecondary.color)
-                        .lineLimit(1)
+                        .lineLimit(subtitleLineLimit)
+                        .fixedSize(horizontal: false, vertical: subtitleLineLimit == nil)
                 }
             }
 

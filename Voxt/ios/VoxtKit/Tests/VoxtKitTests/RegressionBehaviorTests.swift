@@ -5,7 +5,7 @@ import Testing
 @testable import VoxtKit
 @testable import VoxtUI
 
-/// Regression tests covering real-device crash & hang paths:
+/// Regression tests covering real-device crash & hang paths discovered in WANG-309:
 /// - DarwinObservation concurrent deallocation safety
 /// - VoiceSession stale-start recorderOwner release, startup interruption, slice bounds, retry cancel
 /// - DictationHost fast start->stop/cancel races, missed Darwin notification heartbeat recovery, activate/end race

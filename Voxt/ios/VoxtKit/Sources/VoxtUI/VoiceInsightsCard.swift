@@ -14,13 +14,15 @@ struct VoiceInsightsCard: View {
     let entries: [HistoryEntry]
     let language: String
     let insights: VoiceInsights
+    let compact: Bool
     @Environment(\.voxtTheme) private var theme
     @State private var showShareSheet = false
 
-    init(entries: [HistoryEntry], language: String, insights: VoiceInsights? = nil) {
+    init(entries: [HistoryEntry], language: String, insights: VoiceInsights? = nil, compact: Bool = false) {
         self.entries = entries
         self.language = language
         self.insights = insights ?? VoiceInsights.summarize(entries)
+        self.compact = compact
     }
 
     var body: some View {
@@ -75,26 +77,28 @@ struct VoiceInsightsCard: View {
                 }
             }
 
-            let highlights = highlightStrings
-            if !highlights.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(highlights, id: \.self) { item in
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(theme.colors.textMuted.color)
-                                .frame(width: 4, height: 4)
-                            Text(item)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.88)
+            if !compact {
+                let highlights = highlightStrings
+                if !highlights.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(highlights, id: \.self) { item in
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(theme.colors.textMuted.color)
+                                    .frame(width: 4, height: 4)
+                                Text(item)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.88)
+                            }
                         }
                     }
+                    .padding(.top, 2)
                 }
-                .padding(.top, 2)
             }
         }
-        .padding(16)
+        .padding(compact ? 14 : 16)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(theme.colors.elevatedCard.color)
@@ -103,6 +107,12 @@ struct VoiceInsightsCard: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
         )
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onTapGesture {
+            guard compact else { return }
+            VoxtHaptics.lightImpact()
+            showShareSheet = true
+        }
         .sheet(isPresented: $showShareSheet) {
             VoiceInsightsShareSheet(
                 insights: insights,

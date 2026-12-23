@@ -3,6 +3,21 @@ import SwiftUI
 import VoxtDesign
 import VoxtKit
 
+/// Controls when the compact voice snapshot sharing card appears at the top of History.
+public enum HistoryInsightsVisibility {
+    public static func shouldShow(
+        totalSessions: Int,
+        isSelecting: Bool,
+        searchQuery: String,
+        activeFilter: Feature?
+    ) -> Bool {
+        totalSessions > 0
+            && !isSelecting
+            && searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && activeFilter == nil
+    }
+}
+
 /// The finished sessions, newest first, with full-text search, feature filtering,
 /// multi-select batch actions (delete, re-transcribe, re-process, copy, export),
 /// and two-step confirmed Clear All inside the selection menu.
@@ -20,6 +35,7 @@ struct HistoryView: View {
     @State private var batchTask: Task<Void, Never>?
     @State private var batchStatusText: String?
     @State private var feedbackNotice: String?
+    @AppStorage("voxt.history.showTimings") private var showTimings = false
     @Environment(\.voxtTheme) private var theme
 
     private var filteredHistory: [HistoryEntry] {
@@ -80,6 +96,25 @@ struct HistoryView: View {
                     .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
             } else {
                 List {
+                    if HistoryInsightsVisibility.shouldShow(
+                        totalSessions: model.voiceInsights.totalSessions,
+                        isSelecting: isSelecting,
+                        searchQuery: search,
+                        activeFilter: filter
+                    ) {
+                        Section {
+                            VoiceInsightsCard(
+                                entries: model.recentHistory,
+                                language: model.settings.general.language,
+                                insights: model.voiceInsights,
+                                compact: true
+                            )
+                            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                        }
+                    }
+
                     if !filteredUnsent.isEmpty {
                         Section {
                             ForEach(filteredUnsent) { take in
@@ -254,7 +289,22 @@ struct HistoryView: View {
                         .accessibilityIdentifier("history.selection.done")
                     }
                 } else {
-                    ToolbarItem(placement: Self.trailingPlacement) {
+                    ToolbarItemGroup(placement: Self.trailingPlacement) {
+                        Menu {
+                            Button {
+                                VoxtHaptics.selection()
+                                showTimings.toggle()
+                            } label: {
+                                Label(
+                                    L("Show timings"),
+                                    systemImage: showTimings ? "checkmark" : "gauge.with.dots.needle.33percent"
+                                )
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .accessibilityIdentifier("history.more")
+
                         Button(L("Select")) {
                             VoxtHaptics.selection()
                             isSelecting = true
@@ -398,6 +448,16 @@ struct HistoryView: View {
                 .lineLimit(3)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if showTimings, let metrics = entry.metrics {
+                Text(HistoryPerformanceFormatter.inlinePill(for: metrics, chinese: showsChinese))
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule().fill(theme.colors.control.color)
+                    )
+            }
         }
         .padding(.vertical, VoxtSpacing.sp1)
     }
@@ -829,6 +889,15 @@ struct HistoryDetail: View {
                 }
             }
 
+            if let metrics = entry.metrics {
+                Section {
+                    HistoryPerformanceCard(metrics: metrics)
+                } header: {
+                    VoxtSectionHeader(L("Performance"))
+                        .textCase(nil)
+                }
+            }
+
             if !entry.warning.isEmpty {
                 Section {
                     VoxtNotice(tone: .warning, message: entry.warning)
@@ -977,6 +1046,130 @@ struct HistoryDetail: View {
         } catch {
             rerunError = error.localizedDescription
         }
+    }
+}
+
+/// Compact monochrome stage-by-stage timing card shown inside `HistoryDetail`.
+private struct HistoryPerformanceCard: View {
+    let metrics: HistoryPerformanceMetrics
+    @Environment(\.voxtTheme) private var theme
+
+    private var dspRatio: CGFloat {
+        let sum = max(1, (metrics.dspMs ?? 0) + (metrics.asrMs ?? 0) + (metrics.llmMs ?? 0))
+        return CGFloat(metrics.dspMs ?? 0) / CGFloat(sum)
+    }
+
+    private var asrRatio: CGFloat {
+        let sum = max(1, (metrics.dspMs ?? 0) + (metrics.asrMs ?? 0) + (metrics.llmMs ?? 0))
+        return CGFloat(metrics.asrMs ?? 0) / CGFloat(sum)
+    }
+
+    private var llmRatio: CGFloat {
+        let sum = max(1, (metrics.dspMs ?? 0) + (metrics.asrMs ?? 0) + (metrics.llmMs ?? 0))
+        return CGFloat(metrics.llmMs ?? 0) / CGFloat(sum)
+    }
+
+    private var detailChips: [String] {
+        var chips: [String] = []
+        if let engine = metrics.speechEngine, !engine.isEmpty {
+            chips.append(engine)
+        }
+        if let path = metrics.path, !path.isEmpty {
+            chips.append(path)
+        }
+        if metrics.headStart == "hit" {
+            chips.append("HeadStart")
+        }
+        if let tps = metrics.tokPerSec, tps > 0 {
+            chips.append(String(format: "%.1f tok/s", tps))
+        }
+        if let rtf = metrics.rtf, rtf > 0 {
+            chips.append(String(format: "RTF %.2f", rtf))
+        }
+        if let chunks = metrics.chunks, chunks > 1 {
+            chips.append("\(chunks) chunks")
+        }
+        return chips
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
+            // 3-segment monochrome proportional bar (DSP / ASR / LLM).
+            GeometryReader { geo in
+                let totalW = max(geo.size.width, 1)
+                HStack(spacing: 2) {
+                    if dspRatio > 0.01 {
+                        Capsule()
+                            .fill(theme.colors.textMuted.color.opacity(0.45))
+                            .frame(width: max(4, totalW * dspRatio - 2))
+                    }
+                    if asrRatio > 0.01 {
+                        Capsule()
+                            .fill(theme.colors.ink.color)
+                            .frame(width: max(4, totalW * asrRatio - 2))
+                    }
+                    if llmRatio > 0.01 {
+                        Capsule()
+                            .fill(theme.colors.textSecondary.color.opacity(0.65))
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .frame(height: 6)
+
+            // 4-tile timing breakdown grid.
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 8),
+                    GridItem(.flexible(), spacing: 8),
+                    GridItem(.flexible(), spacing: 8),
+                    GridItem(.flexible(), spacing: 8),
+                ],
+                spacing: 8
+            ) {
+                tile(label: "DSP", value: metrics.dspMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? "—")
+                tile(label: "ASR", value: metrics.asrMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? "—")
+                tile(label: "LLM", value: metrics.llmMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? "—")
+                tile(label: L("Total"), value: HistoryPerformanceFormatter.formatDuration(ms: metrics.totalMs), emphasized: true)
+            }
+
+            if !detailChips.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(detailChips, id: \.self) { chip in
+                            Text(chip)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(theme.colors.control.color))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func tile(label: String, value: String, emphasized: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(theme.colors.textMuted.color)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 13.5, weight: emphasized ? .bold : .semibold, design: .monospaced))
+                .foregroundStyle(emphasized ? theme.colors.ink.color : theme.colors.textPrimary.color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(theme.colors.control.color)
+        )
     }
 }
 

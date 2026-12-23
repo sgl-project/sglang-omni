@@ -78,12 +78,23 @@ public struct CoreFeature: Codable, Equatable, Sendable {
     public var structure: Bool?
     public var prompt: String?
     public var systemOverride: String?
+    public var omitTrailingPeriod: Bool?
+    public var chineseSpacing: String?
 
-    public init(cleanup: Bool, structure: Bool? = nil, prompt: String? = nil, systemOverride: String? = nil) {
+    public init(
+        cleanup: Bool,
+        structure: Bool? = nil,
+        prompt: String? = nil,
+        systemOverride: String? = nil,
+        omitTrailingPeriod: Bool? = nil,
+        chineseSpacing: String? = nil
+    ) {
         self.cleanup = cleanup
         self.structure = structure
         self.prompt = prompt
         self.systemOverride = systemOverride
+        self.omitTrailingPeriod = omitTrailingPeriod
+        self.chineseSpacing = chineseSpacing
     }
 }
 
@@ -254,20 +265,29 @@ public struct SpeechRequest: Codable, Equatable, Sendable {
     }
 }
 
-/// A remote speech service setup for connection testing.
+/// A remote speech service setup for connection testing and portable transfer.
 public struct SpeechProvider: Codable, Equatable, Sendable {
     public var preset: String
     public var endpoint: String?
     public var model: String?
     public var key: String?
     public var appID: String?
+    public var recognitionPrompt: String?
 
-    public init(preset: String, endpoint: String? = nil, model: String? = nil, key: String? = nil, appID: String? = nil) {
+    public init(
+        preset: String,
+        endpoint: String? = nil,
+        model: String? = nil,
+        key: String? = nil,
+        appID: String? = nil,
+        recognitionPrompt: String? = nil
+    ) {
         self.preset = preset
         self.endpoint = endpoint
         self.model = model
         self.key = key
         self.appID = appID
+        self.recognitionPrompt = recognitionPrompt
     }
 }
 

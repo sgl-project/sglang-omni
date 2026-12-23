@@ -318,12 +318,14 @@ extension DiagnosticsLog {
         return (samples, allRedactions)
     }
 
-    /// Packages a single History entry (its exact WAV + raw ASR + cleaned output +
-    /// correlated keyboard timing/SNR metrics if present + config) into one clean `.zip`
+    /// Packages a single History entry (lossless ALAC raw + optional DSP-cleaned track + raw ASR +
+    /// cleaned output + correlated keyboard timing/SNR + DSP metrics + config) into one clean `.zip`
     /// ready for 1-tap sharing and 1-command offline eval ingestion.
     public func exportSingleEntryBundle(
         entry: HistoryEntry,
         audioWAVURL: URL?,
+        cleanedAudioWAVURL: URL? = nil,
+        dspReport: AudioCleanReport? = nil,
         appVersion: String,
         osVersion: String = ProcessInfo.processInfo.operatingSystemVersionString,
         speechSummary: String,
@@ -362,8 +364,35 @@ extension DiagnosticsLog {
         let cleanedOut = clean(entry.result)
         let warning = clean(entry.warning)
 
-        let audioBytes: Data? = audioWAVURL.flatMap { try? Data(contentsOf: $0) }
-        let audioArchivePath: String? = (audioBytes != nil && !(audioBytes?.isEmpty ?? true)) ? "audio/raw.wav" : nil
+        func encodeDebugAudio(from url: URL?, stem: String) -> (path: String, data: Data, rawBytes: Int)? {
+            guard let url, let wav = try? Data(contentsOf: url), !wav.isEmpty else { return nil }
+            // Bit-exact Apple Lossless (ALAC) .m4a preserves 100% of original PCM16 samples (~2x smaller than WAV).
+            if let pcm = Self.extractPCM16FromWAV(wav),
+               let alac = AudioCompressor.compressPCM16ToALAC(pcm16: pcm, minDurationSeconds: 0.5) {
+                return ("audio/\(stem).m4a", alac, wav.count)
+            }
+            return ("audio/\(stem).wav", wav, wav.count)
+        }
+
+        let rawTrack = encodeDebugAudio(from: audioWAVURL, stem: "raw")
+        let cleanedTrack = encodeDebugAudio(from: cleanedAudioWAVURL, stem: "cleaned")
+        let audioArchivePath = rawTrack?.path
+
+        let effectiveTiming: DiagnosticsEvalSample.Timing? = matched?.timing ?? entry.metrics.map { m in
+            DiagnosticsEvalSample.Timing(
+                path: m.path,
+                wsMs: nil,
+                turns: m.chunks,
+                headStart: m.headStart,
+                stopToAudioMs: m.dspMs,
+                wavKB: rawTrack.map { $0.rawBytes / 1024 },
+                asrMs: m.asrMs,
+                llmMs: m.llmMs,
+                llmStatus: entry.warning.isEmpty ? "ok" : "degraded",
+                llmModel: m.llmProvider,
+                totalStopMs: m.totalMs
+            )
+        }
 
         let stamp = Self.compactSampleStamp(from: entry.date)
         let sample = DiagnosticsEvalSample(
@@ -377,7 +406,7 @@ extension DiagnosticsLog {
             durationSeconds: entry.seconds > 0 ? entry.seconds : matched?.durationSeconds,
             audioFile: audioArchivePath,
             audioStats: matched?.audioStats,
-            timing: matched?.timing,
+            timing: effectiveTiming,
             warning: warning.isEmpty ? nil : warning
         )
 
@@ -414,7 +443,12 @@ extension DiagnosticsLog {
         if let stats = matched?.audioStats {
             lines.append("AudioStats: floor=\(stats.p10FloorDB.map { String(format: "%.1f", $0) } ?? "-")dB speech=\(stats.p90SpeechDB.map { String(format: "%.1f", $0) } ?? "-")dB snr=\(stats.estSNRDB.map { String(format: "%.1f", $0) } ?? "-")dB gain=\(stats.gainDB.map { String(format: "%+.1f", $0) } ?? "-")dB")
         }
-        if let t = matched?.timing {
+        if let dspReport {
+            let fields = dspReport.diagnosticFields(path: "export_replay")
+            let ordered = fields.keys.sorted().map { "\($0)=\(fields[$0] ?? "")" }.joined(separator: " ")
+            lines.append("DSP: \(ordered)")
+        }
+        if let t = effectiveTiming {
             lines.append("Timing: path=\(t.path ?? "-") turns=\(t.turns ?? 0) headStart=\(t.headStart ?? "-") asrMs=\(t.asrMs ?? -1) llmMs=\(t.llmMs ?? -1) model=\(t.llmModel ?? "-") totalStopMs=\(t.totalStopMs ?? -1)")
         }
         lines.append("")
@@ -423,10 +457,17 @@ extension DiagnosticsLog {
         lines.append("")
         lines.append("--- Cleaned Output ---")
         lines.append(cleanedOut.isEmpty ? "(none)" : cleanedOut)
-        if let audioArchivePath, let audioBytes {
+        if rawTrack != nil || cleanedTrack != nil {
             lines.append("")
             lines.append("--- Audio ---")
-            lines.append("- \(audioArchivePath) (bytes=\(audioBytes.count))")
+            if let rawTrack {
+                let codec = rawTrack.path.hasSuffix(".m4a") ? "ALAC lossless" : "PCM16 WAV"
+                lines.append("- \(rawTrack.path) (\(codec), bytes=\(rawTrack.data.count), rawWAV=\(rawTrack.rawBytes))")
+            }
+            if let cleanedTrack {
+                let codec = cleanedTrack.path.hasSuffix(".m4a") ? "ALAC lossless" : "PCM16 WAV"
+                lines.append("- \(cleanedTrack.path) (\(codec), bytes=\(cleanedTrack.data.count), rawWAV=\(cleanedTrack.rawBytes))")
+            }
         }
 
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -435,8 +476,11 @@ extension DiagnosticsLog {
             ("config.json", configData),
             ("eval_samples.json", evalData),
         ]
-        if let audioArchivePath, let audioBytes {
-            zipEntries.append((audioArchivePath, audioBytes))
+        if let rawTrack {
+            zipEntries.append((rawTrack.path, rawTrack.data))
+        }
+        if let cleanedTrack {
+            zipEntries.append((cleanedTrack.path, cleanedTrack.data))
         }
 
         let zipURL = directory.appendingPathComponent("voxt-case-\(stamp).zip")
@@ -445,6 +489,35 @@ extension DiagnosticsLog {
     }
 
     // MARK: - Detail Parsers
+
+    /// Extracts raw 16 kHz mono PCM16 payload from a standard RIFF/WAVE file (skipping the header &
+    /// locating the `data` chunk) so `AudioCompressor` can encode it to `.m4a` on demand.
+    private static func extractPCM16FromWAV(_ wav: Data) -> Data? {
+        guard wav.count > 44,
+              wav[0] == 0x52, wav[1] == 0x49, wav[2] == 0x46, wav[3] == 0x46, // "RIFF"
+              wav[8] == 0x57, wav[9] == 0x41, wav[10] == 0x56, wav[11] == 0x45 // "WAVE"
+        else {
+            return nil
+        }
+        var offset = 12
+        while offset + 8 <= wav.count {
+            let b0 = wav[offset], b1 = wav[offset + 1], b2 = wav[offset + 2], b3 = wav[offset + 3]
+            let size = Int(UInt32(wav[offset + 4])
+                           | (UInt32(wav[offset + 5]) << 8)
+                           | (UInt32(wav[offset + 6]) << 16)
+                           | (UInt32(wav[offset + 7]) << 24))
+            let payloadStart = offset + 8
+            if b0 == 0x64, b1 == 0x61, b2 == 0x74, b3 == 0x61 { // "data"
+                let payloadEnd = min(wav.count, payloadStart + max(0, size))
+                guard payloadEnd > payloadStart else { return nil }
+                return wav.subdata(in: payloadStart..<payloadEnd)
+            }
+            let padded = size + (size & 1)
+            guard padded >= 0, payloadStart <= wav.count - padded else { break }
+            offset = payloadStart + padded
+        }
+        return nil
+    }
 
     private static func compactSampleStamp(from date: Date) -> String {
         let formatter = DateFormatter()

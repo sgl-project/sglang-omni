@@ -18,6 +18,7 @@ struct VoxtLiveActivityWidget: Widget {
                 .widgetURL(DictationChannel.recordingURL)
         } dynamicIsland: { context in
             let isFinishing = context.state.state == "finishing"
+            let isPaused = context.state.state == "paused"
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
@@ -25,6 +26,10 @@ struct VoxtLiveActivityWidget: Widget {
                             ProgressView()
                                 .controlSize(.mini)
                                 .tint(.white)
+                        } else if isPaused {
+                            Image(systemName: "pause.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.85))
                         } else {
                             Circle()
                                 .fill(Color(red: 1.0, green: 0.23, blue: 0.19))
@@ -43,11 +48,18 @@ struct VoxtLiveActivityWidget: Widget {
                     .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    if let startedAt = context.state.startedAt, !isFinishing {
+                    if let startedAt = context.state.startedAt, !isFinishing, !isPaused {
                         Text(startedAt, style: .timer)
                             .font(.system(size: 14, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.white)
+                            .frame(minWidth: 44, alignment: .trailing)
+                            .padding(.trailing, 4)
+                    } else if isPaused {
+                        Text(formattedElapsed(context.state.elapsedSeconds))
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.85))
                             .frame(minWidth: 44, alignment: .trailing)
                             .padding(.trailing, 4)
                     } else if isFinishing {
@@ -105,6 +117,10 @@ struct VoxtLiveActivityWidget: Widget {
                         Image(systemName: "waveform")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white)
+                    } else if isPaused {
+                        Image(systemName: "pause.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.85))
                     } else {
                         Circle()
                             .fill(Color(red: 1.0, green: 0.23, blue: 0.19))
@@ -116,11 +132,18 @@ struct VoxtLiveActivityWidget: Widget {
                 }
                 .padding(.leading, 4)
             } compactTrailing: {
-                if let startedAt = context.state.startedAt, !isFinishing {
+                if let startedAt = context.state.startedAt, !isFinishing, !isPaused {
                     Text(startedAt, style: .timer)
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.white)
+                        .frame(maxWidth: 48, alignment: .trailing)
+                        .padding(.trailing, 4)
+                } else if isPaused {
+                    Text(formattedElapsed(context.state.elapsedSeconds))
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.85))
                         .frame(maxWidth: 48, alignment: .trailing)
                         .padding(.trailing, 4)
                 } else {
@@ -133,6 +156,10 @@ struct VoxtLiveActivityWidget: Widget {
                 if isFinishing {
                     Image(systemName: "waveform")
                         .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                } else if isPaused {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white)
                 } else {
                     Circle()
@@ -154,6 +181,10 @@ private struct VoxtLockScreenBanner: View {
         state.state == "finishing"
     }
 
+    private var isPaused: Bool {
+        state.state == "paused"
+    }
+
     var body: some View {
         let isDark = colorScheme == .dark
         let fgPrimary: Color = isDark ? .white : .black
@@ -165,6 +196,10 @@ private struct VoxtLockScreenBanner: View {
                 if isFinishing {
                     ProgressView()
                         .controlSize(.mini)
+                } else if isPaused {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(fgSecondary)
                 } else {
                     Circle()
                         .fill(Color(red: 1.0, green: 0.23, blue: 0.19))
@@ -186,11 +221,17 @@ private struct VoxtLockScreenBanner: View {
 
                 Spacer(minLength: 4)
 
-                if let startedAt = state.startedAt, !isFinishing {
+                if let startedAt = state.startedAt, !isFinishing, !isPaused {
                     Text(startedAt, style: .timer)
                         .font(.system(size: 14, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(fgPrimary)
+                        .frame(minWidth: 44, alignment: .trailing)
+                } else if isPaused {
+                    Text(formattedElapsed(state.elapsedSeconds))
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(fgSecondary)
                         .frame(minWidth: 44, alignment: .trailing)
                 }
             }
@@ -245,6 +286,9 @@ private func expandedStatusLabel(state: KotoLiveState) -> String {
     if state.state == "finishing" {
         return transcribingLabel(stage: state.stage)
     }
+    if state.state == "paused" {
+        return isChineseLocale ? "已暂停" : "Paused"
+    }
     return isChineseLocale ? "录音中" : "Recording"
 }
 
@@ -252,7 +296,17 @@ private func lockTitle(state: KotoLiveState) -> String {
     if state.state == "finishing" {
         return isChineseLocale ? "Voxt \(transcribingLabel(stage: state.stage))" : "Voxt \(transcribingLabel(stage: state.stage))"
     }
+    if state.state == "paused" {
+        return isChineseLocale ? "Voxt 录音已暂停" : "Voxt Paused"
+    }
     return isChineseLocale ? "Voxt 正在录音" : "Voxt Recording"
+}
+
+private func formattedElapsed(_ seconds: Int) -> String {
+    let clamped = max(0, seconds)
+    let m = clamped / 60
+    let s = clamped % 60
+    return String(format: "%d:%02d", m, s)
 }
 
 private func transcribingLabel(stage: String) -> String {

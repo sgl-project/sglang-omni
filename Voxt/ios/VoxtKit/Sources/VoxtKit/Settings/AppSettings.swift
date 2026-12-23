@@ -1,4 +1,7 @@
 import Foundation
+import VoxtBridge
+
+public typealias ChineseSpacingMode = VoxtBridge.ChineseSpacingMode
 
 /// A feature of a voice session, as on macOS: Transcribe writes down what
 /// was said, Translate translates it, Rewrite follows a spoken instruction
@@ -134,15 +137,38 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     public struct FeatureSettings: Codable, Equatable, Sendable {
-        public init(cleanup: Bool = true, structure: Bool = false, prompt: String = "") {
+        public init(
+            cleanup: Bool = true,
+            structure: Bool = false,
+            prompt: String = "",
+            omitTrailingPeriod: Bool = false,
+            chineseSpacing: ChineseSpacingMode = .latin
+        ) {
             self.cleanup = cleanup
             self.structure = structure
             self.prompt = prompt
+            self.omitTrailingPeriod = omitTrailingPeriod
+            self.chineseSpacing = chineseSpacing
         }
 
         public var cleanup = true
         public var structure = false
         public var prompt = ""
+        public var omitTrailingPeriod = false
+        public var chineseSpacing: ChineseSpacingMode = .latin
+
+        enum CodingKeys: String, CodingKey {
+            case cleanup, structure, prompt, omitTrailingPeriod, chineseSpacing
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.cleanup = try c.decodeIfPresent(Bool.self, forKey: .cleanup) ?? true
+            self.structure = try c.decodeIfPresent(Bool.self, forKey: .structure) ?? false
+            self.prompt = try c.decodeIfPresent(String.self, forKey: .prompt) ?? ""
+            self.omitTrailingPeriod = try c.decodeIfPresent(Bool.self, forKey: .omitTrailingPeriod) ?? false
+            self.chineseSpacing = try c.decodeIfPresent(ChineseSpacingMode.self, forKey: .chineseSpacing) ?? .latin
+        }
     }
 
     public struct Translate: Codable, Equatable, Sendable {

@@ -46,10 +46,12 @@ type Snippet struct {
 
 // Feature is a feature's settings (settings.Feature's on macOS).
 type Feature struct {
-	Cleanup        bool   `json:"cleanup"`
-	Structure      bool   `json:"structure,omitempty"`
-	Prompt         string `json:"prompt,omitempty"`
-	SystemOverride string `json:"systemOverride,omitempty"`
+	Cleanup            bool   `json:"cleanup"`
+	Structure          bool   `json:"structure,omitempty"`
+	Prompt             string `json:"prompt,omitempty"`
+	SystemOverride     string `json:"systemOverride,omitempty"`
+	OmitTrailingPeriod bool   `json:"omitTrailingPeriod,omitempty"`
+	ChineseSpacing     string `json:"chineseSpacing,omitempty"`
 }
 
 // Turn is an earlier request of a Rewrite conversation and its answer.
@@ -131,11 +133,12 @@ type SpeechRequest struct {
 
 // SpeechProvider is a remote speech service setup for connection testing.
 type SpeechProvider struct {
-	Preset   string `json:"preset"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Key      string `json:"key,omitempty"`
-	AppID    string `json:"appID,omitempty"`
+	Preset            string `json:"preset"`
+	Endpoint          string `json:"endpoint,omitempty"`
+	Model             string `json:"model,omitempty"`
+	Key               string `json:"key,omitempty"`
+	AppID             string `json:"appID,omitempty"`
+	RecognitionPrompt string `json:"recognitionPrompt,omitempty"`
 }
 
 // SpeechPreset is a remote speech service the settings offer.

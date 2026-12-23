@@ -46,10 +46,11 @@ import VoxtBridge
 
     @Test func everyMessageHasBothLanguages() throws {
         #expect(try Self.literals().count > 50)
+        #expect(AppLocalization.supported.count == 10)
         for (module, function) in Self.modules {
             let used = try Self.literals(in: module, function: function)
             #expect(used.count > 10, "\(module.lastPathComponent)")
-            for locale in ["en", "zh-Hans"] {
+            for locale in AppLocalization.supported {
                 let table = try Self.table(locale, in: module)
                 #expect(used.subtracting(table.keys).sorted() == [], "missing in \(module.lastPathComponent) \(locale)")
                 #expect(Set(table.keys).subtracting(used).sorted() == [], "unused in \(module.lastPathComponent) \(locale)")
@@ -59,8 +60,10 @@ import VoxtBridge
 
     @Test func translationsKeepTheirFormatVerbs() throws {
         for (module, _) in Self.modules {
-            for (key, value) in try Self.table("zh-Hans", in: module) {
-                #expect(Self.verbs(key) == Self.verbs(value), "\(key)")
+            for locale in AppLocalization.supported where locale != "en" {
+                for (key, value) in try Self.table(locale, in: module) {
+                    #expect(Self.verbs(key) == Self.verbs(value), "\(locale): \(key)")
+                }
             }
             for (key, value) in try Self.table("en", in: module) {
                 #expect(key == value)
@@ -69,10 +72,12 @@ import VoxtBridge
     }
 
     @Test func theKeyboardUsesTheAppsWords() throws {
-        let app = try Self.table("zh-Hans")
-        let keyboard = try Self.table("zh-Hans", in: Self.sources("VoxtKeyboard"))
-        for (key, value) in keyboard where app[key] != nil {
-            #expect(app[key] == value, "\(key)")
+        for locale in AppLocalization.supported {
+            let app = try Self.table(locale)
+            let keyboard = try Self.table(locale, in: Self.sources("VoxtKeyboard"))
+            for (key, value) in keyboard where app[key] != nil {
+                #expect(app[key] == value, "\(locale): \(key)")
+            }
         }
     }
 
@@ -96,21 +101,41 @@ import VoxtBridge
         #expect(AppLocalization.match("zh_CN") == "zh-Hans")
         #expect(AppLocalization.match("zh-Hans-CN") == "zh-Hans")
         #expect(AppLocalization.match("zh-SG") == "zh-Hans")
-        #expect(AppLocalization.match("zh-TW") == nil)
+        #expect(AppLocalization.match("zh-TW") == "zh-Hant")
+        #expect(AppLocalization.match("zh-HK") == "zh-Hant")
+        #expect(AppLocalization.match("zh-Hant-TW") == "zh-Hant")
         #expect(AppLocalization.match("en-US") == "en")
-        #expect(AppLocalization.match("fr") == nil)
+        #expect(AppLocalization.match("ja-JP") == "ja")
+        #expect(AppLocalization.match("ko-KR") == "ko")
+        #expect(AppLocalization.match("es-MX") == "es")
+        #expect(AppLocalization.match("fr-FR") == "fr")
+        #expect(AppLocalization.match("de-DE") == "de")
+        #expect(AppLocalization.match("hi-IN") == "hi")
+        #expect(AppLocalization.match("ru-RU") == "ru")
+        #expect(AppLocalization.match("pt-BR") == nil)
 
         #expect(AppLocalization.resolve("zh-Hans", preferred: ["en-US"]) == "zh-Hans")
         #expect(AppLocalization.resolve("en", preferred: ["zh-Hans-CN"]) == "en")
-        #expect(AppLocalization.resolve("", preferred: ["ja-JP", "zh-Hans-CN"]) == "zh-Hans")
-        #expect(AppLocalization.resolve("", preferred: ["fr-FR"]) == "en")
+        #expect(AppLocalization.resolve("", preferred: ["ja-JP", "zh-Hans-CN"]) == "ja")
+        #expect(AppLocalization.resolve("", preferred: ["fr-FR"]) == "fr")
+        #expect(AppLocalization.resolve("", preferred: ["pt-BR"]) == "en")
         #expect(AppLocalization.isChinese("zh-Hans", preferred: ["en-US"]))
+        #expect(AppLocalization.isChinese("zh-Hant", preferred: ["en-US"]))
         #expect(!AppLocalization.isChinese("en", preferred: ["zh-Hans-CN"]))
         #expect(AppLocalization.displayName("en") == "English")
         #expect(AppLocalization.displayName("zh-Hans") == "简体中文")
+        #expect(AppLocalization.displayName("zh-Hant") == "繁體中文")
+        #expect(AppLocalization.displayName("ja") == "日本語")
+        #expect(AppLocalization.displayName("ko") == "한국어")
+        #expect(AppLocalization.displayName("es") == "Español")
+        #expect(AppLocalization.displayName("fr") == "Français")
+        #expect(AppLocalization.displayName("de") == "Deutsch")
+        #expect(AppLocalization.displayName("hi") == "हिन्दी")
+        #expect(AppLocalization.displayName("ru") == "Русский")
         #expect(AppLocalization.displayName("xx") == "xx")
         #expect(KeyboardView.localized("Transcribe", language: "zh-Hans") == "转录")
         #expect(KeyboardView.localized("Transcribe", language: "en") == "Transcribe")
+        #expect(KeyboardView.localized("Transcribe", language: "ja") != "Transcribe")
     }
 
     /// Statically scan
@@ -150,7 +175,7 @@ import VoxtBridge
             .appendingPathComponent("../../../App/Resources")
             .standardized
         let requiredKeys = ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"]
-        for locale in ["en", "zh-Hans"] {
+        for locale in AppLocalization.supported {
             let url = appResources.appendingPathComponent("\(locale).lproj/InfoPlist.strings")
             let data = try Data(contentsOf: url)
             let table = try #require(

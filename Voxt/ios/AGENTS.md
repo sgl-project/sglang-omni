@@ -22,4 +22,4 @@ Use `--full` when changing ASR providers, language hints, DSP/GTCRN parameters, 
 Rules:
 - Never ship a TestFlight build or report work complete based only on unit tests when audio, DSP, or ASR code changed — `ios-gate.sh` runs `VOXT_EVAL_SPEECH=1` (pure-noise FP=0/22, code-switching 9/9, 5-min endurance) and `TestEvalRemoteASR` automatically.
 - Never archive or upload an IPA unless `ios-gate.sh` exited `0` on the exact tree being archived.
-- Never push unverified local TestFlight release branches to upstream.
+- Never push `wang-307-testflight` to upstream `sgl-project/sglang-omni`.

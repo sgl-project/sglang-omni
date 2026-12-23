@@ -365,21 +365,98 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         #expect(session.lock.withLock { session.activeHistory } == [true, false])
     }
 
-    @Test func voiceProcessingCoversAllHeadsetsExceptActiveBluetoothHighQualityRecording() {
-        // Built-in iPhone mic -> ON
-        #expect(MicRecorder.shouldEnableVoiceProcessing(portType: "MicrophoneBuiltIn", isBluetoothHighQualityRecordingEnabled: false) == true)
-        // Wired EarPods / Lightning / USB-C headsets -> ON
-        #expect(MicRecorder.shouldEnableVoiceProcessing(portType: "HeadsetMic", isBluetoothHighQualityRecordingEnabled: false) == true)
-        #expect(MicRecorder.shouldEnableVoiceProcessing(portType: "USBAudio", isBluetoothHighQualityRecordingEnabled: false) == true)
-        // Third-party Bluetooth / older AirPods on HFP (highQualityRecording == false) -> ON
-        #expect(MicRecorder.shouldEnableVoiceProcessing(portType: "BluetoothHFP", isBluetoothHighQualityRecordingEnabled: false) == true)
-        #expect(MicRecorder.shouldEnableVoiceProcessing(portType: "BluetoothLE", isBluetoothHighQualityRecordingEnabled: false) == true)
-        // H2 AirPods with iOS 26+ Studio-Quality 48 kHz recording active -> OFF (preserves 48 kHz + H2 DSP)
-        #expect(MicRecorder.shouldEnableVoiceProcessing(portType: "BluetoothHFP", isBluetoothHighQualityRecordingEnabled: true) == false)
-        #expect(MicRecorder.shouldEnableVoiceProcessing(portType: "BluetoothLE", isBluetoothHighQualityRecordingEnabled: true) == false)
-        // Missing/empty port -> OFF
-        #expect(MicRecorder.shouldEnableVoiceProcessing(portType: nil, isBluetoothHighQualityRecordingEnabled: false) == false)
-        #expect(MicRecorder.shouldEnableVoiceProcessing(portType: "", isBluetoothHighQualityRecordingEnabled: false) == false)
+    @Test func voiceProcessingEnablesOnlyForBuiltInMicWithoutHardwareVoiceCallProcessing() {
+        // Built-in iPhone mic (no hardware voice-call DSP) -> ON (preserves 3-mic KTV beamforming).
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "MicrophoneBuiltIn",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == true)
+        // If any route reports onboard hardware voice-call processing -> OFF (prevents double-gating).
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "MicrophoneBuiltIn",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: true
+        ) == false)
+        // Bluetooth HFP / LE / A2DP / CarAudio -> ALWAYS OFF so AirPods H2 runs its own 24 kHz
+        // beamforming once without host VPIO / VoiceChat / Control Center Voice Isolation chopping speech.
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "BluetoothHFP",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: true
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "BluetoothHFP",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "BluetoothLE",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "BluetoothA2DP",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "CarAudio",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        // Wired / USB headsets -> OFF (single close capsule, avoids Phone Call volume HUD & Voice Isolation gate).
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "HeadsetMic",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "USBAudio",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        // Active iOS 26+ Studio-Quality Bluetooth recording -> OFF.
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "BluetoothHFP",
+            isBluetoothHighQualityRecordingEnabled: true,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        // Missing/empty port -> OFF.
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: nil,
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+    }
+
+    @Test func audioCapturePolicyEvalPreventsAirPodsAndWebKitFlipFlops() throws {
+        let testFile = URL(fileURLWithPath: #filePath)
+        let iosRoot = testFile
+            .deletingLastPathComponent() // VoxtKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // VoxtKit
+            .deletingLastPathComponent() // ios
+
+        let recorderURL = iosRoot.appendingPathComponent("VoxtKit/Sources/VoxtKit/Audio/Recorder.swift")
+        let recorderSrc = try String(contentsOf: recorderURL, encoding: .utf8)
+        // Must keep .allowBluetoothHFP as the default (prevents Build 40-81 unfiltered 48 kHz mall ambient regression).
+        #expect(recorderSrc.contains(".allowBluetoothHFP"))
+        #expect(!recorderSrc.contains("insert(.bluetoothHighQualityRecording)"))
+        // Must pass hasHardwareVoiceCallProcessing into shouldEnableVoiceProcessing (prevents Build 82-102 AirPods HFP double-gating).
+        #expect(recorderSrc.contains("hasHardwareVoiceCallProcessing:"))
+
+        let webkitURL = iosRoot.appendingPathComponent("App/Keyboard/ExperimentalWebKit/WebKitAudioCapture.swift")
+        let webkitSrc = try String(contentsOf: webkitURL, encoding: .utf8)
+        // Must keep echoCancellation/noiseSuppression/autoGainControl false (prevents Build 73/77 2s mute + 1.8kHz cutoff).
+        #expect(webkitSrc.contains("echoCancellation: false"))
+        #expect(webkitSrc.contains("noiseSuppression: false"))
+        #expect(webkitSrc.contains("autoGainControl: false"))
     }
 
     @Test func routeSwitchRebuildPreservesConfigurationChangeObservation() async throws {

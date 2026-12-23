@@ -358,6 +358,8 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
     public var transcribeCleanup: Bool
     public var transcribeStructure: Bool
     public var transcribePrompt: String
+    public var transcribeOmitTrailingPeriod: Bool
+    public var transcribeChineseSpacing: String
     public var translateCleanup: Bool
     public var translateTargetLanguage: String
     public var translatePrompt: String
@@ -397,6 +399,8 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         transcribeCleanup: Bool = true,
         transcribeStructure: Bool = true,
         transcribePrompt: String = "",
+        transcribeOmitTrailingPeriod: Bool = false,
+        transcribeChineseSpacing: String = "latin",
         translateCleanup: Bool = true,
         translateTargetLanguage: String = "en",
         translatePrompt: String = "",
@@ -432,6 +436,8 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         self.transcribeCleanup = transcribeCleanup
         self.transcribeStructure = transcribeStructure
         self.transcribePrompt = transcribePrompt
+        self.transcribeOmitTrailingPeriod = transcribeOmitTrailingPeriod
+        self.transcribeChineseSpacing = transcribeChineseSpacing
         self.translateCleanup = translateCleanup
         self.translateTargetLanguage = translateTargetLanguage
         self.translatePrompt = translatePrompt
@@ -470,6 +476,8 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         transcribeCleanup = try c.decodeIfPresent(Bool.self, forKey: .transcribeCleanup) ?? true
         transcribeStructure = try c.decodeIfPresent(Bool.self, forKey: .transcribeStructure) ?? true
         transcribePrompt = try c.decodeIfPresent(String.self, forKey: .transcribePrompt) ?? ""
+        transcribeOmitTrailingPeriod = try c.decodeIfPresent(Bool.self, forKey: .transcribeOmitTrailingPeriod) ?? false
+        transcribeChineseSpacing = try c.decodeIfPresent(String.self, forKey: .transcribeChineseSpacing) ?? "latin"
         translateCleanup = try c.decodeIfPresent(Bool.self, forKey: .translateCleanup) ?? true
         translateTargetLanguage = try c.decodeIfPresent(String.self, forKey: .translateTargetLanguage) ?? "en"
         translatePrompt = try c.decodeIfPresent(String.self, forKey: .translatePrompt) ?? ""
