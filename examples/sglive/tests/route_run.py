@@ -531,6 +531,14 @@ async def run_set(
                         vocabulary,
                         reasoning,
                     )
+                except httpx.HTTPError as error:
+                    reason = (
+                        f"HTTP {error.response.status_code}"
+                        if isinstance(error, httpx.HTTPStatusError)
+                        else type(error).__name__
+                    )
+                    lines.append(f"  [ERROR] {case.text}  ->  {reason}")
+                    break
                 except ValueError as error:
                     if recording_client.last_reply is None or route_fn is not None:
                         raise
@@ -564,12 +572,16 @@ async def run_set(
     finally:
         if owns_client:
             await client.aclose()
+    completed = len(latencies_ms)
     total_ms = sum(latencies_ms)
     median_ms = p50_ms(latencies_ms)
-    lines.append(
-        f"Summary [{mode}]: {passed}/{len(cases)} passed, total {total_ms:.0f} ms, p50 {median_ms:.0f} ms, fallbacks {fallbacks}"
-    )
-    return passed, len(cases), total_ms, median_ms, lines
+    if completed < len(cases):
+        lines.append(f"Stopped [{mode}] after {completed}/{len(cases)} cases.")
+    else:
+        lines.append(
+            f"Summary [{mode}]: {passed}/{completed} passed, total {total_ms:.0f} ms, p50 {median_ms:.0f} ms, fallbacks {fallbacks}"
+        )
+    return passed, completed, total_ms, median_ms, lines
 
 
 async def run_all(
@@ -629,10 +641,13 @@ async def run_all(
                 vocabulary=resolved_vocabulary,
                 http=client,
             )
-            total_passed += passed
-            total_cases += count
-            total_latency_ms += set_total_ms
             output.extend(set_lines)
+            if count < len(CASE_SETS[mode]):
+                return False, output
+            else:
+                total_passed += passed
+                total_cases += count
+                total_latency_ms += set_total_ms
     finally:
         if owns_client:
             await client.aclose()
