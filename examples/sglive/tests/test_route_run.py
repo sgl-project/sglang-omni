@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,6 +18,22 @@ for path in (TESTS_DIR.parent, TESTS_DIR):
 
 import route_run
 from gateway import router
+
+
+def test_cli_reports_unknown_platform_without_traceback() -> None:
+    """A misspelled platform should produce a usage error without a traceback."""
+    result = subprocess.run(
+        [sys.executable, str(TESTS_DIR / "route_run.py"), "windwos"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "Traceback" not in result.stderr
+    assert "windwos" in result.stderr
+    for platform in ("macos", "windows", "browser"):
+        assert platform in result.stderr
 
 
 def test_case_sets_are_split_have_english_cases_and_bypass_instant() -> None:
@@ -93,7 +110,9 @@ def test_matches_expected_checks_action_and_key_arguments() -> None:
         ("windows", "Alt+ArrowDown", "Alt+Down", True),
         ("windows", "Win+Left", "Meta+ArrowLeft", True),
         ("macos", "Shift+Left", "Shift+Right", False),
-        ("browser", "ArrowLeft", "Left", False),
+        ("browser", "ArrowLeft", "Left", True),
+        ("browser", "Shift+ArrowLeft", "Shift+Left", True),
+        ("browser", "Shift+ArrowLeft", "Shift+Right", False),
     ],
 )
 def test_shortcut_scoring_follows_target_keyboard(
@@ -123,6 +142,123 @@ def test_shortcut_scoring_follows_target_keyboard(
         assert ("[PASS]" if should_pass else "[FAIL]") in lines[1]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("expected_key", "model_key", "should_pass"),
+    [
+        ("Ctrl+Shift+S", "Shift+Control+s", True),
+        ("Control+s", "Ctrl+Ctrl+s", True),
+        ("Shift+Win+S", "Meta+Shift+S", True),
+        ("Control+s", "s+Control", False),
+        ("Ctrl+K+C", "K+Ctrl+C", False),
+        ("Ctrl+K+C", "Ctrl+K+K+C", False),
+        ("Ctrl+Shift+K+C", "Shift+Control+K+C", True),
+    ],
+)
+def test_windows_shortcut_scoring_normalizes_modifier_order_and_duplicates(
+    expected_key: str, model_key: str, should_pass: bool
+) -> None:
+    """Windows modifier order and duplicate modifiers match the same shortcut."""
+    case = route_run.RouteCase(
+        (),
+        "Active window: Untitled - Notepad",
+        "Use the shortcut once.",
+        "press_key",
+        {"key": expected_key},
+    )
+    assert (
+        route_run.matches_expected(
+            {"action": "press_key", "key": model_key}, case, "windows"
+        )
+        is should_pass
+    )
+
+
+@pytest.mark.parametrize(
+    ("malformed_reply", "expected_error"),
+    [
+        ({}, "Expected a routing choice"),
+        ({"choices": []}, "Expected a routing choice"),
+        ({"choices": [None]}, "Expected a routing choice"),
+        ({"choices": ["bad"]}, "Expected a routing choice"),
+        ({"choices": [{"message": None}]}, "Expected a routing message"),
+        ({"choices": [{"message": "bad"}]}, "Expected a routing message"),
+        ({"choices": [{"message": ["bad"]}]}, "Expected a routing message"),
+    ],
+)
+def test_malformed_reply_fails_one_case_and_keeps_summary(
+    malformed_reply: dict, expected_error: str
+) -> None:
+    """Malformed choice or message payloads fail that case without aborting the run."""
+    assert route_run.is_fallback_look(malformed_reply) is False
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    valid_reply = {
+        "choices": [
+            {
+                "finish_reason": "tool_calls",
+                "message": {
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "look", "arguments": "{}"},
+                        }
+                    ]
+                },
+            }
+        ]
+    }
+    replies = iter([malformed_reply, valid_reply])
+
+    async def run() -> tuple[int, int, list[str]]:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json=next(replies))
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            passed, count, _, _, lines = await route_run.run_set(
+                "browser", [case, case], http=client
+            )
+            return passed, count, lines
+
+    passed, count, lines = asyncio.run(run())
+    assert (passed, count) == (1, 2)
+    assert "[FAIL]" in lines[1] and expected_error in lines[1]
+    assert "[PASS]" in lines[2]
+    assert "Summary [browser]: 1/2 passed" in lines[-1]
+    assert "fallbacks 0" in lines[-1]
+
+
+def test_length_finish_reason_without_message_counts_as_fallback_look() -> None:
+    """A truncated choice with message None still reports a fallback look."""
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    reply = {"choices": [{"finish_reason": "length", "message": None}]}
+
+    async def run() -> tuple[int, int, list[str]]:
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+        async with httpx.AsyncClient(transport=transport) as client:
+            passed, count, _, _, lines = await route_run.run_set(
+                "browser", [case], http=client
+            )
+            return passed, count, lines
+
+    passed, count, lines = asyncio.run(run())
+    assert (passed, count) == (0, 1)
+    assert "[FAIL]" in lines[1] and "fallback look" in lines[1]
+    assert "Summary [browser]: 0/1 passed" in lines[-1]
+    assert "fallbacks 1" in lines[-1]
 
 
 def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
@@ -218,6 +354,73 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
     assert "Model: demo-router-model" in captured
     assert "Summary [browser]:" in captured
     assert "[FAIL]" in captured
+
+
+@pytest.mark.parametrize("error", ["ReadTimeout", "HTTP 503"])
+def test_request_error_preserves_completed_results(
+    error: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failed request used to hide every result from earlier in the run."""
+    first = route_run.RouteCase((), "", "Click the inbox.", "look", {})
+    second = route_run.RouteCase((), "", "Read the subject.", "look", {})
+    third = route_run.RouteCase((), "", "Scroll to the bottom.", "look", {})
+    monkeypatch.setitem(route_run.CASE_SETS, "browser", [first, second, third])
+    request_count = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        if request_count == 1:
+            call = {"function": {"name": "look", "arguments": "{}"}}
+            return httpx.Response(
+                200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+            )
+        elif error == "ReadTimeout":
+            raise httpx.ReadTimeout("", request=request)
+        else:
+            return httpx.Response(503)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+
+    assert route_run.main(["browser", "windows"]) == 1
+    output = capsys.readouterr().out
+    assert "[PASS]" in output and first.text in output
+    assert "[ERROR]" in output and second.text in output and error in output
+    assert "Stopped [browser] after 1/3 cases." in output
+    assert "[FAIL]" not in output
+    assert "Summary [browser]" not in output and "Total:" not in output
+    assert request_count == 2
+
+
+def test_request_error_keeps_previous_set_summary(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failure on the first request of a new set used to hide completed sets."""
+    first = route_run.RouteCase((), "", "Click the inbox.", "look", {})
+    second = route_run.RouteCase((), "", "Read the subject.", "look", {})
+    monkeypatch.setitem(route_run.CASE_SETS, "macos", [first])
+    monkeypatch.setitem(route_run.CASE_SETS, "browser", [second])
+
+    call = {"function": {"name": "look", "arguments": "{}"}}
+    reply = {"choices": [{"message": {"tool_calls": [call]}}]}
+    responses = iter([httpx.Response(200, json=reply), httpx.Response(503)])
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: next(responses))
+    )
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+
+    assert route_run.main(["macos", "browser", "windows"]) == 1
+    output = capsys.readouterr().out
+    assert (
+        output.index(first.text)
+        < output.index("Summary [macos]: 1/1 passed")
+        < output.index(f"[ERROR] {second.text}  ->  HTTP 503")
+    )
+    assert "Stopped [browser] after 0/1 cases." in output
+    assert "Summary [browser]" not in output
+    assert "=== windows" not in output
+    assert "Total:" not in output
 
 
 @pytest.mark.parametrize(
@@ -397,10 +600,23 @@ def test_text_followed_by_a_command_goes_to_the_agent(
     assert router.instant(text) == ({"action": "look"} if to_agent else None)
 
 
+@pytest.mark.parametrize(
+    ("invalid_index", "use_xml"),
+    [
+        pytest.param("invalid", False, id="malformed"),
+        pytest.param(2.9, False, id="fraction"),
+        pytest.param("2.9", False, id="fraction-string"),
+        pytest.param("2.9", True, id="xml-fraction"),
+        pytest.param("1e400", True, id="xml-overflow"),
+    ],
+)
 def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    invalid_index: str | float,
+    use_xml: bool,
 ) -> None:
-    """A bad tab index must not prevent the next case from running."""
+    """A bad index such as 2.9 must fail the tab 2 case and let the next case run."""
     case = route_run.RouteCase(
         (),
         "Tabs: [1] Mail  [2] Calendar",
@@ -409,15 +625,18 @@ def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
         {"index": 2},
     )
     monkeypatch.setattr(route_run, "CASE_SETS", {"browser": [case, case]})
-    indices = iter(["invalid", 2])
+    indices = iter([invalid_index, 2])
 
     def respond(request: httpx.Request) -> httpx.Response:
-        call = {
-            "function": {"name": "switch_tab", "arguments": {"index": next(indices)}}
-        }
-        return httpx.Response(
-            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
-        )
+        index = next(indices)
+        if use_xml:
+            message = {
+                "content": f"<function=switch_tab><parameter=index>{index}</parameter></function>"
+            }
+        else:
+            call = {"function": {"name": "switch_tab", "arguments": {"index": index}}}
+            message = {"tool_calls": [call]}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)

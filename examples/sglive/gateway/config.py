@@ -66,7 +66,7 @@ class Settings(BaseModel):
     )
     max_steps: int = option(25, "executor", "most steps in one request")
     executor_notes: bool = option(
-        False, "executor", "keep notes across pages, in line style"
+        False, "executor", "keep notes across pages or windows, in line style"
     )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
@@ -92,6 +92,11 @@ class Settings(BaseModel):
     cdp_port: int | None = option(
         None, "debug", "port for a test or recorder to attach to the browser"
     )
+
+    @field_validator("executor_base_url", "vision_base_url", "asr_base_url")
+    @classmethod
+    def strip_trailing_slashes(cls, value: str) -> str:
+        return value.rstrip("/")
 
     @field_validator("front_ws", mode="before")
     @classmethod

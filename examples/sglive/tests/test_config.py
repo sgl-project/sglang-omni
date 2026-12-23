@@ -20,6 +20,20 @@ def test_argument_wins_over_file(tmp_path: Path) -> None:
     assert (loaded.front_ws, loaded.dump_dir, loaded.port) == ("", None, 8900)
 
 
+def test_model_base_urls_ignore_trailing_slashes(tmp_path: Path) -> None:
+    """The gateway appends paths and compares the vision and executor endpoints."""
+    file = tmp_path / "sglive.yaml"
+    file.write_text(
+        "executor_base_url: http://router/v1/\nasr_base_url: http://asr/v1/\n"
+    )
+    loaded = config.from_command_line(
+        ["--config", str(file), "--vision-base-url", "http://vision/v1/"]
+    )
+    assert loaded.executor_base_url == "http://router/v1"
+    assert loaded.vision_base_url == "http://vision/v1"
+    assert loaded.asr_base_url == "http://asr/v1"
+
+
 def test_defaults_leave_the_front_off_and_vision_on_the_executor() -> None:
     loaded = config.from_command_line(["--executor-model", "m"])
     assert loaded.front_ws == ""

@@ -369,12 +369,16 @@ async def route_request(
         headers=executor_headers(),
     )
     reply = response.raise_for_status().json()
-    choice = reply["choices"][0]
+    choices = reply.get("choices") if isinstance(reply, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("Expected a routing choice")
+    choice = choices[0]
     if choice.get("finish_reason") == "length":
         return {"action": "look"}
-    else:
-        message = choice["message"]
-        calls = message.get("tool_calls")
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        raise ValueError("Expected a routing message")
+    calls = message.get("tool_calls")
     if calls is None or calls == []:
         try:
             route = parse_tool_call(message.get("content") or "")

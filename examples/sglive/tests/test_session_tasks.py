@@ -323,6 +323,45 @@ def test_a_page_cannot_approve_what_it_asks_for(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "selection"),
+    [
+        ("Left", [5, 5]),
+        ("Shift+Left", [5, 6]),
+        ("ArrowLeft", [5, 5]),
+        ("Shift+ArrowLeft", [5, 6]),
+        ("right", [7, 7]),
+        ("Up", [2, 2]),
+        ("Down", [10, 10]),
+    ],
+)
+def test_browser_arrow_keys(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, selection: list[int]
+) -> None:
+    """Short direction names used to leave the caret and selection unchanged."""
+
+    async def reply(prompt: str, step: int) -> str:
+        return f"key {shortcut}" if step == 1 else "done"
+
+    if fast:
+        route = AsyncMock(return_value={"action": "press_key", "key": shortcut})
+        monkeypatch.setattr(server, "route_request", route)
+    else:
+        script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session("<textarea>abc\ndef\nghi</textarea>") as (gateway, _, page):
+            field = page.locator("textarea")
+            await field.focus()
+            await field.evaluate("e => e.setSelectionRange(6, 6)")
+            await ask(gateway, f"Press {shortcut}")
+            bounds = await field.evaluate("e => [e.selectionStart, e.selectionEnd]")
+            assert bounds == selection
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("is_set", [True, False])
 def test_session_logs_go_to_the_folder_that_was_set(
     tmp_path: Path, is_set: bool
@@ -356,6 +395,8 @@ def test_session_logs_go_to_the_folder_that_was_set(
         ("开始听写，今天天气不错", True),
         ("Start dictation.", False),
         ("Start dictation. The weather is nice", True),
+        ("Start dictation, thanks.", False),
+        ("Start dictation, please buy milk.", True),
     ],
 )
 def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -> None:
@@ -373,6 +414,8 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
     [
         ("开始听写", ""),
         ("请开始听写，今天下午三点开会", "今天下午三点开会"),
+        ("，开始听写：“你好。”", "“你好。”"),
+        ("「开始听写」是按钮名称。", None),
         ("start dictation", ""),
         ("Start dictation, please.", ""),
         ("Hey, start dictation. Meet at noon.", "Meet at noon."),
@@ -382,6 +425,29 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Let's start dictation now. Hello", "Hello"),
         ("Start dictation. Now, take a breath.", "Now, take a breath."),
         ("Start dictation: Please, call me.", "Please, call me."),
+        ("Start dictation, thanks.", ""),
+        ("Start dictation, thank you.", ""),
+        ("Start dictation. Thanks.", ""),
+        ("Start dictation. Thank you.", ""),
+        ("Start dictation. Please.", ""),
+        ("Start dictation. Now, please.", ""),
+        ("Start dictation, thanks. Buy milk.", "Buy milk."),
+        ("Start dictation, please, don't forget.", "please, don't forget."),
+        ("Start dictation, now, let's go.", "now, let's go."),
+        (
+            "Start dictation, thank you, John, for all your help.",
+            "thank you, John, for all your help.",
+        ),
+        ("Start dictation, thanks, Alice.", "thanks, Alice."),
+        ("Start dictation, please buy milk.", "please buy milk."),
+        ("Start dictation. Thank you for coming.", "Thank you for coming."),
+        (
+            "Start dictation, thanks.smith@example.com",
+            "thanks.smith@example.com",
+        ),
+        ("Start dictation thanks.smith@example.com", None),
+        ("Start dictation.今天下午开会。", "今天下午开会。"),
+        ("Start dictation, please.今天下午开会。", "今天下午开会。"),
         ("Hey, start dictation is the first button.", None),
         ("Start dictation. “Hello,” she said.", "“Hello,” she said."),
         ("“Start dictation,” is the button label.", None),
@@ -392,6 +458,9 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Start dictation settings", None),
         ("Start dictation?", None),
         ("Start dictation? Please.", None),
+        ("Start dictation, please?", None),
+        ("Start dictation, thanks?", None),
+        ("Start dictation, now?", None),
         ("How do I start dictation?", None),
         ("Open the page about how to start dictation.", None),
         ("Restart dictation", None),
@@ -408,8 +477,15 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
     ("text", "kept"),
     [
         ("就到这里。结束听写。", "就到这里。"),
+        ("就到这里，听写完毕！", "就到这里，"),
+        ("按钮上写着『听写结束』。", None),
         ("Stop dictation.", ""),
         ("Stop dictation, thanks.", ""),
+        ("Stop dictation. Thanks.", ""),
+        ("Meeting at three. Stop dictation. Thanks.", "Meeting at three."),
+        ("Try example.now, stop dictation.", "Try example.now,"),
+        ("Check config.please, stop dictation.", "Check config.please,"),
+        ("Call Alice.Stop dictation.", "Call Alice."),
         ("All done. Hey, stop dictation, thank you.", "All done."),
         ("Okay. Stop dictation.", "Okay."),
         ("Meeting at three. Stop dictation.", "Meeting at three."),
@@ -453,8 +529,28 @@ def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
     asyncio.run(run())
 
 
+def test_quoted_chinese_stop_command_keeps_dictation_active() -> None:
+    """Quoting the stop command used to cut off the typed sentence and end dictation."""
+
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "开始听写")
+            await ask(gateway, "按钮上写着“结束听写”。")
+            assert await page.locator("input").input_value() == "按钮上写着“结束听写”。"
+            assert gateway.dictating
+            await ask(gateway, "结束听写")
+            assert not gateway.dictating
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "text", ["“Start dictation,” is the button label.", "“开始听写”是按钮名称。"]
+)
 def test_quoted_dictation_command_does_not_type(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
     """A quoted command leaves dictation off and the focused input empty."""
     route_request = AsyncMock(return_value={"action": "ignore"})
@@ -463,7 +559,7 @@ def test_quoted_dictation_command_does_not_type(
     async def run() -> None:
         async with session("<input>") as (gateway, client, page):
             await page.focus("input")
-            await ask(gateway, "“Start dictation,” is the button label.")
+            await ask(gateway, text)
             assert await page.locator("input").input_value() == ""
             assert not gateway.dictating
             assert not client.of("dictation")
@@ -553,5 +649,31 @@ def test_dictation_mode_runs_english_and_chinese_editing_keys() -> None:
             {"action": "type_text", "text": "Start a new line of work."},
             {"action": "type_text", "text": "New line?"},
         ]
+
+    asyncio.run(run())
+
+
+def test_english_dictation_preserves_opening_words_and_skips_courtesies() -> None:
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Start dictation, thanks.")
+            assert gateway.dictating
+            await ask(gateway, "Try example.now, stop dictation.")
+            assert not gateway.dictating
+            await ask(gateway, "Start dictation, please, don't forget.")
+            assert gateway.dictating
+            await ask(gateway, "Stop dictation. Thanks.")
+            assert not gateway.dictating
+            assert [event["on"] for event in client.of("dictation")] == [
+                True,
+                False,
+                True,
+                False,
+            ]
+            assert (
+                await page.locator("input").input_value()
+                == "Try example.now,please, don't forget."
+            )
 
     asyncio.run(run())

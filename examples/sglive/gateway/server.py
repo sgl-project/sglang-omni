@@ -36,6 +36,7 @@ from gateway.executor import (
     Emit,
     Executor,
     Tabs,
+    normalize_shortcut,
     released_on_cancel,
 )
 from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
@@ -128,22 +129,28 @@ QUESTION_REPLACEMENT = re.compile(
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_PAUSE = r"[ \t,，]+"
-ENGLISH_DICTATION_PREFIX_SEPARATOR: str = r"""[^\w"'“”‘’]"""
+DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank you)"
+DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
-# to stop dictation" stay ordinary text.
+# to stop dictation" stay ordinary text. Comma-separated courtesies are only stripped at a sentence end so opening
+# dictated words like "please, don't forget." stay intact.
 DICTATION_ON = re.compile(
-    rf"^(?:\W*(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
-    rf"|{ENGLISH_DICTATION_PREFIX_SEPARATOR}*"
-    rf"(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){ENGLISH_DICTATION_PREFIX_SEPARATOR}+)*"
+    rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}[\s，,。.!！:：;；]*"
+    rf"|(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){DICTATION_SEPARATOR}+)*"
     r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
-    rf"(?:{DICTATION_PAUSE}(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
+    rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
+    rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
+    rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
+    rf"|(?=[ \t]*(?:[，,。.!！:：;；\r\n]|$)))"
+    rf"(?:[ \t，,。.!！:：;；]+{DICTATION_TAIL_WORDS}(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{0,2}}[ \t.。!！]*$"
+    rf"|[\s，,。.!！:：;；]*))(.*)$",
     re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
-    rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
-    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE})*"
+    rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕)){DICTATION_SEPARATOR}*$"
+    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.)(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE}){{0,3}}"
     r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:stop|end|finish)\s+dictating)"
-    rf"(?:{DICTATION_PAUSE}(?:now|please|thanks|thank you))*[^\w?？]*$",
+    rf"(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？]*$",
     re.IGNORECASE,
 )
 FRONT_INSTRUCTIONS = (
@@ -201,6 +208,7 @@ def trace(line: str) -> None:
 class Gateway:
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
+        self.without_frames: set[WebSocket] = set()
         self.desktop_connected = False
         self.desktop_ending = False
         self.mic_active = False
@@ -291,10 +299,13 @@ class Gateway:
         if self.bar and event["type"] not in ("frame", "front_audio"):
             self.bar.send(event)
         for client in list(self.clients):
+            if event["type"] == "frame" and client in self.without_frames:
+                continue
             try:
                 await client.send_text(text)
             except Exception:
                 self.clients.discard(client)
+                self.without_frames.discard(client)
 
     def start_bar(self) -> None:
         args = [sys.executable, "-m", BAR_MODULE]
@@ -1203,7 +1214,9 @@ class Gateway:
                 await page.keyboard.type(action["text"])
             elif kind == "press_key":
                 async with released_on_cancel(page):
-                    await page.keyboard.press(action["key"])
+                    await page.keyboard.press(
+                        normalize_shortcut(action["key"], desktop=DESKTOP)
+                    )
             elif kind == "open_app":
                 await page.open_app(action["name"])
             elif kind == "switch_tab":
@@ -1499,23 +1512,30 @@ class Gateway:
                 self.tabs.follow()
             else:
                 pass
+            preview = not self.clients.issubset(self.without_frames)
+            if not preview and (
+                not self.front or time.monotonic() - last_front < FRONT_FRAME_PERIOD_S
+            ):
+                continue
             try:
                 shot = await self.tabs.page.screenshot(
                     type="jpeg", quality=55, timeout=2000
                 )
-                titles = await self.tabs.titles()
+                if preview:
+                    titles = await self.tabs.titles()
             except Exception:
                 continue
             encoded = base64.b64encode(shot).decode()
-            await self.broadcast(
-                {
-                    "type": "frame",
-                    "jpeg": encoded,
-                    "url": self.tabs.page.url,
-                    "tabs": titles,
-                    "active": self.tabs.index,
-                }
-            )
+            if preview:
+                await self.broadcast(
+                    {
+                        "type": "frame",
+                        "jpeg": encoded,
+                        "url": self.tabs.page.url,
+                        "tabs": titles,
+                        "active": self.tabs.index,
+                    }
+                )
             if self.front and time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S:
                 last_front = time.monotonic()
                 await self.front_send(
@@ -1756,14 +1776,20 @@ async def client_socket(socket: WebSocket) -> None:
                 elif event["type"] == "text":
                     gateway.start_text(event["text"], received)
                 elif event["type"] == "hello":
-                    pid = event.get("pid")
-                    gateway.client_process_id = pid if type(pid) is int else None
+                    if "pid" in event:
+                        pid = event["pid"]
+                        gateway.client_process_id = pid if type(pid) is int else None
+                    if event.get("frames") is False:
+                        gateway.without_frames.add(socket)
+                    elif event.get("frames") is True:
+                        gateway.without_frames.discard(socket)
                 elif event["type"] == "goto" and not DESKTOP:
                     await gateway.tabs.page.goto(event["url"])
     except WebSocketDisconnect:
         pass
     finally:
         gateway.clients.discard(socket)
+        gateway.without_frames.discard(socket)
         if not gateway.clients:
             gateway.client_process_id = None
         else:

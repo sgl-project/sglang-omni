@@ -20,11 +20,16 @@ import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gateway import router
+from gateway.executor import normalize_shortcut
 from gateway.tool_calls import tool_parameters
 
 DEFAULT_EXECUTOR_URL = "http://127.0.0.1:28903/v1"
 DEFAULT_EXECUTOR_MODEL = "Qwen/Qwen3.8-27B"
 DEFAULT_VOCABULARY = "SGLang, SGLive, vLLM"
+
+
+class UnknownPlatformError(ValueError):
+    """A requested platform has no routing case set."""
 
 
 @dataclass(frozen=True)
@@ -42,7 +47,7 @@ def normalize_key(shortcut: str, mode: str) -> str | None:
     if not all(parts):
         return None
     elif mode == "browser":
-        return shortcut
+        return normalize_shortcut(shortcut, desktop=False)
     else:
         key_aliases = {
             "return": "enter",
@@ -56,7 +61,17 @@ def normalize_key(shortcut: str, mode: str) -> str | None:
             key_aliases.update(
                 ctrl="control", cmd="win", meta="win", super="win", windows="win"
             )
-            return "+".join(key_aliases.get(part, part) for part in parts)
+            windows_modifiers = {"control", "shift", "alt", "win"}
+            normalized = [key_aliases.get(part, part) for part in parts]
+            prefix_end = 0
+            while (
+                prefix_end < len(normalized) - 1
+                and normalized[prefix_end] in windows_modifiers
+            ):
+                prefix_end += 1
+            return "+".join(
+                [*sorted(set(normalized[:prefix_end])), *normalized[prefix_end:]]
+            )
         else:
             *modifiers, key = parts
             modifier_aliases = {
@@ -480,9 +495,13 @@ def is_fallback_look(reply: dict | None) -> bool:
     if not isinstance(choices, list) or not choices:
         return False
     choice = choices[0]
+    if not isinstance(choice, dict):
+        return False
     if choice.get("finish_reason") == "length":
         return True
-    message = choice.get("message") or {}
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        return False
     calls = message.get("tool_calls")
     if calls is None or calls == []:
         try:
@@ -540,6 +559,14 @@ async def run_set(
                         vocabulary,
                         reasoning,
                     )
+                except httpx.HTTPError as error:
+                    reason = (
+                        f"HTTP {error.response.status_code}"
+                        if isinstance(error, httpx.HTTPStatusError)
+                        else type(error).__name__
+                    )
+                    lines.append(f"  [ERROR] {case.text}  ->  {reason}")
+                    break
                 except ValueError as error:
                     if recording_client.last_reply is None or route_fn is not None:
                         raise
@@ -573,12 +600,16 @@ async def run_set(
     finally:
         if owns_client:
             await client.aclose()
+    completed = len(latencies_ms)
     total_ms = sum(latencies_ms)
     median_ms = p50_ms(latencies_ms)
-    lines.append(
-        f"Summary [{mode}]: {passed}/{len(cases)} passed, total {total_ms:.0f} ms, p50 {median_ms:.0f} ms, fallbacks {fallbacks}"
-    )
-    return passed, len(cases), total_ms, median_ms, lines
+    if completed < len(cases):
+        lines.append(f"Stopped [{mode}] after {completed}/{len(cases)} cases.")
+    else:
+        lines.append(
+            f"Summary [{mode}]: {passed}/{completed} passed, total {total_ms:.0f} ms, p50 {median_ms:.0f} ms, fallbacks {fallbacks}"
+        )
+    return passed, completed, total_ms, median_ms, lines
 
 
 async def run_all(
@@ -614,8 +645,8 @@ async def run_all(
     modes = list(selected) if selected else list(CASE_SETS)
     for mode in modes:
         if mode not in CASE_SETS:
-            raise ValueError(
-                f"Unknown case set {mode!r}; choose from {', '.join(CASE_SETS)}"
+            raise UnknownPlatformError(
+                f"Unknown platform {mode!r}; choose from {', '.join(CASE_SETS)}"
             )
     output = [
         f"Model: {resolved_model}",
@@ -638,10 +669,13 @@ async def run_all(
                 vocabulary=resolved_vocabulary,
                 http=client,
             )
-            total_passed += passed
-            total_cases += count
-            total_latency_ms += set_total_ms
             output.extend(set_lines)
+            if count < len(CASE_SETS[mode]):
+                return False, output
+            else:
+                total_passed += passed
+                total_cases += count
+                total_latency_ms += set_total_ms
     finally:
         if owns_client:
             await client.aclose()
@@ -653,7 +687,11 @@ async def run_all(
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    ok, lines = asyncio.run(run_all(args or None))
+    try:
+        ok, lines = asyncio.run(run_all(args or None))
+    except UnknownPlatformError as error:
+        print(error, file=sys.stderr)
+        return 2
     for line in lines:
         print(line)
     return 0 if ok else 1
