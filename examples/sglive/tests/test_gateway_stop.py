@@ -364,6 +364,21 @@ def test_stop_phrases_stop_the_agent() -> None:
         "大家停一下",
         "快停下",
         "全部停止",
+        "立即停止",
+        "马上停",
+        "赶快停下",
+        "停吧",
+        "停手！",
+        "住手！",
+        "别点了",
+        "不要按了",
+        "不对，停下",
+        "不是，停一下",
+        "好了，停下",
+        "行了，别玩了",
+        "够了，停",
+        "哎，停一下",
+        "No, stop.",
     ):
         assert server.is_stop(text), text
     for text in (
@@ -386,6 +401,14 @@ def test_stop_phrases_stop_the_agent() -> None:
         "停住以后往左跳",
         "对，停止播放音乐",
         "输入停住",
+        "不对",
+        "够了",
+        "马上停止播放音乐",
+        "别点了保存以后再点",
+        "别点第一个，点第二个",
+        "写住手两个字",
+        "停手以后告诉我",
+        "No, stop the music",
     ):
         assert not server.is_stop(text), text
 
