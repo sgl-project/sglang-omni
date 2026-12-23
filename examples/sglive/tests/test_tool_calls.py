@@ -618,6 +618,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
     async def test_interleaved_calls_and_history(self) -> None:
         """Split arguments used to be dropped, and each result needs the matching call ID."""
         page = AsyncMock()
+        page.evaluate.return_value = ["text", "", 0]  # the focused field
         agent = Executor(
             "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
         )

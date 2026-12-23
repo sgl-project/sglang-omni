@@ -98,6 +98,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         await self.gateway.http.aclose()
         self.page = AsyncMock()
         self.page.screenshot.return_value = jpeg()
+        self.page.evaluate.return_value = ["text", "", 0]  # the focused field
         self.gateway.tabs = Tabs([self.page])
         self.gateway.broadcast = AsyncMock()
         self.route, self.reply = route, reply
