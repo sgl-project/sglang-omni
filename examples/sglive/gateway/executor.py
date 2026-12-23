@@ -1150,6 +1150,21 @@ def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
         return modifiers + separator + BROWSER_ARROWS.get(key_name.lower(), key_name)
 
 
+async def press_shortcut(page: Page, shortcut: str) -> None:
+    """Release keys Playwright pressed before it rejected an unknown key."""
+    try:
+        await page.keyboard.press(normalize_shortcut(shortcut, desktop=DESKTOP))
+    except PlaywrightError:
+        # Note (BreezyB1n): a leading + is a literal key. Key-up rejects the same unknown name, so stop there.
+        while not DESKTOP and (separator_index := shortcut.find("+", 1)) != -1:
+            try:
+                await page.keyboard.up(shortcut[:separator_index])
+            except PlaywrightError:
+                break
+            shortcut = shortcut[separator_index + 1 :]
+        raise
+
+
 @asynccontextmanager
 async def released_on_cancel(page: Page) -> AsyncIterator[None]:
     """Playwright drops a cancelled press("Control+a") between its key events, so Control stays down for the next input."""
@@ -2180,9 +2195,7 @@ class Executor:
         elif kind == "scroll":
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
-            await self.page.keyboard.press(
-                normalize_shortcut(action["key"], desktop=DESKTOP)
-            )
+            await press_shortcut(self.page, action["key"])
         elif kind == "wait":
             await self.wait_still()
         elif kind == "open_app":
