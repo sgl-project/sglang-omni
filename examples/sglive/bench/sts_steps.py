@@ -84,7 +84,7 @@ def screenshot(name):
     return base64.b64encode(buffer.getvalue()).decode()
 
 
-TEXT = f"Request: {REQUEST}\nActive window: Slay the Spire 2\nPrevious actions:\nnone"
+TEXT = f"Request: {REQUEST}\nActive window: Slay the Spire 2\nActions already done for what the user now says:\nnone"
 
 
 async def ask_claude(client, model, image):
