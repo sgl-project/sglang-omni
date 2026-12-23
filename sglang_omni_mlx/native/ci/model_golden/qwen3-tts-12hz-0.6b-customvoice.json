@@ -48,7 +48,6 @@
  },
  "devices": {
   "Apple M5": {
-   "metrics": {},
    "clips": {
     "en": {
      "pcm_sha256": "acc80b7708934e66e2d705d5c406b9626a48a36420e649d8c65e98e92844a055",

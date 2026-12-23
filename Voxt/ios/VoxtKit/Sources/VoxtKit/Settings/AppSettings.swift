@@ -26,6 +26,8 @@ public enum SpeechEngineKind: String, Codable, Sendable {
     case localANE
     /// An OpenAI-compatible speech service (/v1/audio/transcriptions).
     case remote
+    /// Experimental: Voxt's own models on this iPhone. Only builds with VoxtLocal offer it (LocalEngines).
+    case local
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -391,6 +393,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var model = ""
         /// Optional App ID for speech services that use one (e.g. Doubao).
         public var appID = ""
+        /// Engine .local: the local 4B cleans up the text once it is ready; off types what was recognised.
+        public var localCleanup = true
 
         /// Effective local model even if an in-memory caller still sets legacy `engine = .localANE`.
         public var effectiveLocalModel: LocalSpeechModelID {
@@ -398,7 +402,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case engine, localModel, requireOffline, preset, endpoint, model, appID
+            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup
         }
 
         public init(from decoder: Decoder) throws {
@@ -418,6 +422,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             self.endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? ""
             self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
             self.appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? ""
+            self.localCleanup = try c.decodeIfPresent(Bool.self, forKey: .localCleanup) ?? true
         }
     }
 

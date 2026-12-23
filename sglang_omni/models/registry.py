@@ -3,14 +3,14 @@ import logging
 import pkgutil
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import AbstractSet, Dict, Type
+from typing import AbstractSet
 
 from sglang_omni.config import PipelineConfig
 
 logger = logging.getLogger(__name__)
 
 
-def iter_config_architectures(config_cls: Type[PipelineConfig]) -> list[str]:
+def iter_config_architectures(config_cls: type[PipelineConfig]) -> list[str]:
     architectures: list[str] = []
     seen: set[str] = set()
     aliases = getattr(config_cls, "architecture_aliases", ())
@@ -28,7 +28,7 @@ def iter_config_architectures(config_cls: Type[PipelineConfig]) -> list[str]:
     return architectures
 
 
-def resolve_variant(variant: Type[PipelineConfig] | str) -> Type[PipelineConfig]:
+def resolve_variant(variant: type[PipelineConfig] | str) -> type[PipelineConfig]:
     """Return the config class of a Variants entry.
 
     An entry is a config class, or a "module:Class" path that is imported
@@ -42,14 +42,14 @@ def resolve_variant(variant: Type[PipelineConfig] | str) -> Type[PipelineConfig]
         return variant
 
 
-def variant_name(variant: Type[PipelineConfig] | str) -> str:
+def variant_name(variant: type[PipelineConfig] | str) -> str:
     return variant.rpartition(":")[2] if isinstance(variant, str) else variant.__name__
 
 
 @lru_cache()
 def import_pipeline_configs(
     package_name: str, config_path: str, strict: bool = False
-) -> Dict[str, Type[PipelineConfig]]:
+) -> dict[str, type[PipelineConfig]]:
     # Import the package first so pkgutil can enumerate its model subpackages.
     package = importlib.import_module(package_name)
     model_arch_to_config_cls = {}
@@ -124,7 +124,7 @@ def import_pipeline_configs(
 
 @dataclass
 class PipelineConfigRegistry:
-    configs: Dict[str, Type[PipelineConfig]] = field(default_factory=dict)
+    configs: dict[str, type[PipelineConfig]] = field(default_factory=dict)
 
     def register_config(
         self,
@@ -149,7 +149,7 @@ class PipelineConfigRegistry:
     def get_supported_archs(self) -> AbstractSet[str]:
         return self.configs.keys()
 
-    def get_config(self, arch: str) -> Type[PipelineConfig]:
+    def get_config(self, arch: str) -> type[PipelineConfig]:
         if arch not in self.configs:
             raise ValueError(
                 f"Config for {arch} not found in the pipeline config registry"
@@ -158,7 +158,7 @@ class PipelineConfigRegistry:
             pass
         return self.configs[arch]
 
-    def get_config_cls_by_name(self, name: str) -> Type[PipelineConfig]:
+    def get_config_cls_by_name(self, name: str) -> type[PipelineConfig]:
         for config_cls in self.configs.values():
             if config_cls.__name__ == name:
                 return config_cls

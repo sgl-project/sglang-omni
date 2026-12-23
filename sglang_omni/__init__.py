@@ -2,7 +2,7 @@
 """SGLang-Omni package exports.
 
 Keep top-level imports lightweight so callers can import subpackages such as
-``sglang_omni.config`` or ``sglang_omni.scheduling`` without immediately
+sglang_omni.config or sglang_omni.scheduling without immediately
 loading the full pipeline runtime and heavyweight scheduler dependencies.
 """
 
@@ -12,7 +12,7 @@ from importlib import import_module
 
 # This is the single source for both runtime and distribution metadata. Keep
 # release bumps here; setuptools reads it through tool.setuptools.dynamic.
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     # client

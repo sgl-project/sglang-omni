@@ -299,10 +299,10 @@ func resolveOpenAICompatPlan(plan ResolvedASRPlan, pr providers.Speech, rawEP st
 			fields["keyterms"] = kt
 		}
 	} else if mossSelfHosted {
-		if kt := openai.SelfHostedKeytermsJSON(termStrings(req.Terms)); kt != "" {
+		if kt := openai.MOSSKeytermsJSON(termStrings(req.Terms)); kt != "" {
 			fields["keyterms"] = kt
 		}
-		if p := strings.TrimSpace(req.Prompt); p != "" {
+		if p := openai.MOSSPrompt(req.Prompt); p != "" {
 			plan.Prompt, fields["prompt"] = p, p
 		}
 	} else if !miniMax && !(strings.Contains(lowModel, "gpt-4o") && strings.Contains(lowModel, "diarize")) {

@@ -6,7 +6,8 @@ from __future__ import annotations
 import bisect
 import math
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 
 import torch
 from tokenizers import Tokenizer
@@ -21,6 +22,7 @@ from sglang_omni.models.zonos3.request_builders import (
     REQUEST_ERROR_PREFIX,
     Zonos3GenerationInput,
 )
+from sglang_omni.models.zonos3.wave_encoder import WaveEncoder
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.reference_encoder import (
@@ -139,31 +141,24 @@ def resolve_condition_buckets(
     return tuple(resolved)
 
 
-class Zonos3ReferenceCodeHook(TensorReferenceEncodeHook[torch.Tensor]):
-    """Encodes a (1, samples) 44.1 kHz reference waveform, cached by its content."""
+class Zonos3ReferenceHook(TensorReferenceEncodeHook[torch.Tensor, torch.Tensor]):
+    """Cache each waveform by content and serialize CUDA work on an encoder-specific stream."""
 
     model_id = "zonos3"
     model_revision = ""
-    encoder_id = "zonos3_dual_codec"
     encoder_config_hash = f"sr{SAMPLE_RATE_HZ}"
-    artifact_kind = "reference_codes"
-    storage_dtype = torch.int16
-    output_dtype = torch.int64
 
-    def __init__(self, encoder: Zonos3CodecEncoder) -> None:
-        self.encoder = encoder
+    def __init__(self) -> None:
         self.encode_stream: torch.cuda.Stream | None = None
         self.encode_lock: threading.Lock = threading.Lock()
 
     def input_key(self, waveform: torch.Tensor) -> str:
         return hash_bytes(waveform.contiguous().numpy().tobytes())
 
-    def encode_one(self, waveform: torch.Tensor) -> torch.Tensor:
-        """Host codes; the CPU resampling runs outside the lock, and on CUDA the encoder runs on its own stream so the engine's stream is never synchronized."""
-        lanes = self.encoder.reference_lanes(waveform)
-        device = self.encoder.input_conv.weight.device
+    @contextmanager
+    def encoding_stream(self, device: torch.device) -> Iterator[None]:
         if device.type != "cuda":
-            return self.encoder.encode_lanes(lanes)
+            yield
         else:
             with self.encode_lock:
                 if self.encode_stream is None:
@@ -172,7 +167,102 @@ class Zonos3ReferenceCodeHook(TensorReferenceEncodeHook[torch.Tensor]):
                 else:
                     pass
                 with torch.cuda.stream(self.encode_stream):
-                    return self.encoder.encode_lanes(lanes).cpu()
+                    yield
+
+
+class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
+    """Encode codec lanes for audio spans and legacy voice references."""
+
+    encoder_id = "zonos3_dual_codec"
+    artifact_kind = "reference_codes"
+    storage_dtype = torch.int16
+    output_dtype = torch.int64
+
+    def __init__(self, encoder: Zonos3CodecEncoder) -> None:
+        super().__init__()
+        self.encoder = encoder
+
+    def encode_one(self, waveform: torch.Tensor) -> torch.Tensor:
+        lanes = self.encoder.reference_lanes(waveform)
+        with self.encoding_stream(self.encoder.input_conv.weight.device):
+            return self.encoder.encode_lanes(lanes).cpu()
+
+
+class Zonos3ReferenceLatentHook(Zonos3ReferenceHook):
+    """Encode whole context clips at their original amplitude."""
+
+    encoder_id = "zonos3_wave_encoder"
+    artifact_kind = "reference_latents"
+    storage_dtype = torch.float32
+    output_dtype = torch.float32
+
+    def __init__(self, encoder: WaveEncoder) -> None:
+        super().__init__()
+        self.encoder = encoder
+
+    def encode_one(self, waveform: torch.Tensor) -> torch.Tensor:
+        with self.encoding_stream(self.encoder.to_internal.kernel.device):
+            return self.encoder.encode(waveform).t().contiguous()
+
+
+def encode_clip(
+    reference: Mapping[str, object],
+    *,
+    config: Zonos3Config,
+    reference_service: ReferenceEncodeService[
+        torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
+    ],
+    max_frames: int,
+) -> torch.Tensor:
+    """Return channel-major codec codes or wave latents, with time on the last axis."""
+    reads_latents = isinstance(reference_service.hook, Zonos3ReferenceLatentHook)
+    vq_codes = reference.get("vq_codes")
+    if vq_codes is not None and reads_latents:
+        raise ValueError(
+            f"{REQUEST_ERROR_PREFIX} the wave encoder requires audio for context clips. Supply audio instead of vq_codes."
+        )
+    elif vq_codes is not None:
+        codes = torch.tensor(vq_codes, dtype=torch.int64)
+        if codes.dim() != 2 or codes.shape[0] != config.codebook_count:
+            raise ValueError(
+                f"{REQUEST_ERROR_PREFIX} vq_codes must be "
+                f"[{config.codebook_count}, frames]"
+            )
+        else:
+            return codes.clamp(0, config.codebook_size - 1)
+    else:
+        pass
+    audio_sources = [
+        reference[field_name]
+        for field_name in REFERENCE_AUDIO_FIELDS
+        if reference.get(field_name) is not None
+    ]
+    data_uri = audio_data_uri_from_reference(reference)
+    if data_uri is not None:
+        audio_sources.append(data_uri)
+    else:
+        pass
+    if not audio_sources:
+        required = "audio" if reads_latents else "audio or vq_codes"
+        raise ValueError(f"{REQUEST_ERROR_PREFIX} a reference needs {required}")
+    else:
+        pass
+    waveform = torch.from_numpy(
+        load_audio(audio_sources[0], target_sample_rate=SAMPLE_RATE_HZ, mono=True)
+    ).reshape(1, -1)
+    if waveform.shape[1] < MIN_REFERENCE_SECONDS * SAMPLE_RATE_HZ:
+        raise ValueError(
+            f"{REQUEST_ERROR_PREFIX} reference audio is shorter than "
+            f"{MIN_REFERENCE_SECONDS:g} s"
+        )
+    else:
+        pass
+    if not reads_latents:
+        waveform = waveform / waveform.abs().amax().clamp_min(1.0)
+    else:
+        pass
+    waveform = waveform[:, : max_frames * EXTERNAL_SAMPLES_PER_FRAME]
+    return reference_service.get_or_encode(waveform.contiguous())
 
 
 def number_parameter(
@@ -237,52 +327,12 @@ class Zonos3SpeechPreprocessor:
 
     def reference_codes(self, reference: Mapping[str, object]) -> torch.Tensor:
         """Codes [codebooks, frames] of a reference: given vq_codes, or its audio encoded."""
-        vq_codes = reference.get("vq_codes")
-        if vq_codes is not None:
-            codes = torch.tensor(vq_codes, dtype=torch.int64)
-            if codes.dim() != 2 or codes.shape[0] != self.config.codebook_count:
-                raise ValueError(
-                    f"{REQUEST_ERROR_PREFIX} vq_codes must be "
-                    f"[{self.config.codebook_count}, frames]"
-                )
-            else:
-                return codes.clamp(0, self.config.codebook_size - 1)
-        else:
-            pass
-        audio_sources = [
-            reference[field_name]
-            for field_name in REFERENCE_AUDIO_FIELDS
-            if reference.get(field_name) is not None
-        ]
-        data_uri = audio_data_uri_from_reference(reference)
-        if data_uri is not None:
-            audio_sources.append(data_uri)
-        else:
-            pass
-        if not audio_sources:
-            raise ValueError(
-                f"{REQUEST_ERROR_PREFIX} a reference needs audio or vq_codes"
-            )
-        else:
-            pass
-        waveform = torch.from_numpy(
-            load_audio(audio_sources[0], target_sample_rate=SAMPLE_RATE_HZ, mono=True)
-        ).reshape(1, -1)
-        if waveform.shape[1] < MIN_REFERENCE_SECONDS * SAMPLE_RATE_HZ:
-            raise ValueError(
-                f"{REQUEST_ERROR_PREFIX} reference audio is shorter than "
-                f"{MIN_REFERENCE_SECONDS:g} s"
-            )
-        else:
-            pass
-        peak = float(waveform.abs().amax())
-        if peak > 1.0:
-            waveform = waveform / peak
-        else:
-            pass
-        # Longer clips keep their first whole frames up to the limit.
-        waveform = waveform[:, : self.max_reference_frames * EXTERNAL_SAMPLES_PER_FRAME]
-        return self.reference_service.get_or_encode(waveform.contiguous())
+        return encode_clip(
+            reference,
+            config=self.config,
+            reference_service=self.reference_service,
+            max_frames=self.max_reference_frames,
+        )
 
     def __call__(self, payload: StagePayload) -> StagePayload:
         request = payload.request

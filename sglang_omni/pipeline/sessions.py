@@ -17,6 +17,7 @@ import msgpack
 from sglang_omni.admission import QueueFullError
 from sglang_omni.pipeline.replicas import assign_replica_bindings
 from sglang_omni.pipeline.session_delivery import DeliveryPacer
+from sglang_omni.pipeline.tentative_barge_in import TentativeBargeInPolicy
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.profiler.duplex_events import (
     emit_session_output_event,
@@ -24,15 +25,19 @@ from sglang_omni.profiler.duplex_events import (
     emit_session_unit_ready_event,
 )
 from sglang_omni.proto import OmniRequest, StreamMessage
+from sglang_omni.proto.avatar import params_without_avatar_image
 from sglang_omni.proto.session import (
     DEFAULT_MAX_OUTPUT_LEAD_MS,
     SESSION_METADATA_KEY,
+    TENTATIVE_BARGE_IN_METADATA_KEY,
     OutputChunk,
     SessionGraph,
     SessionIdentity,
     SessionLimits,
     SessionOperation,
     SessionOperationKind,
+    TentativeBargeInSources,
+    TentativeBargeInSourcesResolver,
     TimedChunk,
     wire_size,
 )
@@ -41,6 +46,9 @@ from sglang_omni.proto.streams import (
     MESSAGES,
     REPLY_RETIRED,
     RESUME_OUTPUT,
+    SPEECH_STARTED,
+    TENTATIVE_BARGE_IN_SPEECH_IDS,
+    TRANSCRIPT_FORMAT,
     TURN_DONE,
     TURN_EMPTY,
     TURN_INTERRUPTED,
@@ -171,7 +179,7 @@ class Session:
 
 @dataclass(kw_only=True)
 class NodeInbox:
-    """What one node of a graph has not taken yet: (source, chunk, client seq) in arrival order, the chunks each source's edge holds, and `wake`, set whenever either changes."""
+    """What one node of a graph has not taken yet: (source, chunk, client seq) in arrival order, the chunks each source's edge holds, and wake, set whenever either changes."""
 
     queued: deque[tuple[str, TimedChunk, int | None]] = field(default_factory=deque)
     counts: Counter[str] = field(default_factory=Counter)
@@ -182,14 +190,14 @@ class NodeInbox:
 class SessionGraphRuntime:
     """One open of a session graph: one node session per node, routed by format.
 
-    Client input goes to every node reading `input`; a node output goes to
+    Client input goes to every node reading input; a node output goes to
     the nodes reading that format from it and, when published, to the
-    client. Each node numbers its own input, so `client_sequences` maps a node's
+    client. Each node numbers its own input, so client_sequences maps a node's
     input seq back to the client seq it carries, and the client's input_done
     arrives once every input node has confirmed its copy. A node's inbox
     holds what its edges carry until its node session accepts it, each
     edge within its own bound. A node that publishes audio publishes
-    through its pacer in `pacers`.
+    through its pacer in pacers.
     """
 
     session_identity: SessionIdentity
@@ -208,9 +216,14 @@ class SessionGraphRuntime:
     # note (Junnan Li): Interrupted reply IDs remain fenced until the graph closes; late tools may outlive later replies.
     interrupted_turns: dict[str, set[int]] = field(default_factory=dict)
     active_reply_turn: int | None = None
+    active_reply_origin_group_id: int | None = None
     held_turn: int | None = None
     interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
     output_control_sink: OutputControlSink | None = None
+    reply_admission_queue: asyncio.Queue[TimedChunk] | None = None
+    reply_admission_task: asyncio.Task[None] | None = None
+    tentative_barge_in_policy: TentativeBargeInPolicy | None = None
+    tentative_barge_in_sources: TentativeBargeInSources | None = None
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
     pending_input_done: dict[int, int] = field(default_factory=dict)
     output_end_ms: float = 0.0
@@ -232,12 +245,24 @@ class SessionGraphRuntime:
     has_output_consumer: bool = False
     close_task: asyncio.Task[None] | None = None
 
+    @property
+    def reply_admission_target(self) -> str | None:
+        sources = self.tentative_barge_in_sources
+        return sources.reply_admission_target if sources is not None else None
+
 
 class CoordinatorSessions:
     """Coordinator-owned sessions over fixed stage routes and graphs of them."""
 
-    def __init__(self, max_output_lead_ms: float = DEFAULT_MAX_OUTPUT_LEAD_MS) -> None:
+    def __init__(
+        self,
+        max_output_lead_ms: float = DEFAULT_MAX_OUTPUT_LEAD_MS,
+        tentative_barge_in_sources_resolver: (
+            TentativeBargeInSourcesResolver | None
+        ) = None,
+    ) -> None:
         self.max_output_lead_ms = max_output_lead_ms
+        self.tentative_barge_in_sources_resolver = tentative_barge_in_sources_resolver
         self.is_sessions_stopping = False
         self.next_open_index = 1
         self.session_unavailable_stages: set[str] = set()
@@ -285,17 +310,20 @@ class CoordinatorSessions:
         graph: SessionGraphRuntime,
         node_name: str,
         output: OutputChunk,
-    ) -> None:
-        pass
+    ) -> OutputChunk | None:
+        return output
 
     def reject_session_metadata(self, request: object) -> None:
-        if (
-            isinstance(request, OmniRequest)
-            and SESSION_METADATA_KEY in request.metadata
+        if isinstance(request, OmniRequest) and (
+            SESSION_METADATA_KEY in request.metadata
+            or TENTATIVE_BARGE_IN_METADATA_KEY in request.metadata
         ):
-            raise ValueError(
-                f"request metadata key {SESSION_METADATA_KEY!r} is reserved"
+            key = (
+                SESSION_METADATA_KEY
+                if SESSION_METADATA_KEY in request.metadata
+                else TENTATIVE_BARGE_IN_METADATA_KEY
             )
+            raise ValueError(f"request metadata key {key!r} is reserved")
         else:
             pass
 
@@ -328,11 +356,13 @@ class CoordinatorSessions:
         stages: list[str] | None = None,
         limits: SessionLimits | None = None,
         session_id: str | None = None,
+        tentative_barge_in: bool = False,
     ) -> SessionIdentity:
         """Open an explicit route, or else the pipeline's declared Session, before accepting input.
 
         An open a full owner refuses while another session is closing is retried when that close finishes, until the operation timeout.
         """
+        self.reject_session_metadata(request)
         limits = limits or SessionLimits()
         loop = asyncio.get_running_loop()
         deadline_s = loop.time() + limits.operation_timeout_s
@@ -350,6 +380,7 @@ class CoordinatorSessions:
                         graph=self.session_graph,
                         limits=limits,
                         session_id=session_id,
+                        tentative_barge_in=tentative_barge_in,
                     )
                 elif self.session_route is not None:
                     return await self.open_route(
@@ -419,7 +450,12 @@ class CoordinatorSessions:
                     raise RuntimeError("session owners are shutting down")
                 else:
                     pass
-                session.request = replace(request, inputs=None)
+                # note (ratish): Every later operation is built from this request, and a node reads the avatar's picture only at its open.
+                session.request = replace(
+                    request,
+                    inputs=None,
+                    params=params_without_avatar_image(request.params),
+                )
                 # Note (Junnan Li): The read is sent before any append, so the owner attaches it before an output can be emitted.
                 request_id = await self.submit_session_operation(
                     session, "read", owner=session.stages[-1]
@@ -484,7 +520,7 @@ class CoordinatorSessions:
         """Accept input in global seq order, independently of output consumption.
 
         Rejected input keeps its seq for retry; accepted input must not be
-        resubmitted. A chunk that `continues` is a fragment of a graph node's
+        resubmitted. A chunk that continues is a fragment of a graph node's
         chunk over max_chunk_bytes, and the next input continues it.
         """
         graph = self.graphs.get(session_identity.id)
@@ -640,26 +676,40 @@ class CoordinatorSessions:
             RESUME_OUTPUT,
             REPLY_RETIRED,
         )
+        is_automatic_final = (
+            kind == "data"
+            and chunk.format == TRANSCRIPT_FORMAT
+            and chunk.payload["is_final"]
+            and TENTATIVE_BARGE_IN_SPEECH_IDS in chunk.payload
+        )
         should_observe = kind == "data" and (
             private_output
-            or event in (INTERRUPT, TURN_STARTED, TURN_EMPTY, TURN_INTERRUPTED)
+            or event
+            in (
+                INTERRUPT,
+                TURN_STARTED,
+                TURN_EMPTY,
+                TURN_INTERRUPTED,
+                SPEECH_STARTED,
+            )
             or chunk.format == MESSAGES
+            or is_automatic_final
         )
         if should_observe:
             association = self.graph_node_associations.get(session.session_identity)
             if association is not None:
                 graph_identity, node_name = association
                 graph = self.graphs.get(graph_identity.id)
-                if (
-                    graph is not None
-                    and graph.session_identity == graph_identity
-                    and graph.graph.reply_owner == node_name
-                ):
-                    self.observe_graph_output(graph, node_name, output)
+                if graph is not None and graph.session_identity == graph_identity:
+                    output = self.observe_graph_output(graph, node_name, output)
                 else:
                     pass
             else:
                 pass
+        else:
+            pass
+        if output is None:
+            return
         else:
             pass
         if private_output:
@@ -949,7 +999,8 @@ class CoordinatorSessions:
                     else {self.replica_topology.logical_name(session.stages[-1])}
                 ),
                 replica_bindings=session.bindings,
-                should_bypass_admission=operation in ("close", "read"),
+                should_bypass_admission=operation
+                in ("close", "read", "reply_admission"),
             )
         except BaseException:
             self.session_stream_handlers.pop(request_id, None)
@@ -958,9 +1009,14 @@ class CoordinatorSessions:
         return request_id
 
     async def finish_session_operation(
-        self, session: Session, operation: SessionOperationKind, request_id: str
+        self,
+        session: Session,
+        operation: SessionOperationKind,
+        request_id: str,
+        *,
+        deadline: float | None = None,
     ) -> None:
-        """Await the operation's completion within the operation timeout; a close and a read have none."""
+        """Await completion within the operation timeout or its shared deadline."""
 
         async def run() -> None:
             await self.completion_futures[request_id]
@@ -969,7 +1025,12 @@ class CoordinatorSessions:
             if operation in ("close", "read"):
                 await run()
             else:
-                await asyncio.wait_for(run(), session.limits.operation_timeout_s)
+                timeout_s = session.limits.operation_timeout_s
+                if deadline is not None:
+                    timeout_s = max(0, deadline - asyncio.get_running_loop().time())
+                else:
+                    pass
+                await asyncio.wait_for(run(), timeout_s)
         except asyncio.TimeoutError as exc:
             error = TimeoutError(f"session {operation} timed out")
             self.fail_session(session, error)

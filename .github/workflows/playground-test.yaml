@@ -38,3 +38,6 @@ jobs:
 
       - name: Test native realtime playback cadence and lifecycle
         run: node --test playground/realtime/frontend/orb/*.test.mjs
+
+      - name: Test SGLive client playback clock reset
+        run: python3 -m unittest -v examples/sglive/tests/test_client_playback_clock.py

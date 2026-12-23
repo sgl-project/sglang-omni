@@ -67,7 +67,7 @@ func Process(ctx context.Context, req ProcessRequest, client *http.Client) (Proc
 	var res ProcessResult
 	switch compose.Task(req.Task) {
 	case compose.Transcribe:
-		res, err = transcribe(ctx, backend, err, req)
+		res, err = transcribe(ctx, backend, err, req, false)
 	case compose.Translate:
 		res, err = translate(ctx, backend, req)
 	case compose.Rewrite:
@@ -258,8 +258,10 @@ func appendRules(out compose.Output, rules string) compose.Output {
 
 // transcribe cleans up the speech in parts, as internal/session's
 // cleanParts does: a part the model fails on stays as recognised. A
-// backend that could not be opened (openErr) keeps all of it so.
-func transcribe(ctx context.Context, backend chatter, openErr error, req ProcessRequest) (ProcessResult, error) {
+// backend that could not be opened (openErr) keeps all of it so. local
+// (the on-device 4B, runLocal) adds its own rules: English speech under
+// Chinese rules, growing parts, the term check and the restored case.
+func transcribe(ctx context.Context, backend chatter, openErr error, req ProcessRequest, local bool) (ProcessResult, error) {
 	text := strings.TrimSpace(req.Text)
 	if text == "" {
 		return ProcessResult{}, ErrNoText
@@ -283,15 +285,27 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		return ProcessResult{Text: formatTranscribe(expandSnippets(text, text, list), req.Feature), Degraded: true, Warning: openErr.Error(), WarningField: field}, nil
 	}
 	in := baseInput(req)
-	if isPredominantlyChinese(text) && compose.TemplateSet(in.MainLanguage) != compose.Chinese {
+	// The rules go in the speech's language: under the Chinese rules the local 4B wrote English speech in Chinese.
+	speech := ""
+	if chinese := compose.TemplateSet(in.MainLanguage) == compose.Chinese; isPredominantlyChinese(text) && !chinese {
+		speech = "zh"
+	} else if local && chinese && isLatinOnly(text) {
+		speech = "en"
+	}
+	if speech != "" {
 		if prev := strings.TrimSpace(in.MainLanguage); prev != "" {
 			in.OtherLanguages = append(append([]string(nil), in.OtherLanguages...), prev)
 		}
-		in.MainLanguage = "zh"
+		in.MainLanguage = speech
 	}
 	marked, said := snippet.Mark(text, list)
 	in.Task, in.Cleanup, in.Structure, in.Text, in.Snippets = compose.Transcribe, true, req.Feature.Structure, marked, len(said) > 0
-	parts, err := compose.BuildParts(in)
+	in.OnDevice = local
+	build := compose.BuildParts
+	if local {
+		build = compose.GrowingParts // the app asks again as a recording grows (LocalEngines.earlyParts)
+	}
+	parts, err := build(in)
 	if err != nil {
 		return ProcessResult{}, err
 	}
@@ -324,6 +338,15 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		if err == nil && resp.FinishReason == llm.FinishLength {
 			err = ErrTruncated
 		}
+		cleaned := ""
+		if err == nil {
+			res.PromptTokens += resp.Usage.PromptTokens
+			res.CompletionTokens += resp.Usage.CompletionTokens
+			cleaned = compose.CleanOutput(resp.Text, p.Text, p.Custom())
+			if local {
+				cleaned, err = keptTerms(p.Text, cleaned, req.Terms)
+			}
+		}
 		if err != nil {
 			if !res.Degraded {
 				res.Degraded = true
@@ -334,12 +357,14 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 					res.Warning = fmt.Sprintf("piece %d of %d kept as recognised: %v", i+1, len(parts), err)
 				}
 			}
-			answers = append(answers, p.Text) // marked: expandSnippets restores it
+			raw := p.Text // marked: expandSnippets restores it
+			if local {
+				raw = rawCase(raw, req.Terms, isPredominantlyChinese(text))
+			}
+			answers = append(answers, raw)
 			continue
 		}
-		res.PromptTokens += resp.Usage.PromptTokens
-		res.CompletionTokens += resp.Usage.CompletionTokens
-		answers = append(answers, compose.CleanOutput(resp.Text, p.Text, p.Custom()))
+		answers = append(answers, cleaned)
 	}
 	res.Text = formatTranscribe(expandSnippets(text, compose.JoinParts(parts, answers), list), req.Feature)
 	if strings.TrimSpace(res.Text) == "" {
@@ -489,6 +514,20 @@ func messages(out compose.Output) []llm.Message {
 		msgs = append(msgs, llm.Message{Role: llm.Role(m.Role), Content: m.Content})
 	}
 	return msgs
+}
+
+// isLatinOnly reports whether every letter of s is Latin (at least one).
+func isLatinOnly(s string) bool {
+	n := 0
+	for _, r := range s {
+		if unicode.IsLetter(r) {
+			if !unicode.Is(unicode.Latin, r) {
+				return false
+			}
+			n++
+		}
+	}
+	return n > 0
 }
 
 // isPredominantlyChinese reports whether dictated text is mainly Chinese (Han

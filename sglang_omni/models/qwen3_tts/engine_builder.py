@@ -314,6 +314,7 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
             defaults["cuda_graph_backend_prefill"] = CudaGraphBackend.FULL
         else:
             pass
+        self.apply_platform_attention_defaults(defaults)
         return defaults
 
     def customize_server_args(self, server_args: ServerArgs) -> None:

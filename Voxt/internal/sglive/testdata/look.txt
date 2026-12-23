@@ -1,0 +1,12 @@
+> {"pid":1,"type":"hello"}
+> {"text":"write Ada in the name box","type":"text"}
+< {"type": "user_text", "text": "write Ada in the name box", "partial": false}
+< {"type": "phase", "phase": "routing"}
+< {"type": "task", "text": "write Ada in the name box", "route": "look"}
+< {"type": "phase", "phase": "observing"}
+< {"type": "action_started", "action_id": 1, "step": 0, "action": {"action": "click", "x": 500, "y": 193, "element": "Full name"}, "px": [640.0, 154.4], "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"type": "action", "t": 1797993183.872094, "px": [640.0, 154.4], "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 211.38241699372884, "exec_ms": 4.758125010994263, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "click", "x": 500, "y": 193, "element": "Full name"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 1, "p50": 299.4, "p90": 299.4}, "action_interval_ms": null, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": {"n": 1, "p50": 16.8, "p90": 16.8}, "model_ms": {"n": 1, "p50": 211.4, "p90": 211.4}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 1, "p50": 0, "p90": 0}}}
+< {"type": "action_started", "action_id": 2, "step": 0, "action": {"action": "type", "text": "Ada"}, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"type": "action", "t": 1797993183.875447, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 2, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 0.24020898854359984, "exec_ms": 1.9838750013150275, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "type", "text": "Ada"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 1, "p50": 299.4, "p90": 299.4}, "action_interval_ms": {"n": 1, "p50": 3.4, "p90": 3.4}, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": {"n": 1, "p50": 16.8, "p90": 16.8}, "model_ms": {"n": 2, "p50": 105.8, "p90": 211.4}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 1, "p50": 0, "p90": 0}}}
+< {"type": "phase", "phase": "verifying"}
+< {"type": "done", "status": "completed", "answer": "The name is Ada."}

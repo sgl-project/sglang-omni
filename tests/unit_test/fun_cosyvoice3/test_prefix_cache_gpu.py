@@ -896,7 +896,10 @@ def test_prefix_graph_tiers_capture_over_one_set_of_input_buffers() -> None:
         hop_frames=2 * CHUNK,
         min_hop_frames=CHUNK,
         max_frames=1024,
+        extra_tier_frames=(12 * CHUNK, 6 * CHUNK, 10 * CHUNK, 10 * CHUNK),
     )
+    assert runner.tier_frames == [i * CHUNK for i in (*range(1, 9), 10, 12)]
+    assert runner.layouts[-1].row_slots == 4
     runner.capture()
     assert len({captured.layout.row_slots for captured in runner.captured}) > 1
     for field in (

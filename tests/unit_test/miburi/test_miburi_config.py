@@ -226,6 +226,7 @@ class ScriptedPipeline:
         *,
         limits: SessionLimits | None,
         session_id: str | None,
+        tentative_barge_in: bool = False,
     ) -> SessionIdentity:
         return SessionIdentity(session_id or "call")
 

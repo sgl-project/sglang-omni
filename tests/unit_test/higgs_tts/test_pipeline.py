@@ -2214,7 +2214,7 @@ def test_decode_batch_bit_exact_with_single_decode() -> None:
 def make_fake_encoder_codec(encode_calls: list):
     """Build a HiggsAudioCodec wrapping a FakeModel that logs encode calls.
 
-    Each item in the batch gets codes filled with ``int(batch[i,0,0]*100)``,
+    Each item in the batch gets codes filled with int(batch[i,0,0]*100),
     making outputs distinguishable by the waveform's first sample value.
     """
     from sglang_omni.models.higgs_tts.audio_codec import HiggsAudioCodec
@@ -2312,7 +2312,7 @@ def test_higgs_audio_codec_encode_batch_input_normalisation() -> None:
 
 
 def resolve_mem_fraction_flag(config, value):
-    """Apply the broadcast --mem-fraction-static the way `sgl-omni serve` does."""
+    """Apply the broadcast --mem-fraction-static the way sgl-omni serve does."""
     patches = patches_from_broadcast_flags(
         config,
         mem_fraction_static=value,

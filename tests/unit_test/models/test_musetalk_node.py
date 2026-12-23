@@ -10,8 +10,13 @@ import yaml
 from PIL import Image
 
 from sglang_omni.config.manager import ConfigManager
+from sglang_omni.config.runtime import resolve_stage_typed_kwargs
 from sglang_omni.config.schema import PipelineConfig, ServiceConfig
-from sglang_omni.models.musetalk.node import SPEECH_VIDEO_STAGE
+from sglang_omni.models.musetalk.node import (
+    SPEECH_VIDEO_STAGE,
+    SpeechVideoFactoryArgs,
+    speech_video_stage,
+)
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.proto.session import ControlEdge
@@ -56,6 +61,15 @@ SPEECH_VIDEO_FACTORY = {
     "chunk_ms": 200,
     "render_lead_ms": 130,
 }
+
+
+def test_idle_motion_is_opt_in() -> None:
+    stage = speech_video_stage()
+    assert resolve_stage_typed_kwargs(stage)["idle_mode"] == "hold"
+    stage.factory = SpeechVideoFactoryArgs(idle_mode="loop")
+    assert resolve_stage_typed_kwargs(stage)["idle_mode"] == "loop"
+    with pytest.raises(ValueError, match="idle_mode"):
+        SpeechVideoFactoryArgs(idle_mode="invalid")
 
 
 def profile_with_speech_video(tmp_path: Path, factory: dict) -> Path:
@@ -116,7 +130,9 @@ def test_the_musetalk_profile_is_the_inkling_profile_with_a_speech_video_node_on
 ):
     musetalk = yaml.safe_load(musetalk_profile.read_text())
     inkling = yaml.safe_load(audio_profile.read_text())
-    assert musetalk.pop("stages").keys() == {SPEECH_VIDEO_STAGE}
+    stages = musetalk.pop("stages")
+    stages.pop(SPEECH_VIDEO_STAGE)
+    assert stages == inkling.pop("stages", {})
     assert musetalk["session_nodes"].pop("speech_video") == SPEECH_VIDEO_NODE
     assert musetalk["session_publish"].pop("speech_video") == [JPEG_FRAME]
     assert musetalk.pop("model_path") == str(musetalk_profile.parent.relative_to(ROOT))
@@ -146,6 +162,8 @@ def test_the_one_gpu_musetalk_profile_is_the_two_gpu_profile_with_every_model_on
     }
     # note (wenyao): The speech models start before the chat model, so their fractions of the free memory buy the budgets they have on the two-GPU profile's second GPU.
     assert list(one_gpu_services) == ["asr", "tts", "chat"]
+    chat_env = one_gpu_services["chat"]["env"]
+    assert chat_env.pop("NVCC_APPEND_FLAGS") == "--split-compile=4"
     for name, one_gpu_service in one_gpu_services.items():
         assert one_gpu_service.pop("env") == {"CUDA_VISIBLE_DEVICES": "0"}
         two_gpu_services[name].pop("env")

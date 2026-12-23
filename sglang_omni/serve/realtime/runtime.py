@@ -8,9 +8,10 @@ import logging
 import math
 import time
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from sglang_omni.admission import (
     ContextExhaustedError,
@@ -79,6 +80,22 @@ MAX_FAILURE_MESSAGE_CHARS = 512
 MEDIA_TIME_TOLERANCE_MS = 1e-7
 
 
+@dataclass(kw_only=True)
+class PendingCallOutput:
+    before_unit_index: int
+    call_id: str
+    output: str
+    completion: asyncio.Future[None]
+
+    def finish(self, error: ProtocolError | None = None) -> None:
+        if self.completion.cancelled():
+            return
+        elif error is not None:
+            self.completion.set_exception(error)
+        else:
+            self.completion.set_result(None)
+
+
 class SessionRuntime:
     def __init__(
         self,
@@ -104,8 +121,12 @@ class SessionRuntime:
         self.consumed_samples = 0
         self.discarded_samples = 0
         self.padding_samples = 0
+        # Note (Junnan Li): One sample of every input channel; the session's sample counts and units are in these.
+        self.bytes_per_sample = PCM16_BYTES_PER_SAMPLE
+        self.unit_bytes = capabilities.native_unit_bytes
         self.pending_pcm = bytearray()
         self.pending_commits = 0
+        self.pending_call_outputs: deque[PendingCallOutput] = deque()
         self.pending_frames: dict[int, list[tuple[float, bytes]]] = {}
         self.ready_observations: dict[int, SessionUnitReadyObservation] | None = None
         self.next_unit_index = 0
@@ -136,12 +157,12 @@ class SessionRuntime:
 
     @property
     def pending_samples(self) -> int:
-        return len(self.pending_pcm) // PCM16_BYTES_PER_SAMPLE
+        return len(self.pending_pcm) // self.bytes_per_sample
 
     @property
     def uncut_unit_bytes(self) -> int:
         """Bytes from the start of the next unit to cut, including its audio already handed to the adapter."""
-        return self.open_unit_samples * PCM16_BYTES_PER_SAMPLE + len(self.pending_pcm)
+        return self.open_unit_samples * self.bytes_per_sample + len(self.pending_pcm)
 
     def mark_ready_units(
         self, first_ready_unit_index: int, ready_unit_count: int
@@ -254,11 +275,17 @@ class SessionRuntime:
                 raise ProtocolError("invalid_state", "session is closing")
             else:
                 pass
-            candidate, granted = self.negotiation.negotiate(
-                self.config, self.state, patch
+            # note (ratish): The check decodes an avatar picture of up to 50 megapixels, which on the event loop would hold every Session of the server.
+            candidate, granted = await asyncio.to_thread(
+                self.negotiation.negotiate, self.config, self.state, patch
             )
             is_opening = self.state == "CREATED"
             if is_opening:
+                input_channels = candidate["audio"]["input"]["format"].get(
+                    "channels", 1
+                )
+                self.bytes_per_sample = PCM16_BYTES_PER_SAMPLE * input_channels
+                self.unit_bytes = self.capabilities.native_unit_bytes * input_channels
                 adapter = self.adapter_factory()
                 adapter.set_limits(self.limits)
                 self.is_admitting = True
@@ -286,7 +313,7 @@ class SessionRuntime:
                 self.pump_task = asyncio.create_task(self.pump())
             else:
                 assert self.adapter is not None
-                await self.adapter.update(candidate)
+                await self.adapter.update_at_input(candidate, self.accepted_samples)
                 self.mark_activity()
             self.config, self.granted = candidate, granted
             public_config = {
@@ -297,6 +324,14 @@ class SessionRuntime:
                     if key not in ("reference_audio", "tts_reference_audio")
                 },
             }
+            if "avatar" in public_config["sglang"]:
+                public_config["sglang"]["avatar"] = {
+                    key: value
+                    for key, value in public_config["sglang"]["avatar"].items()
+                    if key != "image"
+                }
+            else:
+                pass
             self.notify(
                 Updated(
                     self.session_id,
@@ -367,7 +402,7 @@ class SessionRuntime:
                 raise ProtocolError("invalid_state", "audio input has ended")
             elif sequence != self.next_append_sequence:
                 raise ProtocolError("invalid_state", "audio seq must be contiguous")
-            elif not pcm or len(pcm) % PCM16_BYTES_PER_SAMPLE:
+            elif not pcm or len(pcm) % self.bytes_per_sample:
                 raise ProtocolError(
                     "invalid_request", "audio must contain whole PCM16 samples"
                 )
@@ -381,7 +416,7 @@ class SessionRuntime:
                     "invalid_state", "input media time must be sample-contiguous"
                 )
             elif (
-                buffered_samples * PCM16_BYTES_PER_SAMPLE + len(pcm)
+                buffered_samples * self.bytes_per_sample + len(pcm)
                 > self.limits.max_input_bytes
             ):
                 raise ProtocolError(
@@ -391,15 +426,15 @@ class SessionRuntime:
                 pass
             frame_samples = self.capabilities.native_input_frame_samples
             if frame_samples is not None:
-                ready_bytes = frame_samples * PCM16_BYTES_PER_SAMPLE
+                ready_bytes = frame_samples * self.bytes_per_sample
                 next_ready_index = self.next_frame_sequence
                 pending_bytes_before = len(self.pending_pcm)
             else:
-                ready_bytes = self.capabilities.native_unit_bytes
+                ready_bytes = self.unit_bytes
                 next_ready_index = self.next_unit_index
                 pending_bytes_before = self.uncut_unit_bytes
             self.pending_pcm.extend(pcm)
-            self.accepted_samples += len(pcm) // PCM16_BYTES_PER_SAMPLE
+            self.accepted_samples += len(pcm) // self.bytes_per_sample
             self.next_append_sequence += 1
             pending_unit_count_before = pending_bytes_before // ready_bytes
             newly_ready_unit_count = (
@@ -432,9 +467,7 @@ class SessionRuntime:
                 (t_ms - pending_start_ms) / self.capabilities.native_unit_ms
             )
             unit_index = self.next_unit_index + pending_unit_offset
-            pending_units = math.ceil(
-                self.uncut_unit_bytes / self.capabilities.native_unit_bytes
-            )
+            pending_units = math.ceil(self.uncut_unit_bytes / self.unit_bytes)
             if "image" not in self.capabilities.input_modalities:
                 raise ProtocolError("not_supported", "image input is not granted")
             elif self.is_input_ended:
@@ -486,6 +519,8 @@ class SessionRuntime:
                     )
             else:
                 pass
+            for pending_output in self.pending_call_outputs:
+                pending_output.before_unit_index = self.next_unit_index
             self.ready_observations = None
             self.discarded_samples += cleared_samples
             self.notify(
@@ -514,8 +549,23 @@ class SessionRuntime:
         async with self.command_lock:
             self.require_open()
             assert self.adapter is not None
-            await self.adapter.answer_call(call_id, output)
-            self.mark_activity()
+            if not self.capabilities.ordered_tool_inputs:
+                await self.adapter.answer_call(call_id, output)
+                self.mark_activity()
+                return
+            elif self.is_input_ended:
+                raise ProtocolError("invalid_state", "audio input has ended")
+            else:
+                queued_units = len(self.pending_pcm) // self.unit_bytes
+                pending_output = PendingCallOutput(
+                    before_unit_index=self.next_unit_index + queued_units,
+                    call_id=call_id,
+                    output=output,
+                    completion=asyncio.get_running_loop().create_future(),
+                )
+                self.pending_call_outputs.append(pending_output)
+                self.input_ready.set()
+        await pending_output.completion
 
     async def commit(self) -> None:
         """End the user's turn where the client says it ends, after the audio appended before it."""
@@ -538,7 +588,7 @@ class SessionRuntime:
             if self.is_input_ended:
                 raise ProtocolError("invalid_state", "audio input already ended")
             elif self.capabilities.tail_policy == "reject" and (
-                self.uncut_unit_bytes % self.capabilities.native_unit_bytes
+                self.uncut_unit_bytes % self.unit_bytes
             ):
                 raise ProtocolError(
                     "invalid_state", "partial native unit; append more audio before EOS"
@@ -556,13 +606,16 @@ class SessionRuntime:
             else:
                 next_ready_index = self.next_unit_index
                 pending_unit_count, partial_bytes = divmod(
-                    self.uncut_unit_bytes, self.capabilities.native_unit_bytes
+                    self.uncut_unit_bytes, self.unit_bytes
                 )
                 has_partial_unit = bool(partial_bytes)
             if has_partial_unit:
+                self.mark_ready_units(
+                    next_ready_index + pending_unit_count,
+                    2 if self.capabilities.separate_audio_eos else 1,
+                )
+            elif not pending_unit_count or self.capabilities.separate_audio_eos:
                 self.mark_ready_units(next_ready_index + pending_unit_count, 1)
-            elif not pending_unit_count:
-                self.mark_ready_units(next_ready_index, 1)
             else:
                 pass
             self.end_event_id = event_id
@@ -581,16 +634,21 @@ class SessionRuntime:
 
         A session forwarding partial units cuts the pending audio up to the end of its unit; any other session cuts whole units.
         """
-        unit_bytes = self.capabilities.native_unit_bytes
+        unit_bytes = self.unit_bytes
         unit_pcm_bytes = min(
-            unit_bytes - self.open_unit_samples * PCM16_BYTES_PER_SAMPLE,
+            unit_bytes - self.open_unit_samples * self.bytes_per_sample,
             len(self.pending_pcm),
         )
         start_sample = self.accepted_samples - self.pending_samples
         pcm = bytes(self.pending_pcm[:unit_pcm_bytes])
         del self.pending_pcm[:unit_pcm_bytes]
-        real_samples = len(pcm) // PCM16_BYTES_PER_SAMPLE
-        is_eos = self.is_input_ended and not self.pending_pcm
+        real_samples = len(pcm) // self.bytes_per_sample
+        is_eos = (
+            self.is_input_ended
+            and not self.pending_pcm
+            and not self.pending_call_outputs
+            and not (self.capabilities.separate_audio_eos and real_samples > 0)
+        )
         if self.open_unit_samples:
             unit_start_sample = self.open_unit_start_sample
         else:
@@ -598,7 +656,7 @@ class SessionRuntime:
         unit_samples = self.open_unit_samples + real_samples
         ends_unit = (
             not self.forwards_partial_units
-            or unit_samples * PCM16_BYTES_PER_SAMPLE == unit_bytes
+            or unit_samples * self.bytes_per_sample == unit_bytes
             or is_eos
             or bool(self.pending_commits and not self.pending_pcm)
         )
@@ -608,7 +666,7 @@ class SessionRuntime:
             and self.capabilities.tail_policy == "pad"
         ):
             padding_bytes = unit_bytes - unit_pcm_bytes
-            self.padding_samples += padding_bytes // PCM16_BYTES_PER_SAMPLE
+            self.padding_samples += padding_bytes // self.bytes_per_sample
             pcm += b"\0" * padding_bytes
         else:
             pass
@@ -636,7 +694,9 @@ class SessionRuntime:
             ),
             ready_observation=ready_observation,
         )
-        if ends_unit:
+        if self.capabilities.separate_audio_eos and is_eos:
+            receipt = None
+        elif ends_unit:
             self.next_unit_index += 1
             self.open_unit_samples = 0
             receipt = replace(
@@ -652,7 +712,7 @@ class SessionRuntime:
         """Dispatch whole model frames and acknowledge one enclosing wire unit."""
         real_samples = min(frame_samples, self.pending_samples)
         start_sample = self.accepted_samples - self.pending_samples
-        frame_bytes = real_samples * PCM16_BYTES_PER_SAMPLE
+        frame_bytes = real_samples * self.bytes_per_sample
         pcm = bytes(self.pending_pcm[:frame_bytes])
         del self.pending_pcm[:frame_bytes]
         if self.open_unit_samples == 0:
@@ -666,12 +726,12 @@ class SessionRuntime:
             padding_samples = frame_samples - real_samples
             self.open_unit_padding_samples += padding_samples
             self.padding_samples += padding_samples
-            pcm += bytes(padding_samples * PCM16_BYTES_PER_SAMPLE)
+            pcm += bytes(padding_samples * self.bytes_per_sample)
         else:
             pass
         has_full_unit = (
             self.open_unit_samples + self.open_unit_padding_samples
-        ) * PCM16_BYTES_PER_SAMPLE == self.capabilities.native_unit_bytes
+        ) * self.bytes_per_sample == self.unit_bytes
         is_eos = has_input_ended and (
             has_full_unit or not needs_padding or self.open_unit_samples == 0
         )
@@ -708,17 +768,30 @@ class SessionRuntime:
         assert self.adapter is not None
         frame_samples = self.capabilities.native_input_frame_samples
         ready_bytes = (
-            frame_samples * PCM16_BYTES_PER_SAMPLE
+            frame_samples * self.bytes_per_sample
             if frame_samples is not None
-            else self.capabilities.native_unit_bytes
+            else self.unit_bytes
         )
         try:
             while self.state == "OPEN":
                 await self.input_ready.wait()
                 async with self.command_lock:
                     self.input_ready.clear()
+                    pending_output = None
+                    while (
+                        self.pending_call_outputs
+                        and self.pending_call_outputs[0].completion.cancelled()
+                    ):
+                        self.pending_call_outputs.popleft()
                     if self.state != "OPEN":
                         return
+                    elif (
+                        self.pending_call_outputs
+                        and self.pending_call_outputs[0].before_unit_index
+                        == self.next_unit_index
+                    ):
+                        pending_output = self.pending_call_outputs[0]
+                        unit = None
                     elif (
                         not self.is_input_ended
                         and not self.pending_commits
@@ -743,7 +816,19 @@ class SessionRuntime:
                     self.is_unit_in_flight = True
                 if unit is None:
                     try:
-                        await self.adapter.commit()
+                        if pending_output is None:
+                            await self.adapter.commit()
+                        else:
+                            self.processing_unit.set(None)
+                            try:
+                                await self.adapter.answer_call(
+                                    pending_output.call_id, pending_output.output
+                                )
+                            except ProtocolError as exc:
+                                pending_output.finish(exc)
+                            else:
+                                pending_output.finish()
+                            self.pending_call_outputs.popleft()
                     finally:
                         self.is_unit_in_flight = False
                     self.mark_activity()
@@ -793,18 +878,10 @@ class SessionRuntime:
                     pass
                 self.consumed_samples += consumed_samples
                 self.discarded_samples += discarded_samples
-                if self.close_task is not None:
-                    pass
-                elif receipt is not None:
+                receipt = receipt or self.cleared_unit_receipt
+                if self.close_task is None and receipt is not None:
                     self.output_buffer.enqueue(
                         Envelope(event=UnitCompleted(receipt.unit_id), unit=receipt)
-                    )
-                elif self.cleared_unit_receipt is not None:
-                    self.output_buffer.enqueue(
-                        Envelope(
-                            event=UnitCompleted(self.cleared_unit_receipt.unit_id),
-                            unit=self.cleared_unit_receipt,
-                        )
                     )
                 else:
                     pass
@@ -860,6 +937,11 @@ class SessionRuntime:
                 exc_info=code == CLOSE_REASON_INTERNAL,
             )
             self.fail(str(exc), code)
+        finally:
+            while self.pending_call_outputs:
+                self.pending_call_outputs.popleft().finish(
+                    ProtocolError("invalid_state", "session is closing")
+                )
 
     async def watch_activity(self) -> None:
         # note (Haiyang Luo): OPEN has no wake-up event; cap waits at the idle timeout.

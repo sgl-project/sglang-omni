@@ -44,7 +44,6 @@
 package compose
 
 import (
-	"embed"
 	"errors"
 	"fmt"
 	"maps"
@@ -100,6 +99,9 @@ type Input struct {
 	// Transcribe).
 	Cleanup   bool
 	Structure bool
+	// OnDevice: the clean-up model runs on the phone. It keeps the shorter rules it was measured with; the shared
+	// ones, written for remote models, made the 4B's answers fail the meaning guard more than twice as often.
+	OnDevice bool
 	// TaskPrompt is the user's addition to the task's rules
 	// (settings.Feature.Prompt); "" for none.
 	TaskPrompt string
@@ -221,17 +223,6 @@ func (o Output) Profile() string {
 	return task + ":" + strings.Join(caps, "+")
 }
 
-//go:embed templates
-var templates embed.FS
-
-func template(set, name string) string {
-	b, err := templates.ReadFile("templates/" + set + "/" + name + ".txt")
-	if err != nil {
-		panic(fmt.Sprintf("compose: no template %s/%s", set, name))
-	}
-	return strings.TrimRight(string(b), "\n")
-}
-
 // TemplateSet is the set of rules for a main language: Chinese for
 // Chinese and Cantonese, English for every other language.
 func TemplateSet(mainLanguage string) string {
@@ -302,7 +293,7 @@ func Build(in Input) (Output, error) {
 	render := func(name string, extra map[string]string) string {
 		x := maps.Clone(flags)
 		maps.Copy(x, extra)
-		return Render(template(set, name), vars, x)
+		return Render(in.template(set, name), vars, x)
 	}
 
 	if full := strings.TrimSpace(in.TaskPrompt); full != "" {

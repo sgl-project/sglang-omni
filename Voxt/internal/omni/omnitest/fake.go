@@ -107,6 +107,10 @@ type Opts struct {
 	LiveMarkup bool
 	// note (chenye): GateURL holds fake requests until a test releases them.
 	GateURL string
+	// ExitDelay, in ModeCrashFinal, errors the Final to the client and
+	// then waits this long before the process exits, so the in-use
+	// crash's idle-before-unloaded event order happens every run.
+	ExitDelay time.Duration
 }
 
 // Env is the environment that makes a test binary a fake with o.
@@ -133,6 +137,7 @@ func Env(o Opts) []string {
 	v.Set("livesegdelay", o.LiveSegDelay.String())
 	v.Set("livestall", strconv.FormatBool(o.LiveStall))
 	v.Set("gate", o.GateURL)
+	v.Set("exitdelay", o.ExitDelay.String())
 	return []string{EnvFake + "=" + v.Encode()}
 }
 
@@ -147,6 +152,7 @@ func opts() Opts {
 	o.FailFrom, _ = strconv.Atoi(v.Get("failfrom"))
 	o.FailAt, _ = strconv.Atoi(v.Get("failat"))
 	o.GateURL = v.Get("gate")
+	o.ExitDelay, _ = time.ParseDuration(v.Get("exitdelay"))
 	o.Older, _ = strconv.ParseBool(v.Get("older"))
 	o.NoDraft, _ = strconv.ParseBool(v.Get("nodraft"))
 	o.Segments, _ = strconv.ParseBool(v.Get("segments"))

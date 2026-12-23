@@ -1,0 +1,224 @@
+import AVFoundation
+import Darwin
+import Foundation
+
+let sampleRate: Double = 16_000
+let frameBytes = 2_048 * MemoryLayout<Int16>.size
+let tapFrames: AVAudioFrameCount = 1_024
+let maximumQueuedBuffers = 8
+let startupTimeoutSeconds: Double = 4
+
+func report(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+}
+
+final class NativeMicrophone {
+    private let engine = AVAudioEngine()
+    private let queue = DispatchQueue(label: "sglive.microphone", qos: .userInitiated)
+    private let slots = DispatchSemaphore(value: maximumQueuedBuffers)
+    private let stateLock = NSLock()
+    private var stopped = false
+    private var installedTap = false
+    private var receivedAudio = false
+    private var announcedReady = false
+    private var converter: AVAudioConverter?
+    private var outputFormat: AVAudioFormat?
+    private var pending = Data()
+    private var configurationObserver: NSObjectProtocol?
+
+    func start() {
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            finish("ERROR microphone has no usable input format", code: 3)
+            return
+        }
+        guard let output = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: true
+        ), let converter = AVAudioConverter(from: format, to: output) else {
+            finish("ERROR microphone format cannot be converted", code: 3)
+            return
+        }
+        converter.downmix = true
+        converter.sampleRateConverterQuality = AVAudioQuality.medium.rawValue
+        self.converter = converter
+        outputFormat = output
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            self?.finish("ERROR microphone configuration changed; start listening again", code: 3)
+        }
+        input.installTap(onBus: 0, bufferSize: tapFrames, format: format) { [weak self] buffer, _ in
+            self?.receive(buffer)
+        }
+        installedTap = true
+        do {
+            engine.prepare()
+            try engine.start()
+        } catch {
+            finish("ERROR microphone could not start: \(error.localizedDescription)", code: 3)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + startupTimeoutSeconds) { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let missingAudio = !self.receivedAudio && !self.stopped
+            self.stateLock.unlock()
+            if missingAudio {
+                self.finish("ERROR microphone started without delivering audio", code: 3)
+            }
+        }
+    }
+
+    private func receive(_ buffer: AVAudioPCMBuffer) {
+        stateLock.lock()
+        let active = !stopped
+        stateLock.unlock()
+        guard active, buffer.frameLength > 0 else { return }
+        guard slots.wait(timeout: .now()) == .success else {
+            DispatchQueue.main.async { [weak self] in
+                self?.finish("ERROR microphone consumer is not keeping up", code: 3)
+            }
+            return
+        }
+        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else {
+            slots.signal()
+            DispatchQueue.main.async { [weak self] in
+                self?.finish("ERROR microphone buffer allocation failed", code: 3)
+            }
+            return
+        }
+        copy.frameLength = buffer.frameLength
+        let source = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
+        let destination = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+        for index in source.indices {
+            guard let sourceBytes = source[index].mData,
+                  let destinationBytes = destination[index].mData else {
+                slots.signal()
+                DispatchQueue.main.async { [weak self] in
+                    self?.finish("ERROR microphone supplied an empty buffer", code: 3)
+                }
+                return
+            }
+            memcpy(destinationBytes, sourceBytes, Int(source[index].mDataByteSize))
+        }
+        queue.async { [weak self] in
+            guard let self else { return }
+            defer { self.slots.signal() }
+            self.convert(copy)
+        }
+    }
+
+    private func convert(_ buffer: AVAudioPCMBuffer) {
+        stateLock.lock()
+        let active = !stopped
+        stateLock.unlock()
+        guard active, let converter, let outputFormat else { return }
+        let capacity = AVAudioFrameCount(
+            ceil(Double(buffer.frameLength) * sampleRate / buffer.format.sampleRate) + 256
+        )
+        guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
+            DispatchQueue.main.async { [weak self] in
+                self?.finish("ERROR microphone conversion buffer allocation failed", code: 3)
+            }
+            return
+        }
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, inputStatus in
+            if supplied {
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            inputStatus.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, error == nil else {
+            DispatchQueue.main.async { [weak self] in
+                self?.finish("ERROR microphone audio conversion failed", code: 3)
+            }
+            return
+        }
+        guard output.frameLength > 0, let samples = output.int16ChannelData?[0] else { return }
+        stateLock.lock()
+        receivedAudio = true
+        stateLock.unlock()
+        if !announcedReady {
+            announcedReady = true
+            report("READY")
+        }
+        // macOS uses little-endian PCM; fixed frames preserve the gateway's voice timing.
+        pending.append(UnsafeRawPointer(samples).assumingMemoryBound(to: UInt8.self), count: Int(output.frameLength) * MemoryLayout<Int16>.size)
+        do {
+            while pending.count >= frameBytes {
+                try FileHandle.standardOutput.write(contentsOf: pending.prefix(frameBytes))
+                pending.removeFirst(frameBytes)
+            }
+        } catch {
+            DispatchQueue.main.async { [weak self] in
+                self?.finish("ERROR microphone output closed", code: 3)
+            }
+        }
+    }
+
+    func finish(_ message: String? = nil, code: Int32 = 0) {
+        stateLock.lock()
+        let alreadyStopped = stopped
+        stopped = true
+        stateLock.unlock()
+        guard !alreadyStopped else { return }
+        engine.stop()
+        if installedTap {
+            engine.inputNode.removeTap(onBus: 0)
+            installedTap = false
+        }
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+        }
+        if let message {
+            report(message.replacingOccurrences(of: "\n", with: " "))
+        }
+        exit(code)
+    }
+}
+
+let microphone = NativeMicrophone()
+signal(SIGPIPE, SIG_IGN)
+signal(SIGTERM, SIG_IGN)
+signal(SIGINT, SIG_IGN)
+let signals = [SIGTERM, SIGINT].map { number -> DispatchSourceSignal in
+    let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+    source.setEventHandler { microphone.finish() }
+    source.resume()
+    return source
+}
+
+guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") is String else {
+    report("ERROR microphone helper has no usage description")
+    exit(2)
+}
+
+switch AVCaptureDevice.authorizationStatus(for: .audio) {
+case .authorized:
+    microphone.start()
+case .notDetermined:
+    AVCaptureDevice.requestAccess(for: .audio) { allowed in
+        DispatchQueue.main.async {
+            if allowed {
+                microphone.start()
+            } else {
+                microphone.finish("ERROR microphone permission denied", code: 2)
+            }
+        }
+    }
+case .denied, .restricted:
+    microphone.finish("ERROR microphone permission denied; enable it in System Settings", code: 2)
+@unknown default:
+    microphone.finish("ERROR microphone permission unavailable", code: 2)
+}
+
+dispatchMain()

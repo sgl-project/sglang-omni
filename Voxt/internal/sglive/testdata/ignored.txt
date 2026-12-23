@@ -1,0 +1,5 @@
+> {"pid":1,"type":"hello"}
+> {"text":"what is the weather like","type":"text"}
+< {"type": "user_text", "text": "what is the weather like", "partial": false}
+< {"type": "phase", "phase": "routing"}
+< {"type": "ignored", "text": "what is the weather like"}

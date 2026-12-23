@@ -173,14 +173,14 @@ Zonos2 clones from each prompt (`--ref-format references`). Run the seed-tts-eva
 benchmark against a running server:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
-  --model Zyphra/zonos2 --port 8000 \
+python -m benchmarks run tts/seedtts-en \
+  --model Zyphra/zonos2 \
   --ref-format references \
-  --output-dir results/zonos2_en --lang en --max-concurrency 16
+  --output-dir results/zonos2_en --concurrency 16
+python -m benchmarks score results/zonos2_en --metrics wer
 ```
 
-Use `--lang zh` for the Chinese split. See `benchmarks/README.md` for the full workflow.
+Use `tts/seedtts-zh` for the Chinese split. See `benchmarks/README.md` for the full workflow.
 
 ## Benchmark Results
 
@@ -217,7 +217,7 @@ disables the adaptive producer boundary and uses the steady 32-row message size 
 Set `stream_emit_chunk_frames=1` for per-frame streaming. The 2-GPU `multi_gpu` pipeline
 (codec + speaker encoder on `cuda:1`) stacks on top for the best measured streaming RTF (~0.69).
 
-> ZH (`--lang zh`, full 2020) — Qwen3-ASR corpus CER 1.8–3.0% (median 0%; the corpus reflects a
+> ZH (`tts/seedtts-zh`, full 2020) — Qwen3-ASR corpus CER 1.8–3.0% (median 0%; the corpus reflects a
 > 9–16/2020 catastrophic-sample tail, not config differences — excluding those, ~1.4–1.7%).
 > Non-streaming RTF ~0.62–0.64, streaming ~0.65–0.72; coalescing is audio-neutral after the
 > `on_stream_done` tail fix.

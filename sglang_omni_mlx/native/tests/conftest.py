@@ -70,6 +70,37 @@ def ming_speech_server(
 
 
 @pytest.fixture(scope="module")
+def media_directory(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Where gpt_sovits_server may read reference audio files from."""
+    directory = tmp_path_factory.mktemp("gpt-sovits").resolve() / "media"
+    directory.mkdir()
+    return directory
+
+
+@pytest.fixture(scope="module")
+def gpt_sovits_server(
+    stub_server_binary: Path, model_directory: Path, media_directory: Path
+) -> Iterator[SupervisedServer]:
+    server = SupervisedServer(
+        stub_server_binary,
+        "stub_gpt_sovits",
+        model_directory,
+        ("--allowed-local-media-path", str(media_directory)),
+    )
+    yield server
+    server.stop()
+
+
+@pytest.fixture(scope="module")
+def gpt_sovits_v5_server(
+    stub_server_binary: Path, model_directory: Path
+) -> Iterator[SupervisedServer]:
+    server = SupervisedServer(stub_server_binary, "stub_gpt_sovits_v5", model_directory)
+    yield server
+    server.stop()
+
+
+@pytest.fixture(scope="module")
 def chat_server(
     stub_server_binary: Path, model_directory: Path
 ) -> Iterator[SupervisedServer]:

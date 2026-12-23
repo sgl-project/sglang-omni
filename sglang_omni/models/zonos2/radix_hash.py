@@ -22,7 +22,7 @@ _BASE = 1000000007
 
 
 def poly_row_hash(rows: torch.Tensor) -> torch.Tensor:
-    """Order-sensitive polynomial hash of each ``[B, C]`` int row -> ``[B]`` int64."""
+    """Order-sensitive polynomial hash of each [B, C] int row -> [B] int64."""
     work = rows.to(torch.int64)
     acc = torch.zeros(work.shape[0], dtype=torch.int64, device=work.device)
     for c in range(work.shape[1]):

@@ -100,7 +100,15 @@ python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090
 
 Once the terminal prints `Running on`, open <http://localhost:8090> and click **Start talking**. If the server is remote, first run `ssh -N -L 8090:127.0.0.1:8090 USER@SERVER` on your own machine; open the page through `localhost`, or the browser will not grant microphone access.
 
-The playground draws the `jpeg_frame` stream in place of the orb. While the agent is silent the portrait holds its idle picture; when a reply starts, the page holds the reply's audio until its first frame is due, so voice and mouth start together. Speak over a reply to interrupt it: the audio stops, the reply's frames the page has not shown are dropped, and the frames rendered past the cut close the mouth.
+The playground displays the `jpeg_frame` stream in place of the orb. It briefly buffers each reply's audio to keep it in sync with the avatar's lips. If you interrupt, the playground stops the audio and discards the remaining frames of the reply. The avatar's mouth closes.
+
+### Animate the avatar while listening
+
+By default, the avatar stays still between replies (`idle_mode: hold`). To show natural movements such as blinks and head turns, prepare the avatar from a short video of someone listening with their mouth closed. Add `--speech_video.factory.idle_mode loop` to the `sgl-omni serve` command. If you prepare the avatar from a single image, it stays still between replies in either mode.
+
+In loop mode, the video plays forward and backward at 25 fps as the server receives microphone audio. Each session has its own playback position. When the agent replies, MuseTalk continues from the current pose and fades in the lip movements over the first three frames.
+
+The stage encodes the video frames as JPEGs once at startup and shares them across sessions. Loop mode uses additional host memory and network bandwidth, but idle playback requires no model inference.
 
 ## Stage options
 
@@ -110,9 +118,10 @@ Set these under `stages.speech_video` in `launch.yaml`, or on the command line a
 |---|---|---|---|
 | `avatar_dir` | required | none | The prepared avatar directory. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `idle_mode` | `hold` | `hold` | `hold` keeps the last frame on screen. `loop` plays the prepared video between replies. |
 | `chunk_ms` | `200` | `200` | Audio per render call; a whole number of 40 ms frames. |
 | `render_lead_ms` | `chunk_ms` | `80` | How far past the current frame a reply starts, which gives its first chunk time to render. |
-| `tail_ms` | `0` | `200` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
+| `tail_ms` | `0` | `200` | How long to keep rendering after a reply so the mouth closes before idle playback resumes. |
 | `width`, `height` | `512`, `512` | `512`, `512` | Output frame size; the avatar scaled to `width` must be `height` high. |
 | `max_open_sessions` | `1` | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
 | `gpu` | `0` | `0`, or `1` in the two-GPU profile | GPU of the stage process. |
@@ -127,7 +136,7 @@ These are pre-GPU-aware H100 measurements, not current startup expectations. In 
 
 ### Serving performance on H100
 
-Measured on 2× H100 in one job that started each profile twice on fresh services, in the order two-GPU, one-GPU, one-GPU, two-GPU, with one Session of eight turns at a time. The one-GPU profile left GPU 1 idle. Reply times count from the end of the user's speech, over 32 turns per profile, and include the 800 ms of silence the benchmark client set for the server's voice activity detection. Frame times leave out the replies that the stage queued behind the previous reply's frames. The benchmark client causes that queueing, because it sends no audio while it waits for a reply. Render times cover every chunk the stage rendered:
+Measured on 2× H100, before the profiles set `pause_duration_ms` to 300, in one job that started each profile twice on fresh services, in the order two-GPU, one-GPU, one-GPU, two-GPU, with one Session of eight turns at a time. The one-GPU profile left GPU 1 idle. Reply times count from the end of the user's speech, over 32 turns per profile, and include the 800 ms of silence the benchmark client set for the server's voice activity detection. Frame times leave out the replies that the stage queued behind the previous reply's frames. The benchmark client causes that queueing, because it sends no audio while it waits for a reply. Render times cover every chunk the stage rendered:
 
 | Metric | One-GPU profile | Two-GPU profile |
 |---|---|---|
@@ -136,7 +145,7 @@ Measured on 2× H100 in one job that started each profile twice on fresh service
 | Render time of a reply's first 200 ms chunk (5 frames) | p50 57.6 ms, p95 73.8 ms, max 78.6 ms, 84 chunks | p50 56.4 ms, p95 65.8 ms, max 69.4 ms, 82 chunks |
 | Render time of a later 200 ms chunk | p50 45.1 ms, p95 60.5 ms, max 87.4 ms, 1384 chunks | p50 43.0 ms, p95 58.4 ms, max 67.3 ms, 1429 chunks |
 
-At p50, the profiles differed by 8 ms in first audio and by 22.5 ms in the first frame's lag, less than the 37 ms and 27 ms between the two starts of the one-GPU profile. On the shared GPU the slowest renders were slower. Six of the 84 first chunks took more than 70 ms, against none of the 82 on the two-GPU profile, and the slowest, at 78.6 ms, stayed under the 80 ms `render_lead_ms`.
+In a later run that alternated the two settings, the pause brought the two-GPU profile's first audio from p50 1065 to 924 ms ({ref}`Full-Duplex Guide <inkling-2-mini-the-default-chat-model>`). At p50, the profiles differed by 8 ms in first audio and by 22.5 ms in the first frame's lag, less than the 37 ms and 27 ms between the two starts of the one-GPU profile. On the shared GPU the slowest renders were slower. Six of the 84 first chunks took more than 70 ms, against none of the 82 on the two-GPU profile, and the slowest, at 78.6 ms, stayed under the 80 ms `render_lead_ms`.
 
 ## Troubleshooting
 

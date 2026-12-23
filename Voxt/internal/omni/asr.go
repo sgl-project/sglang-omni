@@ -159,23 +159,24 @@ func (a *ASR) Caps() asr.Caps {
 	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context}
 }
 
-// withoutSpeechOnly returns a shallow copy with Whisper's SpeechOnly gate
-// turned off when the caller explicitly disabled voice activity gating.
-// MOSS keeps its built-in SpeechOnly gate regardless, matching main.
-func (a *ASR) withoutSpeechOnly() *ASR {
-	if a.spec.Kind != kindWhisper || !a.spec.ASR.SpeechOnly {
-		return a
-	}
+// keepingSilence is a copy for a caller that explicitly disabled voice
+// activity gating (KeepSilence): Whisper's SpeechOnly and Qwen3-ASR's
+// SkipSpeechFree are off. MOSS keeps its built-in SpeechOnly gate
+// regardless, matching main.
+func (a *ASR) keepingSilence() *ASR {
 	c := *a
 	c.spec = a.spec.clone()
-	c.spec.ASR.SpeechOnly = false
+	c.spec.ASR.SkipSpeechFree = false
+	if a.spec.Kind == kindWhisper {
+		c.spec.ASR.SpeechOnly = false
+	}
 	return &c
 }
 
 // Transcribe is a Final over a whole recording.
 func (a *ASR) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
 	if req.KeepSilence {
-		a = a.withoutSpeechOnly()
+		a = a.keepingSilence()
 	}
 	pcm, err := filePCM(req)
 	if err != nil {
@@ -219,9 +220,6 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 	if err != nil {
 		return asr.Result{}, err
 	}
-	if r.length {
-		return asr.Result{}, &asr.Error{Kind: asr.KindServer, Provider: Provider, Detail: "speaker diarization reached the token limit", Retryable: true}
-	}
 	// The tags are in the segments' times and speakers; a text the server
 	// could not split into segments still carries them.
 	res := asr.Result{Text: stripTags(r.text), Lang: r.language, Duration: asr.Duration(pcm, sampleRate), Model: a.spec.ID, Latency: time.Since(start)}
@@ -230,6 +228,16 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 			Start: time.Duration(seg.Start * float64(time.Second)), End: time.Duration(seg.End * float64(time.Second)),
 			Speaker: seg.Speaker, Text: stripTags(seg.Text),
 		})
+	}
+	if stripTags(mossCut.ReplaceAllString(r.text, "")) == "" {
+		// Timestamps and speaker labels alone, up to the budget or until the
+		// server stops the loop: MOSS counts them over sound that is not
+		// speech (a notification chime in an otherwise silent track).
+		// Nothing was said, at any length of piece.
+		return asr.Result{Duration: res.Duration, Model: res.Model, Latency: res.Latency}, nil
+	}
+	if r.length { // with what it wrote before the budget ended it
+		return res, &asr.Error{Kind: asr.KindServer, Provider: Provider, Code: asr.CodeTokenLimit, Detail: "speaker diarization reached the token limit", Retryable: true}
 	}
 	return res, nil
 }
@@ -298,6 +306,7 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 	if len(chunks) > 1 {
 		known.text = "" // the text is of all the chunks: none of them is all of it
 		known.guessAutoLanguage = false
+		known.heard = false
 	}
 	var parts []string
 	firstDetected := ""
@@ -331,6 +340,9 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		chunks = chunks[1:]
 		start := known
 		known = prior{}
+		if t.SkipSpeechFree && !start.heard && a.speechFree(ctx, c.pcm) {
+			continue
+		}
 		requestID := nextOfflineRequestID()
 		chunkPCM := c.pcm
 		if !speechFiltered {
@@ -414,7 +426,7 @@ func (a *ASR) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, erro
 		return nil, &asr.Error{Kind: asr.KindAudio, Provider: Provider, Detail: fmt.Sprintf("audio must be 16 kHz, not %d Hz", req.SampleRate)}
 	}
 	if req.KeepSilence {
-		a = a.withoutSpeechOnly()
+		a = a.keepingSilence()
 	}
 	if a.spec.ASR.SpeechOnly && a.vad != nil {
 		// Start Silero in parallel with the ASR server so live gating does not

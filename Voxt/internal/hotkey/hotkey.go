@@ -293,6 +293,8 @@ const (
 	// Note is the binding id of Features.Note: it starts a Transcribe
 	// session whose text becomes a note.
 	Note = "note"
+	// Task is Features.Task's: its text waits on the Tasks page.
+	Task = "task"
 	// Meeting is Features.Meeting's binding id (dev builds).
 	Meeting = "meeting"
 	// Session1 … Session3 are the binding ids of Features.Sessions: a
@@ -327,7 +329,7 @@ func ID(feature string, i int) string { return feature + "/" + strconv.Itoa(i) }
 // ParseID splits a binding id: ("transcribe", 0, true); PasteLast, Note
 // and the session slots are (id, 0, true); "cancel" and others are false.
 func ParseID(id string) (feature string, index int, ok bool) {
-	if id == PasteLast || id == Note || id == Meeting {
+	if id == PasteLast || id == Note || id == Task || id == Meeting {
 		return id, 0, true
 	}
 	if _, ok := SessionSlot(id); ok {
@@ -352,40 +354,6 @@ func ParseID(id string) (feature string, index int, ok bool) {
 		return "", 0, false
 	}
 	return f, i, true
-}
-
-// HotkeysOf is a feature's bindings in f.
-func HotkeysOf(f settings.Features, feature string) []settings.Hotkey {
-	switch feature {
-	case Translate:
-		return f.Translate.Hotkeys
-	case Rewrite:
-		return f.Rewrite.Hotkeys
-	case PasteLast:
-		if f.PasteLast.Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.PasteLast}
-	case CancelID:
-		if f.Cancel.Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.Cancel}
-	case Note:
-		if f.Note.Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.Note}
-	case Meeting:
-		return f.Meeting.Hotkeys
-	}
-	if slot, ok := SessionSlot(feature); ok {
-		if !f.SessionsOn || f.Sessions[slot].Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.Sessions[slot]}
-	}
-	return f.Transcribe.Hotkeys
 }
 
 // Carbon is a binding through mygo.GlobalShortcut.
@@ -418,19 +386,18 @@ type Plan struct {
 // (Transcribe, Translate, Rewrite, PasteLast, Note, Sessions), and
 // Features.Cancel into the plan's cancel shortcut (a
 // tap, judged only while active). Hotkeys that do not parse are left out
-// (Check reports them); so is a later duplicate of the same keys and
-// behaviour.
+// (Check reports them), and so are Refused ones (a key alone); so is a
+// later duplicate of the same keys and behaviour.
 func Build(f settings.Features, enabled []string) Plan {
 	var p Plan
 	type seen struct {
-		id string
-		c  Chord
-		b  string
+		c Chord
+		b string
 	}
 	var taken []seen
 	add := func(id string, h settings.Hotkey, behavior string) {
 		c, err := Parse(h.Keys)
-		if err != nil {
+		if err != nil || Refused(c) {
 			return
 		}
 		for _, s := range taken {
@@ -438,7 +405,7 @@ func Build(f settings.Features, enabled []string) Plan {
 				return
 			}
 		}
-		taken = append(taken, seen{id, c, behavior})
+		taken = append(taken, seen{c, behavior})
 		p.Bindings = append(p.Bindings, binding(id, c, behavior))
 		if acc, ok := c.Accelerator(); ok {
 			p.Carbon = append(p.Carbon, Carbon{ID: id, Accelerator: acc})
@@ -460,6 +427,9 @@ func Build(f settings.Features, enabled []string) Plan {
 	if f.Note.Keys != "" && !f.IsHidden(settings.HideNotes) {
 		add(Note, f.Note, proto.BehaviorTap)
 	}
+	if f.TasksOn && f.Task.Keys != "" {
+		add(Task, f.Task, proto.BehaviorTap)
+	}
 	for i, id := range Sessions {
 		if f.SessionsOn && f.Sessions[i].Keys != "" {
 			add(id, f.Sessions[i], proto.BehaviorTap)
@@ -472,25 +442,9 @@ func Build(f settings.Features, enabled []string) Plan {
 	}
 	if slices.Contains(enabled, FinishID) {
 		c, _ := Parse("Return")
-		dup := false
-		for _, s := range taken {
-			if !s.c.Equal(c) || s.b != proto.BehaviorTap {
-				continue
-			}
-			// An existing Return binding covers Finish only if it stops
-			// the recording as routed: a feature's under the common stop
-			// (Strict shortcuts: only Transcribe's own, the recording it
-			// plans for), Paste last's as Route stops it.
-			feature, _, _ := ParseID(s.id)
-			if feature == PasteLast || !f.StrictShortcuts || feature == Transcribe {
-				dup = true
-			}
-		}
-		if !dup {
-			b := binding(FinishID, c, proto.BehaviorTap)
-			p.Finish = &b
-			taken = append(taken, seen{FinishID, c, proto.BehaviorTap})
-		}
+		b := binding(FinishID, c, proto.BehaviorTap)
+		p.Finish = &b
+		taken = append(taken, seen{c, proto.BehaviorTap})
 	}
 	if f.Cancel.Keys != "" {
 		if c, err := Parse(f.Cancel.Keys); err == nil {
@@ -536,8 +490,7 @@ func (p Plan) UsesFn() bool {
 // Configure is the hotkey.configure of the plan; active while a session
 // runs or the answer card shows (taps fire at once, the cancel shortcut
 // is reported). Finish joins the ordinary bindings only while active,
-// first: a binding it was kept beside (Strict shortcuts filters it) must
-// not win its keys.
+// first so Return finishes the recording.
 func (p Plan) Configure(active bool) proto.HotkeyConfigureParams {
 	var bs []proto.HotkeyBinding
 	if active && p.Finish != nil {

@@ -47,6 +47,29 @@ final class PasteCheckTests: XCTestCase {
                        PasteCheck.unknown, "the element tells nothing")
     }
 
+    /// A delayed editor read used to paste the previous clipboard after an early caret change or no AX reading.
+    func testLatePasteboardRead() {
+        let initial = FieldReading(length: 2, digest: PasteChecker.digest("ab"), selection: caret0, marker: 1)
+        func restoreTime(_ after: FieldReading?, at elapsedMs: Double, verifyMs: Double = 1000) -> Double {
+            elapsedMs + PasteChecker.restoreWaitMs(before: initial, after: after, elapsedMs: elapsedMs,
+                                                 verifyMs: verifyMs, restoreDelayMs: 500)
+        }
+
+        var marker = initial
+        marker.marker = 2
+        XCTAssertEqual(PasteChecker.compare(initial, marker), .changed)
+        XCTAssertEqual(restoreTime(marker, at: 25), 1000)
+        let caret = FieldReading(length: nil, selection: TextRange(location: 1, length: 0))
+        XCTAssertEqual(restoreTime(caret, at: 25), 1000)
+        XCTAssertEqual(restoreTime(nil, at: 0), 1000)
+        XCTAssertEqual(restoreTime(nil, at: 0, verifyMs: 0), 500)
+        XCTAssertEqual(restoreTime(nil, at: 1000), 1500, "preserve the fallback delay after a full check")
+
+        let replacement = FieldReading(length: 2, digest: PasteChecker.digest("cd"), selection: caret0)
+        XCTAssertEqual(restoreTime(replacement, at: 25), 150)
+        XCTAssertEqual(restoreTime(FieldReading(length: 4, selection: nil), at: 240), 240)
+    }
+
     func testState() {
         XCTAssertNil(FieldReading(length: nil, selection: nil).state)
         XCTAssertEqual(FieldReading(length: nil, selection: caret0).state, FieldState(length: 0, selection: caret0))

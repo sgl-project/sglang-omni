@@ -8,13 +8,19 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
 import pytest
+import yaml
 
 from sglang_omni.config.schema import ServiceConfig
 from sglang_omni.serve import services as services_module
 from sglang_omni.serve.services import ServiceProcesses, is_serving
+from sglang_omni.utils import gpu_compat
+
+PROFILES = Path(__file__).resolve().parents[3] / "examples/streaming_cascade/profiles"
+VISIBILITY_VARIABLES = ("CUDA_VISIBLE_DEVICES", "ZE_AFFINITY_MASK")
 
 FAKE_SERVICE = """
 import http.server, sys, time
@@ -49,13 +55,21 @@ def fake_service(
     )
 
 
-def pinned_service(name: str, port: int, gpus: str, report_path: Path) -> ServiceConfig:
-    write_report = f"import os, pathlib; pathlib.Path({str(report_path)!r}).write_text(os.environ['CUDA_VISIBLE_DEVICES'])"
+def pinned_service(
+    name: str,
+    port: int,
+    gpus: str,
+    report_path: Path,
+    variable: Literal[
+        "CUDA_VISIBLE_DEVICES", "ZE_AFFINITY_MASK"
+    ] = "CUDA_VISIBLE_DEVICES",
+) -> ServiceConfig:
+    write_report = f"import os, pathlib; pathlib.Path({str(report_path)!r}).write_text(os.environ[{variable!r}])"
     return ServiceConfig(
         name=name,
         command=[sys.executable, "-c", write_report + FAKE_SERVICE, str(port), "0"],
         port=port,
-        env={"CUDA_VISIBLE_DEVICES": gpus},
+        env={variable: gpus},
     )
 
 
@@ -126,6 +140,7 @@ def fast_polling(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(services_module, "STOP_GRACE_S", 5.0)
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.delenv("ZE_AFFINITY_MASK", raising=False)
 
 
 @pytest.fixture
@@ -206,6 +221,145 @@ async def test_a_service_gpu_past_the_callers_devices_fails_the_start(
         ):
             pass
     assert not report_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("caller", "pinned", "expected_mask"),
+    [
+        ("", "1", "1"),
+        ("5,2,7", "0", "2"),
+        ("5,2,7", "2,1", "7,5"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_service_xpu_pin_counts_the_callers_cards_in_ascending_order(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caller: str,
+    pinned: str,
+    expected_mask: str,
+) -> None:
+    monkeypatch.setenv("ZE_AFFINITY_MASK", caller)
+    report_path = tmp_path / "mask"
+    async with ServiceProcesses(
+        [
+            pinned_service(
+                "a", free_port(), pinned, report_path, variable="ZE_AFFINITY_MASK"
+            )
+        ]
+    ):
+        assert report_path.read_text() == expected_mask
+
+
+@pytest.mark.parametrize(
+    ("caller", "pinned", "message"),
+    [
+        (None, "", r"service 'a': ZE_AFFINITY_MASK='' must list XPU indexes"),
+        (None, "1.1", r"service 'a': ZE_AFFINITY_MASK='1.1' must list XPU indexes"),
+        (
+            "3",
+            "1",
+            r"service 'a': GPUs \[1\] need 2 visible devices, but ZE_AFFINITY_MASK only exposes \['3'\]",
+        ),
+        (
+            "1.0",
+            "0",
+            r"service 'a': the caller's ZE_AFFINITY_MASK='1.0' must list whole XPUs",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_xpu_pin_level_zero_would_misread_fails_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caller: str | None,
+    pinned: str,
+    message: str,
+) -> None:
+    if caller is not None:
+        monkeypatch.setenv("ZE_AFFINITY_MASK", caller)
+    else:
+        pass
+    report_path = tmp_path / "mask"
+    with pytest.raises(ValueError, match=message):
+        async with ServiceProcesses(
+            [
+                pinned_service(
+                    "a", free_port(), pinned, report_path, variable="ZE_AFFINITY_MASK"
+                )
+            ]
+        ):
+            pass
+    assert not report_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("caller", "expected_masks"),
+    [
+        (None, {"chat": "0", "asr": "1", "unpinned": None}),
+        ("4,6", {"chat": "4", "asr": "6", "unpinned": "4,6"}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_each_service_gets_its_own_xpu_and_the_caller_keeps_its_mask(
+    monkeypatch: pytest.MonkeyPatch,
+    killed_groups: set[int],
+    caller: str | None,
+    expected_masks: dict[str, str | None],
+) -> None:
+    if caller is not None:
+        monkeypatch.setenv("ZE_AFFINITY_MASK", caller)
+    else:
+        pass
+    services = [
+        fake_service("chat", 9800, env={"ZE_AFFINITY_MASK": "0"}),
+        fake_service("asr", 9801, env={"ZE_AFFINITY_MASK": "1"}),
+        fake_service("unpinned", 9802),
+    ]
+    launched_environments: dict[int, dict[str, str]] = {}
+
+    def launch(
+        command: list[str], env: dict[str, str], start_new_session: bool
+    ) -> FakeProcess:
+        port = int(command[3])
+        launched_environments[port] = env
+        return FakeProcess(port)
+
+    def is_launched(port: int) -> bool:
+        return port in launched_environments
+
+    monkeypatch.setattr(services_module.subprocess, "Popen", launch)
+    monkeypatch.setattr(services_module, "is_serving", is_launched)
+    async with ServiceProcesses(services):
+        pass
+
+    assert {
+        service.name: launched_environments[service.port].get("ZE_AFFINITY_MASK")
+        for service in services
+    } == expected_masks
+    assert not any(
+        "CUDA_VISIBLE_DEVICES" in environment
+        for environment in launched_environments.values()
+    )
+    assert os.environ.get("ZE_AFFINITY_MASK") == caller
+
+
+@pytest.mark.parametrize(
+    "profile_name", sorted(path.parent.name for path in PROFILES.glob("*/launch.yaml"))
+)
+def test_a_shipped_profile_hands_each_service_only_its_own_pin(
+    profile_name: str,
+) -> None:
+    profile = yaml.safe_load((PROFILES / profile_name / "launch.yaml").read_text())
+    services = [
+        ServiceConfig.model_validate(service) for service in profile.get("services", [])
+    ]
+    manager = ServiceProcesses(services)
+    for service in services:
+        environment = manager.service_environment(service)
+        assert {
+            variable: environment.get(variable) for variable in VISIBILITY_VARIABLES
+        } == {variable: service.env.get(variable) for variable in VISIBILITY_VARIABLES}
 
 
 @pytest.mark.parametrize("policy", ["sequential", "gpu_aware"])
@@ -598,3 +752,144 @@ async def test_start_rejects_process_exit_after_ready_probe(
     assert process not in manager.ready_processes
     await manager.stop()
     assert manager.started == []
+
+
+@pytest.mark.asyncio
+async def test_service_processes_records_and_logs_sequential_startup_timings(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    killed_groups: set[int],
+) -> None:
+    services = [
+        fake_service("reused", 9600, env={"CUDA_VISIBLE_DEVICES": "0"}),
+        fake_service("fresh", 9601, env={"CUDA_VISIBLE_DEVICES": "1"}),
+    ]
+    poll_counts = {9600: 0, 9601: 0}
+    current_seconds = [10.0]
+
+    def probe_port(port: int) -> bool:
+        poll_counts[port] += 1
+        if port == 9600:
+            current_seconds[0] += 0.4
+            return True
+        else:
+            if poll_counts[port] == 1:
+                return False
+            elif poll_counts[port] == 2:
+                current_seconds[0] += 5.0
+                return False
+            else:
+                current_seconds[0] += 7.5
+                return True
+
+    process = FakeProcess(501)
+    monkeypatch.setattr(services_module, "is_serving", probe_port)
+    monkeypatch.setattr(
+        services_module.subprocess, "Popen", lambda *args, **kwargs: process
+    )
+    monkeypatch.setattr(
+        services_module, "time", SimpleNamespace(monotonic=lambda: current_seconds[0])
+    )
+    caplog.set_level("INFO", logger=services_module.__name__)
+
+    async with asyncio.timeout(5):
+        async with ServiceProcesses(
+            services, service_startup_policy="sequential"
+        ) as manager:
+            startup_timings = manager.startup_timings
+            startup_elapsed_seconds = manager.startup_elapsed_seconds
+
+    assert 501 in killed_groups, "started service process group is stopped on exit"
+    assert set(startup_timings) == {
+        "reused",
+        "fresh",
+    }, "every declared service records a startup timing entry"
+    assert startup_timings["reused"].status == "reused"
+    assert startup_timings["reused"].port == 9600
+    assert startup_timings["reused"].elapsed_seconds == pytest.approx(0.4)
+    assert startup_timings["fresh"].status == "started"
+    assert startup_timings["fresh"].port == 9601
+    assert startup_timings["fresh"].elapsed_seconds == pytest.approx(12.5)
+    assert startup_elapsed_seconds == pytest.approx(12.9)
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "service 'reused' already serving on :9600 in 0.40 s" in message
+        for message in messages
+    ), "reused service log includes readiness duration"
+    assert any(
+        "service 'fresh' serving on :9601 in 12.50 s" in message for message in messages
+    ), "started service log includes readiness duration"
+    assert any(
+        "services startup summary (policy=sequential, total=12.90 s): reused=0.40 s (reused), fresh=12.50 s"
+        in message
+        for message in messages
+    ), "summary log includes total and per-service sequential breakdown"
+
+
+@pytest.mark.asyncio
+async def test_service_processes_summary_preserves_declaration_order_under_gpu_aware_overlap(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    first = fake_service("first", 9700, env={"CUDA_VISIBLE_DEVICES": "0"})
+    second = fake_service("second", 9701, env={"CUDA_VISIBLE_DEVICES": "1"})
+    manager = ServiceProcesses([first, second], service_startup_policy="gpu_aware")
+    second_finished = asyncio.Event()
+
+    async def controlled_start(service: ServiceConfig) -> None:
+        if service is first:
+            await second_finished.wait()
+        else:
+            pass
+        manager.startup_timings[service.name] = services_module.ServiceStartupTiming(
+            name=service.name,
+            port=service.port,
+            status="started",
+            elapsed_seconds=2.0 if service is first else 1.0,
+        )
+        if service is second:
+            second_finished.set()
+        else:
+            pass
+
+    monkeypatch.setattr(manager, "start", controlled_start)
+    caplog.set_level("INFO", logger=services_module.__name__)
+
+    async with asyncio.timeout(5):
+        async with manager:
+            assert list(manager.startup_timings) == ["second", "first"]
+
+    assert (
+        f"services startup summary (policy=gpu_aware, total={manager.startup_elapsed_seconds:.2f} s): "
+        "first=2.00 s, second=1.00 s"
+    ) in caplog.messages
+
+
+@pytest.mark.parametrize(
+    ("parent_jit_directory", "service_overrides", "expected_jit_directory"),
+    [
+        ("parent/jit", {}, "parent/jit"),
+        ("", {}, "child/jit"),
+        ("parent/jit", {"SGLANG_JIT_CACHE_DIR": "custom"}, "custom"),
+    ],
+)
+def test_service_root_change_replaces_only_the_omni_jit_default(
+    monkeypatch: pytest.MonkeyPatch,
+    parent_jit_directory: str,
+    service_overrides: dict[str, str],
+    expected_jit_directory: str,
+) -> None:
+    monkeypatch.setattr(gpu_compat, "DEFAULTED_JIT_CACHE_DIR", None)
+    monkeypatch.setenv("SGLANG_CACHE_DIR", "parent")
+    monkeypatch.setenv("SGLANG_JIT_CACHE_DIR", parent_jit_directory)
+    monkeypatch.setenv("FLASHINFER_WORKSPACE_BASE", "parent")
+    gpu_compat.apply_sglang_jit_cache_env(os.environ)
+    service = fake_service(
+        "child", 9600, env={"SGLANG_CACHE_DIR": "child", **service_overrides}
+    )
+
+    environment = ServiceProcesses([service]).service_environment(service)
+
+    assert os.environ["SGLANG_JIT_CACHE_DIR"] == "parent/jit"
+    assert environment["SGLANG_JIT_CACHE_DIR"] == expected_jit_directory
+    assert environment["FLASHINFER_WORKSPACE_BASE"] == "parent"

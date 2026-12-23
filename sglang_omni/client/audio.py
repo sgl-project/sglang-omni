@@ -93,6 +93,7 @@ class EncodedAudio:
     audio_bytes: bytes
     mime_type: str
     sample_rate: int
+    duration_seconds: float
 
 
 def audio_output_sample_rate_error(
@@ -222,7 +223,7 @@ def apply_speed(
         raise ValueError(f"speed must be positive, got {speed}")
     else:
         pass
-    if speed == 1.0:
+    if speed == 1.0 or audio.size == 0:
         return audio, sample_rate
     else:
         pass
@@ -248,6 +249,11 @@ def encode_wav(audio: np.ndarray, sample_rate: int) -> bytes:
         num_channels = 1
         pcm_bytes = pcm.tobytes()
 
+    return wav_from_pcm16(pcm_bytes, sample_rate, num_channels)
+
+
+def wav_from_pcm16(pcm_bytes: bytes, sample_rate: int, num_channels: int) -> bytes:
+    """Wrap interleaved signed 16-bit PCM in a WAV container."""
     bits_per_sample = 16
     byte_rate = sample_rate * num_channels * bits_per_sample // 8
     block_align = num_channels * bits_per_sample // 8
@@ -428,12 +434,30 @@ def encode_audio(
             unavailable or the format is unknown. If False, raise ValueError.
 
     Returns:
-        Encoded audio bytes, MIME type, and actual output sample rate in Hz.
+        Encoded audio bytes, MIME type, actual output sample rate in Hz, and waveform duration in seconds.
     """
     fmt = response_format.lower().strip()
     sample_rate_error = audio_output_sample_rate_error(fmt, output_sample_rate)
     if sample_rate_error is not None:
         raise ValueError(sample_rate_error)
+    else:
+        pass
+    if (
+        isinstance(audio, bytes)
+        and fmt in ("pcm", "wav")
+        and speed == 1.0
+        and output_sample_rate in (None, sample_rate)
+        and len(audio) % 2 == 0
+    ):
+        # note (XXXXRT666): decoding PCM16 to floats and quantizing a second time changes the low bit.
+        return EncodedAudio(
+            audio_bytes=(
+                wav_from_pcm16(audio, sample_rate, 1) if fmt == "wav" else audio
+            ),
+            mime_type=FORMAT_MIME_TYPES[fmt],
+            sample_rate=sample_rate,
+            duration_seconds=len(audio) / (2 * sample_rate),
+        )
     else:
         pass
     arr = to_numpy(audio)
@@ -469,16 +493,19 @@ def encode_audio(
     else:
         pass
 
+    # note (XXXXRT666): a generation without samples encodes as an empty clip; only audio that resampling empties is refused
+    source_sample_count = arr.size
     if output_sample_rate is not None and output_sample_rate != sample_rate:
         arr = soxr.resample(arr.T, sample_rate, output_sample_rate).T
         sample_rate = output_sample_rate
     else:
         pass
-    if output_sample_rate is not None and arr.size == 0:
+    if output_sample_rate is not None and arr.size == 0 and source_sample_count > 0:
         raise ValueError("No audio samples remain at the requested output sample rate")
     else:
         pass
 
+    duration_seconds = arr.shape[-1] / sample_rate
     mime = FORMAT_MIME_TYPES.get(fmt, "application/octet-stream")
 
     if fmt == "wav":
@@ -486,6 +513,7 @@ def encode_audio(
             audio_bytes=encode_wav(arr, sample_rate),
             mime_type=mime,
             sample_rate=sample_rate,
+            duration_seconds=duration_seconds,
         )
     else:
         pass
@@ -495,6 +523,7 @@ def encode_audio(
             audio_bytes=encode_pcm(arr, sample_rate),
             mime_type=mime,
             sample_rate=sample_rate,
+            duration_seconds=duration_seconds,
         )
     else:
         pass
@@ -506,6 +535,7 @@ def encode_audio(
             key=lambda supported_sample_rate: abs(supported_sample_rate - sample_rate),
         )
         encoder_audio = resample_linear(arr, sample_rate, encoder_sample_rate)
+        encoder_duration_seconds = encoder_audio.shape[-1] / encoder_sample_rate
         encoded_sample_rate = (
             OPUS_PLAYBACK_SAMPLE_RATE if fmt == "opus" else encoder_sample_rate
         )
@@ -520,6 +550,7 @@ def encode_audio(
                 audio_bytes=encoded_bytes,
                 mime_type=mime,
                 sample_rate=encoded_sample_rate,
+                duration_seconds=encoder_duration_seconds,
             )
         except Exception as e:
             logger.warning(
@@ -540,6 +571,7 @@ def encode_audio(
                 audio_bytes=buf.getvalue(),
                 mime_type=mime,
                 sample_rate=encoded_sample_rate,
+                duration_seconds=encoder_duration_seconds,
             )
         except ImportError:
             if not allow_format_fallback:
@@ -553,6 +585,7 @@ def encode_audio(
                 audio_bytes=encode_wav(arr, sample_rate),
                 mime_type=FORMAT_MIME_TYPES["wav"],
                 sample_rate=sample_rate,
+                duration_seconds=duration_seconds,
             )
         except Exception as exc:
             if not allow_format_fallback:
@@ -568,6 +601,7 @@ def encode_audio(
                 audio_bytes=encode_wav(arr, sample_rate),
                 mime_type=FORMAT_MIME_TYPES["wav"],
                 sample_rate=sample_rate,
+                duration_seconds=duration_seconds,
             )
     else:
         pass
@@ -585,7 +619,10 @@ def encode_audio(
                 format="FLAC",
             )
             return EncodedAudio(
-                audio_bytes=buf.getvalue(), mime_type=mime, sample_rate=sample_rate
+                audio_bytes=buf.getvalue(),
+                mime_type=mime,
+                sample_rate=sample_rate,
+                duration_seconds=duration_seconds,
             )
         except ImportError:
             if not allow_format_fallback:
@@ -601,6 +638,7 @@ def encode_audio(
                 audio_bytes=encode_wav(arr, sample_rate),
                 mime_type=FORMAT_MIME_TYPES["wav"],
                 sample_rate=sample_rate,
+                duration_seconds=duration_seconds,
             )
     else:
         pass
@@ -614,6 +652,7 @@ def encode_audio(
         audio_bytes=encode_wav(arr, sample_rate),
         mime_type=FORMAT_MIME_TYPES["wav"],
         sample_rate=sample_rate,
+        duration_seconds=duration_seconds,
     )
 
 

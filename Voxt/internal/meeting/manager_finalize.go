@@ -12,9 +12,29 @@ import (
 // ErrNoRecording means a finished meeting kept no recording to transcribe again.
 var ErrNoRecording = errors.New("meeting: no recording kept")
 
-// Reprocess reruns the final transcription pass for a stored meeting.
+func (m *Manager) releaseFinalPass(id string) {
+	m.mu.Lock()
+	delete(m.finalizing, id)
+	m.mu.Unlock()
+}
+
+// Reprocess reruns the final transcription pass unless it is already running.
 func (m *Manager) Reprocess(ctx context.Context, id string) error {
-	mt, _, err := m.cfg.Store.Meeting(ctx, id)
+	m.mu.Lock()
+	if _, running := m.finalizing[id]; running {
+		m.mu.Unlock()
+		return nil
+	}
+	if m.id == id && m.state.Active() {
+		m.mu.Unlock()
+		return ErrBusy
+	}
+	m.finalizing[id] = finalPass{since: m.cfg.Now()}
+	cfg := m.cfg
+	m.mu.Unlock()
+	defer m.releaseFinalPass(id)
+
+	mt, _, err := cfg.Store.Meeting(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -26,30 +46,43 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 	if mt.Status == store.MeetingDone && mt.Audio == "" {
 		return ErrNoRecording // its transcript stays as it is
 	}
+	retry := mt.Status != store.MeetingDone
+	if retry { // the lines its failed pass had from the recording
+		cfg.livePieces = m.piecesFor(id)
+	}
 	mt.Status = store.MeetingFinishing
-	if err := m.cfg.Store.UpdateMeeting(ctx, mt); err != nil {
+	if err := cfg.Store.UpdateMeeting(ctx, mt); err != nil {
 		return err
 	}
-	if m.id == id {
-		m.mu.Lock()
+	m.mu.Lock()
+	current := m.id == id
+	if current {
 		m.snap.State = StateFinishing
 		m.snap.Stage = StageTranscribing
 		m.snap.Progress = 0
-		m.snap.Since = m.cfg.Now()
-		m.mu.Unlock()
-		m.notify(m.Current())
+		m.snap.Since = cfg.Now()
 	}
-	err = FinalizePass(ctx, m.cfg, mt, m.finalizeProgress(id))
+	s := m.snap
+	m.mu.Unlock()
+	m.notify(s) // an earlier meeting's page shows the pass too (Finishing)
+	err = FinalizePass(ctx, cfg, mt, m.finalizeProgress(id))
+	m.mu.Lock()
+	current = m.id == id
+	if current && err != nil {
+		m.state, m.snap.State = StateInterrupted, StateInterrupted
+	} else if current {
+		m.resetAfterDone()
+	}
+	s = m.snap
+	m.mu.Unlock()
+	if current {
+		m.notify(s)
+	}
 	if err != nil {
 		return err
 	}
-	if m.id == id {
-		m.mu.Lock()
-		m.state = StateDone
-		m.snap.State = StateDone
-		m.resetAfterDone()
-		m.mu.Unlock()
-		m.notify(m.Current())
+	if retry {
+		m.dropLivePieces(id)
 	}
 	m.compressLater(mt)
 	return nil
@@ -82,17 +115,31 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	}
 	m.mu.Lock()
 	cfg := m.cfg
+	// The manager may already be recording another meeting. FinalizePass
+	// checks the stored labels of the meeting that actually ended.
+	cfg.preserveLiveSpeakers = true
 	m.mu.Unlock()
 	cfg.livePieces, cfg.correctOverlap = m.piecesFor(mt.ID), m.overlapFor(mt.ID)
+	cfg.keepLive = cfg.LiveOnly != nil && cfg.LiveOnly()
 	err := FinalizePass(ctx, cfg, mt, m.finalizeProgress(mt.ID))
-	if err != nil || !auto {
+	// A failed pass keeps the pieces: Continue processing takes their lines
+	// again instead of recognising the whole track (Reprocess).
+	// shortcut: they stay in memory until that rerun succeeds, text only;
+	// drop them with the meeting if a session ever fails many.
+	if err != nil {
+		m.piecesFor(mt.ID).discard()
+		m.dropCorrectOverlap(mt.ID)
+	} else if !auto {
 		m.dropLivePieces(mt.ID) // otherwise its windows wait for the summary
 		m.dropCorrectOverlap(mt.ID)
 	}
 	m.mu.Lock()
+	delete(m.finalizing, mt.ID)
 	if m.id != mt.ID {
 		m.mu.Unlock()
-		m.dropLivePieces(mt.ID) // no summary follows: nothing uses its work
+		if err == nil {
+			m.dropLivePieces(mt.ID) // no summary follows: nothing uses its work
+		}
 		m.dropCorrectOverlap(mt.ID)
 		if err == nil {
 			m.compressLater(mt) // done, though no longer the live meeting
@@ -145,14 +192,36 @@ func (m *Manager) dropCorrectOverlap(id string) {
 	}
 }
 
+// finalPass is a final pass that runs: when it began and how far it is (0 to 1).
+type finalPass struct {
+	since    time.Time
+	progress float64
+}
+
+// Finishing reports whether meeting id's final pass runs, after the meeting
+// ended or again from its page, since when and how far it is (0 to 1).
+func (m *Manager) Finishing(id string) (since time.Time, progress float64, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.finalizing[id]
+	return p.since, p.progress, ok
+}
+
 func (m *Manager) finalizeProgress(id string) func(float64) {
 	return func(p float64) {
 		m.mu.Lock()
-		if m.id != id {
+		pass, running := m.finalizing[id]
+		moved := running && int(p*100) != int(pass.progress*100)
+		if running {
+			pass.progress = p
+			m.finalizing[id] = pass
+		}
+		if m.id == id {
+			m.snap.Progress = p
+		} else if !moved { // an earlier meeting's pass: its page redraws once per percent
 			m.mu.Unlock()
 			return
 		}
-		m.snap.Progress = p
 		s := m.snap
 		m.mu.Unlock()
 		m.notify(s)

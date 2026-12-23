@@ -143,15 +143,19 @@ def test_each_gpu_gets_its_own_port_and_caches(
 ) -> None:
     monkeypatch.setenv("FDB_WORK", str(tmp_path / "fdb"))
     settings = load_settings("isolation")
+    cache_root = tmp_path / "fdb" / "cache" / "gpu-3"
+
     replica = settings.on_gpu("3")
+    environment = replica.cache_env()
+
     assert (replica.gpu, replica.server_port) == (
         "3",
         DEFAULT_SERVER_PORT + 3 * JOB_PORT_STRIDE,
     )
     assert replica.judge_port == settings.judge_port
-    assert replica.cache_env()["TRITON_CACHE_DIR"] == str(
-        tmp_path / "fdb" / "cache" / "gpu-3" / "triton"
-    )
+    assert environment["TRITON_CACHE_DIR"] == str(cache_root / "triton")
+    assert environment["SGLANG_JIT_CACHE_DIR"] == str(cache_root / "sglang" / "jit")
+    assert environment["FLASHINFER_WORKSPACE_BASE"] == str(cache_root / "sglang")
     assert settings.on_gpu(settings.gpu) == settings
 
 

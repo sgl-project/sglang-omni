@@ -52,6 +52,9 @@ constexpr int kPrefillStepTokens = 2048;
 // audio plus headroom, clamped.
 constexpr double kDefaultTokensPerAudioSecond = 28.0;
 constexpr int kDefaultExtraTokens = 64;
+// About eight empty segments. A transcript has words well inside that.
+constexpr size_t kTagLoopTokens = 128;
+constexpr size_t kTagLoopCheckTokens = 16;
 constexpr int kDefaultMinTokens = 256;
 constexpr int kDefaultMaxTokens = 8192;
 // Note (Dayuxiaoshui): Voxt's final pass cuts at these lengths.
@@ -161,6 +164,11 @@ std::vector<AudioChunk> SplitAudio(const std::vector<float> &samples,
 }
 
 } // namespace
+
+bool IsTagsOnly(std::string_view text) {
+  return !text.empty() && text.find_first_not_of("[]S0123456789., \t\r\n") ==
+                              std::string_view::npos;
+}
 
 std::string OffsetTimestampTags(const std::string &text,
                                 double offset_seconds) {
@@ -422,6 +430,20 @@ MossTranscriber::Prefill(const mx::array &embeddings,
   return {std::move(caches), prompt_length, first_token};
 }
 
+// Over a few notification chimes in a silent track the
+// decoder wrote [0.00][S01][0.20][0.20][S02]... to the budget, 2921 tokens
+// for 102 seconds. The numbers count up, so IsTokenLoop sees no repeat.
+bool MossTranscriber::IsTagLoop(const std::vector<int> &output_ids) const {
+  if (output_ids.size() < kTagLoopTokens ||
+      output_ids.size() % kTagLoopCheckTokens != 0) {
+    return false;
+  } else {
+  }
+  return IsTagsOnly(tokenizer_.Decode(
+      std::vector<int>(output_ids.end() - kTagLoopTokens, output_ids.end()),
+      true));
+}
+
 bool MossTranscriber::Commit(ChunkOutput &output, int token_id,
                              const MossOptions &options,
                              int max_new_tokens) const {
@@ -432,7 +454,8 @@ bool MossTranscriber::Commit(ChunkOutput &output, int token_id,
   } else {
   }
   output.output_ids.push_back(token_id);
-  if (options.stop_on_token_loop && IsTokenLoop(output.output_ids)) {
+  if (options.stop_on_token_loop &&
+      (IsTokenLoop(output.output_ids) || IsTagLoop(output.output_ids))) {
     output.finish_reason = FinishReason::kStop;
     return true;
   } else {

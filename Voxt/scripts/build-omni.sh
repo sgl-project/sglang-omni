@@ -69,7 +69,7 @@ fi
 
 # Only what VoxtNew runs: the speech models' servers, and MLX beside them.
 servers=(qwen3_asr_server whisper_server parakeet_server sensevoice_server cohere_transcribe_server
-  nemotron_asr_server moss_transcribe_diarize_server)
+  nemotron_asr_server moss_transcribe_diarize_server meeting_voice_encoder)
 rm -rf "$OUT/bin"
 mkdir -p "$OUT/bin"
 for s in "${servers[@]}"; do

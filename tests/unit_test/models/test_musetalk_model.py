@@ -12,7 +12,7 @@ from PIL import Image
 
 from sglang_omni.models.musetalk.avatar import PreparedAvatar
 from sglang_omni.models.musetalk.model import frame_audio_features, positional_encoding
-from sglang_omni.models.musetalk.renderer import MuseTalkRenderer
+from sglang_omni.models.musetalk.renderer import MuseTalkRenderer, create_scheduler
 from sglang_omni.models.speech_video_common.session import ChunkGeometry
 
 GEOMETRY = ChunkGeometry(
@@ -166,6 +166,9 @@ class StubModel:
     def __init__(self) -> None:
         self.calls: list[tuple[int, int]] = []
 
+    def compile(self) -> None:
+        pass
+
     def audio_prompts(self, speech, first_feature, frames):
         self.calls.append((first_feature, frames))
         return torch.full((frames, 50, 384), float(np.abs(speech).max()))
@@ -183,11 +186,13 @@ class StubModel:
 
 
 def test_the_renderer_draws_a_chunk_of_jpegs_and_fades_a_sessions_first_chunk_in(
-    tmp_path,
-):
+    tmp_path: Path,
+) -> None:
     write_avatar(tmp_path)
     model = StubModel()
-    renderer = MuseTalkRenderer(model, PreparedAvatar.load(tmp_path, 64), GEOMETRY)
+    renderer = MuseTalkRenderer(
+        model, PreparedAvatar.load(tmp_path, 64), GEOMETRY, idle_mode="hold"
+    )
     assert model.calls == [(50, 5)]
     assert Image.open(io.BytesIO(renderer.idle_picture)).size == (64, 64)
     loud = np.ones(GEOMETRY.window_samples, dtype=np.float32)
@@ -199,3 +204,94 @@ def test_the_renderer_draws_a_chunk_of_jpegs_and_fades_a_sessions_first_chunk_in
     idle = np.asarray(Image.open(io.BytesIO(renderer.idle_picture)), dtype=float)
     assert idle[30:40, 25:40].mean() < faces[0] < faces[2] < faces[3]
     assert later[1] == first[4]
+
+
+def test_loop_shares_cached_frames_and_keeps_the_pose_across_speech(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The speech video stage failed to start because the renderer never received the configured idle mode."""
+    write_avatar(tmp_path, frames=4)
+    model = StubModel()
+    monkeypatch.setattr(
+        "sglang_omni.models.musetalk.renderer.MuseTalkModel", lambda device: model
+    )
+    scheduler = create_scheduler(
+        avatar_dir=str(tmp_path),
+        speech_sample_rate_hz=24000,
+        max_output_lead_ms=1000,
+        width=64,
+        height=64,
+        idle_mode="loop",
+    )
+    renderer = scheduler.session_hooks.renderer
+    try:
+        avatar = renderer.avatar
+        model.calls.clear()
+        original_encode = renderer.encode
+        encode_calls: list[Image.Image] = []
+
+        def count_encode(picture: Image.Image) -> bytes:
+            encode_calls.append(picture)
+            return original_encode(picture)
+
+        monkeypatch.setattr(renderer, "encode", count_encode)
+        state = renderer.create_state()
+        idle_indices: list[int] = []
+        for _ in range(6):
+            index = len(idle_indices) % len(avatar)
+            state, jpeg = renderer.advance_idle(state)
+            idle_indices.append(index)
+            assert jpeg == renderer.idle_loop[index]
+        _, other = renderer.advance_idle(renderer.create_state())
+        assert other == renderer.idle_picture
+        assert not model.calls
+        assert not encode_calls
+
+        speech = np.ones(GEOMETRY.window_samples, dtype=np.float32)
+        expected_first_frame = (idle_indices[-1] + 1) % len(avatar)
+        expected_frames = renderer.frames(expected_first_frame, speech)
+        expected_pictures = []
+        for index, picture in enumerate(expected_frames):
+            if index < 3:
+                picture = Image.blend(
+                    avatar.frames[(expected_first_frame + index) % len(avatar)],
+                    picture,
+                    (index + 1) / 4,
+                )
+            expected_pictures.append(original_encode(picture))
+        model.calls.clear()
+
+        state, pictures = renderer.render(state, speech)
+        assert len(pictures) == GEOMETRY.chunk_frames
+        assert len(model.calls) == 1
+        assert len(encode_calls) == GEOMETRY.chunk_frames
+        for picture, expected in zip(pictures[:3], expected_pictures[:3]):
+            with Image.open(io.BytesIO(picture)) as actual_image:
+                with Image.open(io.BytesIO(expected)) as expected_image:
+                    assert np.array_equal(
+                        np.asarray(actual_image), np.asarray(expected_image)
+                    )
+        assert pictures[3:] == expected_pictures[3:]
+
+        _, resumed = renderer.advance_idle(state)
+        expected_resumed = (expected_first_frame + GEOMETRY.chunk_frames) % len(avatar)
+        assert resumed == renderer.idle_loop[expected_resumed]
+        assert len(model.calls) == 1
+        assert len(encode_calls) == GEOMETRY.chunk_frames
+    finally:
+        renderer.device_thread.shutdown()
+        renderer.pool.shutdown()
+
+
+def test_loop_holds_a_prepared_still_portrait(tmp_path: Path) -> None:
+    write_avatar(tmp_path)
+    avatar = PreparedAvatar.load(tmp_path, 64)
+    avatar.frames[1] = avatar.frames[0].copy()
+    renderer = MuseTalkRenderer(StubModel(), avatar, GEOMETRY, idle_mode="loop")
+    try:
+        state = renderer.create_state()
+        assert renderer.advance_idle(state) == (state, b"")
+    finally:
+        renderer.device_thread.shutdown()
+        renderer.pool.shutdown()

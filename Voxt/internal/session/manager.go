@@ -36,14 +36,15 @@ func newPublisher(onChange func(Snapshot)) *publisher {
 	return p
 }
 
-func (p *publisher) enqueue(publication publication) {
+func (p *publisher) enqueue(publication publication) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return
+		return false
 	}
 	p.queue = append(p.queue, publication)
 	p.wake.Signal()
+	return true
 }
 
 func (p *publisher) close() {
@@ -226,7 +227,7 @@ func (m *Manager) Start(req StartRequest) (string, error) {
 	m.cur = r
 	m.rev++
 	m.snap = Snapshot{
-		Rev: m.rev, ID: r.id, Kind: req.Kind, State: r.firstState(), Try: req.Try, Note: req.Note, HoldBinding: req.HoldBinding,
+		Rev: m.rev, ID: r.id, Kind: req.Kind, State: r.firstState(), Try: req.Try, Note: req.Note, Task: req.Task, HoldBinding: req.HoldBinding,
 		Target: req.Target, StartedAt: at, MaxLen: time.Duration(r.settings.Audio.MaxSeconds) * time.Second,
 	}
 	if req.Kind == store.KindTranslate {
@@ -426,36 +427,56 @@ func (m *Manager) end(r *run, st State, fn func(*Snapshot), kept func(Snapshot))
 			m.mu.Unlock()
 			return false
 		}
+		r.pcm.close()
 		if fn != nil {
 			fn(&r.own)
 		}
 		r.own.State = st
 		r.ended = true
-		if st == Done && r.own.Result != "" && !r.own.Try && !r.own.Note {
+		if st == Done && r.own.Result != "" && !r.own.Try && !r.own.Note && !r.own.Task {
 			m.last = r.own.Result
 		}
 		m.rev++
 		r.own.Rev = m.rev
 		s := r.own.clone()
 		m.bg = nil
-		m.backgroundPub.enqueue(publication{snapshot: s, kept: kept})
+		queued := r.publishEnd(m.backgroundPub, s, kept)
 		m.mu.Unlock()
+		if !queued {
+			r.discardPCM()
+		}
 		return true
 	}
+	r.pcm.close()
 	if fn != nil {
 		fn(&m.snap)
 	}
 	m.snap.State = st
 	r.ended = true
-	if st == Done && m.snap.Result != "" && !m.snap.Try && !m.snap.Note {
+	if st == Done && m.snap.Result != "" && !m.snap.Try && !m.snap.Note && !m.snap.Task {
 		m.last = m.snap.Result
 	}
 	m.rev++
 	m.snap.Rev = m.rev
 	s := m.snap.clone()
-	m.foregroundPub.enqueue(publication{snapshot: s, kept: kept})
+	queued := r.publishEnd(m.foregroundPub, s, kept)
 	m.mu.Unlock()
+	if !queued {
+		r.discardPCM()
+	}
 	return true
+}
+
+// publishEnd queues r's final snapshot. The recording is released once kept
+// has run; it reports false when the publisher is closed and the caller must
+// release it.
+func (r *run) publishEnd(pub *publisher, s Snapshot, kept func(Snapshot)) bool {
+	return pub.enqueue(publication{snapshot: s, kept: func(s Snapshot) {
+		defer r.discardPCM()
+		if kept != nil {
+			kept(s)
+		}
+	}})
 }
 
 // Close drains both publication queues and stops their publishers. Late

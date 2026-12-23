@@ -9,6 +9,7 @@ from collections.abc import AsyncGenerator
 import pytest
 
 from sglang_omni.admission import AdminDroppedRequestError, QueueFullError
+from sglang_omni.client import Client, GenerateRequest
 from sglang_omni.config import PipelineConfig, ProcessConfig
 from sglang_omni.config.topology import compile_logical_processes
 from sglang_omni.pipeline.coordinator import Coordinator
@@ -16,6 +17,7 @@ from sglang_omni.pipeline.replicas import ReplicaTopology, expand_replica_stages
 from sglang_omni.proto import CompleteMessage, OmniRequest, StreamMessage
 from sglang_omni.proto.messages import AbortMessage
 from sglang_omni.proto.request import RequestState
+from sglang_omni.proto.session import SESSION_METADATA_KEY, TimedChunk
 from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
 from tests.unit_test.pipeline.helpers import stage
 
@@ -1077,6 +1079,73 @@ def test_session_operation_keeps_stage_error_when_abort_fails() -> None:
     asyncio.run(run())
 
 
+def test_a_sessions_avatar_picture_reaches_its_owner_only_with_its_open() -> None:
+    """An append after a Session opens with an avatar picture carries the Session's params without the picture."""
+
+    class CompletingControlPlane(RecordingCoordinatorControlPlane):
+        def __init__(self, coordinator: Coordinator) -> None:
+            super().__init__()
+            self.coordinator = coordinator
+            self.completions: list[asyncio.Task] = []
+
+        async def submit_to_stage(self, stage: str, endpoint: str, msg) -> None:
+            await super().submit_to_stage(stage, endpoint, msg)
+            if msg.data.request.metadata[SESSION_METADATA_KEY]["operation"] != "read":
+                self.completions.append(
+                    asyncio.create_task(
+                        self.coordinator.handle_completion(
+                            CompleteMessage(msg.request_id, stage, True, result={})
+                        )
+                    )
+                )
+            else:
+                pass
+
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="preprocess",
+        )
+        control_plane = CompletingControlPlane(coordinator)
+        coordinator.control_plane = control_plane
+        coordinator.register_stage("preprocess", "inproc://preprocess")
+        await coordinator.start()
+        picture = {"media_type": "image/png", "data": b"picture"}
+        identity = await coordinator.open_session(
+            OmniRequest(
+                None,
+                {
+                    "instructions": "Be terse.",
+                    "avatar": {"image": picture, "prompt": "smile", "seed": 7},
+                },
+            ),
+            stages=["preprocess"],
+        )
+        await coordinator.append_session(
+            identity, TimedChunk("audio", 0, 20, 0, b"\x00" * 640)
+        )
+        for _ in range(100):
+            if len(control_plane.submitted) >= 3:
+                break
+            else:
+                await asyncio.sleep(0.01)
+        params = {
+            msg.data.request.metadata[SESSION_METADATA_KEY]["operation"]: (
+                msg.data.request.params
+            )
+            for _, _, msg in control_plane.submitted
+        }
+        assert params["open"]["avatar"]["image"] == picture
+        assert params["append"] == {
+            "instructions": "Be terse.",
+            "avatar": {"prompt": "smile", "seed": 7},
+        }
+        await coordinator.close_session(identity)
+
+    asyncio.run(run())
+
+
 def test_coordinator_rejects_submit_when_in_flight_cap_is_reached() -> None:
     async def run() -> None:
         coordinator = Coordinator(
@@ -1271,6 +1340,40 @@ def multi_terminal_replica_runtime():
         ],
         audio=2,
     )
+
+
+def test_requests_sharing_replica_bindings_run_on_one_replica() -> None:
+    """A language detection and its transcription were bound round robin, so they ran on different replicas."""
+
+    async def run() -> None:
+        logical_plan, replica_topology = linear_replica_runtime(front=2)
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="normalize",
+            replica_topology=replica_topology,
+            logical_process_plan=logical_plan,
+        )
+        control_plane = RecordingCoordinatorControlPlane()
+        coordinator.control_plane = control_plane
+        for instance in replica_topology.replicas["normalize"]:
+            coordinator.register_stage(instance, f"inproc://{instance}")
+        replica_bindings = Client(coordinator).assign_replica_bindings("req")
+
+        for request_id in ("req-lang", "req"):
+            await coordinator.submit_request(
+                request_id,
+                Client.build_omni_request(
+                    GenerateRequest(prompt="hello", replica_bindings=replica_bindings)
+                ),
+            )
+
+        assert [instance for instance, _ep, _msg in control_plane.submitted] == [
+            "normalize@r0",
+            "normalize@r0",
+        ]
+
+    asyncio.run(run())
 
 
 def test_coordinator_projects_one_process_choice_onto_member_stages(

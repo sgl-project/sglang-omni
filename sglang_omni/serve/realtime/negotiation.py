@@ -126,25 +126,35 @@ class SessionNegotiation:
 
     def validate_audio(self, candidate: SessionConfiguration) -> None:
         audio = candidate.get("audio", {})
-        for direction, audio_format, sample_rate_hz in (
+        for direction, audio_format, sample_rate_hz, channel_counts in (
             (
                 "input",
                 audio.get("input", {}).get("format"),
                 self.capabilities.input_sample_rate_hz,
+                self.capabilities.input_channels,
             ),
             (
                 "output",
                 audio.get("output", {}).get("format"),
                 self.capabilities.output_sample_rate_hz,
+                self.capabilities.output_channels,
             ),
         ):
-            if audio_format is not None and audio_format != dict(
-                type="audio/pcm", rate=sample_rate_hz
-            ):
+            if audio_format is None:
+                pass
+            elif {
+                key: value for key, value in audio_format.items() if key != "channels"
+            } != dict(type="audio/pcm", rate=sample_rate_hz):
                 raise ProtocolError(
                     "invalid_request",
                     "unsupported PCM format or sample rate",
                     f"session.audio.{direction}.format",
+                )
+            elif audio_format.get("channels", 1) not in channel_counts:
+                raise ProtocolError(
+                    "not_applicable",
+                    f"{audio_format['channels']}-channel {direction} audio is unavailable",
+                    f"session.audio.{direction}.format.channels",
                 )
             else:
                 pass
@@ -223,6 +233,17 @@ class SessionNegotiation:
                 )
             else:
                 pass
+        unsupported_avatar = set(extension.get("avatar", {})) - set(
+            self.capabilities.avatar_settings
+        )
+        if unsupported_avatar:
+            raise ProtocolError(
+                "not_applicable",
+                f"unsupported avatar settings: {', '.join(sorted(unsupported_avatar))}",
+                "session.sglang.avatar",
+            )
+        else:
+            pass
         if (
             "max_slice_nums" in extension
             and "image" not in self.capabilities.input_modalities
@@ -239,6 +260,33 @@ class SessionNegotiation:
                 "invalid_request",
                 "slice count exceeds deployment limit",
                 "session.sglang.max_slice_nums",
+            )
+        else:
+            pass
+        stack_frames = extension.get("stack_frames", 1)
+        slice_count = extension.get(
+            "max_slice_nums", self.capabilities.default_max_slice_nums
+        )
+        if (
+            "stack_frames" in extension
+            and "image" not in self.capabilities.input_modalities
+        ):
+            raise ProtocolError(
+                "not_applicable",
+                "image input is unavailable",
+                "session.sglang.stack_frames",
+            )
+        elif stack_frames > self.capabilities.max_stack_frames:
+            raise ProtocolError(
+                "invalid_request",
+                "stacked frame count exceeds deployment limit",
+                "session.sglang.stack_frames",
+            )
+        elif stack_frames > 1 and slice_count > self.capabilities.max_stack_slice_nums:
+            raise ProtocolError(
+                "invalid_request",
+                f"stacked frames need max_slice_nums {self.capabilities.max_stack_slice_nums} or lower",
+                "session.sglang.stack_frames",
             )
         else:
             pass
@@ -266,9 +314,13 @@ class SessionNegotiation:
             slice_count = candidate.get("sglang", {}).get(
                 "max_slice_nums", self.capabilities.default_max_slice_nums
             )
-            granted["input_image_format"]["max_frames_per_unit"] = (
-                self.capabilities.image_frames_per_unit[slice_count - 1]
-            )
+            stack_frames = candidate.get("sglang", {}).get("stack_frames", 1)
+            if stack_frames > 1:
+                granted["input_image_format"]["max_frames_per_unit"] = stack_frames
+            else:
+                granted["input_image_format"]["max_frames_per_unit"] = (
+                    self.capabilities.image_frames_per_unit[slice_count - 1]
+                )
         else:
             pass
         granted.update(
@@ -322,6 +374,18 @@ class SessionNegotiation:
             "format",
             dict(type="audio/pcm", rate=self.capabilities.output_sample_rate_hz),
         )
+        if "channels" in audio["input"]["format"]:
+            granted["input_audio_format"]["channels"] = audio["input"]["format"][
+                "channels"
+            ]
+        else:
+            pass
+        if "channels" in audio["output"]["format"]:
+            granted["output_audio_format"]["channels"] = audio["output"]["format"][
+                "channels"
+            ]
+        else:
+            pass
         session_type: SessionType = "realtime"
         candidate.update(
             {

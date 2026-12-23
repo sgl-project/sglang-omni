@@ -24,6 +24,7 @@ on:
       - "sglang_omni_mlx/**"
       - "!sglang_omni_mlx/**/*.md"
       - ".github/workflows/voxt*.yaml"
+      - "!.github/workflows/voxt-windows-*.yaml"
       - ".github/workflows/mac-ci.yaml"
   pull_request:
     paths:
