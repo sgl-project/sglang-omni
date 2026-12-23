@@ -20,6 +20,7 @@ import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gateway import router
+from gateway.executor import normalize_shortcut
 from gateway.tool_calls import tool_parameters
 
 DEFAULT_EXECUTOR_URL = "http://127.0.0.1:28903/v1"
@@ -46,7 +47,7 @@ def normalize_key(shortcut: str, mode: str) -> str | None:
     if not all(parts):
         return None
     elif mode == "browser":
-        return shortcut
+        return normalize_shortcut(shortcut, desktop=False)
     else:
         key_aliases = {
             "return": "enter",

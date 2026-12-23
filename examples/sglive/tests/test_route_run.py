@@ -110,7 +110,9 @@ def test_matches_expected_checks_action_and_key_arguments() -> None:
         ("windows", "Alt+ArrowDown", "Alt+Down", True),
         ("windows", "Win+Left", "Meta+ArrowLeft", True),
         ("macos", "Shift+Left", "Shift+Right", False),
-        ("browser", "ArrowLeft", "Left", False),
+        ("browser", "ArrowLeft", "Left", True),
+        ("browser", "Shift+ArrowLeft", "Shift+Left", True),
+        ("browser", "Shift+ArrowLeft", "Shift+Right", False),
     ],
 )
 def test_shortcut_scoring_follows_target_keyboard(
