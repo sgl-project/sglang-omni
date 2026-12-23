@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 
 from gateway.executor.browser import BROWSER_ARROWS, CLICK_KEYS, HOLD_NAMES
 from gateway.executor.options import DESKTOP, NOTES
@@ -207,10 +208,59 @@ RISKY = re.compile(
     r"|^\W*(?:the )?(?:post|publish|tweet)(?: all| now| comment| reply| changes)?(?: button)?\W*$|^\W*(?:立即|确认)?\s*发\s*(?:布|帖|表)\s*(?:文章|评论|动态)?\s*(?:按钮)?\W*$",
     re.IGNORECASE,
 )
-RISKY_KEY = re.compile(
-    r"delete|\+(?:enter|return)|alt\+f4|(?:cmd|command|meta)\+(?:\w+\+)*[wq]$",
-    re.IGNORECASE,
-)
+
+
+def split_shortcut(combo: str) -> tuple[list[str], str]:
+    """Split a shortcut into lowercase modifiers and its final key, keeping a trailing literal +."""
+    stripped = combo.strip()
+    if stripped == "+":
+        return [], "+"
+    elif stripped.endswith("+") and stripped[:-1].rstrip().endswith("+"):
+        prefix = stripped[:-1].rstrip()[:-1]
+        return [part.strip().lower() for part in prefix.split("+")], "+"
+    else:
+        *modifiers, key = [part.strip().lower() for part in combo.split("+")]
+        return modifiers, "+" if key == "plus" else key
+
+
+def is_line_delete_key(combo: str) -> bool:
+    """Whether combo is plain Command+Backspace, which deletes a line inside a macOS text field."""
+    modifiers, key = split_shortcut(combo)
+    return (
+        bool(modifiers)
+        and key == "backspace"
+        and set(modifiers) <= {"cmd", "command", "meta"}
+    )
+
+
+def is_risky_key(combo: str) -> bool:
+    """Whether a key shortcut deletes, closes, force-quits or submits with a modifier."""
+    modifiers, key = split_shortcut(combo)
+    tokens = [*modifiers, key]
+    token_set = set(tokens)
+    modifier_set = set(modifiers)
+    has_command = bool(modifier_set & {"cmd", "command", "meta"})
+    has_platform_command = has_command or (
+        sys.platform == "darwin" and "controlormeta" in modifier_set
+    )
+    has_close_modifier = has_command or "controlormeta" in modifier_set
+    has_option = bool(modifier_set & {"option", "alt"})
+    if any("delete" in token for token in tokens):
+        return True
+    elif modifiers and bool(token_set & {"enter", "return", "numpadenter"}):
+        return True
+    elif "alt" in modifier_set and "f4" in token_set:
+        return True
+    elif has_close_modifier and bool(token_set & {"w", "q"}):
+        return True
+    elif has_platform_command and "backspace" in token_set:
+        return True
+    elif has_platform_command and has_option and bool(token_set & {"esc", "escape"}):
+        return True
+    else:
+        return False
+
+
 # Keys that press the focused control, so Enter or Space on a focused Send button sends like a click.
 ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
@@ -220,7 +270,7 @@ def presses_focused(action: dict) -> bool:
         return any(map(ACTIVATE_KEY.fullmatch, action["key"].split("+")))
     return action["action"] == "enter" or bool(
         action["action"] in ("key", "press_key")
-        and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip(" ") or " ")
+        and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip() or " ")
     )
 
 

@@ -21,6 +21,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.options import DESKTOP, STYLE
 from gateway.executor.requests import executor_headers, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
+from gateway.session import phrases
 from playwright.async_api import Error as PlaywrightError
 
 LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
@@ -109,6 +110,7 @@ class ListenAhead:
         self.gateway = gateway
         self.drafts: list[Draft] = []
         self.job: asyncio.Task | None = None
+        self.pending_partial: str | None = None
         self.sources: list[AsrPartials] = []
         # A draft is performed only within the utterance it was drafted for.
         self.generation = 0
@@ -120,6 +122,7 @@ class ListenAhead:
             self.job.cancel()
         for source in self.sources:
             source.reset()
+        self.pending_partial = None
         self.job, self.drafts = None, []
         self.generation += 1
         if keep is not None and keep.generation == self.generation - 1:
@@ -127,13 +130,13 @@ class ListenAhead:
 
     async def hear(self, text: str, is_final: bool) -> Draft | None:
         if is_final:
+            self.pending_partial = None
             return await self.settle(text)
         await self.partial(text)
         return None
 
     async def partial(self, text: str) -> None:
-        from gateway.session import phrases
-
+        self.pending_partial = None
         gateway = self.gateway
         if phrases.is_stop(text):
             self.reset()
@@ -142,20 +145,35 @@ class ListenAhead:
             if gateway.executor:
                 gateway.executor.may_act.clear()
             return
-        if (
+        if not self.can_draft(text):
+            return
+        if self.job and not self.job.done():
+            self.pending_partial = text
+            return
+        self.job = asyncio.create_task(self.plan_partials(text))
+
+    def can_draft(self, text: str) -> bool:
+        gateway = self.gateway
+        return not (
             gateway.dictating
             or phrases.DICTATION_ON.match(text)
             or (gateway.pending_confirm and not gateway.pending_confirm.done())
             or (gateway.pending_question and not gateway.pending_question.done())
             or len(norm(text)) < MIN_PARTIAL_CHARS
-            or (self.job and not self.job.done())
             or (self.drafts and norm(self.drafts[-1].text) == norm(text))
             or self.stable()
-        ):
-            return
-        draft = Draft(text, generation=self.generation)
-        self.drafts.append(draft)
-        self.job = asyncio.create_task(self.plan(draft))
+        )
+
+    async def plan_partials(self, text: str) -> None:
+        while True:
+            draft = Draft(text, generation=self.generation)
+            self.drafts.append(draft)
+            await self.plan(draft)
+            if draft.generation != self.generation or self.pending_partial is None:
+                return
+            text, self.pending_partial = self.pending_partial, None
+            if not self.can_draft(text):
+                return
 
     def stable(self) -> bool:
         done = [draft for draft in self.drafts if draft.done and draft.action]

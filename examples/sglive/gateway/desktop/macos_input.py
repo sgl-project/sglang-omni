@@ -10,6 +10,7 @@ from typing import Protocol
 
 import AppKit
 import Quartz as Q
+from gateway.executor.actions import split_shortcut
 from playwright.async_api import Error as PlaywrightError
 
 # Virtual key codes are positions on the ANSI keyboard. Text bypasses the key map.
@@ -20,6 +21,7 @@ KEYS = {
     **dict(zip("lj'k;\\,/nm.", range(37, 48))),
     "return": 36,
     "enter": 36,
+    "numpadenter": 76,
     "tab": 48,
     "space": 49,
     "\u0060": 50,
@@ -81,10 +83,14 @@ def post(event: Q.CGEventRef) -> None:
 
 
 def keypress(combo: str) -> None:
-    *modifiers, key = [part.strip().lower() for part in combo.split("+")]
+    modifiers, key = split_shortcut(combo)
+    flags = 0
+    if key == "+":
+        key = "="
+        flags |= Q.kCGEventFlagMaskShift
     if key not in KEYS or any(name not in MODIFIERS for name in modifiers):
         raise PlaywrightError(f"Unknown macOS shortcut {combo!r}")
-    flags = modifier_flags(modifiers)
+    flags |= modifier_flags(modifiers)
     for down in (True, False):
         event = Q.CGEventCreateKeyboardEvent(None, KEYS[key], down)
         # Note (Shuo Huang): macOS keeps the modifiers of the last key event as held. A key-up that still carries Command

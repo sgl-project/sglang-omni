@@ -30,8 +30,11 @@ class Tabs:
     def watch(self, context: BrowserContext) -> None:
         context.on("page", self.add)
         context.on("request", self.expect)
-        context.on("requestfinished", self.opening.discard)
-        context.on("requestfailed", self.opening.discard)
+        context.on("requestfinished", self.finish_request)
+        context.on("requestfailed", self.finish_request)
+
+    def finish_request(self, request: Request) -> None:
+        self.opening.discard(request)
 
     def expect(self, request: Request) -> None:
         """Remembers a window from its first request on: Playwright reports the page only once the site answers."""

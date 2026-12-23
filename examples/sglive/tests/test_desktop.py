@@ -53,6 +53,7 @@ elif sys.platform == "win32":
 class Desktop:
     window: int = 1
     editable: int = 2
+    editable_focus: bool = False
     actions: list[str] = field(default_factory=list)
     monitor: Mock = field(default_factory=lambda: Mock(generation=0))
 
@@ -64,6 +65,9 @@ class Desktop:
 
     def focus(self, target: int) -> int:
         return self.editable
+
+    def is_text_field(self, element: object) -> bool:
+        return self.editable_focus
 
     async def page_ready(self, target: int) -> bool:
         return False
@@ -94,6 +98,7 @@ class Desktop:
         may_act=None,
         stopped=None,
         expected_hits=None,
+        expected_text_focus=None,
     ) -> None:
         self.actions.append(action["action"])
 
@@ -284,6 +289,134 @@ def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> N
         confirm.side_effect = None
         runner.stopped.set()
         assert not await runner.allowed({"action": "key", "key": "Enter"}, 2, 2)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "key,asks",
+    [
+        # macOS deletion, Empty Trash, Delete Immediately and Force Quit shortcuts.
+        ("Command+Backspace", True),
+        ("Command + Backspace", True),
+        ("Cmd+Backspace", True),
+        ("Meta+Backspace", True),
+        ("Command+Shift+Backspace", True),
+        ("Command+Option+Backspace", True),
+        ("Command+Option+Shift+Backspace", True),
+        ("Shift+Command+Backspace", True),
+        ("Option+Command+Backspace", True),
+        ("Command+Option+Escape", True),
+        ("Command+Option+Esc", True),
+        ("Cmd+Alt+Esc", True),
+        ("Option+Command+Escape", True),
+        ("Command+Option+Shift+Escape", True),
+        # Existing destructive, close and modified-submit shortcuts.
+        ("Delete", True),
+        ("ForwardDelete", True),
+        ("Delete+Tab", True),
+        ("Ctrl+Alt+Delete", True),
+        ("Alt+F4", True),
+        ("Alt+F4+Tab", True),
+        ("Command+w", True),
+        ("Shift+Command+q", True),
+        ("ControlOrMeta+w", True),
+        ("Command+Enter", True),
+        ("Command+NumpadEnter", True),
+        ("Shift+Enter+Tab", True),
+        ("Enter+Tab", True),
+        ("Command+Backspace+Tab", True),
+        ("Command+Option+Escape+Tab", True),
+        # Ordinary editing, navigation and zoom shortcuts must not ask.
+        ("Backspace", False),
+        ("Option+Backspace", False),
+        ("Alt+Backspace", False),
+        ("Control+Backspace", False),
+        ("Ctrl+Backspace", False),
+        ("Shift+Backspace", False),
+        ("Escape", False),
+        ("Command+Escape", False),
+        ("Option+Escape", False),
+        ("Command+Shift+Escape", False),
+        ("Command+z", False),
+        ("Command+c", False),
+        ("Command+v", False),
+        ("Command+a", False),
+        ("Command+s", False),
+        ("Command++", False),
+        ("+", False),
+        ("NumpadEnter", False),
+    ],
+)
+def test_destructive_shortcuts_require_confirmation(
+    desktop: Desktop, key: str, asks: bool
+) -> None:
+    """macOS deletion and force-quit shortcuts must ask for confirmation without flagging safe edits."""
+
+    async def run() -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed({"action": "key", "key": key}, 1, 2)
+        assert allowed is (not asks)
+        assert confirm.await_count == int(asks)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "platform,key,asks",
+    [
+        ("darwin", "ControlOrMeta+Backspace", True),
+        ("win32", "ControlOrMeta+Backspace", False),
+        ("linux", "ControlOrMeta+Backspace", False),
+        ("win32", "ControlOrMeta+w", True),
+        ("linux", "ControlOrMeta+q", True),
+    ],
+)
+def test_control_or_meta_shortcuts_follow_host_platform(
+    desktop: Desktop,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    key: str,
+    asks: bool,
+) -> None:
+    """ControlOrMeta+Backspace is Command-based only on macOS, while w and q always ask."""
+    monkeypatch.setattr(sys, "platform", platform)
+
+    async def run() -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed({"action": "key", "key": key}, 1, 2)
+        assert allowed is (not asks)
+        assert confirm.await_count == int(asks)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("key", ["\tEnter", "NumpadEnter\n", "\tSpace\n"])
+def test_whitespace_padded_activation_keys_check_focused_control(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """Tabs or newlines around activation keys must still trigger focused-control confirmation."""
+
+    class FocusedSendDesktop:
+        def foreground(self) -> int:
+            return 1
+
+        async def focused_label(self) -> str:
+            return "Send"
+
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+
+    async def run() -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([FocusedSendDesktop()]), AsyncMock(), confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "press_key", "key": key}, 1)
+        assert confirm.await_count == 1
 
     asyncio.run(run())
 
@@ -924,6 +1057,104 @@ def test_windows_keyboard_press_releases_modifiers_on_failure(
     ]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_keyboard_press_supports_plus_shortcuts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Literal plus shortcuts must emit physical VK_OEM_PLUS on Windows and reject bad prefixes."""
+    events: list[tuple[str, object]] = []
+    sleeps: list[float] = []
+
+    class RecordingController:
+        def press(self, key: object) -> None:
+            events.append(("press", key))
+
+        def release(self, key: object) -> None:
+            events.append(("release", key))
+
+    async def record_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(
+        windows_desktop.keyboard, "Controller", lambda: RecordingController()
+    )
+    monkeypatch.setattr(windows_desktop.asyncio, "sleep", record_sleep)
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+
+    oem_plus = windows_desktop.keyboard.KeyCode.from_vk(windows_desktop.VK_OEM_PLUS)
+    for shortcut, expected_keys, expected_sleep in (
+        ("+", ["+"], 0.12),
+        ("plus", ["+"], 0.12),
+        ("PLUS", ["+"], 0.12),
+        (
+            "Control++",
+            [
+                windows_desktop.keyboard.Key.ctrl,
+                windows_desktop.keyboard.Key.shift,
+                oem_plus,
+            ],
+            windows_desktop.SETTLE_S,
+        ),
+        (
+            "Control+plus",
+            [
+                windows_desktop.keyboard.Key.ctrl,
+                windows_desktop.keyboard.Key.shift,
+                oem_plus,
+            ],
+            windows_desktop.SETTLE_S,
+        ),
+        (
+            "Control+Shift++",
+            [
+                windows_desktop.keyboard.Key.ctrl,
+                windows_desktop.keyboard.Key.shift,
+                oem_plus,
+            ],
+            windows_desktop.SETTLE_S,
+        ),
+        (
+            "Control+Shift+plus",
+            [
+                windows_desktop.keyboard.Key.ctrl,
+                windows_desktop.keyboard.Key.shift,
+                oem_plus,
+            ],
+            windows_desktop.SETTLE_S,
+        ),
+    ):
+        events.clear()
+        sleeps.clear()
+        asyncio.run(desktop_keyboard.press(shortcut))
+        assert events == [
+            *[("press", key) for key in expected_keys],
+            *[("release", key) for key in reversed(expected_keys)],
+        ]
+        assert sleeps == [expected_sleep]
+
+    events.clear()
+    for invalid in (
+        "",
+        "   ",
+        "Control+",
+        "++",
+        "+++",
+        "Control+++",
+        "Ctrl++S",
+        "+Control",
+        "plus+",
+        "+plus",
+        "Control++plus",
+        "plus+a",
+    ):
+        with pytest.raises(PlaywrightError, match="unknown key"):
+            asyncio.run(desktop_keyboard.press(invalid))
+    for non_modifier in ("Space++", "Space+plus", "a++", "Enter++"):
+        with pytest.raises(PlaywrightError, match="unknown modifier"):
+            asyncio.run(desktop_keyboard.press(non_modifier))
+    assert events == []
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
 @pytest.mark.parametrize(
     "failure, expect_free",
@@ -1434,6 +1665,487 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         else:
             start_bar.assert_not_called()
             assert hidden == [None]
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_macos_shortcut_supports_plus_and_numpad_enter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Literal plus shortcuts and NumpadEnter must map cleanly without accepting malformed combos."""
+    quartz = macos_input.Q
+    sent = []
+    monkeypatch.setattr(quartz, "CGEventPost", lambda tap, event: sent.append(event))
+
+    for shortcut, expected_code, expected_flags in (
+        ("+", macos_input.KEYS["="], quartz.kCGEventFlagMaskShift),
+        ("plus", macos_input.KEYS["="], quartz.kCGEventFlagMaskShift),
+        ("PLUS", macos_input.KEYS["="], quartz.kCGEventFlagMaskShift),
+        (
+            "Command++",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Command+plus",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Command + +",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Command+Shift++",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Command+Shift+plus",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Control++",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskControl | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Control+plus",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskControl | quartz.kCGEventFlagMaskShift,
+        ),
+        ("NumpadEnter", 76, 0),
+        ("Command+NumpadEnter", 76, quartz.kCGEventFlagMaskCommand),
+    ):
+        sent.clear()
+        macos_input.keypress(shortcut)
+        assert [quartz.CGEventGetType(event) for event in sent] == [
+            quartz.kCGEventKeyDown,
+            quartz.kCGEventKeyUp,
+        ]
+        assert [
+            quartz.CGEventGetIntegerValueField(event, quartz.kCGKeyboardEventKeycode)
+            for event in sent
+        ] == [expected_code, expected_code]
+        assert [quartz.CGEventGetFlags(event) for event in sent] == [expected_flags, 0]
+        assert all(
+            quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
+            == macos_input.MARKER
+            for event in sent
+        )
+
+    sent.clear()
+    for invalid in (
+        "",
+        "   ",
+        "Command+",
+        "++",
+        "+++",
+        "Command+++",
+        "Cmd++S",
+        "+Command",
+        "plus+",
+        "+plus",
+        "Command++plus",
+        "plus+a",
+    ):
+        with pytest.raises(PlaywrightError, match="Unknown macOS shortcut"):
+            macos_input.keypress(invalid)
+    assert sent == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "key,settle",
+    [
+        ("+", "KEY_SETTLE_S"),
+        ("plus", "KEY_SETTLE_S"),
+        ("Command++", "SETTLE_S"),
+        ("Control+plus", "SETTLE_S"),
+        ("NumpadEnter", "SETTLE_S"),
+    ],
+)
+def test_macos_plus_and_numpad_enter_settle_pacing(
+    quartz_page, key: str, settle: str
+) -> None:
+    """Single plus settles like a fast key, while Command++ and NumpadEnter wait for the screen."""
+    page, target, log = quartz_page
+    asyncio.run(page.act(target, {"action": "key", "key": key}))
+    assert log[-1] == getattr(macos, settle)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "key,attrs,settable,errors,has_focus,asks",
+    [
+        # TextEdit document and other editable fields skip confirmation for plain Command+Backspace.
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            False,
+        ),
+        (
+            "Cmd+Backspace",
+            {"AXRole": "AXTextField", "AXEnabled": True},
+            {"AXValue": True},
+            {},
+            True,
+            False,
+        ),
+        (
+            "Meta+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXValue": True},
+            {},
+            True,
+            False,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXGroup", "AXEnabled": True, "AXIsEditable": True},
+            {},
+            {},
+            True,
+            False,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXGroup", "AXEnabled": True, "AXEditable": True},
+            {},
+            {},
+            True,
+            False,
+        ),
+        # Empty Trash, Delete Immediately and extra-key combos still ask even inside TextEdit.
+        (
+            "Command+Shift+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Option+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Option+Shift+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace+Tab",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            True,
+        ),
+        # Outside editable text fields, or when read-only, disabled, secure, errored or unknown, fail closed.
+        (
+            "Command+Backspace",
+            {"AXRole": "AXOutline", "AXEnabled": True},
+            {},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXValue": False, "AXSelectedText": False},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True, "AXIsEditable": False},
+            {"AXValue": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True, "AXEditable": False},
+            {"AXValue": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextField", "AXEnabled": 0},
+            {"AXValue": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {
+                "AXRole": "AXTextField",
+                "AXEnabled": True,
+                "AXSubrole": "AXSecureTextField",
+            },
+            {"AXValue": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextField"},
+            {"AXValue": True},
+            {"AXEnabled": -25204},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextField", "AXEnabled": True},
+            {"AXValue": True},
+            {"AXSubrole": -25204},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextField", "AXEnabled": True},
+            {"AXValue": True},
+            {"AXIsEditable": -25204},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextField", "AXEnabled": True},
+            {"AXValue": True},
+            {"AXEditable": -25204},
+            True,
+            True,
+        ),
+        ("Command+Backspace", {}, {}, {}, False, True),
+    ],
+)
+def test_macos_command_backspace_asks_only_outside_text_field(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    attrs: dict[str, object],
+    settable: dict[str, bool],
+    errors: dict[str, int],
+    has_focus: bool,
+    asks: bool,
+) -> None:
+    """Plain Command+Backspace must not prompt in editable macOS text fields but must fail closed outside them."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    focused = object() if has_focus else None
+
+    def fake_copy_attribute(element, name: str, out) -> tuple[int, object]:
+        if name in errors:
+            return errors[name], None
+        if name in attrs:
+            return ax.AX.kAXErrorSuccess, attrs[name]
+        return ax.AX.kAXErrorAttributeUnsupported, None
+
+    def fake_settable(element, name: str, out) -> tuple[int, bool]:
+        if name in settable:
+            return ax.AX.kAXErrorSuccess, settable[name]
+        return ax.AX.kAXErrorAttributeUnsupported, False
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", fake_copy_attribute)
+    monkeypatch.setattr(ax.AX, "AXUIElementIsAttributeSettable", fake_settable)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    monkeypatch.setattr(page, "focus", lambda current: focused)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed({"action": "key", "key": key}, target, focused)
+        assert allowed is (not asks)
+        assert confirm.await_count == int(asks)
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "change,error_match",
+    [
+        ("moved_during_check", "Keyboard focus changed"),
+        ("moved_during_read_stop", "Keyboard focus changed"),
+        ("readonly_during_check", "Keyboard focus changed"),
+        ("foreground_changed", "Foreground window or display changed"),
+        ("stop_during_check", "Action interrupted by user input"),
+        ("speech_during_check", "Action interrupted by user input"),
+        ("user_input", "Action interrupted by user input"),
+        ("confirmed_finder", ""),
+    ],
+)
+def test_macos_exempted_command_backspace_revalidates_text_focus_before_keypress(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, change: str, error_match: str
+) -> None:
+    """An unconfirmed Command+Backspace must recheck text focus, foreground and stop state before keypress."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, log = quartz_page
+    page.pointer_bar = None
+    editor = object()
+    finder = object()
+    current = finder if change == "confirmed_finder" else editor
+    editable = change != "confirmed_finder"
+    attrs = {
+        editor: {"AXRole": "AXTextArea", "AXEnabled": True},
+        finder: {"AXRole": "AXOutline", "AXEnabled": True},
+    }
+
+    def fake_copy_attribute(element, name: str, out) -> tuple[int, object]:
+        element_attrs = attrs.get(element, {})
+        if name in element_attrs:
+            return ax.AX.kAXErrorSuccess, element_attrs[name]
+        return ax.AX.kAXErrorAttributeUnsupported, None
+
+    def fake_settable(element, name: str, out) -> tuple[int, bool]:
+        if element is editor and name == "AXSelectedText":
+            return ax.AX.kAXErrorSuccess, editable
+        return ax.AX.kAXErrorAttributeUnsupported, False
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", fake_copy_attribute)
+    monkeypatch.setattr(ax.AX, "AXUIElementIsAttributeSettable", fake_settable)
+    stopped = asyncio.Event()
+    may_act = asyncio.Event()
+    may_act.set()
+    stop_scheduled = False
+
+    def fake_ax_focus(pid: int):
+        nonlocal stop_scheduled
+        if not stop_scheduled:
+            if change == "user_input":
+                stop_scheduled = True
+                page.monitor.generation += 1
+            elif change == "stop_during_check":
+                stop_scheduled = True
+                asyncio.get_running_loop().call_soon(stopped.set)
+            elif change == "speech_during_check":
+                stop_scheduled = True
+                asyncio.get_running_loop().call_soon(may_act.clear)
+        return current
+
+    monkeypatch.setattr(ax, "focus", fake_ax_focus)
+
+    def fake_check(checked_target, window: bool = True) -> None:
+        nonlocal current, editable
+        if change == "foreground_changed":
+            raise PlaywrightError(
+                "Foreground window or display changed; action cancelled"
+            )
+        elif change == "moved_during_check":
+            current = finder
+        elif change == "readonly_during_check":
+            editable = False
+
+    page.check = fake_check
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    monkeypatch.setattr(page, "focus", lambda current_target: current)
+
+    async def sleep_with_focus_shift(seconds: float) -> None:
+        nonlocal current
+        await REAL_SLEEP(0)
+        if seconds == macos.READ_STOP_S and change == "moved_during_read_stop":
+            current = finder
+
+    monkeypatch.setattr(asyncio, "sleep", sleep_with_focus_shift)
+    confirm = AsyncMock(return_value=True)
+    action = {"action": "key", "key": "Command+Backspace"}
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act = may_act
+        runner.stopped = stopped
+        assert await runner.allowed(action, target, current)
+        if change == "confirmed_finder":
+            assert confirm.await_count == 1
+            assert runner.approved_desktop_text_focus is None
+            await page.act(
+                target,
+                action,
+                may_act=may_act,
+                stopped=stopped,
+                expected_hits=runner.approved_desktop_hits,
+                expected_text_focus=runner.approved_desktop_text_focus,
+            )
+            assert "key" in log
+        else:
+            assert confirm.await_count == 0
+            assert runner.approved_desktop_text_focus is editor
+            with pytest.raises(PlaywrightError, match=error_match):
+                await page.act(
+                    target,
+                    action,
+                    may_act=may_act,
+                    stopped=stopped,
+                    expected_hits=runner.approved_desktop_hits,
+                    expected_text_focus=runner.approved_desktop_text_focus,
+                )
+            assert "key" not in log
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "key,label,asks",
+    [
+        ("NumpadEnter", "Send", True),
+        (" NumpadEnter ", "Delete", True),
+        ("NumpadEnter", "Cancel", False),
+    ],
+)
+def test_macos_numpad_enter_checks_focused_control_for_confirmation(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    label: str,
+    asks: bool,
+) -> None:
+    """Bare NumpadEnter on macOS must inspect the focused control before activating Send or Delete."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    focused = object()
+    monkeypatch.setattr(ax, "focus", lambda pid: focused)
+    monkeypatch.setattr(ax, "pressed_labels", lambda element: [label])
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    monkeypatch.setattr(page, "focus", lambda current: focused)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed({"action": "key", "key": key}, target, focused)
+        assert allowed is (not asks)
+        assert confirm.await_count == int(asks)
 
     asyncio.run(run())
 
