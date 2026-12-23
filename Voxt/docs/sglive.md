@@ -22,6 +22,20 @@ macOS then reads each answer aloud with `say`, in the system voice, or in the vo
 
 The tests in `app/tasks_sglive_test.go` go from a spoken sentence to the finished card. They play the recordings below. To run them against a real gateway, set `VOXTNEW_SGLIVE` for `go test`. The gateway then needs the scripted model replies that the recordings were made with.
 
+### Build it beside your own Voxt
+
+macOS keeps the Accessibility and Microphone permissions for each app identifier. Build the experiment with its own identifier, so that it does not change the permissions of the Voxt you use:
+
+```sh
+scripts/release-config.sh --overlay release/mygo.sglive.json
+go tool mygo build -skip-dmg      # build/darwin-arm64/Voxt SGLive.app
+git checkout mygo.json
+```
+
+Both apps use the same data folder, and only one of them runs at a time. Sign with a fixed identity to keep the permissions after a rebuild ([development.md](development.md)).
+
+If the gateway runs from a folder that must not change, such as a signed app, set `SESSION_LOG_DIR` to a folder outside it.
+
 ## Try it in a terminal
 
 ```sh

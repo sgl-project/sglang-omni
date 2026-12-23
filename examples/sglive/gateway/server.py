@@ -70,7 +70,11 @@ START_URL = os.environ.get("START_URL", (ROOT / "testpage" / "form.html").as_uri
 FRONT_FRAME_PERIOD_S = float(os.environ.get("FRONT_FRAME_PERIOD_S", "4"))
 MAX_CANCELLED_RESPONSES = 32
 MIC_RATE = 16000
-SESSION_LOG = ROOT / "results" / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+# A gateway inside a signed app must write outside the app: a new file in there breaks the signature.
+SESSION_LOG = (
+    Path(os.environ.get("SESSION_LOG_DIR") or ROOT / "results" / "sessions")
+    / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+)
 if not DESKTOP:
     SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
 VAD_RMS = float(os.environ.get("VAD_RMS", "500"))

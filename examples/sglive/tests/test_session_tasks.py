@@ -5,7 +5,10 @@ The replies of the models are scripted. Every task also has a wrong variant, whi
 
 import asyncio
 import json
+import os
 import re
+import subprocess
+import sys
 from array import array
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -318,3 +321,26 @@ def test_a_page_cannot_approve_what_it_asks_for(
             assert (deleted == []) is not is_wrong, deleted
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_set", [True, False])
+def test_session_logs_go_to_the_folder_that_was_set(
+    tmp_path: Path, is_set: bool
+) -> None:
+    environment = {k: v for k, v in os.environ.items() if k != "SESSION_LOG_DIR"}
+    environment["DESKTOP"] = ""
+    folder = server.ROOT / "results" / "sessions"
+    if is_set:
+        folder = tmp_path / "logs"
+        environment["SESSION_LOG_DIR"] = str(folder)
+    code = "from gateway import server; print(server.SESSION_LOG.parent)"
+    shown = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=server.ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert Path(shown.stdout.strip()) == folder
+    assert folder.is_dir()
