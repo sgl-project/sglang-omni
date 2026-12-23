@@ -40,7 +40,7 @@ final class QwenASR {
         if Self.usesCoreAI(models) {
             (enc, decoder) = try Self.coreAI(models)
         } else {
-            enc = try CoreMLAudioEncoder(models.appendingPathComponent("enc.mlmodelc"), units: units)
+            enc = try CoreMLAudioEncoder(models.appendingPathComponent("enc.mlmodelc"), units: LocalEngines.encoderUnits)
             CoreMLDecoder.trace?("load enc.mlmodelc main \(Int(Date().timeIntervalSince(t0) * 1000)) ms")  // MEM-02
             decoder = try CoreMLDecoder(models: models, theta: 1_000_000, units: units)
         }

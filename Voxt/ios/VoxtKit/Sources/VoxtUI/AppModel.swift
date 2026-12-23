@@ -443,6 +443,7 @@ public final class AppModel: ObservableObject {
             loaded.speech.localModel = .appleSpeech
             _ = try? settingsStore.save(loaded)
         }
+        loaded.speech.dropUnsupportedLocalModels()
         settings = loaded
         LocalEngines.keepsBoth = loaded.speech.keepsBothModels
         let snapshot = SettingsSnapshot(loaded)
@@ -537,10 +538,14 @@ public final class AppModel: ObservableObject {
             }
             .store(in: &liveActivityCancellables)
         LocalEngines.dictating = { [weak self] in self?.dictating ?? false }
+        dictation?.waitingMessage = { [weak self] in
+            self.map { LocalModelStatus.waiting(LocalEngines.readiness, $0.settings.speech) } ?? ""
+        }
         // the latest state, read on the main actor: hops from several loader threads may arrive out of order
         LocalEngines.readinessChanged = { [weak self] _ in
             Task { @MainActor in
                 self?.localReadiness = LocalEngines.readiness
+                self?.dictation?.localReadinessChanged()
                 self?.switchWhenReady()
             }
         }

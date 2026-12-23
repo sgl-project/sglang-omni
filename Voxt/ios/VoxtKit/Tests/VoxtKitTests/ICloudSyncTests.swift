@@ -239,4 +239,45 @@ private final class RecordingSyncKeyStore: SyncCapableKeyStore, @unchecked Senda
         model.saveNow()
         #expect(cloudSync.readRemote()?.deletedTerms?["removeme"] != nil)
     }
+
+    /// A backup's choice this iPhone cannot run goes back to a model it can.
+    @Test func modelsThisIPhoneCannotRunFallBack() {
+        var chosen = AppSettings().speech
+        (chosen.localRecognition, chosen.localCleanupModel) = (.qwen3_17B, .qwen35_08B)
+        for (device, recognition, cleanup) in [(Qwen3ASRANEDeviceCapability.supported, LocalRecognitionChoice.qwen3_17B, LocalCleanupChoice.qwen35_08B),
+                                               (.borderlineMemory(ramGB: 5.6), .qwen3_17B, .qwen35_08B),
+                                               (.unsupportedMemory(ramGB: 3.7), .qwen3_06B, .qwen35_08B),
+                                               (.unsupportedOS, .qwen3_06B, .qwen3_4B)] {
+            var speech = chosen
+            speech.dropUnsupportedLocalModels(on: device)
+            #expect(speech.localRecognition == recognition)
+            #expect(speech.localCleanupModel == cleanup)
+        }
+    }
+
+    /// Another device's local models may not be here: it can neither turn them on nor off on this one, nor change
+    /// which ones run or how they share the memory. Its other speech settings still come over.
+    @Test func mergeKeepsTheLocalModelsOfThisDevice() {
+        var other = AppSettings()
+        other.speech.engine = .local
+        (other.speech.localRecognition, other.speech.localCleanup) = (.qwen3_17B, false)
+        (other.speech.localCleanupModel, other.speech.localMemory) = (.qwen35_08B, .together)
+        other.speech.requireOffline = false
+        var own = AppSettings()
+        for engine in [SpeechEngineKind.remote, .onDevice, .local] {
+            own.speech.engine = engine
+            own.speech.localMemory = .turns
+            var expected = own.speech
+            expected.requireOffline = false
+            for remoteEngine in [SpeechEngineKind.local, .remote] where remoteEngine == .local || engine == .local {
+                other.speech.engine = remoteEngine
+                let merged = ICloudSettingsSync.merge(local: own, localUpdatedAt: Date(timeIntervalSince1970: 1),
+                                                      remote: ICloudSettingsPayload(from: other, updatedAt: Date(timeIntervalSince1970: 2)))
+                #expect(merged.speech == expected, "\(engine) here, \(remoteEngine) there")
+            }
+        }
+        own.speech.engine = .onDevice
+        other.speech.engine = .remote
+        #expect(ICloudSettingsSync.merge(local: own, localUpdatedAt: .distantPast, remote: .init(from: other)).speech.engine == .remote)
+    }
 }

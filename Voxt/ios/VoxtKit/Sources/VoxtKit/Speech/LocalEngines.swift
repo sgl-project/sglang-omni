@@ -1,3 +1,4 @@
+import CoreML
 import Foundation
 import VoxtBridge
 
@@ -14,6 +15,10 @@ public enum LocalCleanupChoice: String, Codable, CaseIterable, Sendable {
     /// Its tokenizer: beside the 4B's folder, inside the 0.8B's.
     public var vocab: String { self == .qwen3_4B ? "q4b.gguf" : "coreai-08b/vocab.gguf" }
     public var parts: [String] { self == .qwen3_4B ? [folder, vocab] : [folder] }
+    /// Core AI needs iOS 27.
+    public func runs(on device: Qwen3ASRANEDeviceCapability = Qwen3ASRANEModelStore.deviceCapability()) -> Bool {
+        self == .qwen3_4B || device != .unsupportedOS
+    }
 }
 
 /// The recognition models that work with the on-device clean-up (engine .local).
@@ -24,6 +29,9 @@ public enum LocalRecognitionChoice: String, Codable, CaseIterable, Sendable {
     case qwen3_17B = "qwen3-asr-1.7b"
 
     public var name: String { self == .qwen3_17B ? "Qwen3-ASR 1.7B" : "Qwen3-ASR 0.6B" }
+    public func runs(on device: Qwen3ASRANEDeviceCapability = Qwen3ASRANEModelStore.deviceCapability()) -> Bool {
+        self == .qwen3_06B || device.isAllowed
+    }
 }
 
 /// How recognition and clean-up share the memory. The user's choice; Voxt only recommends one.
@@ -78,6 +86,10 @@ public enum LocalEngines {
     // shortcut: one amount for every pair of models, measured with the 0.6B and the 4B; per pair once a phone measured them
     public static let bothNeed = 5 << 30
     public static var recommendedMemory: LocalMemoryMode { littleMemory ? .turns : .together }
+    /// Where both recognition models' Core ML encoder runs. The launch argument `-localEncoder gpu` puts it on the GPU to
+    /// measure it; iOS may refuse the GPU while Voxt is in the background, so the settings do not offer it.
+    nonisolated(unsafe) public static var encoderUnits = encoderUnits(UserDefaults.standard.string(forKey: "localEncoder"))
+    static func encoderUnits(_ argument: String?) -> MLComputeUnits { argument == "gpu" ? .cpuAndGPU : .cpuAndNeuralEngine }
     /// The mode of the newest load. Under stateLock.
     nonisolated(unsafe) private static var loadedMode: LocalMemoryMode?
 

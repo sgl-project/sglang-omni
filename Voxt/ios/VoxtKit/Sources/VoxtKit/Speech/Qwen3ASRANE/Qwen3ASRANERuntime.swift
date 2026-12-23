@@ -615,9 +615,9 @@ public actor Qwen3ASRANERuntime {
             throw SpeechError.unavailable("Qwen3-ASR ANE model is not downloaded yet.")
         }
 
-        // Load Core ML FP16 audio encoder on CPU + Neural Engine.
+        // Load Core ML FP16 audio encoder.
         let mlConfig = MLModelConfiguration()
-        mlConfig.computeUnits = .cpuAndNeuralEngine
+        mlConfig.computeUnits = LocalEngines.encoderUnits
         let encoder = try MLModel(contentsOf: store.encoderURL, configuration: mlConfig)
 
         let embeddings = try MMapEmbeddingTable(url: store.embedURL)

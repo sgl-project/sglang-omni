@@ -61,11 +61,11 @@ public final class TakeLog: @unchecked Sendable {
         if s.uses17B {
             f["asr"] = LocalRecognitionChoice.qwen3_17B.name
             f["asrFramework"] = "Core ML encoder + Core AI decoder"
-            f["asrEncoderUnits"] = "cpuAndNeuralEngine"
+            f["asrEncoderUnits"] = LocalEngines.encoderUnits == .cpuAndGPU ? "cpuAndGPU" : "cpuAndNeuralEngine"
         } else if s.engine == .local {
             f["asr"] = s.localRecognition.name
             f["asrFramework"] = "Core ML"
-            f["asrEncoderUnits"] = "cpuAndNeuralEngine"
+            f["asrEncoderUnits"] = LocalEngines.encoderUnits == .cpuAndGPU ? "cpuAndGPU" : "cpuAndNeuralEngine"
         } else {
             f["asr"] = s.engine == .onDevice ? "Apple Speech" : "remote"
         }
