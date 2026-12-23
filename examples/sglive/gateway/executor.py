@@ -24,6 +24,7 @@ from typing import Awaitable, Callable
 import anthropic
 import httpx
 from gateway.click_review import ClickReview, HasExpectedClicks, basic_round
+from gateway.native_fields import NATIVE_TYPES, fill_native
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -1860,9 +1861,22 @@ class Executor:
                     raise
                 await self.page.mouse.up()
         elif kind == "type":
+            field_type = ""
             if not DESKTOP:
-                await self.page.keyboard.press("ControlOrMeta+a")
-            await self.enter_text(action["text"])
+                try:
+                    field_type = await self.answered(
+                        self.read_pressed("e=>e?.matches('input')?e.type:''")
+                    )
+                except PlaywrightError:
+                    # Note (Jiaxin Deng): a page that is busy or being left still takes keystrokes.
+                    pass
+            if field_type in NATIVE_TYPES:
+                element = await self.answered(self.innermost())
+                await fill_native(element, field_type, action["text"])
+            else:
+                if not DESKTOP:
+                    await self.page.keyboard.press("ControlOrMeta+a")
+                await self.enter_text(action["text"])
         elif kind == "append":
             if DESKTOP:
                 await self.page.keyboard.press("Control+End")
