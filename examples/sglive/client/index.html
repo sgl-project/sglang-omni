@@ -218,6 +218,7 @@ function describe(action = {}) {
     case "type_text": return `输入 ${text(action.text)}`;
     case "key":
     case "press_key": return `按 ${action.key || "指定按键"}`;
+    case "hold": return `按住 ${action.key} ${action.ms} 毫秒`;
     case "enter": return "按 Return 确认";
     case "scroll": return `滚动屏幕${action.direction ? `（${action.direction}）` : ""}`;
     case "drag": return `拖动${target}`;
