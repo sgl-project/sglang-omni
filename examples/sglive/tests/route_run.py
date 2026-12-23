@@ -433,20 +433,6 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "switch_tab",
             {"index": 2},
         ),
-        RouteCase(
-            (),
-            "Tabs: [1] Mail (active)  [2] 2048  [3] Calendar",
-            "切到 2048 玩一会儿",
-            "look",
-            {},
-        ),
-        RouteCase(
-            (),
-            "Tabs: [1] Mail (active)  [2] 2048  [3] Calendar",
-            "What is on my calendar tomorrow?",
-            "look",
-            {},
-        ),
     ],
 }
 

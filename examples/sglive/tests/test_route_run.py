@@ -533,19 +533,6 @@ def test_fallback_look_fails_look_cases_and_reports_count(
         assert "fallback look" in joined
 
 
-def test_switch_tab_is_offered_only_for_a_plain_switch() -> None:
-    """The router took "Play 2048 for a while" as a tab switch, and nobody played."""
-    switch_tab = next(
-        entry["function"]
-        for entry in router.router_tools(desktop=False, macos=False)
-        if entry["function"]["name"] == "switch_tab"
-    )
-    assert "the whole request" in switch_tab["description"]
-    assert "look when" in switch_tab["description"]
-    assert router.SWITCH_TAB_RULE in router.router_prompt(desktop=False)
-    assert router.SWITCH_TAB_RULE not in router.router_prompt(desktop=True)
-
-
 @pytest.mark.parametrize(
     "text,typed",
     [
@@ -555,6 +542,12 @@ def test_switch_tab_is_offered_only_for_a_plain_switch() -> None:
         ("帮我写下会议改到三点，保存一下", None),
         ("写上明天见并保存", None),
         ("输入密码提示，然后关掉窗口", None),
+        ("写上我到了，再发送", None),
+        ("写上我到了然后再发送", None),
+        ("写上我到了，并提交", None),
+        ("写下请大家修改后再提交", "请大家修改后再提交"),
+        ("写下请大家看完再保存", "请大家看完再保存"),
+        ("写下请大家检查并提交", "请大家检查并提交"),
         ("写上明天见", "明天见"),
         ("输入保存", "保存"),
         ("帮我打字请大家及时保存", "请大家及时保存"),

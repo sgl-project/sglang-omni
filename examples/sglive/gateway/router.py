@@ -25,10 +25,6 @@ OPEN_APP_RULE = (
     "be done in it (search, type, calculate, play, go to a page), as in 打开记事本，写一句你好, call look: open_app would "
     "drop the rest. A game named with its launcher (在 Steam 打开 X) is opened by its own name.\n"
 )
-SWITCH_TAB_RULE = (
-    "switch_tab: only when switching to a tab is the whole request. When the words also ask for something to be done "
-    "there (play, read, click, search, write), as in 切到地图，搜一下机场, call look: switch_tab would drop the rest.\n"
-)
 
 
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
@@ -37,7 +33,7 @@ def router_prompt(desktop: bool) -> str:
     return (
         "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
         "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool.\n"
-        + (OPEN_APP_RULE if desktop else SWITCH_TAB_RULE)
+        + (OPEN_APP_RULE if desktop else "")
         + "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
         "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
         "copied exactly, or an empty string.\n"
@@ -101,7 +97,7 @@ def router_tools(desktop: bool, macos: bool) -> list[dict]:
             0,
             tool(
                 "switch_tab",
-                "Only when switching to another browser tab is the whole request; use look when something has to be done or read in that tab",
+                "Switch to another browser tab",
                 {"index": {"type": "integer", "description": "Tab number"}},
             ),
         )
@@ -149,7 +145,9 @@ DICTATE = re.compile(
 TYPE_THEN_ACT = re.compile(
     POLITE
     + r"(?:再|接着|继续)?(?:打字|输入|键入|写[，,:：\s]|[写打记加](?:上|下|一?[句个])).+"
-    + r"(?:[，,。；;\s]|然后|接着|再|并且?)(?:按(?:一下|下)?)?(?:保存|存一下|发送|发出去|提交|换行|回车|关掉|关闭)"
+    # A bare 再 or 并 before a send word is often part of the text: 写下请大家修改后再提交
+    + r"(?:(?:[，,。；;\s]|然后|接着)(?:并且?)?再?(?:按(?:一下|下)?)?(?:发送|发出去|提交|保存|存一下|换行|回车|关掉|关闭)"
+    + r"|并且?(?:按(?:一下|下)?)?(?:保存|存一下|换行|回车|关掉|关闭))"
     + r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$",
     re.DOTALL,
 )
