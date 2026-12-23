@@ -511,7 +511,14 @@ ws.onmessage = (message) => {
     refreshControls();
     reportMicState();
   }
-  if (e.type === "mic_state" && nativeControls) showDesktopMicState(e);
+  if (e.type === "mic_state") {
+    if (nativeControls) showDesktopMicState(e);
+    if (!e.active && !e.pending && pendingSpeech) {
+      pendingSpeech = false;
+      $("voiceState").textContent = "已暂停监听";
+      if ($("heard").textContent === "…") $("heard").textContent = "—";
+    }
+  }
   if (e.type === "mic_control" && nativeControls) return setMicActive(e.active === true);
   if (e.type === "session_end") { disconnect(); ws.close(); return; }
   if (e.type === "frame") {
