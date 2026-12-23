@@ -1,4 +1,12 @@
 {
+  "Keep mailbox sign-ins": "保留邮箱登录状态",
+  "Gmail and Outlook can keep cookies and site data on this Mac in separate Voxt browser profiles. Each task still asks before using a mailbox. Turn off to use temporary windows again.": "Voxt 在本机为 Gmail 和 Outlook 分别保存 Cookie 和网站数据。每次使用邮箱前仍会询问。关闭后恢复使用临时窗口。",
+  "Saved mailbox data": "已保存的邮箱数据",
+  "Remove all Voxt mailbox profiles and sign out locally. Your personal browser is unaffected.": "移除 Voxt 保存的所有邮箱数据，在本机退出登录。个人浏览器不受影响。",
+  "Confirm removal": "确认移除",
+  "Remove mailbox data": "移除邮箱数据",
+  "Couldn’t remove mailbox data. Close task browser windows and try again.": "无法移除邮箱数据。请关闭任务浏览器窗口后重试。",
+  "Voxt mailbox data removed.": "已移除 Voxt 的邮箱数据。",
   "Change…": "更改…",
   "Set up DeepSeek Harness in Tasks. Choose a model in Settings → Tasks.": "在「任务」中安装 DeepSeek Harness，在「设置 → 任务」中选择模型。",
   "Set up a Chat Completions model in Language models. It must support streaming and tool calls. Follow-ups require the original model and address.": "在「语言模型」中配置支持流式输出和工具调用的 Chat Completions 服务。继续旧任务时需要使用原来的模型和地址。",

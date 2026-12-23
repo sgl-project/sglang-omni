@@ -18,25 +18,26 @@ type taskComputerSetup struct {
 }
 
 type settingsTasksViewState struct {
-	Setup      *taskComputerSetup          `json:"setup,omitempty"`
-	Address    string                      `json:"address,omitempty"`
-	Model      string                      `json:"model,omitempty"`
-	Models     []settingsLanguageViewState `json:"models,omitempty"`
-	Busy       bool                        `json:"busy,omitempty"`
-	Keys       string                      `json:"keys"` // as the list names it
-	KeyOptions []notesKeyOptionViewState   `json:"key_options"`
-	Problems   []string                    `json:"problems"` // of the shortcut
-	Folder     string                      `json:"folder"`
-	Ask        bool                        `json:"ask"`
-	Computer   bool                        `json:"computer,omitempty"`
-	Backup     bool                        `json:"backup,omitempty"`
+	Setup       *taskComputerSetup          `json:"setup,omitempty"`
+	Address     string                      `json:"address,omitempty"`
+	Model       string                      `json:"model,omitempty"`
+	Models      []settingsLanguageViewState `json:"models,omitempty"`
+	Busy        bool                        `json:"busy,omitempty"`
+	Keys        string                      `json:"keys"` // as the list names it
+	KeyOptions  []notesKeyOptionViewState   `json:"key_options"`
+	Problems    []string                    `json:"problems"` // of the shortcut
+	Folder      string                      `json:"folder"`
+	Ask         bool                        `json:"ask"`
+	MailProfile bool                        `json:"mail_profile,omitempty"`
+	Computer    bool                        `json:"computer,omitempty"`
+	Backup      bool                        `json:"backup,omitempty"`
 }
 
 func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Features, folder string) settingsTasksViewState {
 	options := notesKeyOptionsFor(translator, f.Task.Keys)
 	state := settingsTasksViewState{
 		Keys: notesChordLabelFor(translator, f.Task.Keys), KeyOptions: options[:len(options)-1], // without Custom…
-		Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0], Folder: folder, Computer: f.TaskComputer, Ask: f.TaskAsk, Backup: f.TaskBackup,
+		Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0], Folder: folder, Computer: f.TaskComputer, MailProfile: f.TaskMailProfile, Ask: f.TaskAsk, Backup: f.TaskBackup,
 	}
 	if f.Task.Keys == "" {
 		state.Keys = translator.T("Off")

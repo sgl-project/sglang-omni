@@ -94,6 +94,8 @@ type settingsTasksActions interface {
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskComputer(on bool)
+	setMailProfile(bool)
+	clearMailProfiles()
 	showTaskComputerHelper()
 	checkTaskComputer(bool)
 	openPrivacy(services permissionServices, url string)

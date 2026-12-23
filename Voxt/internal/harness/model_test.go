@@ -65,7 +65,7 @@ func TestModelErrorDoesNotStoreKey(t *testing.T) {
 
 func TestOptionalComputerPatch(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		cfg := Config{Computer: enabled, Command: []string{"/Applications/DeepSeek Harness.app" + desktopCLI}}
+		cfg := Config{Computer: enabled, MailRoot: "/test/profile with spaces", Command: []string{"/Applications/DeepSeek Harness.app" + desktopCLI}}
 		dir, patch, err := pluginDir(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -75,7 +75,7 @@ func TestOptionalComputerPatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(raw), "computer:") != enabled || strings.Contains(string(raw), "cua-mcp") {
+		if strings.Contains(string(raw), `mailRoot: "/test/profile with spaces"`) != enabled || strings.Contains(string(raw), "computer:") != enabled || strings.Contains(string(raw), "cua-mcp") {
 			t.Fatalf("unexpected startup dependency: %s", raw)
 		}
 		for _, module := range []string{"computer.mjs", "browser.mjs"} {

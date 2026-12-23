@@ -47,7 +47,8 @@ type Config struct {
 	// Without it dsh may do whatever the user's account can, and asks for
 	// nothing.
 	Approve  bool
-	Computer bool // Offer the optional macOS accessibility tool.
+	MailRoot string // Private browser profiles for explicitly approved mailbox handoffs.
+	Computer bool   // Offer the optional macOS accessibility tool.
 	// BaseURL and Model select a Chat Completions endpoint together.
 	// Leave both empty for the built-in DeepSeek route.
 	BaseURL, Model string
@@ -171,6 +172,7 @@ type Ask struct {
 	Mail            *MailReview `json:"-"`
 	SafariOpen      bool        `json:"-"`
 	BrowserMissing  bool        `json:"-"`
+	SavedMailbox    bool        `json:"-"`
 	MailProvider    string      `json:"-"`
 	ComputerConsent string      `json:",omitempty"`
 	Step            Step

@@ -362,6 +362,7 @@ func (s *Session) askPermission(p *process, m incoming) {
 			p.reply(m.ID, allowed(false))
 			return
 		}
+		ask.SavedMailbox = ask.MailProvider != "" && s.cfg.MailRoot != ""
 		// Only the isolated navigation itself. A subsequent read shares page
 		// contents with the model and still needs a separate decision.
 		if reason == "voxt-browser-action" && requestedBrowserOpen(now, step) {

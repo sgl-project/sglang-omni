@@ -1,7 +1,7 @@
 import { promisify } from 'node:util';
 import { execFile, spawn } from 'node:child_process';
-import { access, constants, lstat, mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { access, constants, lstat, mkdir, mkdtemp, readlink, rm } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -212,11 +212,40 @@ export async function waitForMailbox(browser, origin, signal, pause = delay) {
     throw Error('Mailbox not confirmed. Stop here. Never request credentials or verification codes.');
 }
 
-// Only the new task profile is reachable. Never attach to an existing browser.
-export async function launch(visible = false, selected) {
+// The root comes from Voxt, never from a tool argument. Chromium owns
+// its singleton lock. Refuse an active profile before attempting to spawn.
+async function mailboxDirectory(root, target, origin) {
+    if (!isAbsolute(root)) throw Error('Invalid mailbox profile location');
+    const engine = target.privateFlag === '--inprivate' ? 'edge' : 'chrome';
+    const provider = origin === 'https://mail.google.com' ? 'gmail' : 'outlook';
+    const dir = join(root, engine + '-' + provider);
+    for (const path of [root, dir]) {
+        try {
+            await mkdir(path, { mode: 0o700 });
+        } catch (error) {
+            if (error.code !== 'EEXIST') throw error;
+        }
+        const stat = await lstat(path);
+        if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077))
+            throw Error('Unsafe mailbox directory');
+    }
+    try {
+        const lock = await readlink(join(dir, 'SingletonLock'));
+        const pid = /-([1-9]\d*)$/.exec(lock)?.[1];
+        // After a crash let Chromium verify and reclaim its own stale lock.
+        if (pid) process.kill(Number(pid), 0);
+        throw Error('Mailbox is in use. Finish the other task first.');
+    } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+    }
+    return dir;
+}
+
+// Never attach to an existing browser.
+export async function launch(visible = false, selected, profile) {
     const target = selected ?? await findBrowser();
     if (!target?.path) throw Error('No compatible background browser is installed. Stop here.');
-    const dir = await mkdtemp(join(tmpdir(), 'voxt-chrome-'));
+    const dir = profile ? await mailboxDirectory(profile.root, target, profile.origin) : await mkdtemp(join(tmpdir(), 'voxt-chrome-'));
     const { HOME, LANG, TMPDIR, PATH } = process.env;
     const child = spawn(
         target.path,
@@ -231,12 +260,13 @@ export async function launch(visible = false, selected) {
             '--disable-component-update',
             ...(visible ? [] : ['--headless=new']),
             '--mute-audio',
-            target.privateFlag,
+            ...(profile ? ['--disable-save-password-bubble', '--disable-session-crashed-bubble'] : [target.privateFlag]),
             '--window-size=820,640',
             'about:blank',
         ],
         { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { HOME, LANG, TMPDIR, PATH } },
     );
+    const exited = new Promise((resolve) => child.once('close', resolve));
     let closed = false,
         next = 0,
         buffer = '',
@@ -248,16 +278,19 @@ export async function launch(visible = false, selected) {
         for (const call of calls.values()) call.reject(Error('Task browser closed'));
         calls.clear();
         if (child.pid && child.exitCode === null && !child.signalCode) {
-            child.kill();
+            // A normal shutdown flushes site data and releases Chromium's profile lock.
+            if (profile && child.stdio[3].writable)
+                child.stdio[3].write(JSON.stringify({ id: ++next, method: 'Browser.close' }) + '\0');
+            else child.kill();
             setTimeout(() => {
                 if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
-            }, 1800).unref();
+            }, profile ? 5000 : 1800).unref();
         }
     };
     child.on('error', close);
     child.on('close', () => {
         close();
-        rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() =>
+        if (!profile) rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() =>
             console.error('Could not remove temporary task browser profile'),
         );
     });
@@ -488,14 +521,15 @@ export async function launch(visible = false, selected) {
         const { windowId } = await request('Browser.getWindowForTarget');
         await request('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
     }
-    return { run, close, preview, minimize, resume: (origin) => probeMailbox(request, origin) };
+    return { run, close, exited, preview, minimize, resume: (origin) => probeMailbox(request, origin) };
 }
 
-export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, detect = findBrowser, run = promisify(execFile)) {
-    let browser, selected, missing = false, busy = false;
+export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, detect = findBrowser, run = promisify(execFile), mailRoot) {
+    let savedOrigin, browser, selected, missing = false, busy = false;
     const close = () => {
         browser?.close();
         browser = undefined;
+        savedOrigin = undefined;
     };
     // A turn can finish without the SDK aborting the pending tool call.
     let turn = new AbortController();
@@ -561,6 +595,10 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         if (reason === 'voxt-browser-missing') throw Error('No compatible background browser. Stop here. Do not retry or install software.');
                         if (decision !== 'allowed-once') throw Error('Browser action declined. Stop here.');
                     };
+                    if (savedOrigin && url.origin !== savedOrigin) {
+                        if (args.action !== 'open') throw Error('Open a separate temporary browser first');
+                        close();
+                    }
                     if (!browser && args.action === 'open') {
                         if (missing) throw Error('No compatible background browser. Stop here.');
                         const target = await detect();
@@ -598,6 +636,8 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                                 'Could not verify the recipients and message. Do not send. Return a draft for manual review.',
                             );
                     }
+                    // Never auto-open even an explicitly requested link with account cookies.
+                    if (savedOrigin && args.action === 'open') close();
                     await approve(review ? 'voxt-mail-send:' + review : 'voxt-browser-action');
                     signal.throwIfAborted();
                     browser ??= await launchBrowser(false, selected);
@@ -611,7 +651,14 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         close();
                         await approve('voxt-mail-login');
                         signal.throwIfAborted();
-                        browser = await launchBrowser(true, selected);
+                        const profile = mailRoot ? { root: mailRoot, origin: url.origin } : undefined;
+                        const window = await launchBrowser(true, selected, profile);
+                        if (signal.aborted) {
+                            window.close();
+                            signal.throwIfAborted();
+                        }
+                        browser = window;
+                        savedOrigin = profile?.origin;
                         try {
                             signal.throwIfAborted();
                             await browser.run({ action: 'open', url: result.login }, signal);

@@ -10,9 +10,10 @@ import (
 )
 
 type settingsTasksLocalUI struct {
-	taskKeys   string // the shortcut shown in the list
-	taskAsk    bool
-	taskBackup bool
+	taskKeys     string // the shortcut shown in the list
+	taskAsk      bool
+	taskBackup   bool
+	confirmClear bool
 }
 
 func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settingsTasksActions, local *settingsTasksLocalUI) {
@@ -81,6 +82,28 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	})
 	if state.Computer {
 		taskPermissionRows(c, state.Setup, actions)
+		title := i18n.T("Keep mailbox sign-ins")
+		settingRowNote(c, "task-mail-profile", title, i18n.T("Gmail and Outlook can keep cookies and site data on this Mac in separate Voxt browser profiles. Each task still asks before using a mailbox. Turn off to use temporary windows again."), func() {
+			if ui.Switch(c.Key("remember-mail"), &state.MailProfile).Label(title).Disabled(state.Busy).Changed() && !state.Busy {
+				local.confirmClear = false
+				actions.setMailProfile(state.MailProfile)
+			}
+		})
+		if !state.MailProfile {
+			settingRowNote(c, "task-mail-clear", i18n.T("Saved mailbox data"), i18n.T("Remove all Voxt mailbox profiles and sign out locally. Your personal browser is unaffected."), func() {
+				if local.confirmClear {
+					if ghostButton(c.Key("cancel-clear"), i18n.T("Cancel")).Clicked() {
+						local.confirmClear = false
+					}
+					if ghostButton(c.Key("confirm-clear"), i18n.T("Confirm removal")).Disabled(state.Busy).Clicked() {
+						local.confirmClear = false
+						actions.clearMailProfiles()
+					}
+				} else if ghostButton(c.Key("clear-mail"), i18n.T("Remove mailbox data")).Disabled(state.Busy).Clicked() {
+					local.confirmClear = true
+				}
+			})
+		}
 	}
 }
 

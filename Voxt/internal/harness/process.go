@@ -207,6 +207,10 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 		// A missing optional module must not prevent ordinary tasks from starting.
 		if err := os.WriteFile(filepath.Join(dir, "computer.mjs"), computerPlugin, 0600); err == nil {
 			_ = os.WriteFile(filepath.Join(dir, "browser.mjs"), browserPlugin, 0600) // Computer control remains usable without Chrome.
+			if cfg.MailRoot != "" {
+				root, _ := json.Marshal(cfg.MailRoot)
+				yml = strings.TrimSuffix(yml, "}\n") + ", mailRoot: " + string(root) + "}\n"
+			}
 			cli, _ := json.Marshal(command)
 			yml = strings.TrimSuffix(yml, "}\n") + ", computer: " + string(cli) + "}\n"
 		}

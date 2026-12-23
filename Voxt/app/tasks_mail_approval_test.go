@@ -27,6 +27,12 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 	if !slices.Equal(run.did, []string{"allow login"}) {
 		t.Fatal(run.did)
 	}
+	ask.ID, ask.SavedMailbox = "saved", true
+	show()
+	if !r.has("Open Gmail in the saved Voxt profile?") || !r.has("Open mailbox") {
+		t.Fatal(r.tt.Texts())
+	}
+	click(t, r.tt, "Cancel")
 	ask = harness.Ask{ID: "web", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"click","url":"https://mail.google.com/","label":"Send","description":"misleading"}`}, Mail: &harness.MailReview{To: "to@example.invalid", CC: "cc@example.invalid", BCC: "bcc@example.invalid", Subject: "Review", Body: "Hello!"}}
 	for _, id := range []string{"web", "direct"} {
 		if id == "direct" {
@@ -43,7 +49,7 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 		}
 		click(t, r.tt, "Don't allow")
 	}
-	if !slices.Equal(run.did, []string{"allow login", "refuse web", "refuse direct"}) {
+	if !slices.Equal(run.did, []string{"allow login", "refuse saved", "refuse web", "refuse direct"}) {
 		t.Fatal(run.did)
 	}
 }

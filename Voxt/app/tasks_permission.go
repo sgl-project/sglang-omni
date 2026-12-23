@@ -358,6 +358,11 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 		v.Where = translator.T("Sign in and complete verification in the separate browser window. Never share passwords or codes in chat. Once your inbox is ready, the window minimizes and the task continues. Reading and sending still require approval.")
 		v.Impact = ""
 		v.Confirm = translator.T("Sign in")
+		if ask.SavedMailbox {
+			v.Sentence = translator.T("Open %s in the saved Voxt profile?", ask.MailProvider)
+			v.Where = translator.T("Check the account in the browser. Sign in there if needed. Site data stays on this Mac. Reading and sending still require approval.")
+			v.Confirm = translator.T("Open mailbox")
+		}
 	} else if m := ask.Mail; m != nil {
 		v.Mail = &taskMailDraft{To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
 		v.Sentence = translator.T("Send this email?")

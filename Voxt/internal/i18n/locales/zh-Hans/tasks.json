@@ -1,4 +1,7 @@
 {
+  "Open %s in the saved Voxt profile?": "使用 Voxt 保存的登录状态打开 %s？",
+  "Check the account in the browser. Sign in there if needed. Site data stays on this Mac. Reading and sending still require approval.": "请在浏览器中核对账号，必要时重新登录。网站数据保存在本机。读取和发送邮件仍需单独确认。",
+  "Open mailbox": "打开邮箱",
   "Add the files or selected text again and repeat your request.": "请重新拖入文件或选中文字，再说一次要做什么。",
   "If you continue, add the files or selected text again.": "如果需要继续，请重新添加文件或选中的文字。",
   "Add source again": "重新添加内容",

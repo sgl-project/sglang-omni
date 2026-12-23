@@ -119,12 +119,13 @@ func (item *taskItem) title() string {
 }
 
 type tasksState struct {
-	localCovers   map[taskLocalCoverKey]taskCover
-	covers        map[string]taskCover
-	computerSetup taskComputerSetup
-	tasks         tasksModel
-	tasksUI       tasksLocalUI
-	panel         taskPanel // tasks_panel.go
+	localCovers          map[taskLocalCoverKey]taskCover
+	covers               map[string]taskCover
+	computerSetup        taskComputerSetup
+	clearingMailProfiles bool
+	tasks                tasksModel
+	tasksUI              tasksLocalUI
+	panel                taskPanel // tasks_panel.go
 	// findHarness and newTaskRun replace internal/harness in tests.
 	findHarness func() (string, error)
 	newTaskRun  func(harness.Config) taskRun

@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, symlink } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { launch } from './browser.mjs';
+
+test('a saved profile never follows a symlink', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'voxt-test-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await symlink(tmpdir(), join(root, 'chrome-gmail'));
+    await assert.rejects(launch(false, { path: 'mock', privateFlag: '--incognito' }, { root, origin: 'https://mail.google.com' }), /Unsafe mailbox/);
+});
+
+test('Chrome keeps a site session across launches only in the approved mailbox profile', {
+    skip: process.env.VOXT_TEST_CHROME !== '1',
+}, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'voxt-test-'));
+    const gmail = { root, origin: 'https://mail.google.com' };
+    const outlook = { root, origin: 'https://outlook.live.com' };
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const visits = [];
+    const server = createServer((req, res) => {
+        if (req.url === '/') {
+            visits.push(req.headers.cookie || '');
+            if (visits.length === 1) res.setHeader('Set-Cookie', 'fixture=ok; HttpOnly; Max-Age=300; Path=/');
+        }
+        res.end('test');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const url = 'http://127.0.0.1:' + server.address().port + '/';
+    for (const profile of [gmail, undefined, outlook, gmail]) {
+        const browser = await launch(false, undefined, profile);
+        try {
+            await browser.run({ action: 'open', url }, AbortSignal.timeout(10000));
+            if (profile) await assert.rejects(launch(false, undefined, profile), /in use/);
+        } finally {
+            browser.close();
+            await browser.exited;
+        }
+    }
+    assert.deepEqual(visits, ['', '', '', 'fixture=ok']);
+});

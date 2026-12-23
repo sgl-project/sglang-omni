@@ -15,7 +15,7 @@ import (
 
 // Keep the controls visible until the task and its background services stop.
 func (a *app) tasksBusy() bool {
-	if a.tasks.sending || a.tasks.setup.busy || (a.sess.Task && a.sess.State.Live()) {
+	if a.clearingMailProfiles || a.tasks.sending || a.tasks.setup.busy || (a.sess.Task && a.sess.State.Live()) {
 		return true
 	}
 	for _, item := range a.tasks.items {

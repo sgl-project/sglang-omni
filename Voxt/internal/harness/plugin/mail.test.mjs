@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { launch, registerBrowser } from './browser.mjs';
 
-function fixture(start, approve) {
+function fixture(start, approve, mailRoot) {
     let tool,
         call = 0;
     const close = registerBrowser(
@@ -23,6 +23,8 @@ function fixture(start, approve) {
         (x) => x,
         start,
         async () => ({ path: 'mock-edge', privateFlag: '--inprivate' }),
+        undefined,
+        mailRoot,
     );
     return {
         close,
@@ -43,7 +45,8 @@ test('login requires an explicit window and resumes without a second decision', 
         const log = [];
         const url = 'https://mail.google.com/';
         const f = fixture(
-            async (visible, selected) => {
+            async (visible, selected, profile) => {
+                assert.equal(profile, undefined);
                 assert.deepEqual(selected, { path: 'mock-edge', privateFlag: '--inprivate' });
                 log.push(visible ? 'visible' : 'hidden');
                 return {
@@ -150,3 +153,31 @@ test(
         assert.deepEqual(outbox, [draft]);
     },
 );
+
+test('only a confirmed mailbox handoff can use a saved profile', async () => {
+    const origin = 'https://mail.google.com';
+    for (const allow of [false, true]) {
+        const profiles = [];
+        const f = fixture(async (visible, selected, profile) => {
+            profiles.push(profile);
+            return {
+                run: async (args) => args.action === 'read' ? { login: origin + '/' } : 'Opened',
+                close() {},
+                resume: async () => origin + '/mail/u/0/#inbox',
+                minimize: async () => {},
+            };
+        }, (reason) => reason !== 'voxt-mail-login' || allow, '/fixture');
+        await f.run({ action: 'open', url: origin + '/' });
+        const reading = f.run({ action: 'read', url: origin + '/' });
+        if (allow) {
+            await reading;
+            await assert.rejects(f.run({ action: 'read', url: 'https://example.org/' }), /separate temporary/);
+            await f.run({ action: 'open', url: 'https://example.org/' });
+            assert.deepEqual(profiles, [undefined, { root: '/fixture', origin }, undefined]);
+        } else {
+            await assert.rejects(reading, /declined/);
+            assert.deepEqual(profiles, [undefined]);
+        }
+        f.close();
+    }
+});
