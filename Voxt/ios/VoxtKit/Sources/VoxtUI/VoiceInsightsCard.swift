@@ -184,7 +184,7 @@ struct VoiceInsightsCard: View {
     /// while staying clean under `"Words spoken"` in English (`22,179`).
     static func formattedWordCount(_ n: Int, language: String) -> String {
         let num = formattedNumber(n)
-        return AppLocalization.isChinese(language) ? "\(num) 字" : num
+        return L("%@", language: language, num)
     }
 
     /// Unifies speaking-time and saved-time duration units: `< 60 min` stays in minutes (`42 分钟`),

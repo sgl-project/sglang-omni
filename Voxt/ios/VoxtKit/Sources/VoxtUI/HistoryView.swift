@@ -38,6 +38,7 @@ struct HistoryView: View {
     @State private var filter: Feature?
     @State private var summariesOnly = false
     @State private var createdArtifact: HistoryArtifact? = nil
+    @State private var createdArtifactPath: [AppModel.HistoryDeepLinkTarget] = []
     @AppStorage("voxt.history.showTimings") private var showTimings = false
     @Environment(\.voxtTheme) private var theme
 
@@ -83,7 +84,7 @@ struct HistoryView: View {
     }
 
     private var totalItemCount: Int {
-        model.historyTotalCount + model.unsent.count
+        model.historyTotalCount + model.summaryTotalCount + model.unsent.count
     }
 
     private var selectedAudioCount: Int {
@@ -139,9 +140,7 @@ struct HistoryView: View {
                                     .buttonStyle(.plain)
                                     .disabled(isBatchRunning)
                                 } else {
-                                    NavigationLink {
-                                        UnsentTakeDetail(model: model, take: take)
-                                    } label: {
+                                    NavigationLink(value: AppModel.HistoryDeepLinkTarget.unsent(take.id)) {
                                         unsentRowContent(take, showRetry: false)
                                     }
                                     .deleteDisabled(model.retryingID == take.id)
@@ -200,9 +199,7 @@ struct HistoryView: View {
                                             .buttonStyle(.plain)
                                             .disabled(isBatchRunning)
                                         } else {
-                                            NavigationLink {
-                                                SummaryDetailView(model: model, artifact: artifact)
-                                            } label: {
+                                            NavigationLink(value: AppModel.HistoryDeepLinkTarget.summary(artifact.id)) {
                                                 summaryRowContent(artifact)
                                             }
                                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -266,9 +263,7 @@ struct HistoryView: View {
                                         .buttonStyle(.plain)
                                         .disabled(isBatchRunning)
                                     } else {
-                                        NavigationLink {
-                                            HistoryDetail(model: model, entry: entry)
-                                        } label: {
+                                        NavigationLink(value: AppModel.HistoryDeepLinkTarget.recording(entry.id)) {
                                             historyRowContent(entry)
                                         }
                                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -473,7 +468,7 @@ struct HistoryView: View {
                 confirmClearStep2 = true
             }
         } message: {
-            Text(L("This will remove all %d transcripts and saved recordings. Lifetime voice milestones are kept.", totalItemCount))
+            Text(L("This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept.", totalItemCount))
         }
         .alert(L("Confirm delete all?"), isPresented: $confirmClearStep2) {
             Button(L("Cancel"), role: .cancel) {}
@@ -488,14 +483,37 @@ struct HistoryView: View {
             HistoryExportSheet(model: model, entries: selectedEntries)
                 .voxtThemed()
         }
-        .sheet(item: $createdArtifact) { created in
-            NavigationStack {
+        .sheet(item: $createdArtifact, onDismiss: { createdArtifactPath.removeAll() }) { created in
+            NavigationStack(path: $createdArtifactPath) {
                 SummaryDetailView(model: model, artifact: created)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button(L("Done")) { createdArtifact = nil }
                         }
                     }
+                    .navigationDestination(for: AppModel.HistoryDeepLinkTarget.self) { target in
+                        switch target {
+                        case .summary(let id):
+                            if let art = model.historyStore.artifact(id: id) {
+                                SummaryDetailView(model: model, artifact: art)
+                            }
+                        case .recording(let id):
+                            if let rec = model.historyStore.entry(id: id) {
+                                HistoryDetail(model: model, entry: rec)
+                            }
+                        case .recordingFromSummary(let entryID, let summaryID):
+                            if let rec = model.historyStore.entry(id: entryID) {
+                                HistoryDetail(model: model, entry: rec, cameFromSummaryID: summaryID)
+                            }
+                        case .unsent(let id):
+                            if let take = model.unsent.first(where: { $0.id == id }) {
+                                UnsentTakeDetail(model: model, take: take)
+                            }
+                        }
+                    }
+            }
+            .environment(\.pushHistoryRoute) { target in
+                createdArtifactPath.append(target)
             }
             .voxtThemed()
         }
@@ -568,7 +586,7 @@ struct HistoryView: View {
                         .foregroundStyle(theme.colors.textMuted.color)
                 }
                 Spacer()
-                Text(HistoryTimeFormat.rowSummary(date: take.date, seconds: take.seconds, chinese: showsChinese))
+                Text(HistoryTimeFormat.rowSummary(date: take.date, seconds: take.seconds, language: model.settings.general.language))
                     .voxtText(.caption)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
@@ -623,7 +641,7 @@ struct HistoryView: View {
                     VoxtBadge(L("Summary"))
                 }
                 Spacer()
-                Text(HistoryTimeFormat.rowSummary(date: artifact.updatedAt, seconds: artifact.seconds, chinese: showsChinese))
+                Text(HistoryTimeFormat.rowSummary(date: artifact.updatedAt, seconds: artifact.seconds, language: model.settings.general.language))
                     .voxtText(.caption)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
@@ -653,7 +671,7 @@ struct HistoryView: View {
                         .foregroundStyle(theme.colors.textMuted.color)
                 }
                 Spacer()
-                Text(HistoryTimeFormat.rowSummary(date: entry.date, seconds: entry.seconds, chinese: showsChinese))
+                Text(HistoryTimeFormat.rowSummary(date: entry.date, seconds: entry.seconds, language: model.settings.general.language))
                     .voxtText(.caption)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
@@ -664,7 +682,7 @@ struct HistoryView: View {
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if showTimings, let metrics = entry.metrics {
-                Text(HistoryPerformanceFormatter.inlinePill(for: metrics, chinese: showsChinese))
+                Text(HistoryPerformanceFormatter.inlinePill(for: metrics, totalPrefix: L("Total")))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(theme.colors.textSecondary.color)
                     .padding(.horizontal, 8)
@@ -1030,6 +1048,7 @@ struct SummaryDetailView: View {
         guard let audioID = src.audioID, model.hasAudio(for: src) else { return }
         playingSourceID = src.id
         sourcePlaybackTask = Task { @MainActor in
+            defer { sourcePlaybackTask = nil }
             let url = await HistoryAudioExporter.exportWAVOffMainActor(audioID: audioID, takes: model.takes).value
             guard !Task.isCancelled, playingSourceID == src.id, let url else {
                 if playingSourceID == src.id { playingSourceID = nil }
@@ -1110,6 +1129,7 @@ struct SummaryDetailView: View {
                             onRenameSpeaker: singleSource.map { src in
                                 { spk, name in
                                     _ = model.renameSpeaker(speakerID: spk, displayName: name, for: src)
+                                    refreshSources()
                                 }
                             },
                             onAskFollowUp: { q, history in
@@ -1155,9 +1175,7 @@ struct SummaryDetailView: View {
                                                 .buttonStyle(.plain)
                                                 .accessibilityLabel(isPlaying ? L("Stop") : L("Play recording"))
                                             }
-                                            NavigationLink {
-                                                HistoryDetail(model: model, entry: src, cameFromSummaryID: artifact.id)
-                                            } label: {
+                                            NavigationLink(value: AppModel.HistoryDeepLinkTarget.recordingFromSummary(entryID: src.id, summaryID: artifact.id)) {
                                                 HStack(spacing: VoxtSpacing.sp2) {
                                                     VStack(alignment: .leading, spacing: 3) {
                                                         Text(src.title.isEmpty ? src.result : src.title)
@@ -1168,7 +1186,7 @@ struct SummaryDetailView: View {
                                                         let meta = HistoryTimeFormat.rowSummary(
                                                             date: src.date,
                                                             seconds: src.seconds,
-                                                            chinese: AppLocalization.isChinese(model.settings.general.language)
+                                                            language: model.settings.general.language
                                                         )
                                                         Text("\(L("Part %d", index + 1)), \(meta)")
                                                             .voxtText(.caption)
@@ -1245,6 +1263,7 @@ struct SummaryDetailView: View {
     }
 
     private func regenerate(options: AppModel.SummaryRegenerateOptions = AppModel.SummaryRegenerateOptions()) async {
+        guard !regenerating else { return }
         regenerating = true
         errorMessage = nil
         defer {
@@ -1267,7 +1286,6 @@ struct HistoryDetail: View {
     @State private var entry: HistoryEntry
     @State private var linkedArtifacts: [HistoryArtifact] = []
     @State private var activeArtifactID: UUID? = nil
-    @State private var createdSummaryIDToOpen: UUID? = nil
     @StateObject private var player = HistoryAudioPlayer()
     @State private var rerunning = false
     @State private var generatingSummary = false
@@ -1276,7 +1294,6 @@ struct HistoryDetail: View {
     @State private var showLanguageRetryPicker = false
     @State private var summaryError: String?
     @State private var recordingError: String?
-    @State private var artifactPendingDelete: HistoryArtifact?
     @State private var exportedAudioURL: URL?
     @State private var audioExportTask: Task<URL?, Never>?
     @State private var audioExportObserverTask: Task<Void, Never>?
@@ -1286,6 +1303,7 @@ struct HistoryDetail: View {
     @AppStorage("voxt.diagnostics.anonymizeBeforeShare") private var anonymizeDebug = false
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.pushHistoryRoute) private var pushHistoryRoute
 
     private struct DebugShareItem: Identifiable {
         let id = UUID()
@@ -1431,7 +1449,7 @@ struct HistoryDetail: View {
                     let timeLabel = HistoryTimeFormat.rowSummary(
                         date: art.updatedAt,
                         seconds: art.seconds,
-                        chinese: AppLocalization.isChinese(model.settings.general.language)
+                        language: model.settings.general.language
                     )
                     if isCallerSummary {
                         Button {
@@ -1441,9 +1459,7 @@ struct HistoryDetail: View {
                         }
                         .buttonStyle(.plain)
                     } else {
-                        NavigationLink {
-                            SummaryDetailView(model: model, artifact: art)
-                        } label: {
+                        NavigationLink(value: AppModel.HistoryDeepLinkTarget.summary(art.id)) {
                             linkedSummaryRow(art: art, subtitle: "\(scopeLabel), \(timeLabel)")
                         }
                     }
@@ -1621,11 +1637,6 @@ struct HistoryDetail: View {
         .navigationTitle(cameFromSummaryID == nil ? entry.feature.label : L("Recording"))
         .inlineTitle()
         .hideTabBarOnPush()
-        .navigationDestination(item: $createdSummaryIDToOpen) { artID in
-            if let art = model.artifact(id: artID) {
-                SummaryDetailView(model: model, artifact: art)
-            }
-        }
         .sheet(isPresented: $showSpeechRetryPicker) {
             ActiveSpeechPickerSheet(model: model, title: L("Re-transcribe with…"), onSelect: { selection in
                 Task { await rerunAudio(with: selection) }
@@ -1639,31 +1650,12 @@ struct HistoryDetail: View {
             .voxtThemed()
         }
         .onAppear {
+            if let latest = model.historyEntry(id: entry.id) {
+                entry = latest
+            }
             reloadLinkedArtifacts()
             if hasSavedAudio && exportedAudioURL == nil {
                 _ = ensureAudioExportTask()
-            }
-        }
-        .confirmationDialog(
-            L("Delete this summary?"),
-            isPresented: Binding(
-                get: { artifactPendingDelete != nil },
-                set: { if !$0 { artifactPendingDelete = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let art = artifactPendingDelete {
-                Button(L("Delete summary"), role: .destructive) {
-                    model.deleteArtifacts([art.id])
-                    artifactPendingDelete = nil
-                    reloadLinkedArtifacts()
-                }
-            }
-        } message: {
-            if let art = artifactPendingDelete, art.sourceRecordingIDs.count >= 2 {
-                Text(L("This summary covers %d source recordings. Those recordings will be kept.", art.sourceRecordingIDs.count))
-            } else {
-                Text(L("Underlying recordings will be kept."))
             }
         }
         .sheet(isPresented: $showSendSheet) {
@@ -1821,7 +1813,7 @@ struct HistoryDetail: View {
             reloadLinkedArtifacts()
             activeArtifactID = saved.id
             if openAfterCreate {
-                createdSummaryIDToOpen = saved.id
+                pushHistoryRoute(.summary(saved.id))
             }
         } catch {
             summaryError = VoxtErrorDisplay.message(for: error)
@@ -2278,8 +2270,9 @@ public enum HistoryTimeFormat {
         _ date: Date,
         now: Date = Date(),
         calendar: Calendar = .current,
-        chinese: Bool
+        language: String? = nil
     ) -> String {
+        let resolvedLanguage = language ?? UILanguage.current
         let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
         let hhmm = String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
         if calendar.isDate(date, inSameDayAs: now) {
@@ -2287,20 +2280,36 @@ public enum HistoryTimeFormat {
         }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
            calendar.isDate(date, inSameDayAs: yesterday) {
-            return chinese ? "昨天 \(hhmm)" : "Yesterday \(hhmm)"
+            return L("Yesterday %@", language: resolvedLanguage, hhmm)
         }
         let nowYear = calendar.component(.year, from: now)
         let month = comps.month ?? 1
         let day = comps.day ?? 1
         if (comps.year ?? nowYear) == nowYear {
-            if chinese {
-                return "\(month)月\(day)日 \(hhmm)"
-            }
-            let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-            let label = months[max(0, min(11, month - 1))]
-            return "\(label) \(day), \(hhmm)"
+            let locale = AppLocalization.locale(for: resolvedLanguage)
+            let formatter = DateFormatter()
+            formatter.calendar = calendar
+            formatter.timeZone = calendar.timeZone
+            formatter.locale = locale
+            formatter.dateFormat = DateFormatter.dateFormat(fromTemplate: "MMMd", options: 0, locale: locale) ?? "MMM d"
+            let datePart = formatter.string(from: date)
+            return "\(datePart) \(hhmm)"
         }
         return String(format: "%04d/%02d/%02d", comps.year ?? nowYear, month, day)
+    }
+
+    private static func legacyLanguageTag(forChinese flag: Bool) -> String {
+        if flag { return "zh-Hans" }
+        return "en"
+    }
+
+    public static func timestamp(
+        _ date: Date,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        chinese: Bool
+    ) -> String {
+        timestamp(date, now: now, calendar: calendar, language: legacyLanguageTag(forChinese: chinese))
     }
 
     public static func duration(_ seconds: TimeInterval) -> String {
@@ -2318,10 +2327,21 @@ public enum HistoryTimeFormat {
         seconds: TimeInterval,
         now: Date = Date(),
         calendar: Calendar = .current,
+        language: String? = nil
+    ) -> String {
+        let resolvedLanguage = language ?? UILanguage.current
+        let time = timestamp(date, now: now, calendar: calendar, language: resolvedLanguage)
+        guard seconds >= 0.5 else { return time }
+        return L("%@, %@", language: resolvedLanguage, time, duration(seconds))
+    }
+
+    public static func rowSummary(
+        date: Date,
+        seconds: TimeInterval,
+        now: Date = Date(),
+        calendar: Calendar = .current,
         chinese: Bool
     ) -> String {
-        let time = timestamp(date, now: now, calendar: calendar, chinese: chinese)
-        guard seconds >= 0.5 else { return time }
-        return chinese ? "\(time)，\(duration(seconds))" : "\(time), \(duration(seconds))"
+        rowSummary(date: date, seconds: seconds, now: now, calendar: calendar, language: legacyLanguageTag(forChinese: chinese))
     }
 }

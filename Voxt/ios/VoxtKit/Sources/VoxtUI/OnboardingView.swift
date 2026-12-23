@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxtBridge
 import VoxtDesign
 import VoxtKit
 #if os(iOS)
@@ -616,8 +617,16 @@ private struct ConnectAIStep: View {
             }
             loadKeyForCurrentPreset()
         }
-        .onChange(of: reuseOpenAIForSpeech) { _, _ in
-            persistCurrentKeyIfNeeded()
+        .onChange(of: reuseOpenAIForSpeech) { _, enabled in
+            if !enabled,
+               isOpenAI,
+               model.settings.speech.engine == .remote,
+               model.settings.speech.preset == "openai" {
+                model.settings.speech.engine = .onDevice
+                model.saveNow()
+            } else {
+                persistCurrentKeyIfNeeded()
+            }
         }
         .onDisappear {
             testTask?.cancel()
@@ -791,7 +800,7 @@ private struct SystemAccessStep: View {
 /// forks with different Bundle/Team IDs never open broken links), falling back to
 /// build-time Apple-signed `.shortcut` templates when no iCloud link is configured.
 @MainActor
-private enum VoxtShortcutTemplateInstaller {
+enum VoxtShortcutTemplateInstaller {
     private struct LinksConfig: Decodable {
         let bundleIdentifier: String
         let links: [String: [String: String]]
@@ -801,20 +810,17 @@ private enum VoxtShortcutTemplateInstaller {
     private static var activeController: UIDocumentInteractionController?
     #endif
 
-    static func resolveICloudLink(templateID: String, preferredLang: String) -> URL? {
-        guard let url = Bundle.main.url(forResource: "ShortcutLinks", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let config = try? JSONDecoder().decode(LinksConfig.self, from: data),
-              let appBundleID = Bundle.main.bundleIdentifier,
-              config.bundleIdentifier == appBundleID,
-              let perLang = config.links[templateID] else {
-            return nil
-        }
-        let raw = [perLang[preferredLang], perLang["en"]]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty })
-        guard let raw,
-              let parsed = URL(string: raw),
+    static func resolvedPreferredLanguage(
+        uiLanguage: String = UILanguage.current,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        AppLocalization.isChinese(uiLanguage, preferred: preferredLanguages) ? "zh-Hans" : "en"
+    }
+
+    static func parseValidICloudLink(from raw: String?) -> URL? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              let parsed = URL(string: trimmed),
               parsed.scheme?.lowercased() == "https",
               parsed.host?.lowercased() == "www.icloud.com",
               parsed.path.hasPrefix("/shortcuts/") else {
@@ -825,12 +831,30 @@ private enum VoxtShortcutTemplateInstaller {
         return parsed
     }
 
+    static func resolveICloudLink(templateID: String, preferredLang: String) -> URL? {
+        guard let url = Bundle.main.url(forResource: "ShortcutLinks", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let config = try? JSONDecoder().decode(LinksConfig.self, from: data),
+              let appBundleID = Bundle.main.bundleIdentifier,
+              config.bundleIdentifier == appBundleID,
+              let perLang = config.links[templateID] else {
+            return nil
+        }
+        return [perLang[preferredLang], perLang["en"]]
+            .compactMap { parseValidICloudLink(from: $0) }
+            .first
+    }
+
+    static func hasOfficialICloudLink(templateID: String) -> Bool {
+        resolveICloudLink(templateID: templateID, preferredLang: resolvedPreferredLanguage()) != nil
+    }
+
     static func present(
         templateID: String,
         displayName: String,
         fallbackOpenURL: OpenURLAction
     ) {
-        let preferredLang = UILanguage.current.lowercased().hasPrefix("zh") ? "zh-Hans" : "en"
+        let preferredLang = resolvedPreferredLanguage()
         if let iCloudURL = resolveICloudLink(templateID: templateID, preferredLang: preferredLang) {
             fallbackOpenURL(iCloudURL)
             return
@@ -946,21 +970,21 @@ struct SystemShortcutsGuideContent: View {
             ),
             ShortcutExample(
                 id: "meeting_focus_autopilot",
-                title: L("Auto start and stop recording with Meeting Focus"),
-                subtitle: L("Meeting Focus on/off, auto start and stop"),
-                description: L("Tie ambient background recording to Meeting Focus transitions. Voxt records silently in the background when a meeting starts and transcribes automatically when it ends."),
+                title: L("One-tap recording toggle and Meeting Focus"),
+                subtitle: L("Toggle recording from Action Button, Back Tap, or Meeting Focus"),
+                description: L("Installs a one-tap Toggle Voxt Recording shortcut you can bind to the Action Button, Back Tap, or an NFC tag. You can also create two Meeting Focus Automations to start and stop recording automatically."),
                 steps: [
-                    ShortcutStep(number: 1, title: L("When Meeting Focus turns on"), detail: L("Run Start Voxt Recording with Run Immediately enabled.")),
-                    ShortcutStep(number: 2, title: L("When Meeting Focus turns off"), detail: L("Run Stop Voxt Recording to transcribe automatically in the background.")),
-                    ShortcutStep(number: 3, title: L("Optional hardware toggle"), detail: L("Bind Toggle Voxt Recording to Action Button, Back Tap, or an NFC tag."))
+                    ShortcutStep(number: 1, title: L("Add Toggle Voxt Recording"), detail: L("Use the shortcut directly on the Action Button, Back Tap, or Home Screen to start or stop in one tap.")),
+                    ShortcutStep(number: 2, title: L("Optional: When Meeting Focus turns on"), detail: L("In Shortcuts Automations, run Start Voxt Recording with Run Immediately enabled.")),
+                    ShortcutStep(number: 3, title: L("Optional: When Meeting Focus turns off"), detail: L("Add a second automation to run Stop Voxt Recording and transcribe in the background."))
                 ],
                 promptToCopy: nil
             ),
             ShortcutExample(
                 id: "morning_memory_brief",
                 title: L("Morning spoken brief of yesterday's promises"),
-                subtitle: L("Alarm stopped or AirPods, Ask Recent Memory, Speak Text"),
-                description: L("When you dismiss your morning alarm or squeeze AirPods, hear what you committed to in the last 24 hours without unlocking your phone. Skips cleanly when nothing was recorded."),
+                subtitle: L("Reads your last 24 hours of commitments and open tasks aloud over AirPods"),
+                description: L("When you dismiss your morning alarm or ask Siri over AirPods, hear what you committed to in the last 24 hours without looking at your phone. Skips cleanly when nothing was recorded."),
                 steps: [
                     ShortcutStep(number: 1, title: L("Alarm stopped or AirPods Siri trigger"), detail: L("Runs eyes-free before you check a single app.")),
                     ShortcutStep(number: 2, title: L("Ask Recent Voxt Voice Memory"), detail: L("Range: Last 24 Hours. Prompt: What did I promise yesterday and what is still open? Answer in 3 short sentences.")),
@@ -971,10 +995,10 @@ struct SystemShortcutsGuideContent: View {
             ShortcutExample(
                 id: "weekly_mcp_rollup",
                 title: L("Weekly summary rollup to a connected app"),
-                subtitle: L("Find Summaries, Combine with prompt, Send to MCP"),
-                description: L("Chain composable primitives to roll up an entire week of independent summaries into one executive brief, then push it straight into Notion, Linear, GitHub, or any custom MCP server."),
+                subtitle: L("Combine this week's summaries and send to Notion, Linear, or MCP"),
+                description: L("Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app."),
                 steps: [
-                    ShortcutStep(number: 1, title: L("Find Voxt Summaries"), detail: L("Set Time Range to This Week (or filter with dynamic property queries).")),
+                    ShortcutStep(number: 1, title: L("Find Voxt Summaries"), detail: L("Set Time Range to This Week (or filter by title, date, or duration).")),
                     ShortcutStep(number: 2, title: L("Combine Voxt Summaries"), detail: L("Pass the found summaries and add a custom instruction such as highlights, risks, and next week's priorities.")),
                     ShortcutStep(number: 3, title: L("Send Summary to Voxt Connector"), detail: L("Choose any connected built-in or custom MCP app and get the saved link back."))
                 ],
@@ -983,8 +1007,8 @@ struct SystemShortcutsGuideContent: View {
             ShortcutExample(
                 id: "voice_to_custom_mcp",
                 title: L("Rewrite latest transcript and copy"),
-                subtitle: L("Get Latest, Process Text, Copy and Show Result"),
-                description: L("Use Voxt as a composable voice pipe for any external AI or custom MCP agent without waiting for custom integrations."),
+                subtitle: L("Transform your latest recording with a custom prompt and copy"),
+                description: L("Turn your latest Voxt transcript into structured output with a custom prompt and copy it to your clipboard."),
                 steps: [
                     ShortcutStep(number: 1, title: L("Get Latest Voxt Transcript"), detail: L("Fetches the text of your most recent Voxt recording.")),
                     ShortcutStep(number: 2, title: L("Process Text with Voxt"), detail: L("Pass the recording transcript with Custom Instruction mode, reusing your local dictionary and language model.")),
@@ -1159,7 +1183,11 @@ struct SystemShortcutsGuideContent: View {
                             .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
                             .accessibilityIdentifier("shortcuts.install.\(example.id)")
 
-                            Text(L("Adds this ready-to-run shortcut to Apple Shortcuts. You can also attach it to a trigger in Shortcuts Automations."))
+                            Text(
+                                VoxtShortcutTemplateInstaller.hasOfficialICloudLink(templateID: example.id)
+                                    ? L("Adds this ready-to-run shortcut to Apple Shortcuts. You can also attach it to a trigger in Shortcuts Automations.")
+                                    : L("Opens the share sheet with a signed shortcut file — choose Shortcuts to add it.")
+                            )
                                 .voxtText(.footnote)
                                 .foregroundStyle(theme.colors.textSecondary.color)
                                 .multilineTextAlignment(.center)
@@ -1341,18 +1369,6 @@ struct FeatureOnboardingSheet: View {
                                 }
                             }
                         }
-
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "checkmark.circle")
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(theme.colors.textMuted.color)
-                                .padding(.top, 1)
-                            Text(L("Features you have already tried stay hidden automatically."))
-                                .voxtText(.footnote)
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.horizontal, 4)
                     }
                     .padding(.horizontal, VoxtSpacing.gutter)
                     .padding(.top, VoxtSpacing.sp2)
@@ -1361,17 +1377,11 @@ struct FeatureOnboardingSheet: View {
                 }
 
                 VStack(spacing: VoxtSpacing.sp2) {
-                    Button(L("Get started")) {
+                    Button(L("Done")) {
                         model.dismissFeatureOnboarding(markShownAsSeen: true)
                     }
                     .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
                     .accessibilityIdentifier("featureOnboarding.done")
-
-                    Button(L("Skip for now")) {
-                        model.dismissFeatureOnboarding(markShownAsSeen: true)
-                    }
-                    .buttonStyle(.voxt(.ghost, size: .compact))
-                    .accessibilityIdentifier("featureOnboarding.skipBottom")
                 }
                 .padding(.horizontal, VoxtSpacing.gutter)
                 .padding(.bottom, VoxtSpacing.sp4)

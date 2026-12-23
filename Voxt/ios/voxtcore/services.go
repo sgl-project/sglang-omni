@@ -126,13 +126,18 @@ func TestProvider(ctx context.Context, p Provider, client *http.Client) (TestRes
 	defer cancel()
 	latency, err := llm.Probe(ctx, backend)
 	res := TestResult{LatencyMillis: latency.Milliseconds()}
+	var rk string
 	if rotated != nil {
-		res.RotatedKey = rotated()
+		rk = rotated()
+		res.RotatedKey = rk
 	}
-	if err != nil && isProviderSignedOut(err) {
-		return res, providerSignedOutError(err)
+	if err != nil {
+		if isProviderSignedOut(err) {
+			err = providerSignedOutError(err)
+		}
+		return res, attachRotatedKey(err, rk)
 	}
-	return res, err
+	return res, nil
 }
 
 func isProviderSignedOut(err error) bool {

@@ -430,18 +430,22 @@ func exchangeCodexCode(ctx context.Context, code, redirect, verifier, issuedClie
 }
 
 func codexAuthCancel(req CodexAuthCancelRequest) {
+	var toClose []*pendingCodexLogin
 	codexLoginMu.Lock()
-	defer codexLoginMu.Unlock()
 	if req.SessionID == "" {
 		for k, p := range pendingCodexLogins {
-			p.closeFn()
+			toClose = append(toClose, p)
 			delete(pendingCodexLogins, k)
 		}
-		return
-	}
-	if p := pendingCodexLogins[req.SessionID]; p != nil {
-		p.closeFn()
+	} else if p := pendingCodexLogins[req.SessionID]; p != nil {
+		toClose = append(toClose, p)
 		delete(pendingCodexLogins, req.SessionID)
+	}
+	codexLoginMu.Unlock()
+	for _, p := range toClose {
+		if p.closeFn != nil {
+			p.closeFn()
+		}
 	}
 }
 

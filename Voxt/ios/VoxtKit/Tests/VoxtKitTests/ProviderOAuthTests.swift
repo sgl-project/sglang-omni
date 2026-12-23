@@ -267,4 +267,184 @@ struct ProviderOAuthTests {
         #expect(keys.key(KeyAccount.speech("openrouter")) == "sk-or-v1-fake-001")
         #expect(model.configuredProviderAccounts.contains(where: { $0.id == "openrouter" }))
     }
+
+    @Test func oauthRefreshTokenCacheCoalescesConcurrentCallersAndUsesRotatedBlobOn401Retry() async throws {
+        let session = makeSIWCMockSession()
+        let cache = OAuthRefreshTokenCache()
+
+        let oauthPlan = LLMOAuthRefreshPlan(
+            tokenEndpoint: "https://oauth-singleflight.example.test/oauth/token",
+            clientID: "cid_test",
+            contentType: "application/x-www-form-urlencoded",
+            refreshField: "r",
+            accountField: "a",
+            emailField: "e",
+            clientIDField: "cid",
+            tokenEndpointField: "tu",
+            resourceField: "res",
+            modeField: "m"
+        )
+        let plan = ResolvedLLMPlan(
+            preset: "codex",
+            model: "gpt-6.1-sol",
+            wireAPI: "responses",
+            endpoint: "https://api.openai.com/v1/responses",
+            auth: LLMAuthPlan(kind: "oauth_refresh", oauth: oauthPlan),
+            bareBody: true,
+            streamRequired: true,
+            skipPrewarm: true
+        )
+
+        let blobR1 = try #require(OAuthRefreshTokenCache.encodeBase64URLJSON([
+            "v": 2,
+            "m": "siwc",
+            "r": "R1-single-use",
+            "a": "acct-sf-1",
+            "e": "sf@example.com",
+            "cid": "cid_test",
+            "tu": "https://oauth-singleflight.example.test/oauth/token",
+        ]))
+
+        final class SpyState: @unchecked Sendable {
+            private let lock = NSLock()
+            var refreshBodies: [String] = []
+            var inferenceAttempts = 0
+            var rotatedCallbacks: [String] = []
+
+            func recordRefresh(_ body: String) -> Int {
+                lock.withLock {
+                    refreshBodies.append(body)
+                    return refreshBodies.count
+                }
+            }
+            func nextInferenceAttempt() -> Int {
+                lock.withLock {
+                    inferenceAttempts += 1
+                    return inferenceAttempts
+                }
+            }
+            func recordRotated(_ blob: String) {
+                lock.withLock { rotatedCallbacks.append(blob) }
+            }
+            func snapshot() -> (refreshes: [String], rotated: [String]) {
+                lock.withLock { (refreshBodies, rotatedCallbacks) }
+            }
+        }
+        let spy = SpyState()
+
+        SIWCMockURLProtocol.handler = { req in
+            let url = req.url!.absoluteString
+            if url.contains("/oauth/token") {
+                // Slow slightly so all 8 concurrent callers overlap inside actor reentrancy window.
+                Thread.sleep(forTimeInterval: 0.04)
+                let body = String(data: readRequestBody(req), encoding: .utf8) ?? ""
+                let n = spy.recordRefresh(body)
+                let payload: String
+                if n == 1 {
+                    payload = #"{"access_token":"at-1","refresh_token":"R2-rotated","expires_in":3600}"#
+                } else {
+                    payload = #"{"access_token":"at-2","refresh_token":"R3-rotated","expires_in":3600}"#
+                }
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (resp, Data(payload.utf8))
+            }
+            let attempt = spy.nextInferenceAttempt()
+            if attempt == 1 {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (resp, Data(#"{"error":"token_expired"}"#.utf8))
+            }
+            let sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!
+            return (resp, Data(sse.utf8))
+        }
+
+        // 1. 8 concurrent callers on cold/expired R1 must execute EXACTLY ONE refresh HTTP POST.
+        let tokens = try await withThrowingTaskGroup(of: String.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    let cred = try await cache.resolve(
+                        cacheKey: "codex|sf",
+                        storedBlob: blobR1,
+                        oauthPlan: oauthPlan,
+                        forceRefresh: false,
+                        session: session,
+                        onRotatedSecret: { spy.recordRotated($0) }
+                    )
+                    return cred.accessToken
+                }
+            }
+            var out: [String] = []
+            for try await tok in group { out.append(tok) }
+            return out
+        }
+        #expect(tokens == Array(repeating: "at-1", count: 8))
+        let afterBurst = spy.snapshot()
+        #expect(afterBurst.refreshes.count == 1)
+        #expect(afterBurst.refreshes[0].contains("refresh_token=R1-single-use"))
+        #expect(afterBurst.rotated.count == 1)
+
+        // Late caller still holding stale R1 hits rotatedBlobs -> cache hit, 0 extra refresh HTTP calls.
+        let lateCred = try await cache.resolve(
+            cacheKey: "codex|sf",
+            storedBlob: blobR1,
+            oauthPlan: oauthPlan,
+            forceRefresh: false,
+            session: session,
+            onRotatedSecret: nil
+        )
+        #expect(lateCred.accessToken == "at-1")
+        #expect(spy.snapshot().refreshes.count == 1)
+
+        // 2. HTTP 401 retry in UniversalLLMExecutor must pass rotated R2 (NEVER burned R1).
+        let freshExecutor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let spy2 = SpyState()
+        SIWCMockURLProtocol.handler = { req in
+            let url = req.url!.absoluteString
+            if url.contains("/oauth/token") {
+                let body = String(data: readRequestBody(req), encoding: .utf8) ?? ""
+                let n = spy2.recordRefresh(body)
+                let payload = (n == 1)
+                    ? #"{"access_token":"at-stale","refresh_token":"R2-fresh","expires_in":3600}"#
+                    : #"{"access_token":"at-good","refresh_token":"R3-fresh","expires_in":3600}"#
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (resp, Data(payload.utf8))
+            }
+            let attempt = spy2.nextInferenceAttempt()
+            if attempt == 1 {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (resp, Data(#"{"error":"unauthorized"}"#.utf8))
+            }
+            let auth = req.value(forHTTPHeaderField: "Authorization") ?? ""
+            #expect(auth == "Bearer at-good")
+            let sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok-401-retry\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!
+            return (resp, Data(sse.utf8))
+        }
+
+        let result = try await freshExecutor.execute(
+            plan: plan,
+            secret: blobR1,
+            system: "sys",
+            user: "hi",
+            onRotatedSecret: { spy2.recordRotated($0) },
+            session: session
+        )
+        #expect(result == "ok-401-retry")
+        let snap2 = spy2.snapshot()
+        #expect(snap2.refreshes.count == 2)
+        #expect(snap2.refreshes[0].contains("refresh_token=R1-single-use"))
+        #expect(snap2.refreshes[1].contains("refresh_token=R2-fresh"))
+        #expect(!snap2.refreshes[1].contains("R1-single-use"))
+    }
+
+    @Test func keyStoreTreatsMCPOAuthAccountsAndOAuthPayloadsAsDeviceLocal() {
+        #expect(KeychainStore.isDeviceLocalAccount("mcp.oauth.notion") == true)
+        #expect(KeychainStore.isDeviceLocalAccount("MCP.OAUTH.LINEAR") == true)
+        #expect(KeychainStore.isDeviceLocalAccount("mcp.notion") == false)
+
+        let oauthPayload = #"{"oauth":{"accessToken":"at_1","refreshToken":"rt_1"}}"#
+        let staticBearerPayload = #"{"token":"ntn_static_secret"}"#
+        #expect(KeychainStore.isDeviceLocalAccount("mcp.notion", secret: oauthPayload) == true)
+        #expect(KeychainStore.isDeviceLocalAccount("mcp.notion", secret: staticBearerPayload) == false)
+    }
 }

@@ -1,3 +1,4 @@
+"Ask ${applicationName} about ${window}" = "Demander à ${applicationName} à propos de ${window}";
 "Ask a question about my summary in ${applicationName}" = "Poser une question sur mon résumé dans ${applicationName}";
 "Ask my recent voice memory in ${applicationName}" = "Interroger ma mémoire vocale récente dans ${applicationName}";
 "Get my latest summary from ${applicationName}" = "Obtenir mon dernier résumé depuis ${applicationName}";

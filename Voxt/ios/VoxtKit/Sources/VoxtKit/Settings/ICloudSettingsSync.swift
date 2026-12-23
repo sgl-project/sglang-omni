@@ -30,7 +30,9 @@ public final class UbiquitousKVStoreBacking: CloudKeyValueBacking, @unchecked Se
 
     @discardableResult
     public func synchronize() -> Bool {
-        store.synchronize()
+        // `NSUbiquitousKeyValueStore.synchronize()` is deprecated and blocks `@MainActor`;
+        // iOS/macOS automatically sync KVS changes in the background.
+        true
     }
 }
 
@@ -128,7 +130,6 @@ public struct ICloudSettingsSync: Sendable {
 
     /// Reads the latest remote payload from iCloud KVS if available and decodable.
     public func readRemote() -> ICloudSettingsPayload? {
-        backing.synchronize()
         guard let data = backing.data(forKey: Self.payloadKey) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -154,7 +155,6 @@ public struct ICloudSettingsSync: Sendable {
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(payload) else { return }
         backing.set(data, forKey: Self.payloadKey)
-        backing.synchronize()
     }
 
     /// Normalizes a term or trigger into a canonical tombstone/dedupe key.

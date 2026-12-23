@@ -91,6 +91,7 @@ struct AppUpdateHomeCard: View {
 /// Bottom sheet showing version diff, bulleted changelog, feedback note, and update CTA.
 struct AppUpdateDetailsSheet: View {
     @ObservedObject var model: AppModel
+    let release: AppUpdateChannelRelease
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
 
@@ -99,112 +100,110 @@ struct AppUpdateDetailsSheet: View {
     }
 
     var body: some View {
-        if let release = model.availableAppUpdate {
-            let channel = model.availableAppUpdateChannel ?? .testFlight
-            let notes = release.localizedNotes(for: localeIdentifier)
-            let summary = release.localizedSummary(for: localeIdentifier)
+        let channel = model.availableAppUpdateChannel ?? .testFlight
+        let notes = release.localizedNotes(for: localeIdentifier)
+        let summary = release.localizedSummary(for: localeIdentifier)
 
-            VStack(alignment: .leading, spacing: VoxtSpacing.sp4) {
-                HStack(alignment: .top, spacing: VoxtSpacing.sp2) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L("Update available"))
-                            .font(.system(size: 21, weight: .bold))
-                            .foregroundStyle(theme.colors.textPrimary.color)
-                        Text(verbatim: release.versionDisplay)
-                            .voxtText(.footnote)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                    }
-                    Spacer(minLength: 0)
-                    Text(channel == .testFlight ? L("TestFlight") : L("App Store"))
-                        .font(.system(size: 11.5, weight: .medium))
+        VStack(alignment: .leading, spacing: VoxtSpacing.sp4) {
+            HStack(alignment: .top, spacing: VoxtSpacing.sp2) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L("Update available"))
+                        .font(.system(size: 21, weight: .bold))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                    Text(verbatim: release.versionDisplay)
+                        .voxtText(.footnote)
                         .foregroundStyle(theme.colors.textSecondary.color)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(theme.colors.control.color))
                 }
+                Spacer(minLength: 0)
+                Text(channel == .testFlight ? L("TestFlight") : L("App Store"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(theme.colors.control.color))
+            }
 
-                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
-                    Text(L("What's new in this version"))
-                        .voxtText(.caption)
-                        .foregroundStyle(theme.colors.textSecondary.color)
+            VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                Text(L("What's new in this version"))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
 
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            let items = notes.isEmpty ? (summary.isEmpty ? [] : [summary]) : notes
-                            ForEach(Array(items.enumerated()), id: \.offset) { _, line in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Circle()
-                                        .fill(theme.colors.textPrimary.color)
-                                        .frame(width: 4.5, height: 4.5)
-                                        .padding(.top, 7)
-                                    Text(line)
-                                        .voxtText(.callout)
-                                        .foregroundStyle(theme.colors.textPrimary.color)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        let items = notes.isEmpty ? (summary.isEmpty ? [] : [summary]) : notes
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, line in
+                            HStack(alignment: .top, spacing: 8) {
+                                Circle()
+                                    .fill(theme.colors.textPrimary.color)
+                                    .frame(width: 4.5, height: 4.5)
+                                    .padding(.top, 7)
+                                Text(line)
+                                    .voxtText(.callout)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(VoxtSpacing.sp4)
                     }
-                    .frame(maxHeight: 240)
-                    .background(
-                        RoundedRectangle(cornerRadius: VoxtRadius.card, style: .continuous)
-                            .fill(theme.colors.control.color)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: VoxtRadius.card, style: .continuous)
-                            .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
-                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(VoxtSpacing.sp4)
                 }
+                .frame(maxHeight: 240)
+                .background(
+                    RoundedRectangle(cornerRadius: VoxtRadius.card, style: .continuous)
+                        .fill(theme.colors.control.color)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: VoxtRadius.card, style: .continuous)
+                        .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+                )
+            }
 
+            Button {
+                VoxtHaptics.lightImpact()
+                AppUpdateOpener.openFeedback()
+            } label: {
+                HStack(spacing: 4) {
+                    Text(L("Found a bug or have feedback? Tag @thejingtao on X."))
+                        .voxtText(.caption)
+                        .underline()
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("update.sheet.feedback")
+
+            VStack(spacing: VoxtSpacing.sp2) {
                 Button {
                     VoxtHaptics.lightImpact()
-                    AppUpdateOpener.openFeedback()
+                    AppUpdateOpener.open(release: release)
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(L("Found a bug or have feedback? Tag @thejingtao on X."))
-                            .voxtText(.caption)
-                            .underline()
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
+                    Text(channel == .testFlight ? L("Open TestFlight to update") : L("Open App Store to update"))
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("update.sheet.feedback")
+                .buttonStyle(.voxt(.primary, size: .large))
+                .accessibilityIdentifier("update.sheet.open")
 
-                VStack(spacing: VoxtSpacing.sp2) {
-                    Button {
-                        VoxtHaptics.lightImpact()
-                        AppUpdateOpener.open(release: release)
-                    } label: {
-                        Text(channel == .testFlight ? L("Open TestFlight to update") : L("Open App Store to update"))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.voxt(.primary, size: .large))
-                    .accessibilityIdentifier("update.sheet.open")
-
-                    Button(L("Later")) {
-                        VoxtHaptics.lightImpact()
-                        model.dismissAppUpdateBanner()
-                        dismiss()
-                    }
-                    .buttonStyle(.voxt(.ghost, size: .regular))
-                    .frame(maxWidth: .infinity)
-                    .accessibilityIdentifier("update.sheet.later")
+                Button(L("Later")) {
+                    VoxtHaptics.lightImpact()
+                    model.dismissAppUpdateBanner()
+                    dismiss()
                 }
+                .buttonStyle(.voxt(.ghost, size: .regular))
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("update.sheet.later")
             }
-            .padding(.horizontal, VoxtSpacing.sp5)
-            .padding(.top, VoxtSpacing.sp5)
-            .padding(.bottom, VoxtSpacing.sp4)
-            .background(theme.colors.canvas.color.ignoresSafeArea())
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
         }
+        .padding(.horizontal, VoxtSpacing.sp5)
+        .padding(.top, VoxtSpacing.sp5)
+        .padding(.bottom, VoxtSpacing.sp4)
+        .background(theme.colors.canvas.color.ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 

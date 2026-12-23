@@ -1,3 +1,4 @@
+"Ask ${applicationName} about ${window}" = "Спросить ${applicationName} за ${window}";
 "Ask a question about my summary in ${applicationName}" = "Задать вопрос о сводке в ${applicationName}";
 "Ask my recent voice memory in ${applicationName}" = "Спросить недавнюю голосовую память в ${applicationName}";
 "Get my latest summary from ${applicationName}" = "Получить последнюю сводку из ${applicationName}";

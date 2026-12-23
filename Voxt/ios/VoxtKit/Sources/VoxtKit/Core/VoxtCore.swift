@@ -47,11 +47,14 @@ public struct CoreError: Error, Equatable, Sendable, Decodable, LocalizedError {
     /// What a language model's setup lacks, for a config error
     /// (call.go's Field* constants); the message is then for the log.
     public var field: String?
+    /// Optional rotated OAuth session blob propagated even when the downstream RPC failed.
+    public let rotatedKey: String?
 
-    public init(code: String, message: String, field: String? = nil) {
+    public init(code: String, message: String, field: String? = nil, rotatedKey: String? = nil) {
         self.code = code
         self.message = message
         self.field = field
+        self.rotatedKey = rotatedKey
     }
 
     public var errorDescription: String? { message }
@@ -317,7 +320,13 @@ public extension CoreService {
 public struct VoxtCore: CoreService {
     private static let queue = DispatchQueue(label: "voxt.core", qos: .userInitiated, attributes: .concurrent)
 
-    public init() {}
+    /// Optional hook invoked whenever Go returns a non-empty top-level `rotatedKey`
+    /// on either a success or error reply envelope so rotated single-use OAuth tokens are never lost.
+    public var onRotatedCodexKey: (@Sendable (String) -> Void)?
+
+    public init(onRotatedCodexKey: (@Sendable (String) -> Void)? = nil) {
+        self.onRotatedCodexKey = onRotatedCodexKey
+    }
 
     public func process(_ request: ProcessRequest) async throws -> ProcessResult {
         try await call("process", request)
@@ -344,7 +353,7 @@ public struct VoxtCore: CoreService {
     }
 
     public func meetingSummarizeCancel(_ request: MeetingSummaryCancelRequest) async throws -> MeetingSummaryCancelResult {
-        try await call("meeting.summarize.cancel", request)
+        try await call("meeting.summarize.cancel", request, allowWhenCancelled: true)
     }
 
     public func followUpMeeting(_ request: MeetingFollowUpRequest) async throws -> MeetingFollowUpResult {
@@ -400,7 +409,7 @@ public struct VoxtCore: CoreService {
     }
 
     public func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult {
-        try await call("speech.stream.cancel", request)
+        try await call("speech.stream.cancel", request, allowWhenCancelled: true)
     }
 
     public func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult {
@@ -432,7 +441,7 @@ public struct VoxtCore: CoreService {
     }
 
     public func codexAuthCancel(_ request: CodexAuthCancelRequest) async throws {
-        let _: Done = try await call("auth.codex.cancel", request)
+        let _: Done = try await call("auth.codex.cancel", request, allowWhenCancelled: true)
     }
 
     public func codexAuthStatus(_ request: CodexAuthStatusRequest) async throws -> CodexAuthStatusResult {
@@ -452,7 +461,7 @@ public struct VoxtCore: CoreService {
     }
 
     public func providerAuthCancel(_ request: ProviderAuthCancelRequest) async throws {
-        let _: Done = try await call("auth.provider.cancel", request)
+        let _: Done = try await call("auth.provider.cancel", request, allowWhenCancelled: true)
     }
 
     public func mcpOAuthStart(_ request: MCPOAuthStartRequest) async throws -> MCPOAuthStartResult {
@@ -472,7 +481,7 @@ public struct VoxtCore: CoreService {
     }
 
     public func mcpOAuthCancel(_ request: MCPOAuthCancelRequest) async throws {
-        let _: Done = try await call("mcp.oauth.cancel", request)
+        let _: Done = try await call("mcp.oauth.cancel", request, allowWhenCancelled: true)
     }
 
     public func mcpToolsList(_ request: MCPToolsListRequest) async throws -> MCPToolsListResult {
@@ -497,40 +506,78 @@ public struct VoxtCore: CoreService {
 
     struct Empty: Encodable {}
 
-    private struct Reply<R: Decodable>: Decodable {
+    internal struct WireReply<R: Decodable>: Decodable {
         var result: R?
         var error: CoreError?
+        var rotatedKey: String?
     }
 
     /// Runs method with params; the reply's result, or its error thrown.
-    func call<P: Encodable, R: Decodable>(_ method: String, _ params: P) async throws -> R {
-        try Task.checkCancellation()
+    /// Pass `allowWhenCancelled: true` for cleanup/cancel RPCs so they still reach Go
+    /// when invoked from an already-cancelled Swift `Task`.
+    func call<P: Encodable, R: Decodable>(
+        _ method: String,
+        _ params: P,
+        allowWhenCancelled: Bool = false
+    ) async throws -> R {
+        if !allowWhenCancelled {
+            try Task.checkCancellation()
+        }
         let data = try JSONEncoder().encode(params)
         let id = UUID().uuidString
-        let gate = CallGate()
-        let reply: Data = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                Self.queue.async {
-                    guard gate.begin() else {
-                        continuation.resume(throwing: CancellationError())
-                        return
+        let reply: Data
+        if allowWhenCancelled {
+            reply = await Task.detached(priority: .userInitiated) {
+                await withCheckedContinuation { continuation in
+                    Self.queue.async {
+                        let out = Self.rawCall(id: id, method: method, params: data)
+                        continuation.resume(returning: out)
                     }
-                    let out = Self.rawCall(id: id, method: method, params: data)
-                    gate.finish()
-                    continuation.resume(returning: out)
+                }
+            }.value
+        } else {
+            let gate = CallGate()
+            reply = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    Self.queue.async {
+                        guard gate.begin() else {
+                            continuation.resume(throwing: CancellationError())
+                            return
+                        }
+                        let out = Self.rawCall(id: id, method: method, params: data)
+                        gate.finish()
+                        continuation.resume(returning: out)
+                    }
+                }
+            } onCancel: {
+                if gate.cancel() {
+                    _ = id.withCString { VoxtCoreCancel($0) }
                 }
             }
-        } onCancel: {
-            if gate.cancel() {
-                _ = id.withCString { VoxtCoreCancel($0) }
-            }
         }
-        let decoded = try JSONDecoder().decode(Reply<R>.self, from: reply)
+        let decoded = try JSONDecoder().decode(WireReply<R>.self, from: reply)
+        let topRotatedKey = decoded.rotatedKey.flatMap { $0.isEmpty ? nil : $0 }
+        if let rotated = topRotatedKey {
+            onRotatedCodexKey?(rotated)
+        }
         if let error = decoded.error {
-            throw error
+            let effectiveRotated = (error.rotatedKey?.isEmpty == false) ? error.rotatedKey : topRotatedKey
+            if let effectiveRotated, topRotatedKey == nil {
+                onRotatedCodexKey?(effectiveRotated)
+            }
+            throw CoreError(
+                code: error.code,
+                message: error.message,
+                field: error.field,
+                rotatedKey: effectiveRotated
+            )
         }
         guard let result = decoded.result else {
-            throw CoreError(code: "reply", message: "the core's reply to \(method) has no result")
+            throw CoreError(
+                code: "reply",
+                message: "the core's reply to \(method) has no result",
+                rotatedKey: topRotatedKey
+            )
         }
         return result
     }

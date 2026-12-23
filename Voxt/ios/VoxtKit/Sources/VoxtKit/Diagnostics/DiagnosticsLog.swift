@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 import VoxtBridge
 
@@ -278,6 +279,7 @@ public final class DiagnosticsLog: @unchecked Sendable {
     private static let textKeys: Set<String> = ["speech", "result", "partial", "source", "text"]
     private static let promptKeys: Set<String> = ["prompt", "rules", "system"]
     private static let secretFragments: [String] = ["key", "token", "secret", "auth", "password"]
+    private static let maxFieldValueLength: Int = 512
 
     private let maxEvents: Int
     private let lock = NSLock()
@@ -344,7 +346,7 @@ public final class DiagnosticsLog: @unchecked Sendable {
             } else if Self.promptKeys.contains(key) {
                 sanitized[rawKey] = cfg.includePrompts ? rawValue : "<redacted len=\(rawValue.count)>"
             } else {
-                sanitized[rawKey] = rawValue
+                sanitized[rawKey] = Self.cappedFieldValue(rawValue)
             }
         }
 
@@ -523,37 +525,31 @@ public final class DiagnosticsLog: @unchecked Sendable {
     /// Computes non-sensitive raw capture acoustic metrics over 16 kHz mono samples
     /// so every dictation records floor, speech level, SNR, silence ratios, and
     /// clipping/low-volume warnings without storing any voice content.
+    /// Runs in a single L1-cache-hot vectorized `vDSP` + SIMD pass over `samples`.
     public static func analyzeRawAudio(_ samples: [Float], sampleRate: Int = Recording.sampleRate) -> [String: String] {
         guard !samples.isEmpty, sampleRate > 0 else { return ["samples": "0"] }
         let minDB = -120.0
+        let sampleCount = samples.count
         let frameSamples = max(sampleRate * 20 / 1000, 1)
-        let zeroThreshold = 1e-4 // ~ -80 dBFS hard digital-zero gate floor
+        let zeroFrameSamples = max(sampleRate / 100, 1) // 10 ms frames
+        let zeroThreshold: Float = 1e-4 // ~ -80 dBFS hard digital-zero gate floor
+        let clipThreshold: Float = 0.99
+
+        let frameCount = max(sampleCount / frameSamples, 1)
+        var frameDBs: [Double] = []
+        frameDBs.reserveCapacity(frameCount)
+
         var totalSq = 0.0
         var maxAbs = 0.0
         var clipped = 0
         var exactZeroCount = 0
-        for s in samples {
-            let v = Double(s)
-            totalSq += v * v
-            let a = abs(v)
-            if a > maxAbs { maxAbs = a }
-            if a >= 0.99 { clipped += 1 }
-            if a < zeroThreshold { exactZeroCount += 1 }
-        }
-        let exactZeroPct = Double(exactZeroCount) / Double(samples.count) * 100.0
-        let zeroFrameSamples = max(sampleRate / 100, 1) // 10 ms frames
-        let zeroFrameCount = samples.count / zeroFrameSamples
         var maxZeroRunFrames = 0
         var currentZeroRunFrames = 0
-        for zf in 0..<zeroFrameCount {
-            let start = zf * zeroFrameSamples
-            let end = start + zeroFrameSamples
-            var framePeak = 0.0
-            for i in start..<end {
-                let a = abs(Double(samples[i]))
-                if a > framePeak { framePeak = a }
-            }
-            if framePeak < zeroThreshold {
+        let twoSubframesPerFrame = (frameSamples == 2 * zeroFrameSamples)
+
+        @inline(__always)
+        func updateZeroRun(subframePeak: Float) {
+            if subframePeak < zeroThreshold {
                 currentZeroRunFrames += 1
                 if currentZeroRunFrames > maxZeroRunFrames {
                     maxZeroRunFrames = currentZeroRunFrames
@@ -562,25 +558,122 @@ public final class DiagnosticsLog: @unchecked Sendable {
                 currentZeroRunFrames = 0
             }
         }
+
+        @inline(__always)
+        func countThresholds(ptr: UnsafePointer<Float>, length: Int, framePeak: Float) {
+            if framePeak < zeroThreshold {
+                exactZeroCount += length
+                return
+            }
+            let checkClip = framePeak >= clipThreshold
+            let raw = UnsafeRawPointer(ptr)
+            let vecLimit = length & ~7
+            let zeroVec = SIMD8<Float>(repeating: zeroThreshold)
+            let negZeroVec = SIMD8<Float>(repeating: -zeroThreshold)
+            let clipVec = SIMD8<Float>(repeating: clipThreshold)
+            let negClipVec = SIMD8<Float>(repeating: -clipThreshold)
+            var idx = 0
+            while idx < vecLimit {
+                let v = raw.loadUnaligned(fromByteOffset: idx &* 4, as: SIMD8<Float>.self)
+                let belowZero = (v .> negZeroVec) .& (v .< zeroVec)
+                if any(belowZero) {
+                    for lane in 0..<8 where belowZero[lane] {
+                        exactZeroCount += 1
+                    }
+                }
+                if checkClip {
+                    let isClipped = (v .>= clipVec) .| (v .<= negClipVec)
+                    if any(isClipped) {
+                        for lane in 0..<8 where isClipped[lane] {
+                            clipped += 1
+                        }
+                    }
+                }
+                idx &+= 8
+            }
+            while idx < length {
+                let a = abs(ptr[idx])
+                if a < zeroThreshold { exactZeroCount += 1 }
+                if checkClip && a >= clipThreshold { clipped += 1 }
+                idx &+= 1
+            }
+        }
+
+        samples.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            var coveredSamples = 0
+            for f in 0..<frameCount {
+                let start = f * frameSamples
+                let end = min(start + frameSamples, sampleCount)
+                let len = end - start
+                let framePtr = base.advanced(by: start)
+                var frameSq: Float = 0
+                var framePeak: Float = 0
+                vDSP_svesq(framePtr, 1, &frameSq, vDSP_Length(len))
+                vDSP_maxmgv(framePtr, 1, &framePeak, vDSP_Length(len))
+
+                totalSq += Double(frameSq)
+                if Double(framePeak) > maxAbs { maxAbs = Double(framePeak) }
+                let r = sqrt(Double(frameSq) / Double(max(len, 1)))
+                frameDBs.append(r > 0 ? max(20.0 * log10(r), minDB) : minDB)
+
+                countThresholds(ptr: framePtr, length: len, framePeak: framePeak)
+
+                if twoSubframesPerFrame {
+                    if framePeak < zeroThreshold {
+                        let subCount = len / zeroFrameSamples
+                        for _ in 0..<subCount {
+                            updateZeroRun(subframePeak: 0)
+                        }
+                    } else {
+                        if len >= zeroFrameSamples {
+                            var subPeak0: Float = 0
+                            vDSP_maxmgv(framePtr, 1, &subPeak0, vDSP_Length(zeroFrameSamples))
+                            updateZeroRun(subframePeak: subPeak0)
+                        }
+                        if len >= 2 * zeroFrameSamples {
+                            var subPeak1: Float = 0
+                            vDSP_maxmgv(framePtr.advanced(by: zeroFrameSamples), 1, &subPeak1, vDSP_Length(zeroFrameSamples))
+                            updateZeroRun(subframePeak: subPeak1)
+                        }
+                    }
+                }
+                coveredSamples = end
+            }
+
+            if coveredSamples < sampleCount {
+                let remLen = sampleCount - coveredSamples
+                let remPtr = base.advanced(by: coveredSamples)
+                var remSq: Float = 0
+                var remPeak: Float = 0
+                vDSP_svesq(remPtr, 1, &remSq, vDSP_Length(remLen))
+                vDSP_maxmgv(remPtr, 1, &remPeak, vDSP_Length(remLen))
+                totalSq += Double(remSq)
+                if Double(remPeak) > maxAbs { maxAbs = Double(remPeak) }
+                countThresholds(ptr: remPtr, length: remLen, framePeak: remPeak)
+
+                if twoSubframesPerFrame && remLen >= zeroFrameSamples {
+                    var subPeak: Float = 0
+                    vDSP_maxmgv(remPtr, 1, &subPeak, vDSP_Length(zeroFrameSamples))
+                    updateZeroRun(subframePeak: subPeak)
+                }
+            }
+
+            if !twoSubframesPerFrame {
+                let zeroFrameCount = sampleCount / zeroFrameSamples
+                for zf in 0..<zeroFrameCount {
+                    var subPeak: Float = 0
+                    vDSP_maxmgv(base.advanced(by: zf * zeroFrameSamples), 1, &subPeak, vDSP_Length(zeroFrameSamples))
+                    updateZeroRun(subframePeak: subPeak)
+                }
+            }
+        }
+
+        let exactZeroPct = Double(exactZeroCount) / Double(sampleCount) * 100.0
         let maxZeroRunMs = maxZeroRunFrames * 10
-        let rms = sqrt(totalSq / Double(samples.count))
+        let rms = sqrt(totalSq / Double(sampleCount))
         let rmsDB = rms > 0 ? max(20.0 * log10(rms), minDB) : minDB
         let peakDB = maxAbs > 0 ? max(20.0 * log10(maxAbs), minDB) : minDB
-
-        let frameCount = max(samples.count / frameSamples, 1)
-        var frameDBs: [Double] = []
-        frameDBs.reserveCapacity(frameCount)
-        for f in 0..<frameCount {
-            let start = f * frameSamples
-            let end = min(start + frameSamples, samples.count)
-            var sq = 0.0
-            for i in start..<end {
-                let v = Double(samples[i])
-                sq += v * v
-            }
-            let r = sqrt(sq / Double(max(end - start, 1)))
-            frameDBs.append(r > 0 ? max(20.0 * log10(r), minDB) : minDB)
-        }
         let sorted = frameDBs.sorted()
         func pct(_ p: Double) -> Double {
             let idx = min(max(Int((Double(sorted.count - 1) * p).rounded()), 0), sorted.count - 1)
@@ -1110,12 +1203,52 @@ public final class DiagnosticsLog: @unchecked Sendable {
         return components.string ?? trimmed
     }
 
+    private static let embeddedSecretSubstrings: [String] = [
+        "bearer ",
+        "refresh_token",
+        "access_token",
+        "client_secret",
+    ]
+
+    private static func cappedFieldValue(_ value: String) -> String {
+        guard value.count > maxFieldValueLength else { return value }
+        return String(value.prefix(maxFieldValueLength - 3)) + "..."
+    }
+
+    private static func containsEmbeddedSKToken(_ value: String) -> Bool {
+        var searchStart = value.startIndex
+        while let range = value.range(of: "sk-", options: [], range: searchStart..<value.endIndex) {
+            let atBoundary: Bool
+            if range.lowerBound == value.startIndex {
+                atBoundary = true
+            } else {
+                let prev = value[value.index(before: range.lowerBound)]
+                atBoundary = !(prev.isLetter || prev.isNumber)
+            }
+            if atBoundary {
+                let suffix = value[range.upperBound...]
+                if suffix.first.map({ $0.isLetter || $0.isNumber }) == true {
+                    return true
+                }
+            }
+            searchStart = range.upperBound
+        }
+        return false
+    }
+
     private static func isSecretField(key: String, value: String) -> Bool {
         if secretFragments.contains(where: { key.contains($0) }) {
             return true
         }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("sk-") || trimmed.hasPrefix("Bearer ") || trimmed.hasPrefix("bearer ") {
+        if trimmed.hasPrefix("sk-") {
+            return true
+        }
+        let lower = trimmed.lowercased()
+        if embeddedSecretSubstrings.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        if containsEmbeddedSKToken(trimmed) {
             return true
         }
         return false

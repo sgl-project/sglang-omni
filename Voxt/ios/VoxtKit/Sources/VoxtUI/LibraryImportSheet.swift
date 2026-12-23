@@ -149,10 +149,11 @@ struct LibraryImportSheet: View {
                 previewRow(
                     icon: "character.book.closed",
                     title: L("Dictionary & snippets"),
-                    value: [
+                    value: L(
+                        "%@, %@",
                         preview.termCount == 1 ? L("1 term") : L("%d terms", preview.termCount),
-                        preview.snippetCount == 1 ? L("1 snippet") : L("%d snippets", preview.snippetCount),
-                    ].joined(separator: showsChinese ? "，" : ", "),
+                        preview.snippetCount == 1 ? L("1 snippet") : L("%d snippets", preview.snippetCount)
+                    ),
                     detail: L("Merged with existing items; nothing on this iPhone is erased.")
                 )
             }

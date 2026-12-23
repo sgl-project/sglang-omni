@@ -955,7 +955,7 @@ private struct Qwen3ASRANESettingsSection: View {
             VoxtSectionHeader(L("Qwen3-ASR 1.7B (Experimental)"))
                 .textCase(nil)
         } footer: {
-            Text(L("Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard (Route A); weights auto-unload when idle, under memory pressure, or when switching engines."))
+            Text(L("Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines."))
                 .voxtText(.footnote)
                 .foregroundStyle(theme.colors.textSecondary.color)
         }
@@ -1112,7 +1112,7 @@ private struct Qwen3ASRANESettingsSection: View {
                 VoxtSettingRow(title: L("TTFT / Total"), value: String(format: "%.0f ms / %.0f ms", t.ttftMs, t.totalMs))
                 VoxtSettingRow(title: L("Encoder / Prefill"), value: String(format: "%.0f ms / %.0f ms", t.encoderMs, t.prefillMs))
                 VoxtSettingRow(title: L("Decode speed"), value: String(format: "%.1f tok/s (%d tok)", t.decodeTokPerSec, t.decodeTokens))
-                VoxtSettingRow(title: L("App footprint / Thermal"), value: String(format: "%.0f MB (%@)", t.residentMB, t.thermalState))
+                VoxtSettingRow(title: L("App footprint / Thermal"), value: String(format: "%.0f MB (%@)", t.residentMB, localizedThermalState(t.thermalState)))
             } header: {
                 VoxtSectionHeader(L("Last ANE run"))
                     .textCase(nil)
@@ -1149,16 +1149,15 @@ private struct Qwen3ASRANESettingsSection: View {
         .onAppear {
             manager.refreshStatus()
         }
-        .onChange(of: manager.phase) { _, next in
-            #if os(iOS)
-            if case .compiling = next {
-                UIApplication.shared.isIdleTimerDisabled = true
-            } else if case .downloading = next {
-                UIApplication.shared.isIdleTimerDisabled = true
-            } else {
-                UIApplication.shared.isIdleTimerDisabled = false
-            }
-            #endif
+    }
+
+    private func localizedThermalState(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "nominal": return L("Nominal")
+        case "fair": return L("Fair")
+        case "serious": return L("Serious")
+        case "critical": return L("Critical")
+        default: return raw
         }
     }
 

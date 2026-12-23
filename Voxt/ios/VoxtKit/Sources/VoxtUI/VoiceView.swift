@@ -11,8 +11,6 @@ import VoxtKit
 struct VoiceView: View {
     @ObservedObject var model: AppModel
     let session: VoiceSession
-    var onOpenHistory: () -> Void
-    var onOpenSettings: () -> Void
 
     @StateObject private var sessionObserver: VoiceSessionStructureObserver
     @FocusState private var editing: Bool
@@ -27,14 +25,10 @@ struct VoiceView: View {
 
     init(
         model: AppModel,
-        session: VoiceSession,
-        onOpenHistory: @escaping () -> Void = {},
-        onOpenSettings: @escaping () -> Void = {}
+        session: VoiceSession
     ) {
         self.model = model
         self.session = session
-        self.onOpenHistory = onOpenHistory
-        self.onOpenSettings = onOpenSettings
         _sessionObserver = StateObject(wrappedValue: VoiceSessionStructureObserver(session: session))
     }
 
@@ -55,7 +49,9 @@ struct VoiceView: View {
                             LiveSpeakerPreviewCard(
                                 text: session.liveTranscript,
                                 segments: session.liveSegments,
-                                elapsedSeconds: session.elapsedRecordedSeconds,
+                                startedAt: session.startedAt,
+                                isPaused: session.state == .paused,
+                                pausedSeconds: session.elapsedRecordedSeconds,
                                 inputDevice: session.activeInputDevice,
                                 engineLabel: model.speechDisplayName
                             )
@@ -134,7 +130,7 @@ struct VoiceView: View {
                 .voxtReadableColumn()
         }
         .background(
-            (theme.isDark ? theme.colors.groupedCanvas.color : Color(red: 0.961, green: 0.961, blue: 0.969))
+            theme.colors.groupedCanvas.color
                 .ignoresSafeArea()
         )
         .sheet(item: $sendSheetEntry) { item in
@@ -306,7 +302,6 @@ struct VoiceView: View {
         let previewText = item.result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? item.title
             : item.result
-        let showsChinese = AppLocalization.isChinese(model.settings.general.language)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(L("Latest"))
@@ -320,7 +315,7 @@ struct VoiceView: View {
                     VoxtBadge(L("%d summaries", summaryCount))
                 }
 
-                Text(HistoryTimeFormat.rowSummary(date: item.date, seconds: item.seconds, chinese: showsChinese))
+                Text(HistoryTimeFormat.rowSummary(date: item.date, seconds: item.seconds, language: model.settings.general.language))
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(theme.colors.textMuted.color)
 
@@ -353,9 +348,7 @@ struct VoiceView: View {
             .padding(.top, 14)
             .padding(.bottom, 10)
 
-            NavigationLink {
-                HistoryDetail(model: model, entry: item)
-            } label: {
+            NavigationLink(value: AppModel.HistoryDeepLinkTarget.recording(item.id)) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(previewText)
                         .font(.system(size: 15.5, weight: .regular))

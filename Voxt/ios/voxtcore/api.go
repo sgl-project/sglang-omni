@@ -108,23 +108,25 @@ type ProcessResult struct {
 	Warning      string `json:"warning,omitempty"`
 	WarningField string `json:"warningField,omitempty"`
 	// Retried: Translate asked again, strictly.
-	Retried          bool  `json:"retried,omitempty"`
+	Retried          bool   `json:"retried,omitempty"`
 	PromptTokens     int    `json:"promptTokens,omitempty"`
 	CompletionTokens int    `json:"completionTokens,omitempty"`
 	LatencyMillis    int64  `json:"latencyMillis"`
 	RotatedKey       string `json:"rotatedKey,omitempty"`
 }
 
+func (r ProcessResult) rotatedKeyValue() string { return r.RotatedKey }
+
 // SpeechRequest is one recording for a remote speech service (any preset
 // in providers.SpeechPresets; defaults to openai when Preset is empty).
 type SpeechRequest struct {
 	// Path is a WAV file the app wrote.
-	Path     string `json:"path"`
-	Preset   string `json:"preset,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Key      string `json:"key,omitempty"`
-	AppID    string `json:"appID,omitempty"`
+	Path          string   `json:"path"`
+	Preset        string   `json:"preset,omitempty"`
+	Endpoint      string   `json:"endpoint,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	Key           string   `json:"key,omitempty"`
+	AppID         string   `json:"appID,omitempty"`
 	Language      string   `json:"language,omitempty"`
 	LanguageHints []string `json:"languageHints,omitempty"`
 	Prompt        string   `json:"prompt,omitempty"`
@@ -196,6 +198,8 @@ type TestResult struct {
 	LatencyMillis int64  `json:"latencyMillis"`
 	RotatedKey    string `json:"rotatedKey,omitempty"`
 }
+
+func (r TestResult) rotatedKeyValue() string { return r.RotatedKey }
 
 func terms(list []Term) []compose.Term {
 	out := make([]compose.Term, 0, len(list))

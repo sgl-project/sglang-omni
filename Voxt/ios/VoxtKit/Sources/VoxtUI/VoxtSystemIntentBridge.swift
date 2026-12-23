@@ -258,12 +258,26 @@ public final class VoxtSystemIntentBridge {
         }
     }
 
+    /// Routes the live app UI directly to a specific summary artifact (used by `OpenIntent` & Siri taps).
+    public func openSummary(id: UUID) {
+        activeModel(markUsed: true).openSummary(id: id)
+    }
+
+    /// Routes the live app UI directly to a specific recording entry (used by `OpenIntent` & Siri taps).
+    public func openRecording(id: UUID) {
+        activeModel(markUsed: true).openRecording(id: id)
+    }
+
     /// Hard-guarded start flow for `AudioRecordingIntent`:
     /// iOS 18–27 terminates an `AudioRecordingIntent` with SIGTRAP if `perform()` returns
     /// with an active audio session and no active Live Activity.
     public func startRecordingForAudioIntent(feature: Feature? = nil, isInForeground: Bool) async throws -> IntentStartOutcome {
         let model = activeModel(markUsed: true)
         let targetFeature = feature ?? .transcribe
+        if model.session.state == .recognizing || model.session.state == .composing {
+            _ = model.ensureLiveActivityStartedForActiveSession()
+            return .started
+        }
         if model.session.state == .recording {
             if model.ensureLiveActivityStartedForActiveSession() {
                 return .started
@@ -283,7 +297,7 @@ public final class VoxtSystemIntentBridge {
                 return .scheduledAfterForegroundReturn
             }
             model.session.markAudioIntentStartupWindow()
-            await model.session.resume()
+            let resumed = await model.session.resume()
             if model.session.isUsingMicrophone && !model.hasActiveLiveActivity {
                 model.session.cancel()
                 model.ensureLiveActivityStartedForActiveSession(overrideState: .idle)
@@ -293,13 +307,21 @@ public final class VoxtSystemIntentBridge {
                 model.scheduleForegroundAutoStartRecording(feature: targetFeature)
                 return .scheduledAfterForegroundReturn
             }
-            if model.session.state == .recording {
+            if resumed || model.session.state == .recording {
                 model.ensureLiveActivityStartedForActiveSession()
                 return .started
             }
             if case .failed(let problem) = model.session.state {
                 model.ensureLiveActivityStartedForActiveSession()
                 throw BridgeError.recordingFailed(VoxtErrorDisplay.message(for: problem.message))
+            }
+            if model.session.state == .paused {
+                // Restore the paused Live Activity rather than ending it to `.idle` when resume fails.
+                model.ensureLiveActivityStartedForActiveSession()
+                if let resumeProblem = model.session.lastResumeProblem {
+                    throw BridgeError.recordingFailed(VoxtErrorDisplay.message(for: resumeProblem.message))
+                }
+                throw BridgeError.recordingFailed(L("Voxt could not start recording."))
             }
             model.ensureLiveActivityStartedForActiveSession(overrideState: .idle)
             throw BridgeError.recordingFailed(L("Voxt could not start recording."))
@@ -330,6 +352,27 @@ public final class VoxtSystemIntentBridge {
             }
             model.scheduleForegroundAutoStartRecording(feature: targetFeature)
             return .scheduledAfterForegroundReturn
+        }
+
+        // If Siri's dismissal momentarily interrupted the newly started session, wait up to ~600ms
+        // while AudioRecordingIntent privilege is active so auto-resume completes before perform() returns
+        // (preserving the 8b217e644 invariant: never fail Siri on momentary dismissal interruption).
+        if model.session.state == .paused && model.session.pausedByInterruption {
+            let resumeDeadline = ContinuousClock.now + .milliseconds(600)
+            while model.session.state == .paused
+                    && model.session.pausedByInterruption
+                    && ContinuousClock.now < resumeDeadline {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if model.session.isUsingMicrophone && !model.hasActiveLiveActivity {
+                model.session.cancel()
+                model.ensureLiveActivityStartedForActiveSession(overrideState: .idle)
+                if !isInForeground {
+                    return .needsForeground(liveActivitiesEnabled: model.areLiveActivitiesEnabled)
+                }
+                model.scheduleForegroundAutoStartRecording(feature: targetFeature)
+                return .scheduledAfterForegroundReturn
+            }
         }
 
         if model.session.state == .recording || model.session.state == .starting || (model.session.state == .paused && model.session.pausedByInterruption) {
@@ -448,14 +491,70 @@ public final class VoxtSystemIntentBridge {
             model.session.pause()
             return recordingStatus()
         case .paused:
-            await model.session.resume()
+            let resumed = await model.session.resume()
             if case .failed(let problem) = model.session.state {
                 throw BridgeError.recordingFailed(VoxtErrorDisplay.message(for: problem.message))
+            }
+            if !resumed, let resumeProblem = model.session.lastResumeProblem {
+                throw BridgeError.recordingFailed(VoxtErrorDisplay.message(for: resumeProblem.message))
             }
             return recordingStatus()
         default:
             return recordingStatus()
         }
+    }
+
+    /// Direct main-app handler for Lock Screen / Dynamic Island Pause/Resume button
+    /// (runs inside `AudioRecordingIntent` privilege instead of fire-and-forget Darwin IPC).
+    public func togglePauseResumeForLiveActivity() async {
+        let model = activeModel(markUsed: true)
+        switch model.session.state {
+        case .recording:
+            model.session.pause()
+            _ = model.ensureLiveActivityStartedForActiveSession()
+        case .paused:
+            model.session.markAudioIntentStartupWindow()
+            _ = await model.session.resume()
+            _ = model.ensureLiveActivityStartedForActiveSession()
+        case .idle, .done, .failed:
+            _ = model.ensureLiveActivityStartedForActiveSession(overrideState: .idle)
+        case .starting, .recognizing, .composing:
+            _ = model.ensureLiveActivityStartedForActiveSession()
+        }
+    }
+
+    /// Direct main-app handler for Lock Screen / Dynamic Island Stop button.
+    /// Returns `false` when no active recording session exists (killed-app orphan) so the
+    /// caller can dismiss orphaned Live Activities directly.
+    @discardableResult
+    public func stopFromLiveActivity() async -> Bool {
+        let model = activeModel(markUsed: true)
+        switch model.session.state {
+        case .starting, .recording, .paused:
+            model.session.stop()
+            _ = model.ensureLiveActivityStartedForActiveSession()
+            return true
+        case .recognizing, .composing:
+            _ = model.ensureLiveActivityStartedForActiveSession()
+            return true
+        case .idle, .done, .failed:
+            _ = model.ensureLiveActivityStartedForActiveSession(overrideState: .idle)
+            return false
+        }
+    }
+
+    /// Direct main-app handler for Lock Screen / Dynamic Island Cancel button.
+    /// Returns `false` when no active recording session exists (killed-app orphan).
+    @discardableResult
+    public func cancelFromLiveActivity() async -> Bool {
+        let model = activeModel(markUsed: true)
+        if model.session.isBusy {
+            model.session.cancel()
+            _ = model.ensureLiveActivityStartedForActiveSession(overrideState: .idle)
+            return true
+        }
+        _ = model.ensureLiveActivityStartedForActiveSession(overrideState: .idle)
+        return false
     }
 
     /// Cancels the active session if busy.

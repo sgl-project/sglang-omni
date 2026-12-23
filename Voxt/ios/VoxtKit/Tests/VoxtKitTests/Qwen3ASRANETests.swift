@@ -891,6 +891,103 @@ struct Qwen3ASRANETests {
         #expect(manager.unloadRequestCount == 1)
         #expect(manager.prewarmRequestCount == 2)
     }
+
+    @Test("Vectorized SIMD8<Float16> argmaxFP16 matches reference scalar loop across 151,936 logits and edge cases")
+    func argmaxFP16MatchesReferenceScalarOnFullVocabAndEdges() {
+        func scalarArgmax(_ values: [Float16]) -> Int {
+            var bestVal: Float = -.infinity
+            var bestIdx = 0
+            for i in 0..<values.count {
+                let v = Float(values[i])
+                if v > bestVal {
+                    bestVal = v
+                    bestIdx = i
+                }
+            }
+            return bestIdx
+        }
+
+        let vocabCount = 151_936
+        var logits = [Float16](repeating: Float16(-12.5), count: vocabCount)
+        for i in 0..<vocabCount {
+            // Deterministic varied negative/positive distribution in [-16, 8)
+            let raw = Float((i &* 1_103_515_245 &+ 12_345) & 0x7FFF) / 32768.0 * 24.0 - 16.0
+            logits[i] = Float16(raw)
+        }
+
+        // 1. General full-vocab 151,936 check (including interior max + tie-breaking)
+        logits[42_123] = Float16(19.5)
+        logits[99_888] = Float16(19.5) // tie: must return first index 42_123
+        logits[10_000] = .nan          // NaN must be ignored
+        let expectedMid = scalarArgmax(logits)
+        let actualMid = logits.withUnsafeBufferPointer { Qwen3ASRANEArgmax.argmaxFP16($0.baseAddress!, count: $0.count) }
+        #expect(expectedMid == 42_123)
+        #expect(actualMid == expectedMid)
+        #if canImport(CoreAI)
+        if #available(iOS 27.0, macOS 27.0, *) {
+            let runtimeMid = logits.withUnsafeBufferPointer { Qwen3ASRANERuntime.argmaxFP16($0.baseAddress!, count: $0.count) }
+            #expect(runtimeMid == expectedMid)
+        }
+        #endif
+
+        // 2. Edge index 0
+        logits[0] = Float16(25.0)
+        let actualZero = logits.withUnsafeBufferPointer { Qwen3ASRANEArgmax.argmaxFP16($0.baseAddress!, count: $0.count) }
+        #expect(actualZero == 0)
+
+        // 3. Edge index 151,935 (last element)
+        logits[vocabCount - 1] = Float16(30.0)
+        let actualLast = logits.withUnsafeBufferPointer { Qwen3ASRANEArgmax.argmaxFP16($0.baseAddress!, count: $0.count) }
+        #expect(actualLast == vocabCount - 1)
+
+        // 4. All-negative values
+        let allNeg: [Float16] = (0..<1_029).map { Float16(-100.0 - Float($0 % 50)) }
+        var negWithPeak = allNeg
+        negWithPeak[1_028] = Float16(-5.25) // tail element in non-multiple of 8
+        let expectedNeg = scalarArgmax(negWithPeak)
+        let actualNeg = negWithPeak.withUnsafeBufferPointer { Qwen3ASRANEArgmax.argmaxFP16($0.baseAddress!, count: $0.count) }
+        #expect(actualNeg == expectedNeg)
+        #expect(actualNeg == 1_028)
+
+        // 5. Non-multiples of 8 (lengths 1..37) with ties and NaNs
+        for len in [1, 3, 7, 9, 15, 31, 33, 37] {
+            var arr = [Float16](repeating: Float16(-3.0), count: len)
+            if len > 2 { arr[0] = .nan }
+            arr[len - 1] = Float16(2.5)
+            let exp = scalarArgmax(arr)
+            let got = arr.withUnsafeBufferPointer { Qwen3ASRANEArgmax.argmaxFP16($0.baseAddress!, count: $0.count) }
+            #expect(got == exp)
+        }
+    }
+
+    @Test("Qwen3ASRANEPauseChunker prefers cutting at a brief breath pause inside 5.5–8.0s to fit 1 encoder window")
+    func pauseChunkerPrefersSingleEncoderWindowInside5_5To8s() {
+        let rate = 16_000
+        func tone(seconds: Double, amp: Float = 0.2) -> [Float] {
+            (0..<Int(seconds * Double(rate))).map { sin(Float($0) * 0.08) * amp }
+        }
+        func quiet(seconds: Double) -> [Float] {
+            [Float](repeating: 0.0005, count: Int(seconds * Double(rate)))
+        }
+
+        // 7.1s speech + 0.24s breath pause + 3.0s speech -> cuts inside <= 8.0s (single 8s encoder pass)
+        var chunker = Qwen3ASRANEPauseChunker()
+        let audio = tone(seconds: 7.1) + quiet(seconds: 0.24) + tone(seconds: 3.0)
+        var emitted: [[Float]] = []
+        var cursor = 0
+        while cursor < audio.count {
+            let end = min(audio.count, cursor + 3_200)
+            emitted.append(contentsOf: chunker.append(audio[cursor..<end]))
+            cursor = end
+        }
+        let rem = chunker.flushRemaining()
+        if !rem.isEmpty { emitted.append(rem) }
+
+        #expect(emitted.count == 2)
+        #expect(emitted.reduce(0) { $0 + $1.count } == audio.count)
+        let firstSec = Double(emitted[0].count) / Double(rate)
+        #expect(firstSec >= 5.5 && firstSec <= 8.0)
+    }
 }
 
 private final class CounterBox: @unchecked Sendable {

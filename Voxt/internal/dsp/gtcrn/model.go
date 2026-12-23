@@ -266,7 +266,18 @@ func (e *Engine) ProcessFloat32(samples []float32) []float32 {
 		e.inFill = HopSize
 		e.primed = true
 	}
-	out := make([]float32, 0, len(samples))
+	total := e.inFill + len(samples)
+	var hops int
+	if total >= FFTSize {
+		hops = 1 + (total-FFTSize)/HopSize
+	}
+	if hops == 0 {
+		copy(e.inBuf[e.inFill:], samples)
+		e.inFill += len(samples)
+		return nil
+	}
+	out := make([]float32, hops*HopSize)
+	outPos := 0
 	idx := 0
 	for idx < len(samples) {
 		need := FFTSize - e.inFill
@@ -276,12 +287,13 @@ func (e *Engine) ProcessFloat32(samples []float32) []float32 {
 		idx += take
 
 		if e.inFill == FFTSize {
-			out = append(out, e.processWindow()...)
+			e.processWindowInto(out[outPos : outPos+HopSize])
+			outPos += HopSize
 			copy(e.inBuf[:HopSize], e.inBuf[HopSize:])
 			e.inFill = HopSize
 		}
 	}
-	return out
+	return out[:outPos]
 }
 
 // Flush drains the remaining buffered tail samples at the end of an utterance.
@@ -297,7 +309,7 @@ func (e *Engine) Flush(remaining int) []float32 {
 	return tail
 }
 
-func (e *Engine) processWindow() []float32 {
+func (e *Engine) processWindowInto(dst []float32) {
 	for i := range FFTSize {
 		e.fftFrame[i] = e.inBuf[i] * sqrtHann[i]
 	}
@@ -307,11 +319,9 @@ func (e *Engine) processWindow() []float32 {
 	for i := range FFTSize {
 		e.olaBuf[i] += e.ifftOut[i] * sqrtHann[i]
 	}
-	hop := make([]float32, HopSize)
-	copy(hop, e.olaBuf[:HopSize])
+	copy(dst[:HopSize], e.olaBuf[:HopSize])
 	copy(e.olaBuf[:HopSize], e.olaBuf[HopSize:])
 	clear(e.olaBuf[HopSize:])
-	return hop
 }
 
 // DenoisePCM16 runs GTCRN over a complete 16 kHz mono little-endian PCM16 buffer

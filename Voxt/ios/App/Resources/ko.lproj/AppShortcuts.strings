@@ -1,3 +1,4 @@
+"Ask ${applicationName} about ${window}" = "${applicationName}에 ${window}에 대해 묻기";
 "Ask a question about my summary in ${applicationName}" = "${applicationName} 요약에 질문하기";
 "Ask my recent voice memory in ${applicationName}" = "${applicationName}의 최근 음성 기억에 질문";
 "Get my latest summary from ${applicationName}" = "${applicationName}에서 최근 요약 가져오기";

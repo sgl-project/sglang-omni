@@ -82,10 +82,13 @@ public struct DictationState: Codable, Equatable, Sendable {
     public var partial: String?
     /// Active microphone display label while recording (e.g. "AirPods Pro", "iPhone Microphone").
     public var inputDevice: String?
+    /// True while the Main App's own VoiceSession is actively recording/busy so the keyboard
+    /// refuses competing WebKit `getUserMedia` capture.
+    public var mainAppRecording: Bool
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
                 message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil,
-                inputDevice: String? = nil) {
+                inputDevice: String? = nil, mainAppRecording: Bool = false) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -97,6 +100,27 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.take = take
         self.partial = partial
         self.inputDevice = inputDevice
+        self.mainAppRecording = mainAppRecording
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, inputDevice, mainAppRecording
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        phase = try c.decode(Phase.self, forKey: .phase)
+        feature = try c.decode(DictationFeature.self, forKey: .feature)
+        level = try c.decode(Float.self, forKey: .level)
+        result = try c.decode(String.self, forKey: .result)
+        resultID = try c.decode(Int.self, forKey: .resultID)
+        message = try c.decode(String.self, forKey: .message)
+        command = try c.decode(Int.self, forKey: .command)
+        aliveUntil = try c.decode(Date.self, forKey: .aliveUntil)
+        take = try c.decodeIfPresent(UUID.self, forKey: .take)
+        partial = try c.decodeIfPresent(String.self, forKey: .partial)
+        inputDevice = try c.decodeIfPresent(String.self, forKey: .inputDevice)
+        mainAppRecording = try c.decodeIfPresent(Bool.self, forKey: .mainAppRecording) ?? false
     }
 
     /// Whether the app is there to answer a command at now.
@@ -1006,6 +1030,7 @@ public final class DictationChannel: @unchecked Sendable {
     private let activeSpoolMetaURL: URL
     private let activeSpoolAudioURL: URL
     private let liveActivityCommandURL: URL
+    private let mainAppRecordingURL: URL
     private var lastLiveActivityCommandID = 0
     private let spoolQueue = DispatchQueue(label: "voxt.dictation.activeSpool", qos: .utility)
     private var activeSpoolHandle: FileHandle?
@@ -1035,6 +1060,7 @@ public final class DictationChannel: @unchecked Sendable {
         activeSpoolMetaURL = directory.appendingPathComponent("kb_active_spool.json")
         activeSpoolAudioURL = directory.appendingPathComponent("kb_active_spool.pcm")
         liveActivityCommandURL = directory.appendingPathComponent("live_activity_command.json")
+        mainAppRecordingURL = directory.appendingPathComponent("main_app_recording.json")
     }
 
     deinit {
@@ -1051,6 +1077,11 @@ public final class DictationChannel: @unchecked Sendable {
 
     private struct DiagnosticsFlag: Codable {
         var enabled: Bool
+    }
+
+    private struct MainAppRecordingFlag: Codable {
+        var active: Bool
+        var updatedAt: Date
     }
 
     public struct KeyboardDiagnosticEntry: Codable, Equatable, Sendable {
@@ -1083,6 +1114,33 @@ public final class DictationChannel: @unchecked Sendable {
 
     public func state() -> DictationState? {
         read(DictationState.self, from: stateURL)
+    }
+
+    /// True while the Main App's own VoiceSession is actively recording/busy (checked by the
+    /// keyboard extension before starting WebKit `getUserMedia`, even when `DictationHost` is `.off`).
+    public var mainAppRecording: Bool {
+        let now = Date()
+        if let flag = read(MainAppRecordingFlag.self, from: mainAppRecordingURL) {
+            if flag.active && now.timeIntervalSince(flag.updatedAt) <= 14_400 {
+                return true
+            }
+            if !flag.active {
+                if let s = state(), s.isAlive(at: now), s.mainAppRecording {
+                    return true
+                }
+                return false
+            }
+        }
+        if let s = state(), s.isAlive(at: now), s.mainAppRecording {
+            return true
+        }
+        return false
+    }
+
+    /// Persists whether the Main App's own VoiceSession is actively recording/busy.
+    public func setMainAppRecording(_ active: Bool, now: Date = Date()) {
+        try? write(MainAppRecordingFlag(active: active, updatedAt: now), to: mainAppRecordingURL)
+        post(.state)
     }
 
     /// Tells the app that the keyboard has handled resultID, so the app can

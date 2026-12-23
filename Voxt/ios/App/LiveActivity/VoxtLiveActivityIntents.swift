@@ -2,7 +2,24 @@ import AppIntents
 import Foundation
 import VoxtBridge
 #if VOXT_MAIN_APP
+import ActivityKit
+import KotoLiveActivityKit
+import VoxtKit
 import VoxtUI
+#endif
+
+#if VOXT_MAIN_APP
+@available(iOS 17.0, *)
+private func endOrphanedLiveActivitiesIfIdle() async {
+    let isBusy = await MainActor.run {
+        let status = VoxtSystemIntentBridge.shared.recordingStatus()
+        return status != .idle && status != .done && status != .failed
+    }
+    guard !isBusy else { return }
+    for activity in Activity<KotoSessionAttributes>.activities {
+        await activity.end(nil, dismissalPolicy: .immediate)
+    }
+}
 #endif
 
 /// Interactive Dynamic Island / Lock Screen action that pauses or resumes the active Main App
@@ -12,13 +29,24 @@ struct PauseResumeVoxtLiveActivityIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Pause or resume recording"
     static var description = IntentDescription("Pauses or resumes the active Voxt recording.")
     static var openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
     static var isDiscoverable: Bool = false
 
     func perform() async throws -> some IntentResult {
+        #if VOXT_MAIN_APP
+        await VoxtSystemIntentBridge.shared.togglePauseResumeForLiveActivity()
+        await endOrphanedLiveActivitiesIfIdle()
+        #else
         DictationChannel.shared()?.sendLiveActivity(.togglePause)
+        #endif
         return .result()
     }
 }
+
+#if VOXT_MAIN_APP
+@available(iOS 18.0, *)
+extension PauseResumeVoxtLiveActivityIntent: AudioRecordingIntent {}
+#endif
 
 /// Interactive Dynamic Island / Lock Screen action that stops the active Main App
 /// recording and triggers transcription without jumping back to Voxt.
@@ -27,10 +55,18 @@ struct StopVoxtLiveActivityIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Stop and transcribe"
     static var description = IntentDescription("Stops the active Voxt recording and transcribes it.")
     static var openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
     static var isDiscoverable: Bool = false
 
     func perform() async throws -> some IntentResult {
+        #if VOXT_MAIN_APP
+        let handled = await VoxtSystemIntentBridge.shared.stopFromLiveActivity()
+        if !handled {
+            await endOrphanedLiveActivitiesIfIdle()
+        }
+        #else
         DictationChannel.shared()?.sendLiveActivity(.stop)
+        #endif
         return .result()
     }
 }
@@ -41,10 +77,18 @@ struct CancelVoxtLiveActivityIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Cancel recording"
     static var description = IntentDescription("Cancels the active Voxt recording.")
     static var openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
     static var isDiscoverable: Bool = false
 
     func perform() async throws -> some IntentResult {
+        #if VOXT_MAIN_APP
+        let handled = await VoxtSystemIntentBridge.shared.cancelFromLiveActivity()
+        if !handled {
+            await endOrphanedLiveActivitiesIfIdle()
+        }
+        #else
         DictationChannel.shared()?.sendLiveActivity(.cancel)
+        #endif
         return .result()
     }
 }
@@ -68,7 +112,9 @@ struct StartVoxtRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         #if VOXT_MAIN_APP
-        let outcome = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(isInForeground: false)
+        let outcome = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(
+            isInForeground: !VoxtProcessLifecycle.shared.isBackground
+        )
         switch outcome {
         case .started, .scheduledAfterForegroundReturn:
             return .result()
@@ -78,7 +124,9 @@ struct StartVoxtRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
                 _ = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(isInForeground: true)
                 return .result()
             }
-            throw VoxtSystemIntentBridge.BridgeError.recordingFailed("Open Voxt and enable Live Activities to record from Siri.")
+            throw VoxtSystemIntentBridge.BridgeError.recordingFailed(
+                NSLocalizedString("Open Voxt and enable Live Activities to record from Siri.", comment: "")
+            )
         }
         #else
         // In the widget extension process, ask the host app process to start instead of faking success.

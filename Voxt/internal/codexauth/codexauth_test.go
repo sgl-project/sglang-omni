@@ -73,25 +73,25 @@ func newAuthServer(t *testing.T) *authServer {
 		if r.URL.Path != "/oauth/token" {
 			t.Errorf("request to %s", r.URL.Path)
 		}
-	a.mu.Lock()
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-		var m map[string]string
-		_ = json.NewDecoder(r.Body).Decode(&m)
-		a.json = append(a.json, m)
-	} else {
-		_ = r.ParseForm()
-		if r.PostForm.Get("grant_type") == "refresh_token" {
-			m := map[string]string{}
-			for k := range r.PostForm {
-				m[k] = r.PostForm.Get(k)
-			}
+		a.mu.Lock()
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			var m map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&m)
 			a.json = append(a.json, m)
 		} else {
-			a.forms = append(a.forms, r.PostForm)
+			_ = r.ParseForm()
+			if r.PostForm.Get("grant_type") == "refresh_token" {
+				m := map[string]string{}
+				for k := range r.PostForm {
+					m[k] = r.PostForm.Get(k)
+				}
+				a.json = append(a.json, m)
+			} else {
+				a.forms = append(a.forms, r.PostForm)
+			}
 		}
-	}
-	reply := a.reply
-	a.mu.Unlock()
+		reply := a.reply
+		a.mu.Unlock()
 		reply(w, r)
 	}))
 	t.Cleanup(a.Close)
@@ -404,7 +404,9 @@ func TestNoSecretInErrors(t *testing.T) {
 			a := newAuthServer(t)
 			a.reply = tc.reply
 			s := session(t, a, &memStore{})
-			_, loginErr := loginVia(t, s, func(q url.Values) { callbackGet(t, q, "code=the-code&state="+q.Get("state")+"&client_id=oaiapp_test_1") })
+			_, loginErr := loginVia(t, s, func(q url.Values) {
+				callbackGet(t, q, "code=the-code&state="+q.Get("state")+"&client_id=oaiapp_test_1")
+			})
 			if loginErr == nil {
 				t.Fatal("no error")
 			}
@@ -695,5 +697,35 @@ func TestOpenAIAddresses(t *testing.T) {
 	}
 	if len(callbackPorts) != 2 || callbackPorts[0] != 1455 || callbackPorts[1] != 1457 {
 		t.Errorf("ports %v", callbackPorts)
+	}
+}
+
+type panickingTransport struct{}
+
+func (panickingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	panic("simulated transport panic")
+}
+
+func TestSessionRefreshRecoversFromPanic(t *testing.T) {
+	item, err := (stored{
+		Version:  2,
+		Mode:     ModeSIWC,
+		Refresh:  fakeRefresh,
+		ClientID: "oaiapp_panic_1",
+		Resource: SIWCResource,
+	}).encode()
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	s := NewSession(Config{
+		Store:     &memStore{v: item},
+		Endpoints: Endpoints{Authorize: "https://auth.example.com/a", Token: "https://auth.example.com/t"},
+		HTTP:      func() *http.Client { return &http.Client{Transport: panickingTransport{}} },
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err = s.Token(ctx, "")
+	if err == nil || !strings.Contains(err.Error(), "simulated transport panic") {
+		t.Fatalf("expected recovered panic error, got %v", err)
 	}
 }

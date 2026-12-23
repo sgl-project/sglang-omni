@@ -55,11 +55,10 @@ struct EvalBudgetTests {
 
         // Hard budgets for 3 s utterance through Swift -> C ABI -> Go GTCRN + AGC:
         // P95 latency < 150 ms (real Apple M4 runs ~40-65 ms for 3 s noisy audio, ~2 ms for whisper).
-        // Under parallel Swift Testing, other suites share this process, so we enforce a
-        // conservative process-wide delta ceiling (< 32 MB); when run standalone via
-        // `--filter EvalBudgetTests`, steady-state delta is < 4 MB.
+        // Executed under `--no-parallel` in ios-gate.sh and mac-ci.yaml; steady-state delta is < 4 MB,
+        // so 16 MB provides 4x headroom for Go GC/CI variance while catching real memory leaks.
         #expect(p95 < 150.0, "cleanAudio 3s P95 latency \(p95) ms exceeded 150 ms budget (P50=\(p50) ms)")
-        #expect(peakDeltaMB < 32.0, "cleanAudio peak phys_footprint delta \(peakDeltaMB) MB exceeded 32 MB budget")
+        #expect(peakDeltaMB < 16.0, "cleanAudio peak phys_footprint delta \(peakDeltaMB) MB exceeded 16 MB budget")
     }
 
     private func makeClip(samples: Int, rate: Int, noiseDB: Double, toneDB: Double) -> Data {

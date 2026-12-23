@@ -105,8 +105,7 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
                 Text(option.title)
                     .font(.system(size: isGlass ? 12.5 : 13, weight: active ? .semibold : .medium))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .minimumScaleFactor(0.78)
             }
             .foregroundStyle(
                 active

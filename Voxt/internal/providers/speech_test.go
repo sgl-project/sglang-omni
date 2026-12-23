@@ -209,7 +209,7 @@ func TestSpeechPresetsIncludeMiniMaxMOSSAndQwen3ASRFlash(t *testing.T) {
 	if !ok {
 		t.Fatal("missing minimax speech preset")
 	}
-	if mm.Endpoint != "https://api.minimax.io/v1/speech_to_text" || mm.Model != "asr-1.0" {
+	if mm.Endpoint != "https://api.minimaxi.com/v1/speech_to_text" || mm.Model != "asr-1.0" {
 		t.Errorf("unexpected minimax preset: %+v", mm)
 	}
 

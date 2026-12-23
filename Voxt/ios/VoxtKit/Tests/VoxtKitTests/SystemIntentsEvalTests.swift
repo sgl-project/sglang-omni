@@ -364,5 +364,76 @@ import Testing
         ] {
             #expect(!source.contains("·"), "Forbidden middle dot in \(name)")
         }
+
+        // Entities must support direct Siri & Spotlight tap-to-open navigation.
+        #expect(appIntents.contains("struct OpenVoxtSummaryIntent: OpenIntent"))
+        #expect(appIntents.contains("struct OpenVoxtRecordingIntent: OpenIntent"))
+        #expect(appIntents.contains("URLRepresentableEntity"))
+        #expect(voxtApp.contains("CSSearchableItemActionType"))
+    }
+
+    @Test @MainActor func siriAndSpotlightDeepLinksRouteDirectlyToExactSummaryOrRecording() async throws {
+        let (model, _, dir, suite) = makeIsolatedModel()
+        defer { tearDown(dir, suiteName: suite, model: model) }
+
+        let entry = HistoryEntry(
+            date: Date(timeIntervalSince1970: 1_700_009_000),
+            feature: .transcribe,
+            speech: "Reviewed Q4 architecture milestones.",
+            result: "Reviewed Q4 architecture milestones.",
+            title: "Architecture Review",
+            seconds: 120
+        )
+        _ = try model.historyStore.add(entry)
+        let artifact = HistoryArtifact(
+            kind: .summary,
+            sourceRecordingIDs: [entry.id],
+            seconds: 120,
+            summary: KotoMeetingSummary(
+                title: "Q4 Architecture Summary",
+                body: "Aligned on Q4 deliverables.",
+                takeaways: ["Ship iOS deep links"],
+                todos: ["Verify Siri tap navigation"]
+            )
+        )
+        try model.historyStore.saveArtifact(artifact)
+
+        // 1. OpenIntent bridge calls route directly to exact item on History tab.
+        VoxtSystemIntentBridge.shared.openSummary(id: artifact.id)
+        #expect(model.requestedRootTab == 1)
+        #expect(model.pendingHistoryDeepLink == .summary(artifact.id))
+
+        model.pendingHistoryDeepLink = nil
+        model.requestedRootTab = nil
+        VoxtSystemIntentBridge.shared.openRecording(id: entry.id)
+        #expect(model.requestedRootTab == 1)
+        #expect(model.pendingHistoryDeepLink == .recording(entry.id))
+
+        // 2. Spotlight CSSearchableItem identifiers (both raw UUID and AppIntents-prefixed) resolve cleanly.
+        model.pendingHistoryDeepLink = nil
+        let openedSummary = model.openSpotlightItem(identifier: "dev.hehehai.voxtnew.ios/VoxtSummaryEntity/\(artifact.id.uuidString)")
+        #expect(openedSummary == true)
+        #expect(model.pendingHistoryDeepLink == .summary(artifact.id))
+
+        model.pendingHistoryDeepLink = nil
+        let openedRecording = model.openSpotlightItem(identifier: entry.id.uuidString)
+        #expect(openedRecording == true)
+        #expect(model.pendingHistoryDeepLink == .recording(entry.id))
+
+        #expect(model.openSpotlightItem(identifier: UUID().uuidString) == false)
+
+        // 3. voxt://summary/<uuid> and voxt://recording/<uuid> URLs route to History tab & exact detail.
+        let summaryURL = URL(string: "voxt://summary/\(artifact.id.uuidString)")!
+        let recordingURL = URL(string: "voxt://recording/\(entry.id.uuidString)")!
+        #expect(RootView.targetTab(for: summaryURL) == 1)
+        #expect(RootView.targetTab(for: recordingURL) == 1)
+
+        model.pendingHistoryDeepLink = nil
+        await model.handleExternalURL(summaryURL)
+        #expect(model.pendingHistoryDeepLink == .summary(artifact.id))
+
+        model.pendingHistoryDeepLink = nil
+        await model.handleExternalURL(recordingURL)
+        #expect(model.pendingHistoryDeepLink == .recording(entry.id))
     }
 }

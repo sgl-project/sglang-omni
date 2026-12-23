@@ -2,6 +2,8 @@
 import Foundation
 import KotoLiveActivityKit
 import Testing
+import VoxtBridge
+@testable import VoxtKeyboard
 @testable import VoxtKit
 @testable import VoxtUI
 
@@ -15,6 +17,12 @@ import Testing
         var callLog: [String] = []
         var setActiveAttempts = 0
         var activeObserverCount = 0
+        private var onInterruption: (@Sendable (_ began: Bool, _ shouldResume: Bool) -> Void)?
+
+        func fireInterruptionBegan() {
+            let cb = lock.withLock { onInterruption }
+            cb?(true, false)
+        }
 
         func configure(mixWithOthers: Bool) throws {
             lock.withLock { callLog.append("configure") }
@@ -39,6 +47,7 @@ import Testing
             onMediaReset: @escaping @Sendable () -> Void
         ) -> [NSObjectProtocol] {
             lock.withLock {
+                self.onInterruption = onInterruption
                 callLog.append("observe")
                 activeObserverCount += 2
             }
@@ -799,6 +808,306 @@ import Testing
             #expect(session.state == .paused)
             #expect(session.pausedByInterruption)
             session.cancel()
+        }
+    }
+
+    // MARK: - 7. Release-hardening regression coverage (R1-1 through R1-11)
+
+    private final class HoldingInterruptionRecorder: AudioRecorder, @unchecked Sendable {
+        private let lock = NSLock()
+        private var startContinuation: CheckedContinuation<Void, Error>?
+        private var onInterrupted: (@Sendable () -> Void)?
+        var holdNextStart = false
+        private(set) var isHolding = false
+        private(set) var startCalls = 0
+
+        func start(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) async throws {
+            let shouldHold: Bool = lock.withLock {
+                startCalls += 1
+                self.onInterrupted = onInterrupted
+                return holdNextStart
+            }
+            if shouldHold {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    lock.withLock {
+                        startContinuation = cont
+                        isHolding = true
+                    }
+                }
+            }
+        }
+
+        func fireInterruption() {
+            let cb = lock.withLock { onInterrupted }
+            cb?()
+        }
+
+        func finishStart() {
+            let cont: CheckedContinuation<Void, Error>? = lock.withLock {
+                isHolding = false
+                let c = startContinuation
+                startContinuation = nil
+                return c
+            }
+            cont?.resume()
+        }
+
+        func samples(from index: Int) -> [Float] { [] }
+        func stop() -> Recording { Recording(samples: [Float](repeating: 0.2, count: 16_000)) }
+        func cancel() {}
+    }
+
+    @Test @MainActor func interruptionDuringStartingEntersPausedByInterruptionInsteadOfNoSpeech() async throws {
+        let recorder = HoldingInterruptionRecorder()
+        recorder.holdNextStart = true
+        let hub = B129InterruptionHub()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-r17-starting-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let speechEngine = B129SpeechEngine()
+        var env = SessionEnvironment(
+            core: B126FakeCore(),
+            recorder: recorder,
+            keys: MemoryKeyStore([KeyAccount.languageModel("openai"): "sk-test"]),
+            history: HistoryStore(directory: dir),
+            speech: { _, _ in speechEngine },
+            microphoneAllowed: { true }
+        )
+        env.enableLiveStreaming = false
+        env.pauseOnInterruption = true
+        env.interruptionResumeSettleDelay = .milliseconds(15)
+        env.observeInterruptionEnded = { cb in hub.observe(cb) }
+
+        let session = VoiceSession(environment: env, settings: { AppSettings() })
+        let startTask = Task { await session.start() }
+        try await waitForCondition { recorder.isHolding && session.state == .starting }
+
+        recorder.fireInterruption()
+        try await Task.sleep(for: .milliseconds(25))
+        recorder.holdNextStart = false
+        recorder.finishStart()
+        await startTask.value
+
+        #expect(session.state == .paused)
+        #expect(session.pausedByInterruption)
+
+        hub.fireEnded(shouldResume: true)
+        try await waitForCondition { session.state == .recording }
+        #expect(session.state == .recording)
+        #expect(!session.pausedByInterruption)
+        session.cancel()
+    }
+
+    @Test @MainActor func resumeResetsStartedTimestampSoBookmarksNeverDoubleCountPauseGap() async throws {
+        let seg1 = [Float](repeating: 0.2, count: Recording.sampleRate) // 1.0s
+        let seg2 = [Float](repeating: 0.2, count: Recording.sampleRate)
+        let recorder = B129InterruptionRecorder(segments: [seg1, seg2])
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-r19-bookmark-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let speechEngine = B129SpeechEngine()
+        var env = SessionEnvironment(
+            core: B126FakeCore(),
+            recorder: recorder,
+            keys: MemoryKeyStore([KeyAccount.languageModel("openai"): "sk-test"]),
+            history: HistoryStore(directory: dir),
+            speech: { _, _ in speechEngine },
+            microphoneAllowed: { true }
+        )
+        env.enableLiveStreaming = false
+
+        let session = VoiceSession(environment: env, settings: { AppSettings() })
+        await session.start()
+        session.pause()
+        #expect(abs(session.elapsedRecordedSeconds - 1.0) < 0.05)
+
+        // Wait noticeably while paused so a stale `started` would inflate post-resume timestamps.
+        try await Task.sleep(for: .milliseconds(250))
+        let resumed = await session.resume()
+        #expect(resumed == true)
+        session.addSessionBookmark()
+
+        let bookmarkMs = try #require(session.liveNotes.last?.timestampMs)
+        // Expected ~1000ms (1.0s prior audio + ~0ms since resume), NOT ~1250ms+ double-counted!
+        #expect(bookmarkMs >= 950 && bookmarkMs < 1180, "Bookmark timestamp \(bookmarkMs)ms should not double-count paused wall-clock gap")
+        session.cancel()
+    }
+
+    @Test @MainActor func rapidStartCancelStartOnMicRecorderNeverFailsWithBogusMicrophoneBusy() async throws {
+        let sessionDriver = B126SessionDriver()
+        let engineDriver = B126EngineDriver()
+        let recorder = MicRecorder(
+            session: sessionDriver,
+            engine: engineDriver,
+            clock: { 0 },
+            activationRetryDelays: [0.005, 0.005]
+        )
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-r15-rapid-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let speechEngine = B129SpeechEngine()
+        var env = SessionEnvironment(
+            core: B126FakeCore(),
+            recorder: recorder,
+            keys: MemoryKeyStore([KeyAccount.languageModel("openai"): "sk-test"]),
+            history: HistoryStore(directory: dir),
+            speech: { _, _ in speechEngine },
+            microphoneAllowed: { true }
+        )
+        env.enableLiveStreaming = false
+
+        let session = VoiceSession(environment: env, settings: { AppSettings() })
+        for _ in 0..<5 {
+            let first = Task { await session.start() }
+            await Task.yield()
+            session.cancel()
+            await session.start()
+            await first.value
+            #expect(session.state == .recording, "Rapid start -> cancel -> start must reach .recording without .microphoneBusy, got \(session.state)")
+            session.cancel()
+            #expect(session.state == .idle)
+        }
+    }
+
+    @Test func heldMicRecorderRearmRetriesTransientSiriErrorWithoutLosingHold() async throws {
+        final class AtomicBool: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            func set(_ v: Bool) { lock.withLock { value = v } }
+            func get() -> Bool { lock.withLock { value } }
+        }
+        let session = B126SessionDriver()
+        let engine = B126EngineDriver()
+        let recorder = MicRecorder(
+            session: session,
+            engine: engine,
+            clock: { 10 },
+            activationRetryDelays: [0.005, 0.005, 0.005]
+        )
+        let holdLost = AtomicBool()
+        try await recorder.hold(onLost: { holdLost.set(true) })
+        engine.stopAndReset()
+        session.fireInterruptionBegan()
+        try await Task.sleep(for: .milliseconds(25))
+
+        // Simulate transient siriIsRecording (1936290409) during explicit start() rearm.
+        session.queuedSetActiveErrors = [
+            NSError(domain: NSOSStatusErrorDomain, code: 1_936_290_409),
+            NSError(domain: NSOSStatusErrorDomain, code: 1_936_290_409),
+        ]
+        try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+        #expect(session.setActiveAttempts == 4)
+        #expect(!holdLost.get())
+        recorder.cancel()
+        recorder.release()
+    }
+
+    @Test @MainActor func audioIntentPreservesFinishingAndPausedLiveActivitiesWhenBusyOrResumeFails() async throws {
+        // Case A: When session is already `.recognizing`, startRecordingForAudioIntent preserves
+        // the finishing Live Activity and never clobbers it or starts a second recording.
+        do {
+            let spy = SpyLiveActivityDriver()
+            let recorder = FakeRecorder()
+            recorder.seconds = 1.0
+            let core = FakeCore()
+            core.hang = true
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-r111-busy-\(UUID().uuidString)")
+            let suite = "voxt.r111.busy.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            let model = AppModel(
+                core: core,
+                keys: MemoryKeyStore([KeyAccount.speech("openai"): "sk-fake"]),
+                recorder: recorder,
+                directory: dir,
+                defaults: defaults,
+                liveActivityDriver: spy,
+                microphoneAllowed: { true }
+            )
+            VoxtSystemIntentBridge.shared.register(model)
+            defer {
+                model.session.cancel()
+                VoxtSystemIntentBridge.shared.resetForTesting()
+                UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: dir)
+            }
+
+            await model.session.start()
+            model.session.stop()
+            #expect(model.session.state == .recognizing || model.session.state == .composing)
+            let startsBefore = recorder.started
+            let endsBefore = spy.endCalls
+
+            let outcome = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(isInForeground: false)
+            #expect(outcome == .started)
+            #expect(recorder.started == startsBefore)
+            #expect(spy.endCalls == endsBefore)
+            #expect(spy.startOrUpdateCalls.last?.state.state == "finishing")
+        }
+
+        // Case B: When `.paused` resume fails, startRecordingForAudioIntent restores the `.paused`
+        // Live Activity instead of ending it to `.idle`.
+        do {
+            let spy = SpyLiveActivityDriver()
+            let recorder = FakeRecorder()
+            recorder.seconds = 1.0
+            let (model, suite, dir) = makeIntentTestModel(spy: spy, recorder: recorder)
+            defer {
+                model.session.cancel()
+                VoxtSystemIntentBridge.shared.resetForTesting()
+                UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: dir)
+            }
+
+            await model.session.start()
+            model.session.pause()
+            #expect(model.session.state == .paused)
+
+            recorder.startError = RecorderError.busy
+            let endsBefore = spy.endCalls
+            var threw = false
+            do {
+                _ = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(isInForeground: false)
+            } catch {
+                threw = true
+            }
+            #expect(threw)
+            #expect(model.session.state == .paused)
+            #expect(model.session.lastResumeProblem == .microphoneBusy)
+            #expect(spy.endCalls == endsBefore, "Failed resume must NOT dismiss the active paused Live Activity")
+            #expect(spy.startOrUpdateCalls.last?.state.state == "paused")
+        }
+    }
+
+    @Test @MainActor func dictationStateDecodesLegacyJSONAndBlocksKeyboardWhileMainAppRecords() throws {
+        // Legacy state.json without mainAppRecording decodes cleanly as false.
+        let legacyJSON = #"{"phase":"ready","feature":"transcribe","level":0,"result":"","resultID":0,"message":"","command":0,"aliveUntil":0}"#
+        let decoded = try JSONDecoder().decode(DictationState.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.mainAppRecording == false)
+
+        // When mainAppRecording is true on DictationChannel, KeyboardModel.press() refuses recording.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-r16-kb-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let channel = DictationChannel(directory: dir, name: "test.r16.\(UUID().uuidString)")
+        channel.setMainAppRecording(true)
+        #expect(channel.mainAppRecording == true)
+
+        final class DummyInput: TextInput {
+            var documentIdentifier: UUID? = UUID()
+            var documentContextBeforeInput: String? = nil
+            var documentContextAfterInput: String? = nil
+            var selectedText: String? = nil
+            func insertText(_ text: String) {}
+            func deleteBackward() {}
+        }
+        var openedApp = false
+        let kb = KeyboardModel(channel: channel, input: DummyInput(), openApp: { _ in openedApp = true })
+        kb.press()
+        #expect(!openedApp)
+        #expect(kb.stage == nil)
+        if case .failed(let msg) = kb.status {
+            #expect(!msg.isEmpty)
+        } else {
+            Issue.record("Expected keyboard press to show busy failure while Main App is recording, got \(kb.status)")
         }
     }
 }

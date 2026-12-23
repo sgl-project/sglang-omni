@@ -13,12 +13,28 @@ const PartsTogether = 4
 func Together(n, most int, ask func(i int)) {
 	slots := make(chan struct{}, max(most, 1))
 	var wg sync.WaitGroup
+	var (
+		panicOnce sync.Once
+		panicVal  any
+		panicked  bool
+	)
 	for i := range n {
 		slots <- struct{}{}
 		wg.Go(func() {
-			defer func() { <-slots }()
+			defer func() {
+				if rec := recover(); rec != nil {
+					panicOnce.Do(func() {
+						panicVal = rec
+						panicked = true
+					})
+				}
+				<-slots
+			}()
 			ask(i)
 		})
 	}
 	wg.Wait()
+	if panicked {
+		panic(panicVal)
+	}
 }

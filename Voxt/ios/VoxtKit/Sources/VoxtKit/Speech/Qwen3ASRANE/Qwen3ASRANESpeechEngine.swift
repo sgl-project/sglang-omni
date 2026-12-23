@@ -34,6 +34,10 @@ public struct Qwen3ASRANERunSummary: Equatable, Sendable {
 public struct Qwen3ASRANEPauseChunker: Sendable {
     public static let defaultSampleRate: Int = 16_000
     public static let defaultMinChunkSeconds: Double = 5.5
+    /// Preferred single-window ceiling matching Qwen3-ASR's fixed 8.0 s Core ML encoder window.
+    /// Chunker prefers cutting at a natural breath pause inside `5.5–8.0 s` so ~90% of chunks fit
+    /// in a single encoder pass instead of triggering a wasted 2nd 8 s encoder pass.
+    public static let defaultPreferredWindowSeconds: Double = 8.0
     public static let defaultMaxChunkSeconds: Double = 13.5
     public static let defaultPauseDurationSeconds: Double = 0.40
     public static let defaultSearchSeconds: Double = 3.0
@@ -41,13 +45,17 @@ public struct Qwen3ASRANEPauseChunker: Sendable {
     private let sampleRate: Int
     private let frameSize: Int // 20 ms
     private let minChunkSamples: Int
+    private let preferredWindowStartSamples: Int
+    private let preferredWindowSamples: Int
     private let maxChunkSamples: Int
     private let requiredQuietFrames: Int
+    private let shortPauseQuietFrames: Int
     private let searchSamples: Int
 
     private var buffer: [Float] = []
     private var scannedOffset: Int = 0
     private var quietFrameStreak: Int = 0
+    private var lastShortPauseCut: Int?
     private var noiseFloorRMS: Float = 0.002
     private var speechPeakRMS: Float = 0.002
     private var hasEnergyEstimate: Bool = false
@@ -55,6 +63,7 @@ public struct Qwen3ASRANEPauseChunker: Sendable {
     public init(
         sampleRate: Int = defaultSampleRate,
         minChunkSeconds: Double = defaultMinChunkSeconds,
+        preferredWindowSeconds: Double = defaultPreferredWindowSeconds,
         maxChunkSeconds: Double = defaultMaxChunkSeconds,
         pauseDurationSeconds: Double = defaultPauseDurationSeconds,
         searchSeconds: Double = defaultSearchSeconds
@@ -63,8 +72,16 @@ public struct Qwen3ASRANEPauseChunker: Sendable {
         self.frameSize = max(1, self.sampleRate / 50) // 20 ms
         self.minChunkSamples = max(self.frameSize, Int((minChunkSeconds * Double(self.sampleRate)).rounded()))
         self.maxChunkSamples = max(self.minChunkSamples + self.frameSize, Int((maxChunkSeconds * Double(self.sampleRate)).rounded()))
+        let prefSamples = Int((preferredWindowSeconds * Double(self.sampleRate)).rounded())
+        self.preferredWindowSamples = min(self.maxChunkSamples, max(self.minChunkSamples, prefSamples))
+        // In the final 1.2 s before the 8.0 s encoder boundary (6.8–8.0 s), accept shorter natural
+        // breath pauses (~0.20 s) immediately; earlier brief pauses in 5.5–6.8 s are remembered
+        // and used retroactively if speech would otherwise cross 8.0 s.
+        let eagerLeadSamples = Int((1.2 * Double(self.sampleRate)).rounded())
+        self.preferredWindowStartSamples = max(self.minChunkSamples, self.preferredWindowSamples - eagerLeadSamples)
         let frameDur = Double(self.frameSize) / Double(self.sampleRate)
         self.requiredQuietFrames = max(1, Int((pauseDurationSeconds / frameDur).rounded()))
+        self.shortPauseQuietFrames = max(1, self.requiredQuietFrames / 2)
         self.searchSamples = min(self.maxChunkSamples / 2, Int((searchSeconds * Double(self.sampleRate)).rounded()))
     }
 
@@ -104,12 +121,37 @@ public struct Qwen3ASRANEPauseChunker: Sendable {
                 }
                 scannedOffset += frameSize
 
-                if scannedOffset >= minChunkSamples && quietFrameStreak >= requiredQuietFrames {
+                // Record brief natural breath pauses inside 5.5–8.0 s so we can fit cleanly
+                // inside a single 8 s Core ML encoder window.
+                if scannedOffset >= minChunkSamples
+                    && scannedOffset <= preferredWindowSamples
+                    && quietFrameStreak >= shortPauseQuietFrames {
+                    lastShortPauseCut = scannedOffset
+                }
+
+                let inEagerSingleWindowZone = scannedOffset >= preferredWindowStartSamples
+                    && scannedOffset <= preferredWindowSamples
+                let neededQuietFrames = inEagerSingleWindowZone ? shortPauseQuietFrames : requiredQuietFrames
+
+                if scannedOffset >= minChunkSamples && quietFrameStreak >= neededQuietFrames {
                     let cut = scannedOffset
                     emitted.append(Array(buffer[0..<cut]))
                     buffer.removeFirst(cut)
                     scannedOffset = 0
                     quietFrameStreak = 0
+                    lastShortPauseCut = nil
+                    didCut = true
+                    break
+                }
+
+                // If crossing the 8.0 s single-encoder-window boundary and a natural brief pause
+                // occurred inside 5.5–8.0 s, seal at that pause to avoid a wasted 2nd 8 s encoder pass.
+                if scannedOffset >= preferredWindowSamples, let shortCut = lastShortPauseCut {
+                    emitted.append(Array(buffer[0..<shortCut]))
+                    buffer.removeFirst(shortCut)
+                    scannedOffset = 0
+                    quietFrameStreak = 0
+                    lastShortPauseCut = nil
                     didCut = true
                     break
                 }
@@ -120,6 +162,7 @@ public struct Qwen3ASRANEPauseChunker: Sendable {
                     buffer.removeFirst(cut)
                     scannedOffset = 0
                     quietFrameStreak = 0
+                    lastShortPauseCut = nil
                     didCut = true
                     break
                 }
@@ -136,6 +179,7 @@ public struct Qwen3ASRANEPauseChunker: Sendable {
         buffer.removeAll(keepingCapacity: false)
         scannedOffset = 0
         quietFrameStreak = 0
+        lastShortPauseCut = nil
         return tail
     }
 
@@ -819,8 +863,14 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
     private static func sampleBatteryState() -> (percent: Int?, state: String) {
         #if os(iOS)
         let device = UIDevice.current
-        if !device.isBatteryMonitoringEnabled {
+        let wasMonitoringEnabled = device.isBatteryMonitoringEnabled
+        if !wasMonitoringEnabled {
             device.isBatteryMonitoringEnabled = true
+        }
+        defer {
+            if !wasMonitoringEnabled {
+                device.isBatteryMonitoringEnabled = false
+            }
         }
         let level = device.batteryLevel
         let pct = level >= 0 ? Int((level * 100.0).rounded()) : nil

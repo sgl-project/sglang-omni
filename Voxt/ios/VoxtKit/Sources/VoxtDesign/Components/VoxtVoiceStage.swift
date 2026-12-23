@@ -579,7 +579,7 @@ public struct VoxtVoiceCaptureCapsule: View {
         }()
         // Flat, weightless monochrome capsule with a single hairline border
         // (no heavy double-bezel or thick drop shadow) and our clean 3-filament wave.
-        let capsuleFill = theme.isDark ? Color(white: 0.08) : Color(white: 0.09)
+        let capsuleFill = theme.isDark ? theme.colors.elevatedCard.color : Color(white: 0.09)
         let capsuleForeground = Color.white
 
         Button(action: action) {

@@ -122,6 +122,7 @@ public final class TakeStore: @unchecked Sendable {
         guard !data.isEmpty else { return }
         try lock.withLock {
             let file = try openHandleLocked(for: id)
+            var didSync = false
             do {
                 try file.write(contentsOf: data)
                 let now = ProcessInfo.processInfo.systemUptime
@@ -129,23 +130,30 @@ public final class TakeStore: @unchecked Sendable {
                     if now - lastSync >= appendSyncInterval {
                         try file.synchronize()
                         lastSyncUptimeByTake[id] = now
+                        didSync = true
                     }
                 } else {
                     try file.synchronize()
                     lastSyncUptimeByTake[id] = now
+                    didSync = true
                 }
             } catch {
                 closeHandleLocked(id)
                 throw error
             }
-            let writtenBytes = Int64(data.count)
-            if let db = try? ensureDBLocked() {
-                if let stmt = try? db.prepare("UPDATE takes SET audio_bytes = audio_bytes + ? WHERE id = ?;") {
-                    stmt.bind(1, int64: writtenBytes)
+            // Throttle SQLite WAL commits to the sync cadence (exact byte length is always
+            // authoritative via `actualPCMBytes` stat() and persisted on `mark()`).
+            if didSync, let db = try? ensureDBLocked() {
+                let pcmBytes = actualPCMBytes(id)
+                if pcmBytes >= 0,
+                   let stmt = try? db.prepare("UPDATE takes SET audio_bytes = ? WHERE id = ?;") {
+                    stmt.bind(1, int64: pcmBytes)
                     stmt.bind(2, text: id.uuidString)
                     try? stmt.stepDone()
                 }
-                audioIDsCache?.insert(id)
+                if pcmBytes > 0 {
+                    audioIDsCache?.insert(id)
+                }
                 unsentCache = nil
             }
         }
@@ -317,6 +325,12 @@ public final class TakeStore: @unchecked Sendable {
             let db = try ensureDBLocked()
             guard var take = try fetchTakeLocked(id, in: db) else {
                 throw CocoaError(.fileReadNoSuchFile)
+            }
+            // Never regress a terminal status (.cancelled, .archived, .failed) back to .recording
+            // from a late background flush racing after cancel/stop/archive.
+            if status == .recording && (take.status == .cancelled || take.status == .archived || take.status == .failed) {
+                closeHandleLocked(id)
+                return
             }
             let pcmBytes = actualPCMBytes(id)
             guard pcmBytes >= 0 else {
@@ -548,12 +562,14 @@ public final class TakeStore: @unchecked Sendable {
         return stat(url.path, &st) == 0
     }
 
-    /// Promotes orphaned `.recording` takes (excluding an optional currently active take)
-    /// to `.interrupted` at runtime when they have audio on disk, deleting 0-byte ghosts.
-    public func recoverStaleRecordings(excluding activeID: UUID? = nil) {
+    /// Promotes orphaned `.recording` takes (excluding any active takes such as Main App +
+    /// Keyboard live sessions) to `.interrupted` at runtime when they have audio on disk,
+    /// deleting 0-byte ghosts. Returns the newly promoted `.interrupted` takes.
+    @discardableResult
+    public func recoverStaleRecordings(excluding activeIDs: Set<UUID>) -> [Take] {
         lock.withLock {
-            guard directoryExists() else { return }
-            guard let db = try? ensureDBLocked() else { return }
+            guard directoryExists() else { return [] }
+            guard let db = try? ensureDBLocked() else { return [] }
             var staleRows: [(Take, Int64)] = []
             if let stmt = try? db.prepare("""
                 SELECT id, date, feature, source, turns_json, status, problem_json, audio_bytes
@@ -566,9 +582,10 @@ public final class TakeStore: @unchecked Sendable {
                     }
                 }
             }
+            var promoted: [Take] = []
             var mutated = false
             for (var take, _) in staleRows {
-                if take.id == activeID || inUse.contains(take.id) {
+                if activeIDs.contains(take.id) || inUse.contains(take.id) {
                     continue
                 }
                 closeHandleLocked(take.id)
@@ -588,6 +605,7 @@ public final class TakeStore: @unchecked Sendable {
                     take.seconds = Double(pcmBytes / 2) / Double(Recording.sampleRate)
                     try? upsertLocked(take, audioBytes: pcmBytes, in: db)
                     audioIDsCache?.insert(take.id)
+                    promoted.append(take)
                     mutated = true
                 }
             }
@@ -595,7 +613,16 @@ public final class TakeStore: @unchecked Sendable {
                 unsentCache = nil
                 cachedDataVersion = db.dataVersion()
             }
+            return promoted
         }
+    }
+
+    /// Promotes orphaned `.recording` takes (excluding an optional currently active take)
+    /// to `.interrupted` at runtime when they have audio on disk, deleting 0-byte ghosts.
+    @discardableResult
+    public func recoverStaleRecordings(excluding activeID: UUID? = nil) -> [Take] {
+        let excluded: Set<UUID> = activeID.map { [$0] } ?? []
+        return recoverStaleRecordings(excluding: excluded)
     }
 
     /// At launch nothing is recording. Only takes interrupted before Stop

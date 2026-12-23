@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -32,9 +33,11 @@ const (
 	MethodMCPToolsList     = "mcp.tools.list"
 	MethodMCPToolsCall     = "mcp.tools.call"
 
-	mcpProtocolVersion  = "2025-03-26"
-	maxMCPResponseBytes = 2 << 20 // 2 MiB mobile memory ceiling
-	defaultMCPTimeout   = 20 * time.Second
+	mcpProtocolVersion        = "2025-03-26"
+	maxMCPResponseBytes       = 2 << 20 // 2 MiB mobile memory ceiling
+	defaultMCPTimeout         = 20 * time.Second
+	defaultMCPToolCallTimeout = 30 * time.Second
+	maxMCPErrorBodyRunes      = 300
 )
 
 type MCPOAuthStartRequest struct {
@@ -136,7 +139,170 @@ type mcpHTTPError struct {
 }
 
 func (e *mcpHTTPError) Error() string {
-	return fmt.Sprintf("MCP HTTP %d: %s", e.status, strings.TrimSpace(e.body))
+	return fmt.Sprintf("MCP HTTP %d: %s", e.status, scrubAndClipMCPErrorBody(e.body))
+}
+
+var (
+	mcpCGNATPrefix     = netip.MustParsePrefix("100.64.0.0/10")
+	mcpSecretJSONRE    = regexp.MustCompile(`(?i)"(access_token|refresh_token|client_secret|id_token)"\s*:\s*"[^"]*"`)
+	mcpSecretKVRE      = regexp.MustCompile(`(?i)\b(access_token|refresh_token|client_secret|id_token)=([^\s&"',}]+)`)
+	mcpSecretBearerRE  = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+`)
+	mcpSecretSKTokenRE = regexp.MustCompile(`\bsk-[A-Za-z0-9._\-]{6,}`)
+)
+
+func scrubAndClipMCPErrorBody(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = mcpSecretJSONRE.ReplaceAllString(s, `"$1":"[redacted]"`)
+	s = mcpSecretKVRE.ReplaceAllString(s, `$1=[redacted]`)
+	s = mcpSecretBearerRE.ReplaceAllString(s, "Bearer [redacted]")
+	s = mcpSecretSKTokenRE.ReplaceAllString(s, "sk-[redacted]")
+	return clipUTF8Runes(s, maxMCPErrorBodyRunes)
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return addr.Unmap().IsLoopback()
+	}
+	return false
+}
+
+func isMCPLoopbackEndpoint(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	return isLoopbackHost(u.Hostname())
+}
+
+// validateMCPDiscoveredURL enforces HTTPS and blocks SSRF targets (cloud metadata,
+// RFC1918, IPv6 ULA/link-local, non-HTTP(S) schemes) for all OAuth-discovered URLs
+// and redirect targets. Plaintext http:// and loopback hosts are permitted ONLY
+// when allowLoopback is true (i.e. the user's configured MCP endpoint is loopback).
+func validateMCPDiscoveredURL(raw string, allowLoopback bool) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return errors.New("MCP URL is required")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid MCP URL: %w", err)
+	}
+	if u.User != nil {
+		return errors.New("MCP URL must not embed credentials")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return errors.New("MCP URL host is required")
+	}
+	if isLoopbackHost(host) {
+		if !allowLoopback {
+			return errors.New("discovered MCP URL must not target loopback address")
+		}
+		if scheme != "http" && scheme != "https" {
+			return errors.New("MCP URL must use http:// or https://")
+		}
+		return nil
+	}
+	if scheme != "https" {
+		return errors.New("remote MCP URL must use https://")
+	}
+	if host == "metadata.google.internal" || host == "metadata.goog" {
+		return errors.New("discovered MCP URL must not target metadata host")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLoopback() ||
+			addr.IsPrivate() ||
+			addr.IsLinkLocalUnicast() ||
+			addr.IsLinkLocalMulticast() ||
+			addr.IsMulticast() ||
+			addr.IsUnspecified() ||
+			mcpCGNATPrefix.Contains(addr) {
+			return errors.New("discovered MCP URL must not target private or link-local IP")
+		}
+	}
+	return nil
+}
+
+func sameMCPOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	normPort := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		if strings.EqualFold(u.Scheme, "http") {
+			return "80"
+		}
+		return ""
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		normPort(a) == normPort(b)
+}
+
+func stripMCPSensitiveHeaders(h http.Header) {
+	for k := range h {
+		switch http.CanonicalHeaderKey(k) {
+		case "Accept", "Accept-Encoding", "Accept-Language", "Content-Type", "Content-Length", "User-Agent", "Mcp-Protocol-Version":
+			continue
+		default:
+			h.Del(k)
+		}
+	}
+}
+
+func mcpHTTPClient(base *http.Client, allowLoopback bool) *http.Client {
+	transport := sharedHTTPClient.Transport
+	var timeout time.Duration
+	if base != nil {
+		if base.Transport != nil {
+			transport = base.Transport
+		}
+		timeout = base.Timeout
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			prev := via[len(via)-1]
+			if strings.EqualFold(prev.URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+				return errors.New("refusing HTTPS to HTTP redirect downgrade")
+			}
+			if err := validateMCPDiscoveredURL(req.URL.String(), allowLoopback); err != nil {
+				return fmt.Errorf("unsafe redirect target: %w", err)
+			}
+			if !sameMCPOrigin(prev.URL, req.URL) {
+				stripMCPSensitiveHeaders(req.Header)
+			}
+			return nil
+		},
+	}
+}
+
+func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= d {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 func validateMCPEndpoint(raw string) error {
@@ -174,7 +340,9 @@ type pendingMCPLogin struct {
 	clientSecret  string
 	tokenEndpoint string
 	resource      string
+	allowLoopback bool
 	resultCh      chan codexCallbackResult
+	closed        chan struct{}
 	closeFn       func()
 }
 
@@ -195,10 +363,11 @@ func discoverMCPOAuth(ctx context.Context, client *http.Client, endpoint string)
 	if err := validateMCPEndpoint(endpoint); err != nil {
 		return discoveredMCPOAuth{}, err
 	}
-	if client == nil {
-		client = &http.Client{Timeout: defaultMCPTimeout}
-	}
+	ctx, cancel := withDefaultTimeout(ctx, defaultMCPTimeout)
+	defer cancel()
 	endpoint = strings.TrimSpace(endpoint)
+	allowLoopback := isMCPLoopbackEndpoint(endpoint)
+	client = mcpHTTPClient(client, allowLoopback)
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return discoveredMCPOAuth{}, err
@@ -226,6 +395,9 @@ func discoverMCPOAuth(ctx context.Context, client *http.Client, endpoint string)
 				switch strings.ToLower(m[1]) {
 				case "resource_metadata":
 					if v := strings.TrimSpace(m[2]); v != "" {
+						if err := validateMCPDiscoveredURL(v, allowLoopback); err != nil {
+							return discoveredMCPOAuth{}, fmt.Errorf("unsafe OAuth resource_metadata URL: %w", err)
+						}
 						prmCandidates = append(prmCandidates, v)
 					}
 				case "scope":
@@ -247,6 +419,9 @@ func discoverMCPOAuth(ctx context.Context, client *http.Client, endpoint string)
 		ScopesSupported      []string `json:"scopes_supported"`
 	}
 	for _, cand := range uniqueStrings(prmCandidates) {
+		if err := validateMCPDiscoveredURL(cand, allowLoopback); err != nil {
+			return discoveredMCPOAuth{}, fmt.Errorf("unsafe OAuth metadata URL: %w", err)
+		}
 		if fetchMCPJSON(ctx, client, cand, &prm) == nil && len(prm.AuthorizationServers) > 0 {
 			break
 		}
@@ -255,6 +430,12 @@ func discoverMCPOAuth(ctx context.Context, client *http.Client, endpoint string)
 	authServers := prm.AuthorizationServers
 	if len(authServers) == 0 {
 		authServers = []string{origin}
+	} else {
+		for _, srv := range authServers {
+			if err := validateMCPDiscoveredURL(srv, allowLoopback); err != nil {
+				return discoveredMCPOAuth{}, fmt.Errorf("unsafe OAuth authorization_servers URL: %w", err)
+			}
+		}
 	}
 
 	var asCandidates []string
@@ -270,6 +451,9 @@ func discoverMCPOAuth(ctx context.Context, client *http.Client, endpoint string)
 	}
 	found := false
 	for _, cand := range uniqueStrings(asCandidates) {
+		if err := validateMCPDiscoveredURL(cand, allowLoopback); err != nil {
+			return discoveredMCPOAuth{}, fmt.Errorf("unsafe OAuth server metadata URL: %w", err)
+		}
 		if fetchMCPJSON(ctx, client, cand, &asMeta) == nil && asMeta.AuthorizationEndpoint != "" && asMeta.TokenEndpoint != "" {
 			found = true
 			break
@@ -277,6 +461,17 @@ func discoverMCPOAuth(ctx context.Context, client *http.Client, endpoint string)
 	}
 	if !found {
 		return discoveredMCPOAuth{}, fmt.Errorf("OAuth discovery failed for %s — try connecting with a token instead", endpoint)
+	}
+	if err := validateMCPDiscoveredURL(asMeta.AuthorizationEndpoint, allowLoopback); err != nil {
+		return discoveredMCPOAuth{}, fmt.Errorf("unsafe OAuth authorization_endpoint: %w", err)
+	}
+	if err := validateMCPDiscoveredURL(asMeta.TokenEndpoint, allowLoopback); err != nil {
+		return discoveredMCPOAuth{}, fmt.Errorf("unsafe OAuth token_endpoint: %w", err)
+	}
+	if strings.TrimSpace(asMeta.RegistrationEndpoint) != "" {
+		if err := validateMCPDiscoveredURL(asMeta.RegistrationEndpoint, allowLoopback); err != nil {
+			return discoveredMCPOAuth{}, fmt.Errorf("unsafe OAuth registration_endpoint: %w", err)
+		}
 	}
 
 	scope := scopeFromHeader
@@ -389,7 +584,7 @@ func registerMCPClient(ctx context.Context, client *http.Client, regURL, clientN
 		return "", "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("client registration failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return "", "", fmt.Errorf("client registration failed (HTTP %d): %s", resp.StatusCode, scrubAndClipMCPErrorBody(string(raw)))
 	}
 	var out struct {
 		ClientID     string `json:"client_id"`
@@ -405,9 +600,10 @@ func registerMCPClient(ctx context.Context, client *http.Client, regURL, clientN
 }
 
 func mcpOAuthStart(ctx context.Context, req MCPOAuthStartRequest, client *http.Client) (MCPOAuthStartResult, error) {
-	if client == nil {
-		client = &http.Client{Timeout: defaultMCPTimeout}
-	}
+	ctx, cancel := withDefaultTimeout(ctx, defaultMCPTimeout)
+	defer cancel()
+	allowLoopback := isMCPLoopbackEndpoint(req.Endpoint)
+	client = mcpHTTPClient(client, allowLoopback)
 	meta, err := discoverMCPOAuth(ctx, client, req.Endpoint)
 	if err != nil {
 		return MCPOAuthStartResult{}, &Error{Code: CodeConfig, Message: err.Error()}
@@ -485,7 +681,9 @@ func mcpOAuthStart(ctx context.Context, req MCPOAuthStartRequest, client *http.C
 		clientSecret:  clientSecret,
 		tokenEndpoint: meta.tokenEndpoint,
 		resource:      meta.resource,
+		allowLoopback: allowLoopback,
 		resultCh:      make(chan codexCallbackResult, 1),
+		closed:        make(chan struct{}),
 	}
 
 	mux := http.NewServeMux()
@@ -517,20 +715,28 @@ func mcpOAuthStart(ctx context.Context, req MCPOAuthStartRequest, client *http.C
 	var once sync.Once
 	pending.closeFn = func() {
 		once.Do(func() {
+			close(pending.closed)
+			deliverCodex(pending.resultCh, codexCallbackResult{err: context.Canceled})
 			sctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			_ = srv.Shutdown(sctx)
+			if srv.Shutdown(sctx) != nil {
+				_ = srv.Close()
+			}
 		})
 	}
 	go func() { _ = srv.Serve(ln) }()
 
+	var oldLogins []*pendingMCPLogin
 	mcpLoginMu.Lock()
 	for k, old := range pendingMCPLogins {
-		old.closeFn()
+		oldLogins = append(oldLogins, old)
 		delete(pendingMCPLogins, k)
 	}
 	pendingMCPLogins[sessionID] = pending
 	mcpLoginMu.Unlock()
+	for _, old := range oldLogins {
+		old.closeFn()
+	}
 
 	return MCPOAuthStartResult{
 		SessionID:     sessionID,
@@ -566,7 +772,17 @@ func mcpOAuthWait(ctx context.Context, req MCPOAuthWaitRequest, client *http.Cli
 		if res.err != nil {
 			return MCPOAuthTokenResult{}, res.err
 		}
-		return exchangeMCPToken(ctx, client, pending.tokenEndpoint, pending.clientID, pending.clientSecret, res.code, pending.redirectURI, pending.verifier, pending.resource)
+		return exchangeMCPToken(ctx, mcpHTTPClient(client, pending.allowLoopback), pending.tokenEndpoint, pending.clientID, pending.clientSecret, res.code, pending.redirectURI, pending.verifier, pending.resource)
+	default:
+	}
+	select {
+	case res := <-pending.resultCh:
+		if res.err != nil {
+			return MCPOAuthTokenResult{}, res.err
+		}
+		return exchangeMCPToken(ctx, mcpHTTPClient(client, pending.allowLoopback), pending.tokenEndpoint, pending.clientID, pending.clientSecret, res.code, pending.redirectURI, pending.verifier, pending.resource)
+	case <-pending.closed:
+		return MCPOAuthTokenResult{}, context.Canceled
 	case <-waitCtx.Done():
 		return MCPOAuthTokenResult{}, waitCtx.Err()
 	}
@@ -581,6 +797,7 @@ func mcpOAuthExchange(ctx context.Context, req MCPOAuthExchangeRequest, client *
 	expectedState := strings.TrimSpace(req.State)
 	resource := strings.TrimSpace(req.Resource)
 
+	allowLoopback := false
 	if req.SessionID != "" {
 		mcpLoginMu.Lock()
 		pending := pendingMCPLogins[req.SessionID]
@@ -590,6 +807,7 @@ func mcpOAuthExchange(ctx context.Context, req MCPOAuthExchangeRequest, client *
 		mcpLoginMu.Unlock()
 		if pending != nil {
 			pending.closeFn()
+			allowLoopback = pending.allowLoopback
 			if tokenEndpoint == "" {
 				tokenEndpoint = pending.tokenEndpoint
 			}
@@ -613,12 +831,18 @@ func mcpOAuthExchange(ctx context.Context, req MCPOAuthExchangeRequest, client *
 			}
 		}
 	}
+	if !allowLoopback && resource != "" {
+		allowLoopback = isMCPLoopbackEndpoint(resource)
+	}
+	if err := validateMCPDiscoveredURL(tokenEndpoint, allowLoopback); err != nil {
+		return MCPOAuthTokenResult{}, &Error{Code: CodeConfig, Message: fmt.Sprintf("unsafe OAuth tokenEndpoint: %v", err)}
+	}
 
 	code, _, err := parseOAuthCallbackInput(req.Input, expectedState)
 	if err != nil {
 		return MCPOAuthTokenResult{}, &Error{Code: CodeParams, Message: err.Error()}
 	}
-	return exchangeMCPToken(ctx, client, tokenEndpoint, clientID, clientSecret, code, redirectURI, verifier, resource)
+	return exchangeMCPToken(ctx, mcpHTTPClient(client, allowLoopback), tokenEndpoint, clientID, clientSecret, code, redirectURI, verifier, resource)
 }
 
 func exchangeMCPToken(ctx context.Context, client *http.Client, tokenEndpoint, clientID, clientSecret, code, redirectURI, verifier, resource string) (MCPOAuthTokenResult, error) {
@@ -642,6 +866,11 @@ func mcpOAuthRefresh(ctx context.Context, req MCPOAuthRefreshRequest, client *ht
 	if strings.TrimSpace(req.TokenEndpoint) == "" || strings.TrimSpace(req.RefreshToken) == "" {
 		return MCPOAuthTokenResult{}, &Error{Code: CodeParams, Message: "missing tokenEndpoint or refreshToken"}
 	}
+	allowLoopback := req.Resource != "" && isMCPLoopbackEndpoint(req.Resource)
+	if err := validateMCPDiscoveredURL(req.TokenEndpoint, allowLoopback); err != nil {
+		return MCPOAuthTokenResult{}, &Error{Code: CodeConfig, Message: fmt.Sprintf("unsafe OAuth tokenEndpoint: %v", err)}
+	}
+	client = mcpHTTPClient(client, allowLoopback)
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"client_id":     {req.ClientID},
@@ -664,9 +893,9 @@ func mcpOAuthRefresh(ctx context.Context, req MCPOAuthRefreshRequest, client *ht
 }
 
 func postMCPTokenForm(ctx context.Context, client *http.Client, tokenEndpoint, clientID, clientSecret, resource string, form url.Values) (MCPOAuthTokenResult, error) {
-	if client == nil {
-		client = &http.Client{Timeout: defaultMCPTimeout}
-	}
+	ctx, cancel := withDefaultTimeout(ctx, defaultMCPTimeout)
+	defer cancel()
+	client = mcpHTTPClient(client, isMCPLoopbackEndpoint(tokenEndpoint) || isMCPLoopbackEndpoint(resource))
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return MCPOAuthTokenResult{}, err
@@ -683,7 +912,7 @@ func postMCPTokenForm(ctx context.Context, client *http.Client, tokenEndpoint, c
 		return MCPOAuthTokenResult{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return MCPOAuthTokenResult{}, &Error{Code: CodeConfig, Message: fmt.Sprintf("token exchange failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))}
+		return MCPOAuthTokenResult{}, &Error{Code: CodeConfig, Message: fmt.Sprintf("token exchange failed (HTTP %d): %s", resp.StatusCode, scrubAndClipMCPErrorBody(string(raw)))}
 	}
 	var parsed struct {
 		AccessToken  string `json:"access_token"`
@@ -716,18 +945,22 @@ func postMCPTokenForm(ctx context.Context, client *http.Client, tokenEndpoint, c
 }
 
 func mcpOAuthCancel(req MCPOAuthCancelRequest) {
+	var toClose []*pendingMCPLogin
 	mcpLoginMu.Lock()
-	defer mcpLoginMu.Unlock()
 	if req.SessionID == "" {
 		for k, p := range pendingMCPLogins {
-			p.closeFn()
+			toClose = append(toClose, p)
 			delete(pendingMCPLogins, k)
 		}
-		return
-	}
-	if p := pendingMCPLogins[req.SessionID]; p != nil {
-		p.closeFn()
+	} else if p := pendingMCPLogins[req.SessionID]; p != nil {
+		toClose = append(toClose, p)
 		delete(pendingMCPLogins, req.SessionID)
+	}
+	mcpLoginMu.Unlock()
+	for _, p := range toClose {
+		if p.closeFn != nil {
+			p.closeFn()
+		}
 	}
 }
 
@@ -906,9 +1139,9 @@ func mcpPostWithSessionRetry(
 }
 
 func mcpToolsList(ctx context.Context, req MCPToolsListRequest, client *http.Client) (MCPToolsListResult, error) {
-	if client == nil {
-		client = &http.Client{Timeout: defaultMCPTimeout}
-	}
+	ctx, cancel := withDefaultTimeout(ctx, defaultMCPTimeout)
+	defer cancel()
+	client = mcpHTTPClient(client, isMCPLoopbackEndpoint(req.Endpoint))
 	callBody := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -923,7 +1156,7 @@ func mcpToolsList(ctx context.Context, req MCPToolsListRequest, client *http.Cli
 		return MCPToolsListResult{}, err
 	}
 	if errObj, ok := rpcResp["error"].(map[string]any); ok {
-		return MCPToolsListResult{}, fmt.Errorf("MCP error %v: %v", errObj["code"], errObj["message"])
+		return MCPToolsListResult{}, fmt.Errorf("MCP error %v: %s", errObj["code"], scrubAndClipMCPErrorBody(fmt.Sprint(errObj["message"])))
 	}
 	resultMap, _ := rpcResp["result"].(map[string]any)
 	rawTools, _ := resultMap["tools"].([]any)
@@ -960,9 +1193,9 @@ func mcpToolsList(ctx context.Context, req MCPToolsListRequest, client *http.Cli
 }
 
 func mcpToolsCall(ctx context.Context, req MCPToolsCallRequest, client *http.Client) (MCPToolsCallResult, error) {
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
+	ctx, cancel := withDefaultTimeout(ctx, defaultMCPToolCallTimeout)
+	defer cancel()
+	client = mcpHTTPClient(client, isMCPLoopbackEndpoint(req.Endpoint))
 	if strings.TrimSpace(req.ToolName) == "" {
 		return MCPToolsCallResult{}, &Error{Code: CodeParams, Message: "toolName is required"}
 	}
@@ -989,7 +1222,7 @@ func mcpToolsCall(ctx context.Context, req MCPToolsCallRequest, client *http.Cli
 		return MCPToolsCallResult{}, err
 	}
 	if errObj, ok := rpcResp["error"].(map[string]any); ok {
-		return MCPToolsCallResult{}, fmt.Errorf("MCP error %v: %v", errObj["code"], errObj["message"])
+		return MCPToolsCallResult{}, fmt.Errorf("MCP error %v: %s", errObj["code"], scrubAndClipMCPErrorBody(fmt.Sprint(errObj["message"])))
 	}
 	resultObj := rpcResp["result"]
 	raw, _ := json.Marshal(resultObj)
@@ -1027,6 +1260,9 @@ func postMCP(
 	allowEmpty bool,
 	payload map[string]any,
 ) (map[string]any, string, error) {
+	ctx, cancel := withDefaultTimeout(ctx, defaultMCPTimeout)
+	defer cancel()
+	client = mcpHTTPClient(client, isMCPLoopbackEndpoint(endpoint))
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, "", err
@@ -1050,12 +1286,9 @@ func postMCP(
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxMCPResponseBytes))
-	if err != nil {
-		return nil, "", err
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet := clipUTF8Runes(string(bodyBytes), 400)
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxMCPResponseBytes))
+		snippet := scrubAndClipMCPErrorBody(string(bodyBytes))
 		return nil, "", &mcpHTTPError{
 			status:          resp.StatusCode,
 			wwwAuthenticate: resp.Header.Get("WWW-Authenticate"),
@@ -1066,13 +1299,17 @@ func postMCP(
 	if newSid == "" {
 		newSid = sessionID
 	}
-	if allowEmpty && len(bytes.TrimSpace(bodyBytes)) == 0 {
-		return map[string]any{}, newSid, nil
-	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(ct, "text/event-stream") {
-		parsed, err := parseMCPSSE(bodyBytes)
+		parsed, err := parseMCPSSEStream(io.LimitReader(resp.Body, maxMCPResponseBytes), allowEmpty)
 		return parsed, newSid, err
+	}
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxMCPResponseBytes))
+	if err != nil {
+		return nil, "", err
+	}
+	if allowEmpty && len(bytes.TrimSpace(bodyBytes)) == 0 {
+		return map[string]any{}, newSid, nil
 	}
 	var out map[string]any
 	if err := json.Unmarshal(bodyBytes, &out); err != nil {
@@ -1081,25 +1318,38 @@ func postMCP(
 	return out, newSid, nil
 }
 
-func parseMCPSSE(body []byte) (map[string]any, error) {
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	scanner.Buffer(make([]byte, 4096), 1<<20)
+func parseMCPSSEStream(r io.Reader, allowEmpty bool) (map[string]any, error) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 4096), maxMCPResponseBytes)
 	var buf strings.Builder
 	var last map[string]any
-	flush := func() {
+	tryFlush := func() (map[string]any, bool) {
 		if buf.Len() == 0 {
-			return
+			return nil, false
 		}
-		var m map[string]any
-		if json.Unmarshal([]byte(buf.String()), &m) == nil {
-			last = m
-		}
+		payload := buf.String()
 		buf.Reset()
+		var m map[string]any
+		if json.Unmarshal([]byte(payload), &m) == nil && m != nil {
+			last = m
+			if _, hasResult := m["result"]; hasResult {
+				return m, true
+			}
+			if _, hasErr := m["error"]; hasErr {
+				return m, true
+			}
+			if _, hasMethod := m["method"]; !hasMethod {
+				return m, true
+			}
+		}
+		return nil, false
 	}
 	for scanner.Scan() {
-		line := scanner.Text()
+		line := strings.TrimRight(scanner.Text(), "\r")
 		if line == "" {
-			flush()
+			if m, ok := tryFlush(); ok {
+				return m, nil
+			}
 			continue
 		}
 		if strings.HasPrefix(line, "data:") {
@@ -1109,9 +1359,21 @@ func parseMCPSSE(body []byte) (map[string]any, error) {
 			buf.WriteString(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
 		}
 	}
-	flush()
-	if last == nil {
-		return nil, errors.New("no JSON payload in MCP SSE stream")
+	if m, ok := tryFlush(); ok {
+		return m, nil
 	}
-	return last, nil
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	if last != nil {
+		return last, nil
+	}
+	if allowEmpty {
+		return map[string]any{}, nil
+	}
+	return nil, errors.New("no JSON payload in MCP SSE stream")
+}
+
+func parseMCPSSE(body []byte) (map[string]any, error) {
+	return parseMCPSSEStream(bytes.NewReader(body), false)
 }
