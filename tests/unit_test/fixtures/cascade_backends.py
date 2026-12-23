@@ -179,7 +179,6 @@ def loopback_backends(
                 received_messages.append(request["messages"])
             if first_chat_closed is not None and len(received_messages) == 1:
                 self.event({"delta": {"content": "Hello. More "}})
-                # Hold the SSE response open without finish_reason or [DONE].
                 try:
                     while not select.select([self.connection], [], [], 0.25)[0]:
                         self.event({"delta": {"content": " more"}})

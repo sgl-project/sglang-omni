@@ -83,8 +83,6 @@ async def test_prefetch_warms_one_request_and_emits_audio_in_order():
     )
     try:
         await asyncio.wait_for(synthesizer.started["Second."].wait(), timeout=1)
-        # Only the first chunk of the second request was read, and it is
-        # withheld until the first request finishes.
         assert synthesizer.streamed == [("First.", 1), ("Second.", 1)]
         assert audio(outputs) == [1]
         assert not synthesizer.started["Third."].is_set()

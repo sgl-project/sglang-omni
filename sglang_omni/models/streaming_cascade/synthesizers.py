@@ -842,7 +842,6 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             language = (
                 self.sentence_language(sentence) if self.config.language else None
             )
-            # Use the style at the first non-space character of the original span.
             spoken_start = text_start + len(span) - len(span.lstrip())
             style = next(
                 delta_style
@@ -1008,7 +1007,6 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                                 reply_samples += len(samples)
                                 emit(audio_chunk(samples, self.sample_rate_hz, turn))
                                 start_prefetch()
-                    # A silent span retains a pause already due from a prior sentence.
                     follows_sentence_end = span.ends_sentence or (
                         reply_samples == span_start_samples and follows_sentence_end
                     )
@@ -1024,8 +1022,6 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                         preparing = prefetch
                         prefetch = None
                         if self.alignment_client is not None:
-                            # The previous span has been emitted. Once this one
-                            # starts receiving PCM, refill the single lookahead.
                             await preparing.started.wait()
                             if not preparing.task.done():
                                 start_prefetch()

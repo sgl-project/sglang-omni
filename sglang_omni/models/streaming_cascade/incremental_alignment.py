@@ -117,7 +117,6 @@ async def incremental_alignment(
                 waveform[committed_samples:],
                 tuple(
                     # The final fit can move a word across the committed cut.
-                    # Publish only the suffix; never retime audio already sent.
                     boundary.model_copy(
                         update={
                             "text_start_chars": max(
