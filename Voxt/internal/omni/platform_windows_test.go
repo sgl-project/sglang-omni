@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -184,5 +185,42 @@ func TestServerNoConsoleWindow(t *testing.T) {
 		if a := p.cmd.SysProcAttr; a == nil || a.CreationFlags&createNoWindow == 0 || !a.HideWindow {
 			t.Errorf("%s: SysProcAttr %+v", s.spec.ID, a)
 		}
+	}
+}
+
+// TestSileroNoCUDAGraphs: Silero's server starts without CUDA graphs, whose
+// memory grew with every recording it checked; a speech model's keeps them,
+// which halve its time.
+func TestSileroNoCUDAGraphs(t *testing.T) {
+	f := newFake(t, omnitest.Opts{}, nil)
+	pcm := tone(time.Second, 0.3)
+	if _, err := f.asr(t, ASRFast).Transcribe(context.Background(), asr.FileRequest{Audio: pcm, Format: "pcm", SampleRate: 16000}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := NewVAD(f.rt, f.model(VADSilero))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Speech(context.Background(), pcm, 16000); err != nil {
+		t.Fatal(err)
+	}
+	f.rt.mu.Lock()
+	defer f.rt.mu.Unlock()
+	seen := map[string]bool{}
+	for _, s := range f.rt.servers {
+		s.mu.Lock()
+		p := s.proc
+		s.mu.Unlock()
+		if p == nil {
+			t.Fatalf("%s: no process", s.spec.ID)
+		}
+		seen[s.spec.ID] = true
+		off := slices.Contains(p.cmd.Env, "MLX_USE_CUDA_GRAPHS=0")
+		if want := s.spec.ID == VADSilero; off != want {
+			t.Errorf("%s: CUDA graphs off %v, want %v", s.spec.ID, off, want)
+		}
+	}
+	if !seen[VADSilero] || !seen[ASRFast] {
+		t.Fatalf("servers %v", seen)
 	}
 }

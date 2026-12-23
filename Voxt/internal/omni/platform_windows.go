@@ -60,6 +60,19 @@ func platformEnv(env []string, binary string) []string {
 	return []string{"MLX_PTX_CACHE_DIR=" + shortPath(cache)}
 }
 
+// kindEnv is what the servers of kind get besides: Silero runs without CUDA
+// graphs. MLX keeps one for each shape of work, and each recording Silero
+// checks has another length: 50 checks took 3.3 GB that stayed taken, and
+// over a long meeting the server reached 19 GB, Windows ran out of memory
+// to commit and every transcription failed. Without graphs it stays the
+// same size and as fast; the speech models are half as fast without them.
+func kindEnv(kind string) []string {
+	if kind == kindSileroVAD {
+		return []string{"MLX_USE_CUDA_GRAPHS=0"}
+	}
+	return nil
+}
+
 // shortPath is p's 8.3 form when p is not ASCII (p itself when it has
 // none): the servers, and NVRTC reading MLX's headers, take paths in the
 // ANSI code page, which a user name in another script is not in.

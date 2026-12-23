@@ -83,7 +83,8 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 		}
 	}
 	cmd := exec.Command(shortPath(bin), args...)
-	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), cfg.Env...)
+	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), kindEnv(spec.Kind)...)
+	cmd.Env = append(cmd.Env, cfg.Env...)
 	noWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

@@ -19,6 +19,9 @@ const WarmOnInstall = false
 // nothing.
 func platformEnv(env []string, binary string) []string { return nil }
 
+// kindEnv is what the servers of kind get besides: nothing.
+func kindEnv(kind string) []string { return nil }
+
 // shortPath is p: the servers take paths in UTF-8.
 func shortPath(p string) string { return p }
 
