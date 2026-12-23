@@ -30,6 +30,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             clock.sleep = AsyncMock(side_effect=[None] * count)
             with self.assertRaises(StopAsyncIteration):
                 await self.gateway.frame_loop()
+        await asyncio.sleep(0)
 
     async def connect(self, events: AsyncIterator[dict]) -> None:
         async def receive():
@@ -56,6 +57,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             yield {"type": "hello", "pid": 12, "frames": False}
             await self.tick()
             await self.gateway.broadcast({"type": "stopped"})
+            await asyncio.sleep(0)
             self.assertEqual(received, ["stopped"])
             self.assertEqual(
                 [
