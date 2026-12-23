@@ -289,54 +289,101 @@ def normalize_block_name_to_quantize(
     return True
 
 
-def strip_compressed_tensors_name(
-    entry: object, plain_prefix: str, escaped_prefix: str
-) -> object:
-    """Strip the stage prefix from one compressed-tensors target or ignore entry."""
+_CHECKPOINT_STAGE_PREFIXES: tuple[str, ...] = (
+    "thinker.",
+    "talker.",
+    "code2wav.",
+    "tts.",
+)
+_OTHER_STAGE = object()
+
+
+def localize_stage_regex(pattern: str, stage_prefix: str) -> object:
+    """Rewrite a checkpoint-namespace regex into the active stage's local names.
+
+    Returns the rewritten pattern, the pattern unchanged when it is not scoped
+    to any stage, or _OTHER_STAGE when it can only match another stage.
+    """
+    anchor = "^" if pattern.startswith("^") else ""
+    body = pattern[len(anchor) :]
+    if body.startswith("(?!") and body.endswith(").*"):
+        inner = localize_stage_regex(body[3:-3], stage_prefix)
+        if inner is _OTHER_STAGE:
+            return anchor + ".*"
+        else:
+            return anchor + "(?!" + str(inner) + ").*"
+    else:
+        pass
+    for prefix in _CHECKPOINT_STAGE_PREFIXES:
+        escaped = prefix.replace(".", r"\.")
+        for scoped in (escaped, ".*" + escaped, "(?:" + escaped + ")?", prefix):
+            if not body.startswith(scoped):
+                continue
+            elif prefix != stage_prefix:
+                return _OTHER_STAGE
+            else:
+                return anchor + body[len(scoped) :]
+    return pattern
+
+
+def localize_compressed_tensors_name(entry: object, stage_prefix: str) -> object:
+    """Localize one compressed-tensors target or ignore entry to the stage."""
     if not isinstance(entry, str):
         return entry
     elif entry.startswith("re:"):
-        return "re:" + strip_stage_prefix(entry[3:], plain_prefix, escaped_prefix)
-    elif entry.startswith(plain_prefix):
-        return entry[len(plain_prefix) :]
+        localized = localize_stage_regex(entry[3:], stage_prefix)
+        return localized if localized is _OTHER_STAGE else "re:" + str(localized)
     else:
-        return entry
+        pass
+    for prefix in _CHECKPOINT_STAGE_PREFIXES:
+        if not entry.startswith(prefix):
+            continue
+        elif prefix != stage_prefix:
+            return _OTHER_STAGE
+        else:
+            return entry[len(prefix) :]
+    return entry
 
 
 def normalize_compressed_tensors_names(
     quant_config: dict[str, object], stage_prefix: str
 ) -> bool:
-    """Strip stage_prefix from config_groups targets and the ignore list.
+    """Make config_groups targets and the ignore list stage-local.
 
-    Patterns that make the prefix optional, such as (?:thinker\\.)?model,
-    do not start with the prefix and are kept unchanged.
+    Omni checkpoints name modules with a stage prefix (thinker., talker.),
+    while each stage matches stage-local runtime names. Entries scoped to the
+    active stage lose the prefix, entries scoped to another stage are dropped,
+    and a leading negative lookahead that names only another stage becomes a
+    catch-all ignore, so a Thinker-only checkpoint leaves the Talker in BF16.
     """
-    escaped_prefix = stage_prefix.replace(".", r"\.")
     changed = False
 
-    def _strip_list(entries: object) -> object:
+    def _localize(entries: object) -> object:
         nonlocal changed
         if not isinstance(entries, list):
             return entries
         else:
             pass
-        stripped = [
-            strip_compressed_tensors_name(entry, stage_prefix, escaped_prefix)
-            for entry in entries
+        localized = [
+            entry
+            for entry in (
+                localize_compressed_tensors_name(item, stage_prefix) for item in entries
+            )
+            if entry is not _OTHER_STAGE
         ]
-        changed = changed or stripped != entries
-        return stripped
+        changed = changed or localized != entries
+        return localized
 
     ignore = quant_config.get("ignore")
     if isinstance(ignore, list):
-        quant_config["ignore"] = _strip_list(ignore)
+        quant_config["ignore"] = _localize(ignore)
     else:
         pass
     config_groups = quant_config.get("config_groups")
     if isinstance(config_groups, dict):
         for group in config_groups.values():
             if isinstance(group, dict) and isinstance(group.get("targets"), list):
-                group["targets"] = _strip_list(group["targets"])
+                group["targets"] = _localize(group["targets"])
             else:
                 pass
     else:

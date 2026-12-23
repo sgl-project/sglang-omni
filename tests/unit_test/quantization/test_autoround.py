@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -375,15 +376,18 @@ class TestNormalizeCompressedTensorsNames:
                 r"re:thinker\.model\.layers\.\d+\.mlp\.experts\..*",
                 r"re:model\.layers\.\d+\.mlp\.experts\..*",
             ),
-            (r"re:.*thinker\.model\.layers\..*", r"re:.*model\.layers\..*"),
+            (r"re:.*thinker\.model\.layers\..*", r"re:model\.layers\..*"),
+            (r"re:^thinker\.model\.layers\..*", r"re:^model\.layers\..*"),
+            (r"re:(?:thinker\.)?model\.layers\..*", r"re:model\.layers\..*"),
             (
-                r"re:(?:thinker\.)?model\.layers\..*",
-                r"re:(?:thinker\.)?model\.layers\..*",
+                r"re:(?!(?:thinker\.)?model\.layers\.\d+\.mlp\.experts).*",
+                r"re:(?!model\.layers\.\d+\.mlp\.experts).*",
             ),
+            (r"re:(?!thinker\.model\.layers).*", r"re:(?!model\.layers).*"),
             ("Linear", "Linear"),
         ],
     )
-    def test_strips_thinker_prefix_from_targets_and_ignore(
+    def test_localizes_thinker_targets_and_ignore(
         self, entry: str, expected: str
     ) -> None:
         quant_config = self.make_config([entry], [entry])
@@ -394,10 +398,39 @@ class TestNormalizeCompressedTensorsNames:
         assert quant_config["config_groups"]["experts"]["targets"] == [expected]
         assert quant_config["ignore"] == [expected]
 
-    def test_talker_prefix_left_alone_for_thinker_stage(self) -> None:
-        quant_config = self.make_config([], ["talker.model.layers.0.mlp"])
+    def test_other_stage_entries_dropped_for_thinker(self) -> None:
+        quant_config = self.make_config(
+            [r"re:talker\.model\..*"], ["talker.model.layers.0.mlp"]
+        )
         model_config = make_model_config("Qwen3OmniThinkerForCausalLM", quant_config)
 
         normalize_quant_config(model_config)
 
-        assert quant_config["ignore"] == ["talker.model.layers.0.mlp"]
+        assert quant_config["config_groups"]["experts"]["targets"] == []
+        assert quant_config["ignore"] == []
+
+    def test_thinker_only_checkpoint_leaves_talker_unquantized(self) -> None:
+        expert = (
+            r"(?:thinker\.)?model\.layers\.\d+\.mlp\.experts\.\d+\.(gate|up|down)_proj$"
+        )
+        quant_config = self.make_config([f"re:{expert}"], [f"re:(?!{expert}).*"])
+        model_config = make_model_config("Qwen3OmniTalker", quant_config)
+
+        normalize_quant_config(model_config)
+
+        assert quant_config["config_groups"]["experts"]["targets"] == []
+        assert quant_config["ignore"] == ["re:.*"]
+
+    def test_talker_backbone_target_excludes_code_predictor(self) -> None:
+        quant_config = self.make_config(
+            [r"re:.*talker\.model\.layers\.\d+\.self_attn\..*"], []
+        )
+        model_config = make_model_config("Qwen3OmniTalker", quant_config)
+
+        normalize_quant_config(model_config)
+
+        (target,) = quant_config["config_groups"]["experts"]["targets"]
+        assert re.match(target[3:], "model.layers.0.self_attn.qkv_proj")
+        assert not re.match(
+            target[3:], "code_predictor.model.layers.0.self_attn.qkv_proj"
+        )

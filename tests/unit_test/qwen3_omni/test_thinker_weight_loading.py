@@ -226,9 +226,57 @@ def test_split_packed_weight_rejects_float_checkpoint_tensor(
         named_parameters=lambda: [(f"{EXPERT_PREFIX}.w2_{runtime_suffix}", param)],
     )
 
-    with pytest.raises(ValueError, match="must be uint8 packed FP4 bytes"):
+    with pytest.raises(ValueError, match="does not match parameter"):
         Qwen3OmniThinkerForCausalLM.load_weights(
             thinker,
             [(f"{EXPERT_PREFIX}.1.down_proj.weight_packed", torch.zeros(1))],
         )
     param.weight_loader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("checkpoint_dtype", "runtime_dtype"),
+    [(torch.uint8, torch.bfloat16), (torch.float32, torch.int32)],
+)
+def test_split_packed_weight_rejects_mismatched_dtypes(
+    checkpoint_dtype: torch.dtype, runtime_dtype: torch.dtype
+) -> None:
+    param = torch.nn.Parameter(torch.empty(1, dtype=runtime_dtype), requires_grad=False)
+    param.weight_loader = Mock()
+    thinker = SimpleNamespace(
+        config=SimpleNamespace(num_experts=2),
+        root_config=PretrainedConfig(),
+        named_parameters=lambda: [(f"{EXPERT_PREFIX}.w2_weight_packed", param)],
+    )
+
+    with pytest.raises(ValueError, match="does not match parameter"):
+        Qwen3OmniThinkerForCausalLM.load_weights(
+            thinker,
+            [
+                (
+                    f"{EXPERT_PREFIX}.1.down_proj.weight_packed",
+                    torch.zeros(1, dtype=checkpoint_dtype),
+                )
+            ],
+        )
+    param.weight_loader.assert_not_called()
+
+
+def test_split_packed_weight_accepts_integer_packed_format() -> None:
+    runtime_name = f"{EXPERT_PREFIX}.w2_weight_packed"
+    param = torch.nn.Parameter(torch.empty(1, dtype=torch.int32), requires_grad=False)
+    param.weight_loader = Mock()
+    thinker = SimpleNamespace(
+        config=SimpleNamespace(num_experts=2),
+        root_config=PretrainedConfig(),
+        named_parameters=lambda: [(runtime_name, param)],
+    )
+    checkpoint_tensor = torch.zeros(1, dtype=torch.int32)
+
+    Qwen3OmniThinkerForCausalLM.load_weights(
+        thinker, [(f"{EXPERT_PREFIX}.1.down_proj.weight_packed", checkpoint_tensor)]
+    )
+
+    param.weight_loader.assert_called_once_with(
+        param, checkpoint_tensor, runtime_name, shard_id="w2", expert_id=1
+    )
