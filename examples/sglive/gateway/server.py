@@ -79,9 +79,8 @@ VAD_TRACE = os.environ.get("VAD_TRACE")
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
-# Note (Jiaxin Deng): ASR can return a short "停" as "听", and the task then ran on. "听" alone is no request.
 STOP_WORDS = re.compile(
-    r"^\W*(?:(?:停|听|停下|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|stop it|stop now",
+    r"^\W*(?:(?:停|停下|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|stop it|stop now",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
@@ -92,6 +91,9 @@ STOP_SENTENCE = re.compile(
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下))",
     re.IGNORECASE,
 )
+# Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
+# "打开第一首歌。听一下。" ends in a real request.
+MISHEARD_STOP = re.compile(r"\W*(?:听(?:一下)?\W*)+")
 # An utterance carried into the next is kept to this much audio, so steady noise cannot grow it without end.
 MAX_CARRIED_BYTES = 12 * 16000 * 2
 YES_WORDS = re.compile(
@@ -142,7 +144,7 @@ def is_stop(text: str) -> bool:
     sentences = [
         part.strip() for part in re.split(r"(?<=[.!?。！？])\s*", text) if part.strip()
     ]
-    return any(
+    return bool(MISHEARD_STOP.fullmatch(text)) or any(
         STOP_WORDS.search(sentence)
         or STOP_SENTENCE.fullmatch(sentence.rstrip(".!?。！？ "))
         for sentence in [text, *sentences[-1:]]
