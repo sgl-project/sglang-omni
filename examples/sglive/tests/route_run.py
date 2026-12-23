@@ -473,36 +473,41 @@ class _RecordingClient:
         return getattr(self._client, name)
 
 
-def is_fallback_look(reply: dict | None) -> bool:
-    """Return True when route_request() fell back to look instead of an explicit model look call."""
+def fallback_reason(reply: dict | None) -> str | None:
+    """Describe why a look route was classified as a fallback."""
     if not isinstance(reply, dict):
-        return False
+        return None
     choices = reply.get("choices")
     if not isinstance(choices, list) or not choices:
-        return False
+        return None
     choice = choices[0]
     if not isinstance(choice, dict):
-        return False
+        return None
     if choice.get("finish_reason") == "length":
-        return True
+        return "length"
     message = choice.get("message")
     if not isinstance(message, dict):
-        return False
+        return None
     calls = message.get("tool_calls")
     if calls is None or calls == []:
         try:
             parsed = router.parse_tool_call(message.get("content") or "")
         except AttributeError:
-            return True
-        return parsed.get("action") != "look"
+            return "missing_tool_call"
+        return None if parsed.get("action") == "look" else "missing_tool_call"
     if isinstance(calls, list):
         if len(calls) != 1:
-            return True
+            return "multiple_tool_calls"
         first = calls[0]
         fn = first.get("function") if isinstance(first, dict) else None
         name = fn.get("name") if isinstance(fn, dict) else None
-        return name != "look"
-    return False
+        return None if name == "look" else "unexpected_tool_call"
+    return None
+
+
+def is_fallback_look(reply: dict | None) -> bool:
+    """Return whether the reply was classified as a fallback look."""
+    return fallback_reason(reply) is not None
 
 
 async def run_set(
@@ -520,6 +525,7 @@ async def run_set(
     latencies_ms: list[float] = []
     passed = 0
     fallbacks = 0
+    fallback_reasons: dict[str, int] = {}
     lines: list[str] = [f"=== {mode} ({len(cases)} cases) ==="]
     owns_client = http is None
     client = http or httpx.AsyncClient(timeout=60)
@@ -560,10 +566,15 @@ async def run_set(
                         route = {"error": str(error)}
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 latencies_ms.append(elapsed_ms)
-                fallback_look = route.get("action") == "look" and is_fallback_look(
-                    recording_client.last_reply
+                reason = (
+                    fallback_reason(recording_client.last_reply)
+                    if route.get("action") == "look"
+                    else None
                 )
+                fallback_look = reason is not None
                 fallbacks += int(fallback_look)
+                if reason is not None:
+                    fallback_reasons[reason] = fallback_reasons.get(reason, 0) + 1
                 ok = matches_expected(route, case, mode) and not fallback_look
                 passed += int(ok)
                 status = "PASS" if ok else "FAIL"
@@ -575,9 +586,9 @@ async def run_set(
                 if ok:
                     suffix = ""
                 elif fallback_look and case.action == "look":
-                    suffix = "  (fallback look; expected explicit look)"
+                    suffix = f"  (fallback look: {reason}; expected explicit look)"
                 elif fallback_look:
-                    suffix = f"  (fallback look; expected {expected_summary})"
+                    suffix = f"  (fallback look: {reason}; expected {expected_summary})"
                 else:
                     suffix = f"  (expected {expected_summary})"
                 lines.append(
@@ -594,6 +605,11 @@ async def run_set(
     else:
         lines.append(
             f"Summary [{mode}]: {passed}/{completed} passed, total {total_ms:.0f} ms, p50 {median_ms:.0f} ms, fallbacks {fallbacks}"
+            + (
+                f", reasons {dict(sorted(fallback_reasons.items()))}"
+                if fallback_reasons
+                else ""
+            )
         )
     return passed, completed, total_ms, median_ms, lines
 

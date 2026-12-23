@@ -641,3 +641,53 @@ def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
     assert "Summary [browser]: 1/2 passed" in output
     assert "p50" in output
     assert "Total: 1/2 passed" in output
+
+
+@pytest.mark.parametrize(
+    ("choice", "expected"),
+    [
+        ({"finish_reason": "length", "message": None}, "length"),
+        ({"message": {"content": ""}}, "missing_tool_call"),
+        (
+            {"message": {"tool_calls": [{"function": {"name": "look"}}] * 2}},
+            "multiple_tool_calls",
+        ),
+        (
+            {"message": {"tool_calls": [{"function": {"name": "ignore"}}]}},
+            "unexpected_tool_call",
+        ),
+        ({"message": {"tool_calls": [{"function": {"name": "look"}}]}}, None),
+    ],
+)
+def test_fallback_reason_preserves_boolean_classification(choice, expected) -> None:
+    reply = {"choices": [choice]}
+    assert route_run.fallback_reason(reply) == expected
+    assert route_run.is_fallback_look(reply) is (expected is not None)
+
+
+def test_fallback_reasons_appear_in_rows_and_summary() -> None:
+    case = route_run.RouteCase(
+        (), "Tabs: [1] Mail (active)", "Scroll down to the table.", "look", {}
+    )
+    replies = iter(
+        [
+            {"choices": [{"finish_reason": "length", "message": {"content": ""}}]},
+            {"choices": [{"message": {"content": ""}}]},
+        ]
+    )
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json=next(replies))
+            )
+        ) as client:
+            return await route_run.run_set("browser", [case, case], http=client)
+
+    passed, count, _, _, lines = asyncio.run(run())
+    assert (passed, count) == (0, 2)
+    assert "fallback look: length" in lines[1]
+    assert "fallback look: missing_tool_call" in lines[2]
+    assert "fallbacks 2" in lines[-1]
+    assert "'length': 1" in lines[-1]
+    assert "'missing_tool_call': 1" in lines[-1]
