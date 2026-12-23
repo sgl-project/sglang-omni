@@ -1194,6 +1194,24 @@ extension LocalEnginesTests {
     #expect(app.pipelineLanguageName(.transcribe) == L("Raw"))
 }
 
+@MainActor @Test func theLanguagePickersOnDeviceRowsTurnCleanupOnWithThatModel() {
+    let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+    app.settings.languageModel.model = "cloud-model"
+    #expect(app.activeLocalCleanup == nil, "another engine's dictation goes to the cloud model")
+    app.settings.speech.engine = .local
+    app.settings.speech.localCleanup = false
+    app.settings.transcribe.cleanup = false
+    #expect(app.activeLocalCleanup == nil)
+    for choice in LocalCleanupChoice.allCases {
+        app.cleanUpDictation(with: choice)
+        #expect(app.activeLocalCleanup == choice)
+        #expect(app.pipelineLanguageName(.transcribe) == choice.name)
+    }
+    #expect(app.settings.languageModel.model == "cloud-model", "the other features keep theirs")
+    app.settings.transcribe.cleanup = false
+    #expect(app.activeLocalCleanup == nil, "Off ticks no on-device row")
+}
+
 extension LocalEnginesTests {
     @MainActor @Test func theVoiceScreenOffersTheDownloadOnlyToThoseWhoChoseIt() async throws {
         let dir = scratchDirectory(), models = dir.appendingPathComponent("Models")

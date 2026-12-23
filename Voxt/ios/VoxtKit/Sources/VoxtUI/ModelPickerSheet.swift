@@ -929,6 +929,22 @@ struct ActiveLanguagePickerSheet: View {
                     }
                 }
 
+                // dictation recognised by Voxt's own model is cleaned up on the iPhone only; the cloud rows are for the rest
+                if onSelect == nil && !allowInheritDefault && LocalEngines.available && model.settings.speech.engine == .local {
+                    let choices = LocalCleanupChoice.allCases.filter { query.isEmpty || $0.name.lowercased().contains(query) }
+                    if !choices.isEmpty {
+                        Section {
+                            ForEach(choices, id: \.self) { localCleanupRow($0) }
+                        } header: {
+                            VoxtSectionHeader(L("On-device"))
+                                .textCase(nil)
+                        } footer: {
+                            Text(L("Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory.") + "\n"
+                                + L("Dictation uses the on-device model. Everything else uses the cloud model below."))
+                        }
+                    }
+                }
+
                 if query.isEmpty {
                     let quickRefs = quickAccessRefs
                     if !quickRefs.isEmpty {
@@ -1176,6 +1192,38 @@ struct ActiveLanguagePickerSheet: View {
             guard let parsed = AppModel.parseModelRefKey(ref) else { return false }
             return model.configuredLanguageAccounts.contains(where: { $0.id == parsed.accountID })
         }
+    }
+
+    private func localCleanupRow(_ choice: LocalCleanupChoice) -> some View {
+        Button {
+            VoxtHaptics.selection()
+            model.cleanUpDictation(with: choice)
+            dismiss()
+        } label: {
+            HStack(spacing: VoxtSpacing.sp3) {
+                VoxtIconBadge("iphone", size: 26, cornerRadius: 6, bordered: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: choice.name)
+                        .voxtText(.body)
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                    if !choice.runs() {
+                        Text(L("Not supported on this iPhone"))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                }
+                Spacer()
+                if model.activeLocalCleanup == choice {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.colors.ink.color)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!choice.runs())
+        .accessibilityIdentifier("picker.language.\(choice.rawValue)")
     }
 
     private func remoteLanguageRow(account: ProviderAccount, slotID: String, modelID: String, showAccountSubtitle: Bool = false) -> some View {

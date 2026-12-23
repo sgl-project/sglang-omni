@@ -974,6 +974,7 @@
 "The download could not be saved: %@" = "The download could not be saved: %@";
 "Cleanup: %@" = "Cleanup: %@";
 "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory.";
+"Dictation uses the on-device model. Everything else uses the cloud model below." = "Dictation uses the on-device model. Everything else uses the cloud model below.";
 "Recognition only" = "Recognition only";
 "Recognition: %@" = "Recognition: %@";
 "Keep both loaded (not enough memory)" = "Keep both loaded (not enough memory)";
