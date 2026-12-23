@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from gateway import config
@@ -18,6 +19,47 @@ def test_argument_wins_over_file(tmp_path: Path) -> None:
     loaded = config.from_command_line(["--config", str(file), "--max-steps", "40"])
     assert (loaded.max_steps, loaded.vad_rms) == (40, 700)
     assert (loaded.front_ws, loaded.dump_dir, loaded.port) == ("", None, 8900)
+
+
+def test_legacy_variables_warn_once_without_applying_or_showing_values(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Old launch scripts silently started the gateway with different settings."""
+    environment = {
+        "DESKTOP": "1",
+        "MAX_STEPS": "90",
+        "STATUS_BAR": "0",
+        "NATIVE_CLIENT_URL": "ws://hunter2",
+        "CALLS_PER_STEP": "9",
+        "EXECUTOR_THINKING": "1",
+    }
+    with patch.dict("os.environ", environment, clear=True):
+        loaded = config.from_command_line(["--max-steps", "7"])
+    assert (loaded.desktop, loaded.max_steps, loaded.status_bar) == (False, 7, True)
+    warning = capsys.readouterr().err
+    assert len(warning.splitlines()) == 1
+    assert "DESKTOP (use --desktop" in warning
+    assert "MAX_STEPS (use --max-steps)" in warning
+    assert "STATUS_BAR" in warning and "--no-status-bar" in warning
+    assert "NATIVE_CLIENT_URL (derived from --host and --port)" in warning
+    assert "CALLS_PER_STEP (fixed)" in warning
+    assert "EXECUTOR_THINKING (removed)" in warning
+    assert "hunter2" not in warning
+
+
+def test_current_and_unrelated_environment_variables_do_not_warn(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environment = {
+        "EXECUTOR_API_KEY": "hunter2",
+        "SPECULATE": "1",
+        "HOST": "localhost",
+        "PORT": "9000",
+        "EXECUTOR_NOTES": "1",
+    }
+    with patch.dict("os.environ", environment, clear=True):
+        config.from_command_line([])
+    assert capsys.readouterr().err == ""
 
 
 def test_defaults_leave_the_front_off_and_vision_on_the_executor() -> None:
