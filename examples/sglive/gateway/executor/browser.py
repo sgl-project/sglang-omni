@@ -15,6 +15,7 @@ from gateway.executor.page_scripts import (
     MARK_JS,
     ON_AREA_JS,
     OWN_NAMES_JS,
+    PAGE_LINES_JS,
     STROKES_JS,
 )
 from gateway.executor.prefill import DRAFT_STEPS, PREFILL_AT_S, FramePrefill
@@ -72,6 +73,32 @@ def shortcut_key_names(shortcut: str) -> list[str]:
     names = [part.strip() for part in prefix]
     names.append(key.strip() or key)
     return names
+
+
+def page_change(before: list[str] | None, now: list[str] | None) -> str:
+    """The note on which text the last actions brought up and took away, or an empty string."""
+    if before is None or now is None:
+        return ""
+    else:
+        old, new = set(before), set(now)
+        appeared = [line for line in now if line not in old]
+        gone = [line for line in before if line not in new]
+    if len(gone) * 2 > len(before):
+        # Another page or view: that all of the old one is gone says nothing.
+        gone = []
+    else:
+        pass
+    return "   ".join(
+        f"{title}: {text[:PAGE_CHANGE_CHARS]}{'...' * (len(text) > PAGE_CHANGE_CHARS)}"
+        for title, text in (
+            ("NEW ON THE PAGE", " | ".join(appeared)),
+            ("GONE FROM THE PAGE", " | ".join(gone)),
+        )
+        if text
+    )
+
+
+PAGE_CHANGE_CHARS = 300
 
 
 def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
@@ -509,6 +536,16 @@ class BrowserActions:
             if self.prefill:
                 self.prefill.close()
 
+    async def read_page_lines(self) -> list[str] | None:
+        """The text the page shows, or None on the desktop and while the page cannot be read."""
+        if DESKTOP:
+            return None
+        else:
+            try:
+                return await self.answered(self.page.evaluate(PAGE_LINES_JS))
+            except PlaywrightError:
+                return None
+
     async def screen_note(
         self,
         sample: ScreenSample,
@@ -570,6 +607,12 @@ class BrowserActions:
             note = await self.screen_note(
                 sample, previous_shot, history, clicked_at, last_batch, repetitions
             )
-            seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
+            change = page_change(self.page_lines, await self.read_page_lines())
+            notes = "   ".join(filter(None, (note, change)))
+            seen = (
+                history[:-1] + [f"{history[-1]}   {notes}"]
+                if history and notes
+                else history
+            )
             self.prefill.warm(await self.step_request(task, seen, shot))
         await asyncio.sleep(max(0, deadline - time.perf_counter()))

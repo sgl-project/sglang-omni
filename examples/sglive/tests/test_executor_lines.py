@@ -2785,6 +2785,30 @@ def test_select_drops_the_text_of_a_label_around_the_dropdown(
 
 
 @pytest.mark.parametrize(
+    "before,option,chosen",
+    [
+        ("Size ", "Size 32 inch", "32 inch"),
+        ("<b>Size:</b> <span>", "size: 32 inch.", "32 inch"),
+        ("<table><tr><td>Size</td><td>", "Size 32 inch", "32 inch"),
+        ("Size ", "Size 32", "All"),
+        ("Size ", "Not 32 inch", "All"),
+    ],
+    ids=["text", "element", "table cell", "part of an option", "other words"],
+)
+def test_select_drops_the_plain_text_before_the_dropdown(
+    monkeypatch: pytest.MonkeyPatch, before: str, option: str, chosen: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("document.querySelector('select').value") == chosen
+        assert ("the options are" in texts[1]) == (chosen == "All")
+
+    place = "style='position:absolute;left:100px;top:100px;width:200px;height:30px'"
+    line = f"select {round(200 / 1.28)} {round(115 / 0.8)} {option}\n"
+    page = f"<body>{before}<select {place}><option>All<option>32 inch</select></body>"
+    run_script(monkeypatch, [line, "done"], check, page)
+
+
+@pytest.mark.parametrize(
     "option", ["Training Pro", "Advanced Training", "Meal Training", "Track"]
 )
 def test_select_does_not_guess_an_option_that_only_looks_alike(

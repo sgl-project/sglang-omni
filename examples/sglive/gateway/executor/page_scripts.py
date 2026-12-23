@@ -200,11 +200,21 @@ PRESSED_JS = (
     f"if(e.matches('{ROLES},[onclick],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){{"
     "if(shown(e).length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
 )
-# A label around its dropdown contains the text of every option too.
+# A label around its dropdown contains the text of every option too. Many pages have only plain text before the dropdown.
 OWN_NAMES_JS = (
-    "e=>[e.getAttribute('aria-label')||'',...[...e.labels].map(l=>{const c=l.cloneNode(true);"
+    "e=>[(()=>{let n=e;while(n&&n!==document.body){if(!n.previousSibling)n=n.parentNode;"
+    "else if((n=n.previousSibling).textContent.trim())return n.textContent}return ''})(),"
+    "e.getAttribute('aria-label')||'',...[...e.labels].map(l=>{const c=l.cloneNode(true);"
     "c.querySelectorAll('select').forEach(s=>s.remove());return c.textContent})]"
     ".map(s=>s.replace(/\\s+/g,' ').replace(/^ | ?[:：*]* ?$/g,'')).filter(Boolean)"
+)
+# The page's text by line, and which boxes are ticked. What is typed into a field is not in it.
+PAGE_LINES_JS = (
+    "()=>[...document.body.innerText.split('\\n'),"
+    f"...[...document.querySelectorAll('{BOXES}')].filter(c=>c.checkVisibility())"
+    ".map(c=>(c.checked||c.getAttribute('aria-checked')==='true'?'ticked: ':'not ticked: ')"
+    "+(c.getAttribute('aria-label')||[...(c.labels||[])].map(l=>l.innerText).join(' ')"
+    f"||{ROW_TEXT}||c.innerText))].map(l=>l.replace(/\\s+/g,' ').trim()).filter(Boolean)"
 )
 FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"

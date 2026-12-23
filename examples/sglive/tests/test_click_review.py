@@ -85,6 +85,7 @@ def test_hold_only_a_repeated_prefix(
             )
             agent.may_act.set()
             agent.laid_out = AsyncMock(return_value=None)
+            agent.read_page_lines = AsyncMock(return_value=None)
             agent.read_focus = MagicMock(return_value=None)
             agent.moved_on = AsyncMock(return_value=False)
             with (
@@ -182,6 +183,7 @@ def test_review_replaces_the_old_stream_once(
             )
             agent.may_act.set()
             agent.laid_out = AsyncMock(return_value=None)
+            agent.read_page_lines = AsyncMock(return_value=None)
             agent.read_focus = MagicMock(return_value=None)
             agent.moved_on = AsyncMock(return_value=False)
             with (
@@ -438,6 +440,7 @@ def test_repeat_review_reports_proposed_clicks_in_pixels_for_deepseek(
             )
             agent.may_act.set()
             agent.laid_out = AsyncMock(return_value=None)
+            agent.read_page_lines = AsyncMock(return_value=None)
             agent.read_focus = MagicMock(return_value=None)
             agent.moved_on = AsyncMock(return_value=False)
             with (
