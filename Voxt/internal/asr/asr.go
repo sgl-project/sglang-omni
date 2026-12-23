@@ -118,7 +118,7 @@ type StreamRequest struct {
 	Lang          string   // a language hint, "" detects
 	LanguageHints []string // ordered expected languages for multilingual providers (e.g. Soniox)
 	Hints         []string
-	Prompt     string
+	Prompt        string
 	// note (chenye): LatePartials requests advisory whole-text candidates while an authoritative Final runs.
 	LatePartials bool
 	// LiveResult asks for the live text as the result, without a second
