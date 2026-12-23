@@ -352,8 +352,8 @@ class ListenAhead:
         why = "superseded"
         if self.current(executor, draft):
             why = await self.live_check(executor, action, draft)
-        # Note (Jiaxin Deng): nothing is awaited between the last read and the input call, so a stop, newer words or
-        # a changed page found by that read always wins; allowed() is not used, as it may confirm and then act.
+        # Note (Jiaxin Deng): a stop, newer words or a changed page found by the last read wins: nothing is awaited before
+        # the input call or, for typing, its own last check. allowed() is not used, as it may confirm and then act.
         if why or not self.current(executor, draft):
             await self.gateway.broadcast(
                 {

@@ -300,6 +300,7 @@ def test_typing_replaces_and_appending_extends_the_field() -> None:
             page = await browser.new_page()
             await page.set_content("<textarea>one\ntwo</textarea>")
             runner = Executor("", "local", Tabs([page]), None, None)
+            runner.may_act.set()
             values = []
             for action in ("append", "type"):
                 await page.evaluate(
@@ -1768,14 +1769,25 @@ def test_an_explanation_after_the_closing_fence_is_not_typed(
     run_script(monkeypatch, [reply, "done"], check, FIELDS)
 
 
+@pytest.mark.parametrize(
+    "content,note",
+    [
+        ("<textarea autofocus style='opacity:0'></textarea>", "NO EFFECT"),
+        ("Nothing to type into", "nothing was typed"),
+        (
+            "<p role=slider aria-valuenow=5 tabindex=0 autofocus>Budget</p>",
+            "its arrow keys do not take it to 1",
+        ),
+    ],
+)
 def test_an_indented_text_without_effect_still_counts_as_stuck(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, content: str, note: str
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
-        assert "NO EFFECT" in texts[-1] and len(texts) < 6
+        assert note in texts[-1] and len(texts) < 6
 
     replies = ["type def f():\n    return 1"] * 8
-    run_script(monkeypatch, replies, check, "<body>Nothing to type into</body>")
+    run_script(monkeypatch, replies, check, f"<body>{content}</body>")
 
 
 @pytest.mark.parametrize("after, marked", [("done", True), ("enter\n", False)])
