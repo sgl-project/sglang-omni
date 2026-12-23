@@ -666,9 +666,11 @@ class Gateway:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         started = time.perf_counter()
         self.cancel_question()
+        stopped_dictation = self.dictating and reason != "superseded"
         if reason == "superseded":
             pending = None
         else:
+            self.dictating = False
             pending, self.pending = self.pending, None
             self.utterance_final = None
             self.carried = self.pending_audio = b""
@@ -702,8 +704,7 @@ class Gateway:
                 (time.perf_counter() - (since or started)) * 1000,
             )
             self.memory.record(EventKind.INTERRUPTION, reason)
-        if self.dictating and reason != "superseded":
-            self.dictating = False
+        if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:
             if self.front_response_id is None:
@@ -1719,7 +1720,7 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.set_composing(False)
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
-            if gateway.pending_question is not None:
+            if gateway.dictating or gateway.pending_question is not None:
                 await gateway.stop("disconnect")
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()

@@ -55,6 +55,63 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         ):
             await server.client_socket(socket)
 
+    async def test_only_the_last_browser_client_leaving_ends_dictation(self) -> None:
+        """A new browser client's first command could be typed into the page."""
+        gateway = self.gateway
+        router = AsyncMock(return_value={"action": "ignore"})
+        leaving_client = AsyncMock(headers={})
+        remaining_client = AsyncMock(headers={})
+        leaving_client.receive.return_value = {"type": "websocket.disconnect"}
+        remaining_client.receive.return_value = {"type": "websocket.disconnect"}
+        gateway.clients.add(remaining_client)
+
+        with (
+            patch.object(server, "gateway", gateway),
+            patch.object(server, "DESKTOP", False),
+            patch.object(server, "FRONT_WS", ""),
+            patch.object(server, "route_request", router),
+        ):
+            gateway.start_text("Start dictation.", 0.0)
+            await gateway.pending
+            await server.client_socket(leaving_client)
+
+            gateway.start_text("Still dictating.", 0.0)
+            await gateway.pending
+            self.page.keyboard.type.assert_awaited_once_with("Still dictating.")
+            router.assert_not_awaited()
+
+            await server.client_socket(remaining_client)
+            gateway.start_text("Open settings.", 0.0)
+            await gateway.pending
+
+        self.page.keyboard.type.assert_awaited_once_with("Still dictating.")
+        router.assert_awaited_once()
+        self.assertEqual(router.await_args.args[3], "Open settings.")
+
+    async def test_browser_dictation_ends_before_disconnect_cleanup(self) -> None:
+        """A reconnect during browser cleanup could still inherit dictation mode."""
+        gateway = self.gateway
+        router = AsyncMock(return_value={"action": "ignore"})
+
+        async def reconnect_during_cleanup() -> bool:
+            gateway.start_text("Open settings.", 0.0)
+            await gateway.pending
+            return False
+
+        with (
+            patch.object(server, "DESKTOP", False),
+            patch.object(server, "route_request", router),
+        ):
+            gateway.start_text("Start dictation.", 0.0)
+            await gateway.pending
+            with patch.object(
+                gateway.executor, "stop_loading", side_effect=reconnect_during_cleanup
+            ):
+                await self.send({"type": "hello"})
+
+        self.page.keyboard.type.assert_not_awaited()
+        router.assert_awaited_once()
+
     async def test_latency_summary_preserves_sample_order(self) -> None:
         self.assertIsNone(self.gateway.summary()["route_ms"])
         for value in (15, 2, 8):
