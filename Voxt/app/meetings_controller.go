@@ -185,11 +185,13 @@ func (a *app) meetingsPageModel(now time.Time) meetingsViewState {
 		Read: a.mv.read, Loading: a.mv.loading, Error: a.mv.err, Query: a.mvUI.query,
 		Page: a.mvUI.page, HasMore: a.mv.hasMore, Active: a.meetingActive(), SettingsAvailable: true,
 		MeetingCount: len(a.mv.list), Items: a.mv.listItems, Detail: a.mv.detailView,
+		NextContext: a.prefs.Features.Meeting.NextContext,
 	}
 	return state
 }
 
 func (a *app) closeMeetingDetail() {
+	a.flushMeetingContext()
 	a.stopMeetingPlayback()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.mv.detail, a.mv.detailView = nil, nil
