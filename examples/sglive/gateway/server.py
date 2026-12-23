@@ -1154,31 +1154,39 @@ class Gateway:
             await self.broadcast(
                 {"type": "dictation", "on": True, "typing": bool(text)}
             )
-        if text:
+        try:
+            if not text:
+                return True
+            elif not entering:
+                await self.begin_task(text, since, vision=False)
+            else:
+                pass
             # The few editing words that stay commands inside the mode; everything else is text.
             phrase = text.strip().rstrip("。.!！ ")
+            editing_key: str | None
             if ENGLISH_UNDO.match(phrase):
-                key = shortcut_key("z")
+                editing_key = shortcut_key("z")
             elif ENGLISH_SELECT_ALL.match(phrase):
-                key = shortcut_key("a")
+                editing_key = shortcut_key("a")
             elif ENGLISH_NEWLINE.match(phrase):
-                key = "Enter"
+                editing_key = "Enter"
             else:
-                key = KEYS.get(phrase)
-            if not entering:
-                await self.begin_task(text, since, vision=False)
+                editing_key = KEYS.get(phrase)
             self.memory.record(EventKind.DICTATION, text)
             await self.fast(
                 (
-                    {"action": "press_key", "key": key}
-                    if key
+                    {"action": "press_key", "key": editing_key}
+                    if editing_key
                     else {"action": "type_text", "text": text}
                 ),
                 0.0,
             )
-        if leaving:
-            self.dictating = False
-            await self.broadcast({"type": "dictation", "on": False})
+        finally:
+            if leaving and self.dictating:
+                self.dictating = False
+                await self.broadcast({"type": "dictation", "on": False})
+            else:
+                pass
         return True
 
     async def fast(self, action: dict, route_ms: float) -> None:

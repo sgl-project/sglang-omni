@@ -542,6 +542,32 @@ def test_english_dictation_types_what_comes_between_the_two_phrases(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("utterance", "expected_modes"),
+    [
+        ("Meet at noon. Stop dictation.", [True, False]),
+        ("Press the button to stop dictation.", [True]),
+    ],
+)
+def test_dictation_stop_after_failed_input(
+    utterance: str, expected_modes: list[bool]
+) -> None:
+    """A closed page used to keep dictation on even after an explicit stop."""
+
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await ask(gateway, "Start dictation.")
+            await page.close()
+            await ask(gateway, utterance)
+
+            assert client.of("action")[-1]["status"] == "failed"
+            assert client.of("error")[-1]["terminal"]
+            assert gateway.dictating is expected_modes[-1]
+            assert [event["on"] for event in client.of("dictation")] == expected_modes
+
+    asyncio.run(run())
+
+
 def test_quoted_chinese_stop_command_keeps_dictation_active() -> None:
     """Quoting the stop command used to cut off the typed sentence and end dictation."""
 
