@@ -257,7 +257,9 @@ def test_off_only_prefills(monkeypatch: pytest.MonkeyPatch) -> None:
     assert asyncio.run(run.answer()) == "ok"
     assert [body["max_tokens"] for body in run.bodies] == [300, 1, 300]
     assert "drafted" not in run.actions[0]
-    assert run.events("done") == [{"type": "done", "answer": "ok"}]
+    assert run.events("done") == [
+        {"type": "done", "status": "completed", "answer": "ok"}
+    ]
 
 
 def test_draft_without_prefill_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

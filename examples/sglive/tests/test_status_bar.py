@@ -29,6 +29,8 @@ from gateway.bar import (
     Phase,
     appkit_display_point,
     cursor_panel_geometry,
+    panel_anchor,
+    panel_origin,
     read_views,
     wave_heights,
 )
@@ -91,7 +93,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
     [
         ([LOOK], Phase.WORKING, "Looking at the screen…"),
         # Coordinates mean nothing to the person watching, the control's name does.
-        ([LOOK, CLICK], Phase.WORKING, "Step 3 · click Send"),
+        ([LOOK, CLICK], Phase.WORKING, "Step 3 · ✓ click Send"),
         (
             [LOOK, CLICK, {"type": "done", "answer": "Mail sent."}],
             Phase.IDLE,
@@ -109,7 +111,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                 },
             ],
             Phase.IDLE,
-            "✓ press_key Enter",
+            "✓ press Enter",
         ),
         (
             [
@@ -120,7 +122,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                 },
             ],
             Phase.CONFIRMING,
-            'Say "confirm" or "cancel": click Send',
+            'click Send · Say "confirm" or "cancel"',
         ),
         (
             [
@@ -133,7 +135,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
         ),
         (
             [LOOK, CLICK, {"type": "stopped", "reason": "voice"}],
-            Phase.IDLE,
+            Phase.STOPPED,
             "■ Stopped (voice)",
         ),
         # Esc pressed for some other reason reaches the gateway as a stop too, with nothing to stop.
@@ -160,7 +162,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
         (
             [LOOK, {"type": "error", "message": "ReadTimeout"}, CLICK],
             Phase.WORKING,
-            "Step 3 · click Send",
+            "Step 3 · ✓ click Send",
         ),
         # A request that follows a screen task which did end in an error is not a step of that task.
         (
@@ -175,13 +177,13 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                 },
             ],
             Phase.IDLE,
-            "✓ press_key Enter",
+            "✓ press Enter",
         ),
         # Words the router ignores while a screen task runs do not stop it, so the bar keeps showing the task.
         (
             [LOOK, CLICK, {"type": "ignored", "text": "嗯"}],
             Phase.WORKING,
-            "Step 3 · click Send",
+            "Step 3 · ✓ click Send",
         ),
         (
             [{"type": "dictation", "on": True}],
@@ -198,7 +200,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
                 },
             ],
             Phase.DICTATING,
-            "✓ type_text 三点开会",
+            "✓ type 三点开会",
         ),
         (
             [{"type": "dictation", "on": True}, {"type": "dictation", "on": False}],
@@ -212,6 +214,129 @@ def test_the_status_line_follows_the_agent(
 ) -> None:
     view = last_view(events)
     assert (view.phase, view.status) == (phase, status)
+
+
+def test_current_action_starts_then_reports_an_actual_outcome() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "phase", "phase": "routing"})
+    assert bar.view().status == "Understanding your request…"
+    bar.apply(LOOK)
+    upcoming = {
+        **CLICK,
+        "type": "action_started",
+        "action_id": 1,
+    }
+    preview = bar.apply(upcoming)
+    assert preview.status == "Preparing to click Send"
+    failed = bar.apply(
+        {**upcoming, "type": "action", "status": "failed", "message": "Focus changed"}
+    )
+    assert failed.status == "Failed to click Send · Focus changed"
+    assert failed.phase is Phase.WORKING
+    no_effect = bar.apply(
+        {
+            "type": "action_feedback",
+            "status": "no_effect",
+            "message": "Screen unchanged",
+        }
+    )
+    assert no_effect.status == "No visible change · Screen unchanged"
+    result = bar.apply(
+        {"type": "done", "status": "stuck", "answer": "No visible change"}
+    )
+    assert result.status == "Task stuck · No visible change"
+    assert result.phase is Phase.FAILED
+
+
+def test_fast_task_completion_keeps_the_action_description() -> None:
+    bar = Bar()
+    bar.apply({"type": "task", "text": "open TextEdit", "route": "open_app"})
+    action = {"action": "open_app", "name": "TextEdit"}
+    assert (
+        bar.apply({"type": "action_started", "action": action}).status
+        == "Preparing to open TextEdit"
+    )
+    assert (
+        bar.apply({"type": "action", "action": action, "status": "succeeded"}).status
+        == "✓ open TextEdit"
+    )
+    assert (
+        bar.apply({"type": "done", "status": "completed", "answer": ""}).status
+        == "✓ open TextEdit"
+    )
+
+
+def test_panel_is_interactive_until_the_model_locks_pointer_input() -> None:
+    bar = Bar()
+    assert not bar.view().interactive
+    assert bar.apply({"type": "session_state", "connected": True}).interactive
+    assert bar.apply({"type": "speech_started"}).interactive
+    assert bar.apply({"type": "phase", "phase": "routing"}).interactive
+    bar.apply({"type": "speech_stopped"})
+    assert bar.apply(LOOK).interactive
+    assert bar.apply({"type": "confirm_request", "action": CLICK["action"]}).interactive
+    locked = bar.apply({"type": "pointer_lock", "id": 3})
+    assert locked.pointer_ack_id == 3 and not locked.interactive
+    assert not bar.apply(CLICK).interactive
+    paused = bar.apply({"type": "stopped", "reason": "key"})
+    assert not paused.interactive and paused.phase is Phase.STOPPED
+    assert not bar.apply({"type": "pointer_unlock", "id": 2}).interactive
+    assert bar.apply({"type": "pointer_unlock", "id": 3}).interactive
+
+
+def test_bar_read_views_does_not_drop_repeated_pointer_lock_acknowledgements() -> None:
+    events = [
+        {"type": "session_state", "connected": True},
+        {"type": "pointer_lock", "id": 5},
+        {"type": "pointer_lock", "id": 5},
+        {"type": "pointer_lock", "id": 6},
+        {"type": "pointer_unlock", "id": 5},
+        {"type": "pointer_unlock", "id": 6},
+    ]
+    stream = io.BytesIO("".join(json.dumps(event) + "\n" for event in events).encode())
+    views: queue.Queue[BarView | None] = queue.Queue()
+    read_views(stream, views)
+    output = [views.get_nowait() for _ in range(views.qsize())]
+    acknowledgements = [
+        view for view in output if view and view.pointer_ack_id is not None
+    ]
+    assert [view.pointer_ack_id for view in acknowledgements] == [5, 5, 6]
+    assert all(not view.interactive for view in acknowledgements)
+    assert output[-2].interactive and output[-2].pointer_lock_id is None
+    assert output[-1] is None
+
+
+def test_microphone_status_changes_only_with_session_and_mic_events() -> None:
+    bar = Bar(chinese=True)
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "mic_state", "active": False, "pending": True})
+    assert bar.view().mic_pending and not bar.view().mic_active
+    bar.apply({"type": "speech_started"})
+    assert not bar.view().mic_active
+    granted = bar.apply({"type": "mic_state", "active": True})
+    assert granted.mic_active and not granted.mic_pending
+    refused = bar.apply(
+        {"type": "mic_state", "active": False, "message": "麦克风授权失败"}
+    )
+    assert refused.mic_message == "麦克风授权失败" and not refused.mic_active
+    seen = bar.apply({"type": "action_started", "action": CLICK["action"]})
+    assert seen.status == "准备 点击 Send"
+    ended = bar.apply({"type": "session_state", "connected": False})
+    assert not ended.connected and not ended.mic_active and not ended.mic_pending
+    assert ended.mic_message == "" and not ended.interactive
+    assert not bar.apply({"type": "mic_state", "active": True}).mic_active
+
+
+def test_dragged_panel_position_survives_changes_in_display_size_and_origin() -> None:
+    source = (0, 0, 1440, 900)
+    target = (-1920, -180, 1920, 1080)
+    size = (560, 112)
+    anchor = panel_anchor((440, 394), size, source)
+    assert anchor == (0.5, 0.5)
+    assert panel_origin(anchor, size, source) == (440, 394)
+    assert panel_origin(anchor, size, target) == (-1240, 304)
+    assert panel_anchor((-9999, 9999), size, target) == (0, 1)
 
 
 def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
@@ -507,6 +632,19 @@ def test_the_end_of_speech_is_announced() -> None:
         return [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
 
     assert asyncio.run(run()) == ["speech_started", "speech_stopped"]
+
+
+def test_noise_during_confirmation_does_not_erase_prompt() -> None:
+    bar = Bar(chinese=True)
+    prompt = bar.apply({"type": "confirm_request", "action": CLICK["action"]})
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
+    assert (
+        bar.apply({"type": "ignored", "text": "", "reason": "no_speech"}).status
+        == prompt.status
+    )
+    assert bar.view().phase is Phase.CONFIRMING
 
 
 def test_agent_pointer_is_seeded_once_and_kept_through_task_states() -> None:
