@@ -73,17 +73,25 @@ func newAuthServer(t *testing.T) *authServer {
 		if r.URL.Path != "/oauth/token" {
 			t.Errorf("request to %s", r.URL.Path)
 		}
-		a.mu.Lock()
-		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-			var m map[string]string
-			_ = json.NewDecoder(r.Body).Decode(&m)
+	a.mu.Lock()
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		var m map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		a.json = append(a.json, m)
+	} else {
+		_ = r.ParseForm()
+		if r.PostForm.Get("grant_type") == "refresh_token" {
+			m := map[string]string{}
+			for k := range r.PostForm {
+				m[k] = r.PostForm.Get(k)
+			}
 			a.json = append(a.json, m)
 		} else {
-			_ = r.ParseForm()
 			a.forms = append(a.forms, r.PostForm)
 		}
-		reply := a.reply
-		a.mu.Unlock()
+	}
+	reply := a.reply
+	a.mu.Unlock()
 		reply(w, r)
 	}))
 	t.Cleanup(a.Close)
@@ -176,14 +184,21 @@ func TestLogin(t *testing.T) {
 	var seen url.Values
 	email, err := loginVia(t, s, func(q url.Values) {
 		seen = q
-		if code, body := callbackGet(t, q, "code=the-code&state="+q.Get("state")); code != 200 || !strings.Contains(body, "ok-page") {
+		if code, body := callbackGet(t, q, "code=the-code&state="+q.Get("state")+"&client_id=oaiapp_test_1"); code != 200 || !strings.Contains(body, "ok-page") {
 			t.Errorf("callback %d %q", code, body)
 		}
 	})
 	if err != nil || email != "me@example.com" {
 		t.Fatalf("Login %q %v", email, err)
 	}
-	for k, want := range map[string]string{"client_id": ClientID, "response_type": "code", "scope": "openid profile email offline_access", "code_challenge_method": "S256", "originator": "codex_cli_rs", "id_token_add_organizations": "true", "codex_cli_simplified_flow": "true"} {
+	for k, want := range map[string]string{
+		"client_id":             DynamicAgentClientID,
+		"response_type":         "code",
+		"scope":                 SIWCScope,
+		"resource":              SIWCResource,
+		"code_challenge_method": "S256",
+		"agent_name_hint":       "Voxt",
+	} {
 		if seen.Get(k) != want {
 			t.Errorf("authorize %s = %q, want %q", k, seen.Get(k), want)
 		}
@@ -196,7 +211,7 @@ func TestLogin(t *testing.T) {
 	}
 	f := a.forms[0]
 	sum := sha256.Sum256([]byte(f.Get("code_verifier")))
-	if f.Get("grant_type") != "authorization_code" || f.Get("code") != "the-code" || f.Get("client_id") != ClientID || f.Get("redirect_uri") != seen.Get("redirect_uri") ||
+	if f.Get("grant_type") != "authorization_code" || f.Get("code") != "the-code" || f.Get("client_id") != "oaiapp_test_1" || f.Get("resource") != SIWCResource || f.Get("redirect_uri") != seen.Get("redirect_uri") ||
 		base64.RawURLEncoding.EncodeToString(sum[:]) != seen.Get("code_challenge") {
 		t.Errorf("token form %v, challenge %q", f, seen.Get("code_challenge"))
 	}
@@ -233,7 +248,7 @@ func TestLoginChecksState(t *testing.T) {
 		if forms, _ := a.calls(); forms != 0 {
 			t.Errorf("a code with a bad state was exchanged")
 		}
-		callbackGet(t, q, "code=real&state="+q.Get("state"))
+		callbackGet(t, q, "code=real&state="+q.Get("state")+"&client_id=oaiapp_test_1")
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -256,7 +271,7 @@ func TestLoginStateOnlyOnce(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				callbackGet(t, q, "code=c&state="+q.Get("state"))
+				callbackGet(t, q, "code=c&state="+q.Get("state")+"&client_id=oaiapp_test_1")
 			}()
 		}
 		wg.Wait()
@@ -389,11 +404,11 @@ func TestNoSecretInErrors(t *testing.T) {
 			a := newAuthServer(t)
 			a.reply = tc.reply
 			s := session(t, a, &memStore{})
-			_, loginErr := loginVia(t, s, func(q url.Values) { callbackGet(t, q, "code=the-code&state="+q.Get("state")) })
+			_, loginErr := loginVia(t, s, func(q url.Values) { callbackGet(t, q, "code=the-code&state="+q.Get("state")+"&client_id=oaiapp_test_1") })
 			if loginErr == nil {
 				t.Fatal("no error")
 			}
-			st, _ := stored{Refresh: fakeRefresh}.encode()
+			st, _ := stored{Version: 2, Mode: ModeSIWC, Refresh: fakeRefresh, ClientID: "oaiapp_test_1", Resource: SIWCResource, TokenURL: a.URL + "/oauth/token"}.encode()
 			s = session(t, a, &memStore{v: st})
 			_, refreshErr := s.Token(context.Background(), "")
 			if refreshErr == nil {
@@ -411,7 +426,7 @@ func TestNoSecretInErrors(t *testing.T) {
 }
 
 func signedIn(t *testing.T, a *authServer, store *memStore, mut ...func(*Config)) *Session {
-	v, err := stored{Refresh: fakeRefresh, AccountID: "acct-1", Email: "me@example.com"}.encode()
+	v, err := stored{Version: 2, Mode: ModeSIWC, Refresh: fakeRefresh, AccountID: "acct-1", Email: "me@example.com", ClientID: "oaiapp_test_1", Resource: SIWCResource, TokenURL: a.URL + "/oauth/token"}.encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +459,7 @@ func TestConcurrentRefreshIsOne(t *testing.T) {
 	if _, n := a.calls(); n != 1 {
 		t.Errorf("%d refreshes", n)
 	}
-	if m := a.json[0]; m["grant_type"] != "refresh_token" || m["refresh_token"] != fakeRefresh || m["client_id"] != ClientID {
+	if m := a.json[0]; m["grant_type"] != "refresh_token" || m["refresh_token"] != fakeRefresh || m["client_id"] != "oaiapp_test_1" || m["resource"] != SIWCResource {
 		t.Errorf("refresh body %v", m)
 	}
 	if st, _ := decode(store.value()); st.Refresh != fakeRefresh2 {
@@ -673,14 +688,10 @@ func TestLoadDamagedItem(t *testing.T) {
 	}
 }
 
-// The real service's addresses and the borrowed client, which the fakes
-// above replace.
+// The real service's official SIWC addresses, which the fakes above replace.
 func TestOpenAIAddresses(t *testing.T) {
-	if OpenAI.Authorize != "https://auth.openai.com/oauth/authorize" || OpenAI.Token != "https://auth.openai.com/oauth/token" {
+	if OpenAI.Authorize != "https://auth.openai.com/api/accounts/authorize" || OpenAI.Token != "https://auth.openai.com/api/accounts/oauth/token" {
 		t.Errorf("endpoints %+v", OpenAI)
-	}
-	if ClientID != "app_EMoamEEZ73f0CkXaXp7hrann" {
-		t.Errorf("client %q", ClientID)
 	}
 	if len(callbackPorts) != 2 || callbackPorts[0] != 1455 || callbackPorts[1] != 1457 {
 		t.Errorf("ports %v", callbackPorts)

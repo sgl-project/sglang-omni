@@ -451,6 +451,7 @@ struct DiagnosticsBundleTests {
         #expect(names == [
             "report.txt",
             "config.json",
+            "events.json",
             "eval_samples.json",
             "audio/raw.wav",
             "audio/cleaned.wav",
@@ -814,5 +815,123 @@ struct DiagnosticsBundleTests {
         #expect(reportText.contains("wetMix=0.19"))
         #expect(reportText.contains("audio/raw.m4a"))
         #expect(reportText.contains("audio/cleaned.m4a"))
+    }
+
+    @Test func exportSingleEntryBundleDoesNotSpliceUnrelatedKeyboardTextIntoFailedTake() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-failed-take-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let base = Date(timeIntervalSince1970: 1_765_001_000)
+        let failedEntry = HistoryEntry(
+            id: UUID(),
+            date: base,
+            feature: .transcribe,
+            speech: "",
+            result: "",
+            warning: "没有听到语音。",
+            seconds: 23.9
+        )
+        let unrelatedKB: [DictationChannel.KeyboardDiagnosticEntry] = [
+            .init(timestamp: base.addingTimeInterval(-20), event: "kb.webkit.timing", detail: "path=realtime wsMs=483 turns=1 headStart=miss stopToAudioMs=21 wavKB=0 asrMs=322 llmMs=7399 llmStatus=ok llmModel=gpt-6-luna totalStopMs=7744"),
+            .init(timestamp: base.addingTimeInterval(-19), event: "kb.webkit.text", detail: "raw=unrelated keyboard dictation | out=Unrelated keyboard dictation."),
+        ]
+
+        let log = DiagnosticsLog(maxEvents: 10, audioComparisonDir: root.appendingPathComponent("audio-cache"))
+        let zipURL = try log.exportSingleEntryBundle(
+            entry: failedEntry,
+            audioWAVURL: nil,
+            appVersion: "1.0.0 (109)",
+            osVersion: "iOS 27.3",
+            speechSummary: "Soniox",
+            llmSummary: "codex",
+            keyboardEvents: unrelatedKB,
+            snapshot: DiagnosticsConfigSnapshot(speechEngine: "remote", llmPreset: "codex", mainLanguage: "zh"),
+            anonymize: false,
+            now: base.addingTimeInterval(5),
+            to: root.appendingPathComponent("out")
+        )
+        let entries = try parseStoredZip(Data(contentsOf: zipURL))
+        let evalData = try #require(entries.first(where: { $0.name == "eval_samples.json" })?.data)
+        let bundle = try JSONDecoder().decode(DiagnosticsEvalBundle.self, from: evalData)
+        let sample = try #require(bundle.samples.first)
+        #expect(sample.rawASR.isEmpty)
+        #expect(sample.timing == nil)
+        #expect(sample.warning == "没有听到语音。")
+    }
+
+    @Test func debugBundleExportsSystemEventsCrashesAndConnectorSummary() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-rich-diag-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let crashDir = root.appendingPathComponent("crashes", isDirectory: true)
+        let recorder = VoxtCrashRecorder(directory: crashDir)
+        recorder.recordUncaughtException(
+            name: "NSInvalidArgumentException",
+            reason: "Simulated crash after Notion send",
+            stack: ["0 Voxt 0x1001 sendEntryToConnector", "1 UIKitCore 0x2002 layoutSubviews"]
+        )
+        let artifacts = recorder.collectArtifacts()
+        #expect(artifacts.contains(where: { $0.archivePath == "crashes/uncaught-exception.json" }))
+
+        let log = DiagnosticsLog(maxEvents: 50, audioComparisonDir: root.appendingPathComponent("audio"))
+        log.setConfig(DiagnosticsConfig(enabled: true))
+        let base = Date(timeIntervalSince1970: 1_765_002_000)
+        log.record(.connector, "mcp.send.start", fields: ["connector": "notion", "tool": "notion-create-pages"], timestamp: base)
+        log.record(.connector, "mcp.send.ok", durationMs: 412, fields: ["connector": "notion", "hasURL": "true"], timestamp: base.addingTimeInterval(0.4))
+
+        var snapshot = DiagnosticsConfigSnapshot(speechEngine: "remote", speechPreset: "soniox", llmPreset: "codex", mainLanguage: "zh")
+        snapshot.providers = [DiagnosticsProviderSummary(id: "soniox", providerID: "soniox", supportsSpeech: true, supportsLanguage: false, enabledModelCount: 3)]
+        snapshot.connectors = [DiagnosticsConnectorSummary(id: "notion", kind: "notion", connected: true, needsReconnect: false, defaultTool: "notion-create-pages", discoveredToolCount: 12, hasDestination: false)]
+
+        let sys = DiagnosticsSystemSnapshot(
+            deviceModel: "iPhone17,2",
+            osVersion: "iOS 27.3",
+            physicalMemoryGB: 8.0,
+            availableDiskGB: 64.5,
+            residentMemoryMB: 142.3,
+            thermalState: "nominal",
+            lowPowerMode: false,
+            previousUncleanExit: true,
+            historyCount: 42,
+            unsentTakeCount: 3
+        )
+
+        let zipURL = try log.exportBundle(
+            appVersion: "1.0.0",
+            build: "113",
+            speechSummary: "Soniox",
+            llmSummary: "codex",
+            timeRange: .last5Minutes,
+            snapshot: snapshot,
+            systemSnapshot: sys,
+            crashArtifacts: artifacts,
+            now: base.addingTimeInterval(3600), // intentionally outside 5m window to verify fallback breadcrumbs!
+            to: root.appendingPathComponent("out")
+        )
+
+        let entries = try parseStoredZip(Data(contentsOf: zipURL))
+        let names = Set(entries.map(\.name))
+        #expect(names.contains("report.txt"))
+        #expect(names.contains("config.json"))
+        #expect(names.contains("system.json"))
+        #expect(names.contains("events.json"))
+        #expect(names.contains("crashes/uncaught-exception.json"))
+
+        let reportText = String(decoding: try #require(entries.first(where: { $0.name == "report.txt" })?.data), as: UTF8.self)
+        #expect(reportText.contains("--- System ---"))
+        #expect(reportText.contains("previousUncleanExit=true"))
+        #expect(reportText.contains("--- Crash Diagnostics (1) ---"))
+        #expect(reportText.contains("NSInvalidArgumentException"))
+        #expect(reportText.contains("mcp.send.ok"))
+
+        let eventsData = try #require(entries.first(where: { $0.name == "events.json" })?.data)
+        let eventsText = String(decoding: eventsData, as: UTF8.self)
+        #expect(eventsText.contains("mcp.send.start"))
+        #expect(eventsText.contains("mcp.send.ok"))
+
+        let configText = String(decoding: try #require(entries.first(where: { $0.name == "config.json" })?.data), as: UTF8.self)
+        #expect(configText.contains("notion-create-pages"))
     }
 }

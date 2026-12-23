@@ -74,12 +74,13 @@ struct HistoryExportSheet: View {
 
                 if effectiveOptions.includesAnyText {
                     Section {
-                        Picker(L("File format"), selection: $options.format) {
-                            ForEach(HistoryExportFormat.allCases) { format in
-                                Text(format.shortLabel).tag(format)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                        VoxtSegmentedControl(
+                            options: HistoryExportFormat.allCases.map {
+                                VoxtSegmentOption($0, title: $0.shortLabel)
+                            },
+                            selection: $options.format,
+                            style: .pill
+                        )
                     } header: {
                         VoxtSectionHeader(L("File format"))
                             .textCase(nil)
@@ -87,6 +88,7 @@ struct HistoryExportSheet: View {
                         Text(formatDescription(options.format))
                             .voxtText(.footnote)
                             .foregroundStyle(theme.colors.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
@@ -185,7 +187,7 @@ struct HistoryExportSheet: View {
             exportError = nil
         } catch {
             bundle = nil
-            exportError = error.localizedDescription
+            exportError = VoxtErrorDisplay.message(for: error)
         }
     }
 }

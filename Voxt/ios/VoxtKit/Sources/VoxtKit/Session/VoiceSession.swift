@@ -3,6 +3,7 @@ import Foundation
 import KotoSessionKit
 import VoxtBridge
 #if os(iOS)
+import AVFoundation
 import UIKit
 #endif
 
@@ -142,7 +143,7 @@ public struct SessionEnvironment: Sendable {
     /// `HistoryEntry.audioID` so users can replay or re-transcribe them with another model.
     public var archiveDeliveredAudio: Bool = false
     /// How often a recording is appended to its take: at most this much is lost when the app is killed.
-    public var flushInterval: Duration = .seconds(2)
+    public var flushInterval: Duration = .milliseconds(500)
     /// Streams audio to the ASR engine while speaking when the engine supports live streaming.
     public var enableLiveStreaming: Bool = true
     /// How often live PCM chunks are forwarded to the active streaming ASR session.
@@ -161,6 +162,55 @@ public struct SessionEnvironment: Sendable {
     /// alarm) pauses the active recording cleanly via `KotoSessionContinuity` instead of
     /// prematurely ending the session so the user can resume without losing captured audio.
     public var pauseOnInterruption: Bool = false
+    /// When true (Main App sessions), enables live speaker diarization (e.g. Soniox
+    /// `enable_speaker_diarization`) and post-recording MOSS-TD chunked refinement.
+    public var enableSpeakerDiarization: Bool = false
+    /// Acoustic capture profile passed to `AudioRecorder.start(profile:...)`.
+    /// Keyboard keeps `.closeFieldDictation`; Main App uses `.ambientMeeting`.
+    public var captureProfile: AudioCaptureProfile = .closeFieldDictation
+    /// When true (Main App sessions), resolves `settings.resolvedSpeechForLongSession()`
+    /// so users can optionally route long recordings to a dedicated speech provider.
+    public var useLongSessionSpeechOverride: Bool = false
+    /// Observes `AVAudioSession.interruptionNotification` `.ended` events so interruption-paused
+    /// sessions resume cleanly once Siri or another transient system audio owner lets go.
+    public var observeInterruptionEnded: ((@escaping @Sendable (_ shouldResume: Bool) -> Void) -> (() -> Void))? = SessionEnvironment.defaultObserveInterruptionEnded
+    /// Brief settle delay before re-activating `AVAudioSession` after `.ended`.
+    public var interruptionResumeSettleDelay: Duration = .milliseconds(180)
+    /// Bounded recovery probes used ONLY inside the short startup window after an `AudioRecordingIntent`
+    /// launch, because Siri dismissal sometimes omits `.ended` or `.shouldResume`.
+    public var audioIntentStartupProbeDelays: [Duration] = [.milliseconds(450), .milliseconds(1200), .milliseconds(2400)]
+
+    public static var defaultObserveInterruptionEnded: ((@escaping @Sendable (_ shouldResume: Bool) -> Void) -> (() -> Void))? {
+        #if os(iOS)
+        return { callback in
+            let center = NotificationCenter.default
+            let session = AVAudioSession.sharedInstance()
+            let token = center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { note in
+                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw),
+                      type == .ended else {
+                    return
+                }
+                let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume)
+                callback(shouldResume)
+            }
+            let lock = NSLock()
+            nonisolated(unsafe) var storedToken: NSObjectProtocol? = token
+            return {
+                lock.lock()
+                let current = storedToken
+                storedToken = nil
+                lock.unlock()
+                if let current {
+                    center.removeObserver(current)
+                }
+            }
+        }
+        #else
+        return nil
+        #endif
+    }
 
     public static var defaultBeginBackgroundTask: (@MainActor @Sendable (String, @escaping @Sendable () -> Void) -> (() -> Void))? {
         #if os(iOS)
@@ -205,20 +255,34 @@ public struct SessionEnvironment: Sendable {
 
     /// The engine the settings choose: Apple's on the device, or the
     /// remote service with its key.
-    public static func speechEngine(core: CoreService, scratch: URL) -> @Sendable (AppSettings, KeyStore) -> SpeechEngine {
+    public static func speechEngine(
+        core: CoreService,
+        scratch: URL,
+        isBackground: @escaping @Sendable () -> Bool = { VoxtProcessLifecycle.shared.isBackground },
+        availableMemoryMB: @escaping @Sendable () -> Double? = { Qwen3ASRANEMemory.availableMemoryMB() }
+    ) -> @Sendable (AppSettings, KeyStore) -> SpeechEngine {
         { settings, keys in
+            func makeANEEngine() -> SpeechEngine {
+                let bg = isBackground()
+                let avail = availableMemoryMB()
+                DiagnosticsLog.shared.record(.asr, "asr.ane.engine_selected", fields: [
+                    "bg": bg ? "true" : "false",
+                    "availMB": avail.map { String(format: "%.0f", $0) } ?? "nil",
+                ])
+                Self.attachANEChunkCleaner(core: core)
+                return Qwen3ASRANESpeechEngine.shared
+            }
+
             switch settings.speech.engine {
             case .onDevice:
                 switch settings.speech.effectiveLocalModel {
                 case .appleSpeech:
                     return AppleSpeechEngine(requireOffline: settings.speech.requireOffline, scratch: scratch)
                 case .qwen3ASR17BANE:
-                    Self.attachANEChunkCleaner(core: core)
-                    return Qwen3ASRANESpeechEngine.shared
+                    return makeANEEngine()
                 }
             case .localANE:
-                Self.attachANEChunkCleaner(core: core)
-                return Qwen3ASRANESpeechEngine.shared
+                return makeANEEngine()
             case .remote:
                 let canonicalPreset = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
                 return RemoteSpeechEngine(core: core, preset: canonicalPreset, endpoint: settings.speech.endpoint,
@@ -288,6 +352,12 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var pausedByInterruption = false
     @Published public private(set) var activeInputDevice: String?
     @Published public private(set) var liveTranscript = ""
+    @Published public private(set) var liveSegments: [KotoSpeakerSegment] = []
+    @Published public private(set) var liveNotes: [KotoSessionNote] = []
+    @Published public private(set) var meetingSummary: KotoMeetingSummary?
+    @Published public private(set) var isGeneratingSummary = false
+    @Published public private(set) var summaryError = ""
+    @Published public private(set) var latestCompletedDurationSeconds: Double = 0
     @Published public private(set) var speech = ""
     @Published public private(set) var result = ""
     @Published public private(set) var title = ""
@@ -350,6 +420,146 @@ public final class VoiceSession: ObservableObject {
     private var pausedDuration: TimeInterval = 0
     /// Live transcript text accumulated from earlier segments prior to pause/resume.
     private var pausedLiveTranscriptPrefix = ""
+    /// Settled diarized segments accumulated prior to the current pause/resume epoch.
+    private var pausedDiarizedSegments: [KotoSpeakerSegment] = []
+    /// Timeline offset (ms) applied to incoming segments in the current live-stream epoch.
+    private var currentSegmentOffsetMs: Int64 = 0
+    /// Monotonically increasing epoch counter so segment IDs never collide across pause/resume.
+    private var streamSegmentEpoch: Int = 0
+    /// Background streaming summary task (runs after `.done` so UI unlocks in <200ms).
+    private var summaryStreamTask: Task<Void, Never>?
+    /// Dedicated background task protecting an active streaming summary across screen lock.
+    private var endSummaryBackgroundTask: (() -> Void)?
+    /// Provenance tag for the current diarized segments (`"soniox"`, `"moss-td"`, etc.).
+    private var latestDiarizeProvider: String?
+    /// History entry ID persisted for the current completed result (updated on on-demand summary).
+    private var lastSavedEntryID: UUID?
+    /// Active first-class summary artifact ID linked to the current completed result.
+    private var activeArtifactID: UUID?
+    /// Short window after an `AudioRecordingIntent` launch during which transient Siri handoff
+    /// interruptions should auto-resume even if iOS omits `.ended` or `.shouldResume`.
+    private var audioIntentStartupDeadline: Date?
+    private var interruptionEndedStopper: (() -> Void)?
+    private var interruptionResumeTask: Task<Void, Never>?
+    private var interruptionRecoveryProbeTask: Task<Void, Never>?
+
+    /// Marks the short startup grace window right after Siri / Shortcuts launches recording via
+    /// `AudioRecordingIntent`, so Siri's audio dismissal never strands the session in `.paused`.
+    public func markAudioIntentStartupWindow(duration: TimeInterval = 8.0) {
+        audioIntentStartupDeadline = Date().addingTimeInterval(max(0, duration))
+    }
+
+    private var isWithinAudioIntentStartupWindow: Bool {
+        guard let deadline = audioIntentStartupDeadline else { return false }
+        return Date() < deadline
+    }
+
+    private func clearInterruptionRecovery() {
+        interruptionResumeTask?.cancel()
+        interruptionResumeTask = nil
+        interruptionRecoveryProbeTask?.cancel()
+        interruptionRecoveryProbeTask = nil
+        if let stopper = interruptionEndedStopper {
+            interruptionEndedStopper = nil
+            stopper()
+        }
+    }
+
+    private func installInterruptionRecovery() {
+        clearInterruptionRecovery()
+        let withinStartup = isWithinAudioIntentStartupWindow
+        interruptionEndedStopper = env.observeInterruptionEnded? { [weak self] shouldResume in
+            Task { @MainActor [weak self] in
+                self?.handleInterruptionEnded(shouldResume: shouldResume)
+            }
+        }
+        guard withinStartup, !env.audioIntentStartupProbeDelays.isEmpty else { return }
+        let delays = env.audioIntentStartupProbeDelays
+        interruptionRecoveryProbeTask = Task { @MainActor [weak self] in
+            for delay in delays {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self else { return }
+                guard self.state == .paused, self.pausedByInterruption else { return }
+                await self.resume()
+                if self.state == .recording {
+                    return
+                }
+            }
+        }
+    }
+
+    private func handleInterruptionEnded(shouldResume: Bool) {
+        guard state == .paused, pausedByInterruption else { return }
+        guard shouldResume || isWithinAudioIntentStartupWindow else { return }
+        interruptionRecoveryProbeTask?.cancel()
+        interruptionRecoveryProbeTask = nil
+        interruptionResumeTask?.cancel()
+        let settleDelay = env.interruptionResumeSettleDelay
+        interruptionResumeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: settleDelay)
+            guard !Task.isCancelled, let self else { return }
+            guard self.state == .paused, self.pausedByInterruption else { return }
+            await self.resume()
+            if self.state == .paused && self.pausedByInterruption && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled, self.state == .paused, self.pausedByInterruption else { return }
+                await self.resume()
+            }
+        }
+    }
+
+    public var currentEntryID: UUID? { lastSavedEntryID }
+    public var currentArtifactID: UUID? { activeArtifactID }
+
+    private func effectiveSettingsSnapshot() -> AppSettings {
+        var snapshot = settings()
+        if env.useLongSessionSpeechOverride {
+            snapshot.speech = snapshot.resolvedSpeechForLongSession()
+        }
+        return snapshot
+    }
+
+    private func currentRecordingElapsedMs() -> Int64 {
+        let activeSec: TimeInterval
+        if state == .recording {
+            activeSec = pausedDuration + max(0, Date().timeIntervalSince(started))
+        } else {
+            activeSec = pausedDuration
+        }
+        return Int64(max(0, activeSec * 1000.0).rounded())
+    }
+
+    /// Drops a 1-tap timestamped bookmark during an active or paused recording to anchor the summary.
+    public func addSessionBookmark() {
+        guard state == .recording || state == .paused else { return }
+        let note = KotoSessionNote(
+            timestampMs: currentRecordingElapsedMs(),
+            kind: .bookmark,
+            text: "",
+            anchorSegmentID: liveSegments.last?.id
+        )
+        liveNotes.append(note)
+    }
+
+    /// Captures a timestamped typed note during an active or paused recording (injected as high-priority summary anchor).
+    public func addSessionNote(_ text: String) {
+        guard state == .recording || state == .paused else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let note = KotoSessionNote(
+            timestampMs: currentRecordingElapsedMs(),
+            kind: .note,
+            text: trimmed,
+            anchorSegmentID: liveSegments.last?.id
+        )
+        liveNotes.append(note)
+    }
+
+    public func applySentReceipt(_ receipt: KotoMCPSentReceipt) {
+        var updated = meetingSummary ?? KotoMeetingSummary()
+        updated.upsertReceipt(receipt)
+        meetingSummary = updated
+    }
 
     public var continuityPhase: KotoSessionContinuity.Phase {
         continuity.phase
@@ -392,7 +602,7 @@ public final class VoiceSession: ObservableObject {
                 starting = nil
             }
         }
-        reset(keepTurns: feature == .rewrite)
+        reset(keepTurns: feature == .rewrite, clearStartupWindow: false)
         state = .starting
         guard await env.microphoneAllowed() else {
             if starting == attempt {
@@ -403,7 +613,7 @@ public final class VoiceSession: ObservableObject {
         guard starting == attempt else { return }
         recorderOwner = attempt
         do {
-            try await env.recorder.start(onLevel: { [weak self] value in
+            try await env.recorder.start(profile: env.captureProfile, onLevel: { [weak self] value in
                 Task { @MainActor in
                     guard let self, self.state == .starting || self.state == .recording else { return }
                     self.level = value
@@ -447,9 +657,11 @@ public final class VoiceSession: ObservableObject {
             activeInputDevice = env.recorder.activeInputDeviceName
             continuity.beginSession()
             state = .recording
+            let startSnapshot = effectiveSettingsSnapshot()
             env.diagnostics.record(.session, "session.start", fields: [
                 "feature": feature.rawValue,
-                "speechEngine": settings().speech.engine.rawValue,
+                "speechEngine": startSnapshot.speech.engine.rawValue,
+                "captureProfile": env.captureProfile.rawValue,
             ])
             if let activeSpooler = spooler, takeWritten {
                 let interval = env.flushInterval
@@ -462,7 +674,7 @@ public final class VoiceSession: ObservableObject {
                     }
                 }
             }
-            startWarmupAndLiveStream(settings: settings())
+            startWarmupAndLiveStream(settings: startSnapshot)
             if stopRequested {
                 stopRequested = false
                 stop()
@@ -487,6 +699,10 @@ public final class VoiceSession: ObservableObject {
     /// and accumulated elapsed duration so the user can resume or finish cleanly.
     public func pause(byInterruption: Bool = false) {
         guard state == .recording else { return }
+        clearInterruptionRecovery()
+        if !byInterruption {
+            audioIntentStartupDeadline = nil
+        }
         recorderOwner = nil
         flushing?.cancel()
         flushing = nil
@@ -517,12 +733,24 @@ public final class VoiceSession: ObservableObject {
         if !currentTranscript.isEmpty {
             pausedLiveTranscriptPrefix = currentTranscript
         }
+        if !liveSegments.isEmpty {
+            let settled = liveSegments.map { s -> KotoSpeakerSegment in
+                var copy = s
+                copy.isFinal = true
+                return copy
+            }
+            pausedDiarizedSegments = KotoAdaptiveTimeline.coalesce(settled)
+            liveSegments = pausedDiarizedSegments
+        }
+        currentSegmentOffsetMs = Int64(max(0, pausedDuration * 1000.0).rounded())
+        streamSegmentEpoch += 1
         elapsedRecordedSeconds = pausedDuration
         pausedByInterruption = byInterruption
         level = 0
         startedAt = nil
         if byInterruption {
             continuity.handleInterruptionBegan(reason: "audio_interruption")
+            installInterruptionRecovery()
         }
         env.diagnostics.record(.session, "session.pause", fields: [
             "feature": feature.rawValue,
@@ -548,7 +776,7 @@ public final class VoiceSession: ObservableObject {
         }
         recorderOwner = attempt
         do {
-            try await env.recorder.start(onLevel: { [weak self] value in
+            try await env.recorder.start(profile: env.captureProfile, onLevel: { [weak self] value in
                 Task { @MainActor in
                     guard let self, self.state == .recording else { return }
                     self.level = value
@@ -574,6 +802,7 @@ public final class VoiceSession: ObservableObject {
             }
             let wasInterrupted = pausedByInterruption
             pausedByInterruption = false
+            clearInterruptionRecovery()
             startedAt = Date().addingTimeInterval(-pausedDuration)
             activeInputDevice = env.recorder.activeInputDeviceName
             spooler?.beginNextSegment()
@@ -598,9 +827,13 @@ public final class VoiceSession: ObservableObject {
                     }
                 }
             }
-            startWarmupAndLiveStream(settings: settings())
+            let resumeSnapshot = effectiveSettingsSnapshot()
+            startWarmupAndLiveStream(settings: resumeSnapshot)
             if !pausedLiveTranscriptPrefix.isEmpty && liveTranscript.isEmpty {
                 liveTranscript = pausedLiveTranscriptPrefix
+            }
+            if !pausedDiarizedSegments.isEmpty && liveSegments.isEmpty {
+                liveSegments = pausedDiarizedSegments
             }
             if stopRequested {
                 stopRequested = false
@@ -626,12 +859,19 @@ public final class VoiceSession: ObservableObject {
         guard state == .recording || state == .paused else { return }
         let wasPaused = (state == .paused)
         let hadPriorPausedSegments = !pausedSegments.isEmpty
+        let preservedPausedSegments = pausedDiarizedSegments
+        let preservedPausedPrefix = pausedLiveTranscriptPrefix
+        let finalLegOffsetMs = currentSegmentOffsetMs
+        let finalLegEpoch = streamSegmentEpoch
         recorderOwner = nil
+        let currentLegRecording: Recording
         let recording: Recording
         if wasPaused {
+            currentLegRecording = Recording(samples: [])
             recording = Recording(samples: pausedSegments)
         } else {
             let currentSeg = env.recorder.stop()
+            currentLegRecording = currentSeg
             if hadPriorPausedSegments {
                 var combined = pausedSegments
                 combined.append(contentsOf: currentSeg.samples)
@@ -643,8 +883,13 @@ public final class VoiceSession: ObservableObject {
         pausedSegments = []
         pausedDuration = 0
         pausedLiveTranscriptPrefix = ""
+        pausedDiarizedSegments = []
+        currentSegmentOffsetMs = 0
+        streamSegmentEpoch = 0
         elapsedRecordedSeconds = 0
         pausedByInterruption = false
+        audioIntentStartupDeadline = nil
+        clearInterruptionRecovery()
         continuity.endSession()
         flushing?.cancel()
         flushing = nil
@@ -655,8 +900,13 @@ public final class VoiceSession: ObservableObject {
         var activeLiveStream = liveStream
         let sentCount = streamSent
         var streamBroken = liveStreamFailed
-        if hadPriorPausedSegments || wasPaused {
-            // Live stream only saw the last resumed segment; transcribe the complete merged audio.
+        if wasPaused {
+            if let streamToDrop = activeLiveStream {
+                Task { await streamToDrop.cancel() }
+            }
+            activeLiveStream = nil
+        } else if hadPriorPausedSegments && preservedPausedSegments.isEmpty && preservedPausedPrefix.isEmpty {
+            // Prior paused audio had no streamed transcript; transcribe complete merged audio in batch.
             if let streamToDrop = activeLiveStream {
                 Task { await streamToDrop.cancel() }
             }
@@ -691,8 +941,9 @@ public final class VoiceSession: ObservableObject {
             state = .failed(.noSpeech)
             return
         }
-        let snapshot = settings()
+        let snapshot = effectiveSettingsSnapshot()
         latestRecordingSeconds = recording.duration
+        latestCompletedDurationSeconds = recording.duration
         let recordMs = Int(recording.duration * 1000)
         env.diagnostics.record(.session, "session.stop", durationMs: recordMs, fields: [
             "feature": feature.rawValue,
@@ -714,11 +965,16 @@ public final class VoiceSession: ObservableObject {
         let diagEnabled = diagnostics.currentConfig().enabled
         let engineRaw = snapshot.speech.engine.rawValue
         let samplesForStopWork = recording.samples
-        let flushJob = Task.detached(priority: .userInitiated) { () -> (noiseFloorDB: Double?, speechLevelDB: Double?) in
+        // Persist 100% of spoken audio to disk FIRST before any ASR/ANE/LLM work starts,
+        // so even an instant OOM kill inside speech recognition never loses a word.
+        let tailPersistJob = Task.detached(priority: .userInitiated) {
             activeSpooler?.flushTail(from: samplesForStopWork)
             if let activeTake, activeTakeWritten, (activeSpooler?.written ?? 0) > 0 {
                 try? takes?.mark(activeTake, .recording, feature: featureSnapshot, source: sourceSnapshot, turns: turnsSnapshot)
             }
+        }
+        let flushJob = Task.detached(priority: .userInitiated) { () -> (noiseFloorDB: Double?, speechLevelDB: Double?) in
+            await tailPersistJob.value
             let captureFields = DiagnosticsLog.analyzeRawAudio(samplesForStopWork)
             if diagEnabled {
                 var fields = captureFields
@@ -732,11 +988,15 @@ public final class VoiceSession: ObservableObject {
             )
         }
         tailFlushTask = flushJob
-        // Stop-time HeadStart: overlap ASR finalization with speculative LLM cleanup when we already have a partial.
+        // Stop-time HeadStart: overlap ASR finalization with speculative LLM cleanup when we already have a partial,
+        // unless KotoCore's adaptive policy disabled pre-polish for long (>60s) or multi-speaker sessions.
+        let detectedSpeakers = KotoAdaptiveTimeline.distinctSpeakerIDs(in: liveSegments).count
         if let activeSpeculative,
            feature == .transcribe,
            snapshot.transcribe.cleanup,
-           !stopPartial.isEmpty {
+           !stopPartial.isEmpty,
+           stopPartial.count <= 260,
+           !KotoAdaptiveTimeline.shouldDisableLivePrePolish(elapsedSeconds: recording.duration, speakerCount: detectedSpeakers) {
             env.diagnostics.record(.headstart, "headstart.stop_trigger", fields: ["partial": stopPartial])
             let req = Self.request(
                 feature: .transcribe,
@@ -747,35 +1007,56 @@ public final class VoiceSession: ObservableObject {
                 keys: env.keys
             )
             activeSpeculative.speculate(text: stopPartial, request: req)
+        } else {
+            activeSpeculative?.cancelAll()
         }
         recognize(
             recording,
             liveStream: streamBroken ? nil : activeLiveStream,
+            streamAudio: hadPriorPausedSegments ? currentLegRecording : nil,
             streamSent: sentCount,
+            pausedPrefixText: preservedPausedPrefix,
+            pausedDiarizedSegments: preservedPausedSegments,
+            finalLegOffsetMs: finalLegOffsetMs,
+            finalLegEpoch: finalLegEpoch,
+            wasPausedAtStop: wasPaused,
             speculative: activeSpeculative,
             settingsSnapshot: snapshot,
-            stopWork: flushJob
+            stopWork: flushJob,
+            tailPersist: tailPersistJob
         )
     }
 
     private func recognize(
         _ recording: Recording,
         liveStream: (any StreamingSpeechSession)? = nil,
+        streamAudio: Recording? = nil,
         streamSent: Int = 0,
+        pausedPrefixText: String = "",
+        pausedDiarizedSegments: [KotoSpeakerSegment] = [],
+        finalLegOffsetMs: Int64 = 0,
+        finalLegEpoch: Int = 0,
+        wasPausedAtStop: Bool = false,
         speculative: SpeculativeCleaner? = nil,
         settingsSnapshot: AppSettings? = nil,
-        stopWork: Task<(noiseFloorDB: Double?, speechLevelDB: Double?), Never>? = nil
+        stopWork: Task<(noiseFloorDB: Double?, speechLevelDB: Double?), Never>? = nil,
+        tailPersist: Task<Void, Never>? = nil
     ) {
-        let snapshot = settingsSnapshot ?? settings()
+        let snapshot = settingsSnapshot ?? effectiveSettingsSnapshot()
         state = .recognizing
         // Release the recording buffer as soon as speech recognition finishes
         // instead of holding multi-MB audio across the language-model call.
         final class Box: @unchecked Sendable {
             var recording: Recording?
-            init(_ recording: Recording) { self.recording = recording }
+            var legRecording: Recording?
+            init(_ recording: Recording, leg: Recording?) {
+                self.recording = recording
+                self.legRecording = leg
+            }
         }
-        let box = Box(recording)
+        let box = Box(recording, leg: streamAudio)
         work = Task { [weak self] in
+            await tailPersist?.value
             guard let self else {
                 speculative?.cancelAll()
                 return
@@ -789,12 +1070,29 @@ public final class VoiceSession: ObservableObject {
                     speculative?.cancelAll()
                     return
                 }
+                let legAudio = box.legRecording ?? audio
                 box.recording = nil
+                box.legRecording = nil
                 if let liveStream {
-                    let (streamed, streamErr) = await self.finishLiveStream(liveStream, audio: audio, sent: streamSent)
+                    let (streamed, streamErr) = await self.finishLiveStream(liveStream, audio: legAudio, sent: streamSent)
                     if let streamed {
-                        text = streamed
+                        if pausedPrefixText.isEmpty {
+                            text = streamed
+                        } else {
+                            text = pausedPrefixText + "\n" + streamed
+                        }
                         usedPath = "stream"
+                        let legSegs = Self.offsetSegments(
+                            liveStream.latestSegments,
+                            offsetMs: finalLegOffsetMs,
+                            epoch: finalLegEpoch,
+                            markFinal: true
+                        )
+                        let mergedSegs = KotoAdaptiveTimeline.coalesce(pausedDiarizedSegments + legSegs)
+                        if !mergedSegs.isEmpty {
+                            self.liveSegments = mergedSegs
+                            self.latestDiarizeProvider = snapshot.speech.preset.isEmpty ? "soniox" : snapshot.speech.preset
+                        }
                     } else if !Task.isCancelled {
                         self.env.diagnostics.record(.asr, "asr.stream.fallback", fields: [
                             "reason": streamErr ?? "empty_transcript",
@@ -804,6 +1102,25 @@ public final class VoiceSession: ObservableObject {
                         usedPath = "batch_fallback"
                     } else {
                         text = nil
+                    }
+                } else if wasPausedAtStop && (!pausedDiarizedSegments.isEmpty || !pausedPrefixText.isEmpty) {
+                    // User stopped directly from `.paused`: preserve streamed transcript & diarization without re-running ASR.
+                    let joinedFromSegs = KotoAdaptiveTimeline.plainTranscript(pausedDiarizedSegments, includeSpeakers: false)
+                    text = !pausedPrefixText.isEmpty ? pausedPrefixText : joinedFromSegs
+                    usedPath = "stream_paused"
+                    if !pausedDiarizedSegments.isEmpty {
+                        self.liveSegments = KotoAdaptiveTimeline.coalesce(pausedDiarizedSegments)
+                    }
+                } else if self.env.enableSpeakerDiarization,
+                          self.feature == .transcribe,
+                          Self.isMOSSDiarizeConfig(snapshot.speech),
+                          audio.duration >= 5.0,
+                          let diarized = await self.diarizeWithMOSS(recording: audio, settings: snapshot) {
+                    text = diarized.text
+                    usedPath = "diarize"
+                    if !diarized.segments.isEmpty {
+                        self.liveSegments = diarized.segments
+                        self.latestDiarizeProvider = "moss-td"
                     }
                 } else {
                     text = await self.transcribe(recording: audio, settings: snapshot, stopWork: stopWork)
@@ -865,6 +1182,8 @@ public final class VoiceSession: ObservableObject {
 
     /// Ends the session and keeps any undelivered recording.
     public func cancel() {
+        clearInterruptionRecovery()
+        audioIntentStartupDeadline = nil
         starting = nil
         stopRequested = false
         flushing?.cancel()
@@ -1042,7 +1361,11 @@ public final class VoiceSession: ObservableObject {
         return warning.isEmpty ? nil : .other(warning)
     }
 
-    private func reset(keepTurns: Bool) {
+    private func reset(keepTurns: Bool, clearStartupWindow: Bool = true) {
+        clearInterruptionRecovery()
+        if clearStartupWindow {
+            audioIntentStartupDeadline = nil
+        }
         stopRequested = false
         headStartTask?.cancel()
         headStartTask = nil
@@ -1051,10 +1374,22 @@ public final class VoiceSession: ObservableObject {
         latestPartial = ""
         loggedFirstPartial = false
         liveTranscript = ""
+        liveSegments = []
+        liveNotes = []
+        meetingSummary = nil
+        isGeneratingSummary = false
+        summaryError = ""
+        latestDiarizeProvider = nil
+        lastSavedEntryID = nil
+        activeArtifactID = nil
         pausedSegments = []
         pausedDuration = 0
         pausedLiveTranscriptPrefix = ""
+        pausedDiarizedSegments = []
+        currentSegmentOffsetMs = 0
+        streamSegmentEpoch = 0
         elapsedRecordedSeconds = 0
+        latestCompletedDurationSeconds = 0
         pausedByInterruption = false
         latestDspMs = nil
         latestRecordingSeconds = nil
@@ -1208,17 +1543,29 @@ public final class VoiceSession: ObservableObject {
             return
         }
         if feature == .transcribe && snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled {
-            speculative = SpeculativeCleaner(core: env.core)
+            let keys = env.keys
+            let llmPreset = snapshot.languageModel.preset
+            speculative = SpeculativeCleaner(core: env.core) { rotated in
+                try? keys.setKey(rotated, for: KeyAccount.languageModel(llmPreset))
+            }
         }
         let lang = speechLanguage(for: snapshot)
         let langHints = Self.speechLanguageHints(for: snapshot)
         let prompt = Self.speechPrompt(for: snapshot, resolvedLanguage: lang)
         let terms = snapshot.activeTerms
         let interval = env.streamInterval
+        let diarize = env.enableSpeakerDiarization && feature == .transcribe
+        let speechPreset = snapshot.speech.preset
         streamTask = Task { [weak self] in
             guard let self else { return }
             do {
-                guard let session = try await streamingEngine.startStreaming(language: lang, languageHints: langHints, terms: terms, prompt: prompt) else {
+                guard let session = try await streamingEngine.startStreaming(
+                    language: lang,
+                    languageHints: langHints,
+                    terms: terms,
+                    prompt: prompt,
+                    enableSpeakerDiarization: diarize
+                ) else {
                     return
                 }
                 guard !Task.isCancelled, self.state == .recording else {
@@ -1228,6 +1575,11 @@ public final class VoiceSession: ObservableObject {
                 session.setPartialHandler { [weak self] partial in
                     Task { @MainActor in
                         self?.handleLivePartial(partial)
+                    }
+                }
+                session.setSegmentsHandler { [weak self] segments in
+                    Task { @MainActor in
+                        self?.handleLiveSegments(segments, provider: speechPreset)
                     }
                 }
                 self.liveStream = session
@@ -1343,6 +1695,45 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
+    private nonisolated static func offsetSegments(
+        _ segments: [KotoSpeakerSegment],
+        offsetMs: Int64,
+        epoch: Int,
+        markFinal: Bool = false
+    ) -> [KotoSpeakerSegment] {
+        segments.map { seg in
+            KotoSpeakerSegment(
+                id: epoch > 0 ? "e\(epoch)-\(seg.id)" : seg.id,
+                speaker: seg.speaker,
+                startMs: seg.startMs + max(0, offsetMs),
+                endMs: seg.endMs + max(0, offsetMs),
+                text: seg.text,
+                revisedText: seg.revisedText,
+                isFinal: markFinal ? true : seg.isFinal,
+                committed: seg.committed
+            )
+        }
+    }
+
+    private func handleLiveSegments(_ segments: [KotoSpeakerSegment], provider: String) {
+        guard state == .recording else { return }
+        let shifted = Self.offsetSegments(segments, offsetMs: currentSegmentOffsetMs, epoch: streamSegmentEpoch)
+        let coalesced = KotoAdaptiveTimeline.coalesce(pausedDiarizedSegments + shifted)
+        guard !coalesced.isEmpty else { return }
+        liveSegments = coalesced
+        if !provider.isEmpty {
+            latestDiarizeProvider = provider
+        }
+        let elapsed = pausedDuration + max(0, Date().timeIntervalSince(started))
+        let speakerCount = KotoAdaptiveTimeline.distinctSpeakerIDs(in: coalesced).count
+        if KotoAdaptiveTimeline.shouldDisableLivePrePolish(elapsedSeconds: elapsed, speakerCount: speakerCount) {
+            headStartTask?.cancel()
+            headStartTask = nil
+            speculative?.cancelAll()
+            speculative = nil
+        }
+    }
+
     private func handleLivePartial(_ partial: String) {
         guard state == .recording else { return }
         let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1359,6 +1750,13 @@ public final class VoiceSession: ObservableObject {
         }
 
         headStartTask?.cancel()
+        let currentElapsed = pausedDuration + max(0, Date().timeIntervalSince(started))
+        let detectedSpeakers = KotoAdaptiveTimeline.distinctSpeakerIDs(in: liveSegments).count
+        if KotoAdaptiveTimeline.shouldDisableLivePrePolish(elapsedSeconds: currentElapsed, speakerCount: detectedSpeakers) {
+            speculative?.cancelAll()
+            speculative = nil
+            return
+        }
         // Cap full-document speculative HeadStart to short utterances (<= 260 chars) so
         // 5-60 min monologues never fire O(N^2) repeated full-transcript LLM calls on pauses;
         // long monologues are polished cleanly in O(1) frozen blocks by SlidingWindowPolisher.
@@ -1398,12 +1796,43 @@ public final class VoiceSession: ObservableObject {
     ) async {
         let request = Self.request(feature: feature, speech: text, source: source, turns: turns, settings: settings, keys: env.keys)
         let llmStart = ContinuousClock.now
+        let durationSeconds = latestRecordingSeconds ?? max(0, Date().timeIntervalSince(started))
+        latestCompletedDurationSeconds = durationSeconds
+        let coalescedSegments = KotoAdaptiveTimeline.coalesce(liveSegments)
+        let notesSnapshot = liveNotes
+        let speakerCount = KotoAdaptiveTimeline.distinctSpeakerIDs(in: coalescedSegments).count
+        let trimmedSpeech = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isMeetingSession = !trimmedSpeech.isEmpty
+            && (speakerCount >= 2
+                || !notesSnapshot.isEmpty
+                || KotoAdaptiveTimeline.shouldAutoSummarize(
+                    durationSeconds: durationSeconds,
+                    segments: coalescedSegments,
+                    transcript: text,
+                    noteCount: notesSnapshot.count
+                ))
+        let shouldAutoSummarize = feature == .transcribe
+            && isMeetingSession
+            && settings.hasConfiguredSummaryModel(keys: env.keys)
         do {
             let answer: ProcessResult
             var usedHeadStart = false
-            if feature == .transcribe, settings.transcribe.cleanup, text.count > 450 {
+            if shouldAutoSummarize {
+                // Skip blocking 20-call SlidingWindowPolisher for meeting/long sessions:
+                // save formatted transcript & enter `.done` immediately (<200ms), then
+                // stream the structured summary in the background.
+                speculative?.cancelAll()
+                let formatted = TranscribeTextFormatter.format(
+                    text,
+                    omitTrailingPeriod: settings.transcribe.omitTrailingPeriod,
+                    chineseSpacing: settings.transcribe.chineseSpacing
+                )
+                answer = ProcessResult(text: formatted.isEmpty ? text : formatted, latencyMillis: 0)
+            } else if feature == .transcribe, settings.transcribe.cleanup, text.count > 450 {
                 speculative?.cancelAll()
                 let core = env.core
+                let keys = env.keys
+                let llmPreset = settings.languageModel.preset
                 let baseRequest = request
                 let polisher = SlidingWindowPolisher { block in
                     var blockReq = baseRequest
@@ -1413,6 +1842,9 @@ public final class VoiceSession: ObservableObject {
                     // Keep intermediate block periods intact; apply formatting once to the joined output.
                     blockReq.feature.omitTrailingPeriod = false
                     let res = try await core.process(blockReq)
+                    if let rotated = res.rotatedKey, !rotated.isEmpty {
+                        try? keys.setKey(rotated, for: KeyAccount.languageModel(llmPreset))
+                    }
                     return res.text
                 }
                 await polisher.appendRaw(text)
@@ -1438,6 +1870,9 @@ public final class VoiceSession: ObservableObject {
                 answer = try await env.core.process(request)
             }
             guard !Task.isCancelled else { return }
+            if let rotated = answer.rotatedKey, !rotated.isEmpty {
+                try? env.keys.setKey(rotated, for: KeyAccount.languageModel(settings.languageModel.preset))
+            }
             let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
                             + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
             env.diagnostics.record(.llm, "llm.done", durationMs: llmMs, fields: [
@@ -1502,12 +1937,28 @@ public final class VoiceSession: ObservableObject {
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
             warningField = answer.degraded == true ? (answer.warningField ?? "") : ""
+
+            if shouldAutoSummarize || speakerCount >= 2 || !notesSnapshot.isEmpty {
+                meetingSummary = KotoMeetingSummary(
+                    title: title,
+                    body: "",
+                    takeaways: [],
+                    todos: [],
+                    generatedAt: nil,
+                    refinedBy: latestDiarizeProvider,
+                    segments: coalescedSegments,
+                    notes: notesSnapshot
+                )
+            } else {
+                meetingSummary = nil
+            }
+
             var archivedAudioID: UUID?
             if env.archiveDeliveredAudio, let take, takeWritten,
                (try? env.takes?.mark(take, .archived, feature: feature, source: takeSource, turns: turns)) != nil {
                 archivedAudioID = take
             }
-            let savedToHistory = keep(speech: text, request: request, audioID: archivedAudioID, metrics: entryMetrics)
+            let savedToHistory = keep(speech: text, request: request, audioID: archivedAudioID, metrics: entryMetrics, meeting: meetingSummary)
             if let take {
                 if savedToHistory && archivedAudioID == take {
                     forget(take)
@@ -1523,6 +1974,25 @@ public final class VoiceSession: ObservableObject {
                 source = ""
             }
             state = .done
+
+            if shouldAutoSummarize {
+                let targetEntryID = lastSavedEntryID
+                let fallbackText = result.isEmpty ? text : result
+                startStreamingSummary(
+                    entryID: targetEntryID,
+                    segments: coalescedSegments,
+                    fallbackTranscript: fallbackText,
+                    durationSeconds: durationSeconds,
+                    notes: notesSnapshot,
+                    roster: meetingSummary?.roster ?? KotoSpeakerRoster(),
+                    templateID: "default",
+                    instruction: "",
+                    overrideSlotID: nil,
+                    overrideAccountID: nil,
+                    overrideModel: nil,
+                    settings: settings
+                )
+            }
         } catch {
             finish(problem: Self.problem(core: error))
         }
@@ -1538,19 +2008,386 @@ public final class VoiceSession: ObservableObject {
 
     /// Records a delivered answer in the history. Returns true when saved to disk.
     @discardableResult
-    private func keep(speech text: String, request: ProcessRequest, audioID: UUID? = nil, metrics: HistoryPerformanceMetrics? = nil) -> Bool {
+    private func keep(speech text: String, request: ProcessRequest, audioID: UUID? = nil, metrics: HistoryPerformanceMetrics? = nil, meeting: KotoMeetingSummary? = nil) -> Bool {
         let durationSeconds = latestRecordingSeconds ?? max(0, Date().timeIntervalSince(started))
         let entry = HistoryEntry(feature: feature, speech: text, source: feature == .transcribe ? "" : (request.typed == true || feature == .rewrite ? request.text : ""),
                                  result: result, title: title, warning: warning, seconds: durationSeconds, audioID: audioID,
-                                 noiseFloorDB: latestNoiseFloorDB, speechLevelDB: latestSpeechLevelDB, metrics: metrics)
+                                 noiseFloorDB: latestNoiseFloorDB, speechLevelDB: latestSpeechLevelDB, metrics: metrics, meeting: meeting)
         do {
             try env.history.add(entry)
+            lastSavedEntryID = entry.id
             onHistoryChange?()
             return true
         } catch {
             // The answer is on screen, so it counts as delivered: a retry
             // would type it twice. Only the history entry is lost.
             return false
+        }
+    }
+
+    /// On-demand or regenerated meeting summary for the active completed result.
+    /// Streams progressive drafts (`Title -> Summary -> Takeaways -> Todos`) and appends
+    /// an immutable `KotoSummaryVersion` on completion.
+    public func generateMeetingSummary(
+        templateID: String = "default",
+        instruction: String = "",
+        overrideSlotID: String? = nil,
+        overrideAccountID: String? = nil,
+        overrideModel: String? = nil
+    ) async {
+        guard !isBusy else { return }
+        let baseText = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = baseText.isEmpty ? speech.trimmingCharacters(in: .whitespacesAndNewlines) : baseText
+        guard !fallback.isEmpty else { return }
+        let snapshot = settings()
+        let durationSeconds = latestRecordingSeconds ?? latestCompletedDurationSeconds
+        let coalesced = KotoAdaptiveTimeline.coalesce(meetingSummary?.segments ?? liveSegments)
+        let notes = meetingSummary?.notes ?? liveNotes
+        let roster = meetingSummary?.roster ?? KotoSpeakerRoster()
+        let task = startStreamingSummary(
+            entryID: lastSavedEntryID,
+            segments: coalesced,
+            fallbackTranscript: fallback,
+            durationSeconds: durationSeconds,
+            notes: notes,
+            roster: roster,
+            templateID: templateID,
+            instruction: instruction,
+            overrideSlotID: overrideSlotID,
+            overrideAccountID: overrideAccountID,
+            overrideModel: overrideModel,
+            settings: snapshot
+        )
+        await task.value
+    }
+
+    /// Switches the active displayed summary version (`v1` / `v2` / ...) without deleting other versions.
+    public func selectSummaryVersion(id: String) {
+        if let aid = activeArtifactID, var artifact = env.history.artifact(id: aid) {
+            guard artifact.summary.selectVersion(id: id) else { return }
+            artifact.updatedAt = Date()
+            if (try? env.history.saveArtifact(artifact)) != nil {
+                onHistoryChange?()
+            }
+            let merged = artifact.summary.mergingRecordingMetadata(from: meetingSummary)
+            meetingSummary = merged
+            if !merged.title.isEmpty {
+                title = merged.title
+            }
+            return
+        }
+        guard var current = meetingSummary, current.selectVersion(id: id) else { return }
+        meetingSummary = current
+        if !current.title.isEmpty {
+            title = current.title
+        }
+    }
+
+    /// Deletes the active summary artifact (never touching the saved recording) and clears live
+    /// summary fields while preserving transcript, diarization, speaker names, notes, and receipts.
+    public func deleteMeetingSummary() {
+        let doomedID = activeArtifactID
+        activeArtifactID = nil
+        if let doomedID {
+            try? env.history.deleteArtifacts([doomedID])
+        }
+        let previousTitle = clearLiveSummaryState()
+        if let entryID = lastSavedEntryID,
+           var existing = env.history.entry(id: entryID) {
+            var changed = false
+            if var recMeeting = existing.meeting, recMeeting.hasSummaryContent {
+                recMeeting.clearSummary()
+                existing.meeting = recMeeting.hasNonSummaryData ? recMeeting : nil
+                changed = true
+            }
+            if !previousTitle.isEmpty && existing.title.trimmingCharacters(in: .whitespacesAndNewlines) == previousTitle {
+                existing.title = ""
+                changed = true
+            }
+            if changed {
+                _ = try? env.history.replace(existing)
+            }
+        }
+        onHistoryChange?()
+    }
+
+    /// Synchronizes live session state when a summary artifact is deleted from History.
+    public func clearSummaryIfMatching(artifactID: UUID) {
+        guard activeArtifactID == artifactID else { return }
+        activeArtifactID = nil
+        _ = clearLiveSummaryState()
+    }
+
+    private func clearLiveSummaryState() -> String {
+        summaryStreamTask?.cancel()
+        summaryStreamTask = nil
+        if let end = endSummaryBackgroundTask {
+            endSummaryBackgroundTask = nil
+            end()
+        }
+        isGeneratingSummary = false
+        summaryError = ""
+        let previousTitle = meetingSummary?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if var current = meetingSummary {
+            current.clearSummary()
+            meetingSummary = current.hasNonSummaryData ? current : nil
+        }
+        if !previousTitle.isEmpty && title.trimmingCharacters(in: .whitespacesAndNewlines) == previousTitle {
+            title = ""
+        }
+        return previousTitle
+    }
+
+    private func persistRecordingMetadata(_ source: KotoMeetingSummary, entryID: UUID?) {
+        guard let entryID,
+              var existing = env.history.entry(id: entryID) else { return }
+        var meta = existing.meeting ?? KotoMeetingSummary()
+        meta.clearSummary()
+        if !source.segments.isEmpty { meta.segments = source.segments }
+        if !source.roster.bindings.isEmpty { meta.roster = source.roster }
+        if !source.notes.isEmpty { meta.notes = source.notes }
+        if source.refinedBy?.isEmpty == false { meta.refinedBy = source.refinedBy }
+        if !source.sentReceipts.isEmpty {
+            let existingIDs = Set(meta.sentReceipts.map(\.id))
+            meta.sentReceipts.append(contentsOf: source.sentReceipts.filter { !existingIDs.contains($0.id) })
+        }
+        existing.meeting = meta.hasNonSummaryData ? meta : nil
+        if (try? env.history.replace(existing)) != nil {
+            onHistoryChange?()
+        }
+    }
+
+    /// Binds a human-confirmed display name for a speaker in the active session and persists it to SQLite.
+    public func renameSpeaker(speakerID: String, displayName: String) {
+        var current = meetingSummary ?? KotoMeetingSummary(segments: KotoAdaptiveTimeline.coalesce(liveSegments))
+        current.roster.bind(speakerID: speakerID, displayName: displayName)
+        meetingSummary = current
+        persistRecordingMetadata(current, entryID: lastSavedEntryID)
+    }
+
+    /// Asks a grounded follow-up question over the active session's transcript and summary.
+    public func askFollowUp(
+        question: String,
+        history: [MeetingFollowUpMessage] = []
+    ) async throws -> MeetingFollowUpResult {
+        let snapshot = settings()
+        let resolved = snapshot.resolvedLLMForSummary(keys: env.keys)
+        let segments = meetingSummary?.segments ?? KotoAdaptiveTimeline.coalesce(liveSegments)
+        let fallback = result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? speech : result
+        let req = MeetingFollowUpRequest(
+            segments: segments.isEmpty ? nil : segments,
+            transcript: segments.isEmpty ? fallback : nil,
+            speakerNames: meetingSummary?.roster.confirmedNames,
+            summaryTitle: meetingSummary?.title,
+            summaryBody: meetingSummary?.body,
+            takeaways: meetingSummary?.takeaways,
+            todos: meetingSummary?.todos,
+            history: history.isEmpty ? nil : history,
+            question: question,
+            mainLanguage: snapshot.mainLanguage(),
+            provider: resolved.provider
+        )
+        let res = try await env.core.followUpMeeting(req)
+        if let rotated = res.rotatedKey, !rotated.isEmpty {
+            try? env.keys.setKey(rotated, for: resolved.keyAccount)
+        }
+        return res
+    }
+
+    private func persistMeetingUpdate(_ updated: KotoMeetingSummary, entryID: UUID?) {
+        persistRecordingMetadata(updated, entryID: entryID)
+    }
+
+    @discardableResult
+    private func startStreamingSummary(
+        entryID: UUID?,
+        segments: [KotoSpeakerSegment],
+        fallbackTranscript: String,
+        durationSeconds: Double,
+        notes: [KotoSessionNote],
+        roster: KotoSpeakerRoster,
+        templateID: String,
+        instruction: String,
+        overrideSlotID: String?,
+        overrideAccountID: String?,
+        overrideModel: String?,
+        settings snapshot: AppSettings
+    ) -> Task<Void, Never> {
+        summaryStreamTask?.cancel()
+        if let prevEnd = endSummaryBackgroundTask {
+            endSummaryBackgroundTask = nil
+            prevEnd()
+        }
+        let resolved: (provider: CoreProvider, keyAccount: String, modelLabel: String)
+        if let slotID = overrideSlotID,
+           let custom = snapshot.resolvedLanguageProvider(
+               slotID: slotID,
+               accountID: overrideAccountID,
+               modelOverride: overrideModel,
+               keys: env.keys
+           ) {
+            resolved = custom
+        } else {
+            resolved = snapshot.resolvedLLMForSummary(keys: env.keys)
+        }
+        let wireNotes = notes.map(CoreSessionNote.init(from:))
+        let cleanTemplate = templateID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanInstruction = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let req = MeetingSummaryRequest(
+            segments: segments.isEmpty ? nil : segments,
+            transcript: segments.isEmpty ? fallbackTranscript : nil,
+            speakerNames: roster.confirmedNames.isEmpty ? nil : roster.confirmedNames,
+            durationMS: Int64(max(0, durationSeconds) * 1000),
+            mainLanguage: snapshot.mainLanguage(),
+            templateID: cleanTemplate.isEmpty || cleanTemplate == "default" ? nil : cleanTemplate,
+            instruction: cleanInstruction.isEmpty ? nil : cleanInstruction,
+            notes: wireNotes.isEmpty ? nil : wireNotes,
+            provider: resolved.provider
+        )
+        let diagnostics = env.diagnostics
+        let finishBG = env.beginBackgroundTask?("voxt.meeting.summary") {
+            diagnostics.record(.session, "session.summary_bg_task.expired")
+        }
+        endSummaryBackgroundTask = finishBG
+        if lastSavedEntryID == entryID {
+            isGeneratingSummary = true
+            summaryError = ""
+        }
+        let baseMeeting = meetingSummary ?? KotoMeetingSummary(
+            title: title,
+            refinedBy: latestDiarizeProvider,
+            segments: segments,
+            roster: roster,
+            notes: notes
+        )
+        let task = Task { [weak self] in
+            guard let self else {
+                finishBG?()
+                return
+            }
+            defer {
+                if self.lastSavedEntryID == entryID {
+                    self.isGeneratingSummary = false
+                }
+                if let end = self.endSummaryBackgroundTask {
+                    self.endSummaryBackgroundTask = nil
+                    end()
+                }
+            }
+            do {
+                for try await event in self.env.core.streamMeetingSummary(req) {
+                    if Task.isCancelled { return }
+                    switch event {
+                    case .draft(let draft):
+                        guard self.lastSavedEntryID == entryID else { continue }
+                        var live = self.meetingSummary ?? baseMeeting
+                        if let t = draft.title, !t.isEmpty { live.title = t }
+                        if let b = draft.body, !b.isEmpty { live.body = b }
+                        if let tk = draft.takeaways, !tk.isEmpty { live.takeaways = tk }
+                        if let td = draft.todos, !td.isEmpty { live.todos = td }
+                        self.meetingSummary = live
+                    case .completed(let res):
+                        if let rotated = res.rotatedKey, !rotated.isEmpty {
+                            try? self.env.keys.setKey(rotated, for: resolved.keyAccount)
+                        }
+                        var recordingMeta = (entryID.flatMap { id in self.env.history.entry(id: id)?.meeting })
+                            ?? (self.lastSavedEntryID == entryID ? self.meetingSummary : nil)
+                            ?? baseMeeting
+                        recordingMeta.clearSummary()
+                        if recordingMeta.segments.isEmpty && !segments.isEmpty {
+                            recordingMeta.segments = segments
+                        }
+                        if recordingMeta.notes.isEmpty && !notes.isEmpty {
+                            recordingMeta.notes = notes
+                        }
+                        if recordingMeta.refinedBy == nil {
+                            recordingMeta.refinedBy = baseMeeting.refinedBy
+                        }
+                        if recordingMeta.hasNonSummaryData {
+                            self.persistRecordingMetadata(recordingMeta, entryID: entryID)
+                        }
+
+                        var artifact: HistoryArtifact
+                        if let existingID = self.activeArtifactID,
+                           self.lastSavedEntryID == entryID,
+                           let existingArtifact = self.env.history.artifact(id: existingID) {
+                            artifact = existingArtifact
+                        } else {
+                            artifact = HistoryArtifact(
+                                kind: .summary,
+                                sourceRecordingIDs: entryID.map { [$0] } ?? [],
+                                seconds: durationSeconds,
+                                summary: KotoMeetingSummary()
+                            )
+                        }
+                        artifact.seconds = max(artifact.seconds, durationSeconds)
+                        artifact.updatedAt = Date()
+                        artifact.summary.recordVersion(
+                            title: res.title,
+                            body: res.body,
+                            takeaways: res.takeaways ?? [],
+                            todos: res.todos ?? [],
+                            templateID: cleanTemplate.isEmpty ? "default" : cleanTemplate,
+                            modelLabel: resolved.modelLabel,
+                            instruction: cleanInstruction
+                        )
+                        try? self.env.history.saveArtifact(artifact)
+                        if self.lastSavedEntryID == entryID {
+                            self.activeArtifactID = artifact.id
+                            self.meetingSummary = artifact.summary.mergingRecordingMetadata(from: recordingMeta)
+                            if self.title.isEmpty && !artifact.summary.title.isEmpty {
+                                self.title = artifact.summary.title
+                            }
+                        }
+                        self.onHistoryChange?()
+                    }
+                }
+            } catch {
+                if !Task.isCancelled && self.lastSavedEntryID == entryID {
+                    self.summaryError = error.localizedDescription
+                }
+            }
+        }
+        summaryStreamTask = task
+        return task
+    }
+
+    private static func isMOSSDiarizeConfig(_ speech: AppSettings.Speech) -> Bool {
+        guard speech.engine == .remote else { return false }
+        let preset = speech.preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let model = speech.model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let endpoint = speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return preset == "moss" || model.contains("moss-transcribe-diarize") || endpoint.contains("mosi.cn")
+    }
+
+    private func diarizeWithMOSS(recording: Recording, settings snapshot: AppSettings) async -> (text: String, segments: [KotoSpeakerSegment])? {
+        let prepared = await cleanForSpeech(recording)
+        let wavURL = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-diarize-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try WAV.encode(prepared.samples, sampleRate: Recording.sampleRate).write(to: wavURL)
+            }.value
+            let req = SpeechRequest(
+                path: wavURL.path,
+                preset: snapshot.speech.preset.isEmpty ? nil : snapshot.speech.preset,
+                endpoint: snapshot.speech.endpoint.isEmpty ? nil : snapshot.speech.endpoint,
+                model: snapshot.speech.model.isEmpty ? nil : snapshot.speech.model,
+                key: env.keys.key(KeyAccount.speech(snapshot.speech.preset)),
+                appID: snapshot.speech.appID.isEmpty ? nil : snapshot.speech.appID,
+                language: speechLanguage(for: snapshot),
+                languageHints: Self.speechLanguageHints(for: snapshot),
+                prompt: Self.speechPrompt(for: snapshot, resolvedLanguage: speechLanguage(for: snapshot)),
+                terms: snapshot.activeTerms
+            )
+            let res = try await env.core.diarize(req)
+            let text = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            let coalesced = KotoAdaptiveTimeline.coalesce(res.segments ?? [])
+            return (text, coalesced)
+        } catch {
+            env.diagnostics.record(.asr, "asr.diarize.fallback", fields: ["err": error.localizedDescription])
+            return nil
         }
     }
 

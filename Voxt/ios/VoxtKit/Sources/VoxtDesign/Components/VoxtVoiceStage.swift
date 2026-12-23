@@ -133,20 +133,11 @@ public enum LiveTranscriptWindow {
 /// Native CoreAnimation-backed SwiftUI `Shape` for a single unidirectional flowing liquid ribbon.
 /// Rendered strictly without `Canvas` so it stays razor-sharp and live in iOS Keyboard Extensions,
 /// Dark/Light Mode, and Low Power Mode.
-private struct VoxtFlowRibbonShape: Shape {
-    var layerIndex: Int
-    var elapsed: Double
-    var active: Double
-    var isFill: Bool
+private struct PrecomputedPathShape: Shape {
+    let path: Path
 
-    func path(in rect: CGRect) -> Path {
-        let paths = VoxtSiriWave.ribbonPaths(
-            in: rect,
-            layerIndex: layerIndex,
-            elapsed: elapsed,
-            active: active
-        )
-        return isFill ? paths.fill : paths.stroke
+    func path(in _: CGRect) -> Path {
+        path
     }
 }
 
@@ -184,6 +175,12 @@ public struct VoxtSiriWave: View {
     /// Smooth sinusoidal edge window exponent so crests glide cleanly into and out of both capsule endpoints.
     public static let envelopeFalloff: Double = 1.15
 
+    private static let ribbonSteps = 72
+    private static let envelopeTable: [Double] = (0...ribbonSteps).map {
+        let u = Double($0) / Double(ribbonSteps)
+        return pow(sin(Double.pi * u), envelopeFalloff)
+    }
+
     private static let layers: [RibbonLayer] = [
         RibbonLayer(frequency: 1.6, speed: 4.2, phaseOffset: 0.0, amplitudeScale: 0.70, lineWidth: 1.25, strokeOpacity: 0.38, fillOpacity: 0.10, hasHalo: false),
         RibbonLayer(frequency: 2.1, speed: 5.4, phaseOffset: 1.8, amplitudeScale: 0.88, lineWidth: 1.55, strokeOpacity: 0.66, fillOpacity: 0.13, hasHalo: false),
@@ -209,9 +206,8 @@ public struct VoxtSiriWave: View {
         let safeElapsed = elapsed.isFinite ? elapsed : 0
         let baseAmp = Double(h) * 0.38 * (0.20 + 0.80 * clampedActive)
         let amp = baseAmp * layer.amplitudeScale
-        let steps = 72
+        let steps = Self.ribbonSteps
         let twoPi = Double.pi * 2.0
-        let edgePower = Self.envelopeFalloff
 
         var topPath = Path()
         var ribbonPath = Path()
@@ -221,7 +217,7 @@ public struct VoxtSiriWave: View {
         for i in 0...steps {
             let u = Double(i) / Double(steps)
             let x = rect.minX + CGFloat(u) * w
-            let env = pow(sin(Double.pi * u), edgePower)
+            let env = Self.envelopeTable[i]
             // Slow traveling wave-packet envelope gliding left -> right alongside the carrier.
             let packet = 0.72 + 0.28 * sin(u * twoPi * 0.85 - safeElapsed * 2.6 + layer.phaseOffset)
             let yOff = env * packet * amp * sin(u * twoPi * layer.frequency - safeElapsed * layer.speed + layer.phaseOffset)
@@ -334,56 +330,64 @@ public struct VoxtSiriWave: View {
                     .frame(height: 0.6)
 
                 // 2. Three unidirectional flowing liquid silk ribbons (native Shape fills & strokes).
-                ForEach(Array(Self.layers.enumerated()), id: \.offset) { idx, layer in
-                    let fillOp = layer.fillOpacity * (0.55 + 0.45 * active)
-                    let coreOp = layer.strokeOpacity * (0.72 + 0.28 * active)
+                // Compute each layer's fill/stroke path once per frame instead of once per modifier.
+                GeometryReader { geo in
+                    let bounds = CGRect(origin: .zero, size: geo.size)
+                    ZStack {
+                        ForEach(Array(Self.layers.enumerated()), id: \.offset) { idx, layer in
+                            let fillOp = layer.fillOpacity * (0.55 + 0.45 * active)
+                            let coreOp = layer.strokeOpacity * (0.72 + 0.28 * active)
+                            let paths = Self.ribbonPaths(in: bounds, layerIndex: idx, elapsed: elapsed, active: active)
+                            let strokeShape = PrecomputedPathShape(path: paths.stroke)
 
-                    VoxtFlowRibbonShape(layerIndex: idx, elapsed: elapsed, active: active, isFill: true)
-                        .fill(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: baseColor.opacity(0.0), location: 0.0),
-                                    .init(color: baseColor.opacity(fillOp * 0.85), location: 0.22),
-                                    .init(color: baseColor.opacity(fillOp), location: 0.5),
-                                    .init(color: baseColor.opacity(fillOp * 0.85), location: 0.78),
-                                    .init(color: baseColor.opacity(0.0), location: 1.0),
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
+                            PrecomputedPathShape(path: paths.fill)
+                                .fill(
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: baseColor.opacity(0.0), location: 0.0),
+                                            .init(color: baseColor.opacity(fillOp * 0.85), location: 0.22),
+                                            .init(color: baseColor.opacity(fillOp), location: 0.5),
+                                            .init(color: baseColor.opacity(fillOp * 0.85), location: 0.78),
+                                            .init(color: baseColor.opacity(0.0), location: 1.0),
+                                        ],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                )
 
-                    if layer.hasHalo {
-                        VoxtFlowRibbonShape(layerIndex: idx, elapsed: elapsed, active: active, isFill: false)
-                            .stroke(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: baseColor.opacity(0.0), location: 0.0),
-                                        .init(color: baseColor.opacity(0.14 + 0.08 * active), location: 0.5),
-                                        .init(color: baseColor.opacity(0.0), location: 1.0),
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                ),
-                                style: StrokeStyle(lineWidth: layer.lineWidth + 2.8, lineCap: .round, lineJoin: .round)
-                            )
+                            if layer.hasHalo {
+                                strokeShape
+                                    .stroke(
+                                        LinearGradient(
+                                            stops: [
+                                                .init(color: baseColor.opacity(0.0), location: 0.0),
+                                                .init(color: baseColor.opacity(0.14 + 0.08 * active), location: 0.5),
+                                                .init(color: baseColor.opacity(0.0), location: 1.0),
+                                            ],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        ),
+                                        style: StrokeStyle(lineWidth: layer.lineWidth + 2.8, lineCap: .round, lineJoin: .round)
+                                    )
+                            }
+
+                            strokeShape
+                                .stroke(
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: baseColor.opacity(0.0), location: 0.0),
+                                            .init(color: baseColor.opacity(coreOp * 0.80), location: 0.20),
+                                            .init(color: baseColor.opacity(coreOp), location: 0.5),
+                                            .init(color: baseColor.opacity(coreOp * 0.80), location: 0.80),
+                                            .init(color: baseColor.opacity(0.0), location: 1.0),
+                                        ],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    ),
+                                    style: StrokeStyle(lineWidth: layer.lineWidth, lineCap: .round, lineJoin: .round)
+                                )
+                        }
                     }
-
-                    VoxtFlowRibbonShape(layerIndex: idx, elapsed: elapsed, active: active, isFill: false)
-                        .stroke(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: baseColor.opacity(0.0), location: 0.0),
-                                    .init(color: baseColor.opacity(coreOp * 0.80), location: 0.20),
-                                    .init(color: baseColor.opacity(coreOp), location: 0.5),
-                                    .init(color: baseColor.opacity(coreOp * 0.80), location: 0.80),
-                                    .init(color: baseColor.opacity(0.0), location: 1.0),
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            ),
-                            style: StrokeStyle(lineWidth: layer.lineWidth, lineCap: .round, lineJoin: .round)
-                        )
                 }
             }
         }

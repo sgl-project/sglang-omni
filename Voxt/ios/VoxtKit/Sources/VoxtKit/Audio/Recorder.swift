@@ -1,6 +1,15 @@
 @preconcurrency import AVFoundation
 import Foundation
 
+/// Acoustic capture profile matched to the recording context:
+/// - `.closeFieldDictation`: Keyboard & handheld dictation — bottom cardioid capsule + built-in VoiceProcessingIO.
+/// - `.ambientMeeting`: Main App capture — bottom omnidirectional capsule + RemoteIO (VPIO off) so
+///   across-the-table speakers are captured clearly instead of being gated as background noise.
+public enum AudioCaptureProfile: String, Equatable, Sendable {
+    case closeFieldDictation
+    case ambientMeeting
+}
+
 /// Records the microphone for a session.
 public protocol AudioRecorder: AnyObject, Sendable {
     /// Starts recording; onLevel gets the input's level (0...1) about
@@ -8,6 +17,12 @@ public protocol AudioRecorder: AnyObject, Sendable {
     /// system interrupts audio or changes the route mid-recording.
     /// Opening the audio session can block for long (Bluetooth inputs), so it is async.
     func start(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) async throws
+    /// Starts recording using an explicit acoustic capture profile.
+    func start(
+        profile: AudioCaptureProfile,
+        onLevel: @escaping @Sendable (Float) -> Void,
+        onInterrupted: @escaping @Sendable () -> Void
+    ) async throws
     /// The samples recorded so far from index on, for the take on disk.
     func samples(from index: Int) -> [Float]
     /// Stops and returns what was recorded; the audio closes after.
@@ -18,6 +33,14 @@ public protocol AudioRecorder: AnyObject, Sendable {
 
 public extension AudioRecorder {
     var activeInputDeviceName: String? { nil }
+
+    func start(
+        profile: AudioCaptureProfile,
+        onLevel: @escaping @Sendable (Float) -> Void,
+        onInterrupted: @escaping @Sendable () -> Void
+    ) async throws {
+        try await start(onLevel: onLevel, onInterrupted: onInterrupted)
+    }
 
     func start(onLevel: @escaping @Sendable (Float) -> Void) async throws {
         try await start(onLevel: onLevel, onInterrupted: {})
@@ -63,6 +86,7 @@ protocol AudioEngineDriver: AnyObject {
     var isRunning: Bool { get }
     var voiceProcessingStatus: String { get }
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
+    func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
     func stopAndReset()
     func rebuild()
     func observeConfigurationChange(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol
@@ -71,6 +95,10 @@ protocol AudioEngineDriver: AnyObject {
 
 extension AudioEngineDriver {
     var voiceProcessingStatus: String { "off" }
+
+    func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        try startTap(onBuffer: onBuffer)
+    }
 }
 
 /// Converts incoming microphone buffers of any hardware format (8/16/24/44.1/48 kHz,
@@ -237,6 +265,10 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
     }
 
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        try startTap(profile: .closeFieldDictation, onBuffer: onBuffer)
+    }
+
+    func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         stopAndReset()
         #if os(iOS)
         let inputPort = AVAudioSession.sharedInstance().currentRoute.inputs.first
@@ -246,7 +278,8 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
         let wantVP = MicRecorder.shouldEnableVoiceProcessing(
             portType: currentPort,
             isBluetoothHighQualityRecordingEnabled: btHQActive,
-            hasHardwareVoiceCallProcessing: hwVoiceCallProc
+            hasHardwareVoiceCallProcessing: hwVoiceCallProc,
+            profile: profile
         )
         if wantVP {
             do {
@@ -265,7 +298,11 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
             if engine.inputNode.isVoiceProcessingEnabled {
                 rebuild()
             }
-            voiceProcessingStatus = btHQActive ? "off(btHQ)" : "off(\(currentPort ?? "none"))"
+            if profile == .ambientMeeting {
+                voiceProcessingStatus = "off(ambient)"
+            } else {
+                voiceProcessingStatus = btHQActive ? "off(btHQ)" : "off(\(currentPort ?? "none"))"
+            }
         }
         #endif
         try startTapInternal(enableVoiceProcessing: false, onBuffer: onBuffer)
@@ -401,43 +438,57 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         var pattern: BuiltInMicCandidate.PolarPattern
     }
 
-    /// Picks the best directional built-in microphone capsule and polar pattern
-    /// on the `.bottom` microphone (nearest the speaker's mouth during dictation).
-    /// Never hijacks the default bottom mic onto the top/front earpiece capsule,
-    /// where narrow cardioid beamforming can muffle normal handheld speech.
-    static func preferredBuiltInMicChoice(from candidates: [BuiltInMicCandidate]) -> BuiltInMicChoice? {
-        let directional = candidates.compactMap { candidate -> (BuiltInMicCandidate, BuiltInMicCandidate.PolarPattern)? in
-            guard candidate.orientation == .bottom else { return nil }
-            if candidate.supportedPatterns.contains(.cardioid) {
-                return (candidate, .cardioid)
+    /// Picks the best built-in `.bottom` microphone polar pattern for `profile`:
+    /// - `.closeFieldDictation`: directional `.cardioid` (fallback `.subcardioid`) to reject off-axis noise.
+    /// - `.ambientMeeting`: `.omnidirectional` (fallback `.subcardioid`, never `.stereo` on `.bottom`) to
+    ///   capture both nearby and across-the-table speakers evenly.
+    static func preferredBuiltInMicChoice(
+        from candidates: [BuiltInMicCandidate],
+        profile: AudioCaptureProfile = .closeFieldDictation
+    ) -> BuiltInMicChoice? {
+        let bottom = candidates.filter { $0.orientation == .bottom }
+        guard !bottom.isEmpty else { return nil }
+        switch profile {
+        case .closeFieldDictation:
+            let directional = bottom.compactMap { candidate -> (BuiltInMicCandidate, BuiltInMicCandidate.PolarPattern)? in
+                if candidate.supportedPatterns.contains(.cardioid) {
+                    return (candidate, .cardioid)
+                }
+                if candidate.supportedPatterns.contains(.subcardioid) {
+                    return (candidate, .subcardioid)
+                }
+                return nil
             }
-            if candidate.supportedPatterns.contains(.subcardioid) {
-                return (candidate, .subcardioid)
+            guard let best = directional.sorted(by: { $0.1.rawValue < $1.1.rawValue }).first else { return nil }
+            return BuiltInMicChoice(id: best.0.id, pattern: best.1)
+        case .ambientMeeting:
+            for candidate in bottom {
+                if candidate.supportedPatterns.contains(.omnidirectional) {
+                    return BuiltInMicChoice(id: candidate.id, pattern: .omnidirectional)
+                }
+            }
+            for candidate in bottom {
+                if candidate.supportedPatterns.contains(.subcardioid) {
+                    return BuiltInMicChoice(id: candidate.id, pattern: .subcardioid)
+                }
             }
             return nil
         }
-        guard !directional.isEmpty else { return nil }
-        let sorted = directional.sorted { lhs, rhs in
-            lhs.1.rawValue < rhs.1.rawValue
-        }
-        guard let best = sorted.first else { return nil }
-        return BuiltInMicChoice(id: best.0.id, pattern: best.1)
     }
 
     /// Enables Apple's host-side hardware `VoiceProcessingIO` (multi-mic spatial beamforming
-    /// and ambient noise suppression) ONLY on the built-in iPhone microphone when no hardware
-    /// voice-call DSP is already active.
+    /// and ambient noise suppression) ONLY on the built-in iPhone microphone during
+    /// `.closeFieldDictation` when no hardware voice-call DSP is already active.
     ///
-    /// Bluetooth HFP/LE headsets (e.g., AirPods H1/H2 reporting `hasHardwareVoiceCallProcessing == true`)
-    /// already run onboard dual-mic beamforming inside the earbuds at 24 kHz AAC-ELD: stacking
-    /// host `VoiceProcessingIO` + `AVAudioSessionModeVoiceChat` + Control Center `voiceIsolation`
-    /// on top double-gates speech into literal `-120 dB` digital zeros and locks Phone Call volume.
-    /// Wired/USB close-mic headsets also stay on `RemoteIO` to avoid `.voiceChat` and hard gating.
+    /// `.ambientMeeting` keeps `VoiceProcessingIO` OFF (RemoteIO) so distant voices across a table
+    /// are never suppressed as background noise.
     static func shouldEnableVoiceProcessing(
         portType: String?,
         isBluetoothHighQualityRecordingEnabled: Bool,
-        hasHardwareVoiceCallProcessing: Bool = false
+        hasHardwareVoiceCallProcessing: Bool = false,
+        profile: AudioCaptureProfile = .closeFieldDictation
     ) -> Bool {
+        guard profile == .closeFieldDictation else { return false }
         guard let portType, !portType.isEmpty else { return false }
         guard !isBluetoothHighQualityRecordingEnabled, !hasHardwareVoiceCallProcessing else { return false }
         return portType == "MicrophoneBuiltIn"
@@ -448,6 +499,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private let queue = DispatchQueue(label: "voxt.recorder", qos: .userInitiated)
     private let lock = NSLock()
     private let clock: @Sendable () -> TimeInterval
+    private let activationRetryDelays: [TimeInterval]
     private var sampleBlocks: [ContiguousArray<Float>] = []
     private var totalSamples = 0
     /// Under the lock: recording (the tap keeps samples), when it started,
@@ -463,6 +515,8 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private var held = false
     /// On the queue: whether the audio session is configured with .mixWithOthers.
     private var mixing = false
+    /// On the queue: active acoustic capture profile currently armed on the engine.
+    private var activeProfile: AudioCaptureProfile = .closeFieldDictation
     /// On the queue: resources acquired in begin() that close() must release.
     private var sessionActive = false
     /// On the queue: true between `interruption(began)` and `interruption(ended)` so
@@ -483,11 +537,13 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     init(
         session: AudioSessionDriver = SystemAudioSessionDriver(),
         engine: AudioEngineDriver = SystemAudioEngineDriver(),
-        clock: @escaping @Sendable () -> TimeInterval
+        clock: @escaping @Sendable () -> TimeInterval,
+        activationRetryDelays: [TimeInterval] = [0.15, 0.30, 0.50, 0.80]
     ) {
         self.session = session
         self.engine = engine
         self.clock = clock
+        self.activationRetryDelays = activationRetryDelays
     }
 
     deinit {
@@ -503,6 +559,14 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     }
 
     public func start(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) async throws {
+        try await start(profile: .closeFieldDictation, onLevel: onLevel, onInterrupted: onInterrupted)
+    }
+
+    public func start(
+        profile: AudioCaptureProfile,
+        onLevel: @escaping @Sendable (Float) -> Void,
+        onInterrupted: @escaping @Sendable () -> Void
+    ) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 continuation.resume(with: Result {
@@ -510,12 +574,12 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                         throw RecorderError.busy
                     }
                     if !self.held {
-                        try self.open(mixing: false)
-                    } else if !self.engine.isRunning {
+                        try self.open(mixing: false, profile: profile)
+                    } else if !self.engine.isRunning || self.activeProfile != profile {
                         // A held background session MUST stay mixable (.mixWithOthers) so re-arming
-                        // from the background never triggers OSStatus 560557684.
+                        // from the background or switching capture profile never triggers OSStatus 560557684.
                         do {
-                            try self.rearm(mixing: true)
+                            try self.rearm(mixing: true, profile: profile)
                         } catch {
                             self.failHeld(reason: "start_rearm_failed", error: error)
                             throw error
@@ -537,7 +601,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                     // suspended by RunningBoard). Hold the mixable engine open while active;
                     // buffers are discarded unless `running == true`.
                     if !self.engine.isRunning {
-                        try self.open(mixing: true)
+                        try self.open(mixing: true, profile: .closeFieldDictation)
                     } else if !self.mixing {
                         try self.setCategory(mixing: true)
                     }
@@ -596,26 +660,67 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     /// On the queue: opens the session and the tap; a failure part way
     /// closes only what was opened.
-    private func open(mixing: Bool) throws {
+    private func open(mixing: Bool, profile: AudioCaptureProfile = .closeFieldDictation) throws {
         close()
         do {
-            try begin(mixing: mixing)
+            try begin(mixing: mixing, profile: profile)
         } catch {
             close()
             throw error
         }
     }
 
-    private func begin(mixing: Bool) throws {
+    /// Transient OSStatus codes seen when Siri, another interrupting app, or `mediaserverd`
+    /// is still releasing or resetting audio hardware during a background AppIntent launch.
+    static func isTransientActivationError(_ error: Error) -> Bool {
+        let code = (error as NSError).code
+        return code == 560_557_684      // cannotInterruptOthers
+            || code == 561_145_187      // cannotStartRecording
+            || code == 1_936_290_409    // siriIsRecording
+            || code == 1_836_282_486    // mediaServicesFailed
+            || code == 561_017_449      // insufficientPriority
+    }
+
+    private func activateSessionWithRetry(mixing: Bool) throws {
+        var attempt = 0
+        while true {
+            do {
+                try setCategory(mixing: mixing)
+                try session.setActive(true)
+                return
+            } catch {
+                let ns = error as NSError
+                guard attempt < activationRetryDelays.count, Self.isTransientActivationError(error) else {
+                    throw error
+                }
+                DiagnosticsLog.shared.record(.audio, "audio.activate.retry", fields: [
+                    "attempt": "\(attempt + 1)",
+                    "osStatus": "\(ns.code)",
+                ])
+                if ns.code == 1_836_282_486 {
+                    engine.rebuild()
+                }
+                let delay = activationRetryDelays[attempt]
+                if delay > 0 {
+                    Thread.sleep(forTimeInterval: delay)
+                }
+                attempt += 1
+            }
+        }
+    }
+
+    private func begin(mixing: Bool, profile: AudioCaptureProfile) throws {
         guard session.recordPermissionGranted else {
             throw RecorderError.microphoneDenied
         }
-        try setCategory(mixing: mixing)
-        try session.setActive(true)
-        sessionActive = true
-        configurePreferredBuiltInMic()
+        // Register mediaServicesWereReset and interruption observers BEFORE activating
+        // AVAudioSession so a reset during background handoff is never missed.
         installObservers()
-        try startEngine()
+        try activateSessionWithRetry(mixing: mixing)
+        sessionActive = true
+        activeProfile = profile
+        configurePreferredBuiltInMic(profile: profile)
+        try startEngine(profile: profile)
     }
 
     private func setCategory(mixing: Bool) throws {
@@ -623,10 +728,9 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         self.mixing = mixing
     }
 
-    /// Automatically selects a directional built-in microphone capsule (cardioid /
-    /// subcardioid on the bottom or front mic) when using the iPhone's built-in
-    /// microphone, rejecting off-axis ambient noise in hardware before DSP.
-    private func configurePreferredBuiltInMic() {
+    /// Configures the built-in bottom microphone capsule's polar pattern for `profile`:
+    /// directional cardioid for close-field keyboard dictation, omnidirectional for ambient meetings.
+    private func configurePreferredBuiltInMic(profile: AudioCaptureProfile) {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         guard let currentPort = session.currentRoute.inputs.first, currentPort.portType == .builtInMic,
@@ -651,12 +755,27 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             }
             return BuiltInMicCandidate(id: idx, orientation: orientation, supportedPatterns: patterns)
         }
-        guard let choice = Self.preferredBuiltInMicChoice(from: candidates),
+        guard let choice = Self.preferredBuiltInMicChoice(from: candidates, profile: profile),
               sources.indices.contains(choice.id) else {
             return
         }
         let chosen = sources[choice.id]
-        let avPattern: AVAudioSession.PolarPattern = choice.pattern == .cardioid ? .cardioid : .subcardioid
+        let avPattern: AVAudioSession.PolarPattern = {
+            switch choice.pattern {
+            case .cardioid: return .cardioid
+            case .subcardioid: return .subcardioid
+            case .omnidirectional: return .omnidirectional
+            case .other: return .omnidirectional
+            }
+        }()
+        let patternName: String = {
+            switch choice.pattern {
+            case .cardioid: return "cardioid"
+            case .subcardioid: return "subcardioid"
+            case .omnidirectional: return "omnidirectional"
+            case .other: return "other"
+            }
+        }()
         var polarSetErr: String?
         do {
             try chosen.setPreferredPolarPattern(avPattern)
@@ -672,7 +791,8 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         recordCurrentAudioRoute(
             event: "audio.route.configured",
             extra: [
-                "preferredPattern": choice.pattern == .cardioid ? "cardioid" : "subcardioid",
+                "captureProfile": profile.rawValue,
+                "preferredPattern": patternName,
                 "polarErr": polarSetErr ?? "none",
                 "sourceErr": sourceSetErr ?? "none",
             ]
@@ -736,6 +856,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             "polar": polarStr,
             "availPolars": availPolarsStr,
             "voiceProcessing": engine.voiceProcessingStatus,
+            "captureProfile": activeProfile.rawValue,
             "btHighQualityActive": SystemAudioEngineDriver.isBluetoothHighQualityRecordingActive(on: input) ? "true" : "false",
             "hwVoiceCallProc": (input?.hasHardwareVoiceCallProcessing ?? false) ? "true" : "false",
             "micMode": micModeStr,
@@ -753,7 +874,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     }
 
     /// On the queue: installs the hardware tap and starts the engine.
-    private func startEngine() throws {
+    private func startEngine(profile: AudioCaptureProfile) throws {
         guard let converter = SampleConverter() else {
             throw RecorderError.converter
         }
@@ -761,7 +882,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             var converting = false
         }
         let tapState = TapState()
-        try engine.startTap { [weak self] buffer in
+        try engine.startTap(profile: profile) { [weak self] buffer in
             // A held microphone that does not record converts nothing; a
             // new recording starts the converter afresh.
             guard let self, self.lock.withLock({ self.running }) else {
@@ -786,18 +907,21 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     }
 
     /// On the queue: opens the engine again after the system stopped it
-    /// (for example after an interruption or route change).
-    private func rearm(mixing: Bool) throws {
+    /// (for example after an interruption or route change) or when switching capture profile.
+    private func rearm(mixing: Bool, profile: AudioCaptureProfile) throws {
         stopEngine()
         if self.mixing != mixing || !sessionActive {
             try setCategory(mixing: mixing)
         }
         if !sessionActive {
+            // Passive rearms run on the serial queue during interruptions/route changes;
+            // keep them non-blocking instead of sleeping inside activation retries.
             try session.setActive(true)
             sessionActive = true
         }
-        configurePreferredBuiltInMic()
-        try startEngine()
+        activeProfile = profile
+        configurePreferredBuiltInMic(profile: profile)
+        try startEngine(profile: profile)
     }
 
     /// On the queue: closes a held session that can no longer run and notifies onLost.
@@ -825,7 +949,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             return
         }
         do {
-            try rearm(mixing: true)
+            try rearm(mixing: true, profile: .closeFieldDictation)
             DiagnosticsLog.shared.record(.audio, "audio.hold.rearm", fields: ["ok": "true", "soft": soft ? "true" : "false"])
         } catch {
             let ns = error as NSError
@@ -939,7 +1063,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             guard let self else { return }
             self.queue.async {
                 self.handleConfigurationChange(
-                    rearmRecording: { try self.rearm(mixing: self.held) },
+                    rearmRecording: { try self.rearm(mixing: self.held, profile: self.activeProfile) },
                     rearmIdle: { self.rearmHeld() }
                 )
             }
@@ -1007,7 +1131,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         queue.async {
             if !self.held {
                 self.close()
-            } else if !self.engine.isRunning {
+            } else if !self.engine.isRunning || self.activeProfile != .closeFieldDictation {
                 self.rearmHeld()
             }
         }

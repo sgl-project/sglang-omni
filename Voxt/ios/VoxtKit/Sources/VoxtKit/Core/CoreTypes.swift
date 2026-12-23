@@ -1,4 +1,5 @@
 import Foundation
+import KotoSessionKit
 
 // The Go core's JSON types (ios/voxtcore/api.go): field names match its
 // JSON tags.
@@ -233,6 +234,7 @@ public struct ProcessResult: Codable, Equatable, Sendable {
     public var promptTokens: Int?
     public var completionTokens: Int?
     public var latencyMillis: Int
+    public var rotatedKey: String?
 }
 
 /// A recording for a remote speech service.
@@ -373,19 +375,294 @@ public struct SpeechResult: Codable, Equatable, Sendable {
     public var model: String?
     public var latencyMillis: Int
     public var audioReport: AudioCleanReport?
+    public var segments: [KotoSpeakerSegment]?
 
     public init(
         text: String,
         language: String? = nil,
         model: String? = nil,
         latencyMillis: Int = 0,
-        audioReport: AudioCleanReport? = nil
+        audioReport: AudioCleanReport? = nil,
+        segments: [KotoSpeakerSegment]? = nil
     ) {
         self.text = text
         self.language = language
         self.model = model
         self.latencyMillis = latencyMillis
         self.audioReport = audioReport
+        self.segments = segments
+    }
+}
+
+/// Wire note/bookmark passed to Go `meeting.summarize` / `meeting.summarize.start`.
+public struct CoreSessionNote: Codable, Equatable, Sendable {
+    public var timestampMS: Int64
+    public var kind: String?
+    public var text: String?
+
+    public init(timestampMS: Int64, kind: String? = nil, text: String? = nil) {
+        self.timestampMS = max(0, timestampMS)
+        self.kind = kind
+        self.text = text
+    }
+
+    public init(from note: KotoSessionNote) {
+        self.timestampMS = max(0, note.timestampMs)
+        self.kind = note.kind.rawValue
+        self.text = note.text.isEmpty ? nil : note.text
+    }
+}
+
+/// One chronological recording input when synthesizing a combined summary across multiple sessions.
+public struct MeetingSummarySource: Codable, Equatable, Sendable {
+    public var id: String?
+    public var title: String?
+    public var dateLabel: String?
+    public var durationMS: Int64?
+    public var segments: [KotoSpeakerSegment]?
+    public var transcript: String?
+    public var speakerNames: [String: String]?
+    public var notes: [CoreSessionNote]?
+
+    public init(
+        id: String? = nil,
+        title: String? = nil,
+        dateLabel: String? = nil,
+        durationMS: Int64? = nil,
+        segments: [KotoSpeakerSegment]? = nil,
+        transcript: String? = nil,
+        speakerNames: [String: String]? = nil,
+        notes: [CoreSessionNote]? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.dateLabel = dateLabel
+        self.durationMS = durationMS
+        self.segments = segments
+        self.transcript = transcript
+        self.speakerNames = speakerNames
+        self.notes = notes
+    }
+}
+
+/// Request to generate a structured meeting summary via Go core `meeting.summarize`
+/// or `meeting.summarize.start`.
+public struct MeetingSummaryRequest: Codable, Equatable, Sendable {
+    public var segments: [KotoSpeakerSegment]?
+    public var transcript: String?
+    public var speakerNames: [String: String]?
+    public var durationMS: Int64?
+    public var mainLanguage: String?
+    public var prompt: String?
+    public var templateID: String?
+    public var instruction: String?
+    public var notes: [CoreSessionNote]?
+    public var sources: [MeetingSummarySource]?
+    public var provider: CoreProvider
+
+    public init(
+        segments: [KotoSpeakerSegment]? = nil,
+        transcript: String? = nil,
+        speakerNames: [String: String]? = nil,
+        durationMS: Int64? = nil,
+        mainLanguage: String? = nil,
+        prompt: String? = nil,
+        templateID: String? = nil,
+        instruction: String? = nil,
+        notes: [CoreSessionNote]? = nil,
+        sources: [MeetingSummarySource]? = nil,
+        provider: CoreProvider
+    ) {
+        self.segments = segments
+        self.transcript = transcript
+        self.speakerNames = speakerNames
+        self.durationMS = durationMS
+        self.mainLanguage = mainLanguage
+        self.prompt = prompt
+        self.templateID = templateID
+        self.instruction = instruction
+        self.notes = notes
+        self.sources = sources
+        self.provider = provider
+    }
+}
+
+/// Structured meeting summary returned by Go core `meeting.summarize` and completed
+/// `meeting.summarize.poll` calls.
+public struct MeetingSummaryResult: Codable, Equatable, Sendable {
+    public var title: String
+    public var body: String
+    public var takeaways: [String]?
+    public var todos: [String]?
+    public var latencyMillis: Int
+    public var rotatedKey: String?
+
+    public init(
+        title: String,
+        body: String,
+        takeaways: [String]? = nil,
+        todos: [String]? = nil,
+        latencyMillis: Int = 0,
+        rotatedKey: String? = nil
+    ) {
+        self.title = title
+        self.body = body
+        self.takeaways = takeaways
+        self.todos = todos
+        self.latencyMillis = latencyMillis
+        self.rotatedKey = rotatedKey
+    }
+}
+
+public struct MeetingSummaryStartResult: Codable, Equatable, Sendable {
+    public var jobID: String
+
+    public init(jobID: String) {
+        self.jobID = jobID
+    }
+}
+
+public struct MeetingSummaryPollRequest: Codable, Equatable, Sendable {
+    public var jobID: String
+    public var afterSeq: UInt64?
+    public var waitMS: Int?
+
+    public init(jobID: String, afterSeq: UInt64? = nil, waitMS: Int? = nil) {
+        self.jobID = jobID
+        self.afterSeq = afterSeq
+        self.waitMS = waitMS
+    }
+}
+
+public struct MeetingSummaryDraft: Codable, Equatable, Sendable {
+    public var title: String?
+    public var body: String?
+    public var takeaways: [String]?
+    public var todos: [String]?
+
+    public init(
+        title: String? = nil,
+        body: String? = nil,
+        takeaways: [String]? = nil,
+        todos: [String]? = nil
+    ) {
+        self.title = title
+        self.body = body
+        self.takeaways = takeaways
+        self.todos = todos
+    }
+}
+
+public struct MeetingSummaryPollResult: Codable, Equatable, Sendable {
+    public var seq: UInt64
+    public var done: Bool
+    public var draft: MeetingSummaryDraft?
+    public var result: MeetingSummaryResult?
+    public var error: String?
+    public var errorCode: String?
+    public var errorField: String?
+
+    public init(
+        seq: UInt64 = 0,
+        done: Bool = false,
+        draft: MeetingSummaryDraft? = nil,
+        result: MeetingSummaryResult? = nil,
+        error: String? = nil,
+        errorCode: String? = nil,
+        errorField: String? = nil
+    ) {
+        self.seq = seq
+        self.done = done
+        self.draft = draft
+        self.result = result
+        self.error = error
+        self.errorCode = errorCode
+        self.errorField = errorField
+    }
+}
+
+public struct MeetingSummaryCancelRequest: Codable, Equatable, Sendable {
+    public var jobID: String
+
+    public init(jobID: String) {
+        self.jobID = jobID
+    }
+}
+
+public struct MeetingSummaryCancelResult: Codable, Equatable, Sendable {
+    public var cancelled: Bool
+
+    public init(cancelled: Bool) {
+        self.cancelled = cancelled
+    }
+}
+
+public enum MeetingSummaryStreamEvent: Equatable, Sendable {
+    case draft(MeetingSummaryDraft)
+    case completed(MeetingSummaryResult)
+}
+
+public struct MeetingFollowUpMessage: Codable, Equatable, Sendable {
+    public var role: String
+    public var content: String
+
+    public init(role: String, content: String) {
+        self.role = role
+        self.content = content
+    }
+}
+
+public struct MeetingFollowUpRequest: Codable, Equatable, Sendable {
+    public var segments: [KotoSpeakerSegment]?
+    public var transcript: String?
+    public var speakerNames: [String: String]?
+    public var summaryTitle: String?
+    public var summaryBody: String?
+    public var takeaways: [String]?
+    public var todos: [String]?
+    public var history: [MeetingFollowUpMessage]?
+    public var question: String
+    public var mainLanguage: String?
+    public var provider: CoreProvider
+
+    public init(
+        segments: [KotoSpeakerSegment]? = nil,
+        transcript: String? = nil,
+        speakerNames: [String: String]? = nil,
+        summaryTitle: String? = nil,
+        summaryBody: String? = nil,
+        takeaways: [String]? = nil,
+        todos: [String]? = nil,
+        history: [MeetingFollowUpMessage]? = nil,
+        question: String,
+        mainLanguage: String? = nil,
+        provider: CoreProvider
+    ) {
+        self.segments = segments
+        self.transcript = transcript
+        self.speakerNames = speakerNames
+        self.summaryTitle = summaryTitle
+        self.summaryBody = summaryBody
+        self.takeaways = takeaways
+        self.todos = todos
+        self.history = history
+        self.question = question
+        self.mainLanguage = mainLanguage
+        self.provider = provider
+    }
+}
+
+public struct MeetingFollowUpResult: Codable, Equatable, Sendable {
+    public var answer: String
+    public var model: String?
+    public var latencyMillis: Int
+    public var rotatedKey: String?
+
+    public init(answer: String, model: String? = nil, latencyMillis: Int = 0, rotatedKey: String? = nil) {
+        self.answer = answer
+        self.model = model
+        self.latencyMillis = latencyMillis
+        self.rotatedKey = rotatedKey
     }
 }
 
@@ -395,9 +672,30 @@ public struct Preset: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var name: String
     public var baseURL: String?
     public var keyOptional: Bool?
+    public var signIn: Bool?
     public var models: [String]?
     public var defaultModel: String?
     public var keyURL: String?
+
+    public init(
+        id: String,
+        name: String,
+        baseURL: String? = nil,
+        keyOptional: Bool? = nil,
+        signIn: Bool? = nil,
+        models: [String]? = nil,
+        defaultModel: String? = nil,
+        keyURL: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.baseURL = baseURL
+        self.keyOptional = keyOptional
+        self.signIn = signIn
+        self.models = models
+        self.defaultModel = defaultModel
+        self.keyURL = keyURL
+    }
 }
 
 /// A language the pickers offer.
@@ -419,6 +717,498 @@ public struct Language: Codable, Equatable, Hashable, Identifiable, Sendable {
 /// A connection test's result.
 public struct TestResult: Codable, Equatable, Sendable {
     public var latencyMillis: Int
+    public var rotatedKey: String?
+
+    public init(latencyMillis: Int = 0, rotatedKey: String? = nil) {
+        self.latencyMillis = latencyMillis
+        self.rotatedKey = rotatedKey
+    }
+}
+
+// MARK: - OpenAI (Codex) OAuth & MCP Connector Wire Types
+
+public struct CodexAuthStartRequest: Codable, Equatable, Sendable {
+    public var promptLogin: Bool
+    public var hostID: String?
+    public var existingClientID: String?
+    public var appName: String?
+
+    public init(
+        promptLogin: Bool = false,
+        hostID: String? = nil,
+        existingClientID: String? = nil,
+        appName: String? = nil
+    ) {
+        self.promptLogin = promptLogin
+        self.hostID = hostID
+        self.existingClientID = existingClientID
+        self.appName = appName
+    }
+}
+
+public struct CodexAuthStartResult: Codable, Equatable, Sendable {
+    public var sessionID: String
+    public var authorizeURL: String
+    public var redirectURI: String
+    public var state: String
+    public var verifier: String
+    public var hostID: String?
+    public var mode: String?
+
+    public init(
+        sessionID: String,
+        authorizeURL: String,
+        redirectURI: String,
+        state: String,
+        verifier: String,
+        hostID: String? = nil,
+        mode: String? = nil
+    ) {
+        self.sessionID = sessionID
+        self.authorizeURL = authorizeURL
+        self.redirectURI = redirectURI
+        self.state = state
+        self.verifier = verifier
+        self.hostID = hostID
+        self.mode = mode
+    }
+}
+
+public struct CodexAuthWaitRequest: Codable, Equatable, Sendable {
+    public var sessionID: String
+    public init(sessionID: String) { self.sessionID = sessionID }
+}
+
+public struct CodexAuthExchangeRequest: Codable, Equatable, Sendable {
+    public var sessionID: String?
+    public var input: String
+    public var redirectURI: String?
+    public var state: String?
+    public var verifier: String?
+    public var hostID: String?
+    public var mode: String?
+
+    public init(
+        sessionID: String? = nil,
+        input: String,
+        redirectURI: String? = nil,
+        state: String? = nil,
+        verifier: String? = nil,
+        hostID: String? = nil,
+        mode: String? = nil
+    ) {
+        self.sessionID = sessionID
+        self.input = input
+        self.redirectURI = redirectURI
+        self.state = state
+        self.verifier = verifier
+        self.hostID = hostID
+        self.mode = mode
+    }
+}
+
+public struct CodexAuthCancelRequest: Codable, Equatable, Sendable {
+    public var sessionID: String
+    public init(sessionID: String = "") { self.sessionID = sessionID }
+}
+
+public struct CodexAuthStatusRequest: Codable, Equatable, Sendable {
+    public var item: String
+    public init(item: String) { self.item = item }
+}
+
+public struct CodexAuthResult: Codable, Equatable, Sendable {
+    public var item: String
+    public var email: String?
+    public var accountID: String?
+    public var mode: String?
+    public var clientID: String?
+    public var hostID: String?
+
+    public init(
+        item: String,
+        email: String? = nil,
+        accountID: String? = nil,
+        mode: String? = nil,
+        clientID: String? = nil,
+        hostID: String? = nil
+    ) {
+        self.item = item
+        self.email = email
+        self.accountID = accountID
+        self.mode = mode
+        self.clientID = clientID
+        self.hostID = hostID
+    }
+}
+
+public struct CodexAuthStatusResult: Codable, Equatable, Sendable {
+    public var signedIn: Bool
+    public var email: String?
+    public var accountID: String?
+    public var mode: String?
+    public var clientID: String?
+    public var hostID: String?
+
+    public init(
+        signedIn: Bool,
+        email: String? = nil,
+        accountID: String? = nil,
+        mode: String? = nil,
+        clientID: String? = nil,
+        hostID: String? = nil
+    ) {
+        self.signedIn = signedIn
+        self.email = email
+        self.accountID = accountID
+        self.mode = mode
+        self.clientID = clientID
+        self.hostID = hostID
+    }
+}
+
+// MARK: - Generic Provider OAuth PKCE Wire Types (OpenRouter, OpenAI SIWC)
+
+public struct ProviderAuthStartRequest: Codable, Equatable, Sendable {
+    public var provider: String
+    public var promptLogin: Bool
+    public var hostID: String?
+    public var existingClientID: String?
+    public var appName: String?
+
+    public init(
+        provider: String,
+        promptLogin: Bool = false,
+        hostID: String? = nil,
+        existingClientID: String? = nil,
+        appName: String? = nil
+    ) {
+        self.provider = provider
+        self.promptLogin = promptLogin
+        self.hostID = hostID
+        self.existingClientID = existingClientID
+        self.appName = appName
+    }
+}
+
+public struct ProviderAuthStartResult: Codable, Equatable, Sendable {
+    public var sessionID: String
+    public var provider: String
+    public var authorizeURL: String
+    public var redirectURI: String
+    public var state: String
+    public var verifier: String
+    public var hostID: String?
+    public var mode: String?
+
+    public init(
+        sessionID: String,
+        provider: String,
+        authorizeURL: String,
+        redirectURI: String,
+        state: String,
+        verifier: String,
+        hostID: String? = nil,
+        mode: String? = nil
+    ) {
+        self.sessionID = sessionID
+        self.provider = provider
+        self.authorizeURL = authorizeURL
+        self.redirectURI = redirectURI
+        self.state = state
+        self.verifier = verifier
+        self.hostID = hostID
+        self.mode = mode
+    }
+}
+
+public struct ProviderAuthWaitRequest: Codable, Equatable, Sendable {
+    public var sessionID: String
+    public init(sessionID: String) { self.sessionID = sessionID }
+}
+
+public struct ProviderAuthExchangeRequest: Codable, Equatable, Sendable {
+    public var sessionID: String?
+    public var provider: String?
+    public var input: String
+    public var redirectURI: String?
+    public var state: String?
+    public var verifier: String?
+    public var hostID: String?
+    public var mode: String?
+
+    public init(
+        sessionID: String? = nil,
+        provider: String? = nil,
+        input: String,
+        redirectURI: String? = nil,
+        state: String? = nil,
+        verifier: String? = nil,
+        hostID: String? = nil,
+        mode: String? = nil
+    ) {
+        self.sessionID = sessionID
+        self.provider = provider
+        self.input = input
+        self.redirectURI = redirectURI
+        self.state = state
+        self.verifier = verifier
+        self.hostID = hostID
+        self.mode = mode
+    }
+}
+
+public struct ProviderAuthCancelRequest: Codable, Equatable, Sendable {
+    public var sessionID: String
+    public init(sessionID: String = "") { self.sessionID = sessionID }
+}
+
+public struct ProviderAuthResult: Codable, Equatable, Sendable {
+    public var provider: String
+    public var credentialKind: String
+    public var secret: String
+    public var userID: String?
+    public var email: String?
+    public var accountID: String?
+    public var mode: String?
+    public var clientID: String?
+    public var hostID: String?
+
+    public init(
+        provider: String,
+        credentialKind: String,
+        secret: String,
+        userID: String? = nil,
+        email: String? = nil,
+        accountID: String? = nil,
+        mode: String? = nil,
+        clientID: String? = nil,
+        hostID: String? = nil
+    ) {
+        self.provider = provider
+        self.credentialKind = credentialKind
+        self.secret = secret
+        self.userID = userID
+        self.email = email
+        self.accountID = accountID
+        self.mode = mode
+        self.clientID = clientID
+        self.hostID = hostID
+    }
+}
+
+public struct MCPOAuthStartRequest: Codable, Equatable, Sendable {
+    public var endpoint: String
+    public var clientName: String?
+    public var clientID: String?
+
+    public init(endpoint: String, clientName: String? = "Voxt iOS", clientID: String? = nil) {
+        self.endpoint = endpoint
+        self.clientName = clientName
+        self.clientID = clientID
+    }
+}
+
+public struct MCPOAuthStartResult: Codable, Equatable, Sendable {
+    public var sessionID: String
+    public var authorizeURL: String
+    public var redirectURI: String
+    public var state: String
+    public var verifier: String
+    public var clientID: String
+    public var clientSecret: String?
+    public var tokenEndpoint: String
+    public var resource: String?
+
+    public init(
+        sessionID: String,
+        authorizeURL: String,
+        redirectURI: String,
+        state: String,
+        verifier: String,
+        clientID: String,
+        clientSecret: String? = nil,
+        tokenEndpoint: String,
+        resource: String? = nil
+    ) {
+        self.sessionID = sessionID
+        self.authorizeURL = authorizeURL
+        self.redirectURI = redirectURI
+        self.state = state
+        self.verifier = verifier
+        self.clientID = clientID
+        self.clientSecret = clientSecret
+        self.tokenEndpoint = tokenEndpoint
+        self.resource = resource
+    }
+}
+
+public struct MCPOAuthWaitRequest: Codable, Equatable, Sendable {
+    public var sessionID: String
+    public init(sessionID: String) { self.sessionID = sessionID }
+}
+
+public struct MCPOAuthExchangeRequest: Codable, Equatable, Sendable {
+    public var sessionID: String?
+    public var input: String
+    public var tokenEndpoint: String?
+    public var clientID: String?
+    public var clientSecret: String?
+    public var redirectURI: String?
+    public var state: String?
+    public var verifier: String?
+    public var resource: String?
+
+    public init(
+        sessionID: String? = nil,
+        input: String,
+        tokenEndpoint: String? = nil,
+        clientID: String? = nil,
+        clientSecret: String? = nil,
+        redirectURI: String? = nil,
+        state: String? = nil,
+        verifier: String? = nil,
+        resource: String? = nil
+    ) {
+        self.sessionID = sessionID
+        self.input = input
+        self.tokenEndpoint = tokenEndpoint
+        self.clientID = clientID
+        self.clientSecret = clientSecret
+        self.redirectURI = redirectURI
+        self.state = state
+        self.verifier = verifier
+        self.resource = resource
+    }
+}
+
+public struct MCPOAuthRefreshRequest: Codable, Equatable, Sendable {
+    public var tokenEndpoint: String
+    public var clientID: String
+    public var clientSecret: String?
+    public var refreshToken: String
+    public var resource: String?
+
+    public init(tokenEndpoint: String, clientID: String, clientSecret: String? = nil, refreshToken: String, resource: String? = nil) {
+        self.tokenEndpoint = tokenEndpoint
+        self.clientID = clientID
+        self.clientSecret = clientSecret
+        self.refreshToken = refreshToken
+        self.resource = resource
+    }
+}
+
+public struct MCPOAuthCancelRequest: Codable, Equatable, Sendable {
+    public var sessionID: String?
+    public init(sessionID: String? = nil) { self.sessionID = sessionID }
+}
+
+/// Stored inside Keychain (`KeyAccount.mcp(serverID)`) as JSON for OAuth-connected MCP apps.
+public struct MCPOAuthTokenBundle: Codable, Equatable, Sendable {
+    public var accessToken: String
+    public var refreshToken: String?
+    public var tokenType: String?
+    public var expiresAt: Int64?
+    public var scope: String?
+    public var tokenEndpoint: String?
+    public var clientID: String?
+    public var clientSecret: String?
+    public var resource: String?
+
+    public init(
+        accessToken: String,
+        refreshToken: String? = nil,
+        tokenType: String? = nil,
+        expiresAt: Int64? = nil,
+        scope: String? = nil,
+        tokenEndpoint: String? = nil,
+        clientID: String? = nil,
+        clientSecret: String? = nil,
+        resource: String? = nil
+    ) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.tokenType = tokenType
+        self.expiresAt = expiresAt
+        self.scope = scope
+        self.tokenEndpoint = tokenEndpoint
+        self.clientID = clientID
+        self.clientSecret = clientSecret
+        self.resource = resource
+    }
+}
+
+public struct MCPToolsListRequest: Codable, Equatable, Sendable {
+    public var endpoint: String
+    public var headers: [String: String]?
+
+    public init(endpoint: String, headers: [String: String]? = nil) {
+        self.endpoint = endpoint
+        self.headers = headers
+    }
+}
+
+public struct MCPToolWire: Codable, Equatable, Sendable {
+    public var name: String
+    public var title: String?
+    public var description: String?
+    public var inputSchemaJSON: String?
+    public var readOnlyHint: Bool?
+    public var destructiveHint: Bool?
+
+    public init(
+        name: String,
+        title: String? = nil,
+        description: String? = nil,
+        inputSchemaJSON: String? = nil,
+        readOnlyHint: Bool? = nil,
+        destructiveHint: Bool? = nil
+    ) {
+        self.name = name
+        self.title = title
+        self.description = description
+        self.inputSchemaJSON = inputSchemaJSON
+        self.readOnlyHint = readOnlyHint
+        self.destructiveHint = destructiveHint
+    }
+}
+
+public struct MCPToolsListResult: Codable, Equatable, Sendable {
+    public var serverName: String?
+    public var tools: [MCPToolWire]
+    public var unauthorized: Bool?
+
+    public init(serverName: String? = nil, tools: [MCPToolWire] = [], unauthorized: Bool? = nil) {
+        self.serverName = serverName
+        self.tools = tools
+        self.unauthorized = unauthorized
+    }
+}
+
+public struct MCPToolsCallRequest: Codable, Equatable, Sendable {
+    public var endpoint: String
+    public var headers: [String: String]?
+    public var toolName: String
+    public var argumentsJSON: String?
+
+    public init(endpoint: String, headers: [String: String]? = nil, toolName: String, argumentsJSON: String? = nil) {
+        self.endpoint = endpoint
+        self.headers = headers
+        self.toolName = toolName
+        self.argumentsJSON = argumentsJSON
+    }
+}
+
+public struct MCPToolsCallResult: Codable, Equatable, Sendable {
+    public var resultJSON: String?
+    public var isError: Bool?
+    public var unauthorized: Bool?
+
+    public init(resultJSON: String? = nil, isError: Bool? = nil, unauthorized: Bool? = nil) {
+        self.resultJSON = resultJSON
+        self.isError = isError
+        self.unauthorized = unauthorized
+    }
 }
 
 /// Preconnects the configured language model endpoint while recording is active.
@@ -451,6 +1241,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
     public var languageHints: [String]?
     public var prompt: String?
     public var terms: [Term]?
+    public var enableSpeakerDiarization: Bool?
 
     public init(
         preset: String? = nil,
@@ -461,7 +1252,8 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
         language: String? = nil,
         languageHints: [String]? = nil,
         prompt: String? = nil,
-        terms: [Term]? = nil
+        terms: [Term]? = nil,
+        enableSpeakerDiarization: Bool? = nil
     ) {
         self.preset = preset
         self.endpoint = endpoint
@@ -472,6 +1264,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
         self.languageHints = languageHints
         self.prompt = prompt
         self.terms = terms
+        self.enableSpeakerDiarization = enableSpeakerDiarization
     }
 }
 
@@ -498,10 +1291,12 @@ public struct StreamPushRequest: Codable, Equatable, Sendable {
 public struct StreamPushResult: Codable, Equatable, Sendable {
     public var bytesSent: Int
     public var partial: String?
+    public var segments: [KotoSpeakerSegment]?
 
-    public init(bytesSent: Int, partial: String? = nil) {
+    public init(bytesSent: Int, partial: String? = nil, segments: [KotoSpeakerSegment]? = nil) {
         self.bytesSent = bytesSent
         self.partial = partial
+        self.segments = segments
     }
 }
 

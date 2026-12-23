@@ -8,7 +8,7 @@ import Testing
         let core = VoxtCore()
         let presets = try await core.presets()
         #expect(presets.contains { $0.id == "openai" })
-        #expect(!presets.contains { $0.id == "codex" })
+        #expect(presets.contains { $0.id == "codex" && $0.signIn == true })
         let speechPresets = try await core.speechPresets()
         #expect(speechPresets.contains { $0.id == "openai" })
         #expect(speechPresets.first { $0.id == "soniox" }?.models?.contains("stt-rt-v6") == true)

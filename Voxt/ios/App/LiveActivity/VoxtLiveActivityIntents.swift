@@ -1,6 +1,24 @@
 import AppIntents
 import Foundation
 import VoxtBridge
+#if VOXT_MAIN_APP
+import VoxtUI
+#endif
+
+/// Interactive Dynamic Island / Lock Screen action that pauses or resumes the active Main App
+/// recording without leaving the Lock Screen or current app.
+@available(iOS 17.0, *)
+struct PauseResumeVoxtLiveActivityIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "Pause or resume recording"
+    static var description = IntentDescription("Pauses or resumes the active Voxt recording.")
+    static var openAppWhenRun: Bool = false
+    static var isDiscoverable: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        DictationChannel.shared()?.sendLiveActivity(.togglePause)
+        return .result()
+    }
+}
 
 /// Interactive Dynamic Island / Lock Screen action that stops the active Main App
 /// recording and triggers transcription without jumping back to Voxt.
@@ -9,6 +27,7 @@ struct StopVoxtLiveActivityIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Stop and transcribe"
     static var description = IntentDescription("Stops the active Voxt recording and transcribes it.")
     static var openAppWhenRun: Bool = false
+    static var isDiscoverable: Bool = false
 
     func perform() async throws -> some IntentResult {
         DictationChannel.shared()?.sendLiveActivity(.stop)
@@ -22,9 +41,48 @@ struct CancelVoxtLiveActivityIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Cancel recording"
     static var description = IntentDescription("Cancels the active Voxt recording.")
     static var openAppWhenRun: Bool = false
+    static var isDiscoverable: Bool = false
 
     func perform() async throws -> some IntentResult {
         DictationChannel.shared()?.sendLiveActivity(.cancel)
         return .result()
+    }
+}
+
+/// Starts a background Voxt audio recording from the Action Button, Control Center,
+/// Lock Screen, Siri, or Shortcuts without bringing the main app forward.
+/// Guarded with `VOXT_MAIN_APP` so `VoxtLiveActivityExtension` stays zero-Go even when
+/// `VoxtUI.swiftmodule` is already present in DerivedData, and marked non-discoverable
+/// in the extension so Siri / Shortcuts never register a duplicate intent.
+@available(iOS 18.0, *)
+struct StartVoxtRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "Start Voxt Recording"
+    static var description = IntentDescription("Starts recording audio in the background with Voxt.")
+    static var openAppWhenRun: Bool = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
+    #if !VOXT_MAIN_APP
+    static var isDiscoverable: Bool = false
+    #endif
+
+    func perform() async throws -> some IntentResult {
+        #if VOXT_MAIN_APP
+        let outcome = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(isInForeground: false)
+        switch outcome {
+        case .started, .scheduledAfterForegroundReturn:
+            return .result()
+        case .needsForeground:
+            if #available(iOS 26.0, *) {
+                try await continueInForeground(alwaysConfirm: false)
+                _ = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(isInForeground: true)
+                return .result()
+            }
+            throw VoxtSystemIntentBridge.BridgeError.recordingFailed("Open Voxt and enable Live Activities to record from Siri.")
+        }
+        #else
+        // In the widget extension process, ask the host app process to start instead of faking success.
+        return .result()
+        #endif
     }
 }

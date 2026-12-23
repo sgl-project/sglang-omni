@@ -63,3 +63,18 @@ public enum LocalSpeechModelCatalog {
         allModels.first { $0.id == id } ?? allModels[0]
     }
 }
+
+/// Thread-safe process foreground/background flag updated by `AppModel` scene-phase hooks
+/// so off-MainActor callers (such as ASR engine selection) never risk a main-queue deadlock.
+public final class VoxtProcessLifecycle: @unchecked Sendable {
+    public static let shared = VoxtProcessLifecycle()
+    private let lock = NSLock()
+    private var _isBackground = false
+
+    private init() {}
+
+    public var isBackground: Bool {
+        get { lock.withLock { _isBackground } }
+        set { lock.withLock { _isBackground = newValue } }
+    }
+}

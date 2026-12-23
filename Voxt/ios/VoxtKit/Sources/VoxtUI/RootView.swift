@@ -7,6 +7,7 @@ import VoxtKit
 public struct RootView: View {
     @ObservedObject var model: AppModel
     @State private var tab = 0
+    @Environment(\.voxtTheme) private var theme
 
     public init(model: AppModel) {
         self.model = model
@@ -29,12 +30,17 @@ public struct RootView: View {
                 // the TabView it covered each tab's navigation bar, Voice's Cancel too.
                 VStack(spacing: 0) {
                     if let wakeError = model.keyboardWakeError {
-                        VoxtLiveStrip(
-                            label: wakeError,
-                            actionTitle: L("Retry"),
-                            actionIdentifier: "keyboard.woken.retry",
-                            onAction: { Task { await model.activateKeyboardNow() } }
-                        )
+                        HStack(spacing: VoxtSpacing.sp2) {
+                            VoxtNotice(tone: .error, message: VoxtErrorDisplay.message(for: wakeError))
+                            Button(L("Retry")) {
+                                Task { await model.activateKeyboardNow() }
+                            }
+                            .buttonStyle(.voxt(.secondary, size: .compact))
+                            .accessibilityIdentifier("keyboard.woken.retry")
+                        }
+                        .padding(.horizontal, VoxtSpacing.gutter)
+                        .padding(.vertical, VoxtSpacing.sp2)
+                        .background(theme.colors.card.color)
                     } else if model.keyboardJustWoken && model.keyboardActive {
                         VoxtLiveStrip(
                             label: model.keyboardWokenForNoiseCancel
@@ -72,12 +78,28 @@ public struct RootView: View {
                     .voxtTabBarMinimizeOnScrollDown()
                     .sheet(isPresented: $model.showAppUpdateSheet) {
                         AppUpdateDetailsSheet(model: model)
+                            .voxtThemed()
+                    }
+                    .sheet(isPresented: Binding(
+                        get: { model.activeFeatureOnboarding != nil },
+                        set: { if !$0 { model.dismissFeatureOnboarding(markShownAsSeen: true) } }
+                    )) {
+                        if let items = model.activeFeatureOnboarding, !items.isEmpty {
+                            FeatureOnboardingSheet(model: model, items: items)
+                                .voxtThemed()
+                        }
                     }
                 }
             }
         }
         .voxtThemed()
         .environment(\.locale, model.uiLocale)
+        .onChange(of: model.requestedRootTab) { _, next in
+            if let next {
+                tab = next
+                model.requestedRootTab = nil
+            }
+        }
         .onOpenURL { url in
             if let destination = Self.targetTab(for: url) {
                 if DictationChannel.isRecording(url) {
@@ -101,7 +123,7 @@ public struct RootView: View {
             case .success(let url):
                 model.openLibrary(url)
             case .failure(let error):
-                model.libraryMessage = L("Could not import the settings: %@", error.localizedDescription)
+                model.libraryMessage = L("Could not import the settings: %@", VoxtErrorDisplay.message(for: error))
             }
         }
         .sheet(isPresented: Binding(
@@ -114,6 +136,7 @@ public struct RootView: View {
                     library: library,
                     filename: model.pendingLibraryFilename
                 )
+                .voxtThemed()
             }
         }
         .alert(L("Settings"), isPresented: Binding(
@@ -127,6 +150,7 @@ public struct RootView: View {
         .task {
             AppModel.removeExports()
             await model.loadCatalogues()
+            model.evaluateFeatureOnboardingIfNeeded()
         }
     }
 }
@@ -136,6 +160,15 @@ extension View {
     func inlineTitle() -> some View {
         #if os(iOS)
         navigationBarTitleDisplayMode(.inline)
+        #else
+        self
+        #endif
+    }
+
+    /// Hides the bottom Liquid Glass tab bar on pushed secondary screens.
+    func hideTabBarOnPush() -> some View {
+        #if os(iOS)
+        toolbar(.hidden, for: .tabBar)
         #else
         self
         #endif

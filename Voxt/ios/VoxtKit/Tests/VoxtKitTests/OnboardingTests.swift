@@ -23,6 +23,8 @@ import VoxtKit
         progress.advance()
         #expect(progress.screen == .tryIt)
         progress.advance()
+        #expect(progress.screen == .systemAccess)
+        progress.advance()
         #expect(progress.screen == nil)
         #expect(progress.isDone)
 

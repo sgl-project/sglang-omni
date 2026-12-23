@@ -8,24 +8,28 @@ import WidgetKit
 
 /// Pure-Swift, zero-Go Dynamic Island & Lock Screen Live Activity powered by
 /// KotoCore's `KotoLiveActivityKit` and styled strictly with `VoxtDesign` monochrome tokens.
+///
+/// Supports dual-mode presentation (zero unconstrained `ProgressView()`, zero internal jargon):
+/// - Streaming mode (`controlMode == "live"`): latest finalized live caption tail + speaker/mic pill.
+/// - Batch-only mode (`controlMode == "ambient"`): calm ambient capture reassurance.
 @available(iOS 17.0, *)
 struct VoxtLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: KotoSessionAttributes.self) { context in
             VoxtLockScreenBanner(state: context.state)
-                .activityBackgroundTint(.clear)
                 .activitySystemActionForegroundColor(.primary)
                 .widgetURL(DictationChannel.recordingURL)
         } dynamicIsland: { context in
             let isFinishing = context.state.state == "finishing"
-            let isPaused = context.state.state == "paused"
+            let isPaused = context.state.state == "paused" || context.state.state == "interrupted"
+            let isInterrupted = context.state.state == "interrupted"
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
                         if isFinishing {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(.white)
+                            Image(systemName: "waveform")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.9))
                         } else if isPaused {
                             Image(systemName: "pause.fill")
                                 .font(.system(size: 10, weight: .bold))
@@ -40,7 +44,8 @@ struct VoxtLiveActivityWidget: Widget {
                             .foregroundStyle(.white)
                         Text(expandedStatusLabel(state: context.state))
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(.white.opacity(0.78))
+                            .lineLimit(1)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(.white.opacity(0.14)))
@@ -55,27 +60,39 @@ struct VoxtLiveActivityWidget: Widget {
                             .foregroundStyle(.white)
                             .frame(minWidth: 44, alignment: .trailing)
                             .padding(.trailing, 4)
-                    } else if isPaused {
+                    } else if isPaused || isFinishing {
                         Text(formattedElapsed(context.state.elapsedSeconds))
                             .font(.system(size: 14, weight: .semibold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(.white.opacity(0.82))
                             .frame(minWidth: 44, alignment: .trailing)
-                            .padding(.trailing, 4)
-                    } else if isFinishing {
-                        Text(transcribingLabel(stage: context.state.stage))
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.72))
                             .padding(.trailing, 4)
                     }
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    if !context.state.primaryLine.isEmpty {
+                    if isInterrupted {
+                        Text(isChineseLocale ? "通话打断已暂停，点击继续恢复" : "Paused by call, tap Resume")
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
+                    } else if context.state.controlMode == "live" && !context.state.primaryLine.isEmpty {
                         Text(context.state.primaryLine)
                             .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(.white.opacity(0.86))
+                            .foregroundStyle(.white.opacity(0.90))
                             .lineLimit(2)
                             .truncationMode(.head)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
+                    } else if isFinishing {
+                        finishingProgressBar(progress: context.state.progress, isDark: true)
+                            .padding(.horizontal, 4)
+                    } else {
+                        Text(ambientCaption(secondary: context.state.secondaryLine))
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.70))
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 4)
                     }
@@ -83,32 +100,38 @@ struct VoxtLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     if !isFinishing {
                         HStack(spacing: 10) {
-                            Button(intent: CancelVoxtLiveActivityIntent()) {
-                                Text(isChineseLocale ? "取消" : "Cancel")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 36)
-                                    .background(Capsule().fill(.white.opacity(0.16)))
+                            Button(intent: PauseResumeVoxtLiveActivityIntent()) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(isPaused
+                                         ? (isChineseLocale ? "继续" : "Resume")
+                                         : (isChineseLocale ? "暂停" : "Pause"))
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .foregroundStyle(isPaused ? .black : .white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 34)
+                                .background(Capsule().fill(isPaused ? .white : .white.opacity(0.16)))
                             }
                             .buttonStyle(.plain)
 
                             Button(intent: StopVoxtLiveActivityIntent()) {
-                                HStack(spacing: 6) {
+                                HStack(spacing: 5) {
                                     Image(systemName: "stop.fill")
                                         .font(.system(size: 10, weight: .bold))
-                                    Text(isChineseLocale ? "停止并转写" : "Stop & Transcribe")
+                                    Text(isChineseLocale ? "停止" : "Stop")
                                         .font(.system(size: 13, weight: .semibold))
                                 }
-                                .foregroundStyle(.black)
+                                .foregroundStyle(isPaused ? .white : .black)
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 36)
-                                .background(Capsule().fill(.white))
+                                .frame(height: 34)
+                                .background(Capsule().fill(isPaused ? .white.opacity(0.16) : .white))
                             }
                             .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 4)
-                        .padding(.top, 4)
+                        .padding(.top, 2)
                     }
                 }
             } compactLeading: {
@@ -125,7 +148,7 @@ struct VoxtLiveActivityWidget: Widget {
                         Circle()
                             .fill(Color(red: 1.0, green: 0.23, blue: 0.19))
                             .frame(width: 6, height: 6)
-                        Image(systemName: "mic.fill")
+                        Image(systemName: context.state.controlMode == "live" ? "waveform" : "mic.fill")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white)
                     }
@@ -176,17 +199,15 @@ struct VoxtLiveActivityWidget: Widget {
 private struct VoxtLockScreenBanner: View {
     let state: KotoLiveState
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
-    private var isFinishing: Bool {
-        state.state == "finishing"
-    }
-
-    private var isPaused: Bool {
-        state.state == "paused"
-    }
+    private var isFinishing: Bool { state.state == "finishing" }
+    private var isPaused: Bool { state.state == "paused" || state.state == "interrupted" }
+    private var isInterrupted: Bool { state.state == "interrupted" }
+    private var isStreamingLive: Bool { state.controlMode == "live" && !state.primaryLine.isEmpty }
 
     var body: some View {
-        let isDark = colorScheme == .dark
+        let isDark = colorScheme == .dark || isLuminanceReduced
         let fgPrimary: Color = isDark ? .white : .black
         let fgSecondary: Color = isDark ? .white.opacity(0.66) : .black.opacity(0.58)
         let chipBG: Color = isDark ? .white.opacity(0.12) : .black.opacity(0.06)
@@ -194,17 +215,20 @@ private struct VoxtLockScreenBanner: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 if isFinishing {
-                    ProgressView()
-                        .controlSize(.mini)
+                    Image(systemName: "waveform")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(fgPrimary)
+                        .frame(width: 14, height: 14)
                 } else if isPaused {
                     Image(systemName: "pause.fill")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(fgSecondary)
                 } else {
                     Circle()
-                        .fill(Color(red: 1.0, green: 0.23, blue: 0.19))
+                        .fill(isLuminanceReduced ? Color.gray : Color(red: 1.0, green: 0.23, blue: 0.19))
                         .frame(width: 7, height: 7)
                 }
+
                 Text(lockTitle(state: state))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(fgPrimary)
@@ -227,7 +251,7 @@ private struct VoxtLockScreenBanner: View {
                         .monospacedDigit()
                         .foregroundStyle(fgPrimary)
                         .frame(minWidth: 44, alignment: .trailing)
-                } else if isPaused {
+                } else if isPaused || (isFinishing && state.elapsedSeconds > 0) {
                     Text(formattedElapsed(state.elapsedSeconds))
                         .font(.system(size: 14, weight: .semibold, design: .rounded))
                         .monospacedDigit()
@@ -236,70 +260,141 @@ private struct VoxtLockScreenBanner: View {
                 }
             }
 
-            if !state.primaryLine.isEmpty {
-                Text(state.primaryLine)
+            if isInterrupted {
+                Text(isChineseLocale ? "通话打断已暂停，点击继续恢复录音" : "Paused by call, tap Resume to continue")
                     .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(fgSecondary)
                     .lineLimit(1)
+            } else if isStreamingLive {
+                Text(state.primaryLine)
+                    .font(.system(size: 13.5, weight: .regular))
+                    .foregroundStyle(fgPrimary.opacity(isLuminanceReduced ? 0.72 : 0.90))
+                    .lineLimit(2)
                     .truncationMode(.head)
+            } else if isFinishing {
+                finishingProgressBar(progress: state.progress, isDark: isDark)
+            } else {
+                Text(isChineseLocale ? "正在持续保存音频，停止后自动转录" : "Audio saved continuously, transcribes on stop")
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(fgSecondary)
+                    .lineLimit(1)
             }
 
-            HStack {
-                HStack(spacing: 5) {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 11, weight: .medium))
-                    Text(isChineseLocale ? "主 App 后台录音" : "Background recording")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(fgSecondary)
-
-                Spacer()
-
-                if !isFinishing {
-                    Button(intent: StopVoxtLiveActivityIntent()) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text(isChineseLocale ? "停止" : "Stop")
-                                .font(.system(size: 12.5, weight: .semibold))
-                        }
-                        .foregroundStyle(isDark ? .black : .white)
-                        .padding(.horizontal, 14)
-                        .frame(height: 30)
-                        .background(Capsule().fill(isDark ? .white : .black))
+            if !isLuminanceReduced {
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Image(systemName: isStreamingLive ? "waveform" : "mic.fill")
+                            .font(.system(size: 11, weight: .medium))
+                        Text(footerStatusHint(state: state, isStreamingLive: isStreamingLive))
+                            .font(.system(size: 12, weight: .medium))
                     }
-                    .buttonStyle(.plain)
+                    .foregroundStyle(fgSecondary)
+
+                    Spacer()
+
+                    if !isFinishing {
+                        Button(intent: PauseResumeVoxtLiveActivityIntent()) {
+                            Text(isPaused
+                                 ? (isChineseLocale ? "继续" : "Resume")
+                                 : (isChineseLocale ? "暂停" : "Pause"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(isPaused ? (isDark ? .black : .white) : fgPrimary)
+                                .padding(.horizontal, 12)
+                                .frame(height: 30)
+                                .background(Capsule().fill(isPaused ? (isDark ? .white : .black) : chipBG))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(intent: StopVoxtLiveActivityIntent()) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "stop.fill")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                Text(isChineseLocale ? "停止" : "Stop")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                            .foregroundStyle(isPaused ? fgPrimary : (isDark ? .black : .white))
+                            .padding(.horizontal, 14)
+                            .frame(height: 30)
+                            .background(Capsule().fill(isPaused ? chipBG : (isDark ? .white : .black)))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-        .background(isDark ? Color(white: 0.10) : Color(white: 0.98))
+        .activityBackgroundTint(
+            isLuminanceReduced
+                ? Color.black
+                : (isDark ? Color(white: 0.11).opacity(0.92) : Color.white.opacity(0.88))
+        )
     }
+}
+
+@ViewBuilder
+private func finishingProgressBar(progress: Double, isDark: Bool) -> some View {
+    let clamped = min(1.0, max(0.25, progress))
+    GeometryReader { geo in
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08))
+            Capsule()
+                .fill(isDark ? Color.white.opacity(0.85) : Color.black.opacity(0.82))
+                .frame(width: geo.size.width * clamped)
+        }
+    }
+    .frame(height: 3)
 }
 
 private var isChineseLocale: Bool {
     Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
 }
 
+private func ambientCaption(secondary: String) -> String {
+    if isChineseLocale {
+        return secondary.isEmpty ? "正在保存音频，停止后自动转录" : "\(secondary) 停止后自动转录"
+    }
+    return secondary.isEmpty ? "Saving audio, transcribes on stop" : "\(secondary) — Transcribes on stop"
+}
+
 private func expandedStatusLabel(state: KotoLiveState) -> String {
     if state.state == "finishing" {
-        return transcribingLabel(stage: state.stage)
+        return transcribingLabel(stage: state.stage, progress: state.progress)
+    }
+    if state.state == "interrupted" {
+        return isChineseLocale ? "通话暂停" : "Interrupted"
     }
     if state.state == "paused" {
         return isChineseLocale ? "已暂停" : "Paused"
+    }
+    if !state.secondaryLine.isEmpty {
+        return state.secondaryLine
     }
     return isChineseLocale ? "录音中" : "Recording"
 }
 
 private func lockTitle(state: KotoLiveState) -> String {
     if state.state == "finishing" {
-        return isChineseLocale ? "Voxt \(transcribingLabel(stage: state.stage))" : "Voxt \(transcribingLabel(stage: state.stage))"
+        return "Voxt \(transcribingLabel(stage: state.stage, progress: state.progress))"
+    }
+    if state.state == "interrupted" {
+        return isChineseLocale ? "Voxt 通话打断" : "Voxt Interrupted"
     }
     if state.state == "paused" {
-        return isChineseLocale ? "Voxt 录音已暂停" : "Voxt Paused"
+        return isChineseLocale ? "Voxt 已暂停" : "Voxt Paused"
     }
-    return isChineseLocale ? "Voxt 正在录音" : "Voxt Recording"
+    return "Voxt"
+}
+
+private func footerStatusHint(state: KotoLiveState, isStreamingLive: Bool) -> String {
+    if state.state == "finishing" {
+        return transcribingLabel(stage: state.stage, progress: state.progress)
+    }
+    if isStreamingLive {
+        return isChineseLocale ? "实时转录" : "Live captions"
+    }
+    return isChineseLocale ? "音频已本地保护" : "Audio saved on device"
 }
 
 private func formattedElapsed(_ seconds: Int) -> String {
@@ -309,7 +404,10 @@ private func formattedElapsed(_ seconds: Int) -> String {
     return String(format: "%d:%02d", m, s)
 }
 
-private func transcribingLabel(stage: String) -> String {
+private func transcribingLabel(stage: String, progress: Double) -> String {
+    if progress >= 0.70 {
+        return isChineseLocale ? "正在整理…" : "Polishing…"
+    }
     if stage == "translate" {
         return isChineseLocale ? "正在翻译…" : "Translating…"
     }

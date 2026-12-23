@@ -69,7 +69,7 @@ public struct VoxtDesignCatalogView: View {
                             style: .glass
                         )
                         HStack(spacing: VoxtSpacing.sp2) {
-                            VoxtActionChip("On-Device · OpenAI", style: .glass, statusActive: true)
+                            VoxtActionChip("On-Device / OpenAI", style: .glass, statusActive: true)
                             VoxtActionChip("English", symbol: "globe", trailingSymbol: "chevron.down", style: .outlined)
                             VoxtActionChip("Cleanup", style: .subtle)
                         }
@@ -107,7 +107,7 @@ public struct VoxtDesignCatalogView: View {
                         }
                         VoxtCard(surface: .elevated, padding: VoxtSpacing.sp3) {
                             VStack(spacing: VoxtSpacing.sp3) {
-                                VoxtSettingRow(title: "Language models", value: "OpenAI · gpt-4o-mini", statusActive: true)
+                                VoxtSettingRow(title: "Language models", value: "OpenAI gpt-4o-mini", statusActive: true)
                                 Divider()
                                 VoxtSettingRow(title: "Speech models", value: "On-Device", statusActive: true)
                             }

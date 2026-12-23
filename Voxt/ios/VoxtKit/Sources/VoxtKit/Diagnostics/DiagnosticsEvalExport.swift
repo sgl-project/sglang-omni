@@ -339,18 +339,40 @@ extension DiagnosticsLog {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
-        // Correlate keyboard audio/timing telemetry within ±45s of this entry's timestamp.
-        let windowStart = entry.date.addingTimeInterval(-45)
-        let windowEnd = entry.date.addingTimeInterval(45)
-        let nearbyKB = keyboardEvents.filter { $0.timestamp >= windowStart && $0.timestamp <= windowEnd }
-        let extracted = Self.extractKeyboardEvalSamples(
-            from: nearbyKB,
-            lang: snapshot?.mainLanguage ?? "zh",
-            anonymize: anonymize
-        )
-        let matched = extracted.samples.last
-
-        var redactions = extracted.redactions
+        // Correlate keyboard audio/timing telemetry within ±45s ONLY when the entry is not a
+        // failed main-app take (empty speech + warning) or already carrying app-side metrics,
+        // and when duration/speech plausibly match so unrelated keyboard dictations never pollute a case bundle.
+        let isFailedTakeWithoutSpeech = entry.speech.isEmpty && entry.result.isEmpty && !entry.warning.isEmpty
+        let hasAppMetrics = entry.metrics != nil && entry.metrics?.path != "keyboard"
+        let matched: DiagnosticsEvalSample?
+        var redactions: [String] = []
+        if isFailedTakeWithoutSpeech || hasAppMetrics {
+            matched = nil
+        } else {
+            let windowStart = entry.date.addingTimeInterval(-45)
+            let windowEnd = entry.date.addingTimeInterval(45)
+            let nearbyKB = keyboardEvents.filter { $0.timestamp >= windowStart && $0.timestamp <= windowEnd }
+            let extracted = Self.extractKeyboardEvalSamples(
+                from: nearbyKB,
+                lang: snapshot?.mainLanguage ?? "zh",
+                anonymize: anonymize
+            )
+            redactions = extracted.redactions
+            if let candidate = extracted.samples.last {
+                let durMatches: Bool = {
+                    guard entry.seconds > 0, let kbDur = candidate.durationSeconds, kbDur > 0 else { return true }
+                    return abs(kbDur - entry.seconds) <= 3.0
+                }()
+                let comparableSpeech: String = {
+                    let s = anonymize ? DiagnosticsRedactor.anonymize(entry.speech).text : entry.speech
+                    return String(s.replacingOccurrences(of: "\n", with: " ").prefix(180))
+                }()
+                let textMatches = comparableSpeech.isEmpty || candidate.rawASR.isEmpty || comparableSpeech.hasPrefix(candidate.rawASR) || candidate.rawASR.hasPrefix(comparableSpeech)
+                matched = (durMatches && textMatches) ? candidate : nil
+            } else {
+                matched = nil
+            }
+        }
         func clean(_ s: String) -> String {
             guard anonymize else { return s }
             let res = DiagnosticsRedactor.anonymize(s)

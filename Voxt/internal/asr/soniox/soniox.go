@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -99,14 +100,15 @@ func (c *Client) Caps() asr.Caps {
 }
 
 type startConfig struct {
-	Model                   string         `json:"model"`
-	AudioFormat             string         `json:"audio_format"`
-	SampleRate              int            `json:"sample_rate"`
-	NumChannels             int            `json:"num_channels"`
-	LanguageHints           []string       `json:"language_hints,omitempty"`
-	LanguageHintsStrict     bool           `json:"language_hints_strict,omitempty"`
-	Context                 *contextConfig `json:"context,omitempty"`
-	EnableEndpointDetection bool           `json:"enable_endpoint_detection,omitempty"`
+	Model                    string         `json:"model"`
+	AudioFormat              string         `json:"audio_format"`
+	SampleRate               int            `json:"sample_rate"`
+	NumChannels              int            `json:"num_channels"`
+	LanguageHints            []string       `json:"language_hints,omitempty"`
+	LanguageHintsStrict      bool           `json:"language_hints_strict,omitempty"`
+	Context                  *contextConfig `json:"context,omitempty"`
+	EnableEndpointDetection  bool           `json:"enable_endpoint_detection,omitempty"`
+	EnableSpeakerDiarization bool           `json:"enable_speaker_diarization,omitempty"`
 }
 
 type contextConfig struct {
@@ -114,9 +116,35 @@ type contextConfig struct {
 	Text  string   `json:"text,omitempty"`
 }
 
+// flexSpeaker unmarshals Soniox speaker tags whether sent as string ("1") or integer (1).
+type flexSpeaker string
+
+func (f *flexSpeaker) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" {
+		*f = ""
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(data, &str); err == nil {
+		*f = flexSpeaker(strings.TrimSpace(str))
+		return nil
+	}
+	var num int
+	if err := json.Unmarshal(data, &num); err == nil {
+		*f = flexSpeaker(fmt.Sprintf("%d", num))
+		return nil
+	}
+	*f = flexSpeaker(strings.Trim(s, `"`))
+	return nil
+}
+
 type serverToken struct {
-	Text    string `json:"text"`
-	IsFinal bool   `json:"is_final"`
+	Text    string      `json:"text"`
+	IsFinal bool        `json:"is_final"`
+	Speaker flexSpeaker `json:"speaker,omitempty"`
+	StartMS int64       `json:"start_ms,omitempty"`
+	EndMS   int64       `json:"end_ms,omitempty"`
 }
 
 type serverMessage struct {
@@ -133,11 +161,12 @@ func buildStartConfig(model string, req asr.StreamRequest) startConfig {
 		rate = asr.SampleRate
 	}
 	cfg := startConfig{
-		Model:                   model,
-		AudioFormat:             "pcm_s16le",
-		SampleRate:              rate,
-		NumChannels:             1,
-		EnableEndpointDetection: true,
+		Model:                    model,
+		AudioFormat:              "pcm_s16le",
+		SampleRate:               rate,
+		NumChannels:              1,
+		EnableEndpointDetection:  true,
+		EnableSpeakerDiarization: req.EnableSpeakerDiarization,
 	}
 	if langs := resolveLanguageHints(req.Lang, req.LanguageHints); len(langs) > 0 {
 		cfg.LanguageHints = langs
@@ -326,7 +355,9 @@ func (s *stream) read() {
 	defer s.Close()
 
 	var settled strings.Builder
+	var settledTokens []serverToken
 	var lastEmitted string
+	var lastSegKey string
 
 	for {
 		typ, data, err := s.conn.Read(s.ctx)
@@ -340,7 +371,7 @@ func (s *stream) read() {
 			}
 			// If we already sent Finish and have accumulated text, treat graceful close as Final.
 			if s.finishing.Load() && strings.TrimSpace(settled.String()) != "" {
-				s.emitFinal(strings.TrimSpace(settled.String()))
+				s.emitFinal(strings.TrimSpace(settled.String()), buildSpeakerSegments(settledTokens, nil))
 				return
 			}
 			select {
@@ -387,32 +418,52 @@ func (s *stream) read() {
 		}
 
 		var provisional strings.Builder
+		var provisionalTokens []serverToken
 		for _, tok := range msg.Tokens {
 			if isControlToken(tok.Text) {
 				continue
 			}
 			if tok.IsFinal {
 				settled.WriteString(tok.Text)
+				settledTokens = append(settledTokens, tok)
 			} else {
 				provisional.WriteString(tok.Text)
+				provisionalTokens = append(provisionalTokens, tok)
 			}
 		}
 
 		current := strings.TrimSpace(settled.String() + provisional.String())
-		if current != "" && current != lastEmitted && !msg.Finished {
+		segs := buildSpeakerSegments(settledTokens, provisionalTokens)
+		segKey := speakerSegmentsKey(segs)
+		if current != "" && (current != lastEmitted || segKey != lastSegKey) && !msg.Finished {
 			lastEmitted = current
-			s.emit(asr.Event{Kind: asr.EventPartial, Text: current})
+			lastSegKey = segKey
+			s.emit(asr.Event{
+				Kind: asr.EventPartial,
+				Text: current,
+				Result: asr.Result{
+					Text:     current,
+					Segments: segs,
+				},
+			})
 		}
 
 		if msg.Finished {
 			finalText := strings.TrimSpace(settled.String() + provisional.String())
-			s.emitFinal(finalText)
+			finalSegs := segs
+			if len(provisionalTokens) > 0 {
+				allFinal := make([]serverToken, 0, len(settledTokens)+len(provisionalTokens))
+				allFinal = append(allFinal, settledTokens...)
+				allFinal = append(allFinal, provisionalTokens...)
+				finalSegs = buildSpeakerSegments(allFinal, nil)
+			}
+			s.emitFinal(finalText, finalSegs)
 			return
 		}
 	}
 }
 
-func (s *stream) emitFinal(text string) {
+func (s *stream) emitFinal(text string, segments []asr.SpeakerSegment) {
 	var lat time.Duration
 	if t0 := s.finishedAt.Load(); t0 > 0 {
 		lat = time.Since(time.Unix(0, t0))
@@ -426,8 +477,114 @@ func (s *stream) emitFinal(text string) {
 			Model:    s.model,
 			Duration: dur,
 			Latency:  lat,
+			Segments: segments,
 		},
 	})
+}
+
+func normalizeSonioxSpeaker(raw flexSpeaker) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "s") && len(lower) > 1 {
+		return lower
+	}
+	if _, err := strconv.Atoi(s); err == nil {
+		if s == "0" {
+			return "s1"
+		}
+		return "s" + s
+	}
+	return lower
+}
+
+func buildSpeakerSegments(settled, provisional []serverToken) []asr.SpeakerSegment {
+	total := len(settled) + len(provisional)
+	if total == 0 {
+		return nil
+	}
+	hasSpeaker := false
+	for _, tok := range settled {
+		if tok.Speaker != "" {
+			hasSpeaker = true
+			break
+		}
+	}
+	if !hasSpeaker {
+		for _, tok := range provisional {
+			if tok.Speaker != "" {
+				hasSpeaker = true
+				break
+			}
+		}
+	}
+	if !hasSpeaker {
+		return nil
+	}
+	var out []asr.SpeakerSegment
+	appendTok := func(tok serverToken, isFinal bool) {
+		sp := normalizeSonioxSpeaker(tok.Speaker)
+		start := time.Duration(max(tok.StartMS, 0)) * time.Millisecond
+		end := time.Duration(max(tok.EndMS, tok.StartMS)) * time.Millisecond
+		if len(out) > 0 && out[len(out)-1].Final == isFinal && (sp == "" || out[len(out)-1].Speaker == sp) {
+			last := &out[len(out)-1]
+			last.Text += tok.Text
+			if end > last.End {
+				last.End = end
+			}
+			if last.Start == 0 && start > 0 {
+				last.Start = start
+			}
+			return
+		}
+		if sp == "" && len(out) > 0 {
+			sp = out[len(out)-1].Speaker
+		}
+		out = append(out, asr.SpeakerSegment{
+			Start:   start,
+			End:     end,
+			Speaker: sp,
+			Text:    tok.Text,
+			Final:   isFinal,
+		})
+	}
+	for _, tok := range settled {
+		appendTok(tok, true)
+	}
+	for _, tok := range provisional {
+		appendTok(tok, false)
+	}
+	trimmed := out[:0]
+	for _, seg := range out {
+		seg.Text = strings.TrimSpace(seg.Text)
+		if seg.Text == "" {
+			continue
+		}
+		trimmed = append(trimmed, seg)
+	}
+	return trimmed
+}
+
+func speakerSegmentsKey(segs []asr.SpeakerSegment) string {
+	if len(segs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, seg := range segs {
+		b.WriteString(seg.Speaker)
+		b.WriteByte(':')
+		if seg.Final {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+		b.WriteByte(':')
+		b.WriteString(seg.Text)
+		b.WriteByte('|')
+	}
+	return b.String()
 }
 
 func (s *stream) emit(ev asr.Event) {

@@ -3,6 +3,7 @@ package voxtcore
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/codexauth"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -44,17 +46,13 @@ func Languages() []Language {
 	return out
 }
 
-// Presets are the language model services the iOS settings offer: the
-// macOS app's presets but those reached by signing in (ChatGPT), whose
-// browser sign-in the iOS app does not have yet.
+// Presets are the language model services the iOS settings offer, including
+// signed-in presets such as ChatGPT (Codex).
 func Presets() []Preset {
 	var out []Preset
 	for _, p := range llm.Presets() {
-		if p.SignIn {
-			continue
-		}
 		out = append(out, Preset{
-			ID: p.ID, Name: p.Name, BaseURL: p.BaseURL, KeyOptional: p.KeyOptional,
+			ID: p.ID, Name: p.Name, BaseURL: p.BaseURL, KeyOptional: p.KeyOptional, SignIn: p.SignIn,
 			Models: p.Models, DefaultModel: p.DefaultModel, KeyURL: p.KeyURL,
 		})
 	}
@@ -76,41 +74,97 @@ func SpeechPresets() []SpeechPreset {
 
 // openBackend is p's transport, as the macOS app opens a setup: what it
 // lacks first (providers.Missing: an address, a model, a key), then
-// providers.NewLLM. A setup the app cannot use is a config Error.
-func openBackend(p Provider, client *http.Client) (*llm.OpenAI, error) {
+// providers.NewLLM (or providers.NewSignedIn for ChatGPT/Codex OAuth).
+// The returned capture function returns a rotated Keychain item if OpenAI
+// rotated the refresh token during the request.
+func openBackendWithRotation(p Provider, client *http.Client) (*llm.OpenAI, func() string, error) {
 	setup := settings.Provider{ID: p.Preset, Endpoint: p.BaseURL, Model: p.Model}
 	preset, ok := llm.LookupPreset(p.Preset)
 	lacks := func(field, what string) error {
 		return &Error{Code: CodeConfig, Field: field, Message: fmt.Sprintf("%s %s", cmp.Or(preset.Name, strconv.Quote(p.Preset)), what)}
 	}
-	switch {
-	case !ok:
-		return nil, lacks(FieldPreset, "is not a language model service this app has")
-	case preset.SignIn:
-		return nil, lacks(FieldSignIn, "needs a sign-in, which the iOS app does not offer yet")
+	if !ok {
+		return nil, nil, lacks(FieldPreset, "is not a language model service this app has")
+	}
+	if preset.SignIn {
+		item := strings.TrimSpace(p.Key)
+		if item == "" {
+			return nil, nil, lacks(FieldSignIn, "needs a sign-in")
+		}
+		sess, mem := sharedCodexSession(item, client)
+		backend, err := providers.NewSignedIn(setup, providers.ChatGPTTokens(sess), client)
+		if err != nil {
+			return nil, nil, err
+		}
+		return backend, func() string { return mem.rotatedFrom(item) }, nil
 	}
 	switch providers.Missing(setup, strings.TrimSpace(p.Key) != "") {
 	case providers.MissingEndpoint:
-		return nil, lacks(FieldAddress, "needs an API address")
+		return nil, nil, lacks(FieldAddress, "needs an API address")
 	case providers.MissingModel:
-		return nil, lacks(FieldModel, "needs a model")
+		return nil, nil, lacks(FieldModel, "needs a model")
 	case providers.MissingKey:
-		return nil, lacks(FieldKey, "needs an API key")
+		return nil, nil, lacks(FieldKey, "needs an API key")
 	}
-	return providers.NewLLM(setup, p.Key, client) // MissingAddress: Resolve's own error says why
+	backend, err := providers.NewLLM(setup, p.Key, client)
+	return backend, nil, err
+}
+
+func openBackend(p Provider, client *http.Client) (*llm.OpenAI, error) {
+	b, _, err := openBackendWithRotation(p, client)
+	return b, err
 }
 
 // TestProvider is Settings' "Test connection": one tiny request
 // (llm.Probe).
 func TestProvider(ctx context.Context, p Provider, client *http.Client) (TestResult, error) {
-	backend, err := openBackend(p, client)
+	backend, rotated, err := openBackendWithRotation(p, client)
 	if err != nil {
 		return TestResult{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, llm.ProbeTimeout)
 	defer cancel()
 	latency, err := llm.Probe(ctx, backend)
-	return TestResult{LatencyMillis: latency.Milliseconds()}, err
+	res := TestResult{LatencyMillis: latency.Milliseconds()}
+	if rotated != nil {
+		res.RotatedKey = rotated()
+	}
+	if err != nil && isProviderSignedOut(err) {
+		return res, providerSignedOutError(err)
+	}
+	return res, err
+}
+
+func isProviderSignedOut(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, codexauth.ErrSignedOut) || llm.Code(err) == llm.CodeSignIn {
+		return true
+	}
+	return strings.Contains(err.Error(), "signed_out")
+}
+
+func providerSignedOutMessage(err error) string {
+	var model *llm.Error
+	if errors.As(err, &model) {
+		if pid := strings.TrimSpace(model.Params["provider"]); pid != "" {
+			if preset, ok := llm.LookupPreset(pid); ok && strings.TrimSpace(preset.Name) != "" {
+				return fmt.Sprintf("%s sign-in expired", preset.Name)
+			}
+			return fmt.Sprintf("%s sign-in expired", pid)
+		}
+	}
+	if errors.Is(err, codexauth.ErrSignedOut) {
+		if preset, ok := llm.LookupPreset("codex"); ok && strings.TrimSpace(preset.Name) != "" {
+			return fmt.Sprintf("%s sign-in expired", preset.Name)
+		}
+	}
+	return "Provider sign-in expired"
+}
+
+func providerSignedOutError(err error) *Error {
+	return &Error{Code: CodeConfig, Field: FieldSignIn, Message: providerSignedOutMessage(err)}
 }
 
 // TestSpeech checks a remote speech service with a second of silence.

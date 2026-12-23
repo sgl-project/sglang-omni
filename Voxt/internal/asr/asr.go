@@ -87,6 +87,7 @@ type SpeakerSegment struct {
 	Start, End time.Duration
 	Speaker    string
 	Text       string
+	Final      bool
 }
 
 // Result is a finished transcription.
@@ -135,6 +136,9 @@ type StreamRequest struct {
 	// while the recording goes on (settings.ASRTuning); zero keeps the
 	// model's. A model that finalises none ignores it.
 	PieceTuning PieceTuning
+	// EnableSpeakerDiarization requests live speaker labels from streaming
+	// providers that support it (e.g. Soniox enable_speaker_diarization).
+	EnableSpeakerDiarization bool
 }
 
 // PieceTuning: from what length a recording is recognised in pieces

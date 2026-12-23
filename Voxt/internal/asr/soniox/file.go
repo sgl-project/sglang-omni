@@ -63,13 +63,26 @@ func (c *Client) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 	if rate <= 0 {
 		rate = asr.SampleRate
 	}
-	wavBytes := req.Audio
-	if strings.ToLower(strings.TrimSpace(req.Format)) != "wav" {
-		wavBytes = asr.WAV(req.Audio, rate)
-	}
-	dur := asr.Duration(req.Audio, rate)
-	if strings.ToLower(strings.TrimSpace(req.Format)) == "wav" && len(req.Audio) > 44 {
-		dur = asr.Duration(req.Audio[44:], rate)
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	uploadBytes := req.Audio
+	filename := "audio.wav"
+	var dur time.Duration
+	switch format {
+	case "", "wav":
+		if len(req.Audio) > 44 {
+			dur = asr.Duration(req.Audio[44:], rate)
+		} else {
+			dur = asr.Duration(req.Audio, rate)
+		}
+	case "pcm":
+		uploadBytes = asr.WAV(req.Audio, rate)
+		dur = asr.Duration(req.Audio, rate)
+	default:
+		// Preserve compressed containers (e.g. m4a/mp3/ogg/flac) verbatim with their real
+		// extension so Soniox decodes them natively instead of wrapping them in a fake WAV header.
+		filename = "audio." + format
+		estSec := max(1, len(req.Audio)/4000)
+		dur = time.Duration(estSec) * time.Second
 	}
 
 	httpClient := c.http
@@ -79,8 +92,8 @@ func (c *Client) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 	base := c.restBaseURL()
 	model := asyncModelFor(c.model)
 
-	// 1. Upload WAV via multipart/form-data to /files.
-	fileID, err := c.uploadFile(ctx, httpClient, base, wavBytes)
+	// 1. Upload audio via multipart/form-data to /files.
+	fileID, err := c.uploadFile(ctx, httpClient, base, filename, uploadBytes)
 	if err != nil {
 		return asr.Result{}, err
 	}
@@ -94,7 +107,7 @@ func (c *Client) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 	defer c.deleteResource(httpClient, base+"/transcriptions/"+txID)
 
 	// 3. Poll until completed or error.
-	pollTimeout := max(45*time.Second, dur+30*time.Second)
+	pollTimeout := max(60*time.Second, dur+30*time.Second)
 	pollCtx, cancel := context.WithTimeout(ctx, pollTimeout)
 	defer cancel()
 	if err := c.waitForCompletion(pollCtx, httpClient, base, txID); err != nil {
@@ -115,14 +128,17 @@ func (c *Client) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 	}, nil
 }
 
-func (c *Client) uploadFile(ctx context.Context, client *http.Client, base string, wav []byte) (string, error) {
+func (c *Client) uploadFile(ctx context.Context, client *http.Client, base, filename string, data []byte) (string, error) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
-	part, err := w.CreateFormFile("file", "audio.wav")
+	if strings.TrimSpace(filename) == "" {
+		filename = "audio.wav"
+	}
+	part, err := w.CreateFormFile("file", filename)
 	if err != nil {
 		return "", asr.Errorf(ID, asr.KindConfig, "multipart: %v", err)
 	}
-	if _, err := part.Write(wav); err != nil {
+	if _, err := part.Write(data); err != nil {
 		return "", asr.Errorf(ID, asr.KindConfig, "multipart write: %v", err)
 	}
 	if err := w.Close(); err != nil {

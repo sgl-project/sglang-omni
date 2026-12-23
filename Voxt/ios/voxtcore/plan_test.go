@@ -199,7 +199,7 @@ func TestResolveASRPlanProviderSpecificsAndRPC(t *testing.T) {
 
 	// 7. SpeechPresets RPC exposes SupportsContext and BatchCodec.
 	sp := call[[]SpeechPreset](t, c, "", MethodSpeechPresets, struct{}{})
-	if sp.Error != nil || len(sp.Result) != 13 {
+	if sp.Error != nil || len(sp.Result) != 16 {
 		t.Fatalf("speech.presets = %+v (len %d)", sp.Error, len(sp.Result))
 	}
 	byID := map[string]SpeechPreset{}

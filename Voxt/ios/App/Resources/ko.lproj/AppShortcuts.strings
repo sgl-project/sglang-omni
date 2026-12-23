@@ -1,0 +1,12 @@
+"Ask a question about my summary in ${applicationName}" = "${applicationName} 요약에 질문하기";
+"Ask my recent voice memory in ${applicationName}" = "${applicationName}의 최근 음성 기억에 질문";
+"Get my latest summary from ${applicationName}" = "${applicationName}에서 최근 요약 가져오기";
+"Get my latest transcript from ${applicationName}" = "${applicationName}에서 최근 텍스트 가져오기";
+"Record a voice note in ${applicationName}" = "${applicationName}에 음성 메모 녹음";
+"Record with ${applicationName}" = "${applicationName}로 녹음";
+"Start recording with ${applicationName}" = "${applicationName}에서 녹음 시작";
+"Stop recording in ${applicationName}" = "${applicationName} 녹음 중지";
+"Summarize my latest recording in ${applicationName}" = "${applicationName}의 최근 녹음 요약";
+"Summarize today's recordings in ${applicationName}" = "${applicationName}의 오늘 녹음 요약";
+"Toggle recording in ${applicationName}" = "${applicationName} 녹음 전환";
+"Use ${applicationName} to start recording" = "${applicationName}로 녹음 시작하기";

@@ -86,27 +86,44 @@ public struct VoxtSectionHeader: View {
     }
 }
 
-/// Compact 28x28 monochrome SF Symbol badge used at the leading edge of settings rows.
+/// Compact monochrome SF Symbol badge used at the leading edge of settings and provider rows.
 public struct VoxtIconBadge: View {
     public let symbol: String
     public var prominent: Bool
+    public var size: CGFloat
+    public var cornerRadius: CGFloat
+    public var bordered: Bool
 
     @Environment(\.voxtTheme) private var theme
 
-    public init(_ symbol: String, prominent: Bool = false) {
+    public init(
+        _ symbol: String,
+        prominent: Bool = false,
+        size: CGFloat = 28,
+        cornerRadius: CGFloat = 7,
+        bordered: Bool = false
+    ) {
         self.symbol = symbol
         self.prominent = prominent
+        self.size = size
+        self.cornerRadius = cornerRadius
+        self.bordered = bordered
     }
 
     public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Image(systemName: symbol)
-            .font(.system(size: 13.5, weight: .semibold))
+            .font(.system(size: size * 0.48, weight: .semibold))
             .foregroundStyle(prominent ? theme.colors.onInk.color : theme.colors.textPrimary.color)
-            .frame(width: 28, height: 28)
+            .frame(width: size, height: size)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(prominent ? theme.colors.ink.color : theme.colors.control.color)
+                shape.fill(prominent ? theme.colors.ink.color : theme.colors.control.color)
             )
+            .overlay {
+                if bordered {
+                    shape.strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+                }
+            }
             .accessibilityHidden(true)
     }
 }

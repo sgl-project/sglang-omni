@@ -78,4 +78,31 @@ import Testing
         let none = OpenSourceLicensesStore.filter(licenses, query: "nonexistent-library-xyz-999")
         #expect(none.isEmpty)
     }
+
+    @Test func trademarkNoticesAreSortedUniqueAndCoverAllSupportedBrands() {
+        let entries = ThirdPartyTrademarkNotices.entries
+        #expect(entries.count >= 25)
+        let ids = entries.map(\.id)
+        #expect(Set(ids).count == ids.count, "Duplicate trademark IDs found")
+
+        let sorted = entries.sorted { lhs, rhs in
+            lhs.id < rhs.id
+        }
+        #expect(entries.map(\.id) == sorted.map(\.id), "Trademark notices should stay sorted by ID")
+
+        let allBrands = entries.map(\.brand).joined(separator: " ").lowercased()
+        for expected in [
+            "openai", "chatgpt", "notion", "feishu", "lark", "linear",
+            "confluence", "jira", "asana", "google", "gemini", "anthropic",
+            "deepseek", "xai", "alibaba", "qwen", "volcengine", "doubao",
+            "zhipu", "minimax", "stepfun", "xiaomi", "mimo", "soniox",
+            "moss", "siliconflow", "moonshot", "kimi", "openrouter",
+            "ollama", "omlx", "lm studio", "apple", "siri"
+        ] {
+            #expect(allBrands.contains(expected), "Missing trademark attribution for \(expected)")
+        }
+        for item in entries {
+            #expect(!item.owner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Missing owner for \(item.brand)")
+        }
+    }
 }

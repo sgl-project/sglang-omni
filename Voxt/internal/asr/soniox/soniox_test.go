@@ -1,8 +1,10 @@
 package soniox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -317,5 +319,70 @@ func TestSonioxMultilingualStrictLanguageHints(t *testing.T) {
 	})
 	if len(sc.LanguageHints) != 3 || sc.LanguageHints[0] != "zh" || sc.LanguageHints[1] != "en" || sc.LanguageHints[2] != "ja" || !sc.LanguageHintsStrict {
 		t.Fatalf("unexpected stream startConfig: hints=%v strict=%v", sc.LanguageHints, sc.LanguageHintsStrict)
+	}
+}
+
+func TestTranscribeAsyncM4APreservesContainerAndFilename(t *testing.T) {
+	// Realistic M4A container prefix (ISOBMFF ftyp box) that must NEVER be wrapped in a RIFF/WAV header.
+	fakeM4A := append([]byte{0x00, 0x00, 0x00, 0x1c, 'f', 't', 'y', 'p', 'M', '4', 'A', ' '}, bytes.Repeat([]byte{0xAB}, 4096)...)
+	var gotFilename string
+	var gotPayload []byte
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/files":
+			mr, err := r.MultipartReader()
+			if err != nil {
+				t.Errorf("MultipartReader: %v", err)
+				http.Error(w, "bad multipart", http.StatusBadRequest)
+				return
+			}
+			part, err := mr.NextPart()
+			if err != nil {
+				t.Errorf("NextPart: %v", err)
+				http.Error(w, "missing part", http.StatusBadRequest)
+				return
+			}
+			gotFilename = part.FileName()
+			gotPayload, _ = io.ReadAll(part)
+			_, _ = w.Write([]byte(`{"id":"file-m4a"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/transcriptions":
+			_, _ = w.Write([]byte(`{"id":"tx-m4a","status":"completed"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/transcriptions/tx-m4a":
+			_, _ = w.Write([]byte(`{"id":"tx-m4a","status":"completed"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/transcriptions/tx-m4a/transcript":
+			_, _ = w.Write([]byte(`{"text":"23.9秒两声道会议录音转写成功。"}`))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := New(asr.Config{Key: "test-key", Model: "stt-rt-v6"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	client.restEndpoint = srv.URL
+
+	res, err := client.Transcribe(context.Background(), asr.FileRequest{
+		Audio:      fakeM4A,
+		Format:     "m4a",
+		SampleRate: 16000,
+		Lang:       "zh",
+	})
+	if err != nil {
+		t.Fatalf("Transcribe m4a: %v", err)
+	}
+	if gotFilename != "audio.m4a" {
+		t.Fatalf("uploaded filename = %q, want %q", gotFilename, "audio.m4a")
+	}
+	if bytes.HasPrefix(gotPayload, []byte("RIFF")) {
+		t.Fatalf("uploaded m4a was corrupted with a RIFF/WAV header (%d bytes vs input %d bytes)", len(gotPayload), len(fakeM4A))
+	}
+	if !bytes.Equal(gotPayload, fakeM4A) {
+		t.Fatalf("uploaded m4a bytes altered: got %d bytes, want %d bytes", len(gotPayload), len(fakeM4A))
+	}
+	if res.Text != "23.9秒两声道会议录音转写成功。" {
+		t.Fatalf("unexpected transcript: %q", res.Text)
 	}
 }

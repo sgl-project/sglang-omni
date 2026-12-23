@@ -59,7 +59,7 @@ type chatter interface {
 // Process runs req's language-model step over client (nil:
 // http.DefaultClient).
 func Process(ctx context.Context, req ProcessRequest, client *http.Client) (ProcessResult, error) {
-	backend, err := openLLM(req.Provider, client)
+	backend, rotated, err := openLLMWithRotation(req.Provider, client)
 	if err != nil && req.Task != string(compose.Transcribe) {
 		return ProcessResult{}, err
 	}
@@ -76,18 +76,31 @@ func Process(ctx context.Context, req ProcessRequest, client *http.Client) (Proc
 		return ProcessResult{}, fmt.Errorf("%w: %q", ErrTask, req.Task)
 	}
 	res.LatencyMillis = time.Since(start).Milliseconds()
+	if rotated != nil {
+		res.RotatedKey = rotated()
+	}
+	if err != nil && isProviderSignedOut(err) {
+		return res, providerSignedOutError(err)
+	}
 	return res, err
+}
+
+// openLLMWithRotation is the client of p with retries, timeouts, and optional
+// rotated Keychain capture for signed-in providers (ChatGPT/Codex).
+func openLLMWithRotation(p Provider, client *http.Client) (chatter, func() string, error) {
+	backend, rotated, err := openBackendWithRotation(p, client)
+	if err != nil {
+		return nil, nil, err
+	}
+	// As providers.Open: a second attempt when the first fails in a way
+	// worth retrying (a timeout, a 5xx, a dropped connection).
+	return &llm.Client{Backend: backend, Timeout: LLMTimeout, Retry: llm.RetryPolicy{MaxAttempts: 2}}, rotated, nil
 }
 
 // openLLM is the client of p with retries and timeouts.
 func openLLM(p Provider, client *http.Client) (chatter, error) {
-	backend, err := openBackend(p, client)
-	if err != nil {
-		return nil, err
-	}
-	// As providers.Open: a second attempt when the first fails in a way
-	// worth retrying (a timeout, a 5xx, a dropped connection).
-	return &llm.Client{Backend: backend, Timeout: LLMTimeout, Retry: llm.RetryPolicy{MaxAttempts: 2}}, nil
+	chat, _, err := openLLMWithRotation(p, client)
+	return chat, err
 }
 
 func baseInput(req ProcessRequest) compose.Input {
@@ -308,7 +321,13 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		}
 		if err != nil {
 			if !res.Degraded {
-				res.Degraded, res.Warning = true, fmt.Sprintf("piece %d of %d kept as recognised: %v", i+1, len(parts), err)
+				res.Degraded = true
+				if isProviderSignedOut(err) {
+					res.WarningField = FieldSignIn
+					res.Warning = providerSignedOutMessage(err)
+				} else {
+					res.Warning = fmt.Sprintf("piece %d of %d kept as recognised: %v", i+1, len(parts), err)
+				}
 			}
 			answers = append(answers, p.Text) // marked: expandSnippets restores it
 			continue

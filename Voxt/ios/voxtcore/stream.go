@@ -49,8 +49,9 @@ type StreamStartRequest struct {
 	AppID    string `json:"appID,omitempty"`
 	Language      string   `json:"language,omitempty"`
 	LanguageHints []string `json:"languageHints,omitempty"`
-	Prompt        string   `json:"prompt,omitempty"`
-	Terms    []Term `json:"terms,omitempty"`
+	Prompt                   string `json:"prompt,omitempty"`
+	Terms                    []Term `json:"terms,omitempty"`
+	EnableSpeakerDiarization bool   `json:"enableSpeakerDiarization,omitempty"`
 }
 
 type StreamStartResult struct {
@@ -64,8 +65,9 @@ type StreamPushRequest struct {
 }
 
 type StreamPushResult struct {
-	BytesSent int    `json:"bytesSent"`
-	Partial   string `json:"partial,omitempty"`
+	BytesSent int              `json:"bytesSent"`
+	Partial   string           `json:"partial,omitempty"`
+	Segments  []SpeakerSegment `json:"segments,omitempty"`
 }
 
 type StreamFinishRequest struct {
@@ -103,6 +105,7 @@ type activeStream struct {
 	mu       sync.Mutex
 	partial  string
 	piece    string
+	segments []asr.SpeakerSegment
 	finalRes asr.Result
 	hasFinal bool
 	finalErr error
@@ -117,15 +120,24 @@ func (a *activeStream) readLoop() {
 			if strings.TrimSpace(ev.Text) != "" {
 				a.partial = ev.Text
 			}
+			if len(ev.Result.Segments) > 0 {
+				a.segments = append([]asr.SpeakerSegment(nil), ev.Result.Segments...)
+			}
 		case asr.EventPiece:
 			if strings.TrimSpace(ev.Text) != "" {
 				a.piece = ev.Text
 				a.partial = ev.Text
 			}
+			if len(ev.Result.Segments) > 0 {
+				a.segments = append([]asr.SpeakerSegment(nil), ev.Result.Segments...)
+			}
 		case asr.EventFinal:
 			a.finalRes = ev.Result
 			if strings.TrimSpace(a.finalRes.Text) == "" {
 				a.finalRes.Text = ev.Text
+			}
+			if len(a.finalRes.Segments) == 0 && len(a.segments) > 0 {
+				a.finalRes.Segments = append([]asr.SpeakerSegment(nil), a.segments...)
 			}
 			a.hasFinal = true
 		case asr.EventError:
@@ -135,10 +147,32 @@ func (a *activeStream) readLoop() {
 	}
 }
 
-func (a *activeStream) latestPartial() string {
+func (a *activeStream) latestPartial() (string, []SpeakerSegment) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return cmp.Or(a.partial, a.piece)
+	return cmp.Or(a.partial, a.piece), toWireSegments(a.segments, false)
+}
+
+func toWireSegments(in []asr.SpeakerSegment, forceFinal bool) []SpeakerSegment {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]SpeakerSegment, 0, len(in))
+	for i, seg := range in {
+		txt := strings.TrimSpace(seg.Text)
+		if txt == "" {
+			continue
+		}
+		out = append(out, SpeakerSegment{
+			ID:      fmt.Sprintf("seg-%d", i+1),
+			Speaker: seg.Speaker,
+			StartMS: max(seg.Start.Milliseconds(), int64(0)),
+			EndMS:   max(seg.End.Milliseconds(), seg.Start.Milliseconds()),
+			Text:    txt,
+			Final:   forceFinal || seg.Final,
+		})
+	}
+	return out
 }
 
 func (a *activeStream) salvagedText() string {
@@ -212,12 +246,13 @@ func (c *Calls) streamStart(ctx context.Context, req StreamStartRequest) (Stream
 	// Honor caller cancellation during the Open handshake.
 	stopWatch := context.AfterFunc(ctx, streamCancel)
 	s, err := streamer.Open(streamCtx, asr.StreamRequest{
-		SampleRate:    asr.SampleRate,
-		Lang:          req.Language,
-		LanguageHints: req.LanguageHints,
-		Hints:         hints,
-		Prompt:        req.Prompt,
-		EarlyPieces:   true,
+		SampleRate:               asr.SampleRate,
+		Lang:                     req.Language,
+		LanguageHints:            req.LanguageHints,
+		Hints:                    hints,
+		Prompt:                   req.Prompt,
+		EarlyPieces:              true,
+		EnableSpeakerDiarization: req.EnableSpeakerDiarization,
 	})
 	if !stopWatch() {
 		if s != nil {
@@ -269,7 +304,8 @@ func (c *Calls) streamPush(req StreamPushRequest) (StreamPushResult, error) {
 			}
 		}
 	}
-	return StreamPushResult{BytesSent: len(pcm), Partial: as.latestPartial()}, nil
+	partial, segs := as.latestPartial()
+	return StreamPushResult{BytesSent: len(pcm), Partial: partial, Segments: segs}, nil
 }
 
 func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (SpeechResult, error) {
@@ -323,13 +359,16 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 			Model:         finalRes.Model,
 			LatencyMillis: time.Since(start).Milliseconds(),
 			AudioReport:   &audioRep,
+			Segments:      toWireSegments(finalRes.Segments, true),
 		}, nil
 	}
 	if salvaged := as.salvagedText(); salvaged != "" {
+		_, salvagedSegs := as.latestPartial()
 		return SpeechResult{
 			Text:          salvaged,
 			LatencyMillis: time.Since(start).Milliseconds(),
 			AudioReport:   &audioRep,
+			Segments:      salvagedSegs,
 		}, nil
 	}
 	if finalErr != nil {

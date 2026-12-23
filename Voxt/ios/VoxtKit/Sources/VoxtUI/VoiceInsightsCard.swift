@@ -124,6 +124,7 @@ struct VoiceInsightsCard: View {
                     : nil,
                 shareSummaryText: plainShareText
             )
+            .voxtThemed()
         }
     }
 

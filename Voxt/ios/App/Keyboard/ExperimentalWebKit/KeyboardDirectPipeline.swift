@@ -350,10 +350,10 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let rawDurMs = (pcm16.count / 2) * 1000 / 16_000
             inFlight = Task.detached(priority: .userInitiated) {
                 let llmKey: String
-                if !cachedLLMKey.isEmpty || config.llmKeyOptional {
+                if !Self.isDeviceLocalAccount(config.llmKeyAccount), (!cachedLLMKey.isEmpty || config.llmKeyOptional) {
                     llmKey = cachedLLMKey
                 } else {
-                    llmKey = (Self.readKeychainKey(account: config.llmKeyAccount) ?? "")
+                    llmKey = (Self.readKeychainKey(account: config.llmKeyAccount) ?? cachedLLMKey)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 let transcript = Self.applyDictionaryAliases(trimmedLive, entries: config.dictionaryAliases)
@@ -429,10 +429,10 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let llmKey: String
-        if !cachedLLMKey.isEmpty || config.llmKeyOptional {
+        if !Self.isDeviceLocalAccount(config.llmKeyAccount), (!cachedLLMKey.isEmpty || config.llmKeyOptional) {
             llmKey = cachedLLMKey
         } else {
-            llmKey = (Self.readKeychainKey(account: config.llmKeyAccount) ?? "")
+            llmKey = (Self.readKeychainKey(account: config.llmKeyAccount) ?? cachedLLMKey)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let rawDurMs = (pcm16.count / 2) * 1000 / 16_000
@@ -883,12 +883,11 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         guard config.llmKeyOptional || !apiKey.isEmpty else {
             return (joinCleaned(alreadyCleaned, rawDelta), "no_key", "none", "no_key")
         }
-        let base = config.llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawModel = config.llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = rawModel.isEmpty && config.llmPreset == "openai" ? "gpt-4.1-mini" : rawModel
-        guard !base.isEmpty, !model.isEmpty else {
-            return (joinCleaned(alreadyCleaned, rawDelta), "no_config", model, "no_config")
+        let plan = resolveExecutionPlan(for: config)
+        guard let plan, !plan.endpoint.isEmpty, !plan.model.isEmpty else {
+            return (joinCleaned(alreadyCleaned, rawDelta), "no_config", config.llmModel, "no_config")
         }
+        let model = plan.model
 
         let (frozenPrefix, frozenSeparator, boundedCleaned) = splitIncrementalWindow(alreadyCleaned)
         let basePrompt = resolveSystemPrompt(speech: boundedCleaned + rawDelta, feature: .transcribe, config: config)
@@ -920,21 +919,18 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
         let userContent = "<already_cleaned>\n\(boundedCleaned)\n</already_cleaned>\n<input>\n\(rawDelta)\n</input>"
         do {
-            let raw: String
-            if config.llmPreset.lowercased() == "anthropic" || base.lowercased().contains("anthropic.com") {
-                raw = try await callAnthropic(baseURL: base, model: model, apiKey: apiKey, system: basePrompt + protocolBlock, user: userContent)
-            } else {
-                raw = try await callOpenAICompatible(
-                    baseURL: base,
-                    preset: config.llmPreset,
-                    model: model,
-                    apiKey: apiKey,
-                    system: basePrompt + protocolBlock,
-                    user: userContent,
-                    prediction: nil,
-                    onDelta: nil
-                )
-            }
+            let raw = try await UniversalLLMExecutor.shared.execute(
+                plan: plan,
+                secret: apiKey,
+                system: basePrompt + protocolBlock,
+                user: userContent,
+                prediction: nil,
+                onDelta: nil,
+                onRotatedSecret: { rotated in
+                    Self.writeKeychainKey(account: config.llmKeyAccount, value: rotated)
+                },
+                session: Self.ephemeralSession
+            )
             let baseClean = boundedCleaned.trimmingCharacters(in: .whitespacesAndNewlines)
             if let rep = extractSemanticTag(raw, tag: "replace"), !rep.isEmpty {
                 return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: rep), "ok", model, "replace")
@@ -975,12 +971,15 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
            let u = URL(string: restBase), let origin = Self.originURL(from: u), !urls.contains(origin) {
             urls.append(origin)
         }
-        if let u = URL(string: config.llmBaseURL), let origin = Self.originURL(from: u), !urls.contains(origin) {
-            urls.append(origin)
+        if config.llmPlan?.skipPrewarm != true {
+            let llmTarget = (config.llmPlan?.endpoint.isEmpty == false) ? (config.llmPlan?.endpoint ?? "") : config.llmBaseURL
+            if let u = URL(string: llmTarget), let origin = Self.originURL(from: u), !urls.contains(origin) {
+                urls.append(origin)
+            }
         }
         guard !urls.isEmpty else { return }
         warmupTask = Task.detached(priority: .utility) {
-            // Warm `ephemeralSession` (the EXACT session pool used by `callOpenAICompatible`
+            // Warm `ephemeralSession` (the EXACT session pool used by `UniversalLLMExecutor`
             // and `transcribe`), avoiding a +500 ms cold TLS handshake after Stop.
             for url in urls {
                 var req = URLRequest(url: url, timeoutInterval: 4)
@@ -1012,7 +1011,18 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     /// and device-only items (`kSecAttrSynchronizable = false`).
     /// Without `kSecAttrSynchronizable`, `SecItemCopyMatching` only searches
     /// non-synchronizable items and misses keys migrated to iCloud Keychain.
+    nonisolated private static func isDeviceLocalAccount(_ account: String) -> Bool {
+        let lower = account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "llm.codex" || lower.hasPrefix("llm.codex-")
+    }
+
     nonisolated private static func readKeychainKey(account: String) -> String? {
+        if isDeviceLocalAccount(account) {
+            if let local = readKeychainKey(account: account, synchronizable: false) {
+                return local
+            }
+            return readKeychainKey(account: account, synchronizable: true)
+        }
         if let synced = readKeychainKey(account: account, synchronizable: true) {
             return synced
         }
@@ -1034,6 +1044,63 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             return nil
         }
         return String(data: data, encoding: .utf8)
+    }
+
+    /// Persists a rotated OAuth refresh-token blob back to the shared Keychain.
+    /// Device-local OAuth tokens (`llm.codex*`) are written strictly with
+    /// `kSecAttrSynchronizable = false` and `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`
+    /// so Main App and Keyboard Extension share one non-synced source of truth.
+    nonisolated private static func writeKeychainKey(account: String, value: String) {
+        guard !account.isEmpty, let data = value.data(using: .utf8) else { return }
+        if isDeviceLocalAccount(account) {
+            let localQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "Voxt",
+                kSecAttrAccount as String: account,
+                kSecAttrSynchronizable as String: kCFBooleanFalse!,
+            ]
+            let updated = SecItemUpdate(
+                localQuery as CFDictionary,
+                [
+                    kSecValueData as String: data,
+                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+                ] as CFDictionary
+            )
+            if updated != errSecSuccess {
+                var addQuery = localQuery
+                addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                addQuery[kSecValueData as String] = data
+                _ = SecItemAdd(addQuery as CFDictionary, nil)
+            }
+            let syncedQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "Voxt",
+                kSecAttrAccount as String: account,
+                kSecAttrSynchronizable as String: kCFBooleanTrue!,
+            ]
+            _ = SecItemDelete(syncedQuery as CFDictionary)
+            return
+        }
+        for sync in [true, false] {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "Voxt",
+                kSecAttrAccount as String: account,
+                kSecAttrSynchronizable as String: sync ? kCFBooleanTrue! : kCFBooleanFalse!,
+            ]
+            let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            if status == errSecSuccess {
+                return
+            }
+        }
+        let addQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "Voxt",
+            kSecAttrAccount as String: account,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+            kSecValueData as String: data,
+        ]
+        _ = SecItemAdd(addQuery as CFDictionary, nil)
     }
 
     // MARK: - Ephemeral HTTP Client with Stale-Socket (-1005) Retry
@@ -1827,10 +1894,11 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let shouldRun = (feature == .translate) || config.transcribeCleanup
         guard shouldRun else { return (speech, "cleanup_off", "none") }
         guard config.llmKeyOptional || !apiKey.isEmpty else { return (speech, "no_key", "none") }
-        let base = config.llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawModel = config.llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = rawModel.isEmpty && config.llmPreset == "openai" ? "gpt-4.1-mini" : rawModel
-        guard !base.isEmpty, !model.isEmpty else { return (speech, "no_config", model) }
+        guard let plan = resolveExecutionPlan(for: config),
+              !plan.endpoint.isEmpty, !plan.model.isEmpty else {
+            return (speech, "no_config", config.llmModel)
+        }
+        let model = plan.model
 
         let systemPrompt = resolveSystemPrompt(speech: speech, feature: feature, config: config)
         let userContent = "<input>\n\(speech)\n</input>"
@@ -1845,27 +1913,51 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             prediction = nil
         }
         do {
-            let raw: String
-            if config.llmPreset.lowercased() == "anthropic" || base.lowercased().contains("anthropic.com") {
-                raw = try await callAnthropic(baseURL: base, model: model, apiKey: apiKey, system: systemPrompt, user: userContent)
+            let livePreviewBridge: (@Sendable (String) -> Void)?
+            if let onDelta {
+                livePreviewBridge = { accumulated in
+                    let preview = stripLiveOutputTags(accumulated)
+                    if !preview.isEmpty {
+                        onDelta(preview)
+                    }
+                }
             } else {
-                raw = try await callOpenAICompatible(
-                    baseURL: base,
-                    preset: config.llmPreset,
-                    model: model,
-                    apiKey: apiKey,
-                    system: systemPrompt,
-                    user: userContent,
-                    prediction: prediction,
-                    onDelta: onDelta
-                )
+                livePreviewBridge = nil
             }
+            let raw = try await UniversalLLMExecutor.shared.execute(
+                plan: plan,
+                secret: apiKey,
+                system: systemPrompt,
+                user: userContent,
+                prediction: prediction,
+                onDelta: livePreviewBridge,
+                onRotatedSecret: { rotated in
+                    Self.writeKeychainKey(account: config.llmKeyAccount, value: rotated)
+                },
+                session: Self.ephemeralSession
+            )
             let extracted = extractOutputTag(raw)
             guard !extracted.isEmpty else { return (speech, "empty_output", model) }
             return (extracted, "ok", model)
         } catch {
             return (speech, "err:\(error.localizedDescription.prefix(60))", model)
         }
+    }
+
+    nonisolated private static func resolveExecutionPlan(for config: ExperimentalKeyboardMicConfig) -> ResolvedLLMPlan? {
+        if let plan = config.llmPlan, !plan.endpoint.isEmpty, !plan.model.isEmpty {
+            return plan
+        }
+        let base = config.llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawModel = config.llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = rawModel.isEmpty && config.llmPreset == "openai" ? "gpt-4.1-mini" : rawModel
+        guard !base.isEmpty, !model.isEmpty else { return nil }
+        return UniversalLLMExecutor.fallbackPlan(
+            preset: config.llmPreset,
+            baseURL: base,
+            model: model,
+            keyOptional: config.llmKeyOptional
+        )
     }
 
     /// Prefers the exact Go `internal/compose` system prompts synced from the main app
@@ -2013,14 +2105,6 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         isPredominantlyChinese(text)
     }
 
-    nonisolated private static func supportsPredictedOutputs(preset: String, baseURL: String, model: String) -> Bool {
-        guard preset.lowercased() == "openai" || baseURL.lowercased().contains("api.openai.com") else {
-            return false
-        }
-        let m = model.lowercased()
-        return m == "gpt-4.1-mini" || m == "gpt-4.1" || m == "gpt-4.1-nano" || m == "gpt-4o" || m == "gpt-4o-mini"
-    }
-
     nonisolated private static func extractOutputTag(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let start = trimmed.range(of: "<output>"),
@@ -2031,219 +2115,6 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             .replacingOccurrences(of: "<output>", with: "")
             .replacingOccurrences(of: "</output>", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    nonisolated private static func isReasoningModel(_ model: String) -> Bool {
-        let m = model.lowercased()
-        return m.hasPrefix("gpt-5") || m.hasPrefix("o1") || m.hasPrefix("o3") || m.hasPrefix("o4")
-    }
-
-    private struct OpenAIChatRequest: Encodable {
-        struct Message: Encodable {
-            let role: String
-            let content: String
-        }
-        struct Prediction: Encodable {
-            let type: String
-            let content: String
-        }
-        struct ThinkingToggle: Encodable {
-            let type: String
-        }
-        let model: String
-        let messages: [Message]
-        var temperature: Decimal?
-        var max_tokens: Int?
-        var max_completion_tokens: Int?
-        var reasoning_effort: String?
-        var enable_thinking: Bool?
-        var thinking: ThinkingToggle?
-        var prediction: Prediction?
-        var stream: Bool?
-    }
-
-    /// Applies cross-provider non-thinking fast defaults matching Go `internal/llm/presets.json`
-    /// so Qwen3/DashScope, DeepSeek, Doubao/Ark, Zhipu GLM, Kimi, MiMo, and Gemini 2.5
-    /// never waste 3–15 seconds on hidden reasoning tokens during voice dictation cleanup.
-    nonisolated private static func applyProviderThinkingOff(
-        _ body: inout OpenAIChatRequest,
-        preset: String,
-        baseURL: String,
-        model: String
-    ) -> Bool {
-        let p = preset.lowercased()
-        let host = (URL(string: baseURL)?.host ?? "").lowercased()
-        let m = model.lowercased()
-        if p == "dashscope" || host.contains("dashscope") || host.contains("siliconflow") || m.contains("qwen3") {
-            body.enable_thinking = false
-            if host.contains("siliconflow") || m.contains("deepseek") || m.contains("glm") {
-                body.thinking = .init(type: "disabled")
-            }
-            return true
-        }
-        if p == "gemini" || host.contains("generativelanguage.googleapis.com") {
-            body.reasoning_effort = "none"
-            return true
-        }
-        if p == "deepseek" || p == "zhipu" || p == "volcengine" || p == "moonshot" || p == "mimo"
-            || host.contains("deepseek.com") || host.contains("bigmodel.cn")
-            || host.contains("volces.com") || host.contains("moonshot.cn") || host.contains("xiaomimimo.com") {
-            body.thinking = .init(type: "disabled")
-            return true
-        }
-        return false
-    }
-
-    nonisolated private static func callOpenAICompatible(
-        baseURL: String,
-        preset: String,
-        model: String,
-        apiKey: String,
-        system: String,
-        user: String,
-        prediction: String?,
-        onDelta: (@Sendable (String) -> Void)? = nil,
-        allowThinkingExtras: Bool = true
-    ) async throws -> String {
-        let trimmed = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
-        let endpoint = trimmed.hasSuffix("/chat/completions") ? trimmed : "\(trimmed)/chat/completions"
-        guard let url = URL(string: endpoint) else { throw PipelineError.badEndpoint }
-        var body = OpenAIChatRequest(
-            model: model,
-            messages: [
-                .init(role: "system", content: system),
-                .init(role: "user", content: user),
-            ]
-        )
-        let usingPrediction = !isReasoningModel(model) && prediction != nil && supportsPredictedOutputs(preset: preset, baseURL: baseURL, model: model)
-        let usingStream = onDelta != nil
-        var appliedThinkingExtra = false
-        if isReasoningModel(model) {
-            // Reasoning models reject `temperature` and waste seconds on default thinking tokens.
-            body.reasoning_effort = "minimal"
-            body.max_completion_tokens = 2048
-        } else if usingPrediction, let prediction {
-            // OpenAI Predicted Outputs accelerates speculative decoding 2x-4x on matching dictation spans.
-            // OpenAI API rejects max_tokens / max_completion_tokens when `prediction` is attached.
-            body.temperature = Decimal(sign: .plus, exponent: -1, significand: 1) // exact 0.1
-            body.prediction = .init(type: "content", content: prediction)
-        } else {
-            body.temperature = Decimal(sign: .plus, exponent: -1, significand: 1) // exact 0.1
-            body.max_tokens = 2048
-            if allowThinkingExtras {
-                appliedThinkingExtra = applyProviderThinkingOff(&body, preset: preset, baseURL: baseURL, model: model)
-            }
-        }
-        if usingStream {
-            body.stream = true
-        }
-        var req = URLRequest(url: url, timeoutInterval: 20)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if !apiKey.isEmpty {
-            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        }
-        req.httpBody = try JSONEncoder().encode(body)
-
-        if usingStream, let onDelta {
-            do {
-                let (bytes, response) = try await ephemeralSession.bytes(for: req)
-                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                if (usingPrediction || appliedThinkingExtra) && (status == 400 || status == 422) {
-                    return try await callOpenAICompatible(
-                        baseURL: baseURL,
-                        preset: preset,
-                        model: model,
-                        apiKey: apiKey,
-                        system: system,
-                        user: user,
-                        prediction: nil,
-                        onDelta: onDelta,
-                        allowThinkingExtras: false
-                    )
-                }
-                guard (200..<300).contains(status) else {
-                    throw PipelineError.httpStatus(status, "stream_status")
-                }
-                struct StreamChunk: Decodable {
-                    struct Choice: Decodable {
-                        struct Delta: Decodable { var content: String? }
-                        var delta: Delta?
-                    }
-                    var choices: [Choice]?
-                }
-                var full = ""
-                var lastPreview = ""
-                for try await line in bytes.lines {
-                    try Task.checkCancellation()
-                    let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard trimmedLine.hasPrefix("data:") else { continue }
-                    let payload = trimmedLine.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                    if payload == "[DONE]" { break }
-                    guard let jsonData = payload.data(using: .utf8),
-                          let chunk = try? JSONDecoder().decode(StreamChunk.self, from: jsonData),
-                          let delta = chunk.choices?.first?.delta?.content,
-                          !delta.isEmpty else {
-                        continue
-                    }
-                    full += delta
-                    let preview = stripLiveOutputTags(full)
-                    if !preview.isEmpty && preview != lastPreview {
-                        lastPreview = preview
-                        onDelta(preview)
-                    }
-                }
-                if !full.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return full
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                // Seamless fallback to standard non-streaming POST if a proxy/network drops SSE.
-                return try await callOpenAICompatible(
-                    baseURL: baseURL,
-                    preset: preset,
-                    model: model,
-                    apiKey: apiKey,
-                    system: system,
-                    user: user,
-                    prediction: nil,
-                    onDelta: nil,
-                    allowThinkingExtras: false
-                )
-            }
-        }
-
-        let (data, response) = try await performRequestWithRetry(req)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if (usingPrediction || appliedThinkingExtra) && (status == 400 || status == 422) {
-            // If a proxy or model rejects `prediction` or thinking-off fields, immediately
-            // retry once cleanly so automatic cleanup never degrades to raw ASR.
-            return try await callOpenAICompatible(
-                baseURL: baseURL,
-                preset: preset,
-                model: model,
-                apiKey: apiKey,
-                system: system,
-                user: user,
-                prediction: nil,
-                onDelta: nil,
-                allowThinkingExtras: false
-            )
-        }
-        guard (200..<300).contains(status) else {
-            let msg = String(data: data.prefix(120), encoding: .utf8) ?? ""
-            throw PipelineError.httpStatus(status, msg)
-        }
-        struct Reply: Decodable {
-            struct Choice: Decodable {
-                struct Message: Decodable { var content: String? }
-                var message: Message?
-            }
-            var choices: [Choice]?
-        }
-        let decoded = try JSONDecoder().decode(Reply.self, from: data)
-        return decoded.choices?.first?.message?.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     nonisolated private static func stripLiveOutputTags(_ raw: String) -> String {
@@ -2262,60 +2133,6 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
         }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    nonisolated private static func callAnthropic(
-        baseURL: String,
-        model: String,
-        apiKey: String,
-        system: String,
-        user: String,
-        disableThinking: Bool = true
-    ) async throws -> String {
-        let trimmed = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
-        let endpoint = trimmed.hasSuffix("/messages") ? trimmed : "\(trimmed)/messages"
-        guard let url = URL(string: endpoint) else { throw PipelineError.badEndpoint }
-        struct AnthropicRequest: Encodable {
-            struct Message: Encodable { let role: String; let content: String }
-            struct ThinkingToggle: Encodable { let type: String }
-            let model: String
-            let max_tokens: Int
-            let system: String
-            let messages: [Message]
-            var thinking: ThinkingToggle?
-        }
-        var payload = AnthropicRequest(
-            model: model,
-            max_tokens: 1536,
-            system: system,
-            messages: [.init(role: "user", content: user)]
-        )
-        if disableThinking {
-            payload.thinking = .init(type: "disabled")
-        }
-        var req = URLRequest(url: url, timeoutInterval: 20)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        if !apiKey.isEmpty {
-            req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        }
-        req.httpBody = try JSONEncoder().encode(payload)
-        let (data, response) = try await performRequestWithRetry(req)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if disableThinking && (status == 400 || status == 422) {
-            return try await callAnthropic(baseURL: baseURL, model: model, apiKey: apiKey, system: system, user: user, disableThinking: false)
-        }
-        guard (200..<300).contains(status) else {
-            let msg = String(data: data.prefix(120), encoding: .utf8) ?? ""
-            throw PipelineError.httpStatus(status, msg)
-        }
-        struct Reply: Decodable {
-            struct Block: Decodable { var text: String? }
-            var content: [Block]?
-        }
-        let decoded = try JSONDecoder().decode(Reply.self, from: data)
-        return decoded.content?.compactMap(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 }
 

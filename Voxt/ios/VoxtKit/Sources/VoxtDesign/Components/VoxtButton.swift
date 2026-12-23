@@ -17,7 +17,7 @@ public enum VoxtButtonRole: Equatable, Sendable, CaseIterable {
     case glass
     /// Prominent monochrome-tinted Liquid Glass primary capsule.
     case glassProminent
-    /// High-contrast monochrome destructive pill for irreversible actions.
+    /// Semantic red destructive pill for irreversible actions.
     case destructive
 }
 
@@ -96,8 +96,10 @@ public struct VoxtButtonStyle: ButtonStyle {
 
     private var foreground: Color {
         switch role {
-        case .primary, .glassProminent, .destructive:
+        case .primary, .glassProminent:
             return theme.colors.onInk.color
+        case .destructive:
+            return Color.white
         case .secondary, .subtle, .ghost, .glass:
             return theme.colors.textPrimary.color
         }
@@ -106,9 +108,13 @@ public struct VoxtButtonStyle: ButtonStyle {
     @ViewBuilder
     private func styledSurface<V: View>(_ view: V, pressed: Bool) -> some View {
         switch role {
-        case .primary, .destructive:
+        case .primary:
             view.background(
                 Capsule().fill(pressed ? theme.colors.inkPressed.color : theme.colors.ink.color)
+            )
+        case .destructive:
+            view.background(
+                Capsule().fill(pressed ? Color.red.opacity(0.82) : Color.red)
             )
         case .secondary:
             view

@@ -1,5 +1,6 @@
 import Foundation
 import KotoLiveActivityKit
+import KotoSessionKit
 import Testing
 import VoxtBridge
 @testable import VoxtKit
@@ -9,13 +10,23 @@ import VoxtBridge
 private final class FakeLiveActivityDriver: VoxtLiveActivityDriving {
     var startOrUpdateEvents: [(sessionId: String, title: String, state: KotoLiveState)] = []
     var endCount = 0
+    var cleanupOrphansCount = 0
+    private(set) var isLiveActivityActive = false
+    let areLiveActivitiesEnabled = true
 
     func startOrUpdate(sessionId: String, title: String, state: KotoLiveState) {
         startOrUpdateEvents.append((sessionId, title, state))
+        isLiveActivityActive = true
     }
 
     func end() {
+        isLiveActivityActive = false
         endCount += 1
+    }
+
+    func cleanupOrphans() {
+        isLiveActivityActive = false
+        cleanupOrphansCount += 1
     }
 }
 
@@ -115,5 +126,76 @@ struct LiveActivityIntegrationTests {
         #expect(DictationChannel.isRecording(DictationChannel.appURL) == false)
         #expect(RootView.targetTab(for: DictationChannel.recordingURL) == 0)
         #expect(RootView.targetTab(for: DictationChannel.historyURL) == 1)
+    }
+
+    @Test func dualModeStreamingVsBatchAmbientAndTogglePauseIntent() {
+        let dir = scratchDirectory()
+        let ch = DictationChannel(directory: dir, name: "test.la.dual.\(UUID().uuidString)")
+        let driver = FakeLiveActivityDriver()
+        var pauseToggleCount = 0
+
+        let coord = VoxtLiveActivityCoordinator(
+            channel: ch,
+            driver: driver,
+            onStop: {},
+            onCancel: {},
+            onTogglePause: { pauseToggleCount += 1 }
+        )
+        coord.cleanupOrphansOnLaunch()
+        #expect(driver.cleanupOrphansCount == 1)
+
+        let started = Date(timeIntervalSince1970: 1_700_000_200)
+        // Batch-only engine: ambient mode with engine + mic pill
+        let ambient = VoxtLiveActivityMapper.liveState(
+            for: .recording,
+            feature: .transcribe,
+            startedAt: started,
+            liveTranscript: "",
+            inputDevice: "AirPods Pro",
+            engineLabel: "MOSS"
+        )
+        #expect(ambient?.controlMode == "ambient")
+        #expect(ambient?.primaryLine == "")
+        #expect(ambient?.secondaryLine == "MOSS AirPods Pro")
+        #expect(ambient?.elapsedSeconds == 0)
+
+        // Streaming multi-speaker mode: prefers finalized segment over volatile tail
+        let seg1 = KotoSpeakerSegment(id: "1", speaker: "s1", startMs: 0, endMs: 2000, text: "First finalized turn.", isFinal: true)
+        let seg2 = KotoSpeakerSegment(id: "2", speaker: "s2", startMs: 2100, endMs: 3500, text: "Second volatile...", isFinal: false)
+        let streaming = VoxtLiveActivityMapper.liveState(
+            for: .recording,
+            feature: .transcribe,
+            startedAt: started,
+            liveTranscript: "fallback",
+            inputDevice: "AirPods Pro",
+            segments: [seg1, seg2]
+        )
+        #expect(streaming?.controlMode == "live")
+        #expect(streaming?.primaryLine == "First finalized turn.")
+        #expect(streaming?.secondaryLine == "S2 2p")
+
+        // Interrupted pause preserves elapsed seconds & state="interrupted"
+        let interrupted = VoxtLiveActivityMapper.liveState(
+            for: .paused,
+            feature: .transcribe,
+            startedAt: started,
+            liveTranscript: "",
+            inputDevice: "iPhone",
+            elapsedSeconds: 95,
+            pausedByInterruption: true
+        )
+        #expect(interrupted?.state == "interrupted")
+        #expect(interrupted?.elapsedSeconds == 95)
+        #expect(interrupted?.startedAt == nil)
+
+        // Finishing progress milestones
+        let rec = VoxtLiveActivityMapper.liveState(for: .recognizing, feature: .transcribe, startedAt: started, liveTranscript: "", inputDevice: nil, elapsedSeconds: 95)
+        let comp = VoxtLiveActivityMapper.liveState(for: .composing, feature: .transcribe, startedAt: started, liveTranscript: "", inputDevice: nil, elapsedSeconds: 95)
+        #expect(rec?.progress == 0.40)
+        #expect(comp?.progress == 0.80)
+
+        ch.sendLiveActivity(.togglePause)
+        coord.processPendingCommand()
+        #expect(pauseToggleCount == 1)
     }
 }

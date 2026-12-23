@@ -7,5 +7,7 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.widgetkit-extension</string>
 	</dict>
+	<key>VoxtAppGroup</key>
+	<string>$(VOXT_APP_GROUP)</string>
 </dict>
 </plist>

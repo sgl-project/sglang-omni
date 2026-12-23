@@ -5,8 +5,17 @@ import VoxtUI
 /// shared core Go's (ios/README.md).
 @main
 struct VoxtApp: App {
-    @StateObject private var model = AppModel.live()
+    @StateObject private var model = VoxtSystemIntentBridge.shared.resolveOrCreateLiveModel()
     @Environment(\.scenePhase) private var phase
+    @State private var didInitialSpotlightRefresh = false
+
+    init() {
+        if #available(iOS 18.0, *) {
+            VoxtSystemIntentBridge.shared.onSpotlightIndexUpdated = {
+                Task { await VoxtSpotlightIndexer.refreshAll() }
+            }
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -17,14 +26,35 @@ struct VoxtApp: App {
         }
         .onChange(of: phase, initial: true) { _, phase in
             if phase == .active {
+                model.noteScenePhaseActive()
                 Task { await model.readyKeyboard() } // the keyboard then works in other apps
                 Task { await model.checkForAppUpdatesIfNeeded() }
+                if model.pendingForegroundRecordFeature != nil {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(80))
+                        await model.consumePendingForegroundAutoStartRecording()
+                    }
+                }
+                if #available(iOS 18.0, *), !didInitialSpotlightRefresh {
+                    didInitialSpotlightRefresh = true
+                    Task { await VoxtSpotlightIndexer.refreshAll() }
+                }
             } else {
                 model.keyboardJustWoken = false
                 model.saveNow() // settings typed just before leaving
+                if phase == .background {
+                    model.noteScenePhaseBackground()
+                }
             }
             // Keep active Voice screen recordings running across screen lock / background
             // (UIBackgroundModes=audio + TakeStore periodic flush preserve the raw audio).
+        }
+        .onChange(of: model.pendingForegroundRecordFeature) { _, next in
+            guard next != nil, phase == .active else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(80))
+                await model.consumePendingForegroundAutoStartRecording()
+            }
         }
     }
 }

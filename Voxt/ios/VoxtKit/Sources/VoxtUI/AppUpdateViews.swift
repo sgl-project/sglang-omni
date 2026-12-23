@@ -22,7 +22,7 @@ struct AppUpdateHomeCard: View {
             VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
                 VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
                     HStack(alignment: .center, spacing: VoxtSpacing.sp2) {
-                        Text(L("Update · Build %d", release.latestBuild))
+                        Text(L("Build %d", release.latestBuild))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(theme.colors.onInk.color)
                             .padding(.horizontal, 9)
@@ -110,7 +110,7 @@ struct AppUpdateDetailsSheet: View {
                         Text(L("Update available"))
                             .font(.system(size: 21, weight: .bold))
                             .foregroundStyle(theme.colors.textPrimary.color)
-                        Text(L("%@ · Current %@", release.versionDisplay, AppBuildInfo.currentDisplay))
+                        Text(verbatim: release.versionDisplay)
                             .voxtText(.footnote)
                             .foregroundStyle(theme.colors.textSecondary.color)
                     }

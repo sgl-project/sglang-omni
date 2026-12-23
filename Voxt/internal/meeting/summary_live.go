@@ -226,11 +226,13 @@ func (s *liveSummary) finish(ctx context.Context, chat SummaryChat, segs []Segme
 	if err != nil {
 		return Summary{}, false
 	}
-	var bodies, todos []string
+	var bodies, takeaways, todos []string
 	for _, p := range append(parts, last) {
-		bodies, todos = append(bodies, p.Body), append(todos, p.Todos...)
+		bodies = append(bodies, p.Body)
+		takeaways = append(takeaways, p.Takeaways...)
+		todos = append(todos, p.Todos...)
 	}
-	return Summary{Title: last.Title, Body: strings.Join(bodies, "\n\n"), Todos: cleanTodos(todos)}, true
+	return Summary{Title: last.Title, Body: strings.Join(bodies, "\n\n"), Takeaways: cleanTodos(takeaways), Todos: cleanTodos(todos)}, true
 }
 
 // partClock is a part's start in the meeting as mm:ss.
