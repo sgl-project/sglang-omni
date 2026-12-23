@@ -758,6 +758,12 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         return segments.joined(separator: "\n")
     }
 
+    /// With the dictionary in its prompt the 1.7B sometimes answers that nobody speaks, or stops after a few words.
+    /// Below 2 tokens per second the chunk is recognised again without it, and the longer transcript is used.
+    static func isSuspiciouslyShort(tokens: Int, seconds: Double, prompt: String?) -> Bool {
+        prompt != nil && Double(tokens) < 2 * seconds
+    }
+
     public func canPrewarmCompiledModel() -> Bool {
         capabilityProvider().isAllowed && store.isCompiled
     }
