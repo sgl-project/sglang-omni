@@ -282,8 +282,10 @@ import Testing
 
         // Two recordings today -> merges into N:M summary.
         let now = Date()
-        let r1 = HistoryEntry(date: now.addingTimeInterval(-1800), feature: .transcribe, speech: "First note", result: "First note", title: "Morning", seconds: 30)
-        let r2 = HistoryEntry(date: now.addingTimeInterval(-600), feature: .transcribe, speech: "Second note", result: "Second note", title: "Afternoon", seconds: 45)
+        let startOfToday = Calendar.current.startOfDay(for: now)
+        let span = min(1800.0, max(0.0, now.timeIntervalSince(startOfToday)))
+        let r1 = HistoryEntry(date: now.addingTimeInterval(-span), feature: .transcribe, speech: "First note", result: "First note", title: "Morning", seconds: 30)
+        let r2 = HistoryEntry(date: now.addingTimeInterval(-span / 3.0), feature: .transcribe, speech: "Second note", result: "Second note", title: "Afternoon", seconds: 45)
         _ = try model.historyStore.addAll([r1, r2])
 
         let digest = try await VoxtSystemIntentBridge.shared.summarizeTodayRecordings()
