@@ -204,6 +204,10 @@ func TestKeyRecorderUIInputEquivalence(t *testing.T) {
 
 func TestTaskCustomShortcut(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	// Custom is the last menu entry and can fall below the test viewport
+	// with the Linux runner's fonts.
+	tt.SetSize(windowWidth, 900)
+	tt.SetFocused(true)
 	a.setTasksOn(true)
 	a.navigate("/settings/tasks")
 	frames(tt)
@@ -260,6 +264,10 @@ func TestTaskCustomShortcut(t *testing.T) {
 
 func TestTaskTypedShortcut(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	// Custom is the last menu entry and can fall below the test viewport
+	// with the Linux runner's fonts.
+	tt.SetSize(windowWidth, 900)
+	tt.SetFocused(true)
 	a.setTasksOn(true)
 	a.navigate("/settings/tasks")
 	frames(tt)
