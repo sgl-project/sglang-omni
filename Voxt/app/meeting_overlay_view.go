@@ -22,6 +22,8 @@ const (
 // note (luojiaxuan): A caption row: the speaker's name in a column meetingOvWhoW wide, a rule
 // meetingOvRuleW wide, then the text, meetingOvWhoGap apart.
 const (
+	meetingOvTranslationSize = 16
+
 	meetingOvWhoW    = 72
 	meetingOvWhoSize = 12
 	meetingOvWhoTop  = 2 // note (luojiaxuan): the name's baseline near the text's first line
@@ -304,7 +306,7 @@ func meetingOverlayBodyHeight(rows []meetingOverlayTranscriptRow, textWidth int)
 		_, textHeight := guessText(ovSized{row.Text, layout.CardTextSize, layout.CardTextWeight, float32(textWidth - meetingOvTextIndent), ""})
 		height += int(math.Ceil(float64(textHeight)))
 		if row.Translation != "" {
-			_, translationHeight := guessText(ovSized{row.Translation, layout.CardTextSize - 1, 0, float32(textWidth - meetingOvTextIndent), ""})
+			_, translationHeight := guessText(ovSized{row.Translation, meetingOvTranslationSize, 0, float32(textWidth - meetingOvTextIndent), ""})
 			height += 2 + int(math.Ceil(float64(translationHeight)))
 		}
 	}

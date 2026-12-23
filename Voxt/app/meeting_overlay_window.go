@@ -19,7 +19,8 @@ type meetingOverlayState struct {
 	// meetOvPending is the state Pause or Resume asked for, shown at once
 	// ("": none): a pause waits for the tracks' last words, which took
 	// seconds on a busy Mac while the button seemed not to answer.
-	meetOvPending meeting.State
+	meetOvPending    meeting.State
+	meetModeChanging bool
 	// meetOvEndOpen: the window has End's bubble in it (meetingOverlayEndFrame).
 	meetOvEndOpen bool
 	meetOvResize  cardResize
@@ -250,45 +251,28 @@ func (a *app) endMeetingCardResize() { a.endCardResizeOf(meetingCardWindow{a}) }
 
 func (a *app) meetingSetTargetID(code string) {
 	a.meetOvUI.menu = meetingMenuNone
-	a.setMeetingTranslateTarget(code)
+	if code != "off" && code != "on" {
+		if code == "auto" {
+			code = ""
+		}
+		a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = code })
+	}
+	if a.meetMgr != nil && a.meetSnap.ID != "" {
+		target, main := "", ""
+		if code != "off" {
+			target, main = a.meetingTranslateTarget()
+		}
+		if err := a.meetMgr.SetTranslate(a.meetSnap.ID, target, main); err != nil {
+			a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
+		}
+	}
 	a.syncMeetingOverlay()
 }
 
-// meetingSetModeID switches the meeting to the mode menu's pick: its
-// capture mode, captions for Subtitles, translation for Live translation.
 func (a *app) meetingSetModeID(id string) {
 	a.meetOvUI.menu = meetingMenuNone
-	s, pick := a.meetSnap, meeting.Mode(id)
-	if a.meetMgr == nil || s.ID == "" || pick == meetingModeOf(s) {
-		a.syncMeetingOverlay()
-		return
-	}
-	mode := pick
-	if pick == meetingModeTranslate {
-		mode = meeting.ModeMeeting
-	}
-	target, main := a.meetingTranslateTarget()
-	captions := pick == meeting.ModeCaptions
-	var err error
-	if captions && !s.Presenting {
-		// Captions need the meeting model: check it before the capture changes,
-		// so a failed switch leaves the meeting as it was.
-		err = a.meetMgr.SetPresenting(s.ID, target, main)
-	}
-	if err == nil && mode != s.Mode {
-		a.meetingSetMode(mode)
-	}
-	if err == nil && !captions && s.Presenting {
-		err = a.meetMgr.SetPresenting(s.ID, "", "")
-	}
-	if err == nil && !captions {
-		if pick != meetingModeTranslate {
-			target, main = "", ""
-		}
-		err = a.meetMgr.SetTranslate(s.ID, target, main)
-	}
-	if err != nil {
-		a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
+	if pick := meeting.Mode(id); pick != meetingModeOf(a.meetSnap) && !a.meetModeChanging {
+		a.meetingSetMode(pick)
 	}
 	a.syncMeetingOverlay()
 }

@@ -14,7 +14,7 @@ func (m *Manager) initTranslator() {
 	if m.cfg.LLM == nil {
 		return
 	}
-	tr := &LiveTranslator{Terms: m.liveTerms}
+	tr := &LiveTranslator{input: m.speechInput}
 	tr.OnDone = func(gen uint64, segIdx int, text string) { m.applyTranslation(tr, gen, segIdx, text) }
 	m.translator = tr
 	tr.Reset()
@@ -69,4 +69,41 @@ func (m *Manager) applyTranslation(tr *LiveTranslator, gen uint64, segIdx int, t
 	m.mu.Unlock()
 	m.notify(s)
 	_ = m.cfg.Store.UpdateSegmentTranslation(ctx, seq, segIdx, text)
+}
+
+// SetTranslate toggles live translation: target is the language ("" =
+// off); main is the user's main language when target is Automatic, so a
+// line already in target goes into main (LiveTranslator.Main).
+func (m *Manager) SetTranslate(id, target, main string) error {
+	m.mu.Lock()
+	if err := m.requireID(id); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if target == "" {
+		main = ""
+	}
+	if m.snap.Translate == target && m.translateMain == main {
+		m.mu.Unlock()
+		return nil
+	}
+	m.captionGen++
+	m.snap.CaptionMissed = false
+	m.snap.Captions = slices.Clone(m.snap.Captions)
+	for i := range m.snap.Captions {
+		m.snap.Captions[i].Translation = ""
+	}
+	// Backfill the card in the new language, never reuse a previous target.
+	m.snap.Segments = slices.Clone(m.snap.Segments)
+	for i := range m.snap.Segments {
+		m.snap.Segments[i].Translation = ""
+	}
+	m.snap.Translate = target
+	m.snap.AutomaticTarget = main != ""
+	m.translateMain = main
+	m.refreshTranslatorTarget()
+	s := m.snap
+	m.mu.Unlock()
+	m.notify(s)
+	return nil
 }

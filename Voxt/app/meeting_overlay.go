@@ -402,11 +402,12 @@ func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bo
 			color := ovText(c)
 			if row.Live {
 				color = ovLiveColor(c)
+			} else if row.Translation != "" {
+				color = ovText2(c)
 			}
 			readingFont(ui.Text(c, row.Text).FontSize(layout.CardTextSize).FontWeight(readingWeight(font, layout.CardTextWeight)).TextColor(color), font)
 			if row.Translation != "" {
-				// Its own line, smaller and dimmer: read apart from what was said.
-				readingFont(ui.Text(c, row.Translation).FontSize(layout.CardTextSize-1).TextColor(ovText2(c)), font)
+				readingFont(ui.Text(c, row.Translation).FontSize(meetingOvTranslationSize).TextColor(ovText(c)), font)
 			}
 		})
 	})

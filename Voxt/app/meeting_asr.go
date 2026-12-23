@@ -158,7 +158,7 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 		}
 		id = m.ID
 	}
-	p, _, err := a.local.ASR(ctx, id)
+	p, info, err := a.local.ASR(ctx, id)
 	if err != nil {
 		return meeting.TrackASR{}, err
 	}
@@ -168,8 +168,7 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 	// dictionary that will not read leaves the meeting without terms.
 	terms := a.meetingTerms(ctx)
 	hints := session.SpeechHints(a.prefs, terms)
-	// What dictation's speechContext gives an on-device model: no service template.
-	prompt := strings.TrimSpace(a.prefs.Dictionary.SpeechContext)
+	prompt := session.SpeechContext(a.prefs, i18n.Locale(), info.ID, hints)
 	// The pieces dictation cuts a long recording into, with the same rows.
 	pieces := session.PieceTuning(a.prefs.Tuning.ASR)
 	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, Spoken: meetingSpoken(terms), StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints, PieceTuning: pieces}}

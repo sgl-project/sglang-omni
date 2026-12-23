@@ -2,7 +2,7 @@ package meeting
 
 import (
 	"context"
-	"fmt"
+
 	"slices"
 	"strings"
 	"sync"
@@ -81,17 +81,6 @@ type TranslationChat interface {
 	Chat(ctx context.Context, req llm.Request) (llm.Response, error)
 }
 
-// TranslateBatchPrompt builds the user message for a translation batch.
-func TranslateBatchPrompt(targetLang string, batch []Segment) string {
-	var b strings.Builder
-	name := compose.LanguageName(targetLang, compose.English)
-	fmt.Fprintf(&b, "Translate each line into %s. Reply with one translated line per input line, same order, no numbering. Repeat a line already in %s unchanged.\n\n", name, name)
-	for _, seg := range batch {
-		fmt.Fprintln(&b, strings.TrimSpace(seg.Text))
-	}
-	return strings.TrimSpace(b.String())
-}
-
 // ParseTranslationLines splits model output into per-segment translations.
 func ParseTranslationLines(batch []Segment, raw string) []string {
 	lines := strings.Split(strings.TrimSpace(raw), "\n")
@@ -118,8 +107,7 @@ type LiveTranslator struct {
 	// OnDone gets each translation with the generation it was asked in
 	// (Gen): a reply from before a Reset or a new target is stale.
 	OnDone func(gen uint64, segIdx int, translation string)
-	// Terms reads the dictionary's terms for a batch's glossary; nil: none.
-	Terms func(ctx context.Context) []compose.Term
+	input  speechInput
 
 	mu    sync.Mutex
 	queue TranslationQueue
@@ -255,22 +243,16 @@ func byTarget(batch []Segment, target, main string) []targetGroup {
 
 func (t *LiveTranslator) translate(chat TranslationChat, gen uint64, target string, segs []Segment) {
 	ctx := context.Background()
-	messages := []llm.Message{{Role: llm.User, Content: TranslateBatchPrompt(target, segs)}}
-	if t.Terms != nil {
-		var text strings.Builder
-		for _, seg := range segs {
-			text.WriteString(seg.Text + "\n")
-		}
-		// A system message: the user message stays the lines to translate.
-		if g := liveGlossary(t.Terms(ctx), text.String()); g != "" {
-			messages = slices.Insert(messages, 0, llm.Message{Role: llm.System, Content: g})
-		}
+	var lines []string
+	for _, seg := range segs {
+		lines = append(lines, strings.TrimSpace(seg.Text))
 	}
-	resp, err := chat.Chat(ctx, llm.Request{Messages: messages})
-	if err != nil || t.OnDone == nil {
+	in := t.input.build(ctx, compose.Translate, strings.Join(lines, "\n"), target)
+	answer, ok := speechAnswer(ctx, chat, in, len(segs) > 1)
+	if !ok || t.OnDone == nil {
 		return
 	}
-	lines := ParseTranslationLines(segs, resp.Text)
+	lines = ParseTranslationLines(segs, answer)
 	for i, seg := range segs {
 		if i < len(lines) && lines[i] != "" && !sameText(lines[i], seg.Text) {
 			t.OnDone(gen, seg.StoreIdx, lines[i])

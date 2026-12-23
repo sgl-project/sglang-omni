@@ -45,7 +45,7 @@ func TestCaptionQueue(t *testing.T) {
 	blocked := make(chan struct{})
 	release := make(chan struct{})
 	chat := captionChat(func(ctx context.Context, req llm.Request) (llm.Response, error) {
-		switch req.Messages[1].Content {
+		switch strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(req.Messages[len(req.Messages)-1].Content, "<input>"), "</input>")) {
 		case "first":
 			close(blocked)
 			select {
@@ -54,7 +54,7 @@ func TestCaptionQueue(t *testing.T) {
 			case <-release:
 			}
 		case "partial":
-			return llm.Response{Text: `{"text":"incomplete"}`}, nil
+			return llm.Response{}, nil
 		case "failure":
 			return llm.Response{}, errors.New("offline")
 		case "last":
@@ -62,7 +62,7 @@ func TestCaptionQueue(t *testing.T) {
 				t.Error("new target missing")
 			}
 		}
-		return llm.Response{Text: `{"text":"Hello","translation":"你好"}`}, nil
+		return llm.Response{Text: "你好"}, nil
 	})
 	m := NewManager(Config{LLM: func(context.Context, string) (SummaryChat, error) { return chat, nil }})
 	m.snap = Snapshot{ID: "test", Translate: "zh-Hans", Presenting: true}
@@ -90,10 +90,10 @@ func TestCaptionQueue(t *testing.T) {
 		m.queueCaption(Segment{ID: text, Text: text})
 	}
 	close(release)
-	for i, want := range []int{1, 1, 1, 2} {
+	for i, want := range []int{0, 0, 1} {
 		select {
 		case s := <-delivered:
-			if len(s.Captions) != want || s.CaptionMissed != (i == 1 || i == 2) || s.Captions[0].ID != "1" || want == 2 && s.Captions[1].ID != "last" {
+			if len(s.Captions) != want || s.CaptionMissed != (i < 2) || want == 1 && s.Captions[0].ID != "last" {
 				t.Fatalf("step %d: %+v", i, s)
 			}
 		case <-time.After(3 * time.Second):
@@ -103,7 +103,7 @@ func TestCaptionQueue(t *testing.T) {
 	m.mu.Lock()
 	d := m.diag
 	m.mu.Unlock()
-	if d.queued != 4 || d.published != 2 || d.returned != 4 || d.failed != 2 || d.timeouts != 0 || d.dropped != 0 || d.lastPublished.IsZero() {
+	if d.queued != 4 || d.published != 1 || d.returned != 3 || d.failed != 2 || d.timeouts != 0 || d.dropped != 0 || d.lastPublished.IsZero() {
 		t.Fatalf("diagnostics counted %+v", d)
 	}
 }
@@ -129,7 +129,7 @@ func TestCaptionsKeepTheLatestPastTheLimit(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	chat := captionChat(func(_ context.Context, req llm.Request) (llm.Response, error) {
-		return llm.Response{Text: `{"text":"` + req.Messages[1].Content + `","translation":"t"}`}, nil
+		return llm.Response{Text: "t"}, nil
 	})
 	m := NewManager(Config{LLM: func(context.Context, string) (SummaryChat, error) { return chat, nil }})
 	m.snap = Snapshot{ID: "test", Translate: "en", Presenting: true}
@@ -209,9 +209,9 @@ func TestCaptionGuards(t *testing.T) {
 	if got := (<-m.captions).deadline; got.Before(before.Add(maximumLiveSegment)) || got.After(time.Now().Add(maximumLiveSegment)) {
 		t.Fatalf("deadline %v after queueing, want 8 s", got.Sub(before))
 	}
-	// Captions need a target language.
-	if err := m.SetTranslate("test", "", ""); err == nil || m.snap.Translate != "zh-Hans" {
-		t.Fatalf("captions took an empty target: %v, %q", err, m.snap.Translate)
+	// Turning translation off must keep the subtitle band active.
+	if err := m.SetTranslate("test", "", ""); err != nil || m.snap.Translate != "" || !m.snap.Presenting {
+		t.Fatalf("could not turn translation off: %v, %q", err, m.snap.Translate)
 	}
 }
 
@@ -219,7 +219,7 @@ func TestCaptionGuards(t *testing.T) {
 // fields, and the band showed English only. The source line keeps the speech.
 func TestCaptionKeepsTheSourceLanguage(t *testing.T) {
 	chat := captionChat(func(context.Context, llm.Request) (llm.Response, error) {
-		return llm.Response{Text: `{"text":"I want to ask about the plugin you mentioned.","translation":"I want to ask about the plugin you mentioned."}`}, nil
+		return llm.Response{Text: "I want to ask about the plugin you mentioned."}, nil
 	})
 	job := captionJob{id: "1", text: "我想问一下，你说的那个插件，", target: "en", deadline: time.Now().Add(time.Second)}
 	c, ok := job.render(t.Context(), chat)

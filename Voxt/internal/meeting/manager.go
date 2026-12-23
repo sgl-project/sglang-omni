@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
 	"sync"
 	"time"
 
@@ -56,7 +57,7 @@ type Manager struct {
 	captions     chan captionJob
 	captionLimit time.Duration
 	captionStop  context.CancelFunc // the caption worker and its log
-	plain        [2]string          // the transcript's translation (target, main) while captions show
+	captionGen   uint64             // ignore queued replies from a previous target
 	diag         captionDiag
 	// speechLang is SetSpeechLang's language, once speechLangSet.
 	speechLang    string
@@ -471,28 +472,6 @@ func (m *Manager) nextJob(src Source) string {
 	defer m.mu.Unlock()
 	m.jobGen++
 	return fmt.Sprintf("%s/%s/%d", m.id, src, m.jobGen)
-}
-
-// SetTranslate toggles live translation: target is the language ("" =
-// off); main is the user's main language when target is Automatic, so a
-// line already in target goes into main (LiveTranslator.Main).
-func (m *Manager) SetTranslate(id, target, main string) error {
-	m.mu.Lock()
-	if err := m.requireID(id); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	if m.snap.Presenting && target == "" {
-		m.mu.Unlock()
-		return fmt.Errorf("meeting: presentation captions require a target language")
-	}
-	m.snap.Translate = target
-	m.translateMain = main
-	m.refreshTranslatorTarget()
-	s := m.snap
-	m.mu.Unlock()
-	m.notify(s)
-	return nil
 }
 
 func (m *Manager) requireID(id string) error {

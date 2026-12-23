@@ -60,7 +60,7 @@ type meetingOverlayViewState struct {
 	Presenting       bool                          `json:"presenting,omitempty"`
 	CaptionHover     bool                          `json:"caption_hover,omitempty"`
 	CaptionFont      string                        `json:"-"` // the reading font the band measures its lines in
-	// TargetTitle ("→ Chinese") opens Targets while it translates: the language changes in the card.
+	// TargetTitle opens the translation switch and the list of languages.
 	TargetTitle string                   `json:"target_title,omitempty"`
 	Targets     []meetingModeOptionState `json:"targets,omitempty"`
 	MoreItems   []meetingMoreOptionState `json:"more_items"`
@@ -119,16 +119,27 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		state.ProblemKey = "caption_missed"
 		state.ProblemText = translator.T("A caption was skipped. Check the meeting language model and connection.")
 	}
-	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meetingModeTranslate, meeting.ModeCaptions, meeting.ModeRecording} {
+	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeCaptions, meeting.ModeRecording} {
 		option := meetingModeOptionState{
 			ID: string(mode), Title: meetingOverlayModeTitle(translator, mode), Hint: meetingOverlayModeHint(translator, mode), Selected: meetingModeOf(snapshot) == mode,
 		}
 		state.Modes = append(state.Modes, option)
 	}
-	if snapshot.Translate != "" {
-		state.TargetTitle = "→ " + compose.LanguageName(snapshot.Translate, translator.Locale())
+	if live && (snapshot.Presenting || snapshot.Mode == meeting.ModeMeeting || snapshot.Translate != "") {
+		state.TargetTitle = translator.T("Translate")
+		if snapshot.Translate != "" {
+			state.TargetTitle = "→ " + compose.LanguageName(snapshot.Translate, translator.Locale())
+		}
+		toggle := "on"
+		if snapshot.Translate != "" {
+			toggle = "off"
+		}
+		state.Targets = append(state.Targets,
+			meetingModeOptionState{ID: toggle, Title: translator.T("Live translation"), Selected: snapshot.Translate != ""},
+			meetingModeOptionState{ID: "auto", Title: translator.T("Automatic"), Selected: snapshot.AutomaticTarget})
+
 		for _, code := range compose.TargetLanguages {
-			state.Targets = append(state.Targets, meetingModeOptionState{ID: code, Title: compose.LanguageName(code, translator.Locale()), Selected: code == snapshot.Translate})
+			state.Targets = append(state.Targets, meetingModeOptionState{ID: code, Title: compose.LanguageName(code, translator.Locale()), Selected: !snapshot.AutomaticTarget && code == snapshot.Translate})
 		}
 	}
 	if paused {
@@ -141,8 +152,6 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 
 func meetingOverlayModeTitle(translator *i18n.Translator, mode meeting.Mode) string {
 	switch mode {
-	case meetingModeTranslate:
-		return translator.T("Live translation")
 	case meeting.ModeCaptions:
 		return translator.T("Subtitles")
 	case meeting.ModeSubtitles:
@@ -156,10 +165,8 @@ func meetingOverlayModeTitle(translator *i18n.Translator, mode meeting.Mode) str
 
 func meetingOverlayModeHint(translator *i18n.Translator, mode meeting.Mode) string {
 	switch mode {
-	case meetingModeTranslate:
-		return translator.T("Each line with its translation")
 	case meeting.ModeCaptions:
-		return translator.T("Captions with their translation, as on a screen")
+		return translator.T("Show the latest phrase in a subtitle band")
 	case meeting.ModeSubtitles:
 		return translator.T("System audio only")
 	case meeting.ModeRecording:
