@@ -1486,19 +1486,8 @@ class Executor:
                             # Note (Jiaxin Deng): DeepSeek often lands just beside what it names (the li around a link, the
                             # message box above Send).
                             await self.snap(action)
-                        try:
-                            if not await self.allowed(action, fence, focus):
-                                return None
-                        except PlaywrightError:
-                            if DESKTOP:
-                                raise
-                            # The page navigated while the step was checked ("Execution context was destroyed"); the
-                            # step was planned on the old page, so the model looks again.
-                            history.append(
-                                f"{line}   SKIPPED: the page changed, look again"
-                            )
-                            results.append(history[-1])
-                            break
+                        if not await self.allowed(action, fence, focus):
+                            return None
                         started = time.perf_counter()
                         clicked_at = None
                         try:
@@ -1548,8 +1537,6 @@ class Executor:
                                 "type": "action",
                                 "t": time.time(),
                                 "px": self.pixel(action) if "x" in action else None,
-                                # A failed call is reported as tried, not as done.
-                                "failed": "FAILED" in history[-1],
                                 **metric.__dict__,
                             }
                         )

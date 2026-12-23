@@ -13,7 +13,6 @@ from gateway import executor, router, server
 from gateway.executor import Executor, Tabs
 from gateway.router import route_request
 from PIL import Image
-from playwright.async_api import Error as PlaywrightError
 from pydantic import JsonValue
 
 
@@ -419,70 +418,6 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "finished")
         page.keyboard.type.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
-
-    async def test_a_call_after_a_navigation_is_skipped(self) -> None:
-        """A call planned on a page that has since navigated is skipped, not an error that ends the task."""
-        page = AsyncMock()
-        agent = Executor(
-            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
-        )
-        agent.may_act.set()
-        first = [
-            {
-                "tool_calls": [
-                    {
-                        "index": 0,
-                        "type": "function",
-                        "id": "a",
-                        "function": {"name": "type", "arguments": '{"text":"hi"}'},
-                    },
-                    {
-                        "index": 1,
-                        "type": "function",
-                        "id": "b",
-                        "function": {"name": "key", "arguments": '{"key":"Enter"}'},
-                    },
-                ]
-            }
-        ]
-        second = [
-            {
-                "tool_calls": [
-                    {
-                        "index": 0,
-                        "type": "function",
-                        "id": "c",
-                        "function": {
-                            "name": "answer",
-                            "arguments": '{"content":"finished"}',
-                        },
-                    }
-                ]
-            }
-        ]
-        batches = iter((first, second))
-        seen: list[str] = []
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            seen.append(request.content.decode())
-            stream = "".join(event(delta) for delta in next(batches))
-            return httpx.Response(200, text=stream + "data: [DONE]\n\n")
-
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        destroyed = PlaywrightError("Execution context was destroyed")
-        with (
-            patch.object(executor, "STYLE", "tools"),
-            patch.object(executor, "DESKTOP", False),
-            patch.object(httpx, "AsyncClient", return_value=client),
-            patch.object(agent, "screenshot", side_effect=[b"first", b"second"]),
-            patch.object(agent, "is_risky", side_effect=[False, destroyed]),
-            patch.object(executor, "looks_same", return_value=False),
-        ):
-            result = await agent.run("Send it")
-        self.assertEqual(result, "finished")
-        page.keyboard.type.assert_awaited_once_with("hi")
-        self.assertNotIn("Enter", str(page.keyboard.press.await_args_list))
-        self.assertIn("SKIPPED: the page changed", seen[1])
 
     async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
         self,
