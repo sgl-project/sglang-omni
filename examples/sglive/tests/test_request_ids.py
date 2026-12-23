@@ -109,7 +109,9 @@ async def connected(
     gateway, socket = session.gateway, session.socket
     gateway.tabs = Tabs([AsyncMock()])
 
-    async def is_risky(agent: Executor, action: dict) -> bool:
+    async def is_risky(
+        agent: Executor, action: dict, focus: object | None = None
+    ) -> bool:
         return action.get("risky", False)
 
     for name, value in {

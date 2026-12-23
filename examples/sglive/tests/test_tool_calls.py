@@ -1329,9 +1329,17 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.in_place = MagicMock(return_value=True)
         page.screenshot = AsyncMock(return_value=b"shot")
         page.title = AsyncMock(return_value="Google Chrome — New Tab")
+        page.apps_on_other_screens = MagicMock(return_value=[])
 
         async def record_act(
-            fence, action, entry, *, may_act, stopped, expected_hits=None
+            fence,
+            action,
+            entry,
+            *,
+            may_act,
+            stopped,
+            expected_hits=None,
+            expected_text_focus=None,
         ):
             desktop_point = fence.point(action["x"], action["y"])
             dispatched.append((action.copy(), fence.image_point(desktop_point)))
