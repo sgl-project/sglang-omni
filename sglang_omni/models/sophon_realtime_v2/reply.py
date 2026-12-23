@@ -459,6 +459,7 @@ class Reply:
         declared = {tool_name(tool) for tool in self.tools}
         rounds: list[dict[str, str]] = []
         base = ""
+        thinking = self.options.tool_thinking
         try:
             for _ in range(TOOL_ROUNDS):
                 text = ""
@@ -468,7 +469,7 @@ class Reply:
                         instructions,
                         rounds,
                         TOOL_THOUGHT_BUDGET,
-                        self.options.tool_thinking,
+                        thinking,
                     )
                 ) as pieces:
                     async for piece in pieces:
@@ -495,6 +496,12 @@ class Reply:
                     reasoning, content = text, ""
                 reasoning = reasoning.replace("<think>", "")
                 calls = parse_calls(content)
+                if not calls and not thinking and not rounds:
+                    # Written without a thought, the first round can answer in words where a call is due (it says it stopped and calls nothing): it is asked again, with a thought.
+                    thinking = True
+                    continue
+                else:
+                    pass
                 if not calls:
                     conclusion = content.strip()
                     thought.text = (base + reasoning).strip() + (

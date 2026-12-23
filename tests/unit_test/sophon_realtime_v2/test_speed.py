@@ -144,3 +144,62 @@ def test_a_decided_call_takes_the_turn_and_goes_out_before_its_closing_tags() ->
     assert all("answer_confirmation" not in seen for seen in brain.speaker_instructions)
     # The call the speaker wrote was not said.
     assert not any("approve" in delta for delta in texts)
+
+
+class TalkativeBrain(FastBrain):
+    """Without a thought the thinker only answers in words; with one it calls."""
+
+    async def think_with_tools(
+        self, conversation, instructions, rounds, max_tokens, thinking=True
+    ):
+        self.thinking.append(thinking)
+        if rounds:
+            yield Piece(text="</think>")
+        elif thinking:
+            yield Piece(text="The user wants it stopped.</think>")
+            yield Piece(text="<tool_call>\n<function=stop_task>\n</function>\n")
+            yield Piece(text="</tool_call>")
+        else:
+            yield Piece(text="Stopped.")
+
+
+def test_a_tool_round_that_only_answers_in_words_is_asked_again_with_a_thought() -> (
+    None
+):
+    brain = TalkativeBrain()
+    calls = []
+
+    async def run():
+        released = asyncio.Event()
+        released.set()
+
+        async def call(name, arguments):
+            calls.append((name, arguments))
+            return "stopped"
+
+        async def nothing(*args):
+            pass
+
+        reply = Reply(
+            brain=brain,
+            conversation=Conversation(
+                instructions="Call stop_task when the user asks to stop.",
+                thinker_instructions="",
+                tools=chat_tools([{"type": "function", "name": "stop_task"}]),
+            ),
+            voice=Voice(brain, "chelsie", "en", nothing),
+            options=ReplyOptions(
+                lead=0.0, quiet=0.0, silent_tools=frozenset({"stop_task"})
+            ),
+            start=nothing,
+            released=released,
+            text=nothing,
+            call=call,
+            split=nothing,
+        )
+        return await asyncio.wait_for(reply.run(), 5)
+
+    asyncio.run(run())
+    # The round without a thought called nothing, so it was asked again with one, once.
+    assert brain.thinking == [False, True]
+    assert calls == [("stop_task", {})]
