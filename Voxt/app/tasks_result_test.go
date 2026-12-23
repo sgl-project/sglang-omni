@@ -25,7 +25,7 @@ func TestTaskResultNotice(t *testing.T) {
 	if frame.X+frame.Width-layout.Pad != -16 || frame.Y+layout.Pad != 48 {
 		t.Fatal(frame)
 	}
-	tt := ui.NewTester(func(c *ui.Context) { taskResultsView(c, n.rows, a, meetingOverlayFaceStyle{alpha: 0.9}) }, frame.Width, frame.Height)
+	tt := ui.NewTester(func(c *ui.Context) { taskResultsView(c, n.rows, a, meetingOverlayFaceStyle{alpha: 0.9}, &n.scroll) }, frame.Width, frame.Height)
 	frames(tt)
 	r.wait(time.Second)
 	tt.Move(float32(frame.Width/2), float32(frame.Height/2))
@@ -78,7 +78,7 @@ func TestTaskResultOpen(t *testing.T) {
 		t.Fatalf("group lost: %+v", n.rows)
 	}
 	frame := taskResultFrame(mygo.Rectangle{Width: 1440, Height: 900}, 2)
-	tt := ui.NewTester(func(c *ui.Context) { taskResultsView(c, n.rows, a, meetingOverlayFaceStyle{alpha: 0.9}) }, frame.Width, frame.Height)
+	tt := ui.NewTester(func(c *ui.Context) { taskResultsView(c, n.rows, a, meetingOverlayFaceStyle{alpha: 0.9}, &n.scroll) }, frame.Width, frame.Height)
 	frames(tt)
 	click(t, tt, "Sunny")
 	if !a.panel.open || a.panel.current != first.id || len(n.rows) != 1 || n.rows[0].id != second.id {
@@ -136,7 +136,7 @@ func TestTaskResultDrag(t *testing.T) {
 	answer(a, first, "Sunny")
 	n := &a.panel.result
 	before := n.frame
-	tt := ui.NewTester(func(c *ui.Context) { taskResultsView(c, n.rows, a, meetingOverlayFaceStyle{alpha: 0.9}) }, before.Width, before.Height)
+	tt := ui.NewTester(func(c *ui.Context) { taskResultsView(c, n.rows, a, meetingOverlayFaceStyle{alpha: 0.9}, &n.scroll) }, before.Width, before.Height)
 	frames(tt)
 	b, ok := tt.Find("Sunny")
 	if !ok {
@@ -189,5 +189,57 @@ func TestTaskResultHistoryOff(t *testing.T) {
 	}
 	if a.task(item.id) != item || !item.private || item.waitingDraft == nil || item.waitingDraft.text != "pending follow-up" {
 		t.Fatal("history off did not preserve the private draft")
+	}
+}
+
+func TestTaskResultScroll(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setTaskCapsule(false)
+	first := r.begin("weather")
+	second := r.begin("news")
+	third := r.begin("music")
+	fourth := r.begin("shopping")
+	fifth := r.begin("calendar")
+	answer(a, first, "Sunny")
+	answer(a, second, "Today")
+	answer(a, third, "Playlist")
+	n := &a.panel.result
+	frame := n.frame
+	answer(a, fourth, "Cart")
+	if len(n.rows) != 4 || n.frame.Height != frame.Height || n.rows[0].id != fourth.id {
+		t.Fatalf("unexpected stack: %+v %+v", n.rows, n.frame)
+	}
+	tt := ui.NewTester(func(c *ui.Context) { taskResultsView(c, n.rows, a, meetingOverlayFaceStyle{alpha: .8}, &n.scroll) }, frame.Width, frame.Height)
+	frames(tt)
+	for _, point := range [][2]float32{{120, layout.Pad + resultRowH + resultGap/2}, {float32(frame.Width - layout.Pad - 5), 110}} {
+		x, y := point[0], point[1]
+		before := n.frame
+		tt.Press(x, y)
+		frames(tt)
+		tt.Move(x-20, y+4)
+		frames(tt)
+		tt.Release(x-20, y+4)
+		frames(tt)
+		if n.frame.X != before.X-20 || n.frame.Y != before.Y+4 || a.panel.open || n.scroll.Y != 0 {
+			t.Fatalf("drag at %v: frame=%+v scroll=%v", point, n.frame, n.scroll.Y)
+		}
+	}
+	tt.Move(120, 100)
+	frames(tt)
+	tt.Scroll(120, 100, 0, 800)
+	frames(tt)
+	r.wait(7 * time.Second)
+	if n.scroll.Y != resultStride || len(n.rows) != 4 || a.panel.keyed {
+		t.Fatalf("scroll=%+v rows=%d keyed=%t", n.scroll, len(n.rows), a.panel.keyed)
+	}
+	answer(a, fifth, "Tomorrow")
+	frames(tt)
+	if n.scroll.Y != 2*resultStride || n.rows[0].id != fifth.id {
+		t.Fatalf("new reply moved reading position: %+v", n.scroll)
+	}
+	click(t, tt, "Sunny")
+	if !a.panel.open || a.panel.current != first.id {
+		t.Fatal("scrolled row did not open")
 	}
 }

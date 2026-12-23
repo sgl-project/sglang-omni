@@ -2,13 +2,13 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
-	"strings"
 )
 
 // One transient window for recent replies. Its lifetime is independent of
@@ -18,6 +18,7 @@ type taskResultNotice struct {
 	frame      mygo.Rectangle
 	drag       *taskPanelDrag
 	rows       []taskResultRow
+	scroll     taskResultScroll
 	hovered    bool
 	remaining  time.Duration
 	deadline   time.Time
@@ -35,11 +36,17 @@ func (a *app) addTaskResult(item *taskItem) {
 	if item.private {
 		row.title = ""
 	}
-	n.rows = slices.DeleteFunc(n.rows, func(r taskResultRow) bool { return r.id == item.id })
-	n.rows = append(n.rows, row)
-	if len(n.rows) > 3 {
-		n.rows = slices.Delete(n.rows, 0, len(n.rows)-3)
+	// Newest first. Anchor the row under the pointer while reading older replies.
+	previous := slices.IndexFunc(n.rows, func(r taskResultRow) bool { return r.id == item.id })
+	if previous >= 0 {
+		n.rows = slices.Delete(n.rows, previous, previous+1)
 	}
+	if n.hovered && n.scroll.Y > 0 && (previous < 0 || float32(previous*resultStride) > n.scroll.Y) {
+		n.scroll.Y += resultStride
+	} else if !n.hovered {
+		n.scroll.Y = 0
+	}
+	n.rows = slices.Insert(n.rows, 0, row)
 	n.remaining = 3 * time.Second
 	if slices.ContainsFunc(n.rows, func(r taskResultRow) bool { return r.failed }) {
 		n.remaining = 6 * time.Second
@@ -117,6 +124,7 @@ func (a *app) pruneTaskResults() {
 func (a *app) clearTaskResults() {
 	n := &a.panel.result
 	n.rows = nil
+	n.scroll = taskResultScroll{}
 	n.frame = mygo.Rectangle{}
 	n.drag = nil
 	n.hovered = false
@@ -136,8 +144,9 @@ func (a *app) destroyTaskResults() {
 }
 
 func taskResultFrame(area mygo.Rectangle, count int) mygo.Rectangle {
-	w := min(meetingAskFaceW, area.Width-32) + 2*layout.Pad
-	return mygo.Rectangle{X: area.X + area.Width - 16 + layout.Pad - w, Y: area.Y + 16 - layout.Pad, Width: w, Height: count*meetingAskFaceH + 2*layout.Pad}
+	w := min(336, max(1, area.Width-32)) + 2*layout.Pad
+	h := min(min(count, resultVisible)*resultStride-resultGap, max(1, area.Height-32))
+	return mygo.Rectangle{X: area.X + area.Width - 16 + layout.Pad - w, Y: area.Y + 16 - layout.Pad, Width: w, Height: h + 2*layout.Pad}
 }
 
 func (a *app) dragTaskResult(dx, dy float32) {
@@ -192,16 +201,14 @@ func (a *app) drawTaskResults() {
 		return
 	}
 	if n.win == nil {
-		content := taskResultsContent(func() []taskResultRow { return n.rows }, a, func() meetingOverlayFaceStyle {
+		content := taskResultsContent(func() []taskResultRow { return n.rows }, &n.scroll, a, func() meetingOverlayFaceStyle {
 			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
 		})
 		opts := floatingWindowOptions("Voxt", frame.Width, frame.Height, content)
 		opts.HoverWhileInactive = true
-		opts.Vibrancy = mygo.VibrancyHUD
 		n.win = mygo.NewWindow(opts)
 	}
 	n.win.SetContentBounds(frame)
-	n.win.SetVibrancyStyle(floatingVibrancyStyle(meetingAskRadius, a.prefs.Overlay.Dark))
 	n.win.SetContentProtection(true)
 	n.win.Invalidate()
 	showFloating(n.win, frame.X, frame.Y)
