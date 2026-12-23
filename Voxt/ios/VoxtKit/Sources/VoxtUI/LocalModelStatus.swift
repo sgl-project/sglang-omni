@@ -43,7 +43,7 @@ struct LocalModelsSection: View {
                 }
                 .accessibilityIdentifier("speech.localRecognition")
                 Picker(L("Cleanup"), selection: Binding(get: { model.settings.speech.localCleanup ? model.settings.speech.localCleanupModel : nil },
-                                                        set: choose)) {
+                                                        set: model.chooseLocalCleanup)) {
                     Text(L("Recognition only")).tag(LocalCleanupChoice?.none)
                     ForEach(LocalCleanupChoice.allCases, id: \.self) { option($0.name, runs: $0.runs()).tag(LocalCleanupChoice?.some($0)) }
                 }
@@ -82,14 +82,6 @@ struct LocalModelsSection: View {
 
     private func option(_ name: String, runs: Bool) -> some View {
         Text(verbatim: runs ? name : "\(name) (\(L("Not supported on this iPhone")))").selectionDisabled(!runs)
-    }
-
-    /// nil: recognition only; the model chosen before stays chosen for when cleanup is turned on again.
-    private func choose(_ choice: LocalCleanupChoice?) {
-        var speech = model.settings.speech
-        speech.localCleanup = choice != nil
-        if let choice { speech.localCleanupModel = choice }
-        model.settings.speech = speech
     }
 }
 

@@ -89,6 +89,31 @@ final class VoxtUITests: XCTestCase {
         choose(only, in: "speech.localCleanup")
     }
 
+    /// Settings, Language models, once dictation is recognised by Voxt's own model: the on-device rows turn cleanup on again
+    /// after Off, and the Settings row names the model dictation uses. Needs no model files.
+    func test0LanguageModelsOfferTheOnDeviceCleanup() throws {
+        openLocalModels()
+        guard app.descendants(matching: .any)["speech.localRecognition"].firstMatch.exists else { throw XCTSkip("built without VoxtLocal") }
+        app.terminate()
+        app.launch()
+        tab(2)
+        func pick(_ row: String, _ choice: XCUIElement) {
+            swipeTo(app.buttons[row].firstMatch, in: app, named: row)
+            app.buttons[row].firstMatch.tap()
+            XCTAssertTrue(choice.waitForExistence(timeout: 5), "\(row) should offer \(choice)")
+            snap("picker-\(row)")
+            choice.tap()
+        }
+        pick("settings.speechModels", app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Qwen3-ASR 0.6B")).firstMatch)
+        pick("settings.languageModels", app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", t("Off (raw", "关闭"))).firstMatch)
+        pick("settings.languageModels", app.buttons["picker.language.qwen3-4b"])
+        XCTAssertTrue(until(5) { shows("Qwen3-4B", "settings.languageModels") })
+        app.buttons["settings.languageModels"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["picker.language.qwen3.5-0.8b"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["picker.language.qwen3.5-0.8b"].isEnabled, "needs Core AI")
+        snap("picker-on-device-chosen")
+    }
+
     func test1LanguageModelConnectsToTheServer() {
         tab(2)
         app.buttons["settings.languageModels"].tap()

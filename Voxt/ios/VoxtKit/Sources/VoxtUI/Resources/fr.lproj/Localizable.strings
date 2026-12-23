@@ -957,6 +957,7 @@
 "Downloading" = "Téléchargement";
 "The microphone could not start for now. Tap to try again." = "Le micro ne peut pas démarrer pour le moment. Touchez pour réessayer.";
 "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B offre une meilleure correction. Qwen3.5-0.8B est plus rapide et utilise moins de mémoire.";
+"Dictation uses the on-device model. Everything else uses the cloud model below." = "La dictée utilise le modèle sur l'appareil. Tout le reste utilise le modèle cloud ci-dessous.";
 "You can dictate; recordings are typed as recognised until the cleanup is ready." = "Vous pouvez dicter ; le texte reconnu est saisi tel quel jusqu’à ce que la correction soit prête.";
 "Waiting for Wi-Fi" = "En attente du Wi-Fi";
 "Another app is using the microphone, such as a call. Try again when it ends." = "Une autre app utilise le micro, par exemple lors d’un appel. Réessayez une fois celui-ci terminé.";

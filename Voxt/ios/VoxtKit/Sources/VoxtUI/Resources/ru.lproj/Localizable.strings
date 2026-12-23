@@ -957,6 +957,7 @@
 "Downloading" = "Загрузка";
 "The microphone could not start for now. Tap to try again." = "Сейчас не удаётся запустить микрофон. Нажмите, чтобы повторить попытку.";
 "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B лучше обрабатывает текст. Qwen3.5-0.8B быстрее и расходует меньше памяти.";
+"Dictation uses the on-device model. Everything else uses the cloud model below." = "Для диктовки используется модель на устройстве, для всего остального — облачная модель ниже.";
 "You can dictate; recordings are typed as recognised until the cleanup is ready." = "Можно диктовать; пока обработка не готова, вводится распознанный текст без изменений.";
 "Waiting for Wi-Fi" = "Ожидание Wi-Fi";
 "Another app is using the microphone, such as a call. Try again when it ends." = "Другое приложение использует микрофон, например для звонка. Повторите попытку после его завершения.";

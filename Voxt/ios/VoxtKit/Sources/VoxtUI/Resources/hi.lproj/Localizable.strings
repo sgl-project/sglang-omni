@@ -957,6 +957,7 @@
 "Downloading" = "डाउनलोड हो रहा है";
 "The microphone could not start for now. Tap to try again." = "माइक्रोफ़ोन अभी शुरू नहीं हो सका। पुनः प्रयास करने के लिए टैप करें।";
 "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B बेहतर सुधार करता है। Qwen3.5-0.8B तेज़ है और कम मेमोरी उपयोग करता है।";
+"Dictation uses the on-device model. Everything else uses the cloud model below." = "डिक्टेशन के लिए ऑन-डिवाइस मॉडल और बाकी सब के लिए नीचे दिया क्लाउड मॉडल इस्तेमाल होता है।";
 "You can dictate; recordings are typed as recognised until the cleanup is ready." = "आप डिक्टेट कर सकते हैं; सुधार तैयार होने तक रिकॉर्डिंग का पहचाना गया टेक्स्ट ही टाइप होगा।";
 "Waiting for Wi-Fi" = "Wi-Fi की प्रतीक्षा हो रही है";
 "Another app is using the microphone, such as a call. Try again when it ends." = "कोई दूसरा ऐप या कॉल माइक्रोफ़ोन उपयोग कर रहा है। उसके समाप्त होने पर पुनः प्रयास करें।";

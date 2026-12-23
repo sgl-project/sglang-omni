@@ -379,8 +379,7 @@ struct SettingsView: View {
 
     private var llmShortValue: String {
         if !model.settings.transcribe.cleanup { return L("Off") }
-        let modelID = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return modelID.isEmpty ? model.llmDisplayName : modelID
+        return model.pipelineLanguageName(.transcribe)
     }
 
     private var transcribeSummary: String {

@@ -62,6 +62,27 @@ extension AppModel {
         downloader.start()
     }
 
+    /// nil: recognition only; the model chosen before stays chosen for when cleanup is turned on again.
+    func chooseLocalCleanup(_ choice: LocalCleanupChoice?) {
+        var speech = settings.speech
+        speech.localCleanup = choice != nil
+        if let choice { speech.localCleanupModel = choice }
+        settings.speech = speech
+    }
+
+    /// The language model picker's on-device rows: they also turn cleanup on again after Off.
+    func cleanUpDictation(with choice: LocalCleanupChoice) {
+        settings.transcribe.cleanup = true
+        chooseLocalCleanup(choice)
+        saveNow()
+    }
+
+    /// The on-device model that cleans up dictation now, nil when none does.
+    var activeLocalCleanup: LocalCleanupChoice? {
+        let speech = settings.speech
+        return speech.engine == .local && settings.transcribe.cleanup && speech.localCleanup ? speech.localCleanupModel : nil
+    }
+
     /// Another clean-up model was chosen: a download the user accepted before goes on, a new one waits for their tap.
     func cleanupModelChanged() {
         guard let downloader, let models else { return }

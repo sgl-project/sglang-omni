@@ -957,6 +957,7 @@
 "Downloading" = "다운로드 중";
 "The microphone could not start for now. Tap to try again." = "현재 마이크를 시작할 수 없습니다. 탭하여 다시 시도하세요.";
 "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B가 더 잘 다듬습니다. Qwen3.5-0.8B는 더 빠르고 메모리를 적게 사용합니다.";
+"Dictation uses the on-device model. Everything else uses the cloud model below." = "받아쓰기에는 온디바이스 모델을, 그 밖의 기능에는 아래 클라우드 모델을 사용합니다.";
 "You can dictate; recordings are typed as recognised until the cleanup is ready." = "받아쓰기를 사용할 수 있습니다. 다듬기가 준비될 때까지 녹음 내용은 인식된 그대로 입력됩니다.";
 "Waiting for Wi-Fi" = "Wi-Fi 대기 중";
 "Another app is using the microphone, such as a call. Try again when it ends." = "통화 등 다른 앱에서 마이크를 사용 중입니다. 사용이 끝나면 다시 시도하세요.";

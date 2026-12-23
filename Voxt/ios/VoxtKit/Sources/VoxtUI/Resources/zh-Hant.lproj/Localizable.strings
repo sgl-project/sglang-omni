@@ -957,6 +957,7 @@
 "Downloading" = "正在下載";
 "The microphone could not start for now. Tap to try again." = "麥克風暫時無法啟動，請點一下重試。";
 "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B 的整理效果較好；Qwen3.5-0.8B 更快，佔用記憶體也較少。";
+"Dictation uses the on-device model. Everything else uses the cloud model below." = "聽寫使用本機模型，其他功能使用下方的雲端模型。";
 "You can dictate; recordings are typed as recognised until the cleanup is ready." = "現在可以聽寫；整理就緒前，輸入的文字會是辨識原文。";
 "Waiting for Wi-Fi" = "正在等待 Wi-Fi";
 "Another app is using the microphone, such as a call. Try again when it ends." = "另一個 App 正在使用麥克風（例如通話），結束後請重試。";
