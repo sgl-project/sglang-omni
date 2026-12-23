@@ -44,6 +44,12 @@ struct LocalModelsSection: View {
                     ForEach(LocalCleanupChoice.allCases, id: \.self) { Text(verbatim: $0.name).tag(LocalCleanupChoice?.some($0)) }
                 }
                 .accessibilityIdentifier("speech.localCleanup")
+                if model.settings.speech.localCleanup {
+                    Picker(L("Memory"), selection: Binding(get: { model.settings.speech.memoryMode }, set: { model.settings.speech.localMemory = $0 })) {
+                        ForEach(LocalMemoryMode.allCases, id: \.self) { Text(LocalModelStatus.name($0)).tag($0) }
+                    }
+                    .accessibilityIdentifier("speech.localMemory")
+                }
                 LocalSetupCard(model: model, offersCleanup: true)
                 LocalStageRow(readiness: readiness)
                 LabeledContent(L("Recognition: Qwen3-ASR 0.6B"), value: LocalModelStatus.describe(readiness.asr))
@@ -59,6 +65,10 @@ struct LocalModelsSection: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L("Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory."))
+                    if model.settings.speech.localCleanup {
+                        Text(LocalModelStatus.effect(model.settings.speech.memoryMode))
+                        Text(LocalModelStatus.recommendation())
+                    }
                     // the card above says what to do while it is shown
                     if model.cleanupOffer == nil, model.localSetup == nil, let advice = LocalModelStatus.advice(readiness) { Text(advice) }
                 }
@@ -100,6 +110,19 @@ enum LocalModelStatus {
         case .ready: Stage(step: 4, text: L("Ready to use"))
         default: nil
         }
+    }
+
+    static func name(_ mode: LocalMemoryMode) -> String { mode == .together ? L("Keep both loaded") : L("Load in turns") }
+    static func effect(_ mode: LocalMemoryMode) -> String {
+        mode == .together ? L("Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt.")
+                          : L("In turns: uses less memory, but cleanup starts later.")
+    }
+    /// What Voxt would choose and why; the choice stays the user's. `memory` 0: the system sets no limit.
+    static func recommendation(memory: Int = LocalEngines.launchMemory) -> String {
+        let name = name(LocalEngines.recommendedMemory)
+        return memory == 0 ? L("Recommended: %@.", name)
+            : L("Recommended: %@. iOS gives Voxt %@ of memory here; both models together need about %@.", name,
+                LocalSetup.bytes(Int64(memory)), LocalSetup.bytes(Int64(LocalEngines.bothNeed)))
     }
 
     /// One model's state in a few words.

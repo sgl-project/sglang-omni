@@ -430,7 +430,7 @@ public enum LocalInstall {
         LocalEngines.relieveMemory = { cache.shed() }
         LocalEngines.factory = { s in
             let models: LocalModels
-            do { models = try cache.models(folder: folder, cleanup: s.localCleanup, s.localCleanupModel) } catch {
+            do { models = try cache.models(folder: folder, cleanup: s.localCleanup, s.localCleanupModel, takesTurns: s.memoryMode == .turns) } catch {
                 CoreMLDecoder.trace?("load failed: \(error)")  // the raw reason; the user sees what to do (PackageProblem)
                 throw error as? LocalEngineError ?? .unavailable("load failed: \(error)")
             }
@@ -729,8 +729,13 @@ public enum LocalInstall {
         /// The models in memory for `folder`, loading the ASR when the files changed or nothing is loaded. With
         /// `cleanup` the 4B follows on its own thread; without, a 4B already there stays. Another clean-up choice starts
         /// over: the model in memory goes first, and its failures say nothing about the new one.
-        func models(folder: URL, cleanup wanted: Bool, _ choice: LocalCleanupChoice = .qwen3_4B) throws -> LocalModels {
+        func models(folder: URL, cleanup wanted: Bool, _ choice: LocalCleanupChoice = .qwen3_4B, takesTurns: Bool = LocalEngines.littleMemory) throws -> LocalModels {
             try lock.withLock {
+                if let l = loaded, l.models.takesTurns != takesTurns {  // the other mode starts over with the same files
+                    generation += 1
+                    (loaded, rejected, cleanup) = (nil, nil, .out)
+                    LocalEngines.update { if $0.cleanup == .ready || $0.cleanup == .loading { $0.cleanup = .released(.idle) } }
+                }
                 if choice != self.choice {
                     self.choice = choice
                     generation += 1
@@ -791,7 +796,7 @@ public enum LocalInstall {
                     // recordings until then are recognised only.
                     let models = try LocalModels(asr: folder.appendingPathComponent(LocalInstall.asr), clean: nil,
                                                  vocab: folder.appendingPathComponent(choice.vocab).path,
-                                                 takesTurns: LocalEngines.oneModelAtATime, mark: LocalEngines.oneModelAtATime ? LocalInstall.loadMark(folder, choice) : nil)
+                                                 takesTurns: takesTurns, mark: takesTurns ? LocalInstall.loadMark(folder, choice) : nil)
                     if !models.takesTurns { models.relay = LocalModels.Relay(earlyPass: true, draft: true, parts: true) }
                     models.earlyParts = { await LocalEngines.earlyParts?($0) }
                     // the settled parts are cleaned apart (relay.parts); the early pass takes the last one
