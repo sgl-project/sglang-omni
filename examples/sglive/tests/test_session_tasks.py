@@ -463,6 +463,7 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("‘Start dictation.’ is the label.", None),
         ("Start dictation is the first button.", None),
         ("Start dictation settings", None),
+        ("Start dictation.txt in TextEdit", None),
         ("Start dictation?", None),
         ("Start dictation? Please.", None),
         ("Start dictation, please?", None),
