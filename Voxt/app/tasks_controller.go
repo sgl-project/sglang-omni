@@ -5,7 +5,7 @@ package main
 // same session. After each turn the user can copy or insert the result.
 //
 // Voxt uses the desktop runtime with its own home under the data folder.
-// The DeepSeek key comes from the Keychain.
+// The model key comes from the Keychain.
 
 import (
 	"context"
@@ -22,6 +22,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -31,10 +32,6 @@ const (
 	tasksSettingsPath = "/settings/tasks"
 	// tasksQuit is how long quitting waits for the tasks to end.
 	tasksQuit = 5 * time.Second
-	// taskKeyEnv is where the runtime reads the DeepSeek API key from, and
-	// taskKeyProvider the setup of Models whose key tasks run with.
-	taskKeyEnv      = "DEEPSEEK_API_KEY"
-	taskKeyProvider = "deepseek"
 	// taskSelectionRunes bounds the selected text a task takes along.
 	taskSelectionRunes = 8000
 	// tasksAwake is how many tasks at rest keep their dsh: the next words
@@ -62,6 +59,8 @@ type taskRun interface {
 // or did last (snap) and its earlier turns.
 type taskItem struct {
 	id, dir string
+	model   settings.TaskModel
+	sglive  bool // the SGLive gateway does it, not DeepSeek Harness
 	turns   []taskTurn
 	snap    harness.Snapshot
 	// sessions are the conversations dsh keeps of it (tasks_forget.go).
@@ -71,20 +70,20 @@ type taskItem struct {
 	followedSteps int    // steps already present when a follow-up was sent
 	// Insert needs both the app and the helper’s original field and selection.
 	// Neither is saved with the task.
-	target        proto.App
-	field         string
-	inserting     bool      // Insert is on its way
-	sending       bool      // the user's words are
-	sendStopped   bool      // Stop took precedence before the words reached the runtime.
-	resumeStarted time.Time // first words of this turn are a generated resume request
-	waitingDraft  *waitingTaskDraft
-	unseen        bool            // a result or failure the panel hasn't shown yet
-	sleeping      <-chan struct{} // closes after idle cleanup releases this run
+	target             proto.App
+	field              string
+	inserting, sending bool      // Insert is on its way, or the user's words are
+	sendStopped        bool      // Stop took precedence before the words reached the runtime.
+	resumeStarted      time.Time // first words of this turn are a generated resume request
+	waitingDraft       *waitingTaskDraft
+	unseen             bool            // a result or failure the panel hasn't shown yet
+	sleeping           <-chan struct{} // closes after idle cleanup releases this run
 	// run is nil for a task of an earlier run of Voxt, until it is said
 	// something; asks tells whether it runs with Ask me first, and gone
 	// ends its watchTask.
 	run        taskRun
 	asks       bool
+	keyVersion uint64
 	gone       chan struct{}
 	pathChecks map[string]*taskPathCheck
 	// before is the folder as the last turn began, nil when it was not
@@ -133,16 +132,17 @@ type taskSelection struct {
 }
 
 type tasksModel struct {
-	items          []*taskItem // the newest first
-	sending        bool
-	sendingTo      string            // A new task is not in items until its first send succeeds.
-	sendingDraft   string            // words in flight, empty for Continue and Retry
-	problem        *taskFixViewState // why the last Send did not go, and what solves it
-	checkID        uint64            // Ignore checks superseded by a new check or a saved key.
-	missing, noKey bool
-	found          bool
-	looked         time.Time
-	setup          taskSetup // the download of DeepSeek Harness
+	items                  []*taskItem // the newest first
+	sending                bool
+	sendingTo              string            // A new task is not in items until its first send succeeds.
+	sendingDraft           string            // words in flight, empty for Continue and Retry
+	problem                *taskFixViewState // why the last Send did not go, and what solves it
+	keyVersion             uint64            // Reopen a conversation after its credential changes, between turns.
+	checkID                uint64            // Ignore checks superseded by a new check or a saved key.
+	missing, noKey, sglive bool              // sglive: tasks go to an SGLive gateway (tasks_sglive.go)
+	found                  bool
+	looked                 time.Time
+	setup                  taskSetup // the download of DeepSeek Harness
 	// An empty destination starts a new task. Insert uses the last spoken target.
 	newDraft  *waitingTaskDraft // New-task speech that arrived while editing a follow-up.
 	to        string
@@ -538,7 +538,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {
@@ -548,11 +548,11 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 	input := tasksViewStateInput{
 		Query: a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
 		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, Setup: a.tasks.setup,
-		Sending: a.tasks.sending, Problem: a.tasks.problem,
+		Sending: a.tasks.sending, Problem: a.tasks.problem, Now: now,
 		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
 		Draft: a.tasksUI.draft, To: a.tasks.to, NewDraft: a.tasks.newDraft != nil, Selection: a.tasks.selection,
-		Now: now,
 	}
+	a.taskModelInput(&input)
 	if input.To != "" && a.task(input.To) == nil {
 		input.To = "" // Keep the draft visible until its card exists.
 	}
