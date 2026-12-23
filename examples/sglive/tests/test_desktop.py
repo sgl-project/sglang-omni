@@ -771,6 +771,68 @@ def test_windows_keyboard_press_releases_modifiers_on_failure(
     ]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize(
+    "failure, expect_free",
+    [
+        pytest.param("empty", False, id="empty-clipboard-fails"),
+        pytest.param("alloc", False, id="global-alloc-fails"),
+        pytest.param("lock-write", True, id="global-lock-write-fails"),
+        pytest.param("set-data", True, id="set-clipboard-data-fails"),
+    ],
+)
+def test_windows_swap_clipboard_raises_and_frees_on_win32_failure(
+    monkeypatch: pytest.MonkeyPatch, failure: str, expect_free: bool
+) -> None:
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.return_value = 0
+    user32.EmptyClipboard.return_value = 0 if failure == "empty" else 1
+    user32.SetClipboardData.return_value = 0 if failure == "set-data" else 42
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.return_value = 0 if failure == "alloc" else 101
+    kernel32.GlobalLock.return_value = 0 if failure == "lock-write" else 202
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", Mock())
+
+    with pytest.raises(PlaywrightError):
+        windows_desktop.swap_clipboard("hello")
+
+    user32.CloseClipboard.assert_called_once_with()
+    if expect_free:
+        kernel32.GlobalFree.assert_called_once_with(101)
+    else:
+        kernel32.GlobalFree.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+def test_windows_swap_clipboard_skips_unreadable_previous_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.return_value = 99
+    user32.EmptyClipboard.return_value = 1
+    user32.SetClipboardData.return_value = 42
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.return_value = 101
+    # First lock (reading previous) fails; second lock (writing new text) succeeds.
+    kernel32.GlobalLock.side_effect = [0, 202]
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", Mock())
+
+    assert windows_desktop.swap_clipboard("hello") is None
+    kernel32.GlobalUnlock.assert_called_once_with(101)
+    kernel32.GlobalFree.assert_not_called()
+    user32.CloseClipboard.assert_called_once_with()
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
 @pytest.mark.parametrize(
     "pid,kind,target,acts",
