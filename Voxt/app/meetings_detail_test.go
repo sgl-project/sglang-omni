@@ -443,7 +443,7 @@ func waitLoadingLine(tester *ui.Tester, want string) {
 
 // Transcribe again shows only for a finished meeting that still has its
 // recording (by default it is deleted once transcribed: the item then
-// had nothing to work on), and the menu only with an item in it.
+// had nothing to work on); the menu always shows, for Dictionary….
 func TestMeetingDetailReprocessNeedsRecording(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	for _, tc := range []struct {
@@ -455,7 +455,7 @@ func TestMeetingDetailReprocessNeedsRecording(t *testing.T) {
 		continueProcessing bool
 	}{
 		{"finished, recording deleted", store.MeetingDone, "", true, false, true, false},
-		{"finished, recording deleted, no language model", store.MeetingDone, "", false, false, false, false},
+		{"finished, recording deleted, no language model", store.MeetingDone, "", false, false, true, false}, // Dictionary… alone
 		{"finished, recording kept", store.MeetingDone, "m1", false, true, true, false},
 		{"interrupted, recording kept", store.MeetingInterrupted, "m1", false, false, true, true},
 	} {

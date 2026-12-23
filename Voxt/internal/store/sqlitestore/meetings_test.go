@@ -48,8 +48,27 @@ func TestMeetingsCRUDAndFTS(t *testing.T) {
 	if err != nil || len(segs) != 2 || segs[0].Idx != 0 || segs[1].Text != "Hello team" {
 		t.Fatalf("%v", segs)
 	}
-	two, _ := m.CreateMeeting(ctx, meetingID("m-beta"))
+	withContext := meetingID("m-beta")
+	withContext.Context = "Roadmap review with Priya"
+	two, _ := m.CreateMeeting(ctx, withContext)
 	m.AppendSegments(ctx, two.Seq, []store.MeetingSegment{seg(store.SegmentMic, "only mic here")})
+	// The context is stored with the meeting and edited on its own: a
+	// snapshot read before the edit does not undo it when it is saved.
+	if two.Context != "Roadmap review with Priya" {
+		t.Fatalf("context after create: %q", two.Context)
+	}
+	if err := m.SetMeetingContext(ctx, "m-beta", "Budget, Q3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpdateMeeting(ctx, two); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := m.Meeting(ctx, "m-beta"); got.Context != "Budget, Q3" {
+		t.Fatalf("context after an edit and a stale save: %q", got.Context)
+	}
+	if err := m.SetMeetingContext(ctx, "m-missing", "x"); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("context of a missing meeting: %v", err)
+	}
 
 	ids := func(q store.MeetingQuery) string {
 		list, err := m.ListMeetings(ctx, q)
