@@ -726,6 +726,29 @@ def test_instant_matches_exact_chinese_and_english_editing_commands(
     )
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("下", "ArrowDown"),
+        ("往下一步", "ArrowDown"),
+        ("向上一步。", "ArrowUp"),
+        ("左一步", "ArrowLeft"),
+        ("再右一格", "ArrowRight"),
+        ("下一步", None),
+        ("下一步。", None),
+        ("上一步", None),
+        ("再下一步", None),
+    ],
+)
+def test_instant_leaves_next_and_previous_step_to_the_router(
+    text: str, expected: str | None
+) -> None:
+    """ "下一步" pressed ArrowDown on a form whose Next button is labelled 下一步."""
+    assert router.instant(text) == (
+        {"action": "press_key", "key": expected} if expected is not None else None
+    )
+
+
 def test_dictation_mode_runs_english_and_chinese_editing_keys() -> None:
     async def run() -> None:
         gateway = Gateway()

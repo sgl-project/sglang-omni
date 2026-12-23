@@ -243,7 +243,10 @@ ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
 ENGLISH_SELECT_ALL = re.compile(
     r"^(?:please\s+)?select\s+all$", re.IGNORECASE | re.ASCII
 )
-ARROW = re.compile(r"^(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$")
+# 上一步 and 下一步 name the Back and Next buttons of a form, so only a direction word in front makes them a key.
+ARROW = re.compile(
+    r"^(?!再?[上下]一步$)(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$"
+)
 ENGLISH_ARROW = re.compile(
     r"^(?:please\s+)?(?:(?:press\s+(?:the\s+)?)?arrow\s+(up|down|left|right)"
     r"|press\s+(?:the\s+)?(up|down|left|right)\s+arrow)(?:\s+key)?$",
