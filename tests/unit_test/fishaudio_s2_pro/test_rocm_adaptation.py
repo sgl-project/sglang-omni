@@ -57,7 +57,8 @@ def test_rocm_engine_builder_defaults_and_overrides(
     assert defaults["chunked_prefill_size"] == 8192
     assert defaults["dtype"] == "bfloat16"
     assert defaults["enable_torch_compile"] is False
-    assert defaults["attention_backend"] == "aiter"
+    assert "attention_backend" not in defaults
+    assert "enable_lean_attention" not in defaults
 
     overrides: dict[str, object] = {}
     builder.adjust_overrides(overrides)
