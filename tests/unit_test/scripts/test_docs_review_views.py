@@ -15,6 +15,7 @@ from scripts.docs_review.evaluate import EvaluationThresholds
 from scripts.docs_review.matching import (
     EVIDENCE_V2,
     LINES_V1,
+    MatchQuestion,
     ReplayDefect,
     finding_key,
 )
@@ -34,6 +35,7 @@ from scripts.docs_review.views import (
     render_views,
     score_views,
 )
+from scripts.review_docs import main
 
 THRESHOLDS = EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5)
 GUIDE = "docs/cookbook/guide.md"
@@ -631,3 +633,97 @@ def test_views_use_only_reports_of_the_same_input(tmp_path: Path) -> None:
         "s": "the title or the text visible to the reviewer changed"
     }
     assert figure(views.figures, "legacy", "held_out").case_count == 0
+
+
+# Inputs a view refuses
+
+
+def test_duplicate_groups_saved_with_a_byte_order_mark_are_read(
+    tmp_path: Path,
+) -> None:
+    group = DuplicateGroup(
+        group_id="g",
+        sample_id="s",
+        head_commit_sha=HEAD,
+        finding_ids=["x", "y"],
+        status="confirmed",
+        decided_by="maintainer",
+    )
+    path = tmp_path / "groups.json"
+    # Notepad and Excel on Windows save UTF-8 with a byte order mark.
+    path.write_text(json.dumps([group.model_dump(mode="json")]), encoding="utf-8-sig")
+
+    assert load_duplicate_groups(path) == [group]
+
+
+def test_views_accept_a_re_answered_stale_decision_like_rescore(
+    tmp_path: Path,
+) -> None:
+    """views resolves decision files with rescore's rule and records the replacement."""
+    case = make_case("s")
+    claim = model("DOCS_MATCH_CODE", 5, PORT_CLAIM)
+    run = write_run(tmp_path / "run", [(case, make_report([claim]))])
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(json.dumps([case.model_dump(mode="json")]), encoding="utf-8")
+    gone = port_label().model_copy(update={"defect_id": "gone"})
+
+    def question(decision: str, who: str) -> dict[str, object]:
+        return MatchQuestion(
+            sample_id="s",
+            head_commit_sha=HEAD,
+            finding_id=finding_key(claim),
+            rule_id=claim.rule_id,
+            file_path=claim.file_path,
+            line_start=5,
+            line_end=5,
+            quote=claim.quote,
+            claim=claim.claim,
+            ambiguity="several_labels",
+            labels=[port_label(), gone],
+            decision=decision,
+            decided_by=who,
+        ).model_dump(mode="json")
+
+    # The old answer names label "gone", which the case no longer has: it is stale.
+    (tmp_path / "old.json").write_text(
+        json.dumps([question("gone", "maintainer")]), encoding="utf-8"
+    )
+    (tmp_path / "new.json").write_text(
+        json.dumps([question("port", "annotator-a")]), encoding="utf-8"
+    )
+
+    def views_with(name: str, *files: str) -> int:
+        return main(
+            [
+                "views",
+                "--cases",
+                str(cases_file),
+                "--run",
+                str(run),
+                "--scoring",
+                "evidence-v2",
+                "--output-directory",
+                str(tmp_path / name),
+                *(
+                    part
+                    for f in files
+                    for part in ("--match-decisions", str(tmp_path / f))
+                ),
+            ]
+        )
+
+    assert views_with("both", "old.json", "new.json") == 0
+    result = json.loads((tmp_path / "both/views.json").read_text(encoding="utf-8"))
+    [replaced] = result["replaced_decisions"]
+    assert (replaced["old_decision"], replaced["new_decision"]) == ("gone", "port")
+    assert "replaced by later ones" in (tmp_path / "both/views.md").read_text(
+        encoding="utf-8"
+    )
+    # The new file alone replaces nothing.
+    assert views_with("new_only", "new.json") == 0
+    new_only = json.loads(
+        (tmp_path / "new_only/views.json").read_text(encoding="utf-8")
+    )
+    assert new_only["replaced_decisions"] == []
+    # The stale decision given last cannot replace the valid one, as in rescore.
+    assert views_with("reversed", "new.json", "old.json") == 1

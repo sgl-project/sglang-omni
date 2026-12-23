@@ -36,7 +36,7 @@ from scripts.docs_review.evaluate import (
     EvaluationThresholds,
     evaluate_samples,
 )
-from scripts.docs_review.matching import ScoringProtocol, finding_key
+from scripts.docs_review.matching import ReplacedDecision, ScoringProtocol, finding_key
 from scripts.docs_review.models import Finding, Report
 from scripts.docs_review.replay import (
     LINES_AND_RULE_MATCHING,
@@ -397,6 +397,8 @@ class ViewsResult(BaseModel):
     dataset: dict[str, object]
     scoring_protocol: ScoringProtocol
     match_decisions_count: int
+    # Stale decisions a later decision file replaced, as rescore records them.
+    replaced_decisions: list[ReplacedDecision] = Field(default_factory=list)
     source_records: dict[str, object]
     duplicate_groups: dict[str, int]
     figures: list[ViewFigures]
@@ -411,7 +413,8 @@ def load_duplicate_groups(path: Path | None) -> list[DuplicateGroup]:
     if path is None:
         return []
     else:
-        raw: object = json.loads(path.read_text(encoding="utf-8"))
+        # utf-8-sig: a file saved by Notepad or Excel starts with a byte order mark.
+        raw: object = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(raw, list):
         raise ValueError(f"{path}: expected a JSON list of duplicate groups")
     else:
@@ -658,10 +661,21 @@ def render_views(result: ViewsResult) -> str:
         f"Scoring protocol `{result.scoring_protocol}`; "
         f"{result.match_decisions_count} match decisions; "
         f"dataset `{result.dataset.get('version', 'unrecorded')}`.",
-        "",
-        "| view | split | complete/cases | TP | FP | FN | precision | recall | F1 | FP per case | out of scope | pending scope | unknown | merged |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
+    if result.replaced_decisions:
+        lines.append(
+            f"{len(result.replaced_decisions)} stale decisions were replaced by later "
+            "ones; views.json lists them under replaced_decisions."
+        )
+    else:
+        pass
+    lines.extend(
+        [
+            "",
+            "| view | split | complete/cases | TP | FP | FN | precision | recall | F1 | FP per case | out of scope | pending scope | unknown | merged |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
     for f in result.figures:
         counts = [
             "n/c" if value is None else str(value)

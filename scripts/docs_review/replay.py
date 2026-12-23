@@ -48,8 +48,10 @@ from scripts.docs_review.evaluate import (
 from scripts.docs_review.matching import (
     EVIDENCE_V2,
     LINES_V1,
+    DefectKind,
     MatchQuestion,
     MatchRecord,
+    ReplacedDecision,
     ReplayDefect,
     ScoringProtocol,
     finding_key,
@@ -402,6 +404,18 @@ def load_cases(path: Path, allow_unadjudicated: bool = False) -> list[ReplayCase
     else:
         pass
     return cases
+
+
+def label_kinds_by_case(
+    cases: list[ReplayCase],
+) -> dict[tuple[str, str], dict[str, DefectKind]]:
+    """Every current label of each case and its kind, by sample id and head commit."""
+    return {
+        (case.sample_id, case.head_commit_sha): {
+            label.defect_id: label.kind for label in case.labeled_defects
+        }
+        for case in cases
+    }
 
 
 def dataset_fingerprint(cases: list[ReplayCase]) -> str:
@@ -975,6 +989,7 @@ def rescore_run(
     scoring: ScoringProtocol = EVIDENCE_V2,
     decisions: dict[tuple[str, str], dict[str, str]] | None = None,
     allow_unverified_inputs: bool = False,
+    replaced_decisions: list[ReplacedDecision] | None = None,
 ) -> ReplayRun:
     """Score a finished run's reports against the current labels.
 
@@ -991,6 +1006,9 @@ def rescore_run(
     fresh replay. A report from before runs recorded their input cannot be
     checked beyond its commits and is left out unless
     allow_unverified_inputs is set; coverage.json lists it either way.
+
+    replaced_decisions are stale decisions that a later decision replaced
+    (see resolve_match_decisions); coverage.json lists them when there are any.
     """
     if decisions and scoring == LINES_V1:
         raise ValueError("match decisions need the evidence-v2 scoring")
@@ -1146,6 +1164,13 @@ def rescore_run(
             entry for result in results for entry in result.stale_match_decisions()
         ],
     }
+    if replaced_decisions:
+        # A later decision replaced a stale one; both are kept so the change can be traced.
+        coverage["replaced_decisions"] = [
+            replacement.model_dump(mode="json") for replacement in replaced_decisions
+        ]
+    else:
+        pass
     (output_directory / "coverage.json").write_text(
         json.dumps(coverage, indent=2) + "\n", encoding="utf-8"
     )

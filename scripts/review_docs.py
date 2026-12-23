@@ -59,7 +59,7 @@ from scripts.docs_review.gate import (
     load_scored_run,
     render_gate,
 )
-from scripts.docs_review.matching import EVIDENCE_V2, LINES_V1, load_match_decisions
+from scripts.docs_review.matching import EVIDENCE_V2, LINES_V1, resolve_match_decisions
 from scripts.docs_review.mine import (
     GhClient,
     clean_case,
@@ -82,6 +82,7 @@ from scripts.docs_review.replay import (
     compare_runs,
     dataset_version,
     freeze_dataset,
+    label_kinds_by_case,
     load_cases,
     load_run,
     rescore_run,
@@ -708,8 +709,9 @@ def add_gate_arguments(gate_parser: argparse.ArgumentParser) -> None:
 def run_gate_command(parsed: argparse.Namespace) -> int:
     """A dry run always exits 0; an enforced gate exits 0 on pass and 3 otherwise."""
     if parsed.config is not None:
+        # utf-8-sig: a file saved by Notepad or Excel starts with a byte order mark.
         config = GateConfig.model_validate_json(
-            parsed.config.read_text(encoding="utf-8")
+            parsed.config.read_text(encoding="utf-8-sig")
         )
     else:
         config = GateConfig(noise_multiplier=parsed.noise_multiplier)
@@ -784,8 +786,13 @@ def judge_model(path: Path | None) -> HttpChatSender | None:
 
 
 def run_rescore_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases)
+    # A later file may replace a decision the current labels made stale; rescore records it.
+    decisions, replaced = resolve_match_decisions(
+        parsed.match_decisions, label_kinds_by_case(cases)
+    )
     rescore_run(
-        load_cases(parsed.cases),
+        cases,
         parsed.run,
         parsed.output_directory,
         EvaluationThresholds(
@@ -795,8 +802,9 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
         latency_from=parsed.latency_from,
         cases_path=parsed.cases,
         scoring=parsed.scoring,
-        decisions=load_match_decisions(parsed.match_decisions),
+        decisions=decisions,
         allow_unverified_inputs=parsed.allow_unverified_inputs,
+        replaced_decisions=replaced,
     )
     coverage = json.loads(
         (parsed.output_directory / "coverage.json").read_text(encoding="utf-8")
@@ -807,6 +815,13 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
         f"{len(coverage['fresh_replay_required'])} need a fresh replay, "
         f"{len(coverage['unverified_inputs'])} have an input that cannot be verified"
     )
+    if replaced:
+        print(
+            f"{len(replaced)} stale decisions were replaced by later ones; "
+            "coverage.json lists them under replaced_decisions"
+        )
+    else:
+        pass
     undecided: object = json.loads(
         (parsed.output_directory / "undecided.json").read_text(encoding="utf-8")
     )
@@ -849,6 +864,10 @@ def run_sources_command(parsed: argparse.Namespace) -> int:
 
 def run_views_command(parsed: argparse.Namespace) -> int:
     cases = load_cases(parsed.cases)
+    # The same rule as rescore: a later file may replace a decision the labels made stale.
+    decisions, replaced = resolve_match_decisions(
+        parsed.match_decisions, label_kinds_by_case(cases)
+    )
     result = score_views(
         cases,
         parsed.run,
@@ -860,7 +879,7 @@ def run_views_command(parsed: argparse.Namespace) -> int:
         source_records=(
             load_source_records(parsed.sources) if parsed.sources is not None else None
         ),
-        decisions=load_match_decisions(parsed.match_decisions),
+        decisions=decisions,
         duplicate_groups=load_duplicate_groups(parsed.duplicates),
         allow_unverified_inputs=parsed.allow_unverified_inputs,
         dataset=dataset_version(parsed.cases, cases),
@@ -870,7 +889,7 @@ def run_views_command(parsed: argparse.Namespace) -> int:
             else None
         ),
         allow_partial_audit=parsed.allow_partial_audit,
-    )
+    ).model_copy(update={"replaced_decisions": replaced})
     parsed.output_directory.mkdir(parents=True, exist_ok=True)
     (parsed.output_directory / "views.json").write_text(
         result.model_dump_json(indent=2) + "\n", encoding="utf-8"
@@ -908,15 +927,20 @@ def run_manifest_command(parsed: argparse.Namespace) -> int:
 
 def run_ablation_command(parsed: argparse.Namespace) -> int:
     cases = load_cases(parsed.cases)
+    # As in rescore: a later file may replace a decision the current labels made stale.
+    decisions, replaced = resolve_match_decisions(
+        parsed.match_decisions, label_kinds_by_case(cases)
+    )
     comparison = compare_arms(
         cases,
         parsed.baseline_run,
         parsed.candidate_run,
+        # utf-8-sig: the arm's owner edits a manifest by hand, maybe in Notepad.
         ExperimentManifest.model_validate_json(
-            parsed.baseline_manifest.read_text(encoding="utf-8")
+            parsed.baseline_manifest.read_text(encoding="utf-8-sig")
         ),
         ExperimentManifest.model_validate_json(
-            parsed.candidate_manifest.read_text(encoding="utf-8")
+            parsed.candidate_manifest.read_text(encoding="utf-8-sig")
         ),
         parsed.split,
         EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
@@ -930,8 +954,9 @@ def run_ablation_command(parsed: argparse.Namespace) -> int:
             if parsed.candidate_sources is not None
             else None
         ),
-        decisions=load_match_decisions(parsed.match_decisions),
+        decisions=decisions,
         allow_unverified_inputs=parsed.allow_unverified_inputs,
+        replaced_decisions=replaced,
     )
     parsed.output_directory.mkdir(parents=True, exist_ok=True)
     (parsed.output_directory / "comparison.json").write_text(

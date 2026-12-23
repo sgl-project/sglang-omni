@@ -590,7 +590,8 @@ def load_match_decisions(paths: list[Path]) -> dict[tuple[str, str], dict[str, s
     """A person's decisions from filled-in undecided.json files, by sample id and head commit."""
     decisions: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
     for path in paths:
-        raw: object = json.loads(path.read_text(encoding="utf-8"))
+        # utf-8-sig: a file saved by Notepad or Excel starts with a byte order mark.
+        raw: object = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(raw, list):
             raise ValueError(f"{path}: expected a JSON list")
         else:
@@ -615,3 +616,121 @@ def load_match_decisions(paths: list[Path]) -> dict[tuple[str, str], dict[str, s
             else:
                 pass
     return decisions
+
+
+class ReplacedDecision(BaseModel):
+    """A stale decision that a later decision replaced, kept so the change can be traced."""
+
+    sample_id: str
+    head_commit_sha: str
+    finding_id: str
+    old_decision: str
+    old_decided_by: str
+    old_decided_in: str
+    new_decision: str
+    new_decided_by: str
+    new_decided_in: str
+    reason: str
+
+
+def stale_reason(decision: str, kinds: dict[str, DefectKind]) -> str | None:
+    """Why a decision no longer counts, or None when it names a scored label or none.
+
+    The same rule as match_by_evidence: a label that was deleted, or whose kind is no longer defect or nit, is not scored. A downgrade to nit keeps the label scored, so it does not make a decision stale.
+    """
+    if decision == NO_LABEL or kinds.get(decision) in ("defect", "nit"):
+        return None
+    elif decision in kinds:
+        return f"label {decision} is now {kinds[decision]}"
+    else:
+        return f"label {decision} is not in the case"
+
+
+def resolve_match_decisions(
+    paths: list[Path],
+    label_kinds: dict[tuple[str, str], dict[str, DefectKind]],
+) -> tuple[dict[tuple[str, str], dict[str, str]], list[ReplacedDecision]]:
+    """load_match_decisions, where a later decision may replace a confirmed stale one.
+
+    Files are read in the order given. A finding decided twice keeps the later decision only when the earlier one is stale against the current labels (it names a label that was deleted or is now skip) and the later one names a label the case scores, or none. Every replacement is returned so the caller can record it. Anything else that decides a finding twice is refused: two decisions that are both still valid, a later decision that names a label the case does not score, or a case whose labels are not given, so staleness cannot be confirmed.
+    """
+    decisions: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
+    origin: dict[tuple[str, str, str], tuple[str, str]] = {}
+    replaced: list[ReplacedDecision] = []
+    for path in paths:
+        # utf-8-sig: a file saved by Notepad or Excel starts with a byte order mark.
+        raw: object = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, list):
+            raise ValueError(f"{path}: expected a JSON list")
+        else:
+            questions = [MatchQuestion.model_validate(entry) for entry in raw]
+        for question in questions:
+            if not question.decision:
+                continue
+            elif not question.decided_by.strip():
+                raise ValueError(
+                    f"{path}: {question.sample_id} {question.finding_id} has a "
+                    "decision but no decided_by"
+                )
+            else:
+                pass
+            case_key = (question.sample_id, question.head_commit_sha)
+            key = (*case_key, question.finding_id)
+            by_finding = decisions[case_key]
+            earlier = by_finding.get(question.finding_id)
+            if earlier is None:
+                by_finding[question.finding_id] = question.decision
+                origin[key] = (question.decided_by, str(path))
+                continue
+            elif earlier == question.decision:
+                continue
+            else:
+                pass
+            twice = (
+                f"{question.sample_id} {question.finding_id} is decided twice: "
+                f"{earlier} and {question.decision}"
+            )
+            kinds = label_kinds.get(case_key)
+            if kinds is None:
+                raise ValueError(
+                    f"{twice}; the case is not among the cases given, so neither "
+                    "decision can be confirmed stale"
+                )
+            else:
+                old_reason = stale_reason(earlier, kinds)
+                new_reason = stale_reason(question.decision, kinds)
+            if old_reason is not None and new_reason is None:
+                old_by, old_in = origin[key]
+                replaced.append(
+                    ReplacedDecision(
+                        sample_id=question.sample_id,
+                        head_commit_sha=question.head_commit_sha,
+                        finding_id=question.finding_id,
+                        old_decision=earlier,
+                        old_decided_by=old_by,
+                        old_decided_in=old_in,
+                        new_decision=question.decision,
+                        new_decided_by=question.decided_by,
+                        new_decided_in=str(path),
+                        reason=f"the earlier decision is stale: {old_reason}",
+                    )
+                )
+                by_finding[question.finding_id] = question.decision
+                origin[key] = (question.decided_by, str(path))
+            elif old_reason is None and new_reason is None:
+                raise ValueError(
+                    f"{twice}; both still name a label the case scores (or none), so "
+                    "one of them has to be removed"
+                )
+            elif old_reason is None:
+                raise ValueError(
+                    f"{twice}; the later decision is stale ({new_reason}) while the "
+                    "earlier one is not; give the older file first, or remove the "
+                    "stale decision"
+                )
+            else:
+                raise ValueError(
+                    f"{twice}; both are stale ({old_reason}; {new_reason}), so "
+                    "neither can replace the other"
+                )
+    return decisions, replaced

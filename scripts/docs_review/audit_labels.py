@@ -154,7 +154,8 @@ def rule_applicability(
 
 
 def load_audit_labels(path: Path) -> AuditLabelSet:
-    label_set = AuditLabelSet.model_validate_json(path.read_text(encoding="utf-8"))
+    # utf-8-sig: a file saved by Notepad or Excel starts with a byte order mark.
+    label_set = AuditLabelSet.model_validate_json(path.read_text(encoding="utf-8-sig"))
     seen: set[tuple[str, str, str]] = set()
     sampled = set(label_set.sample)
     if len(sampled) != len(label_set.sample):

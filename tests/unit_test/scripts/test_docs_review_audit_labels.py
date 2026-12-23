@@ -293,6 +293,17 @@ def test_a_sample_that_lists_a_case_twice_is_refused(tmp_path: Path) -> None:
         load_audit_labels(path)
 
 
+def test_audit_labels_saved_with_a_byte_order_mark_are_read(tmp_path: Path) -> None:
+    path = tmp_path / "labels.json"
+    # Notepad and Excel on Windows save UTF-8 with a byte order mark.
+    path.write_text(
+        label_set([label("a", PE, "should_trigger")], ["a"]).model_dump_json(),
+        encoding="utf-8-sig",
+    )
+
+    assert len(load_audit_labels(path).labels) == 1
+
+
 def two_branch_repository(tmp_path: Path) -> tuple[Path, str, str, str]:
     """main: base then the rule commit; the pull request branches from base."""
     repository = tmp_path / "repo"

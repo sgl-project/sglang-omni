@@ -20,9 +20,11 @@ from scripts.docs_review.experiments import (
     manifest_from_run,
     render_comparison,
 )
-from scripts.docs_review.matching import EVIDENCE_V2
-from scripts.docs_review.replay import ReplayCase
+from scripts.docs_review.matching import EVIDENCE_V2, ReplacedDecision
+from scripts.docs_review.replay import ReplayCase, dataset_version
+from scripts.review_docs import main
 from tests.unit_test.scripts.test_docs_review_views import (
+    HEAD,
     PORT_CLAIM,
     THRESHOLDS,
     audit_pe,
@@ -316,4 +318,90 @@ def test_the_labels_hash_follows_the_labels_not_the_inputs() -> None:
     )
     assert labels_sha256([case]) != labels_sha256(
         [case.model_copy(update={"labeled_defects": []})]
+    )
+
+
+def test_the_ablation_command_reads_manifests_saved_with_a_byte_order_mark(
+    tmp_path: Path,
+) -> None:
+    cases = [make_case("a")]
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(
+        json.dumps([case.model_dump(mode="json") for case in cases]), encoding="utf-8"
+    )
+    runs = {
+        "base": arm_run(tmp_path / "base", cases, {"a"}, {}),
+        "cand": arm_run(tmp_path / "cand", cases, {"a"}, {}),
+    }
+    manifests = {}
+    for arm, run in runs.items():
+        manifests[arm] = tmp_path / f"{arm}.json"
+        # Notepad and Excel on Windows save UTF-8 with a byte order mark.
+        manifests[arm].write_text(
+            manifest_from_run(
+                run,
+                cases,
+                "exp",
+                arm,
+                EVIDENCE_V2,
+                "model_only",
+                dataset_version(cases_file, cases),
+            ).model_dump_json(),
+            encoding="utf-8-sig",
+        )
+
+    assert (
+        main(
+            [
+                "ablation",
+                "--cases",
+                str(cases_file),
+                "--baseline-run",
+                str(runs["base"]),
+                "--candidate-run",
+                str(runs["cand"]),
+                "--baseline-manifest",
+                str(manifests["base"]),
+                "--candidate-manifest",
+                str(manifests["cand"]),
+                "--output-directory",
+                str(tmp_path / "out"),
+            ]
+        )
+        == 0
+    )
+
+
+def test_a_replaced_stale_decision_is_noted_in_the_comparison(tmp_path: Path) -> None:
+    cases = [make_case("a")]
+    run = arm_run(tmp_path / "run", cases, set(), {})
+    replacement = ReplacedDecision(
+        sample_id="a",
+        head_commit_sha=HEAD,
+        finding_id="f1",
+        old_decision="gone",
+        old_decided_by="annotator-a",
+        old_decided_in="old.json",
+        new_decision="none",
+        new_decided_by="annotator-a",
+        new_decided_in="new.json",
+        reason="the earlier decision is stale: label gone is not in the case",
+    )
+
+    comparison = compare_arms(
+        cases,
+        run,
+        run,
+        manifest(run, cases, "base"),
+        manifest(run, cases, "cand"),
+        "held_out",
+        THRESHOLDS,
+        replaced_decisions=[replacement],
+    )
+
+    assert any(
+        note.startswith(
+            "1 stale decisions were replaced by later ones: a f1: gone -> none"
+        )
+        for note in comparison.notes
     )

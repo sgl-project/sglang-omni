@@ -18,6 +18,7 @@ from scripts.docs_review.matching import (
     load_match_decisions,
     match_by_evidence,
     match_by_lines,
+    resolve_match_decisions,
     wording_overlap,
 )
 from scripts.docs_review.models import Finding
@@ -385,3 +386,150 @@ def test_the_comparison_ignores_shared_paths_and_common_words() -> None:
 
     assert wording_overlap(report(claim, 5), label("a", note, 5)) == 0.0
     assert wording_overlap(report(claim, 5), label("a", "", 5)) == 0.0
+
+
+def test_decisions_saved_with_a_byte_order_mark_are_read(tmp_path: Path) -> None:
+    finding = report(PLACEMENT_CLAIM, 5)
+    question = MatchQuestion(
+        sample_id="guide",
+        head_commit_sha="a" * 40,
+        finding_id=finding_key(finding),
+        rule_id=finding.rule_id,
+        file_path=finding.file_path,
+        line_start=5,
+        line_end=5,
+        quote=finding.quote,
+        claim=finding.claim,
+        ambiguity="lines_only",
+        labels=[label("port", PORT_NOTE, 5)],
+        decision="none",
+        decided_by="maintainer",
+    )
+    path = tmp_path / "decided.json"
+    # Notepad and Excel on Windows save UTF-8 with a byte order mark.
+    path.write_text(
+        json.dumps([question.model_dump(mode="json")]), encoding="utf-8-sig"
+    )
+
+    assert load_match_decisions([path]) == {
+        ("guide", "a" * 40): {finding_key(finding): "none"}
+    }
+
+
+def stale_question_files(tmp_path: Path) -> tuple[str, dict[str, Path]]:
+    """A finding decided in an old file and again in new ones, as after a re-adjudication."""
+    finding = report(PLACEMENT_CLAIM, 5)
+    question = MatchQuestion(
+        sample_id="guide",
+        head_commit_sha="a" * 40,
+        finding_id=finding_key(finding),
+        rule_id=finding.rule_id,
+        file_path=finding.file_path,
+        line_start=5,
+        line_end=5,
+        quote=finding.quote,
+        claim=finding.claim,
+        ambiguity="lines_only",
+        labels=[label("port", PORT_NOTE, 5)],
+    )
+    files = {}
+    for name, decision in (
+        ("gone", "gone"),
+        ("port", "port"),
+        ("none", "none"),
+        ("skipped", "skipped"),
+        ("nit", "nit"),
+    ):
+        path = tmp_path / f"{name}.json"
+        path.write_text(
+            json.dumps(
+                [
+                    question.model_copy(
+                        update={"decision": decision, "decided_by": f"by-{name}"}
+                    ).model_dump(mode="json")
+                ]
+            ),
+            encoding="utf-8",
+        )
+        files[name] = path
+    return finding_key(finding), files
+
+
+# The current labels of the case: "gone" was deleted, "skipped" is now skip,
+# "nit" was downgraded to nit, "port" is still a defect.
+CURRENT = {("guide", "a" * 40): {"port": "defect", "nit": "nit", "skipped": "skip"}}
+
+
+def test_a_later_decision_replaces_a_confirmed_stale_one(tmp_path: Path) -> None:
+    finding_id, files = stale_question_files(tmp_path)
+
+    to_label, replaced_by_label = resolve_match_decisions(
+        [files["gone"], files["port"]], CURRENT
+    )
+    to_none, replaced_by_none = resolve_match_decisions(
+        [files["skipped"], files["none"]], CURRENT
+    )
+
+    assert to_label == {("guide", "a" * 40): {finding_id: "port"}}
+    assert to_none == {("guide", "a" * 40): {finding_id: "none"}}
+    [replacement] = replaced_by_label
+    assert (
+        replacement.old_decision,
+        replacement.old_decided_by,
+        replacement.old_decided_in,
+        replacement.new_decision,
+        replacement.new_decided_by,
+        replacement.new_decided_in,
+    ) == ("gone", "by-gone", str(files["gone"]), "port", "by-port", str(files["port"]))
+    assert replacement.reason == (
+        "the earlier decision is stale: label gone is not in the case"
+    )
+    assert replaced_by_none[0].reason == (
+        "the earlier decision is stale: label skipped is now skip"
+    )
+
+
+@pytest.mark.parametrize(
+    "order, message",
+    [
+        # Both still scored: a real conflict, never resolved by file order.
+        (("port", "none"), "both still name a label the case scores"),
+        # A downgrade to nit keeps the label scored, so the old decision is not stale.
+        (("nit", "port"), "both still name a label the case scores"),
+        # The new decision names a label the case does not score.
+        (("gone", "skipped"), "both are stale"),
+        # The stale decision comes last: it cannot replace a valid one.
+        (("port", "gone"), "the later decision is stale"),
+    ],
+    ids=["both valid", "downgraded to nit", "new one invalid", "stale one last"],
+)
+def test_a_decision_is_replaced_only_when_the_earlier_one_is_stale(
+    tmp_path: Path, order: tuple[str, str], message: str
+) -> None:
+    _, files = stale_question_files(tmp_path)
+
+    with pytest.raises(ValueError, match=message):
+        resolve_match_decisions([files[name] for name in order], CURRENT)
+
+
+def test_without_the_cases_labels_staleness_cannot_be_confirmed(
+    tmp_path: Path,
+) -> None:
+    _, files = stale_question_files(tmp_path)
+
+    with pytest.raises(ValueError, match="neither decision can be confirmed stale"):
+        resolve_match_decisions([files["gone"], files["port"]], {})
+    # load_match_decisions knows no labels: two different decisions stay an error.
+    with pytest.raises(ValueError, match="decided twice"):
+        load_match_decisions([files["gone"], files["port"]])
+
+
+def test_resolving_files_without_conflicts_equals_loading_them(tmp_path: Path) -> None:
+    _, files = stale_question_files(tmp_path)
+
+    resolved, replaced = resolve_match_decisions(
+        [files["port"], files["port"]], CURRENT
+    )
+
+    assert replaced == []
+    assert resolved == load_match_decisions([files["port"], files["port"]])

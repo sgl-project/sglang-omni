@@ -31,7 +31,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from scripts.docs_review.evaluate import EvaluationThresholds
-from scripts.docs_review.matching import ScoringProtocol
+from scripts.docs_review.matching import ReplacedDecision, ScoringProtocol
 from scripts.docs_review.provenance import evidence_of_report, evidence_problems
 from scripts.docs_review.replay import ReplayCase
 from scripts.docs_review.sources import SourceRecords
@@ -459,6 +459,7 @@ def compare_arms(
     candidate_sources: SourceRecords | None = None,
     decisions: dict[tuple[str, str], dict[str, str]] | None = None,
     allow_unverified_inputs: bool = False,
+    replaced_decisions: list[ReplacedDecision] | None = None,
 ) -> AblationComparison:
     """Two arms on the cases both completed; every difference between them is named."""
     differences = compare_manifests(baseline_manifest, candidate_manifest)
@@ -522,6 +523,17 @@ def compare_arms(
         notes.append(
             "Undeclared differences make this more than a single-variable comparison: "
             + ", ".join(confounds)
+        )
+    else:
+        pass
+    if replaced_decisions:
+        notes.append(
+            f"{len(replaced_decisions)} stale decisions were replaced by later ones: "
+            + "; ".join(
+                f"{r.sample_id} {r.finding_id}: {r.old_decision} -> {r.new_decision} "
+                f"({r.reason})"
+                for r in replaced_decisions
+            )
         )
     else:
         pass

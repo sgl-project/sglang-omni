@@ -24,6 +24,7 @@ from scripts.docs_review.replay import (
     rescore_run,
     run_replay,
 )
+from scripts.review_docs import main
 from tests.unit_test.scripts.test_docs_review_replay import (
     GUIDE,
     FixedClock,
@@ -502,3 +503,79 @@ def test_records_without_stale_decisions_serialize_as_before() -> None:
         "ambiguity",
         "candidates",
     }
+
+
+def test_a_re_answered_stale_decision_replaces_the_old_one_and_is_recorded(
+    tmp_path: Path,
+) -> None:
+    case, run = saved_two_finding_run(tmp_path)
+    # The flag label was deleted after a person decided the flag finding reports it.
+    relabeled = case.model_copy(update={"labeled_defects": labels(port="defect")})
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(
+        json.dumps([relabeled.model_dump(mode="json")]), encoding="utf-8"
+    )
+    rescore_run(
+        [relabeled],
+        run,
+        tmp_path / "asked",
+        THRESHOLDS,
+        scoring=EVIDENCE_V2,
+        decisions=decide(case, "flag"),
+    )
+    asked = read_json(tmp_path / "asked/undecided.json")
+    assert isinstance(asked, list)
+    [question] = asked
+    old = {**question, "decision": "flag", "decided_by": "maintainer"}
+    for name in ("stale_decision", "stale_reason"):
+        old.pop(name)
+    new = {**question, "decision": "none", "decided_by": "annotator-a"}
+    (tmp_path / "old.json").write_text(json.dumps([old]), encoding="utf-8")
+    (tmp_path / "new.json").write_text(json.dumps([new]), encoding="utf-8")
+
+    def rescore_with(name: str, *files: str) -> int:
+        return main(
+            [
+                "rescore",
+                "--cases",
+                str(cases_file),
+                "--run",
+                str(run),
+                "--output-directory",
+                str(tmp_path / name),
+                "--scoring",
+                "evidence-v2",
+                *(
+                    part
+                    for f in files
+                    for part in ("--match-decisions", str(tmp_path / f))
+                ),
+            ]
+        )
+
+    assert rescore_with("both", "old.json", "new.json") == 0
+    coverage = read_json(tmp_path / "both/coverage.json")
+    evaluation = read_json(tmp_path / "both/evaluation.json")
+    assert isinstance(coverage, dict) and isinstance(evaluation, dict)
+    assert coverage["replaced_decisions"] == [
+        {
+            "sample_id": "guide",
+            "head_commit_sha": case.head_commit_sha,
+            "finding_id": FLAG_KEY,
+            "old_decision": "flag",
+            "old_decided_by": "maintainer",
+            "old_decided_in": str(tmp_path / "old.json"),
+            "new_decision": "none",
+            "new_decided_by": "annotator-a",
+            "new_decided_in": str(tmp_path / "new.json"),
+            "reason": "the earlier decision is stale: label flag is not in the case",
+        }
+    ]
+    # Decided again, so no longer stale; the flag finding is now a false positive.
+    assert coverage["stale_match_decisions"] == []
+    assert figures(evaluation["total"]) == (1, 1, 0)
+    # The new file alone replaces nothing, and coverage.json has no such key.
+    assert rescore_with("new_only", "new.json") == 0
+    assert "replaced_decisions" not in read_json(tmp_path / "new_only/coverage.json")
+    # The stale decision given last cannot replace the valid one.
+    assert rescore_with("reversed", "new.json", "old.json") == 1
