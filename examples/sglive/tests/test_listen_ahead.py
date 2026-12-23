@@ -194,6 +194,38 @@ def test_partial_transcript_starts_a_draft() -> None:
     run(check, lambda text: state["line"])
 
 
+@pytest.mark.parametrize("end", ["continue", "final", "stop", "repeat", "dictating"])
+def test_busy_planner_keeps_only_the_latest_partial(end: str) -> None:
+    async def check(session: Session) -> None:
+        listener = session.gateway.listen_ahead
+        first = "fill the name"
+        latest = "fill the name with Ada"
+        await listener.hear(first, False)
+        job = listener.job
+        await asyncio.sleep(0)
+        await listener.hear("fill the name with Al", False)
+        await listener.hear(latest, False)
+        if end == "stop":
+            await listener.hear("stop", False)
+            with pytest.raises(asyncio.CancelledError):
+                await job
+            assert not session.of("draft")
+            return
+        if end == "final":
+            await listener.hear(latest, True)
+        elif end == "dictating":
+            session.gateway.dictating = True
+        elif end == "repeat":
+            await listener.hear(first, False)
+        await asyncio.wait_for(job, 10)
+        expected = [first, latest] if end == "continue" else [first]
+        assert [event["text"] for event in session.of("draft")] == expected
+        assert await session.clicks() == []
+        assert not session.of("action")
+
+    run(check, lambda text: "scroll 200")
+
+
 def test_draft_is_performed_at_commit_without_the_router() -> None:
     state: dict = {}
 
