@@ -428,7 +428,7 @@ func Build(f settings.Features, enabled []string) Plan {
 		add(Note, f.Note, proto.BehaviorTap)
 	}
 	if f.TasksOn && f.Task.Keys != "" {
-		add(Task, f.Task, proto.BehaviorTap)
+		add(Task, f.Task, Behavior(f.Task.Trigger))
 	}
 	for i, id := range Sessions {
 		if f.SessionsOn && f.Sessions[i].Keys != "" {

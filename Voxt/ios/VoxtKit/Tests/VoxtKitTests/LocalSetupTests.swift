@@ -822,7 +822,7 @@ extension LocalEnginesTests {
         fixture.site.lock.withLock { fixture.site.held = [] }
         downloader.pause()  // the held requests never answer: start them again
         downloader.resume()
-        await waitUntil(seconds: 10) { LocalEngines.readiness.cleanup == .ready }
+        await waitUntil(seconds: 10) { app.localReadiness.cleanup == .ready }
         #expect(LocalEngines.readiness.cleanup == .ready && LocalInstall.problem(models, LocalInstall.parts) == nil)
         #expect(app.localSetup?.actions == [.dismiss], "ready: says so until Done")
         app.perform(.dismiss)

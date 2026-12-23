@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import string
 
 import httpx
 from gateway.executor import (
@@ -43,7 +44,13 @@ def router_prompt(desktop: bool) -> str:
         "copied exactly, or an empty string.\n"
         "press_key: only when one key press is the whole request and nothing has to be selected or found first: a "
         "new line, undo, save, or a key the user names. Deleting or changing existing text is not a key press.\n"
-        "look: a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
+        "look: "
+        + (
+            ""
+            if desktop
+            else "a key to be kept down rather than pressed once (hold the up arrow, 按住上键), "
+        )
+        + "a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
         "move shouted while a game is on screen (for example 无懈可击, 出杀, 吃桃), and anything that needs the screen: clicking, filling a named field, reading, playing, or dictation when the "
         "cursor is not yet in the right place.\n"
         "ignore: not a request for the {target}: a remark, thanks, agreement, a filler or fragment such as 那个 or 嗯, or speech to someone else. "
@@ -144,9 +151,29 @@ DICTATE = re.compile(
     + r"(?:再|接着|继续)?(?:打字|输入|键入|写上|写下|写一句话?|打一句话?|写[，,:：\s])[，,:：\s]*(.+)$",
     re.DOTALL,
 )
+# "写上明天见，然后保存" and "Type hello and press Enter" ask for a key after the text. The router model types the whole
+# sentence, with its thinking off, so these go straight to the agent that sees the screen.
+TYPE_THEN_ACT = re.compile(
+    POLITE
+    + r"(?:再|接着|继续)?(?:打字|输入|键入|写[，,:：\s]|[写打记加](?:上|下|一?[句个])).+"
+    # A bare 再 or 并 before a send word is often part of the text: 写下请大家修改后再提交
+    + r"(?:(?:[，,。；;\s]|然后|接着)(?:并且?)?再?(?:按(?:一下|下)?)?(?:发送|发出去|提交|保存|存一下|换行|回车|关掉|关闭)"
+    + r"|并且?(?:按(?:一下|下)?)?(?:保存|存一下|换行|回车|关掉|关闭))"
+    + r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$",
+    re.DOTALL,
+)
+ENGLISH_TYPE_THEN_ACT = re.compile(
+    r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+\S.*(?:,|\band|\bthen)\s+"
+    r"(?:(?:press|hit)\s+(?:the\s+)?(?:enter|return|send|submit|save)(?:\s+(?:key|button))?"
+    r"|(?:save|send|submit|close)(?:\s+(?:it|this|(?:the|this)\s+(?:file|document|window|note|message)))?)"
+    r"(?:\s+for\s+me)?[.!\s]*$",
+    re.IGNORECASE | re.ASCII | re.DOTALL,
+)
+ASCII_WORD_CHARS = string.ascii_letters + string.digits + "_"
 # Words that make a dictation's leading skip an instruction rather than part of the text
 INSTRUCTION_WORDS = re.compile(
-    r"打字|输入|写|记|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
+    r"打字|输入|写|记(?!得|录(?:显示|表明))|帮我|请"
+    r"|\b(?:type|write|dictate|input|enter|jot|note|please)(?=\b|[\u4e00-\u9fff])",
     re.IGNORECASE,
 )
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
@@ -220,7 +247,10 @@ ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
 ENGLISH_SELECT_ALL = re.compile(
     r"^(?:please\s+)?select\s+all$", re.IGNORECASE | re.ASCII
 )
-ARROW = re.compile(r"^(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$")
+# 上一步 and 下一步 name the Back and Next buttons of a form, so only a direction word in front makes them a key.
+ARROW = re.compile(
+    r"^(?!再?[上下]一步$)(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$"
+)
 ENGLISH_ARROW = re.compile(
     r"^(?:please\s+)?(?:(?:press\s+(?:the\s+)?)?arrow\s+(up|down|left|right)"
     r"|press\s+(?:the\s+)?(up|down|left|right)\s+arrow)(?:\s+key)?$",
@@ -297,6 +327,8 @@ def instant(text: str) -> dict[str, str | int] | None:
             "action": "switch_tab",
             "index": TAB_NUMBERS[match.group(1).lower()],
         }
+    elif TYPE_THEN_ACT.match(phrase) or ENGLISH_TYPE_THEN_ACT.match(phrase):
+        return {"action": "look"}
     elif DESKTOP and (match := DICTATE.match(text.strip())):
         # Only on the desktop, where typing goes to whatever has the cursor; a browser field has to be found first.
         return {"action": "type_text", "text": match.group(1)}
@@ -351,12 +383,16 @@ async def route_request(
         headers=executor_headers(),
     )
     reply = response.raise_for_status().json()
-    choice = reply["choices"][0]
+    choices = reply.get("choices") if isinstance(reply, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("Expected a routing choice")
+    choice = choices[0]
     if choice.get("finish_reason") == "length":
         return {"action": "look"}
-    else:
-        message = choice["message"]
-        calls = message.get("tool_calls")
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        raise ValueError("Expected a routing message")
+    calls = message.get("tool_calls")
     if calls is None or calls == []:
         try:
             route = parse_tool_call(message.get("content") or "")
@@ -401,12 +437,22 @@ async def route_request(
         # Note (Jiaxin Deng): the typed text is cut from the transcript, never regenerated: this model miscopies
         # characters, and decoding a long dictation would cost about 13 ms a token.
         skip = route.get("skip", "").strip(" ，,。:：")
+        # Note (Wang-Zhongwei): "Please type in" can cut into "information". Check the original prefix before shortening it.
+        if (
+            0 < len(skip) < len(text)
+            and text[len(skip)] in ASCII_WORD_CHARS
+            and text[: len(skip)].casefold() == skip.casefold()
+        ):
+            skip = skip.rstrip(ASCII_WORD_CHARS)
         # Note (Jiaxin Deng): the model marked "D.M.V" and other content as instruction words; only a real
         # instruction phrase may be dropped.
-        if not INSTRUCTION_WORDS.search(skip):
-            skip = ""
-        starts = skip and text[: len(skip)].casefold() == skip.casefold()
-        rest = (text[len(skip) :] if starts else text).lstrip(" ，,。:：")
+        instruction = INSTRUCTION_WORDS.search(text) if skip else None
+        skip_instruction = (
+            instruction is not None
+            and instruction.end() <= len(skip)
+            and text[: len(skip)].casefold() == skip.casefold()
+        )
+        rest = (text[len(skip) :] if skip_instruction else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.
         return {"action": "type_text", "text": rest or text}
     return route

@@ -25,10 +25,16 @@ def chunk(text: str, finish: str | None = None) -> bytes:
 
 ENDS = {
     "done": [chunk("", "stop"), DONE],
+    "compact": [
+        chunk(" answer", "stop").replace(b"data: ", b"data:"),
+        b"data:[DONE]\n\n",
+    ],
     "length": [chunk("", "length"), DONE],
     "abort": [chunk("", "abort"), DONE],
     "error": [ERROR, DONE],
     "late error": [chunk("", "stop"), ERROR, DONE],
+    "compact error": [chunk("", "stop"), ERROR.replace(b"data: ", b"data:"), DONE],
+    "compact malformed": [chunk("", "stop"), b'data:{"error":\n\n', DONE],
     "no marker": [chunk("", "stop")],
 }
 
@@ -146,6 +152,25 @@ def test_same_request_uses_the_draft() -> None:
     assert [event["drafted"] for event in run.events("done")] == [True]
 
 
+@pytest.mark.parametrize("drafted", [False, True])
+def test_compact_stream_keeps_the_last_answer_fragment(drafted: bool) -> None:
+    """A missing space after the SSE colon dropped text or discarded a finished draft."""
+    reply = Reply("done full", "compact")
+    run = Run([FIRST, reply, "done fresh"] if drafted else [reply])
+    assert asyncio.run(run.answer()) == "full answer"
+    assert [event["drafted"] for event in run.events("done")] == [drafted]
+
+
+@pytest.mark.parametrize("text", ["click 10 10 field", "done partial"])
+def test_live_stream_error_discards_the_last_line(text: str) -> None:
+    """An error followed by [DONE] used to run the buffered line as a complete action."""
+    run = Run([Reply(text, "error"), "done fresh"])
+    with pytest.raises(ValueError, match="stream"):
+        asyncio.run(run.answer())
+    assert run.clicks == 0
+    assert not run.events("done")
+
+
 def test_draft_without_an_action_is_asked_again() -> None:
     run = Run([FIRST, "", "done fresh"])
     assert asyncio.run(run.answer()) == "fresh"
@@ -180,6 +205,8 @@ def test_changed_frame_gets_a_fresh_reply(end: str) -> None:
         Reply("", "error"),
         Reply("click 90 90 ba", "error"),
         Reply("click 90 90 ba", "late error"),
+        Reply("click 90 90 bad\n", "compact error"),
+        Reply("click 90 90 bad\n", "compact malformed"),
         Reply("click 90 90 ba", "abort"),
         Reply("click 90 90 ba", "length"),
     ],
