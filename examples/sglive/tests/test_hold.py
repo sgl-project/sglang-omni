@@ -1,6 +1,7 @@
 """Keys held down for a time, alone and together, in a real page."""
 
 import asyncio
+import json
 import time
 from unittest.mock import AsyncMock
 
@@ -220,6 +221,21 @@ def test_a_risky_hold_asks_first(keys: str, focus: str | None, asks: bool) -> No
         action = parse_action(f"hold {keys} 500")
         assert await gateway.executor.allowed(action, None) is not asks
         assert await page.evaluate("log") == []
+
+    on_page(check, allow=False)
+
+
+@pytest.mark.parametrize("keys", ["Space + d", "Space ", " Enter"])
+def test_spaces_around_a_held_key_do_not_skip_the_question(keys: str) -> None:
+    """A tool call can write the keys with spaces, which the Mac strips before it presses Send."""
+    call = ToolCall(
+        function={"name": "hold", "arguments": json.dumps({"key": keys, "ms": 500})}
+    )
+
+    async def check(page, gateway) -> None:
+        await page.focus("#send")
+        action = call.action(actions.EXECUTOR_PARAMETERS)
+        assert await gateway.executor.allowed(action, None) is False
 
     on_page(check, allow=False)
 

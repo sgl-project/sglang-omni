@@ -258,7 +258,10 @@ ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 def presses_focused(action: dict) -> bool:
     if action["action"] == "hold":
-        return any(map(ACTIVATE_KEY.fullmatch, action["key"].split("+")))
+        return any(
+            ACTIVATE_KEY.fullmatch(part.strip() or " ")
+            for part in action["key"].split("+")
+        )
     return action["action"] == "enter" or bool(
         action["action"] in ("key", "press_key")
         and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip() or " ")

@@ -3414,7 +3414,8 @@ def test_holding_space_on_a_send_button_names_it(
     monkeypatch.setattr(ax, "focus", lambda pid: "button")
     monkeypatch.setattr(ax, "pressed_labels", lambda element: ["Send"])
     hold = {"action": "hold", "ms": 500}
-    assert page.hit(target, {**hold, "key": "ArrowRight+Space"}) == ("button", "Send")
+    for keys in ("ArrowRight+Space", "Space + d", "Space "):
+        assert page.hit(target, {**hold, "key": keys}) == ("button", "Send")
     assert page.hit(target, {**hold, "key": "ArrowRight+d"}) is None
 
 
