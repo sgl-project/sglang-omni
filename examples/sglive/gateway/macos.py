@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass
 
@@ -80,6 +81,21 @@ class Target:
         width, height = self.size
         return min(right - 1, left + x * width / 1000), min(
             bottom - 1, top + y * height / 1000
+        )
+
+    def contains(self, point: tuple[float, float]) -> bool:
+        left, top, right, bottom = self.display
+        x, y = point
+        return left <= x < right and top <= y < bottom
+
+    def image_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        """Map a global desktop point to the corresponding screenshot pixel."""
+        left, top, _, _ = self.display
+        width, height = self.size
+        image_width, image_height = self.image_size
+        return (
+            (point[0] - left) / width * image_width,
+            (point[1] - top) / height * image_height,
         )
 
 
@@ -294,6 +310,33 @@ class DesktopPage:
     def focus(self, target: Target) -> AX.AXUIElementRef | None:
         return ax.focus(target.pid)
 
+    @staticmethod
+    def pointer_location() -> tuple[float, float] | None:
+        event = Q.CGEventCreate(None)
+        if event is None:
+            return None
+        x, y = Q.CGEventGetLocation(event)
+        return float(x), float(y)
+
+    def pointer_position(self, target: Target) -> tuple[float, float] | None:
+        """Return the actual pointer location only when the captured display contains it."""
+        point = self.pointer_location()
+        return point if point is not None and target.contains(point) else None
+
+    def initial_pointer(self) -> dict[str, tuple[float, float]]:
+        """Seed the agent's independent cursor once, without capturing a screenshot."""
+        point = self.pointer_location()
+        if point is None:
+            return {}
+        location = {"desktop_point": point}
+        try:
+            target = self.foreground()
+        except (PlaywrightError, RuntimeError, OSError):
+            return location
+        if target.contains(point):
+            location["px"] = target.image_point(point)
+        return location
+
     def hit(self, target: Target, action: dict) -> tuple[AX.AXUIElementRef, str] | None:
         if action["action"] in ("click", "double_click", "drag"):
             # Note (Jiaxin Deng): a point off the grid fails in act, where the model sees the error and corrects it.
@@ -357,7 +400,12 @@ class DesktopPage:
                 raise
 
     async def press_listed(
-        self, target: Target, action: dict, control: ax.Control, double: bool
+        self,
+        target: Target,
+        action: dict,
+        control: ax.Control,
+        double: bool,
+        still_ours: Callable[[], None],
     ) -> bool:
         """Press a listed control, reading its place once more when it moved since the screenshot."""
         try:
@@ -376,7 +424,7 @@ class DesktopPage:
             ]
             if not same:
                 raise
-        self.check(target)
+        still_ours()
         left, top, right, bottom = same[0]["rect"]
         width, height = target.size
         action.update(
@@ -388,10 +436,29 @@ class DesktopPage:
         )
 
     async def act(
-        self, target: Target, action: dict, control: ax.Control | None = None
-    ) -> None:
-        self.check(target)
+        self,
+        target: Target,
+        action: dict,
+        control: ax.Control | None = None,
+        *,
+        may_act: asyncio.Event | None = None,
+        stopped: asyncio.Event | None = None,
+    ) -> dict[str, str | tuple[float, float] | None] | None:
         kind = action["action"]
+
+        def still_ours() -> None:
+            if (
+                kind in ("click", "double_click")
+                and target.generation != self.monitor.generation
+            ):
+                raise PlaywrightError("User took control before click")
+            self.check(target)
+            if (stopped is not None and stopped.is_set()) or (
+                may_act is not None and not may_act.is_set()
+            ):
+                raise PlaywrightError("Action interrupted by user input")
+
+        still_ours()
         if kind == "open_app":
             await open_app(action["name"])
             await asyncio.sleep(SETTLE_S)
@@ -408,16 +475,19 @@ class DesktopPage:
         elif kind in ("click", "double_click"):
             double = kind == "double_click"
             if control is None or not await self.press_listed(
-                target, action, control, double
+                target, action, control, double, still_ours
             ):
-
-                def still_ours() -> None:
-                    if target.generation != self.monitor.generation:
-                        raise PlaywrightError("User took control before click")
-                    self.check(target)
-
+                if target.generation != self.monitor.generation:
+                    raise PlaywrightError("User took control before click")
                 still_ours()
                 await click(*target.point(action["x"], action["y"]), double, still_ours)
+                execution_method = "pointer"
+            else:
+                execution_method = "accessibility"
+            return {
+                "execution_method": execution_method,
+                "desktop_point": target.point(action["x"], action["y"]),
+            }
         elif kind == "drag":
             start_x, start_y = target.point(action["x"], action["y"])
             end_x, end_y = target.point(action["to_x"], action["to_y"])
@@ -426,8 +496,11 @@ class DesktopPage:
             else:
                 drag(start_x, start_y, end_x, end_y)
             await asyncio.sleep(SETTLE_S)
+            return {"execution_method": "pointer"}
         elif kind == "scroll":
+            point = self.pointer_position(target)
             scroll(action["dy"])
             await asyncio.sleep(SETTLE_S)
+            return {"execution_method": "pointer", "desktop_point": point}
         else:
             raise PlaywrightError(f"Unsupported macOS action {kind!r}")

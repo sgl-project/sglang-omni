@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+import sys
 import time
 
 import AppKit
@@ -26,6 +27,8 @@ from gateway.bar import (
     start_reading,
     wave_heights,
 )
+from gateway.bar_pointer import POLL_SECONDS as POINTER_POLL_SECONDS
+from gateway.bar_pointer import AgentPointerOverlay
 
 MARGIN = 12
 POLL_SECONDS = 0.05
@@ -201,6 +204,11 @@ def main() -> None:
     panel.contentView().addSubview_(card)
     panel.contentView().addSubview_(bar)
     phase = Phase.IDLE
+    pointer = (
+        AgentPointerOverlay(panel.collectionBehavior())
+        if "--cursor" in sys.argv
+        else None
+    )
 
     def refresh(timer: AppKit.NSTimer) -> None:
         nonlocal phase, placed, checked_at
@@ -211,6 +219,8 @@ def main() -> None:
             if screen is not None and bar_origin(screen) != placed:
                 placed = bar_origin(screen)
                 panel.setFrameOrigin_(placed)
+            if pointer is not None:
+                pointer.refresh_display()
         while True:
             try:
                 view = views.get_nowait()
@@ -219,6 +229,8 @@ def main() -> None:
             if view is None:
                 app.terminate_(None)
                 return
+            if pointer is not None:
+                pointer.apply(view)
             phase, tint = view.phase, PHASE_COLORS[view.phase]
             card.setHidden_(not view.voice)
             voice.setStringValue_(view.voice)
@@ -231,6 +243,8 @@ def main() -> None:
             circle.layer().setBackgroundColor_(layer_color(tint, 0.18))
             for wave in waves:
                 wave.layer().setBackgroundColor_(layer_color(tint))
+        if pointer is not None:
+            pointer.refresh()
         for index, height in enumerate(wave_heights(phase, now)):
             waves[index].setFrame_(
                 (
@@ -243,7 +257,7 @@ def main() -> None:
             )
 
     AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
-        POLL_SECONDS, True, refresh
+        POINTER_POLL_SECONDS if pointer is not None else POLL_SECONDS, True, refresh
     )
     panel.orderFrontRegardless()
     app.run()

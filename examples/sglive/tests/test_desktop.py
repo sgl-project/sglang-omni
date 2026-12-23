@@ -35,13 +35,16 @@ class Desktop:
     def foreground(self) -> int:
         return self.window
 
+    def initial_pointer(self) -> dict[str, tuple[float, float]]:
+        return {"desktop_point": (20, 50), "px": (32, 80)}
+
     def focus(self, target: int) -> int:
         return self.editable
 
     def hit(self, target: int, action: dict) -> None:
         return None
 
-    async def act(self, target: int, action: dict) -> None:
+    async def act(self, target: int, action: dict, **kwargs) -> None:
         self.actions.append(action["action"])
 
     async def title(self) -> str:
@@ -631,6 +634,7 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         )
         monkeypatch.setattr(server, "FRONT_WS", "")
         bar = MagicMock(pid=4242)
+        bar.poll.return_value = None
         start_bar = Mock(return_value=bar)
         monkeypatch.setattr(subprocess, "Popen", start_bar)
 
@@ -642,6 +646,7 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             )
             client.accept = AsyncMock()
             client.close = AsyncMock()
+            client.send_text = AsyncMock()
             client.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
             gateway.desktop_connected = True
             await server.client_socket(client)
@@ -652,6 +657,12 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             gateway.dictating = True
             await server.client_socket(client)
             client.accept.assert_awaited_once()
+            assert json.loads(client.send_text.await_args_list[0].args[0]) == {
+                "type": "session_state",
+                "connected": True,
+                "desktop_point": [20, 50],
+                "px": [32, 80],
+            }
             assert (
                 not gateway.dictating
                 and not gateway.desktop_connected
@@ -660,9 +671,14 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         listener.stop.assert_called_once()
         assert gateway.http.is_closed
         # The bar is a process of its own; left running, it would stay on the screen after the gateway is gone.
-        start_bar.assert_called_once()
+        start_bar.assert_called_once_with(
+            [sys.executable, "-m", server.BAR_MODULE, "--cursor"],
+            stdin=subprocess.PIPE,
+            cwd=server.ROOT,
+        )
         bar.wait.assert_called_once()
         assert gateway.bar is None
+        assert desktop.hidden_process_id is None
         # The capture leaves out the windows of this process, so the model does not see the bar.
         assert hidden == [4242]
 
@@ -936,6 +952,15 @@ class LargeDisplay:
     image_size: tuple[int, int] = (1280, 720)
     display_id: int = 1
 
+    def point(self, x: int, y: int) -> tuple[float, float]:
+        return x / 1000 * self.size[0], y / 1000 * self.size[1]
+
+    def image_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        return (
+            point[0] * self.image_size[0] / self.size[0],
+            point[1] * self.image_size[1] / self.size[1],
+        )
+
 
 @dataclass
 class ButtonDesktop(Desktop):
@@ -973,7 +998,7 @@ class ButtonDesktop(Desktop):
         return [{"role": "button", "name": "Save", "state": "", "rect": rect}]
 
     async def act(
-        self, target: LargeDisplay, action: dict, control: dict | None = None
+        self, target: LargeDisplay, action: dict, control: dict | None = None, **kwargs
     ) -> None:
         self.actions.append(self.label)
 
@@ -1026,7 +1051,7 @@ class ListDesktop(ButtonDesktop):
     """Each click moves the listed button away without changing a pixel under the click."""
 
     async def act(
-        self, target: LargeDisplay, action: dict, control: dict | None = None
+        self, target: LargeDisplay, action: dict, control: dict | None = None, **kwargs
     ) -> None:
         await super().act(target, action, control)
         self.moved = True
@@ -1160,7 +1185,7 @@ def test_a_press_the_app_did_not_answer_is_not_reported_as_failed(
         texts.append(text)
         yield "click #1\nenter\n" if len(texts) < 3 else "done sent"
 
-    async def act(target, action: dict, control: dict | None = None) -> None:
+    async def act(target, action: dict, control: dict | None = None, **kwargs) -> None:
         desktop.actions.append(action["action"])
         ax.press_control(control, 50, 50, False)
 
@@ -1427,6 +1452,29 @@ def test_a_user_who_takes_over_during_the_hover_prevents_the_click(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_speech_during_hover_prevents_click(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, log = quartz_page
+
+    async def run() -> None:
+        may_act = asyncio.Event()
+        may_act.set()
+
+        async def sleep(seconds: float) -> None:
+            may_act.clear()
+
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        with pytest.raises(PlaywrightError, match="Action interrupted"):
+            await page.act(
+                target, {"action": "click", "x": 500, "y": 500}, may_act=may_act
+            )
+
+    asyncio.run(run())
+    assert log == ["move"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 @pytest.mark.parametrize(
     "action,settle",
     [
@@ -1529,7 +1577,7 @@ def test_keys_that_move_the_focus_do_not_cancel_the_typing_after_them(
     desktop: Desktop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class Page(Desktop):
-        async def act(self, target, action, control=None) -> None:
+        async def act(self, target, action, control=None, **kwargs) -> None:
             self.actions.append(action["action"])
             self.editable += action["action"] == "key"
 

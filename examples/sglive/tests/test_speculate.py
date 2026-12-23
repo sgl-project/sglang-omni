@@ -31,6 +31,15 @@ class Target:
     size: tuple = (2560, 1600)
     display_id: int = 1  # on a display; the multi-display code reads it
 
+    def point(self, x: int, y: int) -> tuple[float, float]:
+        return x / 1000 * self.size[0], y / 1000 * self.size[1]
+
+    def image_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        return (
+            point[0] * self.image_size[0] / self.size[0],
+            point[1] * self.image_size[1] / self.size[1],
+        )
+
 
 class Desktop:
     """The front window of a fake desktop; records every input that reached it."""
@@ -58,7 +67,7 @@ class Desktop:
     def hit(self, target: Target, action: dict) -> None:
         return None
 
-    async def act(self, target: Target, action: dict, control=None) -> None:
+    async def act(self, target: Target, action: dict, control=None, **kwargs) -> None:
         self.injected.append((target.window, action["action"]))
 
 
