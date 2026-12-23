@@ -126,7 +126,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// - Parameters:
     ///   - asksForCleanup: a first download leaves the 4B out until addCleanup.
     ///   - foreground: for the transfers started while the app is in front (`setForeground`).
-    ///   - reuseFolders: folders with a manifest.json (the installed Models) whose matching files are cloned instead of fetched.
+    ///   - reuseFolders: folders (the installed Models) whose matching files are cloned instead of fetched.
     public init(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], root: URL, configuration: URLSessionConfiguration,
                 foreground: URLSessionConfiguration? = nil, maximumConcurrentChunks: Int = 3, reserveBytes: Int64? = nil,
                 asksForCleanup: Bool = false, reuseFolders: [URL] = [],
@@ -604,10 +604,9 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         for name in try files.contentsOfDirectory(atPath: chunksFolder.path) {
             if wanted.contains(name) { verifiedChunks.insert(name) } else { try files.removeItem(at: chunksFolder.appendingPathComponent(name)) }
         }
-        let reuseSources = (reuseFolders + (try files.contentsOfDirectory(atPath: root.path))
+        let reuseSources = reuseFolders + (try files.contentsOfDirectory(atPath: root.path))
             .filter { ModelCatalog.isHash($0) && $0 != catalog.version }
-            .map { root.appendingPathComponent($0, isDirectory: true) })
-            .map { ($0, ModelCatalog.listed($0)) }  // each manifest read once per scan
+            .map { root.appendingPathComponent($0, isDirectory: true) }
         for file in catalog.files {
             let final = try safeURL(readyFolder, file.path), partial = try safeURL(partialFolder, file.path)
             if let size = Self.size(final), size == file.bytes {
@@ -667,12 +666,11 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         appendedChunks[file.path] = firstBad
     }
 
-    /// Clones a file another version or the installed Models already has (same path, size and SHA-256 in its manifest,
-    /// and that size on disk).
-    private func reuse(_ file: ModelCatalog.File, from sources: [(URL, [String: [Any]]?)], to partial: URL) throws -> Bool {
-        for (source, listed) in sources {
-            guard ModelCatalog.lists(listed, file),
-                  let existing = try? safeURL(source, file.path),
+    /// Clones a file another version or the installed Models already has (same path and size; `repair` hashes the clone).
+    /// Their manifest.json is not asked: an install cut short has moved files into Models that it does not list yet.
+    private func reuse(_ file: ModelCatalog.File, from sources: [URL], to partial: URL) throws -> Bool {
+        for source in sources {
+            guard let existing = try? safeURL(source, file.path),
                   (try? existing.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
                   Self.size(existing) == file.bytes else { continue }  // one cut short is fetched instead
             try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)

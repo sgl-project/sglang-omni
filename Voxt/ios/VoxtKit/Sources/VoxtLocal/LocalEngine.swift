@@ -112,12 +112,11 @@ public final class LocalModels: @unchecked Sendable {
     }
 
     private static func load(_ clean: URL, vocab: String) throws -> CoreMLClean {
-        let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: LocalEngines.off.contains("draft63") ? 16 : 63) { share in
+        let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: 63) { share in
             LocalEngines.update { $0.cleanupLoaded = share }
         }
         try c.selfCheck(once: clean)
         c.tailDraft = 2
-        c.closesTag = !LocalEngines.off.contains("closing")
         c.prompts = PromptStore(models: clean)
         return c
     }
