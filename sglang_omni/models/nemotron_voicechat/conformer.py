@@ -540,7 +540,9 @@ class GraphPerception(StreamingPerception):
         assert samples.shape == (self.batch_size, SAMPLES_PER_FRAME)
         if self.graph_backend is None:
             return super().push(samples)
-        elif current_platform.supports_graph_captured_fft():
+        elif current_platform.supports_graph_captured_fft(
+            self.perception.preprocessor.n_fft
+        ):
             graph_input, graph_forward = samples, super().push
         else:
             # A graph that cannot record the STFT replays the encoder after an eager featurize.

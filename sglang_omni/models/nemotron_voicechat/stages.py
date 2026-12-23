@@ -253,7 +253,7 @@ def create_code2wav_executor(
         enable_cuda_graph
         and current_platform.enable_codec_decode_graph()
         and graph_backend is not None
-        and current_platform.supports_graph_captured_fft()
+        and current_platform.supports_graph_captured_fft(decoder.decoder.n_fft)
     ):
         stream_decoder = CodecDecodeGraphRunner(
             decoder, graph_backend, device, DECODE_WINDOW_FRAMES
