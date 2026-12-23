@@ -234,6 +234,8 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     if reasoning:
         body.pop("chat_template_kwargs", None)
+        # A server without a reasoning parser sends the thinking as text, and the action comes after this tag.
+        body.pop("stop", None)
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
@@ -357,6 +359,8 @@ def line_body(model: str, image: LineImages, text: str) -> dict:
         "model": model,
         "temperature": 0,
         "max_tokens": 300,
+        # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for work it has not finished.
+        "stop": ["</think>"],
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
