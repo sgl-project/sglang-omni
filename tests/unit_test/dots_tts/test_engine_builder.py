@@ -67,7 +67,7 @@ def test_breakable_prefill_defaults_on_cuda_and_respects_overrides(
     monkeypatch.setattr(
         engine_builder,
         "current_platform",
-        SimpleNamespace(is_cuda=lambda: is_cuda),
+        SimpleNamespace(is_cuda=lambda: is_cuda, is_cpu=lambda: False),
     )
     builder = DotsTTSEngineBuilder()
 
@@ -95,17 +95,19 @@ def test_dots_engine_accepts_continuous_batching() -> None:
 
 
 @pytest.mark.parametrize(
-    ("is_npu", "optimize", "max_running_requests", "should_compile"),
+    ("is_npu", "is_cpu", "optimize", "max_running_requests", "should_compile"),
     [
-        (False, True, 1, True),
-        (True, True, 1, False),
-        (False, True, 16, False),
-        (False, False, 1, False),
+        (False, False, True, 1, True),
+        (True, False, True, 1, False),
+        (False, True, True, 1, False),
+        (False, False, True, 16, False),
+        (False, False, False, 1, False),
     ],
 )
 def test_single_request_compile_policy_matches_platform(
     monkeypatch: pytest.MonkeyPatch,
     is_npu: bool,
+    is_cpu: bool,
     optimize: bool,
     max_running_requests: int,
     should_compile: bool,
@@ -114,7 +116,7 @@ def test_single_request_compile_policy_matches_platform(
     monkeypatch.setattr(
         engine_builder,
         "current_platform",
-        SimpleNamespace(is_npu=lambda: is_npu),
+        SimpleNamespace(is_npu=lambda: is_npu, is_cpu=lambda: is_cpu),
     )
     monkeypatch.setattr(
         engine_builder,
@@ -132,13 +134,39 @@ def test_single_request_compile_policy_matches_platform(
     assert bool(configured) is should_compile
 
 
-def test_accelerator_only_factories_reject_a_cpu_host(
+def test_stage_factories_accept_a_cpu_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("sglang_omni.platforms.current_platform", CPUOmniPlatform())
+
+    class ReachedBuild(Exception):
+        pass
+
+    def fake_build(
+        self: DotsTTSEngineBuilder,
+        model_path: str,
+        *,
+        device: str | None = None,
+        gpu_id: int | None = None,
+        dtype: str = "bfloat16",
+        server_args_overrides: object = None,
+    ) -> NoReturn:
+        del self, model_path, device, gpu_id, dtype, server_args_overrides
+        raise ReachedBuild
+
+    def fake_load_codec(
+        model_path: str, *, device: str, decoder_dtype: torch.dtype | None = None
+    ) -> NoReturn:
+        del model_path, decoder_dtype
+        assert device == "cpu"
+        raise ReachedBuild
+
+    monkeypatch.setattr(DotsTTSEngineBuilder, "build", fake_build)
+    monkeypatch.setattr(stages, "load_dots_audio_codec", fake_load_codec)
+
     for factory in (create_sglang_latent_engine_executor, create_vocoder_executor):
         for device in (None, "cpu"):
-            with pytest.raises(RuntimeError, match="requires an accelerator"):
+            with pytest.raises(ReachedBuild):
                 factory("stub", device=device)
 
 

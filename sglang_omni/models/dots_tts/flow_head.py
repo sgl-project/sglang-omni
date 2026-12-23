@@ -160,7 +160,7 @@ class DotsTTSFlowHead(nn.Module):
 
             device_type = next(self.parameters()).device.type
             # note (yao-matrix): CUDA already disables rotary autocast in dots.tts.
-            if device_type not in ("cpu", "cuda"):
+            if device_type != "cuda":
                 for module in self.modules():
                     if isinstance(module, RotaryEmbedding):
                         module.forward = torch.autocast(
@@ -625,13 +625,15 @@ class DotsTTSFlowHead(nn.Module):
         solver = self.solver()
         dtype = state.fm_sequence.dtype
         device_type = state.fm_sequence.device.type
+        autocast_enabled = (
+            device_type != "cpu" and dtype in {torch.float16, torch.bfloat16}
+        ) or (device_type == "cpu" and dtype == torch.bfloat16)
         with (
             self.request_rng(state),
             torch.autocast(
                 device_type=device_type,
                 dtype=dtype,
-                enabled=device_type != "cpu"
-                and dtype in {torch.float16, torch.bfloat16},
+                enabled=autocast_enabled,
             ),
         ):
             normalized_patch = solver.decode_next(
