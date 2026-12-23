@@ -13,10 +13,17 @@ stages:
     gpu_memory_fraction: 0.02
   thinker:
     gpu_memory_fraction: 0.78
+    factory:
+      prefill_coalesce_requests: 6
+      prefill_coalesce_wait_ms: 120
     engine:
       cuda_graph_backend_prefill: breakable
       cuda_graph_max_bs_prefill: 2048
   talker_ar:
     gpu_memory_fraction: 0.10
+    factory:
+      codec_coalesce_early_frames: 5
   code2wav:
     gpu_memory_fraction: 0.02
+    factory:
+      initial_codec_chunk_frames: 5
