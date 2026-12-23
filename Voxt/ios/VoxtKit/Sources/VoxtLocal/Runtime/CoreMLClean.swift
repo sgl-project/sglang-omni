@@ -206,7 +206,7 @@ final class CoreMLClean {
                 cached.append(out.last!)
                 continue
             }
-            let k = min(draftK, maxTokens - out.count, decoder.room(at: pos) - 1)
+            let k = min(draftK, maxTokens - out.count, decoder.q - 1)
             let (at, d, early) = Self.pick(src: src, early: earlyOK ? earlyDraft : [], hist: out, k: k, cursor: cursor)
             fromEarly = early
             if d.isEmpty {  // D1: nothing to verify, so one row through decode (q1 when the decode function is loaded)
