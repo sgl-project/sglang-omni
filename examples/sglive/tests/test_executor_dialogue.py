@@ -648,3 +648,70 @@ def test_multiline_question_keeps_options_but_discards_following_actions(
         agent.execute.assert_not_awaited()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("barrier", ["unreadable", "skipped"])
+def test_progress_does_not_remove_nonexecuted_action_review_barriers(
+    monkeypatch: pytest.MonkeyPatch, barrier: str
+) -> None:
+    """Ignoring communication history must still exclude failed or skipped plans from review."""
+
+    async def run() -> None:
+        last = (
+            "click no coordinates" if barrier == "unreadable" else "click 750 500 Right"
+        )
+        agent, prompts, closed = line_executor(
+            monkeypatch,
+            [
+                f"click 500 500 Left\nprogress Checked the target\n{last}\n",
+                "click 500 500 Left\n",
+                "done Finished\n",
+            ],
+        )
+        monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+        if barrier == "skipped":
+            agent.allowed = AsyncMock(
+                side_effect=[True, executor.PlaywrightError("Focus moved"), True]
+            )
+        agent.may_act.set()
+        assert await agent.run("Check the target") == "Finished"
+        assert agent.execute.await_count == 2
+        assert len(prompts) == 3 and "NOT been executed" not in prompts[-1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("group_width", [1, 2])
+def test_progress_keeps_explicit_click_totals_and_ordered_proposal_review(
+    monkeypatch: pytest.MonkeyPatch, group_width: int
+) -> None:
+    """Progress must not disable repeat review or consume a requested click dispatch."""
+
+    async def run() -> None:
+        single = "progress Checked the target\nclick 250 500 Left\n"
+        pair = (
+            "click 250 500 Left\nprogress Checked both targets\nclick 750 500 Right\n"
+        )
+        replies = (
+            [single] * 3
+            if group_width == 1
+            else [pair, "progress Checked the target\nclick 750 500 Right\n", pair]
+        )
+        agent, prompts, closed = line_executor(monkeypatch, replies)
+        monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+        rounds = 3 if group_width == 1 else 2
+        agent.click_count = rounds, group_width
+        agent.may_act.set()
+        expected = rounds * group_width
+        assert (
+            await agent.run("Click the requested number of rounds")
+            == f"Dispatched {expected} clicks."
+        )
+        assert agent.execute.await_count == expected
+        assert len(agent.metrics) == expected and not agent.expected_clicks
+        assert ("NOT been executed" in prompts[-1]) is (group_width == 2)
+        assert [call.args[0]["element"] for call in agent.execute.await_args_list] == (
+            ["Left"] * 3 if group_width == 1 else ["Left", "Right"] * 2
+        )
+
+    asyncio.run(run())
