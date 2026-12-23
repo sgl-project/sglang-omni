@@ -11,7 +11,7 @@ func buildFullPrompt(in Input, set string, vars, flags map[string]string, full s
 	render := func(name string, extra map[string]string) string {
 		x := maps.Clone(flags)
 		maps.Copy(x, extra)
-		return Render(template(set, name), vars, x)
+		return Render(in.template(set, name), vars, x)
 	}
 	var parts, layers []string
 	add := func(layer, text string) {

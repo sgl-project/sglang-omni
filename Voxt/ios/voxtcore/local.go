@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
@@ -75,14 +74,6 @@ func (b *localBackend) Chat(_ context.Context, req llm.Request) (llm.Response, e
 	return llm.Response{Text: a.Text, FinishReason: a.FinishReason,
 		Usage: llm.Usage{PromptTokens: a.PromptTokens, CompletionTokens: a.CompletionTokens, TotalTokens: a.PromptTokens + a.CompletionTokens}}, nil
 }
-
-// localZhRules adds to the Chinese clean-up prompt, for the on-device 4B only: it read 改成 after a hold (先别发) as a
-// self-correction that cancels it and dropped a closing 可以吗, so the meaning guard refused the answer. The example
-// sentence is what keeps an excluded value (不是 PUT); the rule alone did not. Remote prompts keep the shared rules.
-var localZhRules = strings.NewReplacer(
-	"都不算自我修正。", "都不算自我修正。句末征求同意的“可以吗、行吗、好吗”要保留；“先别发、不要动”这类叫停的话不是改口，要保留。",
-	"今天下午会发一个热修补丁。\n", "今天下午会发一个热修补丁。先别发，附件换成 PDF，不是 Word，可以吗？\n", // the example's input and output
-)
 
 // runLocal runs transcribe over b behind the same llm.Client checks a
 // remote answer gets (empty answer, a reply that is not a clean-up), once.
