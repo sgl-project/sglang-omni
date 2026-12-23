@@ -28,6 +28,12 @@ struct VoxtApp: App {
         #if os(iOS)
         UIDevice.current.isBatteryMonitoringEnabled = true  // the state is unknown right after turning it on
         #endif
+        Task { @MainActor in
+            while true {
+                try? await Task.sleep(for: .seconds(180))
+                TakeLog.shared?.status("timer")
+            }
+        }
         let catalog = Bundle.main.url(forResource: "catalog", withExtension: "json").flatMap { try? Data(contentsOf: $0) }
         // nil without a catalog and a base URL: the app says downloads are not available in this build
         let downloader = ModelDownloader.forBuild(
@@ -69,6 +75,7 @@ struct VoxtApp: App {
             model.aneModelManager.setForeground(phase == .active)
             #if canImport(VoxtLocal)
             AppDelegate.downloader?.setForeground(phase == .active)
+            if phase != .inactive { TakeLog.shared?.status(phase == .active ? "foreground" : "background") }
             #endif
             if phase == .active {
                 model.noteScenePhaseActive()

@@ -6,6 +6,9 @@ import UIKit
 /// One JSON line per dictation, for comparing models and their frameworks on an unplugged iPhone: what ran where, how
 /// long each phase took, and what it cost in CPU, GPU, memory, heat and battery. Never any text or audio.
 public final class TakeLog: @unchecked Sendable {
+    /// The file moves to dictations.old.jsonl at this size, so both together stay below twice it.
+    public static let maxBytes: UInt64 = 5_000_000
+
     /// Set at launch by a build with the local models; nil records nothing.
     nonisolated(unsafe) public static var shared: TakeLog?
 
@@ -31,7 +34,7 @@ public final class TakeLog: @unchecked Sendable {
         }
     }
 
-    private let file: URL, facts: [String: Any]
+    private let file: URL, facts: [String: Any], maxBytes: UInt64
     private let lock = NSLock()
     /// The take being recorded. Under lock.
     private var fields: [String: Any]?
@@ -39,7 +42,7 @@ public final class TakeLog: @unchecked Sendable {
     private var sampler: DispatchSourceTimer?
 
     /// `facts`: the same on every line (the build, the compile mode, the memory iOS gives).
-    public init(file: URL, facts: [String: Any]) { (self.file, self.facts) = (file, facts) }
+    public init(file: URL, facts: [String: Any], maxBytes: UInt64 = TakeLog.maxBytes) { (self.file, self.facts, self.maxBytes) = (file, facts, maxBytes) }
 
     /// For the app: Documents/dictations.jsonl, copied off the phone or read in the Files app.
     public static func forApp(documents: URL) -> TakeLog {
@@ -125,6 +128,17 @@ public final class TakeLog: @unchecked Sendable {
         }
     }
 
+    /// A line of its own, also during a take: the battery, the heat and what the process has used since it started. Two of
+    /// them give what the time between cost, so the battery's fall can be split into dictating and waiting.
+    @MainActor public func status(_ why: String) {
+        let u = Usage.now(), (battery, power) = Self.battery()
+        lock.withLock {
+            write(["event": "status", "why": why, "battery": battery, "power": power, "thermal": Qwen3ASRANEMemory.thermalStateLabel(),
+                   "lowPower": Qwen3ASRANEMemory.isLowPowerModeEnabled(), "background": Self.inBackground, "taking": fields != nil,
+                   "pid": Int(getpid()), "cpuMs": u.cpuMs, "gpuMs": u.gpuMs, "energyMJ": u.energyMJ, "footprintMB": u.footprintMB])
+        }
+    }
+
     /// Ends the current phase and starts this one. `begin` gives a new take's first fields; without a take only it starts one.
     func enter(_ name: String, begin: (() -> [String: Any])? = nil) {
         lock.withLock {
@@ -176,8 +190,13 @@ public final class TakeLog: @unchecked Sendable {
         data.append(10)
         if let h = try? FileHandle(forWritingTo: file) {
             defer { try? h.close() }
-            _ = try? h.seekToEnd()
+            let size = (try? h.seekToEnd()) ?? 0
             try? h.write(contentsOf: data)
+            if size > maxBytes {
+                let old = file.deletingPathExtension().appendingPathExtension("old.jsonl")
+                try? FileManager.default.removeItem(at: old)
+                try? FileManager.default.moveItem(at: file, to: old)
+            }
         } else {
             // readable while the iPhone is locked, as a keyboard dictation may end then
             #if os(iOS)
