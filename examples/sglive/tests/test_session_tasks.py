@@ -558,6 +558,10 @@ def test_english_dictation_keeps_a_leading_decimal_point() -> None:
             assert [event["on"] for event in client.of("dictation")] == [True, False]
             assert not gateway.dictating
             assert await page.locator("input").input_value() == ".5 percent."
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("utterance", "expected_modes"),
     [
