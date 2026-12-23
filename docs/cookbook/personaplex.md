@@ -128,6 +128,10 @@ These results cover offline requests, not full-duplex sessions. FP8 KV was teste
 - On Ascend NPU the backbone graph is off by default; pass `--lm.engine.disable_cuda_graph false` to replay the backbone's NPU graph.
 - On Ascend NPU, the platform enables the same Mimi graph ladder; the capture temporarily disables internal formats so Mimi's convolutions run through [aclnn](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850/API/aolapi/context/ops-math/op_api_list.md).
 
+### Intel XPU
+
+- On Intel XPU the backbone's decode step and all 8 Depformer steps replay XPU graphs, with the same buckets and the same flags to disable them as on CUDA.
+
 ## Tests
 
 `tests/unit_test/personaplex/` runs on CPU without weights: the delayed timeline, chunked Mimi against whole-sequence Mimi, the depformer, checkpoint weight routing, the model-runner hooks, the streaming codec stage, the checkpoint shim, preprocessing and voice unpacking, and request lowering.

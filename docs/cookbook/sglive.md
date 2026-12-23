@@ -47,8 +47,8 @@ Open `http://127.0.0.1:8900`, allow the microphone, and speak. By default the ag
 with an empty profile; it cannot reach your desktop or your existing browser.
 
 To pick the screenshot executor, set `VISION_MODEL` before starting the gateway. A `claude-*` name uses the Anthropic
-API (`ANTHROPIC_API_KEY`); any other name is sent to `EXECUTOR_BASE_URL`, the same endpoint as the router unless you
-point it elsewhere.
+API (`ANTHROPIC_API_KEY`); any other name is sent to `VISION_BASE_URL`, with `VISION_API_KEY`. `VISION_BASE_URL`
+defaults to `EXECUTOR_BASE_URL`, the router's endpoint, which is called with `EXECUTOR_API_KEY`.
 
 For an authenticated Chat Completions endpoint, set `EXECUTOR_BASE_URL` to the URL ending in `/v1`, `EXECUTOR_MODEL` to the model ID, and `EXECUTOR_API_KEY` to the token without the `Bearer` prefix. The router accepts OpenAI `tool_calls`. The screenshot executor uses action lines by default. Set `EXECUTOR_STYLE=tools` for streamed function calls. The key is optional and only applies to Chat Completions requests.
 

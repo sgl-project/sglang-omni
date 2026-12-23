@@ -120,6 +120,7 @@ Meeting detection	M	TestMacHelperMicWatch	none
 Meeting detection	M	TestMacE2EMeetingDetect	none
 Meeting detection	manual	docs/manual-test.md	A real meeting app joining a call is checked by hand only
 Meeting permissions	manual	docs/manual-test.md	System permission state can only be checked on a Mac
+Meeting system audio	M	TestMacHelperIdleSystemLevels	Run by hand on macOS 15 and 26: Mac CI runs macOS 26, where the tap is another. Hearing another app is checked in docs/manual-test.md
 Meeting recordings line up	L	TestArchivePlacesFramesByCaptureTime	The devices' latencies and the speakers-to-microphone lag are measured by hand on a Mac
 Kept meeting recordings become M4A	L	TestFinalizeCompressesKeptRecording	The real afconvert and ExtAudioFile run only in TestAACRoundTrip on a Mac (internal/macx), and playback of an .m4a is checked by hand
 History	L	TestHistoryTabs	No real-app check that each session leaves one entry
@@ -153,6 +154,8 @@ Command-line transcription	L	TestTranscribeCLIWritesSRTAndText	none
 Command-line transcription	L	TestTranscribeCLIFailures	none
 Command-line dictionary import	L	TestDictionaryCLIImports	none
 Command-line dictionary import	L	TestDictionaryCLIFailures	none
+Command-line personal dictionary: read and replace without a restart	L	TestCommandReplacesThePersonalDictionary	none
+Command-line personal dictionary: an unsaved edit in the app is kept	L	TestCommandLeavesAnUnsavedEditAlone	none
 In-app update	L	TestAppUpdated	The upgrade from 1.x has no automatic run
 In-app update	M	scripts/mac-update-e2e.sh	none
 First use: opening, setup guide, import from 1.x	L	TestOnboardingDemoActionControls	none
@@ -261,3 +264,7 @@ Reconnected folder changes and one-way sync	L	TestReceiveOnlyFollowsAcceptedSour
 Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotkeys depend on the OS
 Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host
 Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
+Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSpokenRequest	The real desktop and a real model are not checked
+Context for one meeting, written before or after it	L	TestMeetingSendsOwnContext	none
+Context for one meeting, written before or after it	L	TestNextMeetingContextMovesIntoTheMeeting	none
+Context for one meeting, written before or after it	L	TestMeetingContextFields	none

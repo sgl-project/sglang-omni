@@ -138,7 +138,7 @@ func startProcess(ctx context.Context, cfg Config, handle func(incoming), ended 
 	cmd := exec.Command(cfg.Command[0], args...)
 	cmd.Dir = cfg.Dir
 	cmd.Env = append(environ(cfg), startedBy+dir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // keep task services separate from the user’s processes
+	cmd.SysProcAttr = newSession() // keep task services separate from the user’s processes
 	stdin, err1 := cmd.StdinPipe()
 	stdout, err2 := cmd.StdoutPipe()
 	stderr, err3 := cmd.StderrPipe()
@@ -298,7 +298,7 @@ func (p *process) stderr() string {
 	return strings.Join(p.tail, "\n")
 }
 
-func (p *process) kill(sig syscall.Signal) { _ = syscall.Kill(-p.cmd.Process.Pid, sig) }
+func (p *process) kill(sig syscall.Signal) { _ = signalGroup(p.cmd.Process.Pid, sig) }
 
 // close ends it. It saves the conversation when it is let to end by
 // itself: killed right after an answer, it had lost that answer.

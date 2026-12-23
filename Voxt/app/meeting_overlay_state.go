@@ -134,6 +134,7 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if paused {
 		state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "copy", Label: translator.T("Copy transcript")})
 	}
+	state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "dictionary", Label: translator.T("Dictionary…")})
 	state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "cancel", Label: translator.T("Cancel meeting"), Danger: true})
 	return state
 }

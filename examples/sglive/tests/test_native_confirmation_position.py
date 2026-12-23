@@ -1,0 +1,240 @@
+"""Drive the native refresh loop without displaying windows or sending input."""
+
+from __future__ import annotations
+
+import math
+import queue
+import sys
+from collections.abc import Callable
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from gateway.bar import Bar
+
+if sys.platform == "darwin":
+    import AppKit
+    from gateway import bar_macos
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit layout")
+
+
+class NativeAppKit(SimpleNamespace):
+    def __getattr__(self, name: str) -> object:
+        return getattr(AppKit, name)
+
+
+class NativePanelSession:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        screen_frame: tuple[float, float, float, float],
+        backing_scale: int,
+    ) -> None:
+        self.frame = AppKit.NSMakeRect(0, 0, 1, 1)
+        self.screen_frame = screen_frame
+        self.backing_scale = backing_scale
+        self.now = 0.0
+        self.views = queue.Queue()
+        self.bar = Bar(chinese=True)
+        self.panel = Mock(editing=False)
+        self.panel.frame.side_effect = lambda: self.frame
+        self.panel.isVisible.return_value = False
+        self.content = AppKit.NSView.alloc().initWithFrame_(self.frame)
+        self.panel.contentView.return_value = self.content
+        self.screen = Mock()
+        self.screen.visibleFrame.side_effect = lambda: AppKit.NSMakeRect(
+            *self.screen_frame
+        )
+        self.screen.deviceDescription.return_value = {"NSScreenNumber": 1}
+        self.panel.screen.return_value = self.screen
+        self.panel.setFrame_display_.side_effect = self.place
+        self.panel.setFrameOrigin_.side_effect = lambda origin: self.place(
+            (origin, (self.frame.size.width, self.frame.size.height)), True
+        )
+        self.panel.setDelegate_.side_effect = self.set_controls
+        self.factory = Mock()
+        self.factory.alloc.return_value.initWithContentRect_styleMask_backing_defer_.side_effect = (
+            self.initialize
+        )
+        self.application = Mock()
+        self.timer = Mock()
+        self.timer.scheduledTimerWithTimeInterval_repeats_block_.side_effect = (
+            self.set_refresh
+        )
+        replacements = {
+            "NSApplication": Mock(
+                sharedApplication=Mock(return_value=self.application)
+            ),
+            "NSTimer": self.timer,
+        }
+        appkit = NativeAppKit(**replacements)
+        monkeypatch.setattr(bar_macos, "AppKit", appkit)
+        monkeypatch.setattr(bar_macos, "FloatingPanel", self.factory)
+        monkeypatch.setattr(bar_macos, "screen_in_use", lambda: self.screen)
+        monkeypatch.setattr(bar_macos, "start_reading", lambda **kwargs: self.views)
+        monkeypatch.setattr(
+            bar_macos, "time", SimpleNamespace(monotonic=lambda: self.now)
+        )
+        monkeypatch.setattr(bar_macos, "send_message", Mock())
+        monkeypatch.setattr(sys, "argv", ["bar_macos", "--controls"])
+
+    def initialize(self, frame: tuple, *arguments: object) -> Mock:
+        self.place(frame, False)
+        return self.panel
+
+    def place(self, frame: tuple, display: bool) -> None:
+        origin, size = frame
+        scale = self.backing_scale
+        self.frame = AppKit.NSMakeRect(
+            math.floor(origin[0] * scale) / scale,
+            math.floor(origin[1] * scale) / scale,
+            size[0],
+            size[1],
+        )
+        self.content.setFrameSize_(size)
+
+    def set_controls(self, controls: bar_macos.BarControls) -> None:
+        self.controls = controls
+
+    def set_refresh(
+        self, interval: float, repeats: bool, refresh: Callable[[object], None]
+    ) -> None:
+        self.refresh = refresh
+
+    def event(self, event: dict[str, object]) -> None:
+        self.views.put(self.bar.apply(event))
+        self.tick()
+
+    def tick(self) -> None:
+        self.now += bar_macos.SCREEN_POLL_SECONDS + 0.01
+        self.refresh(None)
+
+    def move(self, origin: tuple[float, float]) -> None:
+        self.frame = AppKit.NSMakeRect(
+            origin[0], origin[1], self.frame.size.width, self.frame.size.height
+        )
+
+    def origin(self) -> tuple[float, float]:
+        return self.frame.origin.x, self.frame.origin.y
+
+    def run(self, scenario: Callable[[], None]) -> None:
+        self.application.run.side_effect = scenario
+        bar_macos.main()
+
+
+def test_ordinary_refresh_does_not_pull_a_dragged_capsule_back_onscreen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mic and status updates previously moved a deliberately offscreen capsule."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.move((-60, 200))
+        for event in (
+            {"type": "mic_state", "active": True},
+            {"type": "speech_started"},
+            {"type": "user_text", "text": "继续"},
+            {"type": "speech_stopped"},
+        ):
+            session.event(event)
+            assert session.origin() == (-60, 200)
+
+    session.run(scenario)
+
+
+@pytest.mark.parametrize("backing_scale", [1, 2])
+def test_native_frame_rounding_does_not_drift_confirmation_anchor(
+    monkeypatch: pytest.MonkeyPatch, backing_scale: int
+) -> None:
+    """Rounded programmatic frames must not look like a new user drag on refresh."""
+    session = NativePanelSession(
+        monkeypatch, (-1920.25, -180.5, 1920, 1080), backing_scale
+    )
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.move((-1644.0 if backing_scale == 1 else -1644.5, 848.0))
+        session.tick()
+        original = session.origin()
+        for cycle in range(3):
+            session.event(
+                {
+                    "type": "confirm_request",
+                    "action": {"action": "click", "target": "发送报告"},
+                }
+            )
+            session.tick()
+            session.event({"type": "speech_started"})
+            session.controls.begin_editing()
+            session.tick()
+            session.controls.cancel_editing()
+            session.event({"type": "speech_stopped"})
+            # Equal-height replacement text still has to reach the actual card.
+            session.event(
+                {
+                    "type": "confirm_request",
+                    "action": {"action": "click", "target": "取消报告"},
+                }
+            )
+            card = session.content.subviews()[0]
+            scroll = next(
+                part
+                for part in card.subviews()
+                if isinstance(part, AppKit.NSScrollView)
+            )
+            assert scroll.documentView().string() == "点击 取消报告"
+            session.event(
+                {
+                    "type": "declined",
+                    "action": {"action": "click", "target": "取消报告"},
+                }
+            )
+            session.tick()
+            assert session.origin() == original, cycle
+            assert session.frame.size.width == 227
+        # A real subsequent drag still becomes the position restored after a card.
+        session.move((original[0] + 12, original[1] - 8))
+        session.tick()
+        dragged = session.origin()
+        session.event(
+            {
+                "type": "confirm_request",
+                "action": {"action": "click", "target": "发送报告"},
+            }
+        )
+        session.event({"type": "stopped", "reason": "key"})
+        assert session.origin() == dragged
+
+    session.run(scenario)
+
+
+def test_same_display_visible_frame_change_repositions_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cached card layout must still fit after its display's usable bounds change."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.move((1150, 800))
+        session.tick()
+        session.event(
+            {
+                "type": "confirm_request",
+                "action": {"action": "click", "target": "发送报告"},
+            }
+        )
+        previous_origin = session.origin()
+        previous_size = session.frame.size
+        session.screen_frame = (0, 0, 1024, 480)
+        session.tick()
+        # The screen ID and text height stay the same; only the usable bounds changed.
+        assert session.screen.deviceDescription()["NSScreenNumber"] == 1
+        assert session.frame.size == previous_size
+        assert session.origin() != previous_origin
+        assert 0 <= session.frame.origin.x <= 1024 - session.frame.size.width
+        assert 0 <= session.frame.origin.y <= 480 - session.frame.size.height
+
+    session.run(scenario)

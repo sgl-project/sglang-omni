@@ -26,12 +26,17 @@ type meetingsActions interface {
 	askMeetingFollowUp(id, question string)
 	openMeetingLanguageModels()
 	openMeetingSpeechModels()
+	openMeetingDictionary()
 	copyMeetingTranscript(id string)
 	copyMeetingSummary(id string)
 	saveMeetingExport(id string, format meetingExportFormat)
 	toggleMeetingPlayback(id string)
 	seekMeetingPlayback(id string, startMS int64)
 	renameMeetingSpeakers(id string, names map[string]string)
+	// autosaveNextMeetingContext and autosaveMeetingContext follow the two
+	// context fields: the next meeting's (settings) and the meeting id's.
+	autosaveNextMeetingContext(changed, focused bool)
+	autosaveMeetingContext(id string, changed, focused bool)
 }
 
 type meetingOverlayActions interface {
@@ -42,6 +47,7 @@ type meetingOverlayActions interface {
 	meetingSetModeID(id string)
 	meetingSetTargetID(languageCode string)
 	copyLiveMeetingTranscript()
+	openMeetingDictionary()
 	toggleMeetingMenu(menu meetingMenu)
 	// hoverMeetingCaptions: the pointer entered or left the caption band
 	// (meetingOverlayLocalUI.captionHover).
@@ -76,7 +82,8 @@ func (o meetingOverlayAfterFrame) meetingSetTargetID(code string) {
 func (o meetingOverlayAfterFrame) copyLiveMeetingTranscript() {
 	o.a.post(o.a.copyLiveMeetingTranscript)
 }
-func (o meetingOverlayAfterFrame) hoverMeetingCaptions() { o.a.post(o.a.hoverMeetingCaptions) }
+func (o meetingOverlayAfterFrame) openMeetingDictionary() { o.a.post(o.a.openMeetingDictionary) }
+func (o meetingOverlayAfterFrame) hoverMeetingCaptions()  { o.a.post(o.a.hoverMeetingCaptions) }
 func (o meetingOverlayAfterFrame) toggleMeetingMenu(menu meetingMenu) {
 	o.a.post(func() { o.a.toggleMeetingMenu(menu) })
 }

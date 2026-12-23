@@ -113,6 +113,16 @@ func (m *Manager) dropTracksLocked(sources []Source) {
 	}
 }
 
+// pauseTracksLocked drops the tracks for a pause and reports whether the
+// meeting still records: it lets go of mu while they stop, and an End that
+// comes meanwhile owns the meeting (Finish).
+func (m *Manager) pauseTracksLocked(id string) bool {
+	// Dropped, not only stopped: a track whose stop timed out must not write
+	// its audio from before the pause into the period Resume starts.
+	m.dropTracksLocked(m.openSourcesLocked())
+	return m.id == id && m.state == StateRecording
+}
+
 // sourcesToAdd are the sources of new that old lacks.
 func sourcesToAdd(old, new []Source) []Source {
 	have := map[Source]bool{}

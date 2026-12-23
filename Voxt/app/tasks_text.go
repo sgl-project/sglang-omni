@@ -99,6 +99,8 @@ func taskStepText(translator *i18n.Translator, step harness.Step, dir, home stri
 	case step.Tool == "job_list":
 		return translator.T("Looks at the running commands")
 	case !named:
+	case step.Tool == screenTool:
+		return detail
 	case step.Tool == "bash":
 		return translator.T("Runs %s", detail)
 	case step.Tool == "read" || step.Tool == "read_image":

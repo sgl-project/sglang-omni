@@ -116,7 +116,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_MEETING_CASE` | Prepared real-app scenario for `TestMacE2EMeetingDetectLive`: `zoom-test`, `zoom-meeting`, `chrome-other`, `chrome-meet`; run by hand before shipping meeting detection, as in [manual-test.md](manual-test.md), 15.3a. | Unset: the live scenario skips |
 | `VOXTNEW_MAC_E2E` | `1` runs the headless end-to-end tests on a real Mac. | Unset: the tests skip |
 | `VOXTNEW_MAC_MIC_CAPTURE` | `1` lets the Mac end-to-end test record from the real microphone. | Unset: the test skips |
-| `VOXTNEW_MAC_SYSTEM_IDLE` | `1` lets the Mac end-to-end test capture real system audio while the output is idle. Run by hand on a Mac with nothing playing, before a release or when the meeting waveform or silence reminder changes; the built helper needs system audio permission. | Unset: the test skips |
+| `VOXTNEW_MAC_SYSTEM_IDLE` | `1` lets the Mac end-to-end test capture real system audio while the output is idle. Run by hand on a Mac with nothing playing, before a release or when the system audio tap (on macOS 15 too: Mac CI runs macOS 26), the meeting waveform or silence reminder changes; the built helper needs system audio permission. | Unset: the test skips |
 | `VOXTNEW_MAIN_SHA` | Source revision written to latency JSON objects, for binaries built without VCS stamps. | Unset: read `vcs.revision` from the binary, or `unknown` |
 | `VOXTNEW_MAC_OUTPUT` | UID of an output device that the output device test can switch to. | Unset: the test skips |
 | `VOXTNEW_MAC_OUTPUT_DEFAULT` | `1` lets the output device test change the default output device. | Unset: not allowed |
@@ -134,6 +134,8 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_REAL_CUSTOM` | Custom language model for `TestRealServices`, as `<address>\|<model>`. | Unset: the custom case skips |
 | `VOXTNEW_REAL_SERVICES` | `1` runs `TestRealServices` against the remote services whose keys are in the login Keychain (macOS). | Unset: the test skips |
 | `VOXTNEW_RUNTIME_DIR` | Directory with the runtimes that `scripts/mac-regress.sh` uses. | `~/voxtnew-runtime` |
+| `VOXTNEW_SGLIVE` | Address of an SGLive gateway on this Mac, as `ws://127.0.0.1:8900/ws`. Tasks then go to it instead of DeepSeek Harness (`docs/sglive.md`). The user sets it to try the experiment, and for `go test` to run the SGLive tests against a real gateway. | Unset: DeepSeek Harness |
+| `VOXTNEW_SGLIVE_SPEAK` | `1` makes macOS read the answers of SGLive tasks aloud (`docs/sglive.md`). The user sets it together with `VOXTNEW_SGLIVE`. | Unset: silent |
 | `VOXTNEW_SHOTS` | Directory where the Transcribe page layout test writes its PNGs. | Unset: no pictures |
 | `VOXTNEW_SHOTS_DRY` | `1` makes `scripts/mac-logs-shots.sh` only open the window, without moving the pointer. | Unset: the full run |
 | `VOXTNEW_SHOTS_IDLE` | Seconds without user input before `scripts/mac-logs-shots.sh` moves the pointer. | `300` |

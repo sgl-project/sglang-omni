@@ -28,6 +28,7 @@ from sglang_omni.models.zonos3.hf_config import (
 from sglang_omni.models.zonos3.prompt import Zonos3SpeechPreprocessor
 from sglang_omni.models.zonos3.request_builders import Zonos3RequestData
 from sglang_omni.models.zonos3.streaming_vocoder import Zonos3StreamingVocoderScheduler
+from sglang_omni.models.zonos3.wave_encoder import load_wave_encoder
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -46,7 +47,7 @@ def create_preprocessing_executor(
     silence_prefill_frames: int,
     max_concurrency: int,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
-    """Requests to prompt rows; reference and input audio is encoded with the codec on the GPU."""
+    """Build the prompt preprocessor with the encoders required by the checkpoint."""
     snapshot_directory = serving_checkpoint(model_path)
     model_directory = language_model_directory(snapshot_directory)
     params = load_params(model_directory)
@@ -55,14 +56,22 @@ def create_preprocessing_executor(
     assert isinstance(model_params, dict)
     tokenizer_spec = model_params["text_tokenizer_spec"]
     assert isinstance(tokenizer_spec, dict)
+    encoder_device = resolve_concrete_device(device, gpu_id)
     reference_encoder = Zonos3CodecEncoder.from_model_directory(
-        snapshot_directory, resolve_concrete_device(device, gpu_id)
+        snapshot_directory, encoder_device
     )
     if reference_encoder.input_conv.weight.is_cuda:
         reference_encoder.capture_encode_graphs()
     else:
         pass
     if config.chat_format is not None:
+        wave_encoder = (
+            load_wave_encoder(
+                os.path.join(model_directory, config.wave_encoder_file), encoder_device
+            )
+            if config.wave_encoder_file
+            else None
+        )
         return SimpleScheduler(
             Zonos3ChatPreprocessor(
                 vocabulary=chat_vocabulary(model_directory),
@@ -71,6 +80,7 @@ def create_preprocessing_executor(
                 max_new_tokens=max_new_tokens,
                 max_reference_seconds=max_reference_seconds,
                 max_input_seconds=max_input_seconds,
+                wave_encoder=wave_encoder,
             ),
             max_concurrency=max_concurrency,
         )

@@ -42,6 +42,7 @@ func (a *app) openMeetingDetail(id string) {
 	if id == "" {
 		return
 	}
+	a.flushMeetingContext()
 	a.stopMeetingPlayback()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.mv.detail = &meetingDetail{id: id, loading: true, audioProbe: 1}
@@ -288,6 +289,15 @@ func (a *app) regenerateMeetingSummary(id string) {
 
 func (a *app) openMeetingSpeechModels() {
 	a.navigate(modelsPath)
+}
+
+// openMeetingDictionary opens the Dictionary page from the meeting card's
+// More menu (the main window may be hidden) or from a meeting's page.
+func (a *app) openMeetingDictionary() {
+	a.meetOvUI.menu = meetingMenuNone
+	a.syncMeetingOverlay()
+	a.showMainWindow()
+	a.navigate("/dictionary")
 }
 
 func (a *app) openMeetingLanguageModels() {

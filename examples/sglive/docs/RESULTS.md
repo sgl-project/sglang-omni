@@ -209,7 +209,7 @@ confirmation check reads the control's own name. Needs `comtypes`.
 | window | controls read | read time |
 |---|---|---|
 | Notepad (Windows 11) | 22 | 40 to 72 ms |
-| WeChat | 0 (custom drawn, nothing exposed) | 11 to 29 ms |
+| a custom drawn chat app | 0 (nothing exposed) | 11 to 29 ms |
 
 Real desktop, Notepad, text requests: "点一下加粗按钮", "再点一下斜体按钮" and "点一下新建标签页的加号" each clicked the
 control of that name ("Bold (Ctrl+B)", "Italic (Ctrl+I)", "Add New Tab") in 1.5 to 1.7 s. The last one was clicked
@@ -231,10 +231,10 @@ board was checked afterwards (score 452, a 64 tile).
 Three things went wrong or differently from the plan:
 * A rule added against repeated clicks ("never repeat a previous action") made the model declare 2048 done after about
   4 s. The rule now excludes game keys; the numbers above are from the rerun.
-* Chrome was already running, so "打开浏览器" raised its existing window, which moved the session from the new virtual
-  desktop back to the old one, onto a second monitor. The executor's screenshot covers the primary monitor only, so
-  the model played 2048 without seeing the board.
-* Chrome showed its profile picker and the model clicked the user's own profile.
+* Chrome was already running, so "打开浏览器" raised its existing window outside the new virtual desktop, off the
+  primary monitor. The executor's screenshot covers the primary monitor only, so the model played 2048 without
+  seeing the board.
+* Chrome showed its profile picker and the model picked a profile without asking.
 
 ## Slay the Spire 2 with a Claude screenshot executor (2026-12-16)
 

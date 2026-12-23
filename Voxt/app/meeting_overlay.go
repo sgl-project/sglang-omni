@@ -442,6 +442,8 @@ func meetingOverlayMenu(c *ui.Context, state meetingOverlayViewState, actions me
 			switch option.ID {
 			case "copy":
 				actions.copyLiveMeetingTranscript()
+			case "dictionary":
+				actions.openMeetingDictionary()
 			case "cancel":
 				actions.requestMeetingDiscard()
 			}

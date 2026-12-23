@@ -109,6 +109,12 @@
     ],
     "more_items": [
       {
+        "id": "dictionary",
+        "label": "词典…",
+        "selected": false,
+        "danger": false
+      },
+      {
         "id": "cancel",
         "label": "取消会议",
         "selected": false,

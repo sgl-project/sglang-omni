@@ -1005,6 +1005,30 @@ struct NegatedChangeTests {
         }
     }
 
+    /// A 4B whose load ran out of storage does not load again, whatever the time, until 2 GB more are free.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func a4BThatRanOutOfStorageWaitsForSpace() async throws {
+        let staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        let fm = FileManager.default, broken = scratchDirectory()
+        defer { try? fm.removeItem(at: broken); LocalEngines.freeStorage = { nil } }
+        try fm.createDirectory(at: broken, withIntermediateDirectories: true)
+        for p in [LocalInstall.asr, LocalInstall.cleanFolder] {
+            try fm.createSymbolicLink(at: broken.appendingPathComponent(p), withDestinationURL: staged.appendingPathComponent(p).resolvingSymlinksInPath())
+        }
+        try Data("not a gguf".utf8).write(to: broken.appendingPathComponent("q4b.gguf"))
+        let cache = LocalInstall.Cache(), t = Date(timeIntervalSince1970: 1_700_000_000)
+        func load(free: Int64, at: Date) async throws -> PackageProblem {
+            LocalEngines.freeStorage = { free }
+            cache.now = { at }
+            _ = try cache.models(folder: broken, cleanup: true)
+            for _ in 0..<2400 where LocalEngines.readiness.cleanup == .loading || cache.loadInFlight { try await Task.sleep(nanoseconds: 50_000_000) }
+            return PackageProblem(LocalEngines.readiness.cleanup.reason ?? "")
+        }
+        #expect(try await load(free: 300 << 20, at: t) == .noSpace)
+        #expect(try await load(free: 1536 << 20, at: t + 3600) == .noSpace, "not loaded: not 2 GB more")
+        #expect(try await load(free: (300 << 20) + (2 << 30), at: t + 3600) == .loadFailed, "2 GB more: loaded")
+    }
+
     /// P0 LOAD on real models: after a memory release (and its backoff) the next load brings the 4B back warm while
     /// readiness says it is restoring. Prints each release-to-ready time and their median.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))

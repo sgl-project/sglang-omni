@@ -2171,7 +2171,10 @@ def test_omni_scheduler_abort_marks_running_request_for_finish(monkeypatch) -> N
     assert model_path_ends == [("req-run", "aborted")]
 
 
-def test_omni_scheduler_abort_cleans_queued_request_immediately(monkeypatch) -> None:
+@pytest.mark.parametrize("on_scheduler_thread", [False, True])
+def test_omni_scheduler_abort_cleans_queued_request_immediately(
+    monkeypatch: pytest.MonkeyPatch, on_scheduler_thread: bool
+) -> None:
     """Queued aborts have no KV allocation, so callback cleanup can run now."""
     cleaned: list[str] = []
     model_path_ends: list[tuple[str, str]] = []
@@ -2204,11 +2207,15 @@ def test_omni_scheduler_abort_cleans_queued_request_immediately(monkeypatch) -> 
     scheduler.cur_batch = None
     scheduler.last_batch = None
     init_sync_request_build_state(scheduler)
+    scheduler.scheduler_thread_id = (
+        threading.get_ident() if on_scheduler_thread else None
+    )
 
     scheduler.abort("req-wait")
 
     assert list(scheduler.waiting_queue) == []
     assert cleaned == ["req-wait"]
+    assert scheduler.inbox.empty()
     assert req.omni_data is None
     assert request_data.req is req
 
@@ -4973,6 +4980,22 @@ def install_tp_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(omni_scheduler_module, "broadcast_pyobj", broadcast_pyobj)
 
 
+def abort_from_stage_thread(scheduler: OmniScheduler, request_id: str) -> None:
+    thread_errors: list[BaseException] = []
+
+    def abort_request() -> None:
+        try:
+            scheduler.abort(request_id)
+        except BaseException as exc:
+            thread_errors.append(exc)
+
+    thread = threading.Thread(target=abort_request)
+    thread.start()
+    thread.join(timeout=1)
+    assert not thread.is_alive()
+    assert thread_errors == []
+
+
 @pytest.mark.parametrize("tp_size", [1, 2])
 @pytest.mark.parametrize(
     "timeout_env,placement",
@@ -5007,7 +5030,7 @@ def test_request_timeout_fails_only_the_expired_request(
 
 
 @pytest.mark.parametrize(
-    "tp_size,has_session_bridge", [(2, False), (2, True), (1, True)]
+    "tp_size,has_session_bridge", [(2, False), (2, True), (1, True), (1, False)]
 )
 @pytest.mark.parametrize("placement", ["waiting", "running"])
 def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(
@@ -5028,27 +5051,14 @@ def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(
         else:
             pass
 
-    def abort_from_stage_thread(scheduler: OmniScheduler) -> None:
-        thread_errors: list[BaseException] = []
-
-        def abort_request() -> None:
-            try:
-                scheduler.abort("req-expired")
-            except BaseException as exc:
-                thread_errors.append(exc)
-
-        thread = threading.Thread(target=abort_request)
-        thread.start()
-        thread.join(timeout=1)
-        assert not thread.is_alive()
-        assert thread_errors == []
-
     for follower in ranks[1:]:
-        abort_from_stage_thread(follower)
+        abort_from_stage_thread(follower, "req-expired")
         assert schedulable_request_ids(follower) == ["req-expired", "req-fresh"]
         assert follower.inbox.empty()
-    abort_from_stage_thread(ranks[0])
+    abort_from_stage_thread(ranks[0], "req-expired")
     assert schedulable_request_ids(ranks[0]) == ["req-expired", "req-fresh"]
+    for scheduler in ranks:
+        assert scheduler.aborted_request_ids == set()
     for scheduler in ranks:
         assert scheduler.recv_requests() == []
     assert [schedulable_request_ids(scheduler) for scheduler in ranks] == [
@@ -5057,13 +5067,15 @@ def test_off_thread_abort_lands_on_every_tp_rank_in_one_pass(
     assert all(scheduler.inbox.empty() for scheduler in ranks)
 
 
-@pytest.mark.parametrize("tp_size", [1, 2])
-def test_stage_abort_before_alignment_reservation(monkeypatch, tp_size: int) -> None:
+@pytest.mark.parametrize("tp_size,enable_overlap", [(1, False), (1, True), (2, False)])
+def test_stage_abort_before_alignment_reservation(
+    monkeypatch: pytest.MonkeyPatch, tp_size: int, enable_overlap: bool
+) -> None:
     install_tp_broadcast(monkeypatch)
     ranks = [tp_rank_scheduler(rank, tp_size, "running") for rank in range(tp_size)]
     for scheduler in ranks:
         scheduler.scheduler_thread_id = threading.get_ident()
-        scheduler.enable_overlap = tp_size == 1
+        scheduler.enable_overlap = enable_overlap
     entry = ranks[0]
     entry.max_running_requests = 2
     entry.running = True
@@ -5080,6 +5092,9 @@ def test_stage_abort_before_alignment_reservation(monkeypatch, tp_size: int) -> 
     stage.join(timeout=2)
     assert not stage.is_alive()
     assert not entry.aborted_request_ids
+    assert entry.queued_result_aborts == {"req-expired"}
+    assert entry.inbox.qsize() == 1
+    assert all(scheduler.inbox.empty() for scheduler in ranks[1:])
     assert not entry.reserve_request_result("req-expired", 8)
     assert traces == [("req-expired", "aborted")]
     assert not entry.pending_results
@@ -5091,6 +5106,7 @@ def test_stage_abort_before_alignment_reservation(monkeypatch, tp_size: int) -> 
         assert scheduler.recv_requests() == []
         assert schedulable_request_ids(scheduler) == ["req-fresh"]
     assert not entry.queued_result_aborts
+    assert all(scheduler.inbox.empty() for scheduler in ranks)
     assert traces == [("req-expired", "aborted")]
 
 
@@ -5118,6 +5134,63 @@ def test_repeated_stage_abort_during_inbox_drain(monkeypatch) -> None:
     assert attempts == ["req-expired", "req-expired"]
     assert entry.inbox.empty()
     assert not entry.queued_result_aborts
+
+
+@pytest.mark.parametrize("abort_after_move", [False, True])
+def test_off_thread_abort_during_batch_selection(abort_after_move: bool) -> None:
+    """An abort during batch formation leaves selected request data intact."""
+    scheduler = tp_rank_scheduler(0, 1, "waiting")
+    scheduler.scheduler_thread_id = threading.get_ident()
+    selected = list(scheduler.waiting_queue)
+    request_data = [SimpleNamespace(request_id=request.rid) for request in selected]
+    for request, data in zip(selected, request_data):
+        request.omni_data = data
+
+    selected_owner = IndexedReqList(ListKind.PREFILL_LAUNCHED)
+    if abort_after_move:
+        move(selected, selected_owner)
+    else:
+        pass
+    abort_from_stage_thread(scheduler, "req-expired")
+    if not abort_after_move:
+        move(selected, selected_owner)
+    else:
+        pass
+
+    batch = SimpleNamespace(reqs=list(selected_owner))
+    scheduler.cur_batch = batch
+    sched_output = scheduler.build_sched_output(batch)
+    assert [request.request_id for request in sched_output.requests] == [
+        "req-expired",
+        "req-fresh",
+    ]
+    assert all(
+        request.data is data
+        for request, data in zip(sched_output.requests, request_data)
+    )
+
+    assert scheduler.recv_requests() == []
+    assert isinstance(selected[0].to_finish, omni_scheduler_module.FINISH_ABORT)
+    assert selected[1].to_finish is None
+    assert selected[1].finished_reason is None
+    assert selected[1].omni_data is request_data[1]
+    assert scheduler.inbox.empty()
+
+
+def test_overlap_abort_before_scheduler_start_is_queued() -> None:
+    """Overlap aborts wait for the scheduler even before its thread starts."""
+    scheduler = tp_rank_scheduler(0, 1, "waiting")
+    scheduler.enable_overlap = True
+    scheduler.scheduler_thread_id = None
+
+    scheduler.abort("req-expired")
+
+    assert schedulable_request_ids(scheduler) == ["req-expired", "req-fresh"]
+    assert scheduler.inbox.qsize() == 1
+    scheduler.scheduler_thread_id = threading.get_ident()
+    assert scheduler.recv_requests() == []
+    assert schedulable_request_ids(scheduler) == ["req-fresh"]
+    assert scheduler.inbox.empty()
 
 
 @pytest.mark.parametrize("late_follower", [False, True])

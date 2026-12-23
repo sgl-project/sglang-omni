@@ -56,7 +56,9 @@ async def play(url: str) -> bool:
                 if event["type"] == "task":
                     route = event["route"]
                 elif event["type"] == "confirm_request":
-                    await socket.send(json.dumps({"type": "confirm", "ok": True}))
+                    await socket.send(
+                        json.dumps({"type": "confirm", "id": event["id"], "ok": True})
+                    )
                 elif event["type"] == "action":
                     actions.append(event["action"])
                     if route not in (None, "look"):

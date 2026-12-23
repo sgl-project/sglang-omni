@@ -41,4 +41,7 @@ type Meeting struct {
 	// PowerSavingModel is the catalogue id of the Core ML model to use;
 	// "" = the recommended one.
 	PowerSavingModel string `json:"powerSavingModel,omitempty"`
+	// NextContext is what the user wrote for the next meeting (topic,
+	// names, terms): the meeting that starts takes it and it is cleared.
+	NextContext string `json:"nextContext,omitempty"`
 }

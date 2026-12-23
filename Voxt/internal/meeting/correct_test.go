@@ -105,6 +105,21 @@ func TestCorrectTranscript(t *testing.T) {
 			t.Fatalf("system prompt lacks %q:\n%s", want, sys)
 		}
 	}
+	// A meeting without a context of its own asks as before; one written
+	// after the meeting follows the speech context in the next correction.
+	if want, _ := correctSystem(m.cfg.Context(ctx), "", ""); sys != want {
+		t.Fatalf("system prompt without a meeting context changed:\n%s\nwant:\n%s", sys, want)
+	}
+	if err := repo.SetMeetingContext(ctx, "m", "Roadmap review with Priya"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CorrectTranscript(ctx, "m"); err != nil {
+		t.Fatal(err)
+	}
+	edited := chat.reqs[len(chat.reqs)-1].Messages[0].Content
+	if want := strings.Replace(sys, "A Voxt product meeting", "A Voxt product meeting\n\nRoadmap review with Priya", 1); edited != want {
+		t.Fatalf("system prompt after the meeting's context was written:\n%s\nwant:\n%s", edited, want)
+	}
 }
 
 func TestCorrectSystemBlankStyleUsesDefault(t *testing.T) {
