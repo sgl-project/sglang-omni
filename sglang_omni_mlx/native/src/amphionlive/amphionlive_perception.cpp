@@ -657,6 +657,18 @@ BlockSpeechActivity PerceptionEngine::EvaluateVad(PerceptionSessionState &state,
           max_prob >= kSpeechProbThreshold && rms >= kTalkingOverRmsThreshold};
 }
 
+bool PerceptionEngine::WillSubBlockTriggerEncoder(
+    const PerceptionSessionState &state, int sample_count) const {
+  const bool is_first = (state.mel_used_frames == 0);
+  const int end_mel = state.mel_used_frames +
+                      (is_first ? first_mel_frames_ : subsequent_mel_frames_);
+  const int req_samples = RequiredChunkSamples(end_mel);
+  const int total_samples = state.audio_base_samples +
+                            static_cast<int>(state.audio_buffer.size()) +
+                            std::max(0, sample_count);
+  return total_samples >= req_samples;
+}
+
 std::pair<double, double>
 PerceptionEngine::FeedAudioSubBlock(PerceptionSessionState &state,
                                     const float *samples,

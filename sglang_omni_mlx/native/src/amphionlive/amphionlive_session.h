@@ -137,6 +137,7 @@ public:
   // Call FeedAudioSubBlock() as small PCM chunks arrive (triggers Nemotron 60ms
   // early during idle GPU slack), then call StepBufferedBlock() at the 80 ms
   // boundary with the accumulated 1280-sample block for VAD & Thinker!
+  bool WillSubBlockTriggerEncoder(int sample_count) const;
   void FeedAudioSubBlock(const float *samples, int sample_count);
   FrameResult StepBufferedBlock(const float *block_samples,
                                 int block_sample_count, bool eos = false);

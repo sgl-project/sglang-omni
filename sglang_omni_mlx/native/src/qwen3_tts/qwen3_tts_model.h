@@ -54,8 +54,24 @@ struct SpeechPrompt {
   bool text_up_front = true;
 };
 
+struct StreamingTextToken {
+  enum class Kind { kToken, kEndOfText, kCancelled };
+  Kind kind = Kind::kEndOfText;
+  int token_id = 0;
+};
+
 class Qwen3TtsModel {
 public:
+  // Pre-filled static (speaker, language, role) prefix state shared across
+  // streaming replies so Frame 0 runs as a single T=1 decode step.
+  struct StreamingPrefix {
+    std::vector<omni_common::KVCache> caches;
+    mlx::core::array tts_eos = mlx::core::zeros({1});
+    mlx::core::array tts_pad = mlx::core::zeros({1});
+    mlx::core::array codec_bos = mlx::core::zeros({1});
+    mlx::core::array control_codes = mlx::core::zeros({1}, mlx::core::bool_);
+  };
+
   explicit Qwen3TtsModel(const std::filesystem::path &model_directory);
 
   const SpeechDecoder &speech_decoder() const { return speech_decoder_; }
@@ -68,6 +84,14 @@ public:
   const std::map<std::string, int> &language_ids() const {
     return language_ids_;
   }
+
+  // Encodes an incremental text delta into Qwen3-TTS text token ids.
+  std::vector<int> EncodeTextDelta(const std::string &delta) const;
+  // Builds a prompt with only role/speaker/language metadata for incremental
+  // text streaming.
+  SpeechPrompt BuildStreamingPrompt(const std::string &speaker,
+                                    const std::string &language,
+                                    const std::string &instructions) const;
 
   // The prompt for text in a preset speaker's voice; speaker and language are
   // case-insensitive, and empty instructions add none. Throws
@@ -93,6 +117,21 @@ public:
            const std::function<void(const mlx::core::array &)> &on_frame,
            const std::function<void(const std::function<void()> &)>
                &gpu_step_wrapper = nullptr) const;
+  // Pre-fills the static role/speaker/language prefix once for reuse across
+  // GenerateStreaming calls.
+  StreamingPrefix
+  PrepareStreamingPrefix(const SpeechPrompt &prefix_prompt) const;
+  // Dual-track incremental text streaming: pulls one text token per 12 Hz
+  // frame from `next_text_token` (outside `gpu_step_wrapper`) so speech starts
+  // on the very first reply token without waiting for a clause boundary.
+  omni_common::FinishReason GenerateStreaming(
+      const SpeechPrompt &prefix_prompt, const SamplingConfig &sampling,
+      int max_frames, const std::atomic<bool> &cancel,
+      const std::function<StreamingTextToken()> &next_text_token,
+      const std::function<void(const mlx::core::array &)> &on_frame,
+      const std::function<void(const std::function<void()> &)>
+          &gpu_step_wrapper = nullptr,
+      const StreamingPrefix *cached_prefix = nullptr) const;
 
 private:
   Qwen3TtsModel(const std::filesystem::path &model_directory,
@@ -111,12 +150,22 @@ private:
   mlx::core::array EmbedFrame(const mlx::core::array &codes) const;
   // The codec ids before the text: thinking, language, speaker, pad, start.
   std::vector<int> CodecPrefixIds(const SpeechPrompt &prompt) const;
+  mlx::core::array
+  ForwardTalkerFused(const mlx::core::array &embeddings,
+                     std::vector<omni_common::KVCache> &caches) const;
+  mlx::core::array ForwardCodePredictorStep(
+      const mlx::core::array &embeddings,
+      std::vector<std::optional<std::pair<mlx::core::array, mlx::core::array>>>
+          &caches) const;
 
   omni_common::Checkpoint checkpoint_;
   omni_common::Tokenizer tokenizer_;
   SpeechDecoder speech_decoder_;
+  omni_common::Qwen3DecoderConfig talker_config_;
+  omni_common::Qwen3DecoderConfig code_predictor_config_;
   omni_common::Qwen3Decoder talker_;
   omni_common::Qwen3Decoder code_predictor_;
+  bool fused_projections_ = false;
   float talker_norm_eps_;
   float code_predictor_norm_eps_;
   int codebook_count_;

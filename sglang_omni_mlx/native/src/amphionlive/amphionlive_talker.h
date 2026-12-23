@@ -48,7 +48,7 @@ private:
   bool gpu_busy_ = false;
   bool has_deadline_ = false;
   std::chrono::steady_clock::time_point next_release_{};
-  double guard_ms_ = 5.0;
+  double guard_ms_ = 1.0;
 };
 
 struct TalkerConfig {
@@ -63,7 +63,9 @@ struct TalkerConfig {
   std::filesystem::path qwen3_tts_dir;
   std::string speaker = "serena";
   std::string language = "auto";
-  int first_chunk_frames = 4;
+  // Frames per stateful DecodeStep chunk for the first chunk (1 = ~83 ms
+  // audio, lowest TTFA; 2 = ~167 ms).
+  int first_chunk_frames = 1;
   int min_clause_chars = 16;
 
   // For backend == "http":
@@ -91,13 +93,20 @@ public:
   const qwen3_tts::Qwen3TtsModel *qwen3_tts() const {
     return qwen3_tts_model_.get();
   }
+  const qwen3_tts::Qwen3TtsModel::StreamingPrefix *
+  streaming_prefix(const std::string &language = "") const;
+  // Maps short session language codes ("en", "zh") to Qwen3-TTS language names.
+  static std::string ResolveTtsLanguage(const std::string &session_lang,
+                                        const std::string &fallback_lang);
   // Pre-compile Qwen3-TTS Metal shaders (talker + code predictor + vocoder)
-  // before serving so live replies hit ~200ms TTFA without stalling Thinker.
+  // before serving so live replies hit ~20-80ms TTFA without stalling Thinker.
   void Warmup() const;
 
 private:
   TalkerConfig config_;
   std::unique_ptr<qwen3_tts::Qwen3TtsModel> qwen3_tts_model_;
+  std::map<std::string, qwen3_tts::Qwen3TtsModel::StreamingPrefix>
+      streaming_prefixes_;
 };
 
 // Per-session decoupled asynchronous Talker stream. Thinker pushes text deltas
@@ -110,7 +119,8 @@ public:
 
   TalkerStream(const TalkerEngine &engine, AudioCallback on_audio,
                SpeakingCallback on_speaking = nullptr,
-               GpuTurnGate *gpu_gate = nullptr);
+               GpuTurnGate *gpu_gate = nullptr,
+               std::string session_language = "");
   ~TalkerStream();
 
   TalkerStream(const TalkerStream &) = delete;
@@ -123,10 +133,19 @@ public:
   void WaitIdle();
 
 private:
+  struct ReplyTokenQueue {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<int> tokens;
+    bool finished = false;
+    bool cancelled = false;
+  };
+
   struct ClauseJob {
     int reply_id = 0;
     std::string text;
     bool is_last_clause = false;
+    std::shared_ptr<ReplyTokenQueue> token_stream;
   };
 
   void WorkerLoop();
@@ -141,6 +160,7 @@ private:
   AudioCallback on_audio_;
   SpeakingCallback on_speaking_;
   GpuTurnGate *gpu_gate_ = nullptr;
+  std::string tts_language_;
 
   std::mutex mutex_;
   std::condition_variable cv_;
@@ -149,6 +169,7 @@ private:
   bool busy_ = false;
   int active_reply_id_ = -1;
   std::string text_buffer_;
+  std::shared_ptr<ReplyTokenQueue> active_stream_;
   std::deque<ClauseJob> queue_;
   std::shared_ptr<std::atomic<bool>> current_cancel_;
   std::thread worker_;

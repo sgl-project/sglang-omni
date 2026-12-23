@@ -57,6 +57,8 @@ private:
   int unit_count_ = 0;
   std::vector<float> pending_samples_;
   size_t fed_to_perception_ = 0;
+  std::chrono::steady_clock::time_point next_block_deadline_ =
+      std::chrono::steady_clock::time_point::min();
 
   std::mutex response_mutex_;
   std::string response_id_;

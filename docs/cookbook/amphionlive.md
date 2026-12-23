@@ -169,7 +169,7 @@ hf download Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice --local-dir models/qwen3-tts-0.
 
 The native server differs from the CUDA server in that:
 
-- Speech synthesis is text-decoupled and skips `dots.tts`. `--talker-backend` selects `qwen3_tts` (reuses the native `Qwen3-TTS-12Hz-0.6B-CustomVoice` engine on the same GPU with deadline-aware scheduling), `http` (streams PCM from an OpenAI-compatible `/v1/audio/speech` endpoint via `--http-tts-url`, `--http-tts-model`, and `--http-tts-key-file`), or `none` (transcripts and tool calls only).
+- Speech synthesis is text-decoupled and skips `dots.tts`. `--talker-backend` selects `qwen3_tts` (reuses native `Qwen3-TTS-12Hz-0.6B-CustomVoice` on the same GPU with incremental token-per-frame dual-track streaming, fused projections, cached static speaker/language prefix KV, an O(1) stateful causal vocoder, and deadline-aware scheduling), `http` (streams PCM from an OpenAI-compatible `/v1/audio/speech` endpoint via `--http-tts-url`, `--http-tts-model`, and `--http-tts-key-file`), or `none` (transcripts and tool calls only).
 - The Nemotron FastConformer encoder runs in float16 with 8-bit linear layers and precomputed steady-state relative position keys, and `DuplexHeads` uses an O(1) causal banded KV cache with 8-bit linear weights. Pass `--full-precision` to keep the encoder and heads in float32 without quantization.
 - By default the Thinker enables fused projections, custom Metal decode kernels (`FusedQ4LmHeadArgmax`, fused GDN pre/post and attention prep), two-stage exact closed-slot 3-row control `lm_head` pruning, T=6 speculative header co-prefill, T=2 dual-frame closed-slot lookahead, and lossless structural XML verification during tool bursts.
 - Clients that stream 20 ms PCM sub-blocks trigger Nemotron perception as soon as the 256-sample lookahead boundary arrives, hiding encoder compute behind the idle window before the 80 ms Thinker tick.
@@ -184,10 +184,10 @@ Measured on an Apple M5 (10-core GPU, 32 GiB unified memory, macOS 26.5.1) with 
 | 9B-MLX-4bit `barge_in_en` (Metal 4 NAX 26.2, 20 ms stream) | 29.43 | 40.91 | 50.81 | 54.00 | 0/158 (0.00%) | 51.5 | 5.63 GiB |
 | 9B-MLX-4bit `qa_en` (Metal 4 NAX 26.2, 20 ms stream) | 25.25 | 39.51 | 46.08 | 49.38 | 0/69 (0.00%) | 50.7 | 5.63 GiB |
 | 9B-MLX-4bit `delegation_en` (Metal 4 NAX 26.2, 20 ms stream) | 31.94 | 39.42 | 206.05 | 578.71 | 1/72 (tool burst) | 248.2 | 5.68 GiB |
-| 9B-MLX-4bit + Qwen3-TTS-0.6B `barge_in_en` (80 ms paced, NAX) | 33.07 | 41.57 | 50.05 | 58.65 | 0/158 (0.00%) | 51.5 | 7.10 GiB |
+| 9B-MLX-4bit + Qwen3-TTS-0.6B `barge_in_en` (80 ms paced, NAX) | 32.76 | 40.67 | 52.48 | 53.24 | 0/158 (0.00%) | 51.5 | 7.10 GiB |
 | 1.7B-MLX-4bit `barge_in_en` (Metal 4 NAX 26.2, 20 ms stream) | 8.92 | 12.21 | 14.74 | 16.96 | 0/158 (0.00%) | 12.9 | 1.72 GiB |
 
-Metal 4 NAX cuts `delegation_en` prompt prefill from 955.0 ms to 248.2 ms (3.85x) and `T=64` replay/tool-response prefill from 268.9 ms to 68.2 ms (3.94x) with exact output parity.
+Metal 4 NAX cuts `delegation_en` prompt prefill from 955.0 ms to 248.2 ms (3.85x) and `T=64` replay/tool-response prefill from 268.9 ms to 68.2 ms (3.94x) with exact output parity. With incremental dual-track streaming and the O(1) stateful causal vocoder, co-resident `Qwen3-TTS-0.6B` achieves 28–31 ms Talker TTFA from the first reply token on even-frame reply starts (`qa_zh` 28.2 ms, `barge_in_en` 29.7 ms, `delegation_en` 30.7 ms; 76–95 ms over live `/v1/realtime` WebSockets) while keeping 0% Thinker misses on `qa_en`, `qa_zh`, and `barge_in_en`.
 
 ## Citation
 

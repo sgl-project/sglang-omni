@@ -317,7 +317,7 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
                 session_->UpdateTalkerSpeaking(speaking, rid);
               }
             },
-            gpu_gate_.get());
+            gpu_gate_.get(), lang);
       });
     } catch (const std::exception &) {
       ReportDecodeFailure(std::current_exception());
@@ -367,18 +367,20 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
     SendEvent("sglang.input_audio.accepted", ack);
 
     // Early-trigger streaming perception when sub-block chunks (< 80 ms)
-    // arrive!
+    // arrive! Only acquire GpuTurnGate when Nemotron encoder actually runs.
     if (pending_samples_.size() < static_cast<size_t>(kFrameSamples) &&
         fed_to_perception_ < pending_samples_.size()) {
       const float *sub_ptr = pending_samples_.data() + fed_to_perception_;
       const int sub_n =
           static_cast<int>(pending_samples_.size() - fed_to_perception_);
       RunOnWorker([&] {
-        if (gpu_gate_)
+        const bool needs_gpu =
+            gpu_gate_ && session_->WillSubBlockTriggerEncoder(sub_n);
+        if (needs_gpu)
           gpu_gate_->BeginThinker();
         session_->FeedAudioSubBlock(sub_ptr, sub_n);
-        if (gpu_gate_) {
-          gpu_gate_->EndThinker(std::chrono::steady_clock::time_point::min());
+        if (needs_gpu) {
+          gpu_gate_->EndThinker(next_block_deadline_);
         }
       });
       fed_to_perception_ = pending_samples_.size();
@@ -397,6 +399,7 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
         RunOnWorker([&] {
           const auto next_dl = std::chrono::steady_clock::now() +
                                std::chrono::milliseconds(kFrameDurationMs);
+          next_block_deadline_ = next_dl;
           if (gpu_gate_)
             gpu_gate_->BeginThinker();
           if (already_fed > 0) {
@@ -410,6 +413,7 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
           } else {
             frame = session_->StepBlock(block.data(), kFrameSamples, false);
           }
+          HandleFrameResult(frame);
           if (gpu_gate_)
             gpu_gate_->EndThinker(next_dl);
         });
@@ -417,7 +421,6 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
         ReportDecodeFailure(std::current_exception());
         return false;
       }
-      HandleFrameResult(frame);
       SendUnitDone(static_cast<double>(kFrameDurationMs));
     }
     return true;
