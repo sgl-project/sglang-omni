@@ -281,6 +281,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
 
     public func deleteModel() throws {
         defer { statusCache.set(nil) }
+        ModelLoad.forget(LocalRecognitionChoice.qwen3_17B)
         let fm = FileManager.default
         if fm.fileExists(atPath: rootDirectory.path) {
             try fm.removeItem(at: rootDirectory)

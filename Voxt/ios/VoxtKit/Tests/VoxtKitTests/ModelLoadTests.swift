@@ -11,8 +11,8 @@ extension LocalEnginesTests {
 
     /// A phone with this much storage (MB), its own record of compiled models and an empty compile cache.
     private final class Phone: @unchecked Sendable {
-        let suite = "voxt.tests.\(UUID().uuidString)", cache = scratchDirectory()
-        private let old = (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.defaults, ModelLoad.caches, ModelLoad.pause, ModelLoad.again, ModelLoad.claim)
+        let cache = scratchDirectory(), records = scratchDirectory()
+        private let old = (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.records, ModelLoad.caches, ModelLoad.pause, ModelLoad.again, ModelLoad.claim)
         private let lock = NSLock()
         private var _free: Int64, claims: [(file: Int32, free: Int64)] = []
         /// What iOS deletes (MB) each time something takes the free storage down to 1 GB.
@@ -38,7 +38,7 @@ extension LocalEnginesTests {
         init(free: Int64, withPurgeable: Int64) {
             _free = free
             LocalEngines.purgeableStorage = { withPurgeable << 20 }
-            (ModelLoad.defaults, ModelLoad.caches, ModelLoad.pause) = (UserDefaults(suiteName: suite)!, [cache], 0.01)
+            (ModelLoad.records, ModelLoad.caches, ModelLoad.pause) = (records, [cache], 0.01)
             LocalEngines.freeStorage = { [unowned self] in self.free << 20 }
             ModelLoad.claim = { [unowned self] file, bytes in
                 self.lock.withLock { self.claims.append((file, bytes >> 20)); self._free -= bytes >> 20; if self._free <= 1024 { self._free += self.purges } }
@@ -46,10 +46,13 @@ extension LocalEnginesTests {
             }
         }
 
+        func compiled(_ choice: some LocalModelChoice, by install: String = "an older version") throws {
+            try install.write(to: records.appendingPathComponent(choice.rawValue), atomically: true, encoding: .utf8)
+        }
+
         func end() {
-            (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.defaults, ModelLoad.caches, ModelLoad.pause, ModelLoad.again, ModelLoad.claim) = old
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: cache)
+            (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.records, ModelLoad.caches, ModelLoad.pause, ModelLoad.again, ModelLoad.claim) = old
+            for folder in [cache, records] { try? FileManager.default.removeItem(at: folder) }
             LocalEngines.update { $0 = LocalReadiness() }
         }
     }
@@ -82,7 +85,7 @@ extension LocalEnginesTests {
 
         try ModelLoad.run(LocalCleanupChoice.qwen35_08B) { ran += 1 }
         #expect(ran == 1, "2.8 GB fit")
-        ModelLoad.defaults.set(Qwen3ASRANEModelStore.currentInstall, forKey: "modelLoad.compiled.qwen3-4b")
+        try phone.compiled(LocalCleanupChoice.qwen3_4B, by: Qwen3ASRANEModelStore.currentInstall)
         try ModelLoad.run(LocalCleanupChoice.qwen3_4B) { ran += 1 }
         #expect(ran == 2, "a warm load needs no room")
     }
@@ -109,6 +112,51 @@ extension LocalEnginesTests {
         phone.free = 2600
         try ModelLoad.run(LocalCleanupChoice.qwen3_4B) { free.append(phone.free) }
         #expect(free[2] == 2600)
+    }
+
+    /// After an app update a model that worked here needs 1 GB beside its peak, not 2: on the same phone a first compile
+    /// is refused. Deleting the model makes the next compile a first one again.
+    @Test func aModelUsedBeforeAnUpdateAsksFor1GBLess() async throws {
+        let phone = Phone(free: 4500, withPurgeable: 4500)
+        defer { phone.end() }
+        var ran = 0
+        let first = #expect(throws: LocalEngineError.self) { try ModelLoad.run(LocalRecognitionChoice.qwen3_06B) { ran += 1 } }
+        #expect(ran == 0 && first.flatMap { PackageProblem.shortage("\($0)")?.bytes } == (5248 - 4500) << 20)
+        try phone.compiled(LocalRecognitionChoice.qwen3_06B)
+        try ModelLoad.run(LocalRecognitionChoice.qwen3_06B) { ran += 1 }
+        #expect(ran == 1, "4.1 GB are enough after an update")
+
+        try phone.compiled(LocalRecognitionChoice.qwen3_17B)
+        let short = await #expect(throws: LocalEngineError.self) { try await ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { ran += 1 } }
+        #expect(ran == 1 && short.flatMap { PackageProblem.shortage("\($0)")?.bytes } == (4924 - 4500) << 20, "and no less than that")
+        try Qwen3ASRANEModelStore(rootDirectory: phone.cache.appendingPathComponent("model")).deleteModel()
+        let deleted = await #expect(throws: LocalEngineError.self) { try await ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { ran += 1 } }
+        #expect(ran == 1 && deleted.flatMap { PackageProblem.shortage("\($0)")?.bytes } == (5948 - 4500) << 20)
+    }
+
+    /// What says that a model was compiled here stays on this iPhone: a backup restored on another one brings none.
+    @Test func theRecordOfACompileIsInNoBackup() throws {
+        let phone = Phone(free: 30000, withPurgeable: 30000)
+        defer { phone.end() }
+        try ModelLoad.run(LocalCleanupChoice.qwen35_08B) {}
+        #expect(FileManager.default.fileExists(atPath: phone.records.appendingPathComponent("qwen3.5-0.8b").path))
+        #expect(try URL(fileURLWithPath: phone.records.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    /// iOS ends the app while its file holds the storage: the file has no name by then, so the system frees it with the
+    /// process and the next launch has nothing to delete.
+    @Test func theHeldStorageGoesWithTheApp() throws {
+        let phone = Phone(free: 2600, withPurgeable: 21000), take = ModelLoad.claim
+        defer { phone.end() }
+        var names: [nlink_t] = []
+        ModelLoad.claim = { file, bytes in
+            var s = stat()
+            if fstat(file, &s) == 0 { names.append(s.st_nlink) }
+            return take(file, bytes)
+        }
+        phone.purges = 1500
+        try ModelLoad.run(LocalCleanupChoice.qwen3_4B) {}
+        #expect(!names.isEmpty && names.allSatisfy { $0 == 0 })
     }
 
     /// The file that makes iOS delete takes real storage, and none once it is closed.
@@ -217,6 +265,27 @@ extension LocalEnginesTests {
     #endif
 
     #if canImport(VoxtLocal)
+    /// The other models have no delete button; one whose folder was gone (the Files app) is a first compile once it is back.
+    @Test func aModelInstalledAgainIsAFirstCompile() throws {
+        let phone = Phone(free: 4500, withPurgeable: 4500), source = scratchDirectory(), models = scratchDirectory()
+        defer { phone.end(); for folder in [source, models] { try? FileManager.default.removeItem(at: folder) } }
+        func install() throws {
+            let file = source.appendingPathComponent("\(LocalInstall.asr)/a.bin")
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: file)
+            try Data(#"{"\#(LocalInstall.asr)/a.bin":[1,"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"]}"#.utf8).write(to: source.appendingPathComponent("manifest.json"))
+            #expect(try LocalInstall.prepare(from: source, to: models, only: [LocalInstall.asr]) == [])
+        }
+        let record = phone.records.appendingPathComponent(LocalRecognitionChoice.qwen3_06B.rawValue)
+        try install()
+        try phone.compiled(LocalRecognitionChoice.qwen3_06B)
+        try install()
+        #expect(FileManager.default.fileExists(atPath: record.path), "the model was there all along")
+        try FileManager.default.removeItem(at: models.appendingPathComponent(LocalInstall.asr))
+        try install()
+        #expect(!FileManager.default.fileExists(atPath: record.path))
+    }
+
     /// Each loader goes through ModelLoad: on a phone with no room none starts, and each names its own model.
     @Test func everyModelIsWeighedBeforeItsFirstLoad() async {
         let phone = Phone(free: 100, withPurgeable: 200), nowhere = URL(fileURLWithPath: "/nowhere")

@@ -165,6 +165,10 @@ public enum LocalInstall {
             try r.write(to: folder.appendingPathComponent(".\(part).release"), atomically: true, encoding: .utf8)
         }
         for (part, files) in todo {
+            if !fm.fileExists(atPath: folder.appendingPathComponent(part).path) {  // deleted since, or never here
+                if part == asr { ModelLoad.forget(LocalRecognitionChoice.qwen3_06B) }
+                LocalCleanupChoice.allCases.filter { $0.parts.contains(part) }.forEach { ModelLoad.forget($0) }
+            }
             var ok = stamped(folder, part), marked = false
             for p in files.keys.sorted() {
                 let key = p.isEmpty ? part : part + "/" + p, dst = folder.appendingPathComponent(key), src = source.appendingPathComponent(key)
