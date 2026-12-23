@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -27,32 +26,22 @@ const (
 	writeTimeout = 5 * time.Second
 )
 
-// ErrConfirming refuses a request while the gateway waits for an answer: the
-// gateway would read the text as that answer.
-var ErrConfirming = errors.New("sglive: answer the confirmation first")
-
-// ErrNotConfirming refuses an answer to a confirmation that is no longer open.
-var ErrNotConfirming = errors.New("sglive: this confirmation is not open")
-
-// Update is one event and the state it leads to.
-type Update struct {
-	Event Event
-	State State
-	// Ended: the event ended the request sent last.
-	Ended bool
-	// Resumed: that request did not start, and the task before it runs on.
-	Resumed bool
-}
+// While another client holds the desktop, the gateway closes a new connection
+// with this code. After a disconnect it cleans up before it frees the place.
+const (
+	placeTaken     websocket.StatusCode = 4001
+	placeWait                           = 2 * time.Second
+	placeRetryWait                      = 100 * time.Millisecond
+)
 
 // Client is one connection to a gateway.
 type Client struct {
-	conn    *websocket.Conn
-	updates chan Update
-	cancel  context.CancelFunc
+	conn   *websocket.Conn
+	events chan Event
+	cancel context.CancelFunc
 
-	mu    sync.Mutex // guards state, and keeps it in step with the order of the writes
-	state State
-	err   error
+	mu  sync.Mutex // guards err
+	err error
 }
 
 // Dial connects to a gateway on this computer, for example
@@ -68,6 +57,20 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 	}
 	hctx, done := context.WithTimeout(ctx, dialTimeout)
 	defer done()
+	for start := time.Now(); ; {
+		c, err := open(ctx, hctx, endpoint)
+		if err == nil {
+			return c, nil
+		}
+		if websocket.CloseStatus(err) != placeTaken || time.Since(start) > placeWait {
+			return nil, fmt.Errorf("sglive: %w", err)
+		}
+		time.Sleep(placeRetryWait)
+	}
+}
+
+// open connects once. The handshake ends with hctx, the connection does not.
+func open(ctx, hctx context.Context, endpoint string) (*Client, error) {
 	conn, _, err := websocket.Dial(hctx, endpoint, &websocket.DialOptions{HTTPClient: &http.Client{
 		// Its own transport: a system proxy must not see a loopback connection.
 		Transport: &http.Transport{},
@@ -75,32 +78,32 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}})
 	if err != nil {
-		return nil, fmt.Errorf("sglive: %w", err)
+		return nil, err
 	}
 	conn.SetReadLimit(readLimit)
 	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	c := &Client{conn: conn, updates: make(chan Update, 64), cancel: cancel}
-	// On the desktop a click stops the task, except a click on this process's
-	// windows while a confirmation is open: that is how the user answers it.
-	if err := c.write(ctx, map[string]any{"type": "hello", "pid": os.Getpid(), "frames": false}); err != nil {
+	c := &Client{conn: conn, events: make(chan Event, 64), cancel: cancel}
+	first, err := c.next(hctx)
+	if err == nil && first.Type != "ready" {
+		// Without ready it does not send ended either, and no request would end.
+		err = errors.New("this gateway is too old for this client")
+	}
+	if err == nil {
+		// On the desktop a click stops the task, except a click on this process's
+		// windows while a confirmation is open: that is how the user answers it.
+		err = c.write(hctx, map[string]any{"type": "hello", "pid": os.Getpid(), "frames": false})
+	}
+	if err != nil {
 		_ = c.Close() // err is the one to report
-		return nil, fmt.Errorf("sglive: %w", err)
+		return nil, err
 	}
 	go c.read(rctx)
 	return c, nil
 }
 
-// Updates gives the gateway's events in order, without the frames. It closes
-// when the connection ends; Err then says why. The caller must keep reading.
-func (c *Client) Updates() <-chan Update { return c.updates }
-
-// State is where the request sent last stands now. An Update still in the
-// channel carries an older state.
-func (c *Client) State() State {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.state
-}
+// Events gives the gateway's events in order, without the frames. It closes when
+// the connection ends; Err then says why. The caller must keep reading.
+func (c *Client) Events() <-chan Event { return c.events }
 
 // Err is why the connection ended, nil after Close.
 func (c *Client) Err() error {
@@ -109,49 +112,32 @@ func (c *Client) Err() error {
 	return c.err
 }
 
-// SendText sends one request. A request sent while a task runs replaces it.
-func (c *Client) SendText(ctx context.Context, text string) error {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return errors.New("sglive: empty request")
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.state.Phase == Confirming {
-		return ErrConfirming
-	}
-	if err := c.write(ctx, map[string]any{"type": "text", "text": text}); err != nil {
-		return err
-	}
-	c.state.sent()
-	return nil
+// SendText sends one request. Its events carry id, and the last one is ended. A
+// request sent while a task runs replaces it.
+func (c *Client) SendText(ctx context.Context, id, text string) error {
+	return c.write(ctx, map[string]any{"type": "text", "id": id, "text": text})
 }
 
-// Confirm answers the open confirmation; id is its State.ConfirmID, so an
-// answer to an earlier question never approves a later action.
+// Confirm answers the confirmation id (Ask.ID), so an answer to an earlier one
+// never approves a later action.
 func (c *Client) Confirm(ctx context.Context, id int, ok bool) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.state.Phase != Confirming || c.state.ConfirmID != id {
-		return ErrNotConfirming
-	}
-	if err := c.write(ctx, map[string]any{"type": "confirm", "id": id, "ok": ok}); err != nil {
-		return err
-	}
-	c.state.enter(task{phase: Running})
-	return nil
+	return c.write(ctx, map[string]any{"type": "confirm", "id": id, "ok": ok})
 }
 
-// Stop stops everything, in any state. The gateway answers with a stopped
-// event.
+// Answer answers the question id (Ask.ID).
+func (c *Client) Answer(ctx context.Context, id int, text string) error {
+	return c.write(ctx, map[string]any{"type": "question_response", "id": id, "text": text})
+}
+
+// Composing says whether the user speaks or types the next request. The running
+// task does nothing meanwhile.
+func (c *Client) Composing(ctx context.Context, on bool) error {
+	return c.write(ctx, map[string]any{"type": "composing", "on": on})
+}
+
+// Stop stops everything, in any state.
 func (c *Client) Stop(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := c.write(ctx, map[string]any{"type": "stop"}); err != nil {
-		return err
-	}
-	c.state.stops++
-	return nil
+	return c.write(ctx, map[string]any{"type": "stop"})
 }
 
 // Close ends the connection. A gateway that works on the desktop then stops
@@ -171,37 +157,37 @@ func (c *Client) write(ctx context.Context, message map[string]any) error {
 	return c.conn.Write(ctx, websocket.MessageText, data)
 }
 
-func (c *Client) read(ctx context.Context) {
-	defer close(c.updates)
-	for {
-		_, data, err := c.conn.Read(ctx)
-		if err == nil {
-			var e Event
-			if err = json.Unmarshal(data, &e); err == nil {
-				if e.Type == "frame" {
-					continue
-				}
-				c.mu.Lock()
-				routing := c.state.Phase == Routing
-				u := Update{Event: e, Ended: c.state.Apply(e)}
-				u.State = c.state
-				u.Resumed = routing && e.Type != "task" && (u.State.Phase == Running || u.State.Phase == Confirming)
-				c.mu.Unlock()
-				select {
-				case c.updates <- u:
-					continue
-				case <-ctx.Done():
-					return
-				}
-			}
+func (c *Client) next(ctx context.Context) (Event, error) {
+	var e Event
+	_, data, err := c.conn.Read(ctx)
+	if err == nil {
+		if err = json.Unmarshal(data, &e); err != nil {
 			err = fmt.Errorf("sglive: unreadable event: %w", err)
 		}
-		if ctx.Err() == nil {
-			c.mu.Lock()
-			c.err = err
-			c.mu.Unlock()
-			_ = c.conn.CloseNow() // the read error is the one to report
+	}
+	return e, err
+}
+
+func (c *Client) read(ctx context.Context) {
+	defer close(c.events)
+	for {
+		e, err := c.next(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				c.mu.Lock()
+				c.err = err
+				c.mu.Unlock()
+				_ = c.conn.CloseNow() // the read error is the one to report
+			}
+			return
 		}
-		return
+		if e.Type == "frame" {
+			continue
+		}
+		select {
+		case c.events <- e:
+		case <-ctx.Done():
+			return
+		}
 	}
 }

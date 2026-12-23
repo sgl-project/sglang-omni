@@ -109,6 +109,7 @@ type taskStateInput struct {
 	FollowedSteps        int
 	NoDiff               bool
 	CanInsert            bool // there is an app to put the answer in
+	Paused               bool // it waits while the user speaks or writes (tasks_sglive.go)
 	Reports              bool // the answer only says what it did to files
 	Files                []foldersnap.Change
 	Undo                 taskUndo
@@ -166,6 +167,9 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		task.Asks = append(task.Asks, buildTaskAsk(translator, ask, in))
 	}
 	addTaskProgress(translator, &task, in)
+	if in.Paused {
+		task.Status, task.Progress = translator.T("Paused"), translator.T("It goes on after you send or clear your words.")
+	}
 	if !task.Running {
 		task.Files = in.Files
 		task.Undo, task.UndoMessage, task.SavedFile = in.Undo.files, in.Undo.message, in.Undo.saved
@@ -353,11 +357,8 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 		}
 	}
 	switch s.Reason {
-	case reasonSGLiveAway, reasonSGLiveError:
-		problem := again(translator.T("Could not reach SGLive. Check that its gateway is running."))
-		if s.Reason == reasonSGLiveError {
-			problem.Text = translator.T("SGLive could not do this request.")
-		}
+	case reasonSGLiveAway, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveError:
+		problem := again(sgliveProblem(translator, s.Reason))
 		if s.Err != nil {
 			problem.Detail = s.Err.Error()
 		}

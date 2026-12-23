@@ -1,0 +1,113 @@
+package main
+
+// What the events of an SGLive gateway put on a task's card.
+
+import (
+	"errors"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
+)
+
+// take moves the task on by one event of its requests. It needs link.mu.
+func (r *sgliveRun) take(e sglive.Event) {
+	refused := r.turn.Refuses(e)
+	if !r.turn.Apply(e) {
+		return
+	}
+	now := time.Now()
+	step := harness.Step{ID: e.Request + "/" + strconv.Itoa(e.ActionID), Tool: screenTool, Detail: e.ActionText(), Done: true, Started: now}
+	switch {
+	case e.Type == "action":
+		step.Failed = e.Status == "failed"
+		r.snap.Steps = append(slices.Clip(r.snap.Steps), step)
+	case e.Type == "declined":
+		step.Denied = true
+		r.snap.Steps = append(slices.Clip(r.snap.Steps), step)
+	case e.Type == "action_feedback" && e.Status == "no_effect":
+		if i := slices.IndexFunc(r.snap.Steps, func(s harness.Step) bool { return s.ID == step.ID }); i >= 0 {
+			r.snap.Steps = slices.Clone(r.snap.Steps) // a Snapshot has the old ones
+			r.snap.Steps[i].Detail = i18n.T("%s (no change seen)", r.snap.Steps[i].Detail)
+		}
+	case refused:
+		r.snap.Said = append(slices.Clip(r.snap.Said), harness.Said{Text: refusal(e), At: now, Reply: true})
+	}
+	r.showAsk()
+	if !r.turn.Over() {
+		r.touch()
+		return
+	}
+	switch end := r.turn.Outcome(); {
+	case end == nil || end.Type == "declined":
+		r.finish(harness.Stopped)
+	case end.Type == "error":
+		r.fail(sgliveReason(*end), errors.New(end.Message))
+	case end.Type == "ignored":
+		r.snap.Result = refusal(*end)
+		r.finish(harness.Waiting)
+	default:
+		r.snap.Result = end.Answer
+		r.finish(harness.Waiting)
+	}
+}
+
+// showAsk puts what the gateway waits for on the card. It needs link.mu.
+func (r *sgliveRun) showAsk() {
+	open := r.turn.Ask
+	if r.snap.State == harness.Stopping {
+		return
+	}
+	if open.ID == 0 {
+		r.snap.State, r.snap.Asks = harness.Working, nil
+		return
+	}
+	// The gateway counts confirmations and questions apart, and again after a restart.
+	kind := "confirm"
+	if open.Question {
+		kind = "question"
+	}
+	id := open.Request + "/" + kind + "/" + strconv.Itoa(open.ID)
+	if len(r.snap.Asks) > 0 && r.snap.Asks[0].ID == id {
+		return
+	}
+	ask := harness.Ask{ID: id, Step: harness.Step{ID: id, Tool: screenTool, Detail: open.Text, Started: time.Now()}}
+	if open.Question {
+		ask.Questions = []harness.Question{{ID: id, Text: open.Text}}
+	}
+	r.snap.State, r.snap.Asks = harness.Asking, []harness.Ask{ask}
+}
+
+func sgliveReason(e sglive.Event) harness.Reason {
+	switch e.Code {
+	case "model":
+		return reasonSGLiveModel
+	case "screen":
+		return reasonSGLiveScreen
+	}
+	return reasonSGLiveError
+}
+
+// sgliveProblem says in words why a task failed.
+func sgliveProblem(translator *i18n.Translator, reason harness.Reason) string {
+	switch reason {
+	case reasonSGLiveAway:
+		return translator.T("Could not reach SGLive. Check that its gateway is running.")
+	case reasonSGLiveModel:
+		return translator.T("SGLive could not reach its model. Check that the model server is running.")
+	case reasonSGLiveScreen:
+		return translator.T("SGLive could not read or use the screen.")
+	}
+	return translator.T("SGLive could not do this request.")
+}
+
+// refusal says why a request did not start.
+func refusal(e sglive.Event) string {
+	if e.Type == "error" {
+		return sgliveProblem(i18n.CurrentTranslator(), sgliveReason(e)) + " " + e.Message
+	}
+	return i18n.T("SGLive did not take this as a request.")
+}

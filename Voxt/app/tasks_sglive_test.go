@@ -108,16 +108,14 @@ func TestSGLiveStop(t *testing.T) {
 	a.pump("the stop", func() bool { return item.snap.State == harness.Stopped })
 }
 
-// The gateway turns dictation off before it says stopped.
+// The gateway turns dictation off after the stop, which is not an answer.
 func TestSGLiveStopWhileItTypesDictation(t *testing.T) {
-	lines := sglivetest.Lines(t, filepath.Join("internal", "sglive", "testdata", "dictation_stopped.txt"))
-	stopped := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, `"type": "stopped"`) })
-	a, item := speakToSGLive(t, sglivetest.Serve(t, lines[:stopped+1]), "开始听写，今天天气不错")
+	a, item := speakToSGLive(t, sgliveEndpoint(t, "dictation_stopped"), "开始听写，今天天气不错")
 	link := item.run.(*sgliveRun).link
-	a.pump("the typing", func() bool {
+	a.pump("the words to go out", func() bool {
 		link.mu.Lock()
 		defer link.mu.Unlock()
-		return link.client != nil && link.client.State().Phase == sglive.Running
+		return link.client != nil && link.queued == 0
 	})
 	a.stopTask(item.id)
 	a.pump("the end", func() bool { return !item.snap.State.Busy() })
@@ -129,7 +127,7 @@ func TestSGLiveStopWhileItTypesDictation(t *testing.T) {
 // Another task's words replace the running request. The first card says it
 // stopped, and none of its late events reach the second.
 func TestSGLiveSecondTask(t *testing.T) {
-	a, first := speakToSGLive(t, sgliveEndpoint(t, "replaced"), "start the long job")
+	a, first := speakToSGLive(t, sgliveEndpoint(t, "stop_then_send"), "start the long job")
 	a.pump("an action", func() bool { return len(first.snap.Steps) > 0 })
 	a.tasksUI.draft, a.tasks.to = "write Ada in the name box", ""
 	a.sendTask()
@@ -145,20 +143,167 @@ func TestSGLiveSecondTask(t *testing.T) {
 	}
 }
 
-// The events of an earlier task can arrive after the next one was sent, before
-// or after the gateway's client noticed the new request.
-func TestSGLiveLateEvents(t *testing.T) {
-	l := &sgliveLink{request: 2, turned: func(harness.Snapshot) {}}
+// sgliveRunning is a task that sent the requests, on a link without a gateway.
+func sgliveRunning(requests ...string) *sgliveRun {
+	l := &sgliveLink{turned: func(harness.Snapshot) {}}
 	l.run = &sgliveRun{link: l, changes: make(chan struct{}, 1), snap: harness.Snapshot{State: harness.Working}}
-	l.take(nil, sglive.Update{Event: sglive.Event{Type: "done", Answer: "old"}, State: sglive.State{Request: 1}, Ended: true})
-	l.take(nil, sglive.Update{Event: sglive.Event{Type: "action"}, State: sglive.State{Request: 2, Phase: sglive.Routing}})
-	if snap := l.run.Snapshot(); snap.State != harness.Working || len(snap.Steps) != 0 {
+	for _, id := range requests {
+		l.run.turn.Sent(id)
+	}
+	return l.run
+}
+
+// The events of an earlier task can arrive after the next one was sent.
+func TestSGLiveLateEvents(t *testing.T) {
+	r := sgliveRunning("new")
+	for _, e := range []sglive.Event{{Request: "old", Type: "action"}, {Request: "old", Type: "done", Answer: "old"}, {Request: "old", Type: "ended"}, {Type: "stopped"}} {
+		r.link.take(nil, e)
+	}
+	if snap := r.Snapshot(); snap.State != harness.Working || len(snap.Steps) != 0 {
 		t.Fatalf("state %s, steps %v", snap.State, snap.Steps)
 	}
-	l.take(nil, sglive.Update{Event: sglive.Event{Type: "done", Answer: "new"}, State: sglive.State{Request: 2}, Ended: true})
-	if snap := l.run.Snapshot(); snap.State != harness.Waiting || snap.Result != "new" {
+	r.link.take(nil, sglive.Event{Request: "new", Type: "done", Answer: "new"})
+	r.link.take(nil, sglive.Event{Request: "new", Type: "ended"})
+	if snap := r.Snapshot(); snap.State != harness.Waiting || snap.Result != "new" {
 		t.Fatalf("state %s, result %q", snap.State, snap.Result)
 	}
+}
+
+// The gateway counts questions and confirmations apart, so both can have id 1:
+// an answer to the first must not reach the second.
+func TestSGLiveAsksAreApart(t *testing.T) {
+	r := sgliveRunning("a")
+	r.link.take(nil, sglive.Event{Request: "a", Type: "assistant_message", Kind: "question", ID: 1, Text: "Which day?"})
+	question := r.Snapshot().Asks[0]
+	r.link.take(nil, sglive.Event{Type: "question_answered", ID: 1})
+	if snap := r.Snapshot(); snap.State != harness.Working || len(snap.Asks) != 0 {
+		t.Fatalf("after the answer: %s, %+v", snap.State, snap.Asks)
+	}
+	r.link.take(nil, sglive.Event{Request: "a", Type: "confirm_request", ID: 1})
+	if ask := r.Snapshot().Asks[0]; ask.ID == question.ID || len(question.Questions) != 1 || len(ask.Questions) != 0 {
+		t.Fatalf("question %+v, confirmation %+v", question, ask)
+	}
+}
+
+func TestSGLiveQuestion(t *testing.T) {
+	ask := func(t *testing.T, endpoint string) (*sessionApp, *taskItem, taskAskViewState) {
+		a, item := speakToSGLive(t, endpoint, "book the workshop")
+		a.pump("the question", func() bool { return item.snap.State == harness.Asking })
+		card := sgliveCard(a, item)
+		if len(card.Asks) != 1 || len(card.Asks[0].Questions) != 1 || card.Asks[0].Questions[0].Text != "Which day?" {
+			t.Fatalf("asks %+v", card.Asks)
+		}
+		return a, item, card.Asks[0]
+	}
+	booked := func(t *testing.T, a *sessionApp, item *taskItem) {
+		a.pump("the end", func() bool { return !item.snap.State.Busy() })
+		if item.snap.State != harness.Waiting || item.snap.Result != "Booked for Friday." {
+			t.Fatalf("state %s, result %q", item.snap.State, item.snap.Result)
+		}
+	}
+	t.Run("answered on the card", func(t *testing.T) {
+		a, item, ask := ask(t, sgliveEndpoint(t, "question"))
+		a.chooseTaskOption(item.id, ask.ID, ask.Questions[0].ID, "Friday")
+		booked(t, a, item)
+	})
+	t.Run("answered with a follow-up", func(t *testing.T) {
+		a, item, _ := ask(t, sgliveEndpoint(t, "question_text"))
+		a.tasksUI.draft, a.tasks.to = "Friday", item.id
+		a.sendTask()
+		booked(t, a, item)
+	})
+	t.Run("not answered", func(t *testing.T) {
+		a, item, ask := ask(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"book the workshop","id":"a"}`,
+			`< {"request": "a", "type":"assistant_message","kind":"question","text":"Which day?","id":4}`,
+			`> {"type":"question_response","id":4,"text":"` + sgliveNoAnswer + `"}`,
+			`< {"type":"question_answered","id":4}`, `< {"request": "a", "type":"done","answer":"Booked for Friday."}`, `< {"request": "a", "type":"ended"}`}))
+		a.declineTask(item.id, ask.ID)
+		booked(t, a, item)
+	})
+}
+
+// The task waits from the first edit until the new words went out, and the
+// gateway has them before it hears that the user is done.
+func TestSGLivePausesForAFollowUp(t *testing.T) {
+	a, item := speakToSGLive(t, sgliveEndpoint(t, "composing"), "start the long job")
+	a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
+	if card := sgliveCard(a, item); card.Status == "Paused" {
+		t.Fatal("paused with no draft")
+	}
+	a.tasksUI.draft, a.tasks.to = "write Ada in the name box", item.id
+	a.editTaskDraft(item.id)
+	if card := sgliveCard(a, item); card.Status != "Paused" || card.Progress != "It goes on after you send or clear your words." {
+		t.Fatalf("status %q, progress %q", card.Status, card.Progress)
+	}
+	link := item.run.(*sgliveRun).link
+	a.pump("the pause to go out", func() bool {
+		link.mu.Lock()
+		defer link.mu.Unlock()
+		return link.told
+	})
+	a.sendTask()
+	a.pump("the end", func() bool { return !a.tasks.sending && !item.snap.State.Busy() })
+	if item.snap.Result != "The name is Ada." || a.taskComposing() {
+		t.Fatalf("result %q, composing %v", item.snap.Result, a.taskComposing())
+	}
+}
+
+// The user composes from the start of the recording until the draft is gone,
+// without a gap while the speech is recognised.
+func TestSGLiveComposing(t *testing.T) {
+	_, keys, _ := fileSetup(t, "tidy up", &fakeChat{text: "tidy up"})
+	a := newSessionApp(t, script(t, hotkeyLine(0, hotkey.Task, proto.PhaseTrigger)), func(s *settings.Settings) {
+		s.Audio.Sounds = false
+		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
+		s.Features.TasksOn, s.Features.TaskTold = true, true
+	}, keys)
+	a.homeDir = t.TempDir()
+	a.useSGLive("ws://127.0.0.1:1/ws")
+	var told []bool
+	a.tellComposing = func(on bool) {
+		if len(told) == 0 || told[len(told)-1] != on {
+			told = append(told, on)
+		}
+	}
+	a.syncTaskComposing()
+	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
+	if !slices.Equal(told, []bool{false, true}) {
+		t.Fatalf("while recording: %v", told)
+	}
+	a.speak()
+	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	a.pump("the draft", func() bool { return a.tasksUI.draft == "tidy up" && !a.sess.State.Live() })
+	if !slices.Equal(told, []bool{false, true}) {
+		t.Fatalf("with a draft: %v", told)
+	}
+	a.tasksUI.draft = ""
+	a.editTaskDraft("")
+	if !slices.Equal(told, []bool{false, true, false}) {
+		t.Fatalf("without the draft: %v", told)
+	}
+}
+
+// A confirmation can open between Send and the message to the gateway, which
+// would take the words as the answer.
+func TestSGLiveConfirmationOpensBeforeTheWordsGoOut(t *testing.T) {
+	a, item := speakToSGLive(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"send the form","id":"a"}`,
+		`< {"request": "a", "type":"task"}`, `< {"request": "a", "type":"action","action":{"action":"type","text":"Ada"}}`,
+		`> {"type":"stop"}`, `> {"type":"text","text":"yes, and print it","id":"b"}`, `< {"request": "a", "type":"ended"}`,
+		`< {"request": "b", "type":"task"}`, `< {"request": "b", "type":"done","answer":"Printed."}`, `< {"request": "b", "type":"ended"}`}), "send the form")
+	a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
+	run := item.run.(*sgliveRun)
+	run.link.wire.Lock()
+	err := run.SayWithBackup("yes, and print it", "", "")
+	request, _, _ := strings.Cut(item.snap.Steps[0].ID, "/")
+	run.link.mu.Lock()
+	client := run.link.client
+	run.link.mu.Unlock()
+	run.link.take(client, sglive.Event{Request: request, Type: "confirm_request", ID: 1})
+	run.link.wire.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.pump("the end", func() bool { return item.snap.Result == "Printed." })
 }
 
 // The connection breaks while a confirmation is open. The gateway then drops the
@@ -167,13 +312,13 @@ func TestSGLiveLateEvents(t *testing.T) {
 func TestSGLiveBreaksWhileAsking(t *testing.T) {
 	const (
 		hello   = `> {"type":"hello","pid":1}`
-		ask     = `< {"type":"confirm_request","action":{"action":"click","element":"Submit"},"id":1,"desktop":true}`
-		typed   = `< {"type":"action","action":{"action":"type","text":"Ada"}}`
-		look    = `< {"type":"task","text":"","route":"look"}`
+		ask     = `< {"request": "a", "type":"confirm_request","action":{"action":"click","element":"Submit"},"id":1,"desktop":true}`
+		typed   = `< {"request": "a", "type":"action","action":{"action":"type","text":"Ada"}}`
+		look    = `< {"request": "a", "type":"task","text":"","route":"look"}`
 		request = "write Ada and send the form"
 		left    = "Look at the screen and do only what is left of this request: " + request
 	)
-	send := func(text string) string { return `> {"type":"text","text":"` + text + `"}` }
+	send := func(text string) string { return `> {"type":"text","id":"a","text":"` + text + `"}` }
 	for name, tc := range map[string]struct {
 		first, second []string // the actions that ran before each break
 		again         string
@@ -185,7 +330,7 @@ func TestSGLiveBreaksWhileAsking(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			lines := slices.Concat([]string{hello, send(request), look}, tc.first, []string{ask, sglivetest.Broken,
 				hello, send(tc.again), look}, tc.second, []string{ask, sglivetest.Broken,
-				hello, send(left), look, ask, `> {"type":"confirm","id":1,"ok":true}`, `< {"type":"done","answer":"Sent."}`})
+				hello, send(left), look, ask, `> {"type":"confirm","id":1,"ok":true}`, `< {"request": "a", "type":"done","answer":"Sent."}`, `< {"request": "a", "type":"ended"}`})
 			a, item := speakToSGLive(t, sglivetest.Serve(t, lines), request)
 			for range 2 {
 				a.pump("the failure", func() bool { return item.snap.State == harness.Failed })
@@ -211,89 +356,76 @@ func TestSGLiveBreaksWhileAsking(t *testing.T) {
 func TestSGLiveRequestThatDoesNotStart(t *testing.T) {
 	const (
 		hello = `> {"type":"hello","pid":1}`
-		first = `> {"type":"text","text":"send the form"}`
-		next  = `> {"type":"text","text":"nice weather"}`
-		look  = `< {"type":"task","text":"","route":"look"}`
-		typed = `< {"type":"action","action":{"action":"type","text":"Ada"},"status":"succeeded"}`
-		ask   = `< {"type":"confirm_request","action":{"action":"click","element":"Submit"},"id":1}`
+		first = `> {"type":"text","text":"send the form","id":"a"}`
+		next  = `> {"type":"text","text":"nice weather","id":"b"}`
+		look  = `< {"request": "a", "type":"task","text":"","route":"look"}`
+		typed = `< {"request": "a", "type":"action","action":{"action":"type","text":"Ada"},"status":"succeeded"}`
+		ask   = `< {"request": "a", "type":"confirm_request","action":{"action":"click","element":"Submit"},"id":1}`
 		stop  = `> {"type":"stop"}`
-		ended = `< {"type":"stopped","reason":"button"}`
+		ended = `< {"request": "a", "type":"ended"}`
+		over  = `< {"request": "b", "type":"ended"}`
 	)
 	for name, refused := range map[string]string{
-		"ignored":    `< {"type":"ignored","text":"nice weather"}`,
-		"not routed": `< {"type":"error","message":"busy","terminal":false}`,
+		"ignored":    `< {"request": "b", "type":"ignored","text":"nice weather"}`,
+		"not routed": `< {"request": "b", "type":"error","message":"busy","code":"model","terminal":false}`,
 	} {
 		t.Run(name+", same card", func(t *testing.T) {
-			a, item := speakToSGLive(t, sglivetest.Serve(t, []string{hello, first, look, typed, next, ask, refused, stop, ended}), "send the form")
+			a, item := speakToSGLive(t, sglivetest.Serve(t, []string{hello, first, look, typed, next, ask, refused, over, stop, ended}), "send the form")
 			a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
 			a.tasksUI.draft, a.tasks.to = "nice weather", item.id
 			a.sendTask()
-			a.pump("the question", func() bool { return item.snap.State == harness.Asking })
-			if card := sgliveCard(a, item); len(card.Asks) != 1 || card.Asks[0].Command != "click Submit" || len(item.snap.Said) != 1 {
-				t.Fatalf("asks %+v, said %+v", card.Asks, item.snap.Said)
+			a.pump("the confirmation and the refusal", func() bool { return item.snap.State == harness.Asking && len(item.snap.Said) == 1 })
+			if card := sgliveCard(a, item); len(card.Asks) != 1 || card.Asks[0].Command != "click Submit" {
+				t.Fatalf("asks %+v", card.Asks)
 			}
 			a.stopTask(item.id)
 			a.pump("the stop", func() bool { return item.snap.State == harness.Stopped })
 		})
 		t.Run(name+", another card", func(t *testing.T) {
-			a, item := speakToSGLive(t, sglivetest.Serve(t, []string{hello, first, look, typed, next, refused, stop, ended,
-				first, look, `< {"type":"done","answer":"Sent."}`}), "send the form")
+			a, item := speakToSGLive(t, sglivetest.Serve(t, []string{hello, first, look, typed, stop, next, ended, refused, over}), "send the form")
 			a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
 			a.tasksUI.draft, a.tasks.to = "nice weather", ""
 			a.sendTask()
-			a.pump("the refusal", func() bool { return len(a.tasks.items) == 2 && !a.tasks.items[0].snap.State.Busy() })
-			second := a.tasks.items[0]
+			a.pump("the refusal", func() bool {
+				return len(a.tasks.items) == 2 && !a.tasks.items[0].snap.State.Busy() && !item.snap.State.Busy()
+			})
 			want := harness.Waiting
 			if name == "not routed" {
 				want = harness.Failed
 			}
-			// The recording takes the next words only after the stop.
-			a.pump("the stop", func() bool {
-				link := second.run.(*sgliveRun).link
-				link.mu.Lock()
-				defer link.mu.Unlock()
-				return !item.snap.State.Busy() && !link.replaces && link.client.State().Phase == sglive.Idle
-			})
-			if item.snap.State != harness.Stopped || second.snap.State != want {
+			if second := a.tasks.items[0]; item.snap.State != harness.Stopped || second.snap.State != want {
 				t.Fatalf("first %s, second %s", item.snap.State, second.snap.State)
 			}
-			a.tasksUI.draft, a.tasks.to = "send the form", ""
-			a.sendTask()
-			a.pump("the third task", func() bool { return len(a.tasks.items) == 3 && a.tasks.items[0].snap.Result == "Sent." })
 		})
 	}
 }
 
 // A task can end while its follow-up is routed. If the follow-up is then refused,
-// its card still shows how the task ended; another card does not.
+// its card still shows how the task ended.
 func TestSGLiveTaskEndsBeforeItsRefusedFollowUp(t *testing.T) {
 	for name, tc := range map[string]struct {
 		end     string
-		same    bool
 		want    harness.State
 		result  string
 		problem string
 	}{
-		"answer":               {`< {"type":"done","answer":"Sent."}`, true, harness.Waiting, "Sent.", ""},
-		"error":                {`< {"type":"error","message":"no quota","terminal":true}`, true, harness.Failed, "", "no quota"},
-		"answer, another card": {`< {"type":"done","answer":"Sent."}`, false, harness.Waiting, "SGLive did not take this as a request.", ""},
+		"answer": {`< {"request": "a", "type":"done","answer":"Sent."}`, harness.Waiting, "Sent.", ""},
+		"error":  {`< {"request": "a", "type":"error","message":"no quota","terminal":true}`, harness.Failed, "", "no quota"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a, item := speakToSGLive(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"send the form"}`,
-				`< {"type":"task","text":"","route":"look"}`, `< {"type":"action","action":{"action":"type","text":"Ada"},"status":"succeeded"}`,
-				`> {"type":"text","text":"nice weather"}`, tc.end, `< {"type":"ignored","text":"nice weather"}`}), "send the form")
+			a, item := speakToSGLive(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"send the form","id":"a"}`,
+				`< {"request": "a", "type":"task","text":"","route":"look"}`, `< {"request": "a", "type":"action","action":{"action":"type","text":"Ada"},"status":"succeeded"}`,
+				`> {"type":"text","text":"nice weather","id":"b"}`, tc.end, `< {"request": "a", "type":"ended"}`,
+				`< {"request": "b", "type":"ignored","text":"nice weather"}`, `< {"request": "b", "type":"ended"}`}), "send the form")
 			a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
-			a.tasksUI.draft, a.tasks.to = "nice weather", ""
-			if tc.same {
-				a.tasks.to = item.id
-			}
+			a.tasksUI.draft, a.tasks.to = "nice weather", item.id
 			a.sendTask()
-			a.pump("the end", func() bool { return !a.tasks.sending && !a.tasks.items[0].snap.State.Busy() })
-			snap := a.tasks.items[0].snap
+			a.pump("the end", func() bool { return !a.tasks.sending && !item.snap.State.Busy() })
+			snap := item.snap
 			if snap.State != tc.want || snap.Result != tc.result || tc.problem != "" && (snap.Err == nil || snap.Err.Error() != tc.problem) {
 				t.Fatalf("state %s, result %q, error %v", snap.State, snap.Result, snap.Err)
 			}
-			if tc.same && len(snap.Said) != 1 {
+			if len(snap.Said) != 1 {
 				t.Fatalf("said %+v, want why the follow-up did not start", snap.Said)
 			}
 		})
@@ -329,17 +461,24 @@ func TestSGLiveProblems(t *testing.T) {
 	t.Run("error", func(t *testing.T) {
 		a, item := speakToSGLive(t, sgliveEndpoint(t, "error"), "ask the broken model")
 		a.pump("the failure", func() bool { return item.snap.State == harness.Failed })
-		if problem := sgliveCard(a, item).Problem; problem == nil || problem.Text != "SGLive could not do this request." || !strings.Contains(problem.Detail, "500") {
+		if problem := sgliveCard(a, item).Problem; problem == nil || !strings.HasPrefix(problem.Text, "SGLive could not reach its model.") || !strings.Contains(problem.Detail, "500") {
 			t.Fatalf("problem %+v", problem)
 		}
 	})
+	t.Run("no change seen", func(t *testing.T) {
+		a, item := speakToSGLive(t, sgliveEndpoint(t, "no_change"), "press the grey area")
+		a.pump("the end", func() bool { return item.snap.State == harness.Waiting })
+		if card := sgliveCard(a, item); !slices.Equal(card.Details, []string{"click the empty corner", "click the empty corner (no change seen)"}) {
+			t.Fatalf("details %q", card.Details)
+		}
+	})
 	t.Run("failed single action", func(t *testing.T) {
-		a, item := speakToSGLive(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"open Foo"}`,
-			`< {"type":"task","text":"open Foo","route":"open_app"}`,
-			`< {"type":"action","action":{"action":"open_app","name":"Foo"},"status":"failed","message":"no such app"}`,
-			`< {"type":"error","message":"Error: no such app","terminal":true}`}), "open Foo")
+		a, item := speakToSGLive(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"open Foo","id":"a"}`,
+			`< {"request": "a", "type":"task","text":"open Foo","route":"open_app"}`,
+			`< {"request": "a", "type":"action","action":{"action":"open_app","name":"Foo"},"status":"failed","message":"no such app"}`,
+			`< {"request": "a", "type":"error","message":"Error: no such app","code":"screen","terminal":true}`, `< {"request": "a", "type":"ended"}`}), "open Foo")
 		a.pump("the failure", func() bool { return !item.snap.State.Busy() })
-		if card := sgliveCard(a, item); item.snap.State != harness.Failed || card.Problem == nil || !strings.Contains(card.Problem.Detail, "no such app") || !slices.Equal(card.Details, []string{"Step failed: open_app Foo"}) {
+		if card := sgliveCard(a, item); item.snap.State != harness.Failed || card.Problem == nil || card.Problem.Text != "SGLive could not read or use the screen." || !strings.Contains(card.Problem.Detail, "no such app") || !slices.Equal(card.Details, []string{"Step failed: open_app Foo"}) {
 			t.Fatalf("state %s, problem %+v, details %q", item.snap.State, card.Problem, card.Details)
 		}
 	})

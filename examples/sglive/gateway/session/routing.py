@@ -39,10 +39,21 @@ from gateway.session.phrases import (
     YES_WORDS,
     is_stop,
 )
+from playwright.async_api import Error as PlaywrightError
 
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = os.environ.get("SPECULATE") == "1"
 MAX_REQUEST_ID_CHARACTERS = 64
+
+
+def error_code(error: Exception) -> str:
+    """What failed, for a client that shows its own words instead of the message."""
+    if isinstance(error, (httpx.HTTPError, anthropic.APIError)):
+        return "model"
+    elif isinstance(error, PlaywrightError):
+        return "screen"
+    else:
+        return "internal"
 
 
 class Routing:
@@ -197,6 +208,7 @@ class Routing:
                 {
                     "type": "error",
                     "message": f"{type(exc).__name__}: {exc}",
+                    "code": error_code(exc),
                     "terminal": (
                         self.task is asyncio.current_task()
                         or self.task is None
