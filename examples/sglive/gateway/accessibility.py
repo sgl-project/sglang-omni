@@ -85,6 +85,12 @@ def attribute(
     return value if error == AX.kAXErrorSuccess else None
 
 
+def is_disabled(element: AXUIElementRef) -> bool:
+    # Note (Jiaxin Deng): a text area has no AXEnabled, for example the document in TextEdit.
+    enabled = attribute(element, "AXEnabled")
+    return enabled is not None and not enabled
+
+
 def label(element: AXUIElementRef) -> str:
     for name in ("AXTitle", "AXDescription", "AXPlaceholderValue"):
         text = attribute(element, name)
@@ -185,7 +191,7 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             role = ROLES.get(raw_role)
             if (
                 not role
-                or not attribute(element, "AXEnabled")
+                or is_disabled(element)
                 or attribute(element, "AXSubrole") == "AXSecureTextField"
             ):
                 continue
@@ -306,7 +312,7 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         and attribute(parent, "AXRole") not in CONTAINERS
         and any(label(item) == control["name"] for item in chain[: chain.index(parent)])
     )
-    if label(element) != control["name"] or not attribute(element, "AXEnabled"):
+    if label(element) != control["name"] or is_disabled(element):
         raise ControlMoved("Control changed; look again")
     # Note (Jiaxin Deng): an app can answer a hit test with the group or toolbar around the control instead of the control.
     # That container does not cover it; a popup or another control at the point is not an ancestor.
