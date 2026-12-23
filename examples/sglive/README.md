@@ -119,6 +119,7 @@ To run checks without model services, install `pytest` and run `python -m pytest
   request included, and continues from the current screen. The router call carries a priority, so on a server started
   with `--enable-priority-scheduling` it does not wait behind queued executor steps. Run that server on sglang 1.0.1 or later
   (`LLM_PYTHON` in `scripts/serve_models.sh`): 1.0.0 reuses no prefix of a request that carries a screenshot.
+  With `LLM_MTP=1` the script also serves Qwen3.8-27B with its own MTP head as the draft model. On 4x RTX 4090 D the 16 text tasks of a local set then took 2.6 s instead of 3.1 s on average. It costs about 1.5 GB per card, and the server takes 11 requests at once instead of 16.
 * **Executor** (`gateway/executor.py`): screenshot → a few action lines per call, each run as soon as it is complete.
   Card games with number keys get a whole turn per call.
 * **Model messages**: `progress TEXT` reports an observed milestone, and `question TEXT` asks for missing information. Tool mode has matching `progress` and `question` functions with a `text` argument. A question ends the current model stream before waiting for a reply and discards the remaining actions from that response. The next observation includes the reply and the task's clarification history. The gateway binds each reply to its question and owning executor; stop and cancellation take priority.
