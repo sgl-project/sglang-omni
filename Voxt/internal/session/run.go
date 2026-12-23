@@ -24,6 +24,8 @@ import (
 // run is one session. Its fields are the session goroutine's, but for
 // ended (Manager.mu) and what is atomic or a channel.
 type run struct {
+	voiceFilter VoiceFilter
+
 	m        *Manager
 	id       string
 	req      StartRequest

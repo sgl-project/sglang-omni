@@ -48,6 +48,8 @@ var liveFeatures = []string{hotkey.Transcribe, hotkey.Translate, hotkey.Rewrite}
 
 // sessionState is the sessions' view state.
 type sessionState struct {
+	personalVoiceState
+
 	mgr *session.Manager
 	// sess is the current (or last) session, as its newest snapshot said.
 	sess session.Snapshot
@@ -200,6 +202,8 @@ func (a *app) openSessions() {
 	}
 	resolve, resolveASR, resolveLLM := sessionResolvers(lm)
 	a.mgr = session.New(session.Config{
+		VoiceFilter: a.personalVoiceFilter,
+
 		Audio:  a.mic().Listener(), // a dictation during a meeting hears the meeting's microphone
 		Text:   a.textIO(),         // family_runtime.go: the family's paste rule
 		Select: session.HelperText{H: sup},
@@ -294,6 +298,15 @@ func (a *app) sessionChanged(s session.Snapshot) {
 	}
 	was := a.sess
 	a.sess = s
+	if a.meetMgr != nil && a.meetSnap.State.Active() {
+		if was.State == session.Recording && (s.ID != was.ID || s.State != session.Recording) {
+			a.meetMgr.VoiceInput(a.meetSnap.ID, was.ID, false, s.StoppedAt)
+		}
+		if s.State == session.Recording && !s.HeardAt.IsZero() && (was.ID != s.ID || was.HeardAt.IsZero() || was.State != session.Recording) &&
+			(s.Task || s.Kind == store.KindTranscribe && !s.Note && !s.Try) {
+			a.meetMgr.VoiceInput(a.meetSnap.ID, s.ID, true, time.Time{})
+		}
+	}
 	a.wave.Feed(s.ID, s.Levels, s.LevelCount, time.Now())
 	if a.box.open {
 		if s.ID == a.box.session {

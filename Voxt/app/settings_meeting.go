@@ -142,6 +142,13 @@ func meetingLLMSettings(c *ui.Context, state settingsMeetingViewState, actions s
 					FontSize(px(t, fsCaption)).TextColor(t.TextMuted)
 			}
 		})
+	exclude := state.ExcludeVoiceInputs
+	settingRowNote(c, "mt-exclude-voice", i18n.T("Skip personal voice input in summaries"),
+		i18n.T("Skip microphone lines entirely inside a dictation or voice task. Mixed or uncertain lines stay. Recordings and transcripts stay intact. Turn this off and regenerate to include everything."), func() {
+			if ui.Switch(c.Key("mt-exclude-voice-sw"), &exclude).Label(i18n.T("Skip personal voice input in summaries")).Changed() {
+				actions.setExcludeVoiceInputs(exclude)
+			}
+		})
 	target := state.TranslateSelected
 	settingRow(c, "mt-translate", i18n.T("Live translation"),
 		i18n.T("The language live translation (the meeting window's ⋯ menu) writes in. Automatic follows Translate."), func() {

@@ -11,6 +11,15 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
+func (m *Manager) endedMeeting(ended time.Time, elapsed time.Duration) store.Meeting {
+	return store.Meeting{
+		VoiceInputs: m.inputs.encoded(),
+		Seq:         m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: ended,
+		Status: store.MeetingDone, Mode: StoreMode(m.mode),
+		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
+	}
+}
+
 // fileLocked files a meeting that ended: done at once, or after the final
 // pass over its recording. It is called with mu held and lets go of it.
 func (m *Manager) fileLocked(ctx context.Context, mt store.Meeting, elapsed time.Duration) error {
@@ -77,11 +86,7 @@ func (m *Manager) Save(ctx context.Context, id string) error {
 		return fmt.Errorf("meeting: not asking")
 	}
 	elapsed := m.snap.Elapsed // as it ended (Finish): not the time spent answering
-	mt := store.Meeting{
-		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: m.cfg.Now(),
-		Status: store.MeetingDone, Mode: StoreMode(m.mode),
-		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
-	}
+	mt := m.endedMeeting(m.cfg.Now(), elapsed)
 	if m.snap.Mistake && m.cfg.Privacy().KeepHistory {
 		// It asked only because little was heard: kept, it is filed as
 		// any meeting that ended.

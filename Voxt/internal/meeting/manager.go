@@ -66,6 +66,7 @@ type Manager struct {
 	subs          []func(Snapshot)
 	releaseModels func()
 	problems      problemState
+	inputs        voiceInputs
 	// A stored "finishing" row can also be left by a previous app session.
 	finalizing map[string]finalPass // the final passes that run, by meeting
 	// summarizing holds the meetings whose transcript is being corrected
@@ -130,6 +131,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	m.mode = req.Mode
 	m.state = StateStarting
 	m.jobGen = 0
+	m.inputs = voiceInputs{}
 	m.timeline = newTimeline(m.cfg.Now, started)
 	m.snap = Snapshot{
 		ID: id, Mode: req.Mode, State: StateStarting, Started: started,
@@ -250,6 +252,7 @@ func (m *Manager) Pause(_ context.Context, id string) error {
 		m.mu.Unlock()
 		return nil // an End claimed the meeting while the tracks stopped, and ends it
 	}
+	m.inputs.end(m.timeline.Elapsed())
 	m.timeline.NotePause()
 	m.snap.LiveSpeakers = nil
 	// A pause is not evidence that the system track stayed silent.
@@ -323,6 +326,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 	keep := m.cfg.Privacy().KeepHistory
 	// The tracks recognise what they still hold before they stop, a few
 	// seconds: meanwhile the meeting shows as ending, not as recording.
+	m.inputs.end(m.timeline.Elapsed())
 	m.state = StateFinishing // claim End before notifying subscribers or stopping tracks without mu
 	m.snap.State, m.snap.Stage, m.snap.Progress, m.snap.Since = StateFinishing, StageSaving, 0, m.cfg.Now()
 	ending := m.snap
@@ -352,11 +356,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 	if m.cancel != nil {
 		m.cancel()
 	}
-	mt := store.Meeting{
-		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: ended,
-		Status: store.MeetingDone, Mode: StoreMode(m.mode),
-		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
-	}
+	mt := m.endedMeeting(ended, elapsed)
 	mistake := m.cfg.ASR != nil && elapsed < MistakeWithin && heardWords(m.snap.Segments, m.snap.Live) < MistakeWords
 	if !keep || mistake {
 		m.state = StateAsking

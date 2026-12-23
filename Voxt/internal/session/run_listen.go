@@ -34,7 +34,7 @@ func (r *run) listen() (string, bool) {
 		// MaxSeconds: the user's length limit only (0: a podcast runs until Stop; StopGrace covers a lost stop).
 		params := proto.CaptureParams{Devices: r.settings.Audio.Devices, SampleRate: asr.SampleRate, MaxSeconds: float64(r.settings.Audio.MaxSeconds),
 			HoldSeconds: bluetoothHold.Seconds()}
-		res, err := cfg.Audio.Record(capCtx, r.id, params, r.onAudio)
+		res, err := r.recordAudio(capCtx, params)
 		r.pcm.close()
 		capDone <- capResult{res, err}
 	}()

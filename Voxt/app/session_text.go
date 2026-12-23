@@ -24,6 +24,10 @@ func sessionProblemText(p *session.Problem) (text, more, action string) {
 
 func sessionProblemTextFor(translator *i18n.Translator, p *session.Problem) (text, more, action string) {
 	switch p.Code {
+	case session.ProblemVoiceMismatch:
+		return translator.T("No matching voice. Speak a little longer or choose a new voice sample in Privacy."), "", actionNone
+	case session.ProblemVoiceFilter:
+		return translator.T("Voxt could not check your voice. Try again or turn off voice filtering in Privacy."), "", actionNone
 	case session.ProblemNoASR:
 		return translator.T("No speech model is installed."), "", actionModels
 	case session.ProblemSpeechWait:

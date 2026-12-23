@@ -27,6 +27,7 @@ type settingsAppearanceActions interface {
 
 type settingsPrivacyActions interface {
 	historyAccessActions
+	setPersonalVoice(enabled bool)
 	setSendWindow(on bool)
 	setSendClipboardImage(on bool)
 	setSendClipboardImageWithSelection(on bool)
@@ -44,6 +45,7 @@ type settingsMeetingActions interface {
 	setMeetingAutoStart(auto bool)
 	setMeetingLiveSpeakers(enabled bool)
 	setVoiceMatching(enabled bool)
+	setExcludeVoiceInputs(enabled bool)
 	setMeetingASR(speechModelID string)
 	setMeetingLanguage(languageCode string)
 	setMeetingSpeakers(on bool)

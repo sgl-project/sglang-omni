@@ -13,6 +13,7 @@ import (
 )
 
 type settingsMeetingViewState struct {
+	ExcludeVoiceInputs           bool                        `json:"exclude_voice_inputs,omitempty"`
 	VoiceMatching                bool                        `json:"voice_matching,omitempty"`
 	LiveSpeakers                 bool                        `json:"live_speakers"`
 	SpeakerReady                 bool                        `json:"speaker_ready"`
@@ -62,6 +63,7 @@ type settingsMeetingStateInput struct {
 
 func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMeetingStateInput) settingsMeetingViewState {
 	state := settingsMeetingViewState{
+		ExcludeVoiceInputs:  input.Meeting.ExcludeVoiceInputs,
 		VoiceMatching:       input.VoiceMatching,
 		LiveSpeakers:        input.Meeting.LiveSpeakers,
 		PresentationSeconds: input.Meeting.PresentationSeconds,

@@ -120,6 +120,7 @@ func settingsDemoControlCases() []settingsDemoCase {
 				t.Fatal("clear confirmation stayed open")
 			}
 		}},
+		{name: "personal voice", fixture: "en/settings-privacy-normal", scroll: "Only transcribe my voice", steps: historySteps("Only transcribe my voice"), want: []string{"setPersonalVoice true"}},
 		{name: "log text", fixture: "en/settings-privacy-normal", scroll: "Write text to the log", steps: historySteps("Log what was said"), want: []string{"setLogText true"}},
 		{name: "privacy access off", fixture: "en/settings-privacy-normal", scroll: "Allow reading", steps: historySteps("Allow reading"), want: []string{"setHistoryAccess false"}},
 		{name: "privacy access selection", fixture: "en/settings-privacy-normal", scroll: "Include selected text", steps: historySteps("Include selected text"), want: []string{"setHistorySelection false"}},

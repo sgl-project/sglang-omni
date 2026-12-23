@@ -316,3 +316,11 @@ func (host *meetingDemoHost) setMeetingLiveSpeakers(enabled bool) {
 func (host *meetingDemoHost) setVoiceMatching(enabled bool) {
 	host.record("setVoiceMatching %t", enabled)
 }
+
+func (host *meetingDemoHost) setPersonalVoice(enabled bool) {
+	host.record("setPersonalVoice %t", enabled)
+}
+
+func (host *meetingDemoHost) setExcludeVoiceInputs(enabled bool) {
+	host.record("setExcludeVoiceInputs %t", enabled)
+}

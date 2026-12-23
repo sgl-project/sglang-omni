@@ -16,6 +16,9 @@ type Meeting struct {
 	PowerSavingLiveOnly bool `json:"powerSavingLiveOnly,omitempty"`
 	// NoAutoSummary disables generating a summary when a meeting ends.
 	NoAutoSummary bool `json:"noAutoSummary,omitempty"`
+	// ExcludeVoiceInputs omits whole microphone segments within recorded
+	// personal input windows from summaries only.
+	ExcludeVoiceInputs bool `json:"excludeVoiceInputs,omitempty"`
 	// CorrectionStyle replaces the default transcript-correction rules; empty keeps them.
 	CorrectionStyle string `json:"correctionStyle,omitempty"`
 	// LiveSpeakers is separate from the existing opt-in MOSS final pass.

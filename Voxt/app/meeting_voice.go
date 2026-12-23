@@ -41,25 +41,14 @@ func (a *app) setVoiceMatching(enabled bool) {
 	}
 	generation, parent := a.voiceSetup, a.win
 	consent := voiceConsent(parent)
-	picker := mygo.OpenDialogOptions{
-		Parent: parent, Title: i18n.T("Choose the 3D-Speaker CAM++ model"),
-		Message:     "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
-		ButtonLabel: i18n.T("Enable voiceprint matching"),
-		Filters:     []mygo.FileFilter{{Name: "ONNX", Extensions: []string{"onnx"}}},
-	}
+	picker := voiceModelPicker(parent)
 	a.async(func() {
 		if !voicePermission(mygo.Dialog.Message(consent)) {
 			return
 		}
-		files, err := mygo.Dialog.Open(picker)
-		if err == nil && len(files) == 0 {
+		model, err := chooseVoiceModel(picker)
+		if model == nil && err == nil {
 			return
-		}
-		var model *meeting.VoiceModel
-		if err == nil && len(files) == 1 {
-			if bin, locateErr := omniLocate(); locateErr == nil {
-				model, err = meeting.OpenVoiceModel(filepath.Join(filepath.Dir(bin), "meeting_voice_encoder"), files[0])
-			}
 		}
 		a.post(func() {
 			if generation != a.voiceSetup || !a.meetingMTDReady() || a.prefs.Features.Meeting.NoFinalPass {
@@ -75,4 +64,25 @@ func (a *app) setVoiceMatching(enabled bool) {
 			a.voiceModel.Store(model)
 		})
 	})
+}
+
+func voiceModelPicker(parent *mygo.Window) mygo.OpenDialogOptions {
+	return mygo.OpenDialogOptions{
+		Parent: parent, Title: i18n.T("Choose the 3D-Speaker CAM++ model"),
+		Message:     "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+		ButtonLabel: i18n.T("Enable voiceprint matching"),
+		Filters:     []mygo.FileFilter{{Name: "ONNX", Extensions: []string{"onnx"}}},
+	}
+}
+
+func chooseVoiceModel(picker mygo.OpenDialogOptions) (*meeting.VoiceModel, error) {
+	files, err := mygo.Dialog.Open(picker)
+	if err != nil || len(files) != 1 {
+		return nil, err
+	}
+	bin, err := omniLocate()
+	if err != nil {
+		return nil, err
+	}
+	return meeting.OpenVoiceModel(filepath.Join(filepath.Dir(bin), "meeting_voice_encoder"), files[0])
 }

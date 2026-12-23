@@ -1,0 +1,112 @@
+package session
+
+import (
+	"context"
+	"errors"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+)
+
+// VoiceFilter checks a short microphone window locally before any of it
+// reaches the session buffer, stored recordings, or a speech service.
+type VoiceFilter func(context.Context, []byte) (bool, error)
+
+const (
+	ProblemVoiceMismatch = "voiceMismatch"
+	ProblemVoiceFilter   = "voiceFilter"
+)
+
+var (
+	errVoiceMismatch = errors.New("no matching voice")
+	errVoiceFilter   = errors.New("could not check the voice")
+)
+
+func (r *run) recordAudio(ctx context.Context, params proto.CaptureParams) (proto.CaptureResult, error) {
+	cfg := r.m.cfg
+	match := r.voiceFilter
+	r.voiceFilter = nil
+	if match == nil {
+		return cfg.Audio.Record(ctx, r.id, params, r.onAudio)
+	}
+
+	// Never block the shared capture callback on the encoder. Keep at most
+	// eight pending windows in RAM. Stop this listener on overload instead of
+	// passing unchecked audio through or accumulating an unlimited backlog.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	windows := make(chan []byte, 8)
+	done := make(chan error, 1)
+	go func() {
+		err := r.keepMatching(ctx, match, windows)
+		if err != nil {
+			cancel()
+		}
+		done <- err
+	}()
+	const window = 2 * asr.BytesPerSecond
+	var pending []byte
+	overflow := false
+	res, err := cfg.Audio.Record(ctx, r.id, params, func(ev AudioEvent) {
+		if ev.PCM == nil {
+			r.onAudio(ev)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		// Hold a short tail for the next word rather than comparing an
+		// unrecognizably short final fragment in isolation.
+		pending = append(pending, ev.PCM.Data...)
+		for len(pending) >= window+asr.BytesPerSecond*3/4 {
+			select {
+			case windows <- pending[:window:window]:
+				pending = pending[window:]
+			default:
+				overflow = true
+				cancel()
+				return
+			}
+		}
+	})
+	if err == nil && len(pending) > 0 {
+		select {
+		case windows <- pending:
+		case <-ctx.Done():
+		}
+	}
+	close(windows)
+	verdict := <-done
+	if overflow || errors.Is(verdict, errVoiceFilter) {
+		return res, errVoiceFilter
+	}
+	if err != nil {
+		return res, err
+	}
+	return res, verdict
+}
+
+func (r *run) keepMatching(ctx context.Context, match VoiceFilter, windows <-chan []byte) error {
+	matched := false
+	for pcm := range windows {
+		if ctx.Err() != nil {
+			return errVoiceFilter
+		}
+		ok, err := match(ctx, pcm)
+		if err != nil || ctx.Err() != nil {
+			return errVoiceFilter
+		}
+		if ok {
+			r.pcm.append(pcm)
+			matched = true
+		} else if matched {
+			// Preserve the pause between accepted utterances without retaining
+			// a rejected speaker's audio.
+			r.pcm.append(make([]byte, len(pcm)))
+		}
+	}
+	if !matched {
+		return errVoiceMismatch
+	}
+	return nil
+}
