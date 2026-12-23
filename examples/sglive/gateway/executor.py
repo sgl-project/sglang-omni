@@ -128,15 +128,26 @@ NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Rep
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 STYLE = settings.executor_style
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
-# Let the model write down what it reads on a page before it leaves the page; browser mode, line style.
-NOTES = settings.executor_notes and STYLE == "line" and not DESKTOP
-NOTE_LINES = """
+# Let the model write down what it reads on a page, or in a window on the desktop, before it leaves it; line style.
+NOTES = settings.executor_notes and STYLE == "line"
+NOTE_PLACE, NOTE_LEAVING = (
+    ("window", "an open, or a click or key")
+    if DESKTOP
+    else ("page", "a tab, goto or any other action")
+)
+NOTE_LINES = f"""
 note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
-                     screenshot: once you leave a page, what it said is gone. So before a tab, goto or any other action
-                     that leaves a page, in the same reply, note the exact facts on it (names, numbers, rules) that the
+                     screenshot: once you leave a {NOTE_PLACE}, what it said is gone. So before {NOTE_LEAVING}
+                     that leaves a {NOTE_PLACE}, in the same reply, note the exact facts on it (names, numbers, rules) that the
                      request needs later. Do not note what is already under Notes. A note is one line: put all its facts
                      on that line, or write several note lines. Write notes above any type or append
                      line: right after one, a note line is part of its text."""
+# On the desktop, with only the line above, the model often left a window and noted nothing.
+NOTE_RULE = (
+    "A window you leave without a note is lost: note its facts first. "
+    if DESKTOP and NOTES
+    else ""
+)
 # The notes on a dense page and the switch after them do not fit in 300.
 LINE_MAX_TOKENS = 600 if NOTES else 300
 SETTLE_S = 0.4
@@ -176,7 +187,7 @@ BATCH_RULE = (
 SYSTEM_PROMPT = (
     (DESKTOP_LINES if DESKTOP else BROWSER_LINES)
     .format(
-        rules=LINE_RULES.replace("{coords}", GRID_COORDS),
+        rules=LINE_RULES.replace("{coords}", GRID_COORDS) + NOTE_RULE,
         calls=CALLS_PER_STEP,
         computer=COMPUTER,
         editor="TextEdit" if MACOS else "notepad",
@@ -793,6 +804,11 @@ STOPPED_NOTE = (
     "do not submit again before you have checked"
 )
 
+# With notes on, the model repeated a click that missed an icon in the Dock until the request ended as stuck.
+OPEN_NOTE = (
+    "; to switch to another application, write open NAME instead of clicking its icon"
+)
+
 
 def name_words(name: str) -> list[str]:
     return [word for word in NAME_WORD.findall(name.lower()) if word not in GENERIC]
@@ -1162,8 +1178,11 @@ class Executor:
     prefill: FramePrefill | None = None
     # What the model wrote down, each with its page's label; the history shows only its newest lines, every step all of these.
     notes: list[tuple[str, str]] = field(default_factory=list)
-    # The tab and URL of each page that has a note, or that the model was told it is leaving without one.
-    noted: set[tuple[Page, str]] = field(default_factory=set)
+    # The tab and URL of each page, or the window and its title on the desktop, that has a note or that the model was told
+    # it is leaving without one.
+    noted: set[tuple[Page | int, str]] = field(default_factory=set)
+    # The titles of the desktop windows that were left without a note, by the same key; a later note removes its window.
+    unnoted: dict[tuple[int, str], str] = field(default_factory=dict)
     # The last screenshot was possible only after the page's loading was stopped.
     load_stopped: bool = False
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
@@ -1543,6 +1562,15 @@ class Executor:
             for number, entry in enumerate(self.table, 1)
         )
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
+        if self.unnoted:
+            # Not in the history: a title that changes after every click would fill it.
+            titles = ", ".join(
+                f"[{title}]" for title in list(self.unnoted.values())[-3:]
+            )
+            notes += (
+                f"NOT NOTED: you left {titles} without a note. If the request needs facts from there, go back and note them "
+                "in the same reply as the action that leaves it again\n"
+            )
         return (
             f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
@@ -2184,6 +2212,14 @@ class Executor:
             and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
         ):
             note += FIELD_NOTE
+        elif (
+            note
+            and DESKTOP
+            and NOTES
+            and self.metrics
+            and self.metrics[-1].action["action"] == "click"
+        ):
+            note += OPEN_NOTE
         if history and repetitions >= REPEATED_BATCHES:
             count = sequence_feedback(previous, sample, last_batch, repetitions)
             return f"{note} {count}" if note else count
@@ -2234,6 +2270,7 @@ class Executor:
         clicked_at = None
         outcome = ""
         guessed = ""
+        noted_page, label, looked_at_metric = None, "", 0
         last_batch: list[tuple[int, int]] = []
         repetitions = 0
         last_fence = None
@@ -2512,10 +2549,37 @@ class Executor:
                     return None
                 # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
                 if NOTES:
-                    # Two pages of one site often share a title, so it only labels the note.
-                    # A link to a section only changes the fragment.
-                    noted_page = (self.page, self.page.url.partition("#")[0])
-                    label = f"tab {self.tabs.index + 1}: {await self.page.title() or self.page.url}"
+                    left_page, left_label = noted_page, label
+                    title = await self.page.title() or self.page.url
+                    # Two pages or windows often share a title, so it only labels the note.
+                    if DESKTOP:
+                        window = fence.window if MACOS else fence
+                        clicked_since = any(
+                            metric.action["action"] in ("click", "double_click")
+                            for metric in self.metrics[looked_at_metric:]
+                        )
+                        looked_at_metric = len(self.metrics)
+                        # Typing, a timer or a spinner also changes the title, so a new one means another document only
+                        # after a click.
+                        if (
+                            left_page is None
+                            or left_page[0] != window
+                            or (clicked_since and title != left_label)
+                        ):
+                            noted_page = (window, title)
+                        label = title
+                    else:
+                        # A link to a section only changes the fragment.
+                        noted_page = (self.page, self.page.url.partition("#")[0])
+                        label = f"tab {self.tabs.index + 1}: {title}"
+                    if (
+                        DESKTOP
+                        and left_page not in (None, noted_page)
+                        and left_page not in self.noted
+                    ):
+                        # A click or a shortcut that switches windows is only seen afterwards, too late to hold it.
+                        self.noted.add(left_page)
+                        self.unnoted[left_page] = left_label
                 started = time.perf_counter()
                 prefilled = (
                     await self.prefill.claim(
@@ -2671,6 +2735,7 @@ class Executor:
                             break
                         if action["action"] == "note":
                             self.noted.add(noted_page)
+                            self.unnoted.pop(noted_page, None)
                             if (label, action["text"]) not in self.notes:
                                 self.notes.append((label, action["text"]))
                             else:
@@ -2680,18 +2745,21 @@ class Executor:
                             results.append("note   saved under Notes")
                             communication_results += 1
                             continue
-                        # A goto that opens the request leaves nothing worth a note.
+                        # A goto or an open that starts the request leaves nothing worth a note.
                         if (
                             NOTES
                             and (
                                 action["action"] == "tab"
-                                or (action["action"] == "goto" and step > 0)
+                                or (
+                                    action["action"] in ("goto", "open_app")
+                                    and step > 0
+                                )
                             )
                             and noted_page not in self.noted
                         ):
                             self.noted.add(noted_page)
                             history.append(
-                                f"{line}   HELD ONCE: you have no note from this page. Note what the request needs from it, "
+                                f"{line}   HELD ONCE: you have no note from this {NOTE_PLACE}. Note what the request needs from it, "
                                 "then repeat the action; if it has nothing you need, just repeat the action"
                             )
                             results.append(history[-1])
