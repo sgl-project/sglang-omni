@@ -177,7 +177,12 @@ struct LocalSetup: Equatable {
         if failed { out.actions.append(.retryModels) }
     }
 
-    static func bytes(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+    static func bytes(_ n: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false  // "0 bytes", not "Zero KB"
+        return formatter.string(fromByteCount: n)
+    }
 }
 
 extension DownloadFailure {

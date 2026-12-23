@@ -219,12 +219,7 @@ struct VoiceView: View {
     }
 
     private var compactPipelineBar: some View {
-        let langShort: String = {
-            if !model.settings.transcribe.cleanup { return L("Raw") }
-            let raw = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
-            return raw.isEmpty ? model.llmDisplayName : raw
-        }()
-        return HStack(spacing: 4) {
+        HStack(spacing: 4) {
             Button {
                 VoxtHaptics.selection()
                 showingSpeechPicker = true
@@ -245,7 +240,7 @@ struct VoiceView: View {
                 VoxtHaptics.selection()
                 showingLanguagePicker = true
             } label: {
-                Text(langShort)
+                Text(model.pipelineLanguageName(session.feature))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(theme.colors.textSecondary.color)
                     .lineLimit(1)

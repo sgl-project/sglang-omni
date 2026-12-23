@@ -1181,3 +1181,17 @@ extension LocalEnginesTests {
         #expect(makeDownloader(fixture, root: root).snapshot.cleanupBytes == 0, "the 4B stays accepted")
     }
 }
+
+@MainActor @Test func theVoiceScreenNamesTheModelThatGetsTheText() {
+    let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+    app.settings.languageModel.model = "cloud-model"
+    #expect(app.pipelineLanguageName(.transcribe) == "cloud-model")
+    app.settings.speech.engine = .local
+    app.settings.speech.localCleanupModel = .qwen35_08B
+    #expect(app.pipelineLanguageName(.transcribe) == "Qwen3.5-0.8B")
+    #expect(app.pipelineLanguageName(.translate) == "cloud-model", "translation still goes to the cloud")
+    app.settings.speech.localCleanup = false
+    #expect(app.pipelineLanguageName(.transcribe) == L("Raw"))
+}
+
+@Test func anEmptyDownloadIsShownAsANumber() { #expect(LocalSetup.bytes(0).hasPrefix("0")) }
