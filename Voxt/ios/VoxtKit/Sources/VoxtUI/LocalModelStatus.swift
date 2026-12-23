@@ -28,6 +28,39 @@ struct LocalStageRow: View {
     }
 }
 
+/// Settings, On-device: Voxt's own models, their download and state, and whether the recognised text is cleaned up here
+/// too. Shown in builds that have them.
+struct LocalModelsSection: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        if LocalEngines.available {
+            let readiness = model.localReadiness
+            Section {
+                LocalSetupCard(model: model, offersCleanup: true)
+                LocalStageRow(readiness: readiness)
+                LabeledContent(L("Recognition: Qwen3-ASR 0.6B"), value: LocalModelStatus.describe(readiness.asr))
+                    .accessibilityIdentifier("speech.localASR")
+                LabeledContent(L("Cleanup: Qwen3-4B"), value: LocalModelStatus.describe(readiness.cleanup))
+                    .accessibilityIdentifier("speech.local4B")
+                Picker(L("Cleanup"), selection: $model.settings.speech.localCleanup) {
+                    Text(L("Recognition only")).tag(false)
+                    Text(L("Recognition and 4B cleanup")).tag(true)
+                }
+                .accessibilityIdentifier("speech.localCleanup")
+                if let action = LocalModelStatus.action(readiness) {
+                    Button(action) { model.retryLocalModels() }
+                        .accessibilityIdentifier("speech.localRetry")
+                }
+            } header: {
+                Text(L("Voxt's models on this iPhone (experimental)")).textCase(nil)
+            } footer: {
+                if let advice = LocalModelStatus.advice(readiness) { Text(advice) }
+            }
+        }
+    }
+}
+
 /// The local models' state in words, for the settings and the download card.
 enum LocalModelStatus {
     struct Stage: Equatable {

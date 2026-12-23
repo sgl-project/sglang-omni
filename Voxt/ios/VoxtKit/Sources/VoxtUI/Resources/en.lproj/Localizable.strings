@@ -32,7 +32,6 @@
 "1 snippet" = "1 snippet";
 "1 term" = "1 term";
 "1:1" = "1:1";
-"2 models" = "2 models";
 "AI model ready" = "AI model ready";
 "API key" = "API key";
 "API key (optional)" = "API key (optional)";
@@ -973,3 +972,8 @@
 "Part of the download kept arriving damaged. Try again." = "Part of the download kept arriving damaged. Try again.";
 "The download does not match this build's model list. Try again later." = "The download does not match this build's model list. Try again later.";
 "The download could not be saved: %@" = "The download could not be saved: %@";
+"Cleanup: Qwen3-4B" = "Cleanup: Qwen3-4B";
+"Recognition and 4B cleanup" = "Recognition and 4B cleanup";
+"Recognition only" = "Recognition only";
+"Recognition: Qwen3-ASR 0.6B" = "Recognition: Qwen3-ASR 0.6B";
+"Voxt's models on this iPhone (experimental)" = "Voxt's models on this iPhone (experimental)";

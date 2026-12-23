@@ -1014,7 +1014,7 @@ public extension AppSettings {
         guard let override = speechLongOverride else { return speech }
         var resolved = speech
         resolved.engine = override.engine
-        if override.engine == .onDevice || override.engine == .localANE {
+        if override.engine != .remote {
             resolved.localModel = override.engine == .localANE ? .qwen3ASR17BANE : override.localModel
             return resolved
         }

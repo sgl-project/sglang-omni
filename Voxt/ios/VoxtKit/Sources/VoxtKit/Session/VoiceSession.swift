@@ -2174,6 +2174,7 @@ public final class VoiceSession: ObservableObject {
                 if settings.speech.engine == .onDevice {
                     return settings.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
                 }
+                if settings.speech.engine == .local { return "Qwen3-ASR 0.6B" }
                 let label = settings.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
                 return label.isEmpty ? settings.speech.preset : label
             }()

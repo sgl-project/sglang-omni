@@ -86,7 +86,8 @@ struct ProvidersHubView: View {
                             Spacer(minLength: VoxtSpacing.sp2)
                             HStack(spacing: 6) {
                                 VoxtStatusDot(active: true)
-                                Text(model.isQwenANEReady ? L("2 models") : L("1 model"))
+                                let models = 1 + (model.isQwenANEReady ? 1 : 0) + (model.localReadiness.asr == .ready ? 1 : 0)
+                                Text(models == 1 ? L("1 model") : L("%d models", models))
                                     .voxtText(.caption)
                                     .foregroundStyle(theme.colors.textSecondary.color)
                             }

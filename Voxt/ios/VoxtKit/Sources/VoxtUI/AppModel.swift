@@ -2606,6 +2606,7 @@ public final class AppModel: ObservableObject {
             if snapshot.speech.engine == .onDevice {
                 return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
             }
+            if snapshot.speech.engine == .local { return "Qwen3-ASR 0.6B" }
             let label = snapshot.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             return label.isEmpty ? snapshot.speech.preset : label
         }()
@@ -2864,6 +2865,7 @@ public final class AppModel: ObservableObject {
             if snapshot.speech.engine == .onDevice {
                 return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
             }
+            if snapshot.speech.engine == .local { return "Qwen3-ASR 0.6B" }
             let label = snapshot.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             return label.isEmpty ? snapshot.speech.preset : label
         }()
@@ -3579,7 +3581,7 @@ public final class AppModel: ObservableObject {
         case .localANE:
             return L("Qwen3-ASR 1.7B (ANE)")
         case .local:
-            return L("Voxt on this iPhone")
+            return "Qwen3-ASR 0.6B"
         case .remote:
             let activeLabel = settings.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             if !activeLabel.isEmpty { return activeLabel }

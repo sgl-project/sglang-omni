@@ -881,6 +881,8 @@ struct OnDeviceModelsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            LocalModelsSection(model: model)
+
             Qwen3ASRANESettingsSection(
                 model: model,
                 manager: model.aneModelManager
