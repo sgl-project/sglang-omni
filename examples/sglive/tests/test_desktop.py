@@ -16,6 +16,7 @@ import httpx
 
 ORIGINAL_ASYNC_SEND = httpx.AsyncClient.send
 REAL_SLEEP = asyncio.sleep
+import gateway
 import pytest
 from fastapi import WebSocket
 from gateway import executor, server
@@ -872,6 +873,66 @@ def test_windows_wheel_preserves_small_and_horizontal_scrolls(
         controller.scroll.assert_not_called()
     else:
         controller.scroll.assert_called_once_with(*expected)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_elements_retries_after_transient_uia_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient UIA read error must not permanently blacklist a normal window."""
+    controls = [{"role": "button", "name": "OK", "rect": (10, 20, 90, 60)}]
+    read_controls = Mock(side_effect=[OSError("transient UIA failure"), controls])
+    fake_uia = Mock(THREAD=None, read=read_controls)
+    monkeypatch.setitem(sys.modules, "gateway.uia", fake_uia)
+    monkeypatch.setattr(gateway, "uia", fake_uia, raising=False)
+
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.no_controls = set()
+    page.foreground = lambda: 42
+
+    assert asyncio.run(page.elements()) == []
+    assert 42 not in page.no_controls
+    assert asyncio.run(page.elements()) == controls
+    assert read_controls.call_count == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_elements_skips_zero_foreground_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A zero foreground handle skips UIA entirely and is not cached."""
+    read_controls = Mock(return_value=[])
+    fake_uia = Mock(THREAD=None, read=read_controls)
+    monkeypatch.setitem(sys.modules, "gateway.uia", fake_uia)
+    monkeypatch.setattr(gateway, "uia", fake_uia, raising=False)
+
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.no_controls = set()
+    page.foreground = lambda: 0
+
+    assert asyncio.run(page.elements()) == []
+    assert 0 not in page.no_controls
+    read_controls.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_elements_caches_empty_result_from_successful_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A window whose UIA read succeeds with no controls is still cached."""
+    read_controls = Mock(return_value=[])
+    fake_uia = Mock(THREAD=None, read=read_controls)
+    monkeypatch.setitem(sys.modules, "gateway.uia", fake_uia)
+    monkeypatch.setattr(gateway, "uia", fake_uia, raising=False)
+
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.no_controls = set()
+    page.foreground = lambda: 99
+
+    assert asyncio.run(page.elements()) == []
+    assert 99 in page.no_controls
+    assert asyncio.run(page.elements()) == []
+    read_controls.assert_called_once_with(99)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
