@@ -7,7 +7,8 @@ import itertools
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from gateway import executor
+from gateway.executor import executor, tabs
+from patching import patch_all, patched, patched_all
 from test_executor_lines import run_script
 from test_frame_prefill import jpeg
 from test_tasks import ScriptedMac, Target
@@ -34,13 +35,13 @@ def run_replies(
     runner = executor.Executor(
         "http://unused/v1",
         "unused",
-        executor.Tabs(pages),
+        tabs.Tabs(pages),
         AsyncMock(),
         AsyncMock(return_value=True),
     )
     runner.may_act.set()
     with (
-        patch.object(executor, "NOTES", notes),
+        patched("executor", "NOTES", notes),
         patch.object(runner, "deltas", deltas),
     ):
         asyncio.run(runner.run("Fill in the form"))
@@ -95,7 +96,7 @@ def test_typed_line_that_starts_with_note_stays_text(monkeypatch):
         assert await page.input_value("textarea") == text
         assert not runner.notes
 
-    monkeypatch.setattr(executor, "NOTES", True)
+    patch_all(monkeypatch, "executor", "NOTES", True)
     run_script(
         monkeypatch, [f"type {text}", "done"], check, "<textarea autofocus></textarea>"
     )
@@ -108,7 +109,7 @@ def test_note_after_a_click_keeps_no_effect_and_stuck(monkeypatch):
         assert events[-1]["status"] == "stuck"
 
     events: list[dict] = []
-    monkeypatch.setattr(executor, "NOTES", True)
+    patch_all(monkeypatch, "executor", "NOTES", True)
     replies = ["click 900 900\nnote the page is unchanged\n"] * 6
     run_script(monkeypatch, replies, check, events=events)
 
@@ -151,11 +152,11 @@ def run_desktop(replies: list[str]) -> tuple[Windows, list[str]]:
         yield replies[len(prompts) - 1]
 
     runner = executor.Executor(
-        "", "unused", executor.Tabs([desktop]), AsyncMock(), AsyncMock()
+        "", "unused", tabs.Tabs([desktop]), AsyncMock(), AsyncMock()
     )
     runner.may_act.set()
     with (
-        patch.multiple(executor, NOTES=True, DESKTOP=True, MACOS=True),
+        patched_all("executor", NOTES=True, DESKTOP=True, MACOS=True),
         patch.object(runner, "deltas", deltas),
     ):
         asyncio.run(runner.run("Fill in the form"))

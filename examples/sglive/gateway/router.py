@@ -7,16 +7,11 @@ import re
 import string
 
 import httpx
-from gateway.executor import (
-    COMPUTER,
-    DESKTOP,
-    MACOS,
-    MAX_STEPS,
-    executor_headers,
-    parse_tool_call,
-    tool,
-    with_reasoning,
-)
+from gateway.executor.actions import parse_tool_call
+from gateway.executor.executor import MAX_STEPS
+from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.prompts import COMPUTER, tool
+from gateway.executor.requests import executor_headers, with_reasoning
 from gateway.tool_calls import ToolCall, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and

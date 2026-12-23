@@ -8,14 +8,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway import bar, server
-from gateway.bar import BarProcess
-from gateway.executor import Executor, Tabs
-from gateway.server import Gateway
+from gateway.bar import state as bar
+from gateway.bar.state import BarProcess
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session.gateway import Gateway
+from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 
 if sys.platform == "darwin":
-    from gateway import bar_macos, macos, macos_input
+    from gateway.bar import macos as bar_macos
+    from gateway.desktop import macos, macos_input
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS controls")
@@ -132,7 +135,7 @@ def test_unfinished_lock_releases_matching_id(
 def test_native_mic_reports_browser_state_and_end_closes_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(server, "DESKTOP", True)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
 
     async def run() -> None:
         gateway = Gateway()
@@ -172,7 +175,7 @@ def test_native_mic_reports_browser_state_and_end_closes_client(
 def test_muting_discards_partial_voice_without_canceling_active_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(server, "DESKTOP", True)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
 
     async def run() -> None:
         gateway = Gateway()
@@ -268,8 +271,8 @@ def test_pointer_waits_for_ack_and_rechecks_target(
 
 
 def test_child_exit_restores_web_controls(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(server, "DESKTOP", True)
-    monkeypatch.setattr(server, "MACOS", True)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
+    patch_all(monkeypatch, "session", "MACOS", True)
 
     async def run() -> None:
         gateway = Gateway()
@@ -305,7 +308,7 @@ def test_child_exit_restores_web_controls(monkeypatch: pytest.MonkeyPatch) -> No
 def test_native_typed_commands_and_control_clicks_preserve_pending_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(server, "DESKTOP", True)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
 
     async def run() -> None:
         gateway = Gateway()

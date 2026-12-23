@@ -6,7 +6,7 @@ import math
 import sys
 
 import AppKit
-from gateway.bar_pointer import PointerPanel, marker_location
+from gateway.bar.pointer import PointerPanel, marker_location
 
 MARGIN_POINTS = 8.0
 POINTER_GAP_POINTS = 18.0

@@ -1,0 +1,335 @@
+"""What the executor's model is told: the rules, the action lines and the tools."""
+
+from __future__ import annotations
+
+from gateway.executor.options import DESKTOP, MACOS, NOTES
+from gateway.tool_calls import ToolDefinition
+
+COMPUTER = "Mac" if MACOS else "Windows computer"
+SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
+# One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
+# Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
+# Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
+# y on target 6/16 without, 13/16 with).
+GRID_COORDS = "X and Y are integers 0-1000 relative to the screenshot (0,0 top left, 1000,1000 bottom right)."
+COMMUNICATION_RULES = (
+    "Use progress for a short, important update, not routine clicks or private reasoning. "
+    "Use question when the task needs a missing detail or a user choice; ask one concise question instead of guessing. "
+    "A question ends the turn. Do not plan more actions until the user replies. "
+    "Clarification answers do not authorize sensitive actions; those still need the normal confirmation. "
+)
+# Note (Jiaxin Deng): the browser prompt has no dialogue rules in here. Next to the typing rules they made Qwen choose a
+# dropdown's placeholder and submit the form, or type a name with the sentence's period.
+LINE_RULES = """Each turn you get the request, your previous actions and a screenshot.
+Reply with action lines only, one action per line, nothing else. When an action moves what you would click next (a card leaves a hand and the others slide, a list reorders, a
+dialog opens), stop after it and look again; a card is played with two clicks, the card and then its target.
+Write done only when the screenshot shows the request finished; never claim what you cannot see. Never repeat a click or typed text that
+already did what was asked: when those cover the request, write done. Keys in a game are the exception, they repeat. Each line runs the moment you finish writing it.
+Write up to {calls} lines when the later ones do not need to see the result of the earlier ones (click a field, type
+into it, click the next field, type into it); stop after anything that changes the screen a lot. You get a fresh
+screenshot afterwards. {coords} NAME is the control's label in a
+few words."""
+# Note (Jiaxin Deng): the desktop prompt keeps them. Without them, Qwen and DeepSeek guess a missing fact more often.
+DESKTOP_RULES = f"{LINE_RULES} {COMMUNICATION_RULES}A progress or question command ends the preceding type/append text. "
+BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
+{rules}
+goto URL
+click X Y NAME
+drag X1 Y1 X2 Y2 NAME
+type TEXT            replaces the content of the focused field; click the field first. TEXT may take several lines
+append TEXT          adds TEXT at the end of the focused field, keeping what is there
+enter
+select X Y OPTION    for a dropdown; never click its options
+scroll DY
+tab N                switch to browser tab N
+key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
+progress TEXT        a short, important update for the user, not routine clicks; then continue
+question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
+done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
+ignore               the user's words are not a request for the browser
+A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn.
+In a game where a character runs while a key is down, write hold KEY MS (milliseconds, at most 3000): hold ArrowRight 800, or hold ArrowRight+d 800 for two characters at once."""
+DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
+{rules}
+open NAME            open or switch to an application, for example open {editor}
+click #N             click control N of the Controls list; use it whenever the target is listed, it never misses
+click X Y NAME       click by position, only for things the list does not have
+double #N | double X Y NAME      double-click
+drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
+type TEXT            types at the cursor of the focused window. TEXT may take several lines
+enter
+key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
+scroll DY
+wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
+progress TEXT        give the user an important update, then continue
+question TEXT        ask for missing information, then wait for the reply
+done ANSWER          the request is finished; ANSWER is one short sentence for the user
+ignore               the user's words are not a request for the computer
+Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
+Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
+write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
+until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait.
+Card games that show a number key above each card in hand (Slay the Spire) are the exception to looking after each card:
+plan the whole turn in one reply. Play cards by number, highest number first, so the lower numbers stay where they
+are: key N, then click its target (an enemy, or your own character for a skill or power). After the last card you
+can afford, key e ends the turn; then wait."""
+NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
+NOTE_PLACE, NOTE_LEAVING = (
+    ("window", "an open, or a click or key")
+    if DESKTOP
+    else ("page", "a tab, goto or any other action")
+)
+NOTE_LINES = f"""
+note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
+                     screenshot: once you leave a {NOTE_PLACE}, what it said is gone. So before {NOTE_LEAVING}
+                     that leaves a {NOTE_PLACE}, in the same reply, note the exact facts on it (names, numbers, rules) that the
+                     request needs later. Do not note what is already under Notes. A note is one line: put all its facts
+                     on that line, or write several note lines. Write notes above any type or append
+                     line: right after one, a note line is part of its text."""
+# On the desktop, with only the line above, the model often left a window and noted nothing.
+NOTE_RULE = (
+    "A window you leave without a note is lost: note its facts first. "
+    if DESKTOP and NOTES
+    else ""
+)
+# Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
+# of six fields filled one call per step spends 3 s only on looking.
+CALLS_PER_STEP = 4
+MAX_HOLD_MS = 3000
+# A whole card-game turn (five cards, a target each, end turn) fits in one reply.
+MAX_LINES = 12
+BATCH_RULE = (
+    f"Each call runs the moment you finish writing it. Make up to {CALLS_PER_STEP} calls in one step when the later "
+    "ones do not need to see the result of the earlier ones (click a field then type into it, several fields of one "
+    "form), and end the step after anything that changes the screen a lot. "
+)
+SYSTEM_PROMPT = (
+    (DESKTOP_LINES if DESKTOP else BROWSER_LINES)
+    .format(
+        rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
+            "{coords}", GRID_COORDS
+        )
+        + NOTE_RULE,
+        calls=CALLS_PER_STEP,
+        computer=COMPUTER,
+        editor="TextEdit" if MACOS else "notepad",
+        shortcuts=SHORTCUTS,
+    )
+    .format(calls=CALLS_PER_STEP)
+    .replace("\ndone ANSWER", (NOTE_LINES if NOTES else "") + "\ndone ANSWER", 1)
+)
+TOOLS_PROMPT = (
+    "You control a web browser for a user who talks to you by voice. Act on the browser with the tools. "
+    + BATCH_RULE
+    + "Typing replaces the content of the focused field, so click the field first. Call answer when the request is "
+    "finished, with what to tell the user (the full text when asked to read something). A request with no natural end, "
+    "such as playing a game, is never finished: keep acting. Call ignore when the user's words are not a request for "
+    "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. "
+    + COMMUNICATION_RULES
+)
+DESKTOP_PROMPT = (
+    f"You control a {COMPUTER} for a user who talks to you by voice. Act with the tools. "
+    + BATCH_RULE
+    + (
+        "Use open_app to launch applications. Use Command for Mac shortcuts. "
+        if MACOS
+        else "To open an application press the Win key, type its name and press Enter. "
+    )
+    + "Typing goes to the focused window. Call answer "
+    "when the request is finished, with one short sentence for the user. A request with no natural end, such as playing "
+    "a game, is never finished: keep acting. Call ignore when the user's words are not a request for the computer: a "
+    "remark, thanks, agreement such as OK or good, or speech to someone else. "
+    + COMMUNICATION_RULES
+)
+XY = {
+    "x": {"type": "integer", "description": "X coordinate as integer in [0, 1000]"},
+    "y": {"type": "integer", "description": "Y coordinate as integer in [0, 1000]"},
+}
+DRAG_END_XY = {
+    "to_x": {
+        "type": "integer",
+        "description": "Destination X coordinate as integer in [0, 1000]",
+    },
+    "to_y": {
+        "type": "integer",
+        "description": "Destination Y coordinate as integer in [0, 1000]",
+    },
+}
+
+
+def tool(
+    name: str, description: str, properties: dict[str, dict[str, str]]
+) -> ToolDefinition:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": list(properties),
+            },
+        },
+    }
+
+
+TOOLS = [
+    tool("click", "Click at (x, y) coordinates", XY),
+    tool("drag", "Drag from (x, y) to (to_x, to_y) coordinates", {**XY, **DRAG_END_XY}),
+    tool(
+        "type",
+        "Type text into the focused field, replacing its content",
+        {"text": {"type": "string"}},
+    ),
+    tool(
+        "key",
+        f"Press a key or a combination, for example Enter, Escape, ArrowLeft, {SHORTCUTS}",
+        {"key": {"type": "string"}},
+    ),
+    tool(
+        "hold",
+        "Keep a key down, or several joined with + (ArrowRight+d), for example to run in a game",
+        {
+            "key": {"type": "string"},
+            "ms": {
+                "type": "integer",
+                "description": f"Milliseconds to hold, at most {MAX_HOLD_MS}",
+            },
+        },
+    ),
+    tool(
+        "select",
+        "Choose an option of the dropdown at (x, y) by its label",
+        {**XY, "option": {"type": "string"}},
+    ),
+    tool(
+        "scroll", "Scroll the page vertically by dy pixels", {"dy": {"type": "integer"}}
+    ),
+    tool("goto", "Open a URL", {"url": {"type": "string"}}),
+    tool(
+        "tab",
+        "Switch to another browser tab; the open tabs are listed above each screenshot",
+        {"index": {"type": "integer", "description": "Tab number"}},
+    ),
+    tool(
+        "answer",
+        "Provide a final answer",
+        {"content": {"type": "string", "description": "The answer content"}},
+    ),
+    tool("ignore", "The user's words are not a request for the browser", {}),
+]
+if DESKTOP:
+    ELEMENT = {
+        "element": {
+            "type": "string",
+            "description": "Short description of the target UI element",
+        }
+    }
+    TOOLS = [
+        tool("click", "Click at (x, y) coordinates", {**ELEMENT, **XY}),
+        tool("double_click", "Double-click at (x, y) coordinates", {**ELEMENT, **XY}),
+        tool(
+            "drag",
+            "Drag from (x, y) to (to_x, to_y) coordinates",
+            {**ELEMENT, **XY, **DRAG_END_XY},
+        ),
+        *[
+            entry
+            for entry in TOOLS
+            if entry["function"]["name"]
+            in ("type", "key", "scroll", "answer", "ignore")
+        ],
+    ]
+    if MACOS:
+        TOOLS.append(
+            tool(
+                "open_app",
+                "Open a Mac application by name",
+                {"name": {"type": "string"}},
+            )
+        )
+    TOOLS_PROMPT = DESKTOP_PROMPT
+TOOLS.extend(
+    tool(name, description, {"text": {"type": "string"}})
+    for name, description in (
+        ("progress", "Give the user an important progress update"),
+        ("question", "Ask the user for missing information and wait for the answer"),
+    )
+)
+
+
+def uses_pixel_coordinates(model: str) -> bool:
+    """Claude and DeepSeek place clicks more accurately in screenshot pixels than on a 0-1000 grid."""
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    return name.startswith(("claude-", "deepseek"))
+
+
+def pixel_coords_sentence(image_size: tuple[int, int]) -> str:
+    width, height = image_size
+    return (
+        "X and Y are absolute screenshot pixel coordinates with origin at the top left "
+        f"(x in [0, {width - 1}], y in [0, {height - 1}] for this {width}x{height} screenshot)."
+    )
+
+
+def tools_prompt(image_size: tuple[int, int], pixel_coords: bool) -> str:
+    if not pixel_coords:
+        return TOOLS_PROMPT
+    return f"{TOOLS_PROMPT} {pixel_coords_sentence(image_size)}"
+
+
+def tools_definitions(
+    image_size: tuple[int, int], pixel_coords: bool
+) -> list[ToolDefinition]:
+    if not pixel_coords:
+        return TOOLS
+    width, height = image_size
+    replacements = {
+        "x": {
+            "type": "integer",
+            "description": (
+                f"X coordinate in absolute screenshot pixels (origin top left), "
+                f"integer in [0, {width - 1}]"
+            ),
+        },
+        "y": {
+            "type": "integer",
+            "description": (
+                f"Y coordinate in absolute screenshot pixels (origin top left), "
+                f"integer in [0, {height - 1}]"
+            ),
+        },
+        "to_x": {
+            "type": "integer",
+            "description": (
+                f"Destination X coordinate in absolute screenshot pixels (origin top left), "
+                f"integer in [0, {width - 1}]"
+            ),
+        },
+        "to_y": {
+            "type": "integer",
+            "description": (
+                f"Destination Y coordinate in absolute screenshot pixels (origin top left), "
+                f"integer in [0, {height - 1}]"
+            ),
+        },
+    }
+    updated: list[ToolDefinition] = []
+    for entry in TOOLS:
+        function = entry["function"]
+        properties = function["parameters"]["properties"]
+        if any(axis in properties for axis in replacements):
+            updated.append(
+                tool(
+                    function["name"],
+                    function["description"],
+                    {
+                        key: replacements.get(key, spec)
+                        for key, spec in properties.items()
+                    },
+                )
+            )
+        else:
+            updated.append(entry)
+    return updated
