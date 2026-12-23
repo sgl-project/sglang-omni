@@ -4,6 +4,7 @@ import asyncio
 import html
 import io
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -2164,3 +2165,190 @@ def test_select_does_not_guess_an_option_that_only_looks_alike(
 
     line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}\n"
     run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+TALL = "<p style='height:3000px'>text</p>"
+SIDEBAR = "<nav style='position:fixed;left:0;top:0;width:200px;height:100%;background:#ccc'>Menu</nav>"
+LEFT = "position:absolute;left:0;top:0;width:200px;height:400px;overflow:auto;z-index:1"
+RIGHT = "position:absolute;left:200px;top:0;width:900px;height:700px;overflow:auto"
+LIST = f"<div id=list style='{RIGHT}'>{TALL}</div>"
+LOCKED = "<!doctype html><style>body{margin:0;overflow:hidden}</style>"
+# The click lands at (128, 200).
+CLICK = "click 100 250 Menu"
+TRACK = "<script>mouse=[128,200];addEventListener('mousemove',e=>mouse=[e.clientX,e.clientY])</script>"
+SCROLLED_JS = """()=>{const all=r=>[...r.querySelectorAll('*')].flatMap(e=>[e,...[e.shadowRoot,e.contentDocument].filter(Boolean).flatMap(all)]);
+return all(document).filter(e=>e.scrollTop).map(e=>e.id||e.localName).join(' ')}"""
+
+
+def scroll_after(
+    monkeypatch: pytest.MonkeyPatch,
+    lines: list[str],
+    content: str,
+    scrolled: str,
+    mouse: list[int] | None = None,
+) -> None:
+    """Runs the lines, one a turn; scrolled names all that has left its top by then, mouse is where the mouse is left."""
+
+    async def check(page, runner, answer, texts) -> None:
+        try:
+            await page.wait_for_function(
+                f"({SCROLLED_JS})()==={scrolled!r}", timeout=3000
+            )
+        except PlaywrightError:
+            pass
+        assert await page.evaluate(SCROLLED_JS) == scrolled
+        if mouse:
+            assert await page.evaluate("mouse") == mouse
+        else:
+            pass
+
+    replies = [f"{line}\n" for line in lines]
+    run_script(monkeypatch, [*replies, "done ok"], check, content)
+
+
+@pytest.mark.parametrize(
+    "content, scrolled",
+    [
+        pytest.param(
+            f"{LOCKED}{SIDEBAR}{LIST}<div style='height:2000px'></div>",
+            "list",
+            id="page that does not scroll",
+        ),
+        pytest.param(
+            f"<!doctype html><style>body{{height:100vh}}</style>{SIDEBAR}{LIST}",
+            "list",
+            id="page longer than the screen by its margin alone",
+        ),
+        pytest.param(
+            "<!doctype html><style>html,body{height:100%}body{overflow:auto}</style>"
+            f"{TALL}{LIST.replace('absolute', 'fixed')}<script>scrollTo(0,9999)</script>",
+            "html list",
+            id="page at its end",
+        ),
+        pytest.param(
+            f"{LOCKED}<div id=list style='height:500px;overflow:auto;background:#fff'>{SIDEBAR}{TALL}</div>",
+            "list",
+            id="sidebar written inside the area",
+        ),
+        pytest.param(
+            f"<!doctype html><div style='{LEFT};overscroll-behavior:contain'>Menu</div>{TALL}",
+            "html",
+            id="sidebar that keeps the wheel from the page",
+        ),
+        pytest.param(
+            f"{LOCKED}<div id=side style='{LEFT}'>{TALL}</div>{LIST}<script>side.scrollTop=9999</script>",
+            "side list",
+            id="sidebar at its end",
+        ),
+        pytest.param(
+            f"{LOCKED}{SIDEBAR}<div><template shadowrootmode=open><div id=list style='{RIGHT}'><slot></slot></div>"
+            f"</template>{TALL}</div>",
+            "list",
+            id="area in a shadow root",
+        ),
+        pytest.param(
+            f"{LOCKED}{SIDEBAR}<iframe style='{RIGHT}' srcdoc=\"<!doctype html><html id=inside>{TALL}\"></iframe>",
+            "inside",
+            id="frame",
+        ),
+        pytest.param(
+            f"{LOCKED}{SIDEBAR}<div id=list style='{RIGHT}'>"
+            f"<div style='margin:200px;height:300px;overflow:auto'>{TALL}</div>{TALL}</div>",
+            "list",
+            id="smaller area in the middle of a larger one",
+        ),
+        pytest.param(
+            f"<!doctype html>{TALL}<dialog id=box style='height:400px'>{TALL}</dialog><script>box.showModal()</script>",
+            "box",
+            id="backdrop of a dialog that scrolls",
+        ),
+        pytest.param(
+            f"<!doctype html>{TALL}<div style='position:fixed;inset:0;background:#0008'></div>"
+            "<div role=dialog aria-modal=true style='position:fixed;left:50px;top:100px;width:600px;background:#fff'>"
+            f"<h2 style='height:200px'>Terms</h2><div id=list style='height:200px;overflow:auto'>{TALL}</div></div>",
+            "list",
+            id="title of a dialog",
+        ),
+    ],
+)
+def test_scroll_reaches_the_area_that_has_room(
+    monkeypatch: pytest.MonkeyPatch, content: str, scrolled: str
+) -> None:
+    """The wheel turned where the last click was, and the content beside it, or in the dialog, did not move."""
+    scroll_after(monkeypatch, [CLICK, "scroll 600"], content, scrolled)
+
+
+@pytest.mark.parametrize(
+    "content, dy, scrolled",
+    [
+        pytest.param(f"<!doctype html>{SIDEBAR}{TALL}", 600, "html", id="page"),
+        pytest.param(
+            "<!doctype html><style>html,body{height:100%}body{overflow:auto;overscroll-behavior:contain}</style>"
+            f"{TALL}{LIST}",
+            600,
+            "html",
+            id="page that scrolls by the overflow of its body",
+        ),
+        pytest.param(
+            f"{LOCKED}<div id=side style='{LEFT}'>{TALL}</div>{LIST}",
+            600,
+            "side",
+            id="smaller area",
+        ),
+        pytest.param(
+            f"{LOCKED}<div id=side style='{LEFT};display:flex;flex-direction:column-reverse'>"
+            f"<div style='flex:none;height:3000px'>chat</div></div>{LIST}<script>list.scrollTop=9</script>",
+            -600,
+            "side list",
+            id="chat at its bottom",
+        ),
+        pytest.param(
+            f"{LOCKED}<div id=side style='height:400px;width:200px;overflow:auto;transform:translate(0)'>"
+            f"<b style='position:absolute;width:150px;height:300px'>Menu</b>{TALL}</div>{LIST}",
+            600,
+            "side",
+            id="absolute box in a transformed area",
+        ),
+        pytest.param(
+            f"{LOCKED}<iframe sandbox style='{LEFT}' srcdoc=\"{TALL}\"></iframe>{LIST}",
+            600,
+            "",
+            id="frame that cannot be read",
+        ),
+        pytest.param(
+            f"{LOCKED}<canvas style='{LEFT}'></canvas>{LIST}",
+            600,
+            "",
+            id="canvas",
+        ),
+        pytest.param(f"{LOCKED}{SIDEBAR}", 600, "", id="nothing has room"),
+    ],
+)
+def test_scroll_leaves_the_mouse_where_the_wheel_works(
+    monkeypatch: pytest.MonkeyPatch, content: str, dy: int, scrolled: str
+) -> None:
+    lines = [CLICK, f"scroll {dy}"]
+    scroll_after(monkeypatch, lines, content + TRACK, scrolled, [128, 200])
+
+
+# Selecting text by a drag would scroll the lists as well.
+SMALL_AND_LARGE = (
+    f"{LOCKED}<style>*{{user-select:none}}</style>"
+    f"<div id=side style='{LEFT};top:100px'>{TALL}</div>{LIST}"
+)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["double 100 250 Menu"],
+        ["drag 900 900 100 250 Card"],
+        [CLICK, f"goto data:text/html,{quote(SMALL_AND_LARGE + TRACK)}"],
+    ],
+    ids=["double click", "drag", "new page"],
+)
+def test_scroll_goes_by_where_the_mouse_was_left(
+    monkeypatch: pytest.MonkeyPatch, lines: list[str]
+) -> None:
+    content = SMALL_AND_LARGE + TRACK
+    scroll_after(monkeypatch, [*lines, "scroll 600"], content, "side", [128, 200])

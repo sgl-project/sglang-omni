@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import Awaitable, Callable, Protocol
+from weakref import WeakKeyDictionary
 
 import anthropic
 import httpx
@@ -754,6 +755,45 @@ INNERMOST_JS = (
     "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
     "for(let h;e?.shadowRoot&&(h=find(e.shadowRoot))&&h!==e;)e=h;return e}"
 )
+SCROLL_POINT_JS = (
+    f"([x,y,dy])=>{{const at={INNERMOST_JS},main=document.scrollingElement;"
+    "const deep=r=>[...r.querySelectorAll('*')].flatMap(e=>e.shadowRoot?[e,...deep(e.shadowRoot)]:[e]),all=deep(document);"
+    "const modal=all.some(e=>e.matches('dialog:modal,[aria-modal=true]')"
+    "&&e.checkVisibility({opacityProperty:true,visibilityProperty:true}));"
+    # Note (Jiaxin Deng): a page whose html sets no overflow scrolls by that of body, and body is then no area itself.
+    "const flow=e=>getComputedStyle(e).overflowY;"
+    "const source=d=>flow(d.documentElement)==='visible'&&d.body||d.documentElement;"
+    "const scrolls=e=>{const d=e.ownerDocument,s=source(d);"
+    "return e===d.scrollingElement?!/hidden|clip/.test(flow(s)):e!==s&&/auto|scroll/.test(flow(e))};"
+    # Note (Jiaxin Deng): its default margin makes a body of 100vh 16 px longer than the screen, so 20 px are no room.
+    "const room=e=>{const b=e.matches('iframe,frame')?e.contentDocument?.scrollingElement:e;"
+    "const range=b?b.scrollHeight-b.clientHeight:0;if(range<=20||!scrolls(b))return false;"
+    # Note (Jiaxin Deng): a column-reverse list, as in a chat, counts from its end: 0 at the bottom, negative above.
+    "const top=b.scrollTop+(getComputedStyle(b).flexDirection==='column-reverse'?range:0);"
+    "return (dy>0?range-top:top)>1};"
+    "const moves=([x,y])=>{let e=at([x,y]),out='';"
+    # Note (Jiaxin Deng): a frame of another site, or a map on a canvas, may take the wheel without showing it here.
+    "if(e?.matches('iframe,frame,canvas'))return e;"
+    # Note (Jiaxin Deng): a dialog's backdrop answers as the dialog, but the wheel over it does not scroll the dialog.
+    "if(e?.matches('dialog:modal')){const r=e.getBoundingClientRect();"
+    "if(x<r.left||x>=r.right||y<r.top||y>=r.bottom)return null}"
+    # Note (Jiaxin Deng): the wheel goes on to the containing block, so a fixed bar does not scroll the area it is in.
+    "for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host){const s=getComputedStyle(e);"
+    "if(out&&s.transform==='none'&&(out==='fixed'||s.position==='static'))continue;if(room(e))return e;"
+    "if(s.overscrollBehaviorY!=='auto'&&/auto|scroll|hidden/.test(s.overflowY)&&e!==source(document))return null;"
+    # Note (Jiaxin Deng): from an open dialog the wheel would go on to the page behind it.
+    "if(modal&&s.position==='fixed')return null;"
+    "out=/fixed|absolute/.test(s.position)?s.position:''}"
+    "return main&&room(main)?main:null};"
+    "if(moves([x,y]))return null;"
+    "const areas=all.filter(room).map(e=>{const r=e===main?new DOMRect(0,0,innerWidth,innerHeight):e.getBoundingClientRect();"
+    "const l=Math.max(r.left,0),t=Math.max(r.top,0);"
+    "return [e,l,t,Math.max(Math.min(r.right,innerWidth)-l,0),Math.max(Math.min(r.bottom,innerHeight)-t,0)]})"
+    ".sort(([,,,a,b],[,,,c,d])=>c*d-a*b);"
+    # Note (Jiaxin Deng): the middle may be covered, or lie on a smaller area.
+    "for(const [e,l,t,w,h] of areas)for(const [u,v] of [[.5,.5],[.5,.25],[.5,.75],[.25,.5],[.75,.5]]){"
+    "const p=[l+w*u,t+h*v];if(moves(p)===e)return p}return null}"
+)
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
 # Roles that scripts give to rows of a list too, so a long text in one is content, not a label.
@@ -1019,6 +1059,10 @@ class Tabs:
     opening: set[Page | Request] = field(default_factory=set, init=False)
     # The page each of the windows came from, which is in front again once the window closes.
     openers: dict[Page, Page] = field(default_factory=dict, init=False)
+    # Note (Jiaxin Deng): Playwright does not tell where the mouse is, and a new page shows no :hover until it moves.
+    pointers: WeakKeyDictionary[Page, tuple[float, float]] = field(
+        default_factory=WeakKeyDictionary, init=False
+    )
 
     @property
     def page(self) -> Page:
@@ -2039,6 +2083,22 @@ class Executor:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
             await self.page.keyboard.insert_text(text)
 
+    async def aim_wheel(self, dy: int) -> None:
+        """Moves the mouse to the largest area that scrolls by dy, if the wheel would scroll nothing where the mouse is."""
+        try:
+            point = await self.answered(
+                self.page.evaluate(
+                    SCROLL_POINT_JS, [*self.tabs.pointers.get(self.page, (0, 0)), dy]
+                )
+            )
+        except PlaywrightError:
+            return
+        if point:
+            self.tabs.pointers[self.page] = tuple(point)
+            await self.page.mouse.move(*point)
+        else:
+            pass
+
     async def mark(self, point: tuple[float, float] | None) -> None:
         try:
             await self.page.evaluate(MARK_JS, list(point) if point else [None, None])
@@ -2063,10 +2123,12 @@ class Executor:
                     pass
                 raise
         elif kind == "click":
+            self.tabs.pointers[self.page] = self.pixel(action)
             await self.page.mouse.click(*self.pixel(action))
             if CLICK_MARK:
                 await self.mark(self.pixel(action))
         elif kind == "double_click":
+            self.tabs.pointers[self.page] = self.pixel(action)
             await self.page.mouse.dblclick(*self.pixel(action))
             if CLICK_MARK:
                 await self.mark(self.pixel(action))
@@ -2074,6 +2136,7 @@ class Executor:
             start_x, start_y = self.pixel(action)
             end_x = action["to_x"] / 1000 * self.image_size[0]
             end_y = action["to_y"] / 1000 * self.image_size[1]
+            self.tabs.pointers[self.page] = (end_x, end_y)
             if DESKTOP:
                 await self.page.mouse.drag(start_x, start_y, end_x, end_y)
             else:
@@ -2149,6 +2212,10 @@ class Executor:
                 )
             await select.select_option(label=match)
         elif kind == "scroll":
+            if not DESKTOP:
+                await self.aim_wheel(action["dy"])
+            else:
+                pass
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
             await self.page.keyboard.press(action["key"])
