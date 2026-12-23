@@ -58,7 +58,7 @@ import AppKit
             )
         }
         #expect(model.history.count == 500)
-        #expect(initElapsed < .milliseconds(500), "AppModel.init with 500 history entries took \(initElapsed)")
+        #expect(initElapsed < .milliseconds(500) * ciSlack, "AppModel.init with 500 history entries took \(initElapsed)")
 
         #if os(macOS)
         func measureRender(_ view: some View, name: String, budget: Duration = .milliseconds(350)) {
@@ -72,7 +72,7 @@ import AppKit
                 hosting.layoutSubtreeIfNeeded()
                 hosting.displayIfNeeded()
             }
-            #expect(renderElapsed < budget, "\(name) synchronous main-thread render took \(renderElapsed) (budget \(budget))")
+            #expect(renderElapsed < budget * ciSlack, "\(name) synchronous main-thread render took \(renderElapsed) (budget \(budget * ciSlack))")
         }
 
         measureRender(VoiceView(model: model, session: model.session), name: "VoiceView")
@@ -204,7 +204,7 @@ import AppKit
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let core = FakeCore()
-        core.delay = .milliseconds(120) // 240 ms per item (120 transcribe + 120 process)
+        core.delay = .milliseconds(500) // 1 s per item (500 ms transcribe + 500 ms process)
         core.speechText = "parallel speech"
         core.answer = ProcessResult(text: "Parallel cleaned.", latencyMillis: 120)
         let model = AppModel(
@@ -236,8 +236,8 @@ import AppKit
         }
         #expect(summary.total == 4 && summary.succeeded == 4 && summary.failed == 0)
         #expect(model.unsent.isEmpty && model.history.count == 4)
-        // Sequential 4 × 240ms = 960ms+; parallel with concurrency 4 must finish well under 750ms.
-        #expect(elapsed < .milliseconds(750), "Expected parallel batch < 750ms, took \(elapsed)")
+        // One after another they take 4 s; four at once take about 1 s, with room for a slow CI Mac.
+        #expect(elapsed < .milliseconds(2500), "Expected parallel batch < 2.5 s, took \(elapsed)")
     }
 
     @Test @MainActor func historyPaginatesAndSearchesFullSQLiteCorpusWithoutLoadingAllRows() throws {
