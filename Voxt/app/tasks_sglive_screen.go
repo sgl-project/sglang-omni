@@ -34,11 +34,19 @@ func (a *app) aimSGLive(item *taskItem, target proto.App, field string) {
 	}
 }
 
+// sgliveNoRepeat reports whether item's words must not go out again by themselves:
+// Voxt can only type them, and has no field for that, or may have typed them.
+func (a *app) sgliveNoRepeat(item *taskItem) bool {
+	return item.sglive && item.field == "" && a.sgliveTypes != nil && a.sgliveTypes()
+}
+
 func (s *sgliveScreen) Type(ctx context.Context, text string) sglive.Result {
-	released := make(chan struct{})
+	released, used := make(chan struct{}), false
 	s.a.post(func() {
 		defer close(released)
-		if ctx.Err() == nil { // rule 4
+		// An act that was stopped can have pasted there since the words were sent.
+		used = s.item.field != s.field
+		if ctx.Err() == nil && !used { // rule 4
 			s.a.panel.keyed = false
 			s.a.syncTaskPanel()
 		}
@@ -47,6 +55,9 @@ func (s *sgliveScreen) Type(ctx context.Context, text string) sglive.Result {
 	case <-released:
 	case <-ctx.Done():
 		return sglive.Result{Result: sglive.Refused}
+	}
+	if used {
+		return sglive.Result{Result: sglive.Refused, Message: "Voxt already typed into this field."}
 	}
 	// A stop ends the insert before the paste. A paste that went out is checked.
 	insert, done := context.WithTimeout(context.WithoutCancel(ctx), sgliveTypeWait)
@@ -57,14 +68,15 @@ func (s *sgliveScreen) Type(ctx context.Context, text string) sglive.Result {
 		Self: os.Getpid(), Activate: func(pid int) bool { ok, _ := activateTarget(pid); return ok },
 		VerifyMS: deliver.DefaultVerifyMS, Stop: ctx,
 	})
-	if inserted.Paste.Posted {
+	result := typed(insert, io, text, inserted)
+	if result.Result == sglive.Done || result.Result == sglive.Unsure {
 		s.a.post(func() {
 			if s.item.field == s.field {
 				s.item.field = "" // The paste consumed the original selection.
 			}
 		})
 	}
-	return typed(insert, io, text, inserted)
+	return result
 }
 
 // typed says what an insert came to. After a paste, only text that was seen to go

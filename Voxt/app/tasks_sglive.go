@@ -50,6 +50,9 @@ type sgliveState struct {
 	tellComposing func(on bool)
 	heldDraft     string    // the draft at its last change
 	draftChanged  time.Time // zero after the user left the draft
+	// sgliveTypes reports whether the gateway has no screen of its own, so that
+	// Voxt types for it; nil without a gateway.
+	sgliveTypes func() bool
 }
 
 func (a *app) useSGLive(endpoint string) {
@@ -58,7 +61,7 @@ func (a *app) useSGLive(endpoint string) {
 	}}
 	a.onSession = append(a.onSession, a.silenceForRecording)
 	a.afterSession = append(a.afterSession, func(_, _ session.Snapshot) { a.syncTaskComposing() })
-	a.tasks.sglive, a.tellComposing = true, link.compose
+	a.tasks.sglive, a.tellComposing, a.sgliveTypes = true, link.compose, link.typesHere
 	a.findHarness = func() (string, error) { return "sglive", nil }
 	a.newTaskRun = func(cfg harness.Config) taskRun {
 		return &sgliveRun{link: link, changes: make(chan struct{}, 1), snap: harness.Snapshot{ID: cfg.ID, State: harness.Waiting}}
@@ -110,6 +113,7 @@ type sgliveLink struct {
 	composing bool       // the user speaks or writes
 	told      bool       // what the gateway knows of composing
 	queued    int        // texts and stops on their way to the gateway
+	types     bool       // the gateway of the last connection has no screen of its own
 
 	hand sglive.Hand // acts here for a gateway that has no screen of its own
 }
@@ -260,10 +264,16 @@ func (l *sgliveLink) connect() (*sglive.Client, error) {
 		return nil, err
 	}
 	l.mu.Lock()
-	l.client, l.told = client, false
+	l.client, l.told, l.types = client, false, client.Calls()
 	l.mu.Unlock()
 	go l.read(client)
 	return client, nil
+}
+
+func (l *sgliveLink) typesHere() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.types
 }
 
 func (l *sgliveLink) read(client *sglive.Client) {

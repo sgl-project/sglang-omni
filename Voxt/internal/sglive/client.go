@@ -121,6 +121,9 @@ func open(ctx, hctx context.Context, endpoint string, calls bool) (*Client, erro
 	return c, nil
 }
 
+// Calls reports whether the gateway uses this client's screen, through call events.
+func (c *Client) Calls() bool { return c.calls }
+
 // Events gives the gateway's events in order, without the frames. It closes when
 // the connection ends; Err then says why. The caller must keep reading.
 func (c *Client) Events() <-chan Event { return c.events }

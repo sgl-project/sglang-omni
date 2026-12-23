@@ -178,6 +178,78 @@ func TestSGLiveBreaksBeforeItTypes(t *testing.T) {
 	}
 }
 
+// An action that waits for the main thread types nothing once another card takes
+// over, its card closes, or the gateway ends its request.
+func TestSGLiveEndsBeforeItTypes(t *testing.T) {
+	const action = `< {"type": "action", "request": "r1", "action_id": 99, "action": {"action": "scroll"}}`
+	for name, tc := range map[string]struct {
+		more []string
+		end  func(t *testing.T, run *sgliveRun)
+	}{
+		"another card": {nil, func(t *testing.T, run *sgliveRun) {
+			other := &sgliveRun{link: run.link, changes: make(chan struct{}, 1)}
+			if err := other.SayWithBackup("开始听写，明天下雨", "", ""); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"closed": {nil, func(_ *testing.T, run *sgliveRun) { run.Close() }},
+		"ended": {[]string{`< {"type": "ended", "request": "r1"}`}, func(t *testing.T, run *sgliveRun) {
+			waitForSGLive(t, run.link, "end", func() bool { return !run.snap.State.Busy() })
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines := append(append(calls(t), action), tc.more...)
+			a, item := speakToSGLive(t, sglivetest.Serve(t, lines), dictateHere)
+			run := item.run.(*sgliveRun)
+			waitForSGLive(t, run.link, "call", func() bool { return len(run.snap.Steps) == 1 })
+			tc.end(t, run)
+			a.drain(300 * time.Millisecond)
+			if got := pastes(t, a); len(got) != 0 {
+				t.Fatalf("pasted %+v", got)
+			}
+		})
+	}
+}
+
+// Try again says the user's own words, because dictation begins with its phrase.
+// It is gone once the text can be in the field.
+func TestSGLiveDictatesAgain(t *testing.T) {
+	recording := func(name string) []string {
+		return sglivetest.Lines(t, filepath.Join("internal", "sglive", "testdata", name+".txt"))
+	}
+	changed := append(recording("calls_view_changed"), sglivetest.Broken)
+	lines := slices.Concat(changed, changed, recording("calls_unsure"))
+	a, item := speakToSGLive(t, sglivetest.Serve(t, lines), dictateHere, holding(t, "今天天气"), helpertest.Opt("switch", "com.apple.TextEdit"))
+	for try := range 3 {
+		a.pump("the failure", func() bool { return !a.tasks.sending && item.snap.State == harness.Failed })
+		if try == 2 {
+			break
+		}
+		if card := sgliveCard(a, item); card.Problem.Action != taskFixContinue || len(pastes(t, a)) != 0 {
+			t.Fatalf("try %d: %+v", try, card.Problem)
+		}
+		if try == 1 { // the user goes back to the field
+			item.target.PID = helpertest.Apps["com.apple.TextEdit"].PID
+		}
+		a.continueTask(item.id)
+		a.pump("the next try", func() bool { return !a.tasks.sending && item.snap.State != harness.Failed })
+	}
+	if card := sgliveCard(a, item); card.CanContinue || card.Problem.Action != "" || card.Problem.Button != "" || card.Problem.Detail == "" {
+		t.Errorf("can continue %v, problem %+v", card.CanContinue, card.Problem)
+	}
+	if a.continueTask(item.id); a.tasks.sending {
+		t.Error("the words went out again")
+	}
+	// A try that began while the paste was still checked.
+	late := sgliveScreen{a: a.app, item: item, target: item.target, field: "test-field"}
+	results := make(chan sglive.Result, 1)
+	go func() { results <- late.Type(context.Background(), "今天天气不错") }()
+	a.pump("the answer", func() bool { return len(results) == 1 })
+	if got := <-results; got.Result != sglive.Refused || len(pastes(t, a)) != 1 {
+		t.Errorf("%+v, pasted %+v", got, pastes(t, a))
+	}
+}
+
 // Only text that was seen to go in counts as typed.
 func TestSGLiveTyped(t *testing.T) {
 	front := proto.App{PID: 7}

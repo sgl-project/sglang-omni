@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 // slowScreen types until the test says what that came to.
@@ -50,6 +51,43 @@ func TestHandRefuses(t *testing.T) {
 	new(Hand).Call(Event{Name: "look"}, func(output any) { replies <- output })
 	if got := (<-replies).(map[string]string); got["error"] == "" {
 		t.Errorf("look: %v", got)
+	}
+}
+
+// A new request waits for an act that was cancelled but still checks its paste.
+func TestHandWaitsForACancelledAct(t *testing.T) {
+	var h Hand
+	screen := slowScreen{make(chan context.Context), make(chan Result)}
+	first, second, third := make(chan any, 1), make(chan any, 1), make(chan any, 1)
+	h.Begin("a", screen)
+	h.Call(typing("a"), func(output any) { first <- output })
+	<-screen.started
+	h.Stop()
+	h.Begin("b", screen)
+	h.Call(typing("b"), func(output any) { second <- output })
+	h.Ended("b")
+	h.Begin("c", screen)
+	h.Call(typing("c"), func(output any) { third <- output })
+	select {
+	case <-screen.started:
+		t.Fatal("two acts at a time")
+	case got := <-third:
+		t.Fatalf("the new request did not wait: %+v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	screen.result <- Result{Result: Unsure}
+	if got := (<-first).(Result); got.Result != Unsure {
+		t.Errorf("the cancelled act: %+v", got)
+	}
+	if ctx := <-screen.started; ctx.Err() != nil {
+		t.Error("the new act began cancelled")
+	}
+	screen.result <- Result{Result: Done}
+	if got := (<-third).(Result); got.Result != Done {
+		t.Errorf("the new request: %+v", got)
+	}
+	if got := (<-second).(Result); got != refusedFor(errStopped) {
+		t.Errorf("the request that ended while it waited: %+v", got)
 	}
 }
 

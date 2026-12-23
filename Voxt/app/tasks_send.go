@@ -294,18 +294,21 @@ func (item *taskItem) detachRun() {
 // that never got to work is asked the same once more.
 func (a *app) continueTask(id string) {
 	item := a.task(id)
-	if item == nil || a.tasks.sending || item.snap.State.Busy() {
+	if item == nil || a.tasks.sending || item.snap.State.Busy() || a.sgliveNoRepeat(item) {
 		return
 	}
 	words, context := i18n.T("Go on from where you stopped."), ""
-	if a.tasks.sglive && (taskBegan(item.snap) || item.snap.State == taskInterrupted || len(item.snap.Words) == 0) {
-		// The gateway forgets the request when the connection breaks. A turn
-		// that continueTask began has no words of the user.
-		said := item.snap.Words
-		for i := len(item.turns) - 1; len(said) == 0 && i >= 0; i-- {
-			said = item.turns[i].Words
+	if a.sgliveTypes != nil && a.sgliveTypes() {
+		// Dictation begins with its phrase, and nothing was typed yet. The last
+		// words replaced those before them.
+		said := item.lastSaid()
+		if len(said) == 0 {
+			return
 		}
-		words = i18n.T("Look at the screen and do only what is left of this request:") + " " + strings.Join(said, "\n")
+		words = said[len(said)-1]
+	} else if a.tasks.sglive && (taskBegan(item.snap) || item.snap.State == taskInterrupted || len(item.snap.Words) == 0) {
+		// The gateway forgets the request when the connection breaks.
+		words = i18n.T("Look at the screen and do only what is left of this request:") + " " + strings.Join(item.lastSaid(), "\n")
 	} else if item.snap.State == taskInterrupted {
 		if item.snap.ID == "" {
 			return
@@ -315,6 +318,16 @@ func (a *app) continueTask(id string) {
 		words, context = strings.Join(item.snap.Words, "\n"), item.context
 	}
 	a.sayToTask(item, words, context)
+}
+
+// lastSaid are the user's words of the last turn that has any: one that
+// continueTask began has none.
+func (item *taskItem) lastSaid() []string {
+	said := item.snap.Words
+	for i := len(item.turns) - 1; len(said) == 0 && i >= 0; i-- {
+		said = item.turns[i].Words
+	}
+	return said
 }
 
 // taskBegan reports whether anything was done or said in a turn.

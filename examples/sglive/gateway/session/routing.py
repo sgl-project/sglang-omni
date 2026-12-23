@@ -456,7 +456,8 @@ class Routing:
         partial: bool = False,
     ) -> bool:
         """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these."""
-        entering = None if self.dictating else DICTATION_ON.match(text)
+        # Note (Jiaxin Deng): each task of the client begins with the phrase, also while the mode is still on.
+        entering = DICTATION_ON.match(text) if CLIENT or not self.dictating else None
         if not self.dictating and not entering:
             return False
         await final.wait()

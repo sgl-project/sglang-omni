@@ -198,6 +198,32 @@ def test_the_client_and_not_the_gateway_asks_before_an_action(address: str) -> N
     asyncio.run(play())
 
 
+@pytest.mark.parametrize("phrase", ["开始听写，", "Start dictation. "])
+def test_the_phrase_is_not_typed_while_the_mode_is_on(
+    address: str, phrase: str
+) -> None:
+    async def play() -> None:
+        async with websockets.connect(address) as connection:
+            client = Client(connection)
+            await greet(client)
+            for said, typed in (
+                (f"{phrase}one", "one"),
+                (f"{phrase}two", "two"),
+                ("three", "three"),
+            ):
+                await client.send(type="text", id=typed, text=said)
+                call = (await client.until("call"))[-1]
+                assert call["arguments"] == {"action": "type", "text": typed}
+                await client.send(
+                    type="call_result",
+                    call_id=call["call_id"],
+                    output={"result": "done", "change": "seen"},
+                )
+                await client.until("ended")
+
+    asyncio.run(play())
+
+
 def test_a_task_that_must_look_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(executor, "CLIENT", True)
     with pytest.raises(PlaywrightError, match="not supported yet"):

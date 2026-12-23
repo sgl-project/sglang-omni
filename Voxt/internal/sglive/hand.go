@@ -56,6 +56,8 @@ type Hand struct {
 	composing bool
 	acting    string // the request whose act runs
 	cancel    context.CancelCauseFunc
+	ctx       context.Context // of that act
+	over      chan struct{}   // closes when it is over
 }
 
 // Begin allows the acts of request, on screen.
@@ -97,7 +99,8 @@ func (h *Hand) Composing(on bool) {
 	}
 }
 
-// Call does what e asks for and calls reply once, on another goroutine.
+// Call does what e asks for and calls reply once, on another goroutine. An act
+// that was cancelled can still check its paste: the next one waits for that.
 func (h *Hand) Call(e Event, reply func(output any)) {
 	if e.Name != "act" {
 		go reply(map[string]string{"error": "This client cannot read the screen yet."})
@@ -112,6 +115,13 @@ func (h *Hand) Call(e Event, reply func(output any)) {
 		refused = refusedFor(errStopped)
 	case h.composing:
 		refused = refusedFor(errUserSpoke)
+	case h.cancel != nil && h.ctx.Err() != nil:
+		over := h.over
+		go func() {
+			<-over
+			h.Call(e, reply) // the request may have ended meanwhile
+		}()
+		return
 	case h.cancel != nil:
 		refused.Message = "Another action still runs."
 	case e.Arguments.Action != "type":
@@ -120,7 +130,8 @@ func (h *Hand) Call(e Event, reply func(output any)) {
 		refused.Message = "The text is too long to type."
 	default:
 		ctx, cancel := context.WithCancelCause(context.Background())
-		h.acting, h.cancel = e.Request, cancel
+		over := make(chan struct{})
+		h.acting, h.cancel, h.ctx, h.over = e.Request, cancel, ctx, over
 		go func() {
 			result := screen.Type(ctx, e.Arguments.Text)
 			h.mu.Lock()
@@ -130,6 +141,7 @@ func (h *Hand) Call(e Event, reply func(output any)) {
 			h.cancel = nil
 			h.mu.Unlock()
 			cancel(nil)
+			close(over)
 			reply(result)
 		}()
 		return
