@@ -182,7 +182,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_reasoning_effort(self) -> None:
-        """A reasoning effort replaces the thinking switch and widens max_tokens for the thinking."""
+        """A reasoning effort replaces the thinking switch and widens max_tokens, with none for long typed text."""
         bodies = []
 
         def respond(request: httpx.Request) -> httpx.Response:
@@ -196,7 +196,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 )
             return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
 
-        for reasoning in (None, "low"):
+        for reasoning in (None, "low", "none"):
             agent = Executor(
                 "https://example.org/v1",
                 "test",
@@ -212,8 +212,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     item
                     async for item in agent.ask_tools_model(client, "test", "", "image")
                 ]
-        plain, reasoned = bodies[:2], bodies[2:]
-        for before, after in zip(plain, reasoned):
+        plain = bodies[:2]
+        efforts = ("low", "low", "none", "none")
+        for before, after, effort in zip(plain * 2, bodies[2:], efforts):
             self.assertIn("chat_template_kwargs", before)
             self.assertNotIn("reasoning_effort", before)
             expected = {
@@ -222,7 +223,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 if key != "chat_template_kwargs"
             }
             expected.update(
-                reasoning_effort="low",
+                reasoning_effort=effort,
                 max_tokens=before["max_tokens"] + executor.REASONING_TOKENS,
             )
             self.assertEqual(after, expected)

@@ -1058,6 +1058,9 @@ class Executor:
             self.claude = anthropic.AsyncAnthropic()
 
     def request(self, body: dict) -> dict:
+        if self.reasoning == "none":
+            # Note (Jiaxuan Huang): a step can type a long text, which the plain limit cut while the step still succeeded.
+            body["max_tokens"] += REASONING_TOKENS
         return with_reasoning(body, self.reasoning)
 
     @property
