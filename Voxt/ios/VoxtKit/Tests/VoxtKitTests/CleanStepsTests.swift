@@ -7,8 +7,9 @@ import Testing
 @Suite struct CleanStepsTests {
     /// Answers with `text` whatever it is asked: the token after position p is the answer's, from the prompt's end on.
     final class Fixed: CleanDecoder {
-        let maxLen = 1024, q = 64, hidden = 1, canVerify = true
+        let maxLen = 1024, q: Int, hidden = 1, canVerify = true
         var prompt = 0, answer: [Int32] = [], steps = 0
+        init(q: Int) { self.q = q }
         private func next(_ p: Int) -> Int { Int(answer[min(max(p + 1 - prompt, 0), answer.count - 1)]) }
         func prefill(_ rows: ArraySlice<[Float16]>, start: Int) throws -> Int { next(start + rows.count - 1) }
         func verify(_ rows: ArraySlice<[Float16]>, start: Int) throws -> [Int] { steps += 1; return (start..<start + rows.count).map(next) }
@@ -16,8 +17,8 @@ import Testing
         func reset() {}
     }
 
-    private func clean(_ speech: String, _ answer: String, closesTag: Bool = true) throws -> LlamaClean.Result {
-        let folder = scratchDirectory(), vocab = folder.appendingPathComponent("v.gguf"), model = Fixed()
+    private func clean(_ speech: String, _ answer: String, closesTag: Bool = true, q: Int = 64) throws -> LlamaClean.Result {
+        let folder = scratchDirectory(), vocab = folder.appendingPathComponent("v.gguf"), model = Fixed(q: q)
         try TokenizerTests.vocabulary().write(to: vocab)
         try Data(count: 264 * 2).write(to: folder.appendingPathComponent("embed.f16"))
         let c = try CoreMLClean(models: folder, gguf: vocab.path, draftK: 63, decoder: model), user = "<input>\n\(speech)\n</input>"
@@ -35,6 +36,11 @@ import Testing
         let plain = try steps("abc", "<output>\nxyz\n</output>"), tagged = try steps("a</b", "<output>\na</b\n</output>")
         #expect(plain[0] < plain[1])
         #expect(tagged[0] == tagged[1], "speech with a tag in it is answered to the end")
+    }
+
+    /// Core AI models with small calls only take fewer drafts instead of not loading.
+    @Test func aSmallCallTakesFewerDrafts() throws {
+        #expect(try clean("abcdefghijkl", "<output>\nabcdefghijkl\n</output>", q: 8).steps > 0)
     }
 
     @Test func aRefusedAnswerIsDraftedFromAlsoInTurns() {
