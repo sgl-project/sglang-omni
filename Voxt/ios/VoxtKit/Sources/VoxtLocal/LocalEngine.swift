@@ -109,6 +109,7 @@ public final class LocalModels: @unchecked Sendable {
         }
         try c.selfCheck(once: clean)
         c.tailDraft = 2
+        c.prompts = PromptStore(models: clean)
         return c
     }
 
@@ -263,13 +264,14 @@ public struct LocalSpeechEngine: StreamingSpeechEngine {
 
     public func transcribe(_ input: SpeechInput) async throws -> String {
         let models = self.models
-        let r = try await models.run { try models.recognizer().transcribeLong(input.recording.samples) }
+        let prompt = Qwen3ASRANESpeechEngine.buildSystemPrompt(context: nil, terms: input.terms)
+        let r = try await models.run { try models.recognizer().transcribeLong(input.recording.samples, prompt: prompt) }
         guard r.hitEOS else { throw LocalSpeechError.cutBeforeEnd }
         return r.text
     }
 
     public func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
-        LocalStream(models: models, cleanup: cleanup)
+        LocalStream(models: models, cleanup: cleanup, prompt: Qwen3ASRANESpeechEngine.buildSystemPrompt(context: nil, terms: terms))
     }
 }
 
@@ -290,10 +292,10 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     private var lost: Error?
     private var id = 0  // the models' recording number, set on the queue before any other work of this stream
 
-    init(models: LocalModels, cleanup: Bool) {
+    init(models: LocalModels, cleanup: Bool, prompt: String? = nil) {
         self.models = models
         self.cleanup = cleanup
-        live = LiveASRSession(asr: try models.recognizer())  // an early transcript every 4 s
+        live = LiveASRSession(asr: try models.recognizer(), prompt: prompt)  // an early transcript every 4 s
         models.queue.async { [self] in id = models.begin(self) }
         warm()
     }

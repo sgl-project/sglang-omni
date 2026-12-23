@@ -45,4 +45,36 @@ extension LocalEnginesTests {
         #expect(take["recordPeakMB"] as? Int ?? 0 > 0 && take["thermalStart"] is String && take["batteryStart"] is Int && take["power"] is String)
         #expect(lines[1]["event"] as? String == "recognition.load" && lines[2]["result"] as? String == "cancelled")
     }
+
+    /// A local clean-up that kept the recognised words says which rule or error it was, the audio's length and where the
+    /// models ran, for every choice of models: these are what the comparison groups and explains lines by.
+    @MainActor @Test func aLineSaysWhyTheCleanupWasNotUsed() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let log = TakeLog(file: file, facts: [:])
+        var speech = AppSettings().speech
+        speech.engine = .local
+        let choices: [(LocalRecognitionChoice, LocalCleanupChoice, String, String)] = [
+            (.qwen3_06B, .qwen35_08B, "Core ML", "Core AI"), (.qwen3_17B, .qwen3_4B, "Core ML encoder + Core AI decoder", "Core ML"),
+        ]
+        for (recognition, cleanup, _, _) in choices {
+            (speech.localRecognition, speech.localCleanup, speech.localCleanupModel, speech.localMemory) = (recognition, true, cleanup, .together)
+            let outcome = LocalOutcome(source: "recognised", skip: .refused(.meaning), cleanup: nil, why: "question dropped")
+            for state in [SessionState.recording, .recognizing, .composing, .done] {
+                log.moved(to: state, speech: speech, feature: .transcribe, seconds: 4.26, outcome: state == .done ? outcome : nil)
+            }
+        }
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+            .map { try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
+        #expect(lines.count == choices.count)
+        for (line, choice) in zip(lines, choices) {
+            #expect(line["asrFramework"] as? String == choice.2 && line["cleanupFramework"] as? String == choice.3)
+            for (key, value) in ["skip": "refused:meaning", "skipWhy": "question dropped", "kept": "recognised", "memoryMode": "together", "result": "done"] {
+                #expect(line[key] as? String == value, "\(key)")
+            }
+            #expect(line["audioSeconds"] as? Double == 4.3)
+            for key in ["thermalStart", "thermalEnd", "power", "at"] { #expect(line[key] is String, "\(key)") }
+            #expect(line["batteryStart"] is Int && line["batteryEnd"] is Int && line["lowPower"] is Bool)
+        }
+    }
 }

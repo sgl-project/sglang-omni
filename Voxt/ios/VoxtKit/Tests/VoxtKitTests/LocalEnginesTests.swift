@@ -878,6 +878,88 @@ struct NegatedChangeTests {
         #expect(calls.all == ["load", "unload", "load", "unload"], "the 0.6B is not installed, and the 1.7B is not kept for it")
     }
 
+    /// The 0.6B's files have no merge list: the joined token with the lowest id is the merge that comes first.
+    @Test func theDictionaryPromptMergesByTokenID() {
+        let ids = Dictionary(uniqueKeysWithValues: ["a", "b", "c", "bc", "ab"].enumerated().map { (Data($1.utf8), $0) })
+        #expect(QwenASR.merge("abc", ids) == [0, 3], "bc before ab")
+        #expect(QwenASR.merge("abab", ids) == [4, 4])
+        #expect(QwenASR.merge("cab", ids) == [2, 4])
+    }
+
+    /// Unused models go, and the next request loads them again; a recording that begins meanwhile keeps them.
+    @Test func idleModelsGoAndComeBack() throws {
+        let folder = scratchDirectory()
+        defer { LocalEngines.update { $0 = LocalReadiness() } }
+        let calls = OutsideCalls(), cache = LocalInstall.Cache()
+        (cache.outside, cache.outsideInstalled) = (calls.recognition, { true })
+        let first = try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_17B, takesTurns: false)
+        #expect(cache.unloadIdle { false } && calls.all == ["load"])
+        #expect(cache.unloadIdle { true } && calls.all == ["load", "unload"])
+        #expect(LocalEngines.readiness.asr == .released(.idle))
+        #expect(try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_17B, takesTurns: false) !== first)
+        #expect(calls.all == ["load", "unload", "load"])
+        cache.loadInFlight = true
+        #expect(!cache.unloadIdle { true } && calls.all.count == 3, "not under a clean-up that loads")
+    }
+
+    /// The idle time runs from the last load or the end of the last take, and never ends under a take.
+    @MainActor @Test func theIdleTimeRunsFromTheLastUse() async throws {
+        let unloaded = Counter(), time = LocalEngines.idleTime, dictating = LocalEngines.dictating
+        nonisolated(unsafe) var busy = true
+        LocalEngines.idleTime = .milliseconds(200)
+        LocalEngines.unloadIdle = { still in if still() { unloaded.add() }; return true }
+        LocalEngines.dictating = { busy }
+        LocalEngines.factory = fakeLoader(NamedSpeech(name: "local"), cleanup: CountingModel())
+        defer { LocalEngines.idleTime = time; LocalEngines.unloadIdle = nil; LocalEngines.dictating = dictating; LocalEngines.factory = nil }
+        _ = try LocalEngines.load(LocalEnginesTests().settings(.local).speech)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(unloaded.value == 0, "a take runs")
+        busy = false
+        LocalEngines.takeEnded()
+        try await Task.sleep(for: .milliseconds(120))
+        LocalEngines.takeEnded()
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(unloaded.value == 0, "used again before the time was up")
+        for _ in 0..<200 where unloaded.value < 1 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(unloaded.value == 1)
+    }
+
+    /// Taking turns without a model: a clean-up that cannot load brings the 1.7B back, one that waits for a recording
+    /// touches nothing, and a 1.7B that failed to come back is loaded again for the next take.
+    @Test func theRecognitionComesBackWhateverTheCleanupDid() throws {
+        struct NoRoom: Error {}
+        defer { LocalEngines.update { $0 = LocalReadiness() } }
+        let calls = OutsideCalls(), fails = NSLock()
+        nonisolated(unsafe) var failing = false
+        let outside = OutsideRecognition(engine: calls, load: {
+            calls.add("load")
+            if fails.withLock({ failing }) { throw NoRoom() }
+        }, unload: { calls.add("unload") })
+        let models = try LocalModels(outside: outside, vocab: "/nowhere", takesTurns: true)
+        let missing = URL(fileURLWithPath: "/nowhere")
+        #expect(throws: (any Error).self) { try models.prepare(missing) { false } }
+        #expect(calls.all == ["load", "unload", "load"] && !models.cleans, "back after a failed clean-up, which is not used")
+
+        models.outsideUse(1)
+        nonisolated(unsafe) var asked = 0
+        #expect(try !models.prepare(missing) { asked += 1; return asked > 2 })
+        #expect(calls.all.count == 3, "a recording is being recognised")
+        models.outsideUse(-1)
+
+        fails.withLock { failing = true }
+        #expect(throws: NoRoom.self) { try models.prepare(missing) { false } }
+        fails.withLock { failing = false }
+        models.takeEnded()
+        models.detach()  // waits for the queue
+        #expect(Array(calls.all.dropFirst(3)) == ["unload", "load", "load"])
+
+        models.letGo()
+        models.takeEnded()
+        models.detach()
+        #expect(calls.all.last == "unload", "replaced models never load the 1.7B again")
+    }
+
     /// On a real clean-up model: the 1.7B is let go before the clean-up loads and is back after the take; staying
     /// together it is never let go.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"].map { FileManager.default.fileExists(atPath: $0 + "/coreai-08b") } == true))

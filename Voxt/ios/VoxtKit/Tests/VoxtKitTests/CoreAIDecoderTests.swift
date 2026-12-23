@@ -153,6 +153,43 @@ import Testing
         #expect(cached == [7, 8] && d.got.count == 150)
     }
 
+    /// A decoder whose KV is one tensor of two heads.
+    final class Kept: CleanDecoder {
+        let maxLen = 8, q = 4, hidden = 1, canVerify = true
+        var heads = [[UInt8]](repeating: .init(repeating: 0, count: 8), count: 2)
+        func prefill(_ rows: ArraySlice<[Float16]>, start: Int) throws -> Int { 0 }
+        func verify(_ rows: ArraySlice<[Float16]>, start: Int) throws -> [Int] { [] }
+        func decode(_ row: [Float16], pos: Int) throws -> Int { 0 }
+        func reset() {}
+        func history(_ n: Int, filling: Bool, _ body: (UnsafeMutableRawBufferPointer) throws -> Void) throws -> Bool {
+            for h in heads.indices { try heads[h].withUnsafeMutableBytes { try body(.init(rebasing: $0[..<n])) } }
+            return true
+        }
+    }
+
+    @Test func aStoredPromptComesBackOnlyWholeAndForItsOwnModel() throws {
+        let fm = FileManager.default, root = scratchDirectory(), models = root.appendingPathComponent("m"), folder = root.appendingPathComponent("kv")
+        try fm.createDirectory(at: models, withIntermediateDirectories: true)
+        let weights = models.appendingPathComponent("w")
+        try Data([1]).write(to: weights)
+        let store = PromptStore(folder: folder, models: models), full = Kept(), prompt: [Int32] = [5, 6, 7]
+        full.heads = [[1, 2, 3, 4, 5, 6, 7, 8], [11, 12, 13, 14, 15, 16, 17, 18]]
+        #expect(!store.read(prompt, into: Kept()))
+        store.write(prompt, from: full)
+        let back = Kept()
+        #expect(store.read(prompt, into: back))
+        #expect(back.heads == [[1, 2, 3, 0, 0, 0, 0, 0], [11, 12, 13, 0, 0, 0, 0, 0]])
+        #expect(!store.read([5, 6, 8], into: Kept()))  // another prompt
+        try Data([1, 2]).write(to: weights)
+        #expect(!PromptStore(folder: folder, models: models).read(prompt, into: Kept()))  // the model was replaced
+        // A file cut short is not used, and goes.
+        let file = try #require(try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        try Data([1, 2, 3, 11]).write(to: file)
+        #expect(!store.read(prompt, into: Kept()) && !store.has(prompt))
+        for last in 1...4 as ClosedRange<Int32> { store.write([last], from: full) }
+        #expect(try fm.contentsOfDirectory(atPath: folder.path).count == PromptStore.kept)
+    }
+
     @Test func aCoreAIFolderIsReadyOnlyWhenWhole() throws {
         let fm = FileManager.default
         for gone in [nil, "head.aimodel/main.hash", "chunk_00-00.aimodel", "chunk_01-01.aimodel/main.mlirb", "embed.f16"] as [String?] {

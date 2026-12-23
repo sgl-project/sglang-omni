@@ -16,6 +16,8 @@ final class CoreMLClean {
     let embed: EmbedTable
     let reusePrefix: Bool
     let draftK: Int
+    /// Where the fixed prompt's KV is kept between loads; nil: nowhere.
+    var prompts: PromptStore?
     private var cached: [Int32] = []  // tokens whose KV the decoder states hold, in order
     /// Set by the caller only between two cleanups of the same recording: then the KV of the earlier prompt is kept up
     /// to the first token that differs, not only the fixed prompt. Off for any other pair of requests.
@@ -109,6 +111,7 @@ final class CoreMLClean {
         do {
             let r = try run(system: system, user: user, maxTokens: maxTokens, cancelled: cancelled)
             if cancelled() { throw LlamaClean.Cancelled() }  // cancelled during the last model call: no text
+            keepPrompt(system)
             return r
         } catch let e as LlamaClean.Cancelled {
             throw e  // a cancel stops between model calls: the KV still matches `cached`, so the next request can reuse it
@@ -117,11 +120,31 @@ final class CoreMLClean {
         }
     }
 
+    /// The part of the fixed prompt that every request with this system text starts with.
+    private func shared(_ system: String) -> [Int32] {
+        let a = LlamaClean.fixedPrompt(tokenizer, system), b = tokenizer.encode(LlamaClean.chat(system: system, user: "<"), special: true)
+        return Array(a[..<LlamaClean.reusable(cached: a, toks: b, fixed: a)])
+    }
+    private func keepPrompt(_ system: String) {
+        guard let prompts, !line else { return }
+        let fixed = shared(system)
+        guard fixed.count >= 256, cached.starts(with: fixed), !prompts.has(fixed) else { return }
+        prompts.write(fixed, from: decoder)
+    }
+    /// Reads the fixed prompt's KV back when less than half of it is in memory.
+    private func readPrompt(_ system: String) {
+        guard let prompts, reusePrefix, !line else { return }
+        let fixed = shared(system)
+        guard zip(cached, fixed).prefix(while: ==).count < fixed.count / 2, prompts.has(fixed) else { return }
+        cached = prompts.read(fixed, into: decoder) ? fixed : []
+    }
+
     /// Runs the fixed prompt before the first request after a load, which otherwise waits for all of it. Stopped halfway,
     /// the request reuses what is there. Does nothing once another prompt is in the KV.
     /// shortcut: not for the 0.8B, whose state steps back only to the end of its own prompt; add it if its first request is slow.
     func warm(system: String, cancelled: () -> Bool) throws {
         guard reusePrefix, !line else { return }
+        if cached.isEmpty { readPrompt(system) }
         do { try Self.warm(decoder, LlamaClean.fixedPrompt(tokenizer, system), cached: &cached, row: row, cancelled: cancelled) }
         catch { cached = []; decoder.reset(); throw error }
     }
@@ -144,6 +167,7 @@ final class CoreMLClean {
         guard n > 0, n + maxTokens <= decoder.maxLen else {
             throw LlamaClean.TooLong(promptTokens: n, maxTokens: maxTokens, capacity: decoder.maxLen)
         }
+        readPrompt(system)
         // The 0.8B's recurrent state steps back only to the end of its fixed prompt.
         let p = !reusePrefix ? 0 : sameRecording && !line ? LlamaClean.reusable(cached: cached, toks: toks, fixed: toks)
                                                   : LlamaClean.reusable(cached: cached, toks: toks, fixed: fixed)

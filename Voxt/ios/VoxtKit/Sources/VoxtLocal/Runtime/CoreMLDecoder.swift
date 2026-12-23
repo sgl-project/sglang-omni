@@ -16,10 +16,14 @@ protocol CleanDecoder: AnyObject {
     func room(at start: Int) -> Int
     /// The last call's logits of these tokens after its last row; nil when its head does not output them.
     func lastLogits(_ ids: [Int]) -> [Float]?
+    /// Hands `body` the KV of positions 0..<n piece by piece, always in the same order, to be read or, when `filling`,
+    /// written. False when this decoder cannot.
+    func history(_ n: Int, filling: Bool, _ body: (UnsafeMutableRawBufferPointer) throws -> Void) throws -> Bool
 }
 extension CleanDecoder {
     func room(at start: Int) -> Int { q }
     func lastLogits(_ ids: [Int]) -> [Float]? { nil }
+    func history(_ n: Int, filling: Bool, _ body: (UnsafeMutableRawBufferPointer) throws -> Void) throws -> Bool { false }
 }
 
 // A Qwen3 text decoder on Core ML, split into layer chunks (convert_decoder.py + merge.py, compiled to .mlmodelc):
@@ -157,6 +161,21 @@ final class CoreMLDecoder: CleanDecoder {
     /// Installs `s` as the KV (nil: fresh on the next call) and returns the KV it replaces.
     /// Also safe after a failed load, when no function is loaded.
     func reset() { states = nil }
+
+    func history(_ n: Int, filling: Bool, _ body: (UnsafeMutableRawBufferPointer) throws -> Void) throws -> Bool {
+        let models = try models("prefill")
+        if states == nil { states = models.map { $0.makeState() } }
+        for (m, state) in zip(models, states!) {
+            for name in m.modelDescription.stateDescriptionsByName.keys.sorted() {
+                try state.withMultiArray(for: name) { a in  // (1, KV heads, positions, headDim)
+                    let s = a.strides.map(\.intValue), row = s[2] * 2
+                    guard a.dataType == .float16, a.shape.count == 4, a.shape[2].intValue == maxLen, s[3] == 1 else { throw Self.fail("unexpected \(name)") }
+                    for h in 0..<a.shape[1].intValue { try body(.init(start: a.dataPointer + h * s[1] * 2, count: n * row)) }
+                }
+            }
+        }
+        return true
+    }
 
     /// Writes `rows` at positions start..<start+rows.count in q-token prefill calls; returns the greedy next token.
     func prefill(_ rows: ArraySlice<[Float16]>, start: Int) throws -> Int {
