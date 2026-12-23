@@ -2,6 +2,7 @@
 
 Each model gets the screenshot (1280x800, as the executor sends it) and the executor's text, and its first action is
 judged against what a sound player does in that state. Usage: python bench/sts_steps.py RUNS MODEL...
+The state screenshots are not in the repository: capture the STATES below from the game into bench/sts/states/ first.
 """
 
 import asyncio
@@ -12,19 +13,26 @@ import os
 import sys
 import time
 
-os.environ["DESKTOP"] = "1"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import anthropic  # noqa: E402
 import httpx  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
-from gateway.executor import SYSTEM_PROMPT, is_command, parse_action  # noqa: E402
+from gateway import config  # noqa: E402
+
+config.settings = config.Settings(desktop=True)
+from gateway.executor import (  # noqa: E402
+    GRID_COORDS,
+    SYSTEM_PROMPT,
+    is_command,
+    parse_action,
+)
 from PIL import Image  # noqa: E402
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 W, H = 1280, 800
 REQUEST = "帮我玩杀戮尖塔，一直往前打"
 PIXEL_PROMPT = SYSTEM_PROMPT.replace(
-    "X and Y are integers 0-1000 relative to the screenshot.",
+    GRID_COORDS,
     f"X and Y are pixel coordinates in the {W}x{H} screenshot.",
 )
 
@@ -78,7 +86,7 @@ def screenshot(name):
     return base64.b64encode(buffer.getvalue()).decode()
 
 
-TEXT = f"Request: {REQUEST}\nActive window: Slay the Spire 2\nPrevious actions:\nnone"
+TEXT = f"Request: {REQUEST}\nActive window: Slay the Spire 2\nActions already done for what the user now says:\nnone"
 
 
 async def ask_claude(client, model, image):

@@ -1,0 +1,376 @@
+"""Connect macOS controls and microphone capture without a browser window."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import json
+import platform
+import shutil
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from gateway.config import settings
+from websockets.exceptions import ConnectionClosed
+from websockets.legacy.client import WebSocketClientProtocol, connect
+
+PCM_FRAME_BYTES = 4096
+STARTUP_SECONDS = 30
+STOP_SECONDS = 2
+NATIVE_CAPTURE_HELPER = settings.native_capture_helper
+
+
+class NativeDesktopClient:
+    def __init__(self, url: str) -> None:
+        address = urlsplit(url)
+        if address.scheme != "ws" or address.hostname not in (
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        ):
+            raise ValueError("The native client requires a loopback WebSocket URL")
+        self.url = url
+        self.socket: WebSocketClientProtocol | None = None
+        self.process: asyncio.subprocess.Process | None = None
+        self.reader: asyncio.Task[None] | None = None
+        self.status_reader: asyncio.Task[None] | None = None
+        self.transition: asyncio.Task[None] | None = None
+        self.ready: asyncio.Future[None] | None = None
+        self.capture_error: str | None = None
+        self.audio_ready = asyncio.Event()
+        self.capture_stopped = asyncio.Event()
+        self.mic_active = False
+        self.stopping = False
+        self.helper_protocol = False
+
+    async def report_mic(self, active: bool, message: str = "") -> None:
+        if self.socket is not None:
+            await self.socket.send(
+                json.dumps(
+                    {
+                        "type": "mic_state",
+                        "active": active,
+                        "pending": False,
+                        "message": message,
+                    }
+                )
+            )
+
+    async def helper_request(
+        self, request_id: str, method: str, params: dict[str, str | int]
+    ) -> None:
+        if self.process is None or self.process.stdin is None:
+            raise RuntimeError("Native microphone helper is unavailable")
+        self.process.stdin.write(
+            (
+                json.dumps({"id": request_id, "method": method, "params": params})
+                + "\n"
+            ).encode()
+        )
+        await self.process.stdin.drain()
+
+    async def microphone_executable(self) -> str:
+        configured = NATIVE_CAPTURE_HELPER
+        if configured:
+            self.helper_protocol = True
+            return configured
+        self.helper_protocol = False
+        source = Path(__file__).with_name("native_mic.swift")
+        manifest = source.with_suffix(".plist")
+        cache = Path(tempfile.gettempdir()) / "sglive-native-mic"
+        cache.mkdir(parents=True, exist_ok=True)
+        executable = cache / "sglive-native-mic"
+        if executable.is_file() and executable.stat().st_mtime >= max(
+            source.stat().st_mtime, manifest.stat().st_mtime
+        ):
+            return str(executable)
+        compiler = shutil.which("swiftc")
+        if compiler is None:
+            raise RuntimeError("未找到原生麦克风组件；仍可输入文字指令。")
+        build = await asyncio.create_subprocess_exec(
+            compiler,
+            str(source),
+            "-target",
+            f"{platform.machine()}-apple-macosx14.0",
+            "-module-cache-path",
+            str(cache / "module-cache"),
+            "-framework",
+            "AVFoundation",
+            "-o",
+            str(executable),
+            "-Xlinker",
+            "-sectcreate",
+            "-Xlinker",
+            "__TEXT",
+            "-Xlinker",
+            "__info_plist",
+            "-Xlinker",
+            str(manifest),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            await asyncio.wait_for(build.communicate(), STARTUP_SECONDS)
+        except (TimeoutError, asyncio.CancelledError):
+            build.kill()
+            await build.wait()
+            raise
+        if build.returncode:
+            raise RuntimeError("原生麦克风组件无法启动；仍可输入文字指令。")
+        return str(executable)
+
+    async def send_pcm(self, pcm: bytes) -> None:
+        await self.audio_ready.wait()
+        if self.mic_active and self.socket is not None:
+            await self.socket.send(pcm)
+
+    async def read_helper(self) -> None:
+        process = self.process
+        assert process is not None and process.stdout is not None
+        pending_pcm = bytearray()
+        try:
+            async for line in process.stdout:
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    raise ValueError("Invalid native microphone message")
+                params = event.get("params") or {}
+                if event.get("method") == "capture.started":
+                    if self.ready is not None and not self.ready.done():
+                        self.ready.set_result(None)
+                elif event.get("method") == "capture.pcm" and isinstance(params, dict):
+                    encoded = params.get("data")
+                    if not isinstance(encoded, str):
+                        raise ValueError("Invalid microphone audio")
+                    pending_pcm.extend(base64.b64decode(encoded, validate=True))
+                    while len(pending_pcm) >= PCM_FRAME_BYTES:
+                        await self.send_pcm(bytes(pending_pcm[:PCM_FRAME_BYTES]))
+                        pending_pcm = pending_pcm[PCM_FRAME_BYTES:]
+                elif event.get("id") == "capture":
+                    self.capture_stopped.set()
+                    error = event.get("error")
+                    if isinstance(error, dict):
+                        raise RuntimeError(str(error.get("message", "麦克风已断开。")))
+                    elif not self.stopping:
+                        raise RuntimeError("麦克风已停止，请重新开启监听。")
+                else:
+                    pass
+        except (ValueError, binascii.Error, RuntimeError, ConnectionClosed) as exc:
+            await self.capture_failed(str(exc))
+        finally:
+            if not self.stopping:
+                await self.capture_failed("麦克风已断开，请检查设备与系统麦克风权限。")
+
+    async def read_audio(self) -> None:
+        process = self.process
+        assert process is not None and process.stdout is not None
+        try:
+            while True:
+                await self.send_pcm(await process.stdout.readexactly(PCM_FRAME_BYTES))
+        except asyncio.IncompleteReadError:
+            if not self.stopping:
+                await self.capture_failed("麦克风已断开，请检查设备与系统麦克风权限。")
+        except ConnectionClosed:
+            # Note (Jinyan): The session's final cleanup owns capture after disconnect.
+            pass
+
+    async def read_status(self) -> None:
+        process = self.process
+        assert process is not None and process.stderr is not None
+        async for line in process.stderr:
+            message = line.decode(errors="replace").strip()
+            if message == "READY":
+                if self.ready is not None and not self.ready.done():
+                    self.ready.set_result(None)
+            elif message.startswith("ERROR ") and not self.stopping:
+                await self.capture_failed(message.removeprefix("ERROR "))
+        if not self.stopping and self.ready is not None and not self.ready.done():
+            await self.capture_failed("无法打开麦克风，请检查系统麦克风权限。")
+
+    async def capture_failed(self, message: str) -> None:
+        if self.capture_error is None:
+            self.capture_error = message
+        if (
+            not self.stopping
+            and self.process is not None
+            and self.process.returncode is None
+        ):
+            try:
+                self.process.terminate()
+            except ProcessLookupError:
+                # Note (Jinyan): The helper can exit before its status reaches the loop.
+                pass
+        if self.ready is not None and not self.ready.done():
+            self.ready.set_exception(RuntimeError(message))
+        elif self.mic_active:
+            self.mic_active = False
+            try:
+                await self.report_mic(False, message[:160])
+            except ConnectionClosed:
+                # Note (Jinyan): A disconnected session cannot receive capture errors.
+                pass
+
+    async def start_capture(self) -> None:
+        self.capture_error = None
+        executable = await self.microphone_executable()
+        self.stopping = False
+        self.audio_ready.clear()
+        self.capture_stopped.clear()
+        self.ready = asyncio.get_running_loop().create_future()
+        self.process = await asyncio.create_subprocess_exec(
+            executable,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=(
+                asyncio.subprocess.DEVNULL
+                if self.helper_protocol
+                else asyncio.subprocess.PIPE
+            ),
+        )
+        if self.helper_protocol:
+            await self.helper_request(
+                "hello", "helper.hello", {"protocol": 1, "app": "SGLive"}
+            )
+            assert self.process.stdout is not None
+            hello = json.loads(
+                await asyncio.wait_for(self.process.stdout.readline(), 5)
+            )
+            if not isinstance(hello, dict) or "error" in hello:
+                raise RuntimeError("原生麦克风组件连接失败。")
+            self.reader = asyncio.create_task(self.read_helper())
+            await self.helper_request(
+                "capture",
+                "capture.start",
+                {"sampleRate": 16000, "frameMs": 128, "levelHz": 1},
+            )
+        else:
+            self.status_reader = asyncio.create_task(self.read_status())
+            self.reader = asyncio.create_task(self.read_audio())
+        await asyncio.wait_for(asyncio.shield(self.ready), STARTUP_SECONDS)
+        if self.capture_error is not None:
+            raise RuntimeError(self.capture_error)
+        if self.process.returncode is not None:
+            raise RuntimeError("麦克风已断开，请重新开启监听。")
+
+    async def stop_capture(self) -> None:
+        self.stopping = True
+        self.mic_active = False
+        self.audio_ready.set()
+        process = self.process
+        try:
+            if process is not None and process.returncode is None:
+                if self.helper_protocol:
+                    try:
+                        await self.helper_request(
+                            "stop", "capture.stop", {"job": "capture"}
+                        )
+                        await asyncio.wait_for(
+                            self.capture_stopped.wait(), STOP_SECONDS
+                        )
+                        await self.helper_request("shutdown", "helper.shutdown", {})
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                        process.terminate()
+                else:
+                    process.terminate()
+        except asyncio.CancelledError:
+            # Note (Jinyan): Bar loss can cancel mute before the helper acknowledges stop.
+            if process is not None and process.returncode is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    # Note (Jinyan): An already-exited helper still needs to be reaped.
+                    pass
+            raise
+        finally:
+            if process is not None:
+                try:
+                    await asyncio.wait_for(process.wait(), STOP_SECONDS)
+                except TimeoutError:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        # Note (Jinyan): Exit may race with the shutdown timeout.
+                        pass
+                    await process.wait()
+            for task in (self.reader, self.status_reader):
+                if task is not None:
+                    task.cancel()
+            await asyncio.gather(
+                *(
+                    task
+                    for task in (self.reader, self.status_reader)
+                    if task is not None
+                ),
+                return_exceptions=True,
+            )
+            if self.ready is not None:
+                if not self.ready.done():
+                    self.ready.cancel()
+                elif not self.ready.cancelled():
+                    self.ready.exception()
+            self.process = None
+            self.reader = self.status_reader = None
+
+    async def set_microphone(self, active: bool) -> None:
+        try:
+            await self.stop_capture()
+            if active:
+                await self.start_capture()
+                self.mic_active = True
+                await self.report_mic(True)
+                self.audio_ready.set()
+            else:
+                await self.report_mic(False)
+        except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+            await self.stop_capture()
+            message = (
+                "麦克风启动超时，请检查系统麦克风权限后重试。"
+                if isinstance(exc, TimeoutError)
+                else str(exc)
+            )
+            await self.report_mic(False, message[:160])
+
+    async def run(self) -> None:
+        deadline = time.monotonic() + STARTUP_SECONDS
+        try:
+            while True:
+                try:
+                    self.socket = await connect(self.url, max_size=None)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(
+                            "The native desktop session could not connect"
+                        )
+                    await asyncio.sleep(0.1)
+            async for message in self.socket:
+                if not isinstance(message, str):
+                    continue
+                event = json.loads(message)
+                if event.get("type") == "mic_control":
+                    if self.transition is not None:
+                        await self.transition
+                    self.transition = asyncio.create_task(
+                        self.set_microphone(event.get("active") is True)
+                    )
+                elif event.get("type") == "session_end" or (
+                    event.get("type") == "session_state"
+                    and event.get("native_controls") is False
+                ):
+                    break
+                else:
+                    pass
+        except ConnectionClosed:
+            # Note (Jinyan): Normal disconnects use the same final capture cleanup.
+            pass
+        finally:
+            if self.transition is not None:
+                # Note (Jinyan): Pending startup must not outlive capture cleanup.
+                self.transition.cancel()
+                await asyncio.gather(self.transition, return_exceptions=True)
+            await self.stop_capture()
+            if self.socket is not None:
+                await self.socket.close()
+            self.socket = None

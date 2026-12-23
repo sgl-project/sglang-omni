@@ -318,27 +318,36 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             eos_thresholds=[data.state.eos_threshold for data in data_rows],
             append_hidden=append_hidden,
         )
-        next_token_ids: list[int] = []
-        for data, step in zip(data_rows, steps, strict=True):
-            data.pending_feedback_queue.append(step.feedback_embedding.detach())
-            decoded_latent = step.latent_patch.detach()
-            data.decoded_latent_patches.append(decoded_latent)
-            if step.emit:
-                data.latest_latent_patch = decoded_latent
-                data.latent_patches.append(decoded_latent)
+        try:
+            next_token_ids: list[int] = []
+            for patch_request, step in zip(data_rows, steps, strict=True):
+                patch_request.pending_feedback_queue.append(
+                    step.feedback_embedding.detach()
+                )
+                decoded_latent = step.latent_patch.detach()
+                patch_request.decoded_latent_patches.append(decoded_latent)
+                if step.emit:
+                    patch_request.latest_latent_patch = decoded_latent
+                    patch_request.latent_patches.append(decoded_latent)
+                else:
+                    pass
+                next_token_ids.append(patch_request.control_token_id)
+            result.next_token_ids = torch.tensor(
+                next_token_ids,
+                dtype=torch.long,
+                device=hidden.device,
+            )
+            return DotsFlowLaunchBuf(
+                data_rows=data_rows,
+                steps=steps,
+                batched=self.model.flow.is_batched,
+            )
+        except BaseException:
+            if self.model.flow.is_batched:
+                self.model.flow.discard_batched_eos()
             else:
                 pass
-            next_token_ids.append(data.control_token_id)
-        result.next_token_ids = torch.tensor(
-            next_token_ids,
-            dtype=torch.long,
-            device=hidden.device,
-        )
-        return DotsFlowLaunchBuf(
-            data_rows=data_rows,
-            steps=steps,
-            batched=bool(self.model.flow.is_batched),
-        )
+            raise
 
     def resolve_flow_finish(self, launch_buf: DotsFlowLaunchBuf | None) -> None:
         if launch_buf is None:

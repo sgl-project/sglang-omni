@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import is_flashinfer_available
 from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -20,6 +21,7 @@ from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
 from sglang_omni.model_runner.whisper_prefill_cuda_graph_runner import (
     WhisperPrefillCudaGraphRunner,
 )
+from sglang_omni.models.whisper_asr import request_builders
 from sglang_omni.models.whisper_asr.dense_prefill import WhisperDensePrefillRunner
 from sglang_omni.models.whisper_asr.encoder_service import (
     WhisperPreLMEncoderService,
@@ -42,6 +44,7 @@ from sglang_omni.models.whisper_asr.text_streaming import (
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling import types as scheduling_types
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
@@ -55,6 +58,15 @@ from sglang_omni.scheduling.generation_batch_policy import (
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.utils.cpu import effective_cpu_count
 
+if is_flashinfer_available():
+    from sglang.srt.environ import envs
+
+    from sglang_omni.model_runner.decode_attention_metadata import (
+        install_decode_host_lengths,
+    )
+else:
+    pass
+
 if TYPE_CHECKING:
 
     from sglang_omni.models.whisper_asr.sglang_model import (
@@ -62,6 +74,12 @@ if TYPE_CHECKING:
     )
 else:
     pass
+
+# note (zhumengzhiren): CPU and NPU installations may omit openai-whisper.
+try:
+    from sglang_omni.models.whisper_asr.word_timestamps import prepare_beam_alignment
+except request_builders.WordAlignmentUnavailable:
+    prepare_beam_alignment = None
 
 logger = logging.getLogger(__name__)
 
@@ -436,6 +454,20 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         *,
         generation_cuda_graph_enabled: bool,
     ) -> None:
+        if (
+            generation_cuda_graph_enabled
+            and self.sglang_runner is not None
+            and not self.speculative_num_steps
+            and is_flashinfer_available()
+            and not envs.SGLANG_ENABLE_METADATA_GLUE_GRAPH.get()
+        ):
+            # note (zhumengzhiren): Beam members can change KV rows while the leader request ids stay the same.
+            install_decode_host_lengths(
+                self.sglang_runner, reuse_cross_attention_plan=False
+            )
+        else:
+            pass
+
         if not generation_cuda_graph_enabled or (
             not self.enable_encoder_cuda_graph
             and not (
@@ -666,16 +698,61 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
             pass
         return defaults
 
-    def make_adapters(self, model: object) -> tuple[
+    def make_adapters(self, model: WhisperForConditionalGeneration) -> tuple[
         Callable[[StagePayload], WhisperASRRequestData],
-        Callable[[WhisperASRRequestData], StagePayload],
+        Callable[
+            [WhisperASRRequestData], StagePayload | scheduling_types.DeferredResult
+        ],
     ]:
-        del model
-        from sglang_omni.models.whisper_asr.request_builders import (
-            make_whisper_scheduler_adapters,
+        alignment_heads = getattr(self.generation_config, "alignment_heads", None)
+
+        # note (zhumengzhiren): A pruned decoder can retain the original checkpoint's head indices.
+        valid_heads = (
+            isinstance(alignment_heads, (list, tuple))
+            and bool(alignment_heads)
+            and all(
+                isinstance(pair, (list, tuple))
+                and len(pair) == 2
+                and type(pair[0]) is int
+                and type(pair[1]) is int
+                and 0 <= pair[0] < len(model.model.decoder.layers)
+                and 0
+                <= pair[1]
+                < model.model.decoder.layers[pair[0]].encoder_attn.num_heads
+                for pair in alignment_heads
+            )
         )
 
-        return make_whisper_scheduler_adapters(
+        def align_words(
+            data: WhisperASRRequestData, result: StagePayload
+        ) -> scheduling_types.PreparedResult:
+            assert (
+                data.prompt_token_ids is not None and data.beam_hypotheses is not None
+            )
+            assert data.alignment_encoder_states is not None and alignment_heads
+            assert data.start_of_transcript_prompt is not None
+            assert prepare_beam_alignment is not None
+            alignment = prepare_beam_alignment(
+                result=result,
+                engine_start_s=data.engine_start_s,
+                decoder=model.model.decoder,
+                encoder_states=data.alignment_encoder_states,
+                tokenizer=self.tokenizer,
+                prompt_token_ids=data.prompt_token_ids,
+                start_of_transcript_position=data.start_of_transcript_prompt.decoder_position,
+                hypotheses=data.beam_hypotheses,
+                language=data.language,
+                audio_duration_s=data.audio_duration_s,
+                alignment_heads=alignment_heads,
+                median_filter_width=model.config.median_filter_width,
+            )
+            return scheduling_types.PreparedResult(
+                wait_for_copy=alignment.wait_for_copy, finish=alignment.finish
+            )
+
+        return request_builders.make_whisper_scheduler_adapters(
+            has_alignment_heads=valid_heads,
+            word_aligner=align_words if prepare_beam_alignment is not None else None,
             processor=self.processor,
             tokenizer=self.tokenizer,
             generation_config=self.generation_config,

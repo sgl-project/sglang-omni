@@ -28,9 +28,11 @@ type taskAskViewState struct {
 	Where    string `json:"where"`
 	Writes   string `json:"writes"`
 	Command  string `json:"command"`
-	Reason   string `json:"reason"`
-	Warning  string `json:"warning"`
-	Checking bool   `json:"checking,omitempty"`
+	// ShowCommand: only the command says what it would do.
+	ShowCommand bool   `json:"showCommand,omitempty"`
+	Reason      string `json:"reason"`
+	Warning     string `json:"warning"`
+	Checking    bool   `json:"checking,omitempty"`
 }
 
 type taskQuestionViewState struct {
@@ -95,6 +97,12 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	}
 	view.Reason = plainText(oneLine(args.Justification))
 	view.Where = translator.T("It needs to change something outside the task folder.")
+	if step.Tool == screenTool {
+		view.Sentence = translator.T("It wants to do this on the screen")
+		view.Where = translator.T("SGLive asks before it sends, submits, deletes or pays.")
+		view.Command, view.ShowCommand = plainText(step.Detail), true
+		return view
+	}
 	if args.FilePath != "" && file {
 		// The file by its name in the title, its folder in the line under it.
 		path := args.FilePath
