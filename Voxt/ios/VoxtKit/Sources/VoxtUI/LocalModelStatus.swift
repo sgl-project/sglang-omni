@@ -39,6 +39,8 @@ enum LocalModelStatus {
     /// Check the model files, prepare recognition, prepare the 4B cleanup, ready: the stage under way, or nil when
     /// nothing is under way and the models' rows say why.
     static func stage(_ readiness: LocalReadiness) -> Stage? {
+        // taking turns, the recognition is out while the 4B loads: the step is still the 4B's
+        if let share = readiness.cleanupLoaded { return Stage(step: 3, text: L("Preparing the 4B cleanup"), fraction: share) }
         switch readiness.asr {
         case .installing(let fraction): return Stage(step: 1, text: L("Checking the model files"), fraction: fraction)
         case .loading: return Stage(step: 2, text: L("Preparing recognition"))

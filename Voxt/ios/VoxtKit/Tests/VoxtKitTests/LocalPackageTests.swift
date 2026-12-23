@@ -309,6 +309,28 @@ extension LocalEnginesTests {
         #expect(m["q4b.gguf"]?.0 == 3 && m["qasr06am/vocab.bin"] != nil)
     }
 
+    /// A new version with other file names (the 4B from Core ML to Core AI) leaves none of the old ones in its part:
+    /// one left in makes the part refused. The other parts' files stay.
+    @Test func anInstallRemovesWhatTheNewVersionNoLongerHas() throws {
+        let fm = FileManager.default, root = scratchDirectory(), src = root.appendingPathComponent("Import"), models = root.appendingPathComponent("Models")
+        defer { try? fm.removeItem(at: root) }
+        try makeSplitPackage(src)
+        for old in ["qasr06am/dec_14-28.mlmodelc/weights/weight.bin", "qasr06am/dec_0-14.mlmodelc/weights/old.bin", "coreml-4b-am/embed.f16"] {
+            let url = models.appendingPathComponent(old)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("old".utf8).write(to: url)
+        }
+        let weight = src.appendingPathComponent("qasr06am/dec_0-14.mlmodelc/weights/weight.bin")
+        try Data("a".utf8).write(to: weight)
+        #expect(try LocalInstall.prepare(from: src, to: models) == ["qasr06am/dec_0-14.mlmodelc/weights/weight.bin"])
+        #expect(fm.fileExists(atPath: models.appendingPathComponent("qasr06am/dec_14-28.mlmodelc").path), "not before the new version is complete")
+        try Data("abc".utf8).write(to: weight)
+        #expect(try LocalInstall.prepare(from: src, to: models) == [])
+        #expect(!fm.fileExists(atPath: models.appendingPathComponent("qasr06am/dec_14-28.mlmodelc").path))
+        #expect(LocalInstall.problem(models, [LocalInstall.asr]) == nil)
+        #expect(fm.fileExists(atPath: models.appendingPathComponent("coreml-4b-am/embed.f16").path), "a part the install does not bring is not touched")
+    }
+
     /// H3: a file is hashed once per size and modification time. Same bytes count and time, different content: the
     /// stamp answers (so a launch does not re-hash GB); a new time makes it hash again and find the change.
     @Test func aVerifiedFileIsNotHashedAgain() throws {
@@ -502,7 +524,7 @@ extension LocalEnginesTests {
     /// Little memory, on real models: the recognition and the 4B are never in memory together. The 4B is tried once and
     /// leaves; a take's clean-up brings it in; the end of the take brings the recognition back, and the next recording is
     /// heard whole. A 4B that ended the app in a take counts until a take ends. One that fails to load in a take leaves
-    /// the recognised text and the recognition working.
+    /// the recognised text and the recognition working. When the storage is full, it loads again only after 2 GB are freed.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
     func withLittleMemoryTheModelsTakeTurns() async throws {
         let fm = FileManager.default, staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
@@ -556,11 +578,47 @@ extension LocalEnginesTests {
         #expect(try await models.run { stream.live.samples.count } == 80000)
         #expect(try await inMemory() == [true, false])
 
-        try fm.removeItem(at: four)  // its next load fails
+        LocalEngines.freeStorage = { 300 << 20 }
+        defer { LocalEngines.freeStorage = { nil } }
+        let away = folder.appendingPathComponent("away")
+        try fm.moveItem(at: four, to: away)  // its next load fails
         #expect(try await loaded.cleanup?.answer(request).text.isEmpty == true)
         loaded.ended?()
         #expect(try await inMemory() == [true, false] && !models.cleans)
         #expect(LocalInstall.unfinishedLoads(folder) == 0)
+
+        try fm.moveItem(at: away, to: four)
+        func nextRecording() async throws -> LocalReadiness.Model {
+            _ = try await LocalEngines.shared(speech).value
+            return LocalEngines.readiness.cleanup
+        }
+        for free in [300 << 20, 1536 << 20] as [Int64] {
+            LocalEngines.freeStorage = { free }
+            let state = try await nextRecording()
+            #expect(PackageProblem(state.reason ?? "") == .noSpace, "\(free >> 20) MB free: \(state)")
+        }
+        LocalEngines.freeStorage = { (300 << 20) + (2 << 30) }
+        #expect(try await nextRecording() == .loading)
+        for _ in 0..<12000 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(LocalEngines.readiness.cleanup == .ready)
+
+        // the recognition fails to come back on a full phone: the rest of the take does not try again, nor do the next
+        // recordings until 2 GB are freed
+        #expect(try await LocalEngines.shared(speech).value.cleanup?.answer(request).finishReason != nil)
+        #expect(try await inMemory() == [false, true])
+        LocalEngines.freeStorage = { 300 << 20 }
+        let ears = folder.appendingPathComponent(LocalInstall.asr)
+        try fm.moveItem(at: ears, to: away)
+        await #expect(throws: LocalEngineError.self) { try await models.run { _ = try models.recognizer() } }
+        try fm.moveItem(at: away, to: ears)
+        await #expect(throws: LocalEngineError.self) { try await models.run { _ = try models.recognizer() } }
+        LocalEngines.freeStorage = { 1536 << 20 }
+        await #expect(throws: LocalEngineError.self) { try await LocalEngines.shared(speech).value }
+        #expect(PackageProblem(LocalEngines.readiness.asr.reason ?? "") == .noSpace, "\(LocalEngines.readiness.asr)")
+        LocalEngines.freeStorage = { (300 << 20) + (2 << 30) }
+        let back = (try await LocalEngines.shared(speech).value.speech as! LocalSpeechEngine).models
+        #expect(LocalEngines.readiness.asr == .ready && back !== models)
+        for _ in 0..<12000 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
     }
 
     /// Device 12-21: a compile that runs out of storage still leaves ~1.3 GB of system data outside the app, and retries

@@ -10,12 +10,10 @@ let macLibraries = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("../build/macos").standardized.path
 
 // Experimental local models, off by default: VOXT_LOCAL=1 builds VoxtLocal
-// (on-device ASR and 4B clean-up) against .local/llama.xcframework, which
-// the demo script links in. Without it the package is unchanged.
+// (on-device ASR and 4B clean-up). Without it the package is unchanged.
 let local = ProcessInfo.processInfo.environment["VOXT_LOCAL"] == "1"
 let localTargets: [Target] = local ? [
-    .binaryTarget(name: "llama", path: ".local/llama.xcframework"),
-    .target(name: "VoxtLocal", dependencies: ["VoxtKit", "VoxtBridge", "llama"]),
+    .target(name: "VoxtLocal", dependencies: ["VoxtKit", "VoxtBridge"]),
 ] : []
 
 let package = Package(
