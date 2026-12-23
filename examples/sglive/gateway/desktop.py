@@ -293,12 +293,16 @@ def on_physical_input(callback) -> tuple:
     """Calls callback(is_escape) when the user (not this program) presses a key or a mouse button."""
 
     def key_filter(message: int, data) -> bool:
-        if message == 0x100 and not data.flags & 0x10:
+        # WM_KEYDOWN (0x100) covers plain presses; WM_SYSKEYDOWN (0x104) covers
+        # keys pressed with Alt held, which otherwise never reach this filter.
+        if message in (0x100, 0x104) and not data.flags & 0x10:
             callback(data.vkCode == 0x1B)
         return True
 
     def mouse_filter(message: int, data) -> bool:
-        if message in (0x201, 0x204) and not data.flags & 0x01:
+        # Left/right (0x201/0x204), the middle button (0x207), the two side
+        # buttons (0x20B) and the wheel (0x20A) all count as physical input.
+        if message in (0x201, 0x204, 0x207, 0x20B, 0x20A) and not data.flags & 0x01:
             callback(False)
         return True
 
