@@ -866,6 +866,11 @@ class Gateway:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            # Note (Sh-Gao): a discarded partial will never get a final signal, even if its transport raises during cancellation.
+            if not final.is_set():
+                if self.pending is not asyncio.current_task():
+                    return
+                await final.wait()
             await self.broadcast(
                 {
                     "type": "error",
