@@ -541,12 +541,12 @@ extension LocalEnginesTests {
         #expect(stage(R(asr: .installing(0.42), cleanup: .installing(0.42))) == .init(step: 1, text: L("Checking the model files"), fraction: 0.42))
         #expect(stage(R(asr: .installing(nil), cleanup: .notInstalled)) == .init(step: 1, text: L("Checking the model files"), fraction: nil))
         #expect(stage(R(asr: .loading, cleanup: .released(.idle)))?.step == 2)
-        #expect(stage(R(asr: .ready, cleanup: .installing(0.5))) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: 0.5))
-        #expect(stage(R(asr: .ready, cleanup: .loading)) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: nil))
+        #expect(stage(R(asr: .ready, cleanup: .installing(0.5))) == .init(step: 3, text: L("Preparing the cleanup"), fraction: 0.5))
+        #expect(stage(R(asr: .ready, cleanup: .loading)) == .init(step: 3, text: L("Preparing the cleanup"), fraction: nil))
         #expect(stage(R(asr: .ready, cleanup: .ready)) == .init(step: 4, text: L("Ready to use"), fraction: nil))
         var turn = R(asr: .loading, cleanup: .loading)
         turn.cleanupLoaded = 0.4
-        #expect(stage(turn) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: 0.4), "taking turns, the recognition is out meanwhile")
+        #expect(stage(turn) == .init(step: 3, text: L("Preparing the cleanup"), fraction: 0.4), "taking turns, the recognition is out meanwhile")
         #expect(stage(R(asr: .ready, cleanup: .failed("x", retryAt: nil))) == nil)
         #expect(stage(R(asr: .failed("x", retryAt: nil), cleanup: .loading)) == nil, "the 4B cannot be next while recognition failed")
     }
@@ -809,6 +809,22 @@ struct NegatedChangeTests {
         #expect(LocalEngines.readiness.cleanup == .ready)
         let again = try cache.models(folder: folder, cleanup: true)
         #expect(again === first && again.clean != nil)
+    }
+
+    /// On real models (VOXT_STAGED also holds coreai-08b): each choice loads its own model, there and back, and cleans.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"].map { FileManager.default.fileExists(atPath: $0 + "/coreai-08b") } == true))
+    func theCleanupModelsSwap() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!), cache = LocalInstall.Cache()
+        for choice in [LocalCleanupChoice.qwen3_4B, .qwen35_08B, .qwen3_4B] {
+            let t0 = Date(), models = try cache.models(folder: folder, cleanup: true, choice)
+            for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+            print("STAGED swap", choice.rawValue, Date().timeIntervalSince(t0))
+            #expect(LocalEngines.readiness.cleanup == .ready, "\(choice)")
+            let clean = try #require(models.clean)
+            #expect(clean.line == (choice == .qwen35_08B), "\(choice): its own model")
+            let text = try clean.clean(system: "Repeat the input.", user: "<input>one two three</input>", maxTokens: 32).text
+            #expect(text.lowercased().contains("two"), "\(choice): \(text)")
+        }
     }
 
     /// QUAL-03: markdown line breaks (two spaces before a newline) are not typed; the paragraphs stay.
@@ -1335,5 +1351,47 @@ extension LocalEnginesTests {
             #expect(ContinuousClock.now - t0 < .seconds(5), "\(state) \(wasReady) \(chosen)")
             #expect(out.local?.skip == (chosen ? .notLoaded : nil))
         }
+    }
+}
+
+#if canImport(VoxtLocal)
+extension LocalEnginesTests {
+    /// Each clean-up model has its own folder, readiness and count of loads that ended the app: a missing or failing one
+    /// says nothing about the other.
+    @Test func eachCleanupModelIsJudgedApart() throws {
+        let dir = scratchDirectory()
+        try makeASRPackage(dir.appendingPathComponent("qasr06am"))
+        try makeCleanupPackage(dir)
+        #expect(LocalInstall.missing(dir) == [])
+        #expect(LocalInstall.missing(dir, .qwen35_08B) == ["coreai-08b"])
+        #expect(LocalInstall.problem(dir, LocalCleanupChoice.qwen35_08B.parts, .qwen35_08B) == "missing coreai-08b")
+        try "2".write(to: LocalInstall.loadMark(dir), atomically: true, encoding: .utf8)
+        #expect(LocalInstall.killedLoads(dir) != nil && LocalInstall.killedLoads(dir, .qwen35_08B) == nil)
+    }
+
+    /// Choosing the other model drops the one in use's state at once, even when nothing can load.
+    @Test func choosingTheOtherCleanupModelStartsOver() throws {
+        let dir = scratchDirectory()
+        try makeCleanupPackage(dir)  // no recognition: every load throws
+        let before = LocalEngines.readiness
+        defer { LocalEngines.update { $0 = before } }
+        let cache = LocalInstall.Cache()
+        LocalEngines.update { $0.cleanup = .ready }
+        _ = try? cache.models(folder: dir, cleanup: true, .qwen35_08B)
+        #expect(LocalEngines.readiness.cleanup == .notInstalled)
+        _ = try? cache.models(folder: dir, cleanup: true, .qwen3_4B)
+        #expect(LocalEngines.readiness.cleanup == .released(.idle))
+    }
+}
+#endif
+
+/// The clean-up choice survives a save; settings without it, or with one this build does not know, take the 4B.
+@Test func theCleanupChoiceIsSaved() throws {
+    var speech = AppSettings().speech
+    speech.localCleanupModel = .qwen35_08B
+    let saved = try JSONEncoder().encode(speech)
+    #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: saved).localCleanupModel == .qwen35_08B)
+    for json in ["{}", #"{"localCleanupModel": "later"}"#] {
+        #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: Data(json.utf8)).localCleanupModel == .qwen3_4B)
     }
 }

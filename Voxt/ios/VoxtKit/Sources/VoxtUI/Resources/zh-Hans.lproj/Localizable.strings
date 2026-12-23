@@ -892,7 +892,7 @@
 "The model list (manifest.json) is damaged. Copy it again together with the models." = "模型清单（manifest.json）已损坏。请把它和模型一起重新拷贝。";
 "The models are not on this iPhone yet. Tap Use Voxt on this iPhone on the Voice screen, or copy them into Voxt's Models folder in the Files app." = "这台 iPhone 上还没有模型。请在“语音”页点“在本机使用 Voxt”，或用“文件”App 把模型拷贝到 Voxt 的 Models 文件夹。";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "模型没有拷贝完整。请重新拷贝，并等拷贝完成。";
-"The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "模型与这个版本的 Voxt 不匹配。请先删除旧的模型文件夹，再拷贝这个版本的模型。";
+"The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "模型和这个版本的 Voxt 不匹配。请先删除旧的模型文件夹，再拷贝这个版本的模型。";
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "模型加载失败。请重试；如果一直失败，请重新拷贝模型。";
 "manifest.json damaged" = "manifest.json 已损坏";
 "missing" = "缺失";
@@ -919,12 +919,12 @@
 /* The local models' readiness on the speech settings page */
 "Qwen3-4B removes fillers and fixes punctuation, keeping what you said." = "Qwen3-4B 去掉口头语、修正标点，不改你说的意思。";
 "Not ready: %@" = "尚不可用：%@";
-"You can dictate; recordings are typed as recognised until the 4B cleanup is ready." = "现在可以听写；4B 润色可用之前，录音按识别原文输入。";
+"You can dictate; recordings are typed as recognised until the cleanup is ready." = "现在可以听写；润色可用之前，听写结果就是识别原文。";
 "Step %d of 4: %@" = "第 %d 步，共 4 步：%@";
 "Step %d of 4: %@, while the download continues" = "第 %d 步，共 4 步：%@，下载仍在继续";
 "Checking the model files" = "校验模型";
 "Preparing recognition" = "准备识别";
-"Preparing the 4B cleanup" = "准备 4B 润色";
+"Preparing the cleanup" = "准备润色";
 "Ready to use" = "可以使用";
 "Not installed" = "未安装";
 "Installing… %@" = "正在安装…%@";
@@ -963,17 +963,17 @@
 "%@ of %@" = "%@ / %@";
 "Progress" = "进度";
 "Ready: use the Voxt keyboard in any app." = "已就绪：在任何 App 里都可以用 Voxt 键盘了。";
-"The 4B cleanup has not started installing." = "4B 润色还没有开始安装。";
+"The cleanup has not started installing." = "润色模型还没有开始安装。";
 "Recognition" = "识别";
 "Cleanup" = "润色";
 "%@ could not be prepared: %@" = "%@未能准备好：%@";
 "Not enough space: free up %@ more, then try again." = "空间不足：再腾出 %@ 后重试。";
 "The download server answered with error %d. Try again later." = "下载服务器返回错误 %d，请稍后重试。";
 "Part of the download kept arriving damaged. Try again." = "有一部分下载内容多次损坏，请重试。";
-"The download does not match this build's model list. Try again later." = "下载内容与这个版本的模型清单不符，请稍后重试。";
+"The download does not match this build's model list. Try again later." = "下载内容和这个版本的模型清单不符，请稍后重试。";
 "The download could not be saved: %@" = "下载内容无法保存：%@";
-"Cleanup: Qwen3-4B" = "润色：Qwen3-4B";
-"Recognition and 4B cleanup" = "识别并用 4B 润色";
+"Cleanup: %@" = "润色：%@";
+"Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B 润色得更好；Qwen3.5-0.8B 更快，占用内存更少。";
 "Recognition only" = "仅识别";
 "Recognition: Qwen3-ASR 0.6B" = "识别：Qwen3-ASR 0.6B";
 "Voxt's models on this iPhone (experimental)" = "本机运行 Voxt 模型（实验）";

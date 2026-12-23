@@ -88,7 +88,7 @@ extension AppModel {
 
     /// The 4B's offer in Speech models, whichever cleanup is chosen: declining it once is not for good.
     var cleanupOffer: LocalSetup? {
-        guard settings.speech.engine == .local, let download else { return nil }
+        guard settings.speech.engine == .local, settings.speech.localCleanupModel == .qwen3_4B, let download else { return nil }
         return LocalSetup.cleanupOffer(download, installed: modelsInstalled, readiness: localReadiness)
     }
 

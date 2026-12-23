@@ -10,7 +10,7 @@ import Foundation
 final class CoreMLClean {
     let decoder: any CleanDecoder
     let tokenizer: Tokenizer
-    private let line: Bool  // the 0.8B: its own prompt (LinePrompt), and the answer is one line
+    let line: Bool  // the 0.8B: its own prompt (LinePrompt), and the answer is one line
     /// Its prompt has a place for a note after the speech.
     var takesReminders: Bool { !line }
     let embed: EmbedTable

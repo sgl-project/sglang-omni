@@ -168,10 +168,10 @@ struct LocalSetup: Equatable {
             }
         }
         if r.asr == .ready && r.cleanup != .ready && cleanup {
-            out.lines.append(L("You can dictate; recordings are typed as recognised until the 4B cleanup is ready."))
+            out.lines.append(L("You can dictate; recordings are typed as recognised until the cleanup is ready."))
         }
         if downloaded, cleanup, r.asr == .ready, r.cleanup == .notInstalled {
-            out.lines.append(L("The 4B cleanup has not started installing."))
+            out.lines.append(L("The cleanup has not started installing."))
             failed = true
         }
         if failed { out.actions.append(.retryModels) }
