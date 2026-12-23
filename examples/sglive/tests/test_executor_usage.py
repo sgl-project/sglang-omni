@@ -49,6 +49,7 @@ class ExecutorUsageTest(unittest.IsolatedAsyncioTestCase):
             patch.object(executor, "DESKTOP", False),
             patch.object(httpx, "AsyncClient", return_value=client),
             patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
+            patch.object(agent, "facts", return_value="nothing"),
             patch.object(executor, "looks_same", return_value=False),
         ):
             await agent.run("Submit the form")

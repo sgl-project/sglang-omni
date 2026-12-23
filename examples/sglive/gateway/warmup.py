@@ -15,6 +15,8 @@ from gateway.executor import VIEWPORT, Executor, FramePrefill, Tabs
 from gateway.listen_ahead import never, no_events
 from gateway.router import route_request
 from PIL import Image
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
 
 # Note (Jiaxin Deng): a hybrid model's cache keeps a state only where two prompts part, so the two of a pair part right after what every request shares: the router's at the session, the executor's at the screenshot.
 REQUESTS = ("Nothing to do yet.", "Still nothing to do.")
@@ -24,6 +26,10 @@ YIELD_CHECK_S = 0.05
 
 class NoScreen(Tabs):
     """Stands in for the user's screen, which the warm-up can then neither read nor touch."""
+
+    @property
+    def page(self) -> Page:
+        raise PlaywrightError("The warm-up has no page")
 
     async def describe(self) -> str:
         return ""

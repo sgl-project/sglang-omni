@@ -87,6 +87,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
             patch.object(server, "SPECULATE", True, create=True),
             patch.object(server, "route_request", self.route_request),
             patch.object(Executor, "deltas", self.fake_deltas()),
+            patch.object(Executor, "facts", AsyncMock(return_value="nothing")),
             patch.object(executor, "SETTLE_S", 0),
         ):
             patcher.start()

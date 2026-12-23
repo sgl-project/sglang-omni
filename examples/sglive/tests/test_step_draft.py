@@ -87,6 +87,7 @@ class Run:
             self.confirm,
         )
         self.agent.may_act.set()
+        self.agent.facts = AsyncMock(return_value="nothing")
         self.real_settle, self.agent.settle = self.agent.settle, self.settle
 
     async def settle(self, *args) -> None:

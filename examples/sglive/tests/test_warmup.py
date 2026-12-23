@@ -103,6 +103,8 @@ def page(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     driver.chromium.launch.return_value.new_context.return_value = context
     manager = MagicMock(start=AsyncMock(return_value=driver))
     monkeypatch.setattr(server, "async_playwright", Mock(return_value=manager))
+    facts = AsyncMock(return_value=("", {}, []))
+    monkeypatch.setattr(executor, "page_facts", facts)
     return page
 
 
