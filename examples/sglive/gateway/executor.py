@@ -23,6 +23,7 @@ from typing import Awaitable, Callable
 
 import anthropic
 import httpx
+from gateway.browser_input import BrowserCommand, browser_key, has_edits
 from gateway.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.tool_calls import (
     ToolCall,
@@ -894,6 +895,18 @@ def same_action(a: dict, b: dict) -> bool:
     return all(abs(a.get(axis, 0) - b.get(axis, 0)) <= 5 for axis in ("x", "y"))
 
 
+def browser_command(action: dict) -> BrowserCommand | None:
+    """What a key does to the browser itself; on the desktop every key goes to the window in front."""
+    if DESKTOP or action["action"] != "key":
+        return None
+    else:
+        return browser_key(action["key"])
+
+
+# Note (Jiaxin Deng): the next screenshot waits until the new page can be used, so its first bytes are enough here.
+COMMITTED = {"wait_until": "commit", "timeout": 15000}
+
+
 @dataclass
 class Tabs:
     """The tabs of the isolated browser and which one is in front; shared by the gateway and every executor."""
@@ -906,6 +919,8 @@ class Tabs:
     opening: set[Page | Request] = field(default_factory=set, init=False)
     # The page each of the windows came from, which is in front again once the window closes.
     openers: dict[Page, Page] = field(default_factory=dict, init=False)
+    # The addresses of the tabs that close() closed, the last one at the end.
+    closed: list[str] = field(default_factory=list, init=False)
 
     @property
     def page(self) -> Page:
@@ -946,7 +961,11 @@ class Tabs:
             self.openers[page] = opener
         else:
             pass
-        self.opened.append(page)
+        # Note (Jiaxin Deng): open_blank() adds its tab itself, before or after the browser reports it.
+        if page not in self.pages and page not in self.opened:
+            self.opened.append(page)
+        else:
+            pass
 
     def follow(self) -> None:
         """Brings a newly opened window to the front and drops the closed ones. Called before the look that the next action is based on, so an action goes to the page that the model saw."""
@@ -973,6 +992,58 @@ class Tabs:
                 else:
                     pass
         self.index = self.pages.index(front)
+
+    async def back(self) -> None:
+        await self.page.go_back(**COMMITTED)
+
+    async def forward(self) -> None:
+        await self.page.go_forward(**COMMITTED)
+
+    async def reload(self) -> None:
+        await self.page.reload(**COMMITTED)
+
+    async def open_blank(self) -> None:
+        await self.add(await self.page.context.new_page())
+        self.follow()
+
+    async def close(self) -> None:
+        """Closes the tab in front. The one it was opened from comes to the front, or else the one next to it."""
+        if len(self.pages) == 1:
+            raise PlaywrightError("this is the only tab, so it was not closed")
+        else:
+            page = self.page
+        if page not in self.openers:
+            following = (self.pages[self.index + 1 :] or self.pages[-2:])[0]
+            origin = following
+            while origin in self.openers:
+                origin = self.openers[origin]
+            # Note (Jiaxin Deng): a tab that came from this one must not lead back to it, or follow() never ends.
+            if origin is page:
+                self.openers.pop(following)
+            else:
+                pass
+            self.openers[page] = following
+        else:
+            pass
+        self.closed.append(page.url)
+        await page.close()
+        self.follow()
+        await self.page.bring_to_front()
+
+    async def reopen(self) -> None:
+        """Opens the address of the tab closed last. Its history and what was typed into it are gone."""
+        if not self.closed:
+            raise PlaywrightError("no tab was closed")
+        else:
+            await self.open_blank()
+        await self.page.goto(self.closed.pop(), **COMMITTED)
+
+    async def next(self, step: int = 1) -> None:
+        self.index = (self.index + step) % len(self.pages)
+        await self.page.bring_to_front()
+
+    async def previous(self) -> None:
+        await self.next(-1)
 
     async def titles(self) -> list[str]:
         return [await page.title() or page.url for page in self.pages]
@@ -1519,6 +1590,18 @@ class Executor:
             )
 
     async def is_risky(self, action: dict) -> bool:
+        if browser_command(action) == "close":
+            # Note (Jiaxin Deng): without a target, closing a second tab would be asked about as a repeat of the first.
+            action["target"] = self.page.url
+            try:
+                # Note (Jiaxin Deng): the only tab is not closed anyway, so there is nothing to ask.
+                return len(self.tabs.pages) > 1 and await self.answered(
+                    has_edits(self.page)
+                )
+            except PlaywrightError:
+                return True
+        else:
+            pass
         named = bool(
             RISKY.search(str(action.get("element", "")))
             or RISKY_KEY.search(str(action.get("key", "")).replace(" ", ""))
@@ -1905,6 +1988,12 @@ class Executor:
             await select.select_option(label=match)
         elif kind == "scroll":
             await self.page.mouse.wheel(0, action["dy"])
+        elif kind == "key" and (command := browser_command(action)):
+            try:
+                await getattr(self.tabs, command)()
+            except PlaywrightError:
+                await self.stop_loading()
+                raise
         elif kind == "key":
             await self.page.keyboard.press(action["key"])
         elif kind == "wait":
@@ -2532,6 +2621,7 @@ class Executor:
                             )
                             break
                         started = time.perf_counter()
+                        command = browser_command(action)
                         clicked_at = None
                         status = "succeeded"
                         message = ""
@@ -2588,6 +2678,16 @@ class Executor:
                                 clicked_at = self.pixel(action)
                             elif not DESKTOP and action["action"] == "enter":
                                 needs_settle = True
+                            elif command in ("back", "forward", "reload", "reopen"):
+                                needs_settle = True
+                            else:
+                                pass
+                            if command in ("reload", "reopen", "open_blank", "close"):
+                                # Note (Jiaxin Deng): the new screen may look like the old one, and NO EFFECT would have the
+                                # model press the key again, which closes one more tab.
+                                previous_shot = None
+                            else:
+                                pass
                             history.append(line)
                             results.append(f"{line}   ok")
                         except Unanswered:
@@ -2643,8 +2743,11 @@ class Executor:
                         )
                         started = time.perf_counter()
                         # A failed call ends the step too: the calls after it were planned on its success.
-                        if action["action"] in ENDS_STEP or any(
-                            word in history[-1] for word in ("FAILED", "UNSURE")
+                        # Note (Jiaxin Deng): a new blank tab does not, as the goto written after it needs no look.
+                        if (
+                            action["action"] in ENDS_STEP
+                            or command not in (None, "open_blank")
+                            or any(word in history[-1] for word in ("FAILED", "UNSURE"))
                         ):
                             break
                 last_screen_action_id = (
