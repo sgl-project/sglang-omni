@@ -323,6 +323,17 @@ def test_a_page_cannot_approve_what_it_asks_for(
     asyncio.run(run())
 
 
+def script_shortcut(monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str) -> None:
+    async def reply(prompt: str, step: int) -> str:
+        return f"key {shortcut}" if step == 1 else "done"
+
+    if fast:
+        route = AsyncMock(return_value={"action": "press_key", "key": shortcut})
+        monkeypatch.setattr(server, "route_request", route)
+    else:
+        script_models(monkeypatch, reply)
+
+
 @pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
 @pytest.mark.parametrize(
     ("shortcut", "selection"),
@@ -341,14 +352,7 @@ def test_browser_arrow_keys(
 ) -> None:
     """Short direction names used to leave the caret and selection unchanged."""
 
-    async def reply(prompt: str, step: int) -> str:
-        return f"key {shortcut}" if step == 1 else "done"
-
-    if fast:
-        route = AsyncMock(return_value={"action": "press_key", "key": shortcut})
-        monkeypatch.setattr(server, "route_request", route)
-    else:
-        script_models(monkeypatch, reply)
+    script_shortcut(monkeypatch, fast, shortcut)
 
     async def run() -> None:
         async with session("<textarea>abc\ndef\nghi</textarea>") as (gateway, _, page):
@@ -358,6 +362,47 @@ def test_browser_arrow_keys(
             await ask(gateway, f"Press {shortcut}")
             bounds = await field.evaluate("e => [e.selectionStart, e.selectionEnd]")
             assert bounds == selection
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("fast", "shortcut", "unknown_key"),
+    [
+        pytest.param(True, "Shift+ArrowLef", "ArrowLef", id="router"),
+        pytest.param(False, "Shift+ArrowLef", "ArrowLef", id="executor"),
+        pytest.param(True, "Shift+BadKey+Alt+Left", "BadKey", id="middle"),
+        pytest.param(False, "Control+++Shift+ArrowLef", "ArrowLef", id="literal-plus"),
+    ],
+)
+def test_failed_browser_shortcut_releases_shift(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, unknown_key: str
+) -> None:
+    """After a failed shortcut, the next left arrow selected text instead of moving the caret."""
+
+    async def run() -> None:
+        content = """<input value=abc><script>
+const pressed=[], released=[];
+onkeydown=e=>pressed.push(e.key);
+onkeyup=e=>released.push(e.key);
+</script>"""
+        async with session(content) as (gateway, client, page):
+            field = page.locator("input")
+            await field.focus()
+            await field.evaluate("e => e.setSelectionRange(3, 3)")
+            with monkeypatch.context() as patch:
+                script_shortcut(patch, fast, shortcut)
+                await ask(gateway, "Select the previous character.")
+            failure = client.of("action")[0]
+            assert failure["status"] == "failed"
+            assert unknown_key in failure["message"]
+            pressed, released = await page.evaluate("[pressed, released]")
+            assert "Shift" in pressed
+            assert sorted(released) == sorted(pressed)
+
+            await ask(gateway, "Press the left arrow.")
+            bounds = await field.evaluate("e => [e.selectionStart, e.selectionEnd]")
+            assert bounds == [2, 2]
 
     asyncio.run(run())
 
