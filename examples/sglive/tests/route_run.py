@@ -1,95 +1,116 @@
-"""Dry run of the router: asks the model, executes nothing. Usage: DESKTOP=1 python tests/route_run.py"""
+"""Run python tests/route_run.py against the gateway's text model. No actions are executed."""
 
 import asyncio
 import os
+import statistics
 import sys
 import time
+from importlib import import_module
+from types import ModuleType
+from unittest.mock import patch
 
 import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from gateway.router import route_request
+import gateway.executor
 
-CASES = [
-    ([], "Active window: Claude", "打开记事本"),
-    (
-        ['User: "打开记事本"', "  you: open_app notepad"],
-        "Active window: 无标题 - 记事本",
-        "帮我打字，今天天气真好，我们一起去公园玩吧。",
-    ),
-    (
-        [
-            'User: "打开记事本"',
-            "  you: open_app notepad",
-            'User: "帮我打字今天天气真好"',
-            "  you: type_text 今天天气真好",
-        ],
-        "Active window: 无标题 - 记事本",
-        "再写一句明天见",
-    ),
-    (
-        ['User: "打开记事本"', "  you: open_app notepad"],
-        "Active window: 无标题 - 记事本",
-        "换行",
-    ),
-    (
-        ['User: "打开记事本"', "  you: open_app notepad"],
-        "Active window: 无标题 - 记事本",
-        "嗯好的",
-    ),
-    (
-        ['User: "打开记事本"', "  you: open_app notepad"],
-        "Active window: 无标题 - 记事本",
-        "谢谢",
-    ),
-    (
-        ['User: "打开记事本"', "  you: open_app notepad"],
-        "Active window: 无标题 - 记事本",
-        "那个",
-    ),
-    (
-        ['User: "打开记事本"', "  you: open_app notepad"],
-        "Active window: 无标题 - 记事本",
-        "把这个文件保存一下",
-    ),
-    (
-        ['User: "打开记事本"', "  you: open_app notepad"],
-        "Active window: 无标题 - 记事本",
-        "点一下右上角的关闭按钮",
-    ),
-    ([], "Active window: Claude", "打开计算器"),
-    ([], "Active window: Claude", "打开浏览器"),
-    (
-        ['User: "帮我打字你好"', "  you: type_text 你好"],
-        "Active window: Claude",
-        "把刚才那句删掉",
-    ),
-    ([], "Tabs: [1] Mail (active)  [2] 2048", "切换到 2048"),
-    ([], "Tabs: [1] Mail  [2] 2048 (active)", "玩一会儿 2048"),
-    (
-        [],
-        "Tabs: [1] Mail (active)  [2] 2048",
-        "给 alice@example.com 写封邮件，主题是周报",
-    ),
-]
+TYPING = ['User: "今天去买菜。"', "  you: type_text 今天去买菜。"]
+MAC = "Active window: Untitled - TextEdit"
+WINDOWS = "Active window: Untitled - Notepad"
+TABS = "Tabs: [1] Mail (active)  [2] 2048  [3] Calendar"
+
+# Session, screen, transcript and expected route.
+CASES = {
+    "macOS": [
+        ([], MAC, "Launch Safari.", {"action": "open_app", "name": "Safari"}),
+        ([], MAC, "帮我启动访达", {"action": "open_app", "name": "Finder"}),
+        ([], MAC, "Save this document.", {"action": "press_key", "key": "Command+s"}),
+        ([], MAC, "Press Enter.", {"action": "press_key", "key": "Enter"}),
+        (TYPING, MAC, "第二条。", {"action": "type_text", "text": "第二条。"}),
+        (TYPING, MAC, "把刚才那句删掉", {"action": "look"}),
+        ([], MAC, "Open Safari and search for train tickets.", {"action": "look"}),
+        ([], MAC, "Thanks for your help.", {"action": "ignore"}),
+    ],
+    "Windows": [
+        ([], WINDOWS, "Launch Paint.", {"action": "open_app", "name": "mspaint"}),
+        ([], WINDOWS, "帮我启动计算器", {"action": "open_app", "name": "calc"}),
+        (
+            [],
+            WINDOWS,
+            "Save this document.",
+            {"action": "press_key", "key": "Control+s"},
+        ),
+        (
+            [],
+            WINDOWS,
+            "把这个文件保存一下",
+            {"action": "press_key", "key": "Control+s"},
+        ),
+        (TYPING, WINDOWS, "明天见。", {"action": "type_text", "text": "明天见。"}),
+        (TYPING, WINDOWS, "点一下右上角的关闭按钮", {"action": "look"}),
+        ([], WINDOWS, "Open Notepad and type hello.", {"action": "look"}),
+        ([], WINDOWS, "谢谢", {"action": "ignore"}),
+    ],
+    "browser": [
+        ([], TABS, "切换到 2048", {"action": "switch_tab", "index": 2}),
+        ([], TABS, "Go to the Calendar tab.", {"action": "switch_tab", "index": 3}),
+        ([], TABS, "玩一会儿 2048", {"action": "look"}),
+        ([], TABS, "给 alice@example.com 写封邮件，主题是周报", {"action": "look"}),
+        ([], TABS, "Click the Compose button.", {"action": "look"}),
+        ([], TABS, "Scroll down to the last message.", {"action": "look"}),
+        ([], TABS, "那个", {"action": "ignore"}),
+        ([], TABS, "Thanks, that's all.", {"action": "ignore"}),
+    ],
+}
 
 
-async def main() -> None:
+def router_for(target: str) -> ModuleType:
+    # Note (Sh-Gao): the prompt, tools and shortcuts are built at import time. Keep the host gateway intact.
+    with (
+        patch.dict(vars(gateway)),
+        patch.dict(sys.modules),
+        patch.dict(os.environ, DESKTOP="0" if target == "browser" else "1"),
+        patch.object(sys, "platform", "darwin" if target == "macOS" else "win32"),
+    ):
+        sys.modules.pop("gateway.executor")
+        sys.modules.pop("gateway.router", None)
+        return import_module("gateway.router")
+
+
+async def main() -> int:
+    base_url = os.environ.get("EXECUTOR_BASE_URL", "http://127.0.0.1:28903/v1")
+    model = os.environ.get("EXECUTOR_MODEL", "Qwen/Qwen3.8-27B")
+    reasoning = os.environ.get("EXECUTOR_REASONING") or None
+    print(f"Model: {model}")
+    failed = False
     async with httpx.AsyncClient(timeout=60) as http:
-        for log, screen, text in CASES:
-            started = time.perf_counter()
-            route = await route_request(
-                http,
-                "http://127.0.0.1:28903/v1",
-                "Hcompany/Holo4-27B",
-                text,
-                log,
-                screen,
-                "SGLang, vLLM",
-            )
+        for target, cases in CASES.items():
+            router = router_for(target)
+            print(f"\n{target}")
+            latencies_ms = []
+            passed = 0
+            for log, screen, text, expected in cases:
+                if router.instant(text) is not None:
+                    raise ValueError(f"{target}: {text!r} bypasses the model")
+                started = time.perf_counter()
+                actual = await router.route_request(
+                    http, base_url, model, text, log, screen, "SGLang, vLLM", reasoning
+                )
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                latencies_ms.append(elapsed_ms)
+                if actual == expected:
+                    passed += 1
+                    result = "PASS"
+                else:
+                    failed = True
+                    result = f"FAIL expected {expected}"
+                print(f"{elapsed_ms:5.0f} ms  {text} -> {actual}  {result}")
             print(
-                f"{(time.perf_counter() - started) * 1000:5.0f} ms  {text}  ->  {route}"
+                f"{target}: {passed}/{len(cases)} passed, total {sum(latencies_ms):.0f} ms, "
+                f"p50 {statistics.median(latencies_ms):.0f} ms"
             )
+    return int(failed)
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
