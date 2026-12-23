@@ -47,6 +47,52 @@ async def speak(gateway: server.Gateway) -> asyncio.Task[None]:
     return gateway.pending
 
 
+async def submit_reply(gateway: server.Gateway, source: str, text: str) -> None:
+    if source == "voice":
+        gateway.transcribe = AsyncMock(return_value=text)
+        await (await speak(gateway))
+    elif source == "text":
+        gateway.start_text(text, 0)
+        await gateway.pending
+    elif source == "native":
+        gateway.desktop_connected = True
+        gateway.submit_bar_reply(gateway.question_id, text)
+        await asyncio.sleep(0)
+    else:
+        await gateway.answer_question(gateway.question_id, text)
+
+
+@pytest.mark.parametrize("source", ["voice", "text", "browser", "native"])
+@pytest.mark.parametrize(
+    "text",
+    ["算了，就用第二个吧", "Never mind the draft, use the final one"],
+)
+def test_cancellation_words_in_an_answer_preserve_the_complete_reply(
+    monkeypatch: pytest.MonkeyPatch, source: str, text: str
+) -> None:
+    """A preference beginning with cancellation words must not replace the waiting task."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            owner = gateway.executor
+            question = asyncio.create_task(gateway.ask_user("Which version?", owner))
+            gateway.task = task = question
+            await asyncio.sleep(0)
+            router = AsyncMock(side_effect=AssertionError("Answer reached router"))
+            monkeypatch.setattr(server, "route_request", router)
+            await submit_reply(gateway, source, text)
+            assert await asyncio.wait_for(question, 1) == text
+            assert gateway.executor is owner and gateway.task is task
+            assert not owner.stopped.is_set()
+            router.assert_not_awaited()
+            assert not any(
+                call.args[0]["type"] == "stopped"
+                for call in gateway.broadcast.await_args_list
+            )
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("source", ["text", "voice", "explicit", "native"])
 def test_reply_resumes_the_same_task_without_routing_or_typing(
     monkeypatch: pytest.MonkeyPatch, source: str
@@ -290,9 +336,13 @@ def test_clarification_reply_never_approves_a_safety_confirmation(
             confirmation = asyncio.get_running_loop().create_future()
             gateway.pending_confirm = confirmation
             await gateway.answer_question(question_id, "confirm")
+            await gateway.answer_question(question_id, "算了，打开YouTube")
             final = asyncio.Event()
             final.set()
             await gateway.route_utterance("confirm", 0, final, question_id=question_id)
+            await gateway.route_utterance(
+                "算了，打开YouTube", 0, final, question_id=question_id
+            )
             assert not confirmation.done() and not question.done()
             gateway.pending_confirm = None
             await gateway.answer_question(question_id, "confirm")
@@ -567,7 +617,23 @@ def test_exact_filler_keeps_question_waiting_without_router(
 
 @pytest.mark.parametrize(
     "text",
-    ["周五", "否", "不需要", "个人账号", "打开YouTube", "嗯，周五", "museum", "嗯🙂"],
+    [
+        "周五",
+        "否",
+        "不需要",
+        "个人账号",
+        "打开YouTube",
+        "嗯，周五",
+        "museum",
+        "嗯🙂",
+        "算了，选择第二个",
+        "never mind, use the final one",
+        "算了，打开",
+        "never mind, open",
+        "never mind, search for",
+        "never mind, go to",
+        "never mind, opening remarks",
+    ],
 )
 def test_freeform_reply_keeps_original_task_without_extra_router_call(
     monkeypatch: pytest.MonkeyPatch, text: str
@@ -597,6 +663,12 @@ def test_freeform_reply_keeps_original_task_without_extra_router_call(
     [
         ("算了，打开YouTube", "打开YouTube"),
         ("never mind, open YouTube", "open YouTube"),
+        ("算了，搜索天气", "搜索天气"),
+        ("算了，查找报告", "查找报告"),
+        ("never mind, search for weather", "search for weather"),
+        ("never mind, search weather", "search weather"),
+        ("never mind, go to YouTube", "go to YouTube"),
+        ("换个任务，写封邮件", "写封邮件"),
     ],
 )
 def test_explicit_replacement_waits_for_final_then_uses_normal_router(
@@ -659,9 +731,128 @@ def test_explicit_replacement_waits_for_final_then_uses_normal_router(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("source", ["browser", "native"])
+@pytest.mark.parametrize(
+    "text,replacement",
+    [
+        ("算了，打开YouTube", "打开YouTube"),
+        ("never mind, open YouTube", "open YouTube"),
+    ],
+)
+def test_id_bound_replacement_cancels_question_and_routes_the_new_task(
+    monkeypatch: pytest.MonkeyPatch, source: str, text: str, replacement: str
+) -> None:
+    """Browser and native replacement replies must behave like the same spoken command."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            monkeypatch.setattr(server, "SPECULATE", False)
+            router = AsyncMock(return_value={"action": "look"})
+            monkeypatch.setattr(server, "route_request", router)
+            gateway.tabs = Mock(describe=AsyncMock(return_value="Test page"))
+            gateway.dictate = AsyncMock(return_value=False)
+            started = asyncio.Event()
+
+            async def execute(task: str) -> str:
+                started.set()
+                return "Finished"
+
+            new_owner = Mock(
+                stopped=asyncio.Event(), may_act=asyncio.Event(), run=execute
+            )
+            gateway.make_executor = Mock(return_value=new_owner)
+            owner = gateway.executor
+            old_task = asyncio.create_task(gateway.ask_user("Which account?", owner))
+            gateway.task = old_task
+            await asyncio.sleep(0)
+            await submit_reply(gateway, source, text)
+            await asyncio.wait_for(started.wait(), 1)
+            assert old_task.cancelled() and owner.stopped.is_set()
+            assert gateway.executor is new_owner and gateway.task_text == replacement
+            router.assert_awaited_once()
+            assert router.await_args.args[3] == replacement
+            assert not any(
+                call.args[0]["type"] == "question_answered"
+                for call in gateway.broadcast.await_args_list
+            )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("second_source", ["voice", "browser"])
+@pytest.mark.parametrize("replacement_first", [False, True])
+def test_replacement_and_answer_cannot_both_claim_the_same_question(
+    monkeypatch: pytest.MonkeyPatch, replacement_first: bool, second_source: str
+) -> None:
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            monkeypatch.setattr(server, "SPECULATE", False)
+            router = AsyncMock(return_value={"action": "look"})
+            monkeypatch.setattr(server, "route_request", router)
+            gateway.tabs = Mock(describe=AsyncMock(return_value="Test page"))
+            gateway.dictate = AsyncMock(return_value=False)
+            started = asyncio.Event()
+
+            async def execute(task: str) -> str:
+                started.set()
+                return "Finished"
+
+            gateway.make_executor = Mock(
+                return_value=Mock(
+                    stopped=asyncio.Event(), may_act=asyncio.Event(), run=execute
+                )
+            )
+            question = asyncio.create_task(
+                gateway.ask_user("Which account?", gateway.executor)
+            )
+            gateway.task = question
+            await asyncio.sleep(0)
+            question_id = gateway.question_id
+            entered, release = asyncio.Event(), asyncio.Event()
+
+            async def broadcast(event: dict) -> None:
+                if event["type"] == "user_text" and not entered.is_set():
+                    entered.set()
+                    await release.wait()
+                else:
+                    pass
+
+            gateway.broadcast = broadcast
+            first_text, second_text = (
+                ("算了，打开YouTube", "personal")
+                if replacement_first
+                else ("personal", "算了，打开YouTube")
+            )
+            first = asyncio.create_task(
+                gateway.answer_question(question_id, first_text)
+            )
+            await entered.wait()
+            if second_source == "voice":
+                final = asyncio.Event()
+                final.set()
+                await gateway.route_utterance(
+                    second_text, 0, final, question_id=question_id
+                )
+            else:
+                await gateway.answer_question(question_id, second_text)
+            release.set()
+            await first
+            if replacement_first:
+                await asyncio.wait_for(started.wait(), 1)
+                assert question.cancelled()
+                router.assert_awaited_once()
+                assert router.await_args.args[3] == "打开YouTube"
+            else:
+                assert await question == "personal"
+                router.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["voice", "browser", "native"])
 @pytest.mark.parametrize("text", ["算了", "算了吧。", "never mind"])
 def test_bare_clarification_cancellation_stops_without_routing(
-    monkeypatch: pytest.MonkeyPatch, text: str
+    monkeypatch: pytest.MonkeyPatch, text: str, source: str
 ) -> None:
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
@@ -670,17 +861,113 @@ def test_bare_clarification_cancellation_stops_without_routing(
             question = asyncio.create_task(
                 gateway.ask_user("Which account?", gateway.executor)
             )
+            gateway.task = question
             await asyncio.sleep(0)
-            final = asyncio.Event()
-            final.set()
-            await gateway.route_utterance(
-                text, 0, final, question_id=gateway.question_id
-            )
+            await submit_reply(gateway, source, text)
             with pytest.raises(asyncio.CancelledError):
                 await question
             assert gateway.pending_question is None and gateway.task is None
             assert gateway.executor.stopped.is_set()
             router.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["browser", "native"])
+def test_stale_id_bound_replacement_cannot_cancel_a_new_question(
+    monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            owner = gateway.executor
+            first = asyncio.create_task(gateway.ask_user("A?", owner))
+            await asyncio.sleep(0)
+            old_id = gateway.question_id
+            await gateway.answer_question(old_id, "answer A")
+            assert await first == "answer A"
+            second = asyncio.create_task(gateway.ask_user("B?", owner))
+            await asyncio.sleep(0)
+            pending = gateway.pending_question
+            router = AsyncMock(side_effect=AssertionError("Stale reply reached router"))
+            monkeypatch.setattr(server, "route_request", router)
+            if source == "native":
+                gateway.desktop_connected = True
+                gateway.submit_bar_reply(old_id, "算了，打开YouTube")
+                await asyncio.sleep(0)
+            else:
+                await gateway.answer_question(old_id, "算了，打开YouTube")
+            assert gateway.pending_question is pending and not pending.done()
+            assert not owner.stopped.is_set()
+            router.assert_not_awaited()
+            await gateway.answer_question(gateway.question_id, "answer B")
+            assert await second == "answer B"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["voice", "browser"])
+@pytest.mark.parametrize("interrupt_at", ["user_text", "stopped"])
+def test_replacement_cannot_overwrite_a_task_adopted_during_its_broadcast(
+    monkeypatch: pytest.MonkeyPatch, interrupt_at: str, source: str
+) -> None:
+    """A delayed reply must not stop or replace a newer owner after an awaited broadcast."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            owner = gateway.executor
+            first = asyncio.create_task(gateway.ask_user("A?", owner))
+            gateway.task = first
+            await asyncio.sleep(0)
+            old_id = gateway.question_id
+            entered, release = asyncio.Event(), asyncio.Event()
+
+            async def broadcast(event: dict) -> None:
+                if event["type"] == interrupt_at:
+                    entered.set()
+                    await release.wait()
+                else:
+                    pass
+
+            gateway.broadcast = broadcast
+            router = AsyncMock(side_effect=AssertionError("Old reply reached router"))
+            monkeypatch.setattr(server, "route_request", router)
+            if source == "voice":
+                final = asyncio.Event()
+                final.set()
+                replying = asyncio.create_task(
+                    gateway.route_utterance(
+                        "算了，打开YouTube", 0, final, question_id=old_id
+                    )
+                )
+                gateway.pending = replying
+            else:
+                replying = asyncio.create_task(
+                    gateway.answer_question(old_id, "算了，打开YouTube")
+                )
+            await asyncio.wait_for(entered.wait(), 1)
+            replacement = Mock(stopped=asyncio.Event(), may_act=asyncio.Event())
+            previous_pending = gateway.pending
+            gateway.pending = asyncio.current_task()
+            if interrupt_at == "user_text":
+                gateway.cancel_question()
+                first.cancel()
+                await asyncio.gather(first, return_exceptions=True)
+                gateway.task = None
+            else:
+                pass
+            await gateway.begin_task("New task", 0, vision=True, executor=replacement)
+            gateway.pending = previous_pending
+            second = asyncio.create_task(gateway.ask_user("B?", replacement))
+            await asyncio.sleep(0)
+            pending = gateway.pending_question
+            release.set()
+            await replying
+            assert gateway.executor is replacement and gateway.task_text == "New task"
+            assert gateway.pending_question is pending and not pending.done()
+            assert not replacement.stopped.is_set()
+            router.assert_not_awaited()
+            await gateway.answer_question(gateway.question_id, "answer B")
+            assert await second == "answer B"
 
     asyncio.run(run())
 

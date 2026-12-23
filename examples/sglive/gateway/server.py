@@ -115,8 +115,14 @@ QUESTION_FILLER = re.compile(
     re.IGNORECASE,
 )
 QUESTION_REPLACEMENT = re.compile(
-    r"^\s*(?:算了(?:吧)?|换(?:个|一个)任务|never\s*mind\b)[\s，,。.!！:：;；]*(.*)$",
+    r"^\s*(?:(?P<task_switch>换(?:个|一个)任务)|算了(?:吧)?|never\s*mind\b)"
+    r"[\s，,。.!！:：;；]*(?P<request>.*)$",
     re.IGNORECASE | re.DOTALL,
+)
+QUESTION_NEW_TASK = re.compile(
+    r"(?:打开|搜索|查找)\s*\w|(?:open|go\s+to)\s+\w"
+    r"|search\s+for\s+\w|search\s+(?!for(?:\s|$))\w",
+    re.IGNORECASE,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_ON = re.compile(
@@ -167,6 +173,23 @@ def is_stop(text: str) -> bool:
         or STOP_SENTENCE.fullmatch(sentence.rstrip(".!?。！？ "))
         for sentence in [text, *sentences[-1:]]
     )
+
+
+def question_replacement(text: str) -> str | None:
+    """Recognize only explicit switches; cancellation words can also begin a preference answer."""
+    replacement = QUESTION_REPLACEMENT.fullmatch(text)
+    if replacement is None:
+        return None
+    else:
+        request = replacement["request"].strip()
+        if (
+            not request
+            or replacement["task_switch"]
+            or QUESTION_NEW_TASK.match(request)
+        ):
+            return request
+        else:
+            return None
 
 
 def trace(line: str) -> None:
@@ -635,6 +658,26 @@ class Gateway:
                 )
                 if not self.owns_question(question_id, pending):
                     return
+            replacement = question_replacement(text)
+            if replacement is not None:
+                owner, pending_task = self.executor, self.pending
+                await self.stop("superseded" if replacement else "voice")
+                if (
+                    replacement
+                    and self.executor is owner
+                    and self.pending is pending_task
+                    and self.task is None
+                    and self.question_id == question_id
+                    and self.pending_confirm is None
+                    and self.clients
+                    and not self.desktop_ending
+                ):
+                    self.start_text(replacement, time.perf_counter())
+                else:
+                    pass
+                return
+            else:
+                pass
             await self.broadcast(
                 {"type": "question_answered", "id": question_id, "text": text}
             )
@@ -921,14 +964,27 @@ class Gateway:
                     {"type": "ignored", "text": text, "reason": "filler"}
                 )
                 return
-            replacement = QUESTION_REPLACEMENT.fullmatch(text)
+            replacement = question_replacement(text)
             if replacement is None:
                 await self.answer_question(question_id, text, publish_text=False)
                 return
-            text = replacement.group(1).strip()
+            elif self.question_replying is pending:
+                return
+            else:
+                text = replacement
+            owner = self.executor
             # Note (Jinyan): only an explicit replacement leaves the suspended task; ordinary answers need no router.
             await self.stop("superseded" if text else "voice", since)
-            if not text or self.pending is not asyncio.current_task():
+            if (
+                not text
+                or self.pending is not asyncio.current_task()
+                or self.executor is not owner
+                or self.task is not None
+                or self.question_id != question_id
+                or self.pending_confirm is not None
+                or not self.clients
+                or self.desktop_ending
+            ):
                 return
             partial = False
         if not await self.dictate(text, since, final, partial=partial):

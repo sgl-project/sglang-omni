@@ -78,15 +78,20 @@ into it, click the next field, type into it); stop after anything that changes t
 screenshot afterwards. {coords} NAME is the control's label in a
 few words. """
     + COMMUNICATION_RULES
-    + "A progress or question command ends the preceding type/append text. "
+    + "Plain text actions take single-line text. For multiline text, use the corresponding JSON-string form "
+    'listed below, with one complete JSON string on one physical line; encode newlines as \\n and quotes as \\". '
+    'For example: type_json "Quiz\\nquestion 1 of 5\\nprogress report". '
+    "A progress or question command ends the preceding plain type/append text. "
 )
 BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
 {rules}
 goto URL
 click X Y NAME
 drag X1 Y1 X2 Y2 NAME
-type TEXT            replaces the content of the focused field; click the field first. TEXT may take several lines
+type TEXT            replaces the content of the focused field; click the field first
 append TEXT          adds TEXT at the end of the focused field, keeping what is there
+type_json JSON_STRING    replaces the focused field with the decoded JSON string, preserving all whitespace
+append_json JSON_STRING  adds the decoded JSON string at the end of the focused field
 enter
 select X Y OPTION    for a dropdown; never click its options
 scroll DY
@@ -104,7 +109,8 @@ click #N             click control N of the Controls list; use it whenever the t
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
 drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
-type TEXT            types at the cursor of the focused window. TEXT may take several lines
+type TEXT            types at the cursor of the focused window
+type_json JSON_STRING    types the decoded JSON string at the cursor, preserving all whitespace
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
@@ -489,6 +495,8 @@ LINE_COMMANDS = (
     "open",
     "type",
     "append",
+    "type_json",
+    "append_json",
     "enter",
     "select",
     "scroll",
@@ -814,7 +822,18 @@ def split_point(rest: str) -> tuple[str, str, str]:
 
 
 def parse_action(line: str) -> dict:
-    lines = line.strip().strip("`").strip().splitlines()
+    cleaned = line.strip().strip("`").strip()
+    kind, _, payload = cleaned.partition(" ")
+    if kind in ("type_json", "append_json"):
+        # Note (Jinyan): splitlines also splits valid JSON string characters U+2028 and U+2029.
+        text = json.loads(payload)
+        if not isinstance(text, str):
+            raise ValueError("encoded text must be a JSON string")
+        else:
+            return {"action": kind.removesuffix("_json"), "text": text}
+    else:
+        pass
+    lines = cleaned.splitlines()
     line = next(part for part in lines if part.strip()).strip()
     line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")
@@ -1444,7 +1463,17 @@ class Executor:
                             held = [line]
                         elif is_command(line):
                             yielded += 1
-                            yield self.read_action(line), line.strip()
+                            action, call = self.read_line(line)
+                            yield action, call
+                            if action["action"] == "unreadable" and call.split(" ", 1)[
+                                0
+                            ] in (
+                                "type_json",
+                                "append_json",
+                            ):
+                                return
+                            else:
+                                pass
                     if yielded == MAX_LINES and not held and not question:
                         return
         except (httpx.HTTPError, anthropic.APIError):
@@ -1475,7 +1504,7 @@ class Executor:
                 done.strip() + "\n" + pending
             ).strip()
         elif is_command(pending) and yielded < MAX_LINES:
-            yield self.read_action(pending), pending.strip()
+            yield self.read_line(pending)
 
     async def ask_for_action(
         self,
@@ -1607,6 +1636,21 @@ class Executor:
         action["text"] = text.lstrip("\n") if action["action"] == "type" else text
         # no_effect takes three spaces in the history for the start of a note.
         return action, "\n".join(" ".join(line.split()) for line in lines).strip()
+
+    def read_line(self, line: str) -> tuple[dict, str]:
+        action = self.read_action(line)
+        kind = line.strip().strip("`").strip().partition(" ")[0]
+        if kind in ("type_json", "append_json"):
+            if action["action"] != "unreadable":
+                # Note (Jinyan): preserve the text while keeping three spaces reserved for feedback in history.
+                payload = json.dumps(action["text"], ensure_ascii=True).replace(
+                    "   ", "\\u0020\\u0020\\u0020"
+                )
+                return action, f"{kind} {payload}"
+            else:
+                return action, " ".join(line.split())
+        else:
+            return action, line.strip()
 
     def read_action(self, line: str) -> dict:
         try:

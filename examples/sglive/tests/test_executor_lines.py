@@ -3,6 +3,7 @@
 import asyncio
 import html
 import io
+import json
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -2105,3 +2106,49 @@ def test_settle_without_click_history(monkeypatch):
     actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
     monkeypatch.setattr(executor, "SETTLE_S", 0)
     asyncio.run(actor.settle("", [], None, None))
+
+
+def test_encoded_document_preserves_command_lines_before_real_progress_and_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = '  Quiz\nquestion 1 of 5\nprogress report\n"quoted" `ticks` \\path\t中文 e\u0301 👨‍👩‍👧‍👦\n  '
+    last = "\nquestion 2 of 5\nprogress appendix\n "
+    ask = AsyncMock(return_value="Blue")
+    events: list[dict] = []
+
+    def connect_reply(runner: Executor, request: int) -> None:
+        runner.ask = ask
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "Finished"
+        assert await page.locator("textarea").input_value() == first + last
+        assert await page.evaluate("window.enters") == 0
+        ask.assert_awaited_once_with("Which color?")
+        assert [metric.action["action"] for metric in runner.metrics] == [
+            "click",
+            "type",
+            "append",
+        ]
+        assert [event for event in events if event["type"] == "assistant_message"] == [
+            {
+                "type": "assistant_message",
+                "kind": "progress",
+                "text": "Document is ready",
+            }
+        ]
+
+    reply = (
+        "click 500 125 Body\ntype_json "
+        + json.dumps(first, ensure_ascii=False)
+        + "\nappend_json "
+        + json.dumps(last, ensure_ascii=False)
+        + "\nprogress Document is ready\nquestion Which color?\nkey Enter\n"
+    )
+    run_script(
+        monkeypatch,
+        [reply, "done Finished"],
+        check,
+        FIELDS,
+        events=events,
+        on_request=connect_reply,
+    )
