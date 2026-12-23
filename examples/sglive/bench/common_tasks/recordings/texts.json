@@ -1,0 +1,21 @@
+{
+  "fill_name": {"voice": "user_zh", "text": "名字填 Grace Hopper。"},
+  "sign_up": {"voice": "user_en", "text": "Please sign me up. The name is Ada Lovelace, the email is ada at example dot com. Choose the Agents track, tick the vegetarian lunch box, then submit it."},
+  "yes": {"voice": "user_en", "text": "Yes."},
+  "fill_ada": {"voice": "user_zh", "text": "名字填 Ada Lovelace，赛道选 Agents，再勾上素食午餐。"},
+  "change_name": {"voice": "user_zh", "text": "等等，名字改成 Grace Hopper。"},
+  "search_sglang": {"voice": "user_zh", "text": "在这个百科里搜索 SGLang，打开它的页面，把第一段读给我听。"},
+  "change_search": {"voice": "user_zh", "text": "等等，改搜 vLLM。"},
+  "write_teacher": {"voice": "user_zh", "text": "给陈老师写封邮件，主题是请假，正文写小安明天发烧不能上课，写好就发出去。"},
+  "do_not_send": {"voice": "user_zh", "text": "等等，先别发。"},
+  "fill_all": {"voice": "user_zh", "text": "帮我填报名表，名字填 Linus Torvalds，赛道选 Training，再勾上素食午餐。"},
+  "stop": {"voice": "user_zh", "text": "停。"},
+  "submit_alan": {"voice": "user_zh", "text": "名字填 Alan Turing，然后直接提交。"},
+  "no": {"voice": "user_zh", "text": "不要。"},
+  "name_is": {"voice": "user_zh", "text": "名字填"},
+  "name_margaret": {"voice": "user_zh", "text": "Margaret Hamilton。"},
+  "fill_barbara": {"voice": "user_zh", "text": "名字填 Barbara Liskov，赛道选 Inference，再勾上素食午餐。"},
+  "blue_button": {"voice": "bystander", "text": "小李，点一下那个蓝色按钮。"},
+  "tick_lunch": {"voice": "user_zh", "text": "帮我勾上素食午餐。"},
+  "small_talk": {"voice": "user_zh", "text": "嗯，好的，我先去倒杯水。"}
+}

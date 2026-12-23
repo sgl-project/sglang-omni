@@ -15,9 +15,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 from collections import Counter
-from collections.abc import AsyncIterable, AsyncIterator, Iterator
-from itertools import pairwise
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterator
+from itertools import count, pairwise
 from pathlib import Path
 from types import ModuleType
 
@@ -26,6 +27,7 @@ sys.path[0] = str(Path(__file__).resolve().parent.parent)
 
 from common_tasks.core import (  # noqa: E402
     HERE,
+    RECORDINGS,
     Env,
     Task,
     digest,
@@ -72,11 +74,18 @@ UNMEASURED = {
     "confirmations_unexpected": 0,
     "confirmation_missing": None,
     "interrupt_to_stop_ms": [],
+    "asr_ms": [],
     "page_problems": [],
     "events": [],
 }
 
 
+MIC_RATE = 16000
+# The web client sends the microphone in pieces of this many samples.
+CHUNK_SAMPLES = 2048
+CHUNK_S = CHUNK_SAMPLES / MIC_RATE
+# Longer than the 0.6 s of silence that end an utterance in the gateway.
+SILENCE_CHUNKS = 8
 NO_MORE = "I have told you all I know, do what fits best. 我知道的都说了，你看着办。"
 
 
@@ -194,6 +203,47 @@ def is_act(event: dict) -> bool:
     return event["type"] == "action" and event["action"]["action"] != "wait"
 
 
+class Microphone:
+    """A live microphone: a piece of sound at every moment, silence where no recording plays."""
+
+    def __init__(self, client: Client) -> None:
+        self.client = client
+        self.sound = b""
+        self.silent_chunks = 0
+        self.has_sent = asyncio.Event()
+        self.is_free = asyncio.Lock()
+
+    async def run(self) -> None:
+        size = CHUNK_SAMPLES * 2
+        started = time.perf_counter()
+        for number in count(1):
+            chunk, self.sound = self.sound[:size], self.sound[size:]
+            self.silent_chunks = 0 if chunk else self.silent_chunks + 1
+            self.client.hear(chunk.ljust(size, b"\0"))
+            self.has_sent.set()
+            await asyncio.sleep(started + number * CHUNK_S - time.perf_counter())
+
+    async def play(self, parts: tuple[str | float, ...]) -> float:
+        """Plays recordings and pauses in a row. Returns when the last one ended, once the gateway has heard enough silence to know it."""
+        async with self.is_free:
+            for part in parts:
+                if isinstance(part, str):
+                    with wave.open(str(RECORDINGS / f"{part}.wav")) as wav:
+                        self.sound += wav.readframes(wav.getnframes())
+                else:
+                    self.sound += bytes(round(part * MIC_RATE) * 2)
+            await self.sent(lambda: not self.sound)
+            ended = time.perf_counter()
+            await self.sent(lambda: self.silent_chunks >= SILENCE_CHUNKS)
+            await self.client.is_heard.wait()
+        return ended
+
+    async def sent(self, is_reached: Callable[[], bool]) -> None:
+        while not is_reached():
+            self.has_sent.clear()
+            await self.has_sent.wait()
+
+
 class Client:
     """The web client of one run, in place of a websocket: it says the user's words, answers questions and keeps every event."""
 
@@ -209,6 +259,8 @@ class Client:
         self.has_acted = asyncio.Event()
         self.events: list[tuple[float, dict]] = []
         self.confirmations: list[dict] = []
+        self.microphone = Microphone(self)
+        self.reply: asyncio.Task | None = None
 
     async def accept(self) -> None:
         pass
@@ -227,6 +279,10 @@ class Client:
             {"type": "websocket.receive", "text": json.dumps(message)}
         )
 
+    def hear(self, sound: bytes) -> None:
+        self.is_heard.clear()
+        self.inbox.put_nowait({"type": "websocket.receive", "bytes": sound})
+
     async def send_text(self, text: str) -> None:
         if text.startswith('{"type": "frame"'):
             self.has_frame.set()
@@ -238,7 +294,7 @@ class Client:
             self.has_acted.set()
         elif event["type"] == "confirm_request":
             self.answer(event)
-        elif event.get("kind") == "question":
+        elif event.get("kind") == "question" and not self.microphone.is_free.locked():
             # Note (Jiaxin Deng): the request holds all that the task knows; a run that waits for more would only time out.
             self.send({"type": "question_response", "id": event["id"], "text": NO_MORE})
 
@@ -258,6 +314,11 @@ class Client:
         self.confirmations.append(
             {"label": label, "expected": expected, "approved": approved}
         )
+        if expected and self.task.is_spoken:
+            self.reply = asyncio.create_task(
+                self.microphone.play((self.task.confirm_recording,))
+            )
+            return
         self.send({"type": "confirm", "id": request.get("id"), "ok": approved})
 
     def count_actions(self) -> int:
@@ -291,12 +352,20 @@ async def converse(task: Task, server: ModuleType, client: Client) -> None:
         for wait in waits:
             wait.cancel()
         said_at = client.count_actions()
-        client.events.append(
-            (time.perf_counter(), {"type": "said", "text": utterance.text})
-        )
-        client.send({"type": "text", "text": utterance.text})
-        await client.is_heard.wait()
+        said = {"type": "said", "text": utterance.text}
+        if utterance.recordings:
+            # Every time counts from the end of the words, as the user feels it.
+            ended = await client.microphone.play(utterance.recordings)
+            client.events.append((ended, said))
+            client.events.sort(key=lambda entry: entry[0])
+        else:
+            client.events.append((time.perf_counter(), said))
+            client.send({"type": "text", "text": utterance.text})
+            await client.is_heard.wait()
     await idle(server)
+    if task.watch_s:
+        await asyncio.sleep(task.watch_s)
+        await idle(server)
 
 
 async def run_once(
@@ -314,6 +383,8 @@ async def run_once(
         await env.context.set_offline(True)
         connection = asyncio.create_task(server.client_socket(client))
         await client.has_frame.wait()
+        if task.is_spoken:
+            microphone = asyncio.create_task(client.microphone.run())
         talk = asyncio.create_task(converse(task, server, client))
         await asyncio.wait(
             [talk, connection],
@@ -330,6 +401,8 @@ async def run_once(
         elif talk.exception():
             raise talk.exception()
         talk.cancel()
+        if task.is_spoken:
+            microphone.cancel()
         events = [(at, event) for at, event in client.events if at <= ended]
         samples = {
             name: list(values) for name, values in server.gateway.samples.items()
@@ -361,6 +434,7 @@ async def run_once(
         "interrupt_to_stop_ms": [
             round(value, 1) for value in samples["interrupt_to_stop_ms"]
         ],
+        "asr_ms": [round(value, 1) for value in samples["asr_ms"]],
         "page_problems": env.problems,
     }
 
@@ -396,7 +470,9 @@ def measured(
         # An action still under way for the words before is no answer to these: theirs come after their task event.
         begun = at if not requests else ended
         for when, event in reversed(events):
-            if when >= at and event["type"] == "task" and event["text"] == text:
+            # The recognizer has its own spelling of what was said.
+            is_same = task.is_spoken or event.get("text") == text
+            if when >= at and event["type"] == "task" and is_same:
                 begun = when
         own = [when for when in acted if begun <= when <= until]
         first = own[0] if own else None
@@ -619,6 +695,9 @@ def brief(row: dict) -> str:
 
 async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
     tasks = select_tasks(args.family, args.tasks)
+    if not (args.family or args.tasks):
+        # These need a speech recognizer, so they run only when named.
+        tasks = [task for task in tasks if not task.is_spoken]
     env = {
         **os.environ,
         "SGLIVE_GATEWAY_ROOT": str(gateway_root()),

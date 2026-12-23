@@ -24,6 +24,7 @@ from common_tasks.core import (  # noqa: E402
     mentions,
     open_task,
     select_tasks,
+    spoken,
 )
 from common_tasks.stub_model import (  # noqa: E402
     ROUTE_S,
@@ -185,7 +186,7 @@ def check_rows(
 
 def test_quick_covers_every_family_length_and_tag() -> None:
     tasks = select_tasks("", "quick")
-    families = {path.stem for path in FAMILIES.glob("[!_]*.py")} - {"sample"}
+    families = {path.stem for path in FAMILIES.glob("[!_]*.py")} - {"sample", "voice"}
     assert sorted((task.family, task.all_tags[0]) for task in tasks) == sorted(
         (family, length)
         for family in families
@@ -292,6 +293,52 @@ def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> N
     assert second["first_action_ms"] >= STEP_S * 1000
     corrected = next(text for text in server.routed if "鸡蛋" in text)
     assert "买牛奶已经办完了" in corrected
+
+
+def test_spoken_tasks_are_heard_through_the_microphone(tmp_path: Path) -> None:
+    name = lines_of_oracle("voice.fill_name")
+    begun = lines_of_oracle("voice.stop_filling")
+    draft = lines_of_oracle("voice.submit_declined")
+    remark = spoken("small_talk").text
+    server = ModelServer(
+        {
+            words("voice.fill_name"): ["\n".join(name), "done 好了"],
+            words("voice.stop_filling"): ["\n".join(begun), "wait"],
+            words("voice.submit_declined"): ["\n".join(draft)],
+            words("voice.small_talk"): [
+                *lines_of_oracle("voice.small_talk"),
+                "done 好了",
+            ],
+            # The pause ends the utterance, so the second half is a request of its own.
+            spoken("name_margaret").text: [
+                *lines_of_oracle("voice.pause_in_name"),
+                "done 好了",
+            ],
+        },
+        ignored=(remark, spoken("name_is").text),
+    )
+    names = ("fill_name", "stop_filling", "submit_declined", "small_talk")
+    ids = [f"voice.{one}" for one in (*names, "pause_in_name")]
+    rows, finished = run(
+        server,
+        tmp_path / "rows.jsonl",
+        *("--tasks", ",".join(ids), "--parallel", "3"),
+        ASR_BASE_URL=server.url,
+    )
+    by_task = {row["task"]: row for row in rows}
+    assert [row["task"] for row in rows if not row["ok"]] == [], finished.stdout
+    heard = [
+        event["text"]
+        for event in by_task["voice.fill_name"]["events"]
+        if event["type"] == "user_text"
+    ]
+    assert set(heard) == {words("voice.fill_name")}
+    assert by_task["voice.fill_name"]["asr_ms"]
+    # The gateway waits 0.6 s of silence before it acts, and the time counts from the end of the speech.
+    assert by_task["voice.fill_name"]["first_action_ms"] >= 500
+    assert by_task["voice.stop_filling"]["ending"] == "stopped"
+    assert by_task["voice.submit_declined"]["ending"] == "declined"
+    assert by_task["voice.small_talk"]["ending"] == "ignored"
 
 
 def test_failures_are_rows(tmp_path: Path) -> None:
