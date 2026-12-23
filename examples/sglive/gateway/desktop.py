@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import io
+import re
 import time
 from ctypes import wintypes
 
 from gateway.executor import VIEWPORT
+from gateway.router import ENGLISH_WINDOWS_APPS, WINDOWS_APPS
 from PIL import ImageGrab
 from playwright.async_api import Error as PlaywrightError
 from pynput import keyboard, mouse
@@ -46,10 +48,25 @@ KEYS = {
     "pageup": keyboard.Key.page_up,
     "pagedown": keyboard.Key.page_down,
     **{f"f{n}": getattr(keyboard.Key, f"f{n}") for n in range(1, 13)},
+    # Note (Jiaxin Deng): the number pad's plus, as the character is sent as text, which no Control shortcut answers.
+    "+": keyboard.KeyCode.from_vk(0x6B),
+    "insert": keyboard.Key.insert,
+    "printscreen": keyboard.Key.print_screen,
+    "volumeup": keyboard.Key.media_volume_up,
+    "volumedown": keyboard.Key.media_volume_down,
+    "volumemute": keyboard.Key.media_volume_mute,
+    "audiovolumeup": keyboard.Key.media_volume_up,
+    "audiovolumedown": keyboard.Key.media_volume_down,
+    "audiovolumemute": keyboard.Key.media_volume_mute,
+    "mediaplaypause": keyboard.Key.media_play_pause,
+    "mediastop": keyboard.Key.media_stop,
+    "mediatracknext": keyboard.Key.media_next,
+    "mediatrackprevious": keyboard.Key.media_previous,
 }
 
 
 kernel32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
+dwmapi = ctypes.windll.dwmapi
 kernel32.GlobalAlloc.restype, kernel32.GlobalAlloc.argtypes = wintypes.HGLOBAL, [
     wintypes.UINT,
     ctypes.c_size_t,
@@ -70,6 +87,11 @@ user32.SetClipboardData.restype, user32.SetClipboardData.argtypes = wintypes.HAN
     wintypes.HANDLE,
 ]
 UNICODE_TEXT = 13
+WINDOW_VISITOR = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+DWMWA_CLOAKED = 14
+SW_RESTORE = 9
+# Note (Jiaxin Deng): a title names an application as its user does ("Calculator"), a route as Start does ("calc").
+APP_NAMES = {**WINDOWS_APPS, **ENGLISH_WINDOWS_APPS}
 
 
 def swap_clipboard(text: str | None) -> str | None:
@@ -112,8 +134,49 @@ def swap_clipboard(text: str | None) -> str | None:
         user32.CloseClipboard()
 
 
+def window_title(window: int) -> str:
+    buffer = ctypes.create_unicode_buffer(256)
+    user32.GetWindowTextW(window, buffer, 256)
+    return buffer.value
+
+
+def open_window(name: str) -> int | None:
+    """The topmost visible window of an application, told by the last part of its title."""
+    wanted = name.strip().lower()
+    found = []
+
+    @WINDOW_VISITOR
+    def visit(window: int, _: int) -> bool:
+        # Note (Jiaxin Deng): a suspended Store app keeps a "visible" window that only DWM knows is not shown.
+        cloaked = wintypes.DWORD()
+        dwmapi.DwmGetWindowAttribute(
+            window, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+        )
+        # Note (Jiaxin Deng): Edge writes a zero-width space into its own name.
+        title = window_title(window).lower().replace("\u200b", "")
+        *documents, application = re.split(r" [-\u2013\u2014] ", title)
+        if (
+            user32.IsWindowVisible(window)
+            and not cloaked.value
+            # Note (Jiaxin Deng): SGLive's own page; opening a site in that window would end the session.
+            and not title.startswith("sglive")
+            and (
+                APP_NAMES.get(application, application) == APP_NAMES.get(wanted, wanted)
+                or (documents and application.endswith(f" {wanted}"))
+            )
+        ):
+            found.append(window)
+        else:
+            pass
+        return not found
+
+    user32.EnumWindows(visit, 0)
+    return found[0] if found else None
+
+
 HOVER_S = 0.15
 HOLD_S = 0.08
+TAP_S = 0.015
 # A click chained to the next one (a card, then its target) needs no settling; the executor settles before it looks.
 CLICK_SETTLE_S = 0.05
 DRAG_STEP_COUNT = 16
@@ -125,23 +188,41 @@ class DesktopMouse:
     def __init__(self) -> None:
         self.controller = mouse.Controller()
         self.size = ImageGrab.grab().size
+        # Note (Jiaxin Deng): what the last look listed, in screen pixels rather than in those of the viewport.
+        self.controls: list[dict] = []
 
-    def move(self, x: float, y: float) -> None:
-        self.controller.position = (
+    def screen_point(self, x: float, y: float) -> tuple[int, int]:
+        return (
             int(x / VIEWPORT["width"] * self.size[0]),
             int(y / VIEWPORT["height"] * self.size[1]),
         )
 
+    def move(self, x: float, y: float) -> None:
+        self.controller.position = self.screen_point(x, y)
+
     async def click(self, x: float, y: float) -> None:
         self.move(x, y)
-        # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one;
-        # Slay the Spire left every skill card selected but unplayed. A hover and a held press make the click visible.
-        await asyncio.sleep(HOVER_S)
+        screen_x, screen_y = self.screen_point(x, y)
+        # Note (Jiaxin Deng): a document does not count as a control, because a page can hold a game.
+        on_control = any(
+            control["role"] != "text"
+            and control["rect"][0] <= screen_x < control["rect"][2]
+            and control["rect"][1] <= screen_y < control["rect"][3]
+            for control in self.controls
+        )
+        if on_control:
+            hold_s = TAP_S
+        else:
+            # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one;
+            # Slay the Spire left every skill card selected but unplayed. A hover and a held press make the click visible.
+            await asyncio.sleep(HOVER_S)
+            hold_s = HOLD_S
         self.controller.press(mouse.Button.left)
         try:
-            await asyncio.sleep(HOLD_S)
+            await asyncio.sleep(hold_s)
         finally:
             self.controller.release(mouse.Button.left)
+        # Note (Jiaxin Deng): the next line is judged by the window and the focus that this click leaves behind.
         await asyncio.sleep(CLICK_SETTLE_S)
 
     async def dblclick(self, x: float, y: float) -> None:
@@ -187,12 +268,7 @@ class DesktopKeyboard:
     def __init__(self) -> None:
         self.controller = keyboard.Controller()
 
-    async def press(self, combo: str) -> None:
-        names = [name.strip().lower() for name in combo.split("+")]
-        unknown = [name for name in names if name not in KEYS and len(name) != 1]
-        if unknown:
-            raise PlaywrightError(f"unknown key {unknown[0]!r}")
-        keys = [KEYS.get(name, name) for name in names]
+    def send(self, keys: list[keyboard.Key | keyboard.KeyCode | str]) -> None:
         pressed = []
         try:
             for key in keys:
@@ -201,11 +277,24 @@ class DesktopKeyboard:
         finally:
             for key in reversed(pressed):
                 self.controller.release(key)
+
+    async def press(self, combo: str) -> None:
+        names = [name.strip().lower() for name in combo.split("+")]
+        if names[-2:] == ["", ""]:
+            names[-2:] = ["+"]
+        else:
+            pass
+        unknown = [name for name in names if name not in KEYS and len(name) != 1]
+        if unknown:
+            raise PlaywrightError(f"unknown key {unknown[0]!r}")
+        keys = [KEYS.get(name, name) for name in names]
+        self.send(keys)
         # A lone arrow or letter key opens nothing, so a game is not held to the pace of window animations.
         await asyncio.sleep(
             0.12
             if len(keys) == 1
-            and names[0] not in ("win", "enter", "return", "tab", "escape", "esc")
+            and names[0]
+            not in ("win", "enter", "return", "tab", "escape", "esc", "printscreen")
             else SETTLE_S
         )
 
@@ -213,14 +302,23 @@ class DesktopKeyboard:
         # Note (Jiaxin Deng): pasted, not keyed. Key presses pass through an active Chinese input method ("SGLang Omni"
         # came out as "SGL昂O模拟") and injected Unicode packets lost characters in Notepad ("SGLang 示示").
         previous = swap_clipboard(text)
+        sequence_number = user32.GetClipboardSequenceNumber()
         try:
             await self.press("control+v")
         finally:
-            swap_clipboard(previous)
+            # Note (Jiaxin Deng): another number means that the user has copied something since, which must stay.
+            if user32.GetClipboardSequenceNumber() == sequence_number:
+                swap_clipboard(previous)
+            else:
+                pass
 
     async def type_keys(self, text: str) -> None:
         self.controller.type(text)
         await asyncio.sleep(SETTLE_S)
+
+
+EMPTY_READS = 3
+EMPTY_READ_GAP_S = 1.0
 
 
 class DesktopPage:
@@ -234,8 +332,10 @@ class DesktopPage:
         VIEWPORT["height"] = round(VIEWPORT["width"] * height / width)
         self.mouse = DesktopMouse()
         self.keyboard = DesktopKeyboard()
-        # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing.
-        self.no_controls: set[int] = set()
+        # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing. One empty
+        # read proves little, though: a window that is still opening has no controls yet.
+        self.empty_window = (0, "")
+        self.empty_read_times: list[float] = []
 
     async def screenshot(
         self, type: str = "jpeg", quality: int = 70, timeout: float = 0
@@ -259,25 +359,41 @@ class DesktopPage:
         return ctypes.windll.user32.GetForegroundWindow()
 
     async def title(self) -> str:
-        buffer = ctypes.create_unicode_buffer(256)
-        ctypes.windll.user32.GetWindowTextW(self.foreground(), buffer, 256)
-        return buffer.value or "Windows desktop"
+        return window_title(self.foreground()) or "Windows desktop"
 
     async def elements(self) -> list[dict]:
         """The controls of the window in front; empty for windows that expose none (custom-drawn apps, games)."""
         from gateway import uia
 
+        self.mouse.controls = []
         window = self.foreground()
-        if window in self.no_controls:
+        title = window_title(window)
+        if self.empty_window != (window, title):
+            self.empty_window, self.empty_read_times = (window, title), []
+        else:
+            pass
+        if len(self.empty_read_times) == EMPTY_READS:
             return []
+        else:
+            pass
         try:
             found = await asyncio.get_running_loop().run_in_executor(
                 uia.THREAD, uia.read, window
             )
         except Exception:
-            found = []
-        if not found:
-            self.no_controls.add(window)
+            # Note (Jiaxin Deng): an app too busy to answer has not shown that it has no controls.
+            return []
+        read_at = time.perf_counter()
+        if found:
+            self.empty_read_times = []
+        elif (
+            not self.empty_read_times
+            or read_at - self.empty_read_times[-1] >= EMPTY_READ_GAP_S
+        ):
+            self.empty_read_times.append(read_at)
+        else:
+            pass
+        self.mouse.controls = found
         return found
 
     async def focused_label(self) -> str:
@@ -292,14 +408,44 @@ class DesktopPage:
             return ""
 
     async def open_app(self, name: str) -> None:
+        window = open_window(name)
+        if window is not None:
+            if user32.IsIconic(window):
+                user32.ShowWindowAsync(window, SW_RESTORE)
+            else:
+                pass
+            user32.SetForegroundWindow(window)
+            for _ in range(3):
+                await asyncio.sleep(0.05)
+                if self.foreground() == window:
+                    await asyncio.sleep(SETTLE_S)
+                    return
+                else:
+                    pass
+        else:
+            pass
         # Note (Jiaxin Deng): through Start search, as a person would. A direct launch from this background process is
         # not allowed to take the foreground (Windows only flashes its taskbar button), so typing would land elsewhere.
         before = self.foreground()
-        await self.keyboard.press("win")
-        start = self.foreground()
+        self.keyboard.send([keyboard.Key.cmd])
+        for _ in range(20):
+            await asyncio.sleep(0.05)
+            # Note (Jiaxin Deng): an open window that is slow to come forward is not Start.
+            if self.foreground() not in (before, window, 0):
+                break
+            else:
+                pass
+        else:
+            raise PlaywrightError("Start search did not open")
         await self.keyboard.type_keys(name)
         # Search needs a moment to list the app; an Enter that arrives first opens nothing.
         await asyncio.sleep(0.3)
+        # Note (Jiaxin Deng): read this late because Start may hand over to a separate search window during the typing.
+        start = self.foreground()
+        if start in (before, window):
+            raise PlaywrightError("Start search closed before the name was entered")
+        else:
+            pass
         await self.keyboard.press("enter")
         for tick in range(40):
             await asyncio.sleep(0.1)
