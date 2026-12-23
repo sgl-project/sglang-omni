@@ -90,6 +90,8 @@ public enum LocalEngines {
     /// measure it; iOS may refuse the GPU while Voxt is in the background, so the settings do not offer it.
     nonisolated(unsafe) public static var encoderUnits = encoderUnits(UserDefaults.standard.string(forKey: "localEncoder"))
     static func encoderUnits(_ argument: String?) -> MLComputeUnits { argument == "gpu" ? .cpuAndGPU : .cpuAndNeuralEngine }
+    /// Speed-ups of the clean-up turned off to measure them one by one: the launch argument `-localOff closing,draft63`.
+    nonisolated(unsafe) public static var off = Set((UserDefaults.standard.string(forKey: "localOff") ?? "").split(separator: ",").map(String.init))
     /// The mode of the newest load. Under stateLock.
     nonisolated(unsafe) private static var loadedMode: LocalMemoryMode?
 

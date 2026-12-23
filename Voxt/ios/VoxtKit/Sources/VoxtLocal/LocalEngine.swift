@@ -102,13 +102,14 @@ public final class LocalModels: @unchecked Sendable {
     }
 
     /// The Core ML 4B as the clean-up: prefill function only (on the phone the decode function does not fit beside it),
-    /// 16 draft tokens per verify and a tail draft of 2.
+    /// a tail draft of 2. Core ML always computes 64 rows, so 63 drafts cost no more than one; Core AI has smaller sizes.
     static func cleanup(_ clean: URL, vocab: String) throws -> CoreMLClean {
-        let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: 16) { share in
+        let c = try CoreMLClean(models: clean, gguf: vocab, reusePrefix: true, mode: .prefillOnly, draftK: CoreMLClean.isCoreAI(clean) || LocalEngines.off.contains("draft63") ? 16 : 63) { share in
             LocalEngines.update { $0.cleanupLoaded = share }
         }
         try c.selfCheck(once: clean)
         c.tailDraft = 2
+        c.closesTag = !LocalEngines.off.contains("closing")
         c.prompts = PromptStore(models: clean)
         return c
     }
@@ -231,16 +232,24 @@ public final class LocalModels: @unchecked Sendable {
         if r.stop == .eos { kept[k] = r }
     }
 
+    /// A refused answer is the better draft, and also there when the models take turns and nothing is relayed.
+    static func drafts(_ again: [Int32]?, early: [Int32], relay: Relay) -> [Int32] { again ?? (relay.draft ? early : []) }
+
     /// One clean-up; for the recording now, it relays what the early passes left. `again`: the refused answer to these
     /// messages without their reminder, most of which the new answer repeats.
     fileprivate func clean(_ m: [CoreMessage], maxTokens: Int, early: Bool, again: String? = nil, cancelled: @escaping () -> Bool) throws -> LlamaClean.Result {
         if !early, let r = kept[Self.key(m)] { return r }
         let clean = try cleaner()
         clean.sameRecording = relay.reuseKV && cleanedFor == recording
-        clean.earlyDraft = !relay.draft ? [] : again.map { clean.tokenizer.encode($0, special: false) } ?? earlyTokens
+        clean.earlyDraft = Self.drafts(again.map { clean.tokenizer.encode($0, special: false) }, early: earlyTokens, relay: relay)
         defer { clean.sameRecording = false; clean.earlyDraft = [] }
+        let started = Date()
         let r = try clean.clean(system: m[0].content, user: m[1].content, maxTokens: maxTokens, cancelled: cancelled)
         cleanedFor = recording
+        if !early {  // ms less the two others: reading the stored prompt back
+            TakeLog.shared?.event(again == nil ? "cleanup.run" : "cleanup.again", ["ms": Int(Date().timeIntervalSince(started) * 1000), "prefillMs": Int(r.prefillS * 1000),
+                                  "decodeMs": Int(r.decodeS * 1000), "steps": r.steps, "tokens": r.outTokens, "reused": r.reusedTokens])
+        }
         if early { earlyTokens = clean.tokenizer.encode(r.text, special: false) }
         return r
     }
