@@ -39,7 +39,13 @@ def router_prompt(desktop: bool) -> str:
         "copied exactly, or an empty string.\n"
         "press_key: only when one key press is the whole request and nothing has to be selected or found first: a "
         "new line, undo, save, or a key the user names. Deleting or changing existing text is not a key press.\n"
-        "look: a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
+        "look: "
+        + (
+            ""
+            if desktop
+            else "a key to be kept down rather than pressed once (hold the up arrow, 按住上键), "
+        )
+        + "a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
         "move shouted while a game is on screen (for example 无懈可击, 出杀, 吃桃), and anything that needs the screen: clicking, filling a named field, reading, playing, or dictation when the "
         "cursor is not yet in the right place.\n"
         "ignore: not a request for the {target}: a remark, thanks, agreement, a filler or fragment such as 那个 or 嗯, or speech to someone else. "

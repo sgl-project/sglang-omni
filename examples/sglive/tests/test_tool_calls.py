@@ -257,6 +257,33 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_action_of_a_model_that_thinks_first(self) -> None:
+        """The server ends a reply at the request's stop strings, and this model thinks although it was asked not to."""
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            text = "The button is on the right.\n</think>\n\nclick 500 300 Next\n"
+            for stop in json.loads(request.content).get("stop") or []:
+                text = text.partition(stop)[0]
+            pieces = [text[i : i + 7] for i in range(0, len(text), 7)]
+            events = [event({"content": piece}) for piece in pieces]
+            return httpx.Response(200, text="".join(events) + event({}, "stop"))
+
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([AsyncMock()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        transport = httpx.MockTransport(respond)
+        with patch.object(agent, "step_text", AsyncMock(return_value="")):
+            async with httpx.AsyncClient(transport=transport) as client:
+                actions = [
+                    action["action"]
+                    async for action, _ in agent.ask_model(client, "test", [], "", b"")
+                ]
+        self.assertEqual(actions, ["click"])
+
     async def test_reasoning_effort(self) -> None:
         """A reasoning effort replaces the thinking switch and widens max_tokens, with none for long typed text."""
         bodies = []
@@ -288,9 +315,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     item
                     async for item in agent.ask_tools_model(client, "test", "", "image")
                 ]
-        # The line style ends a reply at a leaked </think>, but the action of a model that thinks comes after that tag.
-        stops = [body.pop("stop", None) for body in bodies]
-        self.assertEqual(stops, [["</think>"]] + [None] * 5)
+        # A stop string would end the reply of a model that thinks before it writes its action.
+        self.assertFalse(any("stop" in body for body in bodies))
         plain = bodies[:2]
         efforts = ("low", "low", "none", "none")
         for before, after, effort in zip(plain * 2, bodies[2:], efforts):
@@ -554,6 +580,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         for tail in (
             "",
             event({}, "length"),
+            'data:{"error":{"message":"server error","code":500}}\n\ndata:[DONE]\n\n',
             event({"tool_calls": [partial]}) + "data: [DONE]\n\n",
         ):
             with self.subTest(tail=tail):
@@ -1069,3 +1096,329 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             async with server.lifespan(server.app):
                 self.assertFalse(browser_gateway.http.is_closed)
             self.assertTrue(browser_gateway.http.is_closed)
+
+    async def test_tools_pixel_mode_updates_prompt_schema_and_converts_once(
+        self,
+    ) -> None:
+        """Opt-in pixel mode prompts and declares frame-sized pixel ranges, converting once to 0-1000."""
+        seen_bodies = []
+        replies = iter(
+            (
+                event(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "c1",
+                                "type": "function",
+                                "function": {
+                                    "name": "click",
+                                    "arguments": '{"x":57,"y":70}',
+                                },
+                            }
+                        ]
+                    },
+                    "tool_calls",
+                ),
+                event(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "c2",
+                                "type": "function",
+                                "function": {
+                                    "name": "drag",
+                                    "arguments": '{"x":1220,"y":700,"to_x":640,"to_y":360}',
+                                },
+                            }
+                        ]
+                    },
+                    "tool_calls",
+                ),
+                event(
+                    {
+                        "content": "<function=click><parameter=x>1224</parameter><parameter=y>103</parameter></function>"
+                    },
+                    "stop",
+                ),
+            )
+        )
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            seen_bodies.append(json.loads(request.content))
+            return httpx.Response(200, text=next(replies) + "data: [DONE]\n\n")
+
+        agent = Executor(
+            "https://example.org/v1",
+            "deepseek-flash",
+            Tabs([AsyncMock()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        agent.image_size = (1280, 720)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            first = [
+                a async for a, _ in agent.ask_tools_model(client, "GitHub", "", "img")
+            ]
+            # Switch display size on the second step and ensure prompt + tool schemas update.
+            agent.image_size = (1280, 800)
+            second = [
+                a async for a, _ in agent.ask_tools_model(client, "Drag", "", "img")
+            ]
+            agent.messages.clear()
+            agent.image_size = (1280, 720)
+            third = [
+                a async for a, _ in agent.ask_tools_model(client, "Apps", "", "img")
+            ]
+
+        self.assertEqual(first, [{"action": "click", "x": 45, "y": 97}])
+        self.assertEqual(
+            second,
+            [{"action": "drag", "x": 953, "y": 875, "to_x": 500, "to_y": 450}],
+        )
+        self.assertEqual(third, [{"action": "click", "x": 956, "y": 143}])
+
+        # First request: 1280x720 prompt and schema.
+        self.assertIn("1280x720", seen_bodies[0]["messages"][0]["content"])
+        self.assertIn("[0, 1279]", seen_bodies[0]["messages"][0]["content"])
+        self.assertIn("[0, 719]", seen_bodies[0]["messages"][0]["content"])
+        click_props = next(
+            t["function"]["parameters"]["properties"]
+            for t in seen_bodies[0]["tools"]
+            if t["function"]["name"] == "click"
+        )
+        drag_props = next(
+            t["function"]["parameters"]["properties"]
+            for t in seen_bodies[0]["tools"]
+            if t["function"]["name"] == "drag"
+        )
+        self.assertIn("[0, 1279]", click_props["x"]["description"])
+        self.assertIn("[0, 719]", click_props["y"]["description"])
+        self.assertIn("[0, 1279]", drag_props["to_x"]["description"])
+        self.assertIn("[0, 719]", drag_props["to_y"]["description"])
+
+        # Second request: updated to 1280x800 after display change.
+        self.assertIn("1280x800", seen_bodies[1]["messages"][0]["content"])
+        self.assertIn("[0, 799]", seen_bodies[1]["messages"][0]["content"])
+        click_props_2 = next(
+            t["function"]["parameters"]["properties"]
+            for t in seen_bodies[1]["tools"]
+            if t["function"]["name"] == "click"
+        )
+        self.assertIn("[0, 799]", click_props_2["y"]["description"])
+
+        # Module-level default tools remain untouched on the 0-1000 grid.
+        default_click = next(
+            t["function"]["parameters"]["properties"]
+            for t in executor.TOOLS
+            if t["function"]["name"] == "click"
+        )
+        self.assertIn("[0, 1000]", default_click["x"]["description"])
+        self.assertIn("[0, 1000]", default_click["y"]["description"])
+
+    async def test_tools_pixel_mode_dispatches_once_and_keeps_pixel_history(
+        self,
+    ) -> None:
+        """Dispatched macOS clicks land on the bookmark row and tool feedback stays in pixels."""
+        seen_messages = []
+        dispatched: list[tuple[dict, tuple[float, float]]] = []
+        replies = iter(
+            (
+                event(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call-bm",
+                                "type": "function",
+                                "function": {
+                                    "name": "click",
+                                    "arguments": '{"x":57,"y":70}',
+                                },
+                            }
+                        ]
+                    },
+                    "tool_calls",
+                ),
+                event(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call-br",
+                                "type": "function",
+                                "function": {
+                                    "name": "click",
+                                    "arguments": '{"x":1220,"y":700}',
+                                },
+                            }
+                        ]
+                    },
+                    "tool_calls",
+                ),
+                event(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call-done",
+                                "type": "function",
+                                "function": {
+                                    "name": "answer",
+                                    "arguments": '{"content":"done"}',
+                                },
+                            }
+                        ]
+                    },
+                    "tool_calls",
+                ),
+            )
+        )
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            seen_messages.append(json.loads(request.content)["messages"])
+            return httpx.Response(200, text=next(replies) + "data: [DONE]\n\n")
+
+        # Secondary 1920x1080 display at x=1440 produces a 1280x720 screenshot.
+        class FakeTarget:
+            display_id = 2
+            display = (1440.0, 0.0, 3360.0, 1080.0)
+            size = (1920.0, 1080.0)
+            image_size = (1280, 720)
+
+            def point(self, x: int, y: int) -> tuple[float, float]:
+                if not (0 <= x <= 1000 and 0 <= y <= 1000):
+                    raise executor.PlaywrightError("Click outside the captured display")
+                left, top, right, bottom = self.display
+                width, height = self.size
+                return min(right - 1, left + x * width / 1000), min(
+                    bottom - 1, top + y * height / 1000
+                )
+
+            def image_point(self, point: tuple[float, float]) -> tuple[float, float]:
+                left, top, _, _ = self.display
+                width, height = self.size
+                image_width, image_height = self.image_size
+                return (
+                    (point[0] - left) / width * image_width,
+                    (point[1] - top) / height * image_height,
+                )
+
+        target = FakeTarget()
+        page = AsyncMock()
+        page.foreground = MagicMock(return_value=target)
+        page.page_ready = AsyncMock(return_value=False)
+        page.focus = MagicMock(return_value=None)
+        page.elements = AsyncMock(return_value=[])
+        page.action_hits = AsyncMock(return_value=())
+        page.same_hits = MagicMock(return_value=True)
+        page.in_place = MagicMock(return_value=True)
+        page.screenshot = AsyncMock(return_value=b"shot")
+        page.title = AsyncMock(return_value="Google Chrome — New Tab")
+
+        async def record_act(
+            fence, action, entry, *, may_act, stopped, expected_hits=None
+        ):
+            desktop_point = fence.point(action["x"], action["y"])
+            dispatched.append((action.copy(), fence.image_point(desktop_point)))
+            return {"desktop_point": desktop_point}
+
+        page.act = AsyncMock(side_effect=record_act)
+        events = []
+        agent = Executor(
+            "https://example.org/v1",
+            "deepseek-flash",
+            Tabs([page]),
+            AsyncMock(side_effect=events.append),
+            AsyncMock(return_value=True),
+        )
+        agent.may_act.set()
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        with (
+            patch.object(executor, "STYLE", "tools"),
+            patch.object(executor, "DESKTOP", True),
+            patch.object(executor, "MACOS", True),
+            patch.object(executor, "SETTLE_S", 0),
+            patch.object(httpx, "AsyncClient", return_value=client),
+            patch.object(executor, "looks_same", return_value=False),
+            patch.object(executor, "changed_under", return_value=False),
+        ):
+            result = await agent.run("Click GitHub then Customize Chrome")
+
+        self.assertEqual(result, "done")
+        self.assertEqual(len(dispatched), 2)
+        # First click (57, 70) lands on the bookmarks row (y in 63..75), not y=50.4.
+        self.assertEqual(dispatched[0][0], {"action": "click", "x": 45, "y": 97})
+        self.assertAlmostEqual(dispatched[0][1][0], 57.6, places=1)
+        self.assertAlmostEqual(dispatched[0][1][1], 69.84, places=2)
+        self.assertTrue(63 <= dispatched[0][1][1] <= 75)
+        # Second click (1220, 700) converts once instead of failing x > 1000.
+        self.assertEqual(dispatched[1][0], {"action": "click", "x": 953, "y": 972})
+        self.assertAlmostEqual(dispatched[1][1][0], 1219.84, places=2)
+        self.assertAlmostEqual(dispatched[1][1][1], 699.84, places=2)
+        # Tool result messages echo the pixel coordinates the model emitted.
+        tool_messages = [m for m in seen_messages[1] if m["role"] == "tool"]
+        self.assertIn("57 70", tool_messages[0]["content"])
+        self.assertNotIn("45 97", tool_messages[0]["content"])
+
+    async def test_pixel_to_grid_preserves_out_of_bounds_coordinates(self) -> None:
+        self.assertLess(executor.pixel_to_grid(-1, 2560), 0)
+        self.assertGreater(executor.pixel_to_grid(2561, 2560), 1000)
+        self.assertEqual(executor.pixel_to_grid(0, 1280), 0)
+        self.assertEqual(executor.pixel_to_grid(1280, 1280), 1000)
+        self.assertEqual(executor.pixel_to_grid(57, 1280), 45)
+        self.assertEqual(executor.pixel_to_grid(70, 720), 97)
+        for model in (
+            "claude-sonnet-5-5",
+            "deepseek-flash",
+            "deepseek-ai/DeepSeek-V4",
+        ):
+            self.assertTrue(executor.uses_pixel_coordinates(model))
+        for model in ("Qwen/Qwen3.8-27B", "Hcompany/Holo4-27B", "test"):
+            self.assertFalse(executor.uses_pixel_coordinates(model))
+
+        first = Image.new("RGB", (1280, 720), (255, 255, 255))
+        second = first.copy()
+        for x in range(50, 60):
+            for y in range(65, 75):
+                second.putpixel((x, y), (0, 0, 0))
+        buf_a, buf_b = io.BytesIO(), io.BytesIO()
+        first.save(buf_a, "PNG")
+        second.save(buf_b, "PNG")
+        sample_a = executor.ScreenSample(buf_a.getvalue())
+        sample_b = executor.ScreenSample(buf_b.getvalue())
+        self.assertEqual(
+            executor.small_change(sample_a, sample_b, pixels=False), "39 90 to 46 104"
+        )
+        self.assertEqual(
+            executor.small_change(sample_a, sample_b, pixels=True), "50 65 to 60 75"
+        )
+
+    async def test_deepseek_line_mode_uses_pixel_coordinates_by_default(self) -> None:
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            return httpx.Response(
+                200, text=event({"content": "click 57 70 GitHub\n"}, "stop")
+            )
+
+        agent = Executor(
+            "https://example.org/v1",
+            "deepseek-flash",
+            Tabs([AsyncMock()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        agent.image_size = (1280, 720)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            actions = [
+                a async for a, _ in agent.ask_model(client, "GitHub", [], "", b"shot")
+            ]
+        self.assertEqual(
+            actions, [{"action": "click", "x": 45, "y": 97, "element": "GitHub"}]
+        )
+        system = bodies[0]["messages"][0]["content"]
+        self.assertIn("1280x720", system)
+        self.assertNotIn(executor.GRID_COORDS, system)
