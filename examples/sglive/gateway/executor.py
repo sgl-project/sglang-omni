@@ -756,43 +756,67 @@ INNERMOST_JS = (
     "for(let h;e?.shadowRoot&&(h=find(e.shadowRoot))&&h!==e;)e=h;return e}"
 )
 SCROLL_POINT_JS = (
-    f"([x,y,dy])=>{{const at={INNERMOST_JS},main=document.scrollingElement;"
+    f"([x,y,dy])=>{{const at={INNERMOST_JS},main=document.scrollingElement,MODAL='dialog:modal,[aria-modal=true]';"
     "const deep=r=>[...r.querySelectorAll('*')].flatMap(e=>e.shadowRoot?[e,...deep(e.shadowRoot)]:[e]),all=deep(document);"
-    "const modal=all.some(e=>e.matches('dialog:modal,[aria-modal=true]')"
-    "&&e.checkVisibility({opacityProperty:true,visibilityProperty:true}));"
+    "const up=e=>e.assignedSlot||e.parentElement||e.getRootNode().host;"
+    "const modal=all.some(e=>e.matches(MODAL)&&e.checkVisibility({opacityProperty:true,visibilityProperty:true}));"
     # Note (Jiaxin Deng): a page whose html sets no overflow scrolls by that of body, and body is then no area itself.
     "const flow=e=>getComputedStyle(e).overflowY;"
     "const source=d=>flow(d.documentElement)==='visible'&&d.body||d.documentElement;"
     "const scrolls=e=>{const d=e.ownerDocument,s=source(d);"
     "return e===d.scrollingElement?!/hidden|clip/.test(flow(s)):e!==s&&/auto|scroll/.test(flow(e))};"
     # Note (Jiaxin Deng): its default margin makes a body of 100vh 16 px longer than the screen, so 20 px are no room.
-    "const room=e=>{const b=e.matches('iframe,frame')?e.contentDocument?.scrollingElement:e;"
-    "const range=b?b.scrollHeight-b.clientHeight:0;if(range<=20||!scrolls(b))return false;"
+    "const range=e=>{const far=e?e.scrollHeight-e.clientHeight:0;return far>20&&scrolls(e)?far:0};"
+    "const frame=e=>e?.matches('iframe,frame,object,embed');"
+    "const room=e=>{const b=frame(e)?e.contentDocument?.scrollingElement:e,far=range(b);if(!far)return false;"
     # Note (Jiaxin Deng): a column-reverse list, as in a chat, counts from its end: 0 at the bottom, negative above.
-    "const top=b.scrollTop+(getComputedStyle(b).flexDirection==='column-reverse'?range:0);"
-    "return (dy>0?range-top:top)>1};"
-    "const moves=([x,y])=>{let e=at([x,y]),out='';"
-    # Note (Jiaxin Deng): a frame of another site, or a map on a canvas, may take the wheel without showing it here.
-    "if(e?.matches('iframe,frame,canvas'))return e;"
+    "const top=b.scrollTop+(getComputedStyle(b).flexDirection==='column-reverse'?far:0);"
+    "return (dy>0?far-top:top)>1};"
+    "const chain=([x,y],covers=modal)=>{const areas=[];let e=at([x,y]),out='';if(frame(e))return [e];"
     # Note (Jiaxin Deng): a dialog's backdrop answers as the dialog, but the wheel over it does not scroll the dialog.
     "if(e?.matches('dialog:modal')){const r=e.getBoundingClientRect();"
-    "if(x<r.left||x>=r.right||y<r.top||y>=r.bottom)return null}"
+    "if(x<r.left||x>=r.right||y<r.top||y>=r.bottom)return areas}"
     # Note (Jiaxin Deng): the wheel goes on to the containing block, so a fixed bar does not scroll the area it is in.
-    "for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host){const s=getComputedStyle(e);"
-    "if(out&&s.transform==='none'&&(out==='fixed'||s.position==='static'))continue;if(room(e))return e;"
-    "if(s.overscrollBehaviorY!=='auto'&&/auto|scroll|hidden/.test(s.overflowY)&&e!==source(document))return null;"
+    "for(;e;e=up(e)){const s=getComputedStyle(e);"
+    "if(out&&(out==='fixed'||s.position==='static'))continue;if(range(e))areas.push(e);"
+    "if(s.overscrollBehaviorY!=='auto'&&/auto|scroll|hidden/.test(s.overflowY)&&e!==source(document))return areas;"
     # Note (Jiaxin Deng): from an open dialog the wheel would go on to the page behind it.
-    "if(modal&&s.position==='fixed')return null;"
+    "if(covers&&s.position==='fixed')return areas;"
     "out=/fixed|absolute/.test(s.position)?s.position:''}"
-    "return main&&room(main)?main:null};"
-    "if(moves([x,y]))return null;"
-    "const areas=all.filter(room).map(e=>{const r=e===main?new DOMRect(0,0,innerWidth,innerHeight):e.getBoundingClientRect();"
+    "return range(main)?[...areas,main]:areas};"
+    "const seen=e=>{const r=e===main?new DOMRect(0,0,innerWidth,innerHeight):e.getBoundingClientRect();"
     "const l=Math.max(r.left,0),t=Math.max(r.top,0);"
-    "return [e,l,t,Math.max(Math.min(r.right,innerWidth)-l,0),Math.max(Math.min(r.bottom,innerHeight)-t,0)]})"
-    ".sort(([,,,a,b],[,,,c,d])=>c*d-a*b);"
+    "return [l,t,Math.max(Math.min(r.right,innerWidth)-l,0),Math.max(Math.min(r.bottom,innerHeight)-t,0)]};"
+    "const size=e=>{const [,,w,h]=seen(e);return w*h};"
     # Note (Jiaxin Deng): the middle may be covered, or lie on a smaller area.
-    "for(const [e,l,t,w,h] of areas)for(const [u,v] of [[.5,.5],[.5,.25],[.5,.75],[.25,.5],[.75,.5]]){"
-    "const p=[l+w*u,t+h*v];if(moves(p)===e)return p}return null}"
+    "const spots=e=>{const [l,t,w,h]=seen(e);"
+    "return [[.5,.5],[.5,.25],[.5,.75],[.25,.5],[.75,.5]].map(([u,v])=>[l+w*u,t+h*v])};"
+    "let box=at([x,y]);while(box&&!box.matches('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]'))box=up(box);"
+    "const within=e=>{while(e&&e!==box)e=up(e);return e};"
+    # Note (Jiaxin Deng): the page is not behind a dialog that is longer than the screen, as only the page can scroll it,
+    # nor behind one that is not said to be modal and leaves the page in reach, as a cookie bar does.
+    "const r=box?.getBoundingClientRect();if(r&&(r.top<-1||r.bottom>innerHeight+1||!box.matches(MODAL)"
+    "&&spots(main).some(p=>!within(at(p))&&chain(p,true).includes(main))))box=null;"
+    "const here=chain([x,y]),own=here.filter(e=>!box||e!==main);if(own.some(e=>frame(e)||room(e)))return null;"
+    # Note (Jiaxin Deng): a list at its end may be loading more, so it is not left for a smaller one. A page at its end is
+    # left for what fills a third of the screen: the content of a page a little too long, not a menu beside it.
+    "const held=Math.max(0,...own.map(e=>size(e)/(e===main?3:1)));"
+    "const areas=all.filter(room).map(e=>[e,size(e)]).filter(([,a])=>a>held).sort(([,a],[,b])=>b-a).map(([e])=>e);"
+    "const near=box?areas.filter(within):[];"
+    "for(const e of box&&(box.matches(MODAL)||here.includes(main))?near:[...near,...areas])for(const p of spots(e))"
+    "if(chain(p).find(room)===e)return [...p,!(box||modal)||!room(main)];return null}"
+)
+# Note (Jiaxin Deng): a scroll event does not leave its shadow root, so each root the wheel passes is listened to.
+# A page that is too long by its margin alone, as above, scrolls by that margin and has not taken the wheel.
+WHEEL_WATCH_JS = (
+    "()=>{const seen={},once={capture:true,once:true};addEventListener('wheel',wheel=>{seen.wheel=wheel;"
+    "for(const node of wheel.composedPath())if(node.nodeType!==1)"
+    "node.addEventListener('scroll',e=>{if(e.target!==document||scrollY>20)seen.scroll=true},once)},once);return seen}"
+)
+# Note (Jiaxin Deng): the scroll comes with the next frame, which on a busy page is late, so frames are counted, not ms.
+WHEEL_TAKEN_JS = (
+    "seen=>new Promise(done=>{let left=3;const frame=()=>left--?requestAnimationFrame(frame)"
+    ":done(!!(seen.scroll||seen.wheel?.defaultPrevented));frame()})"
 )
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
@@ -2083,19 +2107,36 @@ class Executor:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
             await self.page.keyboard.insert_text(text)
 
-    async def aim_wheel(self, dy: int) -> None:
-        """Moves the mouse to the largest area that scrolls by dy, if the wheel would scroll nothing where the mouse is."""
+    async def scroll(self, dy: int) -> None:
+        """Turns the wheel where the mouse is; if nothing takes it there, over the largest area that scrolls by dy."""
+        pointer = self.tabs.pointers.get(self.page, (0, 0))
         try:
-            point = await self.answered(
-                self.page.evaluate(
-                    SCROLL_POINT_JS, [*self.tabs.pointers.get(self.page, (0, 0)), dy]
-                )
+            target = await self.answered(
+                self.page.evaluate(SCROLL_POINT_JS, [*pointer, dy])
             )
         except PlaywrightError:
+            target = None
+        if target is None:
+            await self.page.mouse.wheel(0, dy)
             return
-        if point:
-            self.tabs.pointers[self.page] = tuple(point)
-            await self.page.mouse.move(*point)
+        else:
+            x, y, here_first = target
+        taken = False
+        if here_first:
+            watch = await self.held(WHEEL_WATCH_JS)
+            await self.page.mouse.wheel(0, dy)
+            try:
+                taken = watch is None or await self.answered(
+                    watch.evaluate(WHEEL_TAKEN_JS)
+                )
+            except PlaywrightError:
+                taken = True
+        else:
+            pass
+        if not taken:
+            self.tabs.pointers[self.page] = (x, y)
+            await self.page.mouse.move(x, y)
+            await self.page.mouse.wheel(0, dy)
         else:
             pass
 
@@ -2212,11 +2253,10 @@ class Executor:
                 )
             await select.select_option(label=match)
         elif kind == "scroll":
-            if not DESKTOP:
-                await self.aim_wheel(action["dy"])
+            if DESKTOP:
+                await self.page.mouse.wheel(0, action["dy"])
             else:
-                pass
-            await self.page.mouse.wheel(0, action["dy"])
+                await self.scroll(action["dy"])
         elif kind == "key":
             await self.page.keyboard.press(action["key"])
         elif kind == "wait":

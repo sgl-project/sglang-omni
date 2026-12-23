@@ -2176,6 +2176,12 @@ LOCKED = "<!doctype html><style>body{margin:0;overflow:hidden}</style>"
 # The click lands at (128, 200).
 CLICK = "click 100 250 Menu"
 TRACK = "<script>mouse=[128,200];addEventListener('mousemove',e=>mouse=[e.clientX,e.clientY])</script>"
+BACKDROP = "<div style='position:fixed;inset:0;background:#0008'></div>"
+# Its title is where the click lands.
+DIALOG = (
+    "<div role=dialog aria-modal=true style='position:fixed;left:50px;top:100px;width:600px;background:#fff'>"
+    f"<h2 style='height:200px'>Terms</h2><div id=list style='height:200px;overflow:auto'>{TALL}</div></div>"
+)
 SCROLLED_JS = """()=>{const all=r=>[...r.querySelectorAll('*')].flatMap(e=>[e,...[e.shadowRoot,e.contentDocument].filter(Boolean).flatMap(all)]);
 return all(document).filter(e=>e.scrollTop).map(e=>e.id||e.localName).join(' ')}"""
 
@@ -2216,7 +2222,7 @@ def scroll_after(
         ),
         pytest.param(
             f"<!doctype html><style>body{{height:100vh}}</style>{SIDEBAR}{LIST}",
-            "list",
+            "html list",
             id="page longer than the screen by its margin alone",
         ),
         pytest.param(
@@ -2263,11 +2269,24 @@ def scroll_after(
             id="backdrop of a dialog that scrolls",
         ),
         pytest.param(
-            f"<!doctype html>{TALL}<div style='position:fixed;inset:0;background:#0008'></div>"
-            "<div role=dialog aria-modal=true style='position:fixed;left:50px;top:100px;width:600px;background:#fff'>"
-            f"<h2 style='height:200px'>Terms</h2><div id=list style='height:200px;overflow:auto'>{TALL}</div></div>",
+            f"<!doctype html>{TALL}{BACKDROP}{DIALOG}",
             "list",
             id="title of a dialog",
+        ),
+        pytest.param(
+            f"<!doctype html>{TALL}{BACKDROP}{DIALOG.replace('fixed', 'absolute')}",
+            "list",
+            id="title of a dialog that moves with the page",
+        ),
+        pytest.param(
+            f"<!doctype html>{TALL}{BACKDROP}{DIALOG.replace('aria-modal=true', '')}",
+            "list",
+            id="title of a dialog that is not said to be modal",
+        ),
+        pytest.param(
+            f"{LOCKED}<div style='{RIGHT}'>{TALL}</div>{DIALOG.replace('aria-modal=true', '')}",
+            "list",
+            id="title of a chat box over a larger area",
         ),
     ],
 )
@@ -2276,6 +2295,13 @@ def test_scroll_reaches_the_area_that_has_room(
 ) -> None:
     """The wheel turned where the last click was, and the content beside it, or in the dialog, did not move."""
     scroll_after(monkeypatch, [CLICK, "scroll 600"], content, scrolled)
+
+
+# The box covers the area, whose containment makes the wheel over the box scroll it.
+HOLDS_ABSOLUTE = (
+    "<div id=side style='height:400px;width:200px;overflow:auto;contain:content'>"
+    f"<b style='position:absolute;width:150px;height:300px'>Menu</b>{TALL}</div>"
+)
 
 
 @pytest.mark.parametrize(
@@ -2296,18 +2322,68 @@ def test_scroll_reaches_the_area_that_has_room(
             id="smaller area",
         ),
         pytest.param(
-            f"{LOCKED}<div id=side style='{LEFT};display:flex;flex-direction:column-reverse'>"
-            f"<div style='flex:none;height:3000px'>chat</div></div>{LIST}<script>list.scrollTop=9</script>",
-            -600,
-            "side list",
+            f"{LOCKED}{SIDEBAR}<div style='{RIGHT};display:flex;flex-direction:column-reverse'>"
+            "<div style='flex:none;height:3000px'>chat</div></div>",
+            600,
+            "",
             id="chat at its bottom",
         ),
         pytest.param(
-            f"{LOCKED}<div id=side style='height:400px;width:200px;overflow:auto;transform:translate(0)'>"
-            f"<b style='position:absolute;width:150px;height:300px'>Menu</b>{TALL}</div>{LIST}",
+            f"{LOCKED}{HOLDS_ABSOLUTE}{LIST}",
             600,
             "side",
-            id="absolute box in a transformed area",
+            id="absolute box in an area that is not positioned",
+        ),
+        pytest.param(
+            f"{LOCKED}<div><template shadowrootmode=open>{HOLDS_ABSOLUTE}</template></div>{LIST}",
+            600,
+            "side",
+            id="absolute box in such an area in a shadow root",
+        ),
+        pytest.param(
+            f"{LOCKED}<div id=side style='{LEFT}'><p style='height:418px;margin:0'>Menu</p></div>{LIST}",
+            600,
+            "side",
+            id="menu a little too long",
+        ),
+        pytest.param(
+            f"{LOCKED}<div style='{LEFT.replace('left:0', 'left:900px')}'>{TALL}</div>"
+            f"{LIST.replace('left:200px', 'left:0')}<script>list.scrollTop=9999</script>",
+            600,
+            "list",
+            id="feed at its end beside a menu",
+        ),
+        pytest.param(
+            f"<!doctype html>{TALL}<div style='{LEFT.replace('absolute;left:0', 'fixed;left:900px')}'>{TALL}</div>"
+            "<script>scrollTo(0,9999)</script>",
+            600,
+            "html",
+            id="page at its end beside a menu",
+        ),
+        pytest.param(
+            f"{LOCKED}<div style='{RIGHT}'>{TALL}</div>{DIALOG.replace('200px;overflow', '0;overflow')}",
+            600,
+            "",
+            id="dialog without room and no backdrop",
+        ),
+        pytest.param(
+            f"<!doctype html>{TALL}{DIALOG.replace('aria-modal=true', '')}",
+            600,
+            "html",
+            id="dialog that leaves the page in use",
+        ),
+        pytest.param(
+            f"<!doctype html>{DIALOG.replace('fixed', 'absolute').removesuffix('</div>')}{TALL}</div>",
+            600,
+            "html",
+            id="dialog longer than the screen",
+        ),
+        pytest.param(
+            f"{LOCKED}{DIALOG.replace('<h2', '<h2 id=map')}"
+            "<script>map.addEventListener('wheel',e=>e.preventDefault())</script>",
+            600,
+            "",
+            id="map in a dialog",
         ),
         pytest.param(
             f"{LOCKED}<iframe sandbox style='{LEFT}' srcdoc=\"{TALL}\"></iframe>{LIST}",
@@ -2316,10 +2392,10 @@ def test_scroll_reaches_the_area_that_has_room(
             id="frame that cannot be read",
         ),
         pytest.param(
-            f"{LOCKED}<canvas style='{LEFT}'></canvas>{LIST}",
+            f"{LOCKED}<object type=text/html data='data:text/html,Menu' style='{LEFT}'></object>{LIST}",
             600,
             "",
-            id="canvas",
+            id="document in an object",
         ),
         pytest.param(f"{LOCKED}{SIDEBAR}", 600, "", id="nothing has room"),
     ],
