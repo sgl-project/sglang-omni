@@ -402,3 +402,53 @@ def test_complete_repeat_before_question_is_held_without_reading_the_question() 
         reached_question.assert_not_called()
 
     asyncio.run(run())
+
+
+def test_repeat_review_reports_proposed_clicks_in_pixels_for_deepseek(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In pixel mode, the repeat review prompt must report pixel coordinates, not 0-1000 grid numbers."""
+    bodies = []
+    replies = iter(["click 1000 600 Target", "click 1000 600 Target", "done checked"])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        chunk = {"choices": [{"delta": {"content": next(replies) + "\n"}}]}
+        return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\n")
+
+    async def run() -> None:
+        page = MagicMock()
+        page.url = "https://example.org"
+        page.screenshot = AsyncMock(
+            side_effect=lambda **kw: frame((0, 50, 200)[len(bodies)])
+        )
+        page.wait_for_load_state = AsyncMock()
+        page.mouse.click = AsyncMock()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            agent = Executor(
+                "https://example.org",
+                "deepseek-flash",
+                Tabs([page]),
+                AsyncMock(),
+                AsyncMock(),
+                http=client,
+            )
+            agent.may_act.set()
+            agent.laid_out = AsyncMock(return_value=None)
+            agent.read_focus = MagicMock(return_value=None)
+            agent.moved_on = AsyncMock(return_value=False)
+            with (
+                patch.object(agent, "snap", AsyncMock()),
+                patch.object(
+                    agent, "read_target", AsyncMock(return_value=("", False, False))
+                ),
+            ):
+                assert await agent.run("click target") == "checked"
+            assert page.mouse.click.await_count == 1
+
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+    asyncio.run(run())
+    review_text = bodies[-1]["messages"][-1]["content"][-1]["text"]
+    assert "Proposed clicks [(1000, 600)] have NOT been executed." in review_text
+    assert "(781, 750)" not in review_text

@@ -323,6 +323,17 @@ def test_a_page_cannot_approve_what_it_asks_for(
     asyncio.run(run())
 
 
+def script_shortcut(monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str) -> None:
+    async def reply(prompt: str, step: int) -> str:
+        return f"key {shortcut}" if step == 1 else "done"
+
+    if fast:
+        route = AsyncMock(return_value={"action": "press_key", "key": shortcut})
+        monkeypatch.setattr(server, "route_request", route)
+    else:
+        script_models(monkeypatch, reply)
+
+
 @pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
 @pytest.mark.parametrize(
     ("shortcut", "selection"),
@@ -341,14 +352,7 @@ def test_browser_arrow_keys(
 ) -> None:
     """Short direction names used to leave the caret and selection unchanged."""
 
-    async def reply(prompt: str, step: int) -> str:
-        return f"key {shortcut}" if step == 1 else "done"
-
-    if fast:
-        route = AsyncMock(return_value={"action": "press_key", "key": shortcut})
-        monkeypatch.setattr(server, "route_request", route)
-    else:
-        script_models(monkeypatch, reply)
+    script_shortcut(monkeypatch, fast, shortcut)
 
     async def run() -> None:
         async with session("<textarea>abc\ndef\nghi</textarea>") as (gateway, _, page):
@@ -358,6 +362,47 @@ def test_browser_arrow_keys(
             await ask(gateway, f"Press {shortcut}")
             bounds = await field.evaluate("e => [e.selectionStart, e.selectionEnd]")
             assert bounds == selection
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("fast", "shortcut", "unknown_key"),
+    [
+        pytest.param(True, "Shift+ArrowLef", "ArrowLef", id="router"),
+        pytest.param(False, "Shift+ArrowLef", "ArrowLef", id="executor"),
+        pytest.param(True, "Shift+BadKey+Alt+Left", "BadKey", id="middle"),
+        pytest.param(False, "Control+++Shift+ArrowLef", "ArrowLef", id="literal-plus"),
+    ],
+)
+def test_failed_browser_shortcut_releases_shift(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, unknown_key: str
+) -> None:
+    """After a failed shortcut, the next left arrow selected text instead of moving the caret."""
+
+    async def run() -> None:
+        content = """<input value=abc><script>
+const pressed=[], released=[];
+onkeydown=e=>pressed.push(e.key);
+onkeyup=e=>released.push(e.key);
+</script>"""
+        async with session(content) as (gateway, client, page):
+            field = page.locator("input")
+            await field.focus()
+            await field.evaluate("e => e.setSelectionRange(3, 3)")
+            with monkeypatch.context() as patch:
+                script_shortcut(patch, fast, shortcut)
+                await ask(gateway, "Select the previous character.")
+            failure = client.of("action")[0]
+            assert failure["status"] == "failed"
+            assert unknown_key in failure["message"]
+            pressed, released = await page.evaluate("[pressed, released]")
+            assert "Shift" in pressed
+            assert sorted(released) == sorted(pressed)
+
+            await ask(gateway, "Press the left arrow.")
+            bounds = await field.evaluate("e => [e.selectionStart, e.selectionEnd]")
+            assert bounds == [2, 2]
 
     asyncio.run(run())
 
@@ -413,6 +458,7 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
     ("text", "rest"),
     [
         ("开始听写", ""),
+        ("开始听写：.gitignore", ".gitignore"),
         ("请开始听写，今天下午三点开会", "今天下午三点开会"),
         ("，开始听写：“你好。”", "“你好。”"),
         ("「开始听写」是按钮名称。", None),
@@ -424,6 +470,11 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Start dictating. Meeting at three.", "Meeting at three."),
         ("Let's start dictation now. Hello", "Hello"),
         ("Start dictation. Now, take a breath.", "Now, take a breath."),
+        ("Start dictation: .gitignore", ".gitignore"),
+        ("Start dictation. .NET 10 is available.", ".NET 10 is available."),
+        ("Start dictation, please. .5 percent.", ".5 percent."),
+        ("Start dictation. .now", ".now"),
+        ("Start dictation...Hello", "Hello"),
         ("Start dictation: Please, call me.", "Please, call me."),
         ("Start dictation, thanks.", ""),
         ("Start dictation, thank you.", ""),
@@ -504,6 +555,9 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("Stop dictation is what the button says.", None),
         ("Did you stop dictation?", None),
         ("We talked. Stop dictation?", None),
+        ("The teacher said “Hello. Stop dictation.”", None),
+        ('She wrote "Hello. Stop dictation, thanks."', None),
+        ("He said “Hello.” Then left. Stop dictation.", "He said “Hello.” Then left."),
         ("When you finish dictating, save.", None),
         ("Did you finish dictating?", None),
         ("Press the button to end dictating.", None),
@@ -539,6 +593,20 @@ def test_english_dictation_types_what_comes_between_the_two_phrases(
                 await page.locator("input").input_value()
                 == "Press stop dictation to end, then rest."
             )
+
+    asyncio.run(run())
+
+
+def test_english_dictation_keeps_a_leading_decimal_point() -> None:
+    """The gateway used to type .5 percent as 5 percent in the focused field."""
+
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Start dictation. .5 percent. Stop dictation.")
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
+            assert not gateway.dictating
+            assert await page.locator("input").input_value() == ".5 percent."
 
     asyncio.run(run())
 

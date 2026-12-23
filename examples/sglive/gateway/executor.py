@@ -75,8 +75,9 @@ COMMUNICATION_RULES = (
     "A question ends the turn. Do not plan more actions until the user replies. "
     "Clarification answers do not authorize sensitive actions; those still need the normal confirmation. "
 )
-LINE_RULES = (
-    """Each turn you get the request, your previous actions and a screenshot.
+# Note (Jiaxin Deng): the browser prompt has no dialogue rules in here. Next to the typing rules they made Qwen choose a
+# dropdown's placeholder and submit the form, or type a name with the sentence's period.
+LINE_RULES = """Each turn you get the request, your previous actions and a screenshot.
 Reply with action lines only, one action per line, nothing else. When an action moves what you would click next (a card leaves a hand and the others slide, a list reorders, a
 dialog opens), stop after it and look again; a card is played with two clicks, the card and then its target.
 Write done only when the screenshot shows the request finished; never claim what you cannot see. Never repeat a click or typed text that
@@ -84,10 +85,9 @@ already did what was asked: when those cover the request, write done. Keys in a 
 Write up to {calls} lines when the later ones do not need to see the result of the earlier ones (click a field, type
 into it, click the next field, type into it); stop after anything that changes the screen a lot. You get a fresh
 screenshot afterwards. {coords} NAME is the control's label in a
-few words. """
-    + COMMUNICATION_RULES
-    + "A progress or question command ends the preceding type/append text. "
-)
+few words."""
+# Note (Jiaxin Deng): the desktop prompt keeps them. Without them, Qwen and DeepSeek guess a missing fact more often.
+DESKTOP_RULES = f"{LINE_RULES} {COMMUNICATION_RULES}A progress or question command ends the preceding type/append text. "
 BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
 {rules}
 goto URL
@@ -100,11 +100,12 @@ select X Y OPTION    for a dropdown; never click its options
 scroll DY
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
-progress TEXT        give the user an important update, then continue
-question TEXT        ask for missing information, then wait for the reply
+progress TEXT        a short, important update for the user, not routine clicks; then continue
+question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
-A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
+A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn.
+In a game where a character runs while a key is down, write hold KEY MS (milliseconds, at most 3000): hold ArrowRight 800, or hold ArrowRight+d 800 for two characters at once."""
 DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
 open NAME            open or switch to an application, for example open {editor}
@@ -184,6 +185,7 @@ LOAD_COUNTS = (
 # Note (Jiaxin Deng): with EXECUTOR_PREFILL, the prefill writes its whole reply and a step sending the same request
 # uses it. Only a reply that ended with "stop" counts: the server also sends [DONE] after an error or an abort.
 DRAFT = os.environ.get("EXECUTOR_DRAFT", "0") == "1"
+MAX_HOLD_MS = 3000
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -194,7 +196,10 @@ BATCH_RULE = (
 SYSTEM_PROMPT = (
     (DESKTOP_LINES if DESKTOP else BROWSER_LINES)
     .format(
-        rules=LINE_RULES.replace("{coords}", GRID_COORDS) + NOTE_RULE,
+        rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
+            "{coords}", GRID_COORDS
+        )
+        + NOTE_RULE,
         calls=CALLS_PER_STEP,
         computer=COMPUTER,
         editor="TextEdit" if MACOS else "notepad",
@@ -210,6 +215,7 @@ ENDS_STEP = (
     "enter",
     "scroll",
     "drag",
+    "hold",
     "open_app",
     "wait",
     "done",
@@ -303,6 +309,17 @@ TOOLS = [
         {"key": {"type": "string"}},
     ),
     tool(
+        "hold",
+        "Keep a key down, or several joined with + (ArrowRight+d), for example to run in a game",
+        {
+            "key": {"type": "string"},
+            "ms": {
+                "type": "integer",
+                "description": f"Milliseconds to hold, at most {MAX_HOLD_MS}",
+            },
+        },
+    ),
+    tool(
         "select",
         "Choose an option of the dropdown at (x, y) by its label",
         {**XY, "option": {"type": "string"}},
@@ -366,6 +383,92 @@ TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTA
 EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
 
 
+def uses_pixel_coordinates(model: str) -> bool:
+    """Claude and DeepSeek place clicks more accurately in screenshot pixels than on a 0-1000 grid."""
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    return name.startswith(("claude-", "deepseek"))
+
+
+def pixel_coords_sentence(image_size: tuple[int, int]) -> str:
+    width, height = image_size
+    return (
+        "X and Y are absolute screenshot pixel coordinates with origin at the top left "
+        f"(x in [0, {width - 1}], y in [0, {height - 1}] for this {width}x{height} screenshot)."
+    )
+
+
+def tools_prompt(image_size: tuple[int, int], pixel_coords: bool) -> str:
+    if not pixel_coords:
+        return TOOLS_PROMPT
+    return f"{TOOLS_PROMPT} {pixel_coords_sentence(image_size)}"
+
+
+def tools_definitions(
+    image_size: tuple[int, int], pixel_coords: bool
+) -> list[ToolDefinition]:
+    if not pixel_coords:
+        return TOOLS
+    width, height = image_size
+    replacements = {
+        "x": {
+            "type": "integer",
+            "description": (
+                f"X coordinate in absolute screenshot pixels (origin top left), "
+                f"integer in [0, {width - 1}]"
+            ),
+        },
+        "y": {
+            "type": "integer",
+            "description": (
+                f"Y coordinate in absolute screenshot pixels (origin top left), "
+                f"integer in [0, {height - 1}]"
+            ),
+        },
+        "to_x": {
+            "type": "integer",
+            "description": (
+                f"Destination X coordinate in absolute screenshot pixels (origin top left), "
+                f"integer in [0, {width - 1}]"
+            ),
+        },
+        "to_y": {
+            "type": "integer",
+            "description": (
+                f"Destination Y coordinate in absolute screenshot pixels (origin top left), "
+                f"integer in [0, {height - 1}]"
+            ),
+        },
+    }
+    updated: list[ToolDefinition] = []
+    for entry in TOOLS:
+        function = entry["function"]
+        properties = function["parameters"]["properties"]
+        if any(axis in properties for axis in replacements):
+            updated.append(
+                tool(
+                    function["name"],
+                    function["description"],
+                    {
+                        key: replacements.get(key, spec)
+                        for key, spec in properties.items()
+                    },
+                )
+            )
+        else:
+            updated.append(entry)
+    return updated
+
+
+def pixel_to_grid(value: int, span: int) -> int:
+    """Convert one screenshot pixel coordinate into the internal 0-1000 grid."""
+    if value < 0:
+        return min(-1, round(value * 1000 / span))
+    elif value > span:
+        return max(1001, round(value * 1000 / span))
+    else:
+        return round(value * 1000 / span)
+
+
 def parse_tool_call(content: str) -> dict:
     name, body = TOOL_CALL.search(content.split("</think>")[-1]).groups()
     arguments = {key: value for key, value in TOOL_PARAMETER.findall(body)}
@@ -373,7 +476,7 @@ def parse_tool_call(content: str) -> dict:
     if len(numbers) == 2:
         # Qwen sometimes writes the point as one list in x.
         arguments["x"], arguments["y"] = numbers
-    for key in ("x", "y", "to_x", "to_y", "dy", "index"):
+    for key in ("x", "y", "to_x", "to_y", "dy", "index", "ms"):
         if key in arguments:
             arguments[key] = parse_tool_integer(name, key, arguments[key])
     return tool_action(name, arguments)
@@ -382,7 +485,9 @@ def parse_tool_call(content: str) -> dict:
 LineImages = str | tuple[str, str, str]
 
 
-def line_body(model: str, image: LineImages, text: str) -> dict:
+def line_body(
+    model: str, image: LineImages, text: str, system: str = SYSTEM_PROMPT
+) -> dict:
     """The request of one line-style step."""
     images = [image] if isinstance(image, str) else image
     return {
@@ -393,7 +498,7 @@ def line_body(model: str, image: LineImages, text: str) -> dict:
         "stop": ["</think>"],
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system},
             {
                 "role": "user",
                 "content": [
@@ -539,6 +644,7 @@ LINE_COMMANDS = (
     "scroll",
     "tab",
     "key",
+    "hold",
     "wait",
     "done",
     "ignore",
@@ -553,6 +659,13 @@ DRAG_CONTROL_LINE = re.compile(
 DRAG_COORDINATES_LINE = re.compile(
     r"^(-?\d+)\s+(-?\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+(.*))?$", re.IGNORECASE
 )
+
+# Playwright knows these names only in this case, and the model writes them in lower case too.
+HOLD_NAMES = {
+    name.lower(): name for name in ("Space", "Enter", "Shift", "Control", "Alt", "Tab")
+} | {"ctrl": "Control"}
+HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join([*BROWSER_ARROWS, *HOLD_NAMES])})|\S)"
+HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
 
 
 @dataclass
@@ -583,8 +696,8 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     return ImageStat.Stat(difference).mean[0] < limit
 
 
-def small_change(a: ScreenSample, b: ScreenSample) -> str:
-    """Where a few pixels changed, in the model's 0-1000 grid. A counter's digit moves the thumbnails' mean by only 0.003."""
+def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> str:
+    """Where a few pixels changed, in the model's coordinate space. A counter's digit moves the thumbnails' mean by only 0.003."""
     first, second = (
         Image.open(io.BytesIO(sample.data)).convert("L") for sample in (a, b)
     )
@@ -596,6 +709,8 @@ def small_change(a: ScreenSample, b: ScreenSample) -> str:
     if changed.histogram()[255] < CHANGED_PIXELS:
         return ""
     left, top, right, bottom = changed.getbbox()
+    if pixels:
+        return f"{left} {top} to {right} {bottom}"
     width, height = changed.size
     return (
         f"{left * 1000 // width} {top * 1000 // height} to "
@@ -623,7 +738,11 @@ def sequence_feedback(
 
 
 def no_effect(
-    sample: ScreenSample, previous: ScreenSample | None, history: list[str]
+    sample: ScreenSample,
+    previous: ScreenSample | None,
+    history: list[str],
+    *,
+    pixels: bool = False,
 ) -> str:
     """The note the last action gets when the screen did not change after it, or an empty string."""
     if not (
@@ -637,7 +756,9 @@ def no_effect(
         return ""
     elif history[-1] == "wait":
         return "NOTHING HAPPENED: it is your move"
-    elif sample is not previous and (area := small_change(sample, previous)):
+    elif sample is not previous and (
+        area := small_change(sample, previous, pixels=pixels)
+    ):
         # Worded for the DeepSeek vision model: told only to look there, it clicked a counter button up to 15 times.
         # Told that the change may not be from its action, it clicked 9 to 23 times.
         return (
@@ -661,6 +782,8 @@ def is_command(line: str, in_text: bool = False) -> bool:
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
         )
+    elif kind == "hold":
+        return not DESKTOP and bool(HOLD_LINE.match(rest.strip()))
     else:
         return kind in LINE_COMMANDS
 
@@ -922,6 +1045,12 @@ def parse_action(line: str) -> dict:
     elif kind == "key":
         # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
         return {"action": "key", "key": re.sub(r"(?<=\w)[.。]$", "", rest)}
+    elif kind == "hold" and (hold_match := HOLD_LINE.match(rest)):
+        return {
+            "action": "hold",
+            "key": hold_match.group(1),
+            "ms": int(hold_match.group(2)),
+        }
     elif kind in ("progress", "question"):
         if kind == "question":
             rest = "\n".join([rest, *lines[1:]]).strip()
@@ -964,6 +1093,8 @@ ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 
 def presses_focused(action: dict) -> bool:
+    if action["action"] == "hold":
+        return any(map(ACTIVATE_KEY.fullmatch, action["key"].split("+")))
     return action["action"] == "enter" or bool(
         action["action"] in ("key", "press_key")
         and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip(" ") or " ")
@@ -1150,6 +1281,21 @@ def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
         return modifiers + separator + BROWSER_ARROWS.get(key_name.lower(), key_name)
 
 
+async def press_shortcut(page: Page, shortcut: str) -> None:
+    """Release keys Playwright pressed before it rejected an unknown key."""
+    try:
+        await page.keyboard.press(normalize_shortcut(shortcut, desktop=DESKTOP))
+    except PlaywrightError:
+        # Note (BreezyB1n): a leading + is a literal key. Key-up rejects the same unknown name, so stop there.
+        while not DESKTOP and (separator_index := shortcut.find("+", 1)) != -1:
+            try:
+                await page.keyboard.up(shortcut[:separator_index])
+            except PlaywrightError:
+                break
+            shortcut = shortcut[separator_index + 1 :]
+        raise
+
+
 @asynccontextmanager
 async def released_on_cancel(page: Page) -> AsyncIterator[None]:
     """Playwright drops a cancelled press("Control+a") between its key events, so Control stays down for the next input."""
@@ -1321,19 +1467,58 @@ class Executor:
             pass
         return await self.page.screenshot(type="jpeg", quality=70)
 
+    @property
+    def pixel_coordinates(self) -> bool:
+        return uses_pixel_coordinates(self.model)
+
+    def line_system_prompt(self) -> str:
+        if not self.pixel_coordinates:
+            return SYSTEM_PROMPT
+        elif self.model.startswith("claude-"):
+            # Note (Jiaxin Deng): Claude places clicks far better in pixels than on a normalized grid.
+            return SYSTEM_PROMPT.replace(
+                GRID_COORDS,
+                f"X and Y are pixel coordinates in the {self.image_size[0]}x{self.image_size[1]} screenshot.",
+            )
+        else:
+            return SYSTEM_PROMPT.replace(
+                GRID_COORDS, pixel_coords_sentence(self.image_size)
+            )
+
+    def tool_line(self, action: dict, call: dict | str) -> str:
+        """Format a tool action for history in the same coordinate space the model emitted."""
+        if not self.pixel_coordinates:
+            return " ".join(str(value) for value in action.values())
+        shown = action.copy()
+        if isinstance(call, dict):
+            raw = json.loads(call["function"]["arguments"])
+            for axis in ("x", "y", "to_x", "to_y"):
+                if axis in shown and axis in raw:
+                    shown[axis] = int(float(raw[axis]))
+        else:
+            raw = parse_tool_call(call)
+            for axis in ("x", "y", "to_x", "to_y"):
+                if axis in shown and axis in raw:
+                    shown[axis] = raw[axis]
+        return " ".join(str(value) for value in shown.values())
+
     async def ask_tools_model(
         self, client: httpx.AsyncClient, task: str, outcome: str, image: str
     ):
         """Stream Qwen XML calls or assemble interleaved Chat Completions calls by index."""
         task = self.clarified_task(task)
+        prompt = tools_prompt(self.image_size, self.pixel_coordinates)
+        tools = tools_definitions(self.image_size, self.pixel_coordinates)
         if not self.messages:
             self.messages = [
-                {"role": "system", "content": TOOLS_PROMPT},
+                {"role": "system", "content": prompt},
                 {"role": "user", "content": task},
             ]
-        elif self.messages[-1]["role"] == "assistant":
-            # The outcome of the previous calls, so a failed action is visible to the model.
-            self.messages.append({"role": "tool", "content": outcome or "done"})
+        else:
+            self.messages[0]["content"] = prompt
+            if self.messages[-1]["role"] == "assistant":
+                # The outcome of the previous calls, so a failed action is visible to the model.
+                self.messages.append({"role": "tool", "content": outcome or "done"})
         self.messages[1]["content"] = task
         self.messages.append(
             {
@@ -1372,7 +1557,7 @@ class Executor:
             "temperature": 0,
             "max_tokens": 400,
             "chat_template_kwargs": {"enable_thinking": False},
-            "tools": TOOLS,
+            "tools": tools,
             "tool_choice": "auto",
             "messages": self.messages,
             "stream": True,
@@ -1419,7 +1604,7 @@ class Executor:
                 while yielded < min(len(calls), CALLS_PER_STEP):
                     call = "<function={}>{}</function>".format(*calls[yielded])
                     yielded += 1
-                    yield parse_tool_call(call), call
+                    yield self.from_pixels(parse_tool_call(call)), call
                 if yielded == CALLS_PER_STEP:
                     break
             else:
@@ -1434,7 +1619,9 @@ class Executor:
             elif "" in identifiers or len(identifiers) != len(batch):
                 raise ValueError("Missing or duplicate tool call ID")
             else:
-                actions = [call.action(EXECUTOR_PARAMETERS) for call in batch]
+                actions = [
+                    self.from_pixels(call.action(EXECUTOR_PARAMETERS)) for call in batch
+                ]
             for action, call in zip(actions, batch):
                 yield action, call.model_dump()
         elif not yielded:
@@ -1466,8 +1653,19 @@ class Executor:
         fenced = False
         try:
             if review is not None:
+                proposed = (
+                    [
+                        (
+                            round(x * self.image_size[0] / 1000),
+                            round(y * self.image_size[1] / 1000),
+                        )
+                        for x, y in review.proposal
+                    ]
+                    if self.pixel_coordinates
+                    else review.proposal
+                )
                 text += (
-                    f"\nProposed clicks {review.proposal} have NOT been executed. Reconsider them. "
+                    f"\nProposed clicks {proposed} have NOT been executed. Reconsider them. "
                     "Image 1 is the latest full screen. Images 2 and 3 show the last click location "
                     "before and after the previous step. Use only image 1 for coordinates. "
                     "Respect explicit repetitions. If the requested result is already visible, finish. "
@@ -1607,7 +1805,9 @@ class Executor:
     async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
         """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
         text = await self.step_text(task, history)
-        return self.request(line_body(self.model, data_url(shot), text))
+        return self.request(
+            line_body(self.model, data_url(shot), text, self.line_system_prompt())
+        )
 
     async def deltas(
         self,
@@ -1618,11 +1818,7 @@ class Executor:
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
         if self.model.startswith("claude-"):
             assert isinstance(image, str)
-            # Note (Jiaxin Deng): Claude places clicks far better in pixels than on a normalized grid.
-            system = SYSTEM_PROMPT.replace(
-                GRID_COORDS,
-                f"X and Y are pixel coordinates in the {self.image_size[0]}x{self.image_size[1]} screenshot.",
-            )
+            system = self.line_system_prompt()
             params = dict(
                 model=self.model,
                 max_tokens=LINE_MAX_TOKENS,
@@ -1665,7 +1861,9 @@ class Executor:
                     if started or attempt == 2:
                         raise
                     await asyncio.sleep(0.5)
-        body = self.request(line_body(self.model, image, text))
+        body = self.request(
+            line_body(self.model, image, text, self.line_system_prompt())
+        )
         if DRAFT and self.prefill:
             draft = self.prefill.take(body)
             self.used_draft = bool(draft)
@@ -1714,18 +1912,18 @@ class Executor:
             return {"action": "unreadable"}
 
     def from_pixels(self, action: dict) -> dict:
-        if self.model.startswith("claude-"):
+        if self.pixel_coordinates:
             if "x" in action:
                 action.update(
-                    x=round(action["x"] * 1000 / self.image_size[0]),
-                    y=round(action["y"] * 1000 / self.image_size[1]),
+                    x=pixel_to_grid(action["x"], self.image_size[0]),
+                    y=pixel_to_grid(action["y"], self.image_size[1]),
                 )
             else:
                 pass
             if "to_x" in action:
                 action.update(
-                    to_x=round(action["to_x"] * 1000 / self.image_size[0]),
-                    to_y=round(action["to_y"] * 1000 / self.image_size[1]),
+                    to_x=pixel_to_grid(action["to_x"], self.image_size[0]),
+                    to_y=pixel_to_grid(action["to_y"], self.image_size[1]),
                 )
             else:
                 pass
@@ -1866,10 +2064,8 @@ class Executor:
             )
         else:
             # Enter or Space presses a focused button; Enter in a text input also submits its form, through its submit button.
-            enter = (
-                "space" not in str(action.get("key", "enter")).lower()
-                and action.get("key") != " "
-            )
+            key = str(action.get("key", "enter")).lower()
+            enter = "enter" in key or "return" in key
             return await self.read_pressed(
                 f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
                 f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
@@ -2148,8 +2344,13 @@ class Executor:
                 ).as_element()
             )
             if select is None:
+                shown_x, shown_y = (
+                    (round(x), round(y))
+                    if self.pixel_coordinates
+                    else (action["x"], action["y"])
+                )
                 raise PlaywrightError(
-                    f"no dropdown at ({action['x']}, {action['y']}); use the position of the dropdown itself"
+                    f"no dropdown at ({shown_x}, {shown_y}); use the position of the dropdown itself"
                 )
             labels = await select.evaluate("e=>[...e.options].map(o=>o.label)")
             wanted = action["option"].lower()
@@ -2180,9 +2381,13 @@ class Executor:
         elif kind == "scroll":
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
-            await self.page.keyboard.press(
-                normalize_shortcut(action["key"], desktop=DESKTOP)
-            )
+            await press_shortcut(self.page, action["key"])
+        elif kind == "hold":
+            keys = [
+                HOLD_NAMES.get(key.lower()) or normalize_shortcut(key, desktop=DESKTOP)
+                for key in action["key"].split("+")
+            ]
+            await self.hold(keys, action["ms"])
         elif kind == "wait":
             await self.wait_still()
         elif kind == "open_app":
@@ -2196,6 +2401,22 @@ class Executor:
             await self.page.bring_to_front()
         else:
             raise ValueError(f"unknown action {kind}")
+
+    async def hold(self, keys: list[str], ms: int) -> None:
+        if not 0 < ms <= MAX_HOLD_MS:
+            raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
+        keyboard, down = self.page.keyboard, []
+        try:
+            for key in keys:
+                down.append(key)
+                await keyboard.down(key)
+            await asyncio.sleep(ms / 1000)
+        finally:
+            # Sent but not waited for on a stop, as a page busy in a script must not hold it up.
+            releases = asyncio.gather(
+                *(keyboard.up(key) for key in down), return_exceptions=True
+            )
+        await asyncio.shield(releases)
 
     async def wait_still(self) -> None:
         """Waits until the screen stops moving (the opponent's turn is over), between 0.5 s and 3 s."""
@@ -2234,7 +2455,7 @@ class Executor:
         """no_effect's note, naming the focused text field when the no-effect click landed on it."""
         if self.load_stopped and history:
             return STOPPED_NOTE
-        note = no_effect(sample, previous, history)
+        note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
         if (
@@ -2652,9 +2873,7 @@ class Executor:
                     async for action, call in stream:
                         model_ms = (time.perf_counter() - started) * 1000
                         line = (
-                            " ".join(str(value) for value in action.values())
-                            if STYLE == "tools"
-                            else call
+                            self.tool_line(action, call) if STYLE == "tools" else call
                         )
                         calls.append(call)
                         if step == 0 and len(calls) == 1 and self.drafted:
@@ -2808,7 +3027,8 @@ class Executor:
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
                             # again first; without this history line the model restarted the request.
                             history.append(
-                                "done   NOT CONFIRMED YET: if this screenshot shows the request finished, write done again"
+                                "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
+                                "do it now. If this screenshot shows them all done, write done again"
                             )
                             unconfirmed_done = True
                             guessed = action.get("answer") or guessed
