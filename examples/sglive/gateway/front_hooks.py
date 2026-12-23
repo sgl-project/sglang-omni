@@ -1,6 +1,6 @@
-"""Hooks for a voice front that does more than talk (FRONT_HOOKS=module:Class).
+"""Hooks for a voice front that does more than talk (--front-hooks module:Class).
 
-The gateway calls these at fixed points; the default does nothing, so without FRONT_HOOKS the gateway behaves as before.
+The gateway calls these at fixed points; the default does nothing, so without --front-hooks the gateway behaves as before.
 A front with hooks can hear and decide for the user (hears_user: the gateway then runs no ASR and no router), be told
 what the executor does, and hold the executor until it has decided. gateway/sophon.py is one.
 
@@ -11,7 +11,11 @@ task_text, pending, pending_confirm, speech, silence_s, memory and record.
 from __future__ import annotations
 
 import importlib
-import os
+
+from gateway.config import settings
+
+# "module:Class" of the hooks to load; empty for none.
+HOOKS = settings.front_hooks
 
 
 class FrontHooks:
@@ -63,10 +67,13 @@ class FrontHooks:
     async def on_confirm_request(self, action: dict) -> None:
         """The executor asks to confirm action, before the page is asked."""
 
+    async def on_stop(self, reason: str) -> None:
+        """The gateway stopped the task (reason as in the stopped event), before the page is told."""
+
 
 def load(gateway) -> FrontHooks:
-    """The hooks named by FRONT_HOOKS ("module:Class"), or the default."""
-    name = os.environ.get("FRONT_HOOKS", "").strip()
+    """The hooks named by --front-hooks ("module:Class"), or the default."""
+    name = HOOKS.strip()
     if not name:
         return FrontHooks(gateway)
     module, _, attribute = name.partition(":")

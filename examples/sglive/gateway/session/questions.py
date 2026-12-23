@@ -20,6 +20,7 @@ class Questions:
             return False
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
+        await self.hooks.on_confirm_request(action)
         if MACOS:
             # The question is answered with a click on the client's own window, which is not a takeover.
             self.tabs.page.monitor.client_process_id = self.client_process_id

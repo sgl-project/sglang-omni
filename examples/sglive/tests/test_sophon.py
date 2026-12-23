@@ -3,13 +3,13 @@
 import asyncio
 import base64
 import json
-import os
 import unittest
 from array import array
 from unittest.mock import AsyncMock, patch
 
-from gateway import server, sophon
-from gateway.executor import Tabs
+from gateway import front_hooks, server, sophon
+from gateway.executor.tabs import Tabs
+from gateway.session import front, routing
 
 
 class FakeExecutor:
@@ -26,12 +26,15 @@ class FakeExecutor:
         None  # set: the step after a confirmation waits for it
     )
 
-    def __init__(self, url, model, tabs, emit, confirm, http=None) -> None:
+    def __init__(self, url, model, tabs, emit, confirm, http=None, **options) -> None:
         self.emit, self.confirm = emit, confirm
         self.stopped, self.may_act = asyncio.Event(), asyncio.Event()
 
     async def allowed(self, *args) -> bool:
         return True
+
+    async def stop_loading(self) -> None:
+        pass
 
     async def run(self, task: str) -> None:
         await self.emit(
@@ -71,8 +74,8 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 sophon, "ANNOUNCE", "all"
             ),  # the outcome as it is; the smart mode has its own tests
-            patch.object(server, "Executor", FakeExecutor),
-            patch.dict(os.environ, {"FRONT_HOOKS": "gateway.sophon:SophonFront"}),
+            patch.object(routing, "Executor", FakeExecutor),
+            patch.object(front_hooks, "HOOKS", "gateway.sophon:SophonFront"),
         ]
         for p in self.patches:
             p.start()
@@ -84,6 +87,8 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         await self.gateway.http.aclose()
         self.gateway.tabs = Tabs([AsyncMock()])
         self.gateway.broadcast = AsyncMock()
+        # A confirmation is asked only while a page is connected.
+        self.gateway.clients.add(AsyncMock())
         self.sent: list[dict] = []
         front = AsyncMock()
         front.send.side_effect = lambda raw: self.sent.append(json.loads(raw))
@@ -310,7 +315,9 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.says(), ["好的，停下了。"]
         )  # a stopped task announces nothing more
-        self.assertNotIn("response.cancel", [e["type"] for e in self.sent])
+        # The reply that made the call ends there, so "stopped" is heard at once.
+        kinds = [e["type"] for e in self.sent]
+        self.assertLess(kinds.index("response.cancel"), kinds.index("sglang.say"))
 
     async def test_a_new_task_replaces_the_old_one(self) -> None:
         FakeExecutor.block = True
@@ -433,6 +440,167 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
             )  # a remark, not a command: the task goes on
             running.cancel()
 
+    async def test_words_after_a_call_in_a_pause_undo_its_approval(self) -> None:
+        task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
+        loud = array("h", [2000] * 2048).tobytes()
+        # "确认", then a pause too short to end the utterance, in which Sophon approves. The microphone runs at its
+        # real pace: what was said after the call is told by the clock.
+        for chunk in (loud, bytes(4096), bytes(4096)):
+            await self.gateway.on_mic(chunk)
+            await asyncio.sleep(0.128)
+        reply = await self.call("c2", "answer_confirmation", {"approve": True})
+        self.assertFalse(self.gateway.pending_confirm.done())
+        # "不，等等": the approval was for the words before it.
+        for chunk in (loud, *[bytes(4096)] * 6):
+            await self.gateway.on_mic(chunk)
+            await asyncio.sleep(0.128)
+        await asyncio.wait_for(reply, 2)
+        self.assertFalse(self.gateway.pending_confirm.done())
+        self.assertIn("没有执行", self.results()["c2"]["output"])
+        self.assertIsNone(self.results()["c2"]["say"])
+        # The executor waits for the decision on the later words.
+        self.assertFalse(self.gateway.executor.may_act.is_set())
+        refusal = await self.call("c3", "answer_confirmation", {"approve": False})
+        await asyncio.wait_for(asyncio.gather(task, refusal), 2)
+        self.assertNotIn("名字已经填好了。", self.says())
+
+    async def test_an_approval_in_the_pause_counts_when_nothing_follows(self) -> None:
+        task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        for _ in range(2):
+            await self.gateway.on_mic(bytes(4096))
+        reply = await self.call("c2", "answer_confirmation", {"approve": True})
+        self.assertFalse(self.gateway.pending_confirm.done())
+        for _ in range(4):
+            await self.gateway.on_mic(bytes(4096))
+        await asyncio.wait_for(asyncio.gather(task, reply), 2)
+        self.assertEqual(self.results()["c2"]["say"], "名字已经填好了。")
+
+    async def test_only_a_real_true_confirms(self) -> None:
+        task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
+        for value in ("false", "no", "true", 1, None):
+            reply = await self.call("c2", "answer_confirmation", {"approve": value})
+            await asyncio.wait_for(reply, 2)
+            self.assertFalse(self.gateway.pending_confirm.done())
+            self.assertEqual(self.results()["c2"]["output"], sophon.NOT_BOOLEAN)
+        refusal = await self.call("c3", "answer_confirmation", {"approve": False})
+        await asyncio.wait_for(asyncio.gather(task, refusal), 2)
+
+    async def test_a_call_that_decides_nothing_does_not_leave_the_task_paused(
+        self,
+    ) -> None:
+        FakeExecutor.block = True
+        for name, arguments in (("no_such_tool", {}), ("computer_task", {})):
+            running = await self.call(
+                "c1", "computer_task", {"instruction": "名字填 Ada Lovelace"}
+            )
+            await self.speak()
+            self.assertFalse(self.gateway.executor.may_act.is_set())
+            call = await self.call("c2", name, arguments)
+            await asyncio.wait_for(call, 2)
+            self.assertTrue(self.gateway.executor.may_act.is_set())
+            self.assertTrue(self.hooks.running())
+            stop = await self.call("c3", "stop_task", {})
+            await asyncio.wait_for(
+                asyncio.gather(running, stop, return_exceptions=True), 2
+            )
+
+    async def test_a_task_that_replaces_another_survives_the_end_of_the_utterance(
+        self,
+    ) -> None:
+        FakeExecutor.block = True
+        first = await self.call("c1", "computer_task", {"instruction": "search SGLang"})
+        # The user says the change; the silence that ends the utterance passes while the new task takes over.
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        for _ in range(3):
+            await self.gateway.on_mic(bytes(4096))
+        second = asyncio.create_task(
+            self.hooks.on_call(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "call_id": "c2",
+                    "name": "computer_task",
+                    "arguments": json.dumps({"instruction": "search vLLM"}),
+                }
+            )
+        )
+        for _ in range(4):
+            await self.gateway.on_mic(bytes(4096))
+            await asyncio.sleep(0)
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.gateway.task_text, "search vLLM")
+        self.assertIn("交给执行器", self.results()["c2"]["output"])
+        self.assertTrue(self.hooks.running())
+        stop = await self.call("c3", "stop_task", {})
+        await asyncio.wait_for(
+            asyncio.gather(first, second, stop, return_exceptions=True), 2
+        )
+
+    async def test_a_stop_drops_what_the_voice_was_saying(self) -> None:
+        FakeExecutor.block = True
+        played: list[str] = []
+        self.hooks.audio.put = played.append
+        self.hooks.audio.clear = lambda: played.append("cleared")
+        running = await self.call(
+            "c1", "computer_task", {"instruction": "名字填 Ada Lovelace"}
+        )
+        await self.hooks.on_front_event(
+            {"type": "response.created", "response": {"id": "r1"}}
+        )
+        await self.hooks.on_front_event(
+            {"type": "response.output_audio.delta", "delta": "a"}
+        )
+        stop = await self.call("c2", "stop_task", {})
+        await asyncio.wait_for(asyncio.gather(running, stop, return_exceptions=True), 2)
+        # The rest of the reply that was being spoken is not played; the next response is.
+        await self.hooks.on_front_event(
+            {"type": "response.output_audio.delta", "delta": "b"}
+        )
+        await self.hooks.on_front_event(
+            {"type": "response.created", "response": {"id": "r2"}}
+        )
+        await self.hooks.on_front_event(
+            {"type": "response.output_audio.delta", "delta": "c"}
+        )
+        self.assertEqual(played, ["a", "cleared", "c"])
+
+    async def test_a_typed_task_is_announced(self) -> None:
+        # The gateway started this task itself (typed in the page): no run_task speaks for it.
+        self.gateway.task = asyncio.create_task(asyncio.Event().wait())
+        self.addCleanup(self.gateway.task.cancel)
+        self.hooks.on_task("Fill in the form and submit it", None)
+        self.gateway.pending_confirm = asyncio.get_running_loop().create_future()
+        reply = await self.call("c1", "answer_confirmation", {"approve": True})
+        self.assertTrue(self.gateway.pending_confirm.result())
+        await self.hooks.on_executor_event(
+            {"type": "done", "answer": "The form was submitted."}
+        )
+        await asyncio.wait_for(reply, 2)
+        # The confirmation's result carries the outcome, and it is said once.
+        self.assertTrue(
+            self.results()["c1"]["output"].endswith("The form was submitted.")
+        )
+        self.assertEqual(self.says(), ["The form was submitted."])
+        self.hooks.on_task("Open the settings", None)
+        await self.hooks.on_executor_event(
+            {"type": "done", "answer": "The settings are open."}
+        )
+        self.assertEqual(self.says()[-1], "The settings are open.")
+
+    async def test_front_mode_says_a_failed_and_a_declined_task(self) -> None:
+        with patch.object(sophon, "MODE", "front"):
+            self.hooks.on_task("Submit the form", None)
+            await self.hooks.on_executor_event(
+                {"type": "declined", "action": {"action": "click"}}
+            )
+            self.assertEqual(self.says()[-1], sophon.SAY_DECLINED["en"])
+            self.hooks.on_task("Submit the form", None)
+            await self.hooks.on_executor_event(
+                {"type": "done", "status": "failed", "answer": "The page crashed."}
+            )
+            self.assertEqual(self.says()[-1], "The page crashed.")
+            self.assertIn("没有完成", self.notes()[-1])
+
 
 class FrontSessionTest(unittest.IsolatedAsyncioTestCase):
     """The gateway's front loop with the Sophon hooks, against a scripted front session."""
@@ -481,10 +649,10 @@ class FrontSessionTest(unittest.IsolatedAsyncioTestCase):
                 return None
 
         with (
-            patch.dict(os.environ, {"FRONT_HOOKS": "gateway.sophon:SophonFront"}),
+            patch.object(front_hooks, "HOOKS", "gateway.sophon:SophonFront"),
             patch.object(sophon, "MODE", "brain"),
             patch.object(sophon, "API_KEY", "k"),
-            patch.object(server.websockets, "connect", Connect),
+            patch.object(front.websockets, "connect", Connect),
         ):
             gateway = server.Gateway()
             await gateway.http.aclose()
@@ -516,10 +684,10 @@ class FrontSessionTest(unittest.IsolatedAsyncioTestCase):
             [{k: v for k, v in e.items() if k != "event_id"} for e in sent],
         )
 
-    async def test_a_stop_cancels_the_reply_only_in_front_mode(self) -> None:
-        for mode, cancels in (("front", True), ("brain", False)):
+    async def test_a_stop_cancels_the_reply_once_in_either_mode(self) -> None:
+        for mode in ("front", "brain"):
             with (
-                patch.dict(os.environ, {"FRONT_HOOKS": "gateway.sophon:SophonFront"}),
+                patch.object(front_hooks, "HOOKS", "gateway.sophon:SophonFront"),
                 patch.object(sophon, "MODE", mode),
             ):
                 gateway = server.Gateway()
@@ -531,7 +699,7 @@ class FrontSessionTest(unittest.IsolatedAsyncioTestCase):
                     json.loads(c.args[0])["type"]
                     for c in gateway.front.send.call_args_list
                 ]
-                self.assertEqual("response.cancel" in sent, cancels, mode)
+                self.assertEqual(sent.count("response.cancel"), 1, mode)
 
 
 class AudioPacerTest(unittest.IsolatedAsyncioTestCase):

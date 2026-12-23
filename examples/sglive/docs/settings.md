@@ -60,4 +60,5 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
   `--vad-trace <file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
   in an `utterances/` folder beside it, never deleted.
 
+* `--front-hooks` (`module:Class`, off by default): hooks for a front that does more than talk; see `gateway/front_hooks.py` and the Sophon section of the [README](../README.md).
 * `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in `examples/sglive`). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.
