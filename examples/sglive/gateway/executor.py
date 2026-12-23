@@ -2231,6 +2231,8 @@ class Executor:
 
     def listed_place(self, action: dict, target) -> bool | None:
         """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""
+        if not all(0 <= action[k] <= 1000 for k in ("x", "y")):
+            return None
         x, y = (action[k] / 1000 * size for k, size in zip("xy", target.size))
         under = [
             control
