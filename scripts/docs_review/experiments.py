@@ -608,6 +608,14 @@ def compare_arms(
     differences = compare_manifests(baseline_manifest, candidate_manifest)
     view = baseline_manifest.evaluation_view
     scoring = baseline_manifest.scoring_protocol
+    if view == "audit_only":
+        raise ValueError(
+            "ablation does not score the audit_only view: it would judge the audit's "
+            "findings against the technical labels; score each run with views "
+            "--audit-labels instead"
+        )
+    else:
+        pass
     check_manifest_inputs(baseline_manifest, cases, baseline_run)
     check_manifest_inputs(candidate_manifest, cases, candidate_run)
     scored = {}

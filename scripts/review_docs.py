@@ -276,7 +276,9 @@ def run_command(argv: list[str] | None) -> int:
     manifest_parser.add_argument(
         "--view",
         default="model_only",
-        choices=["legacy", "model_only", "audit_only", "e2e_technical"],
+        choices=["model_only", "legacy", "e2e_technical"],
+        help="The view the arms are compared in; audit_only is scored with views "
+        "--audit-labels, never in an ablation.",
     )
     add_scoring_argument(manifest_parser)
     manifest_parser.add_argument(

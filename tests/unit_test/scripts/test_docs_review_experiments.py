@@ -338,6 +338,17 @@ def test_the_labels_hash_follows_the_labels_not_the_inputs() -> None:
     )
 
 
+def test_ablation_refuses_the_audit_only_view(tmp_path: Path) -> None:
+    cases = [make_case("a")]
+    run = arm_run(tmp_path / "run", cases, {"a"}, {})
+    base = manifest(run, cases, "base", evaluation_view="audit_only")
+    cand = manifest(run, cases, "cand", evaluation_view="audit_only")
+
+    # The audit is judged by labels of its own rules, which an ablation does not read.
+    with pytest.raises(ValueError, match="does not score the audit_only view"):
+        compare_arms(cases, run, run, base, cand, "held_out", THRESHOLDS)
+
+
 def test_ablation_refuses_match_decisions_lines_v1_would_ignore(
     tmp_path: Path,
 ) -> None:
