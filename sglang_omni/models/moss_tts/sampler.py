@@ -409,20 +409,14 @@ class MossTTSDelayMixedGraphSampler(nn.Module):
             row_is_audio = is_audio[text_rows]
             row_steps = generation_steps[text_rows]
             row_seeds = seeds[text_rows]
-        masked_text_logits = text_logits.float().masked_fill(
-            (~row_is_audio).unsqueeze(1) & self.text_excluded_mask, _NEG_INF
+        text_mask = torch.where(
+            row_is_audio.unsqueeze(1),
+            self.text_audio_only_mask,
+            self.text_excluded_mask,
         )
-        masked_text_logits = masked_text_logits.masked_fill(
-            row_is_audio.unsqueeze(1) & self.text_audio_only_mask, _NEG_INF
-        )
-        masked_text_logits = masked_text_logits.masked_fill(
-            (row_steps == 0).unsqueeze(1) & self.text_delay_slot_mask,
-            _NEG_INF,
-        )
-        masked_text_logits = masked_text_logits.masked_fill(
-            (row_steps <= self.n_vq).unsqueeze(1) & self.text_im_end_mask,
-            _NEG_INF,
-        )
+        text_mask |= (row_steps == 0).unsqueeze(1) & self.text_delay_slot_mask
+        text_mask |= (row_steps <= self.n_vq).unsqueeze(1) & self.text_im_end_mask
+        masked_text_logits = text_logits.float().masked_fill(text_mask, _NEG_INF)
         sampled_rows = sample_default_text_tokens(
             masked_text_logits,
             seeds=row_seeds,
