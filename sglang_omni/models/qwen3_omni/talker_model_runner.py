@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import dataclass
 from queue import Queue
 from typing import TYPE_CHECKING, TypeAlias
 
@@ -46,6 +47,16 @@ TalkerInputQueue: TypeAlias = (
 )
 
 
+@dataclass(frozen=True)
+class TalkerLaunchBuffer:
+    """What a lookahead decode launch hands to its resolve."""
+
+    # Request id -> row; the same dict as unresolved_decode_rows at launch.
+    unresolved_rows: dict[str, int]
+    # The step's codec rows, copied before the next launch overwrites them.
+    codes: torch.Tensor
+
+
 class QwenTalkerModelRunner(ModelRunner["SGLangARRequestData"]):
     model: Qwen3OmniTalker
 
@@ -70,6 +81,9 @@ class QwenTalkerModelRunner(ModelRunner["SGLangARRequestData"]):
         self.codec_coalesce_frames = max(int(codec_coalesce_frames), 0)
         self.codec_coalesce_first_frames = max(int(codec_coalesce_first_frames), 0)
         self.codec_coalesce_early_frames = max(int(codec_coalesce_early_frames), 0)
+        # note (rsi): request id -> row of the launched decode step that has not
+        # resolved; its tokens are on the device but not yet in req.output_ids.
+        self.unresolved_decode_rows: dict[str, int] | None = None
 
     def execute(self, scheduler_output: SchedulerOutput) -> ModelRunnerOutput:
         return super().execute(scheduler_output)
@@ -111,7 +125,7 @@ class QwenTalkerModelRunner(ModelRunner["SGLangARRequestData"]):
         else:
             pass
 
-        self.model.prepare_decode_buffers(requests)
+        self.model.prepare_decode_buffers(requests, self.unresolved_decode_rows)
         self.write_feedback_buffers(requests)
 
     def post_prefill(
@@ -174,24 +188,116 @@ class QwenTalkerModelRunner(ModelRunner["SGLangARRequestData"]):
             requests=requests,
         )
 
-    def emit_code_chunks_and_feedback(
+    def lookahead_eligible(self, batch: ScheduleBatch) -> bool:
+        """Every decode step may launch before the previous one resolves.
+
+        The talker samples from its own device buffers: the repetition mask
+        takes the in-flight step's tokens on the device, so the base gate on
+        output history does not apply. A batch with a request within two
+        tokens of its limit decodes synchronously, so no step is in flight
+        past a finish by length.
+        """
+        if not (self.async_enabled and self.feedback_enabled):
+            return False
+        else:
+            pass
+        for req in batch.reqs:
+            max_new_tokens = req.sampling_params.max_new_tokens
+            if max_new_tokens is not None and len(req.output_ids) + 2 >= int(
+                max_new_tokens
+            ):
+                return False
+            else:
+                pass
+        return True
+
+    def post_decode_launch(
         self,
-        *,
+        result: GenerationBatchResult,
+        forward_batch: ForwardBatch | None,
+        requests: list[SchedulerRequest],
+    ) -> TalkerLaunchBuffer | None:
+        """Publish the sampled ids and queue the feedback rows the next launch
+        reads. The codec rows are copied here and sent at resolve."""
+        del forward_batch
+        if not requests:
+            return None
+        else:
+            pass
+        batch_size = len(requests)
+        result.next_token_ids = self.model.sampled_token_ids[:batch_size].clone()
+        self.stage_token_ids(result, result.next_token_ids)
+        codes_snap = self.snapshot_codes_and_queue_feedback(requests)
+        unresolved_rows = {
+            sched_req.data.req.rid: row_index
+            for row_index, sched_req in enumerate(requests)
+        }
+        self.unresolved_decode_rows = unresolved_rows
+        return TalkerLaunchBuffer(unresolved_rows=unresolved_rows, codes=codes_snap)
+
+    def post_decode_resolve(
+        self,
+        launch_buf: TalkerLaunchBuffer | None,
+        result: GenerationBatchResult,
+        forward_batch: ForwardBatch | None,
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
+        """Send the step's codec rows as post_decode does, except for requests
+        that finished on the step before: their row is past the EOS frame."""
+        del result, forward_batch
+        if launch_buf is None:
+            return
+        else:
+            pass
+        if launch_buf.unresolved_rows is self.unresolved_decode_rows:
+            self.unresolved_decode_rows = None
+        else:
+            pass
+        rows = [
+            (row_index, sched_req)
+            for row_index, sched_req in enumerate(requests)
+            if not (
+                sched_req.data.req.finished()
+                or self.req_is_retracted(sched_req.data.req)
+            )
+        ]
+        self.emit_code_chunks(launch_buf.codes, schedule_batch, rows)
+
+    def snapshot_codes_and_queue_feedback(
+        self, requests: list[SchedulerRequest]
+    ) -> torch.Tensor:
         bs = len(requests)
         # Note (wenyao): one batched clone per buffer, not one per row: the
         # snapshot must be a fresh allocation so its rows survive the next
         # in-graph write to the fixed-address _output_codes/_output_embeds.
         codes_snap = self.model.output_codes[:bs].detach().clone()
         embeds_snap = self.model.output_embeds[:bs].detach().clone()
+        for idx, sched_req in enumerate(requests):
+            sched_req.data.pending_feedback_queue.append(embeds_snap[idx])
+        return codes_snap
+
+    def emit_code_chunks_and_feedback(
+        self,
+        *,
+        schedule_batch: ScheduleBatch,
+        requests: list[SchedulerRequest],
+    ) -> None:
+        codes_snap = self.snapshot_codes_and_queue_feedback(requests)
+        self.emit_code_chunks(codes_snap, schedule_batch, list(enumerate(requests)))
+
+    def emit_code_chunks(
+        self,
+        codes_snap: torch.Tensor,
+        schedule_batch: ScheduleBatch,
+        rows: list[tuple[int, SchedulerRequest]],
+    ) -> None:
+        """Send or coalesce the codec row of each (row index, request)."""
         coalesce = self.codec_coalesce_frames
         code_messages: list[OutgoingMessage] = []
-        for idx, sched_req in enumerate(requests):
+        for idx, sched_req in rows:
             req = schedule_batch.reqs[idx]
             code_chunk = codes_snap[idx]
-            feedback_row = embeds_snap[idx]
             if coalesce > 1:
                 data = sched_req.data
                 pending = data.pending_codec_rows
@@ -229,7 +335,6 @@ class QwenTalkerModelRunner(ModelRunner["SGLangARRequestData"]):
                         metadata={"stream": self.is_streaming(sched_req.data)},
                     )
                 )
-            sched_req.data.pending_feedback_queue.append(feedback_row)
         self.put_code_messages(code_messages)
 
     def put_code_messages(self, code_messages: list[OutgoingMessage]) -> None:
