@@ -1,6 +1,7 @@
 """Desktop safety checks. These tests do not capture the screen or post events."""
 
 import asyncio
+import base64
 import io
 import json
 import subprocess
@@ -1691,8 +1692,98 @@ def test_keys_that_move_the_focus_do_not_cancel_the_typing_after_them(
     assert page.actions == ["key", "type"]
 
 
+@pytest.mark.parametrize("second", ["click #1", "click 500 500 Save"])
+def test_review_compares_control_centres(monkeypatch, desktop, second):
+    page = ButtonDesktop()
+    replies = iter(["click #1", second, "done checked"])
+    reviews = []
+
+    async def deltas(self, client, image, text):
+        reviews.append(isinstance(image, tuple))
+        yield next(replies) + "\n"
+
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("save it")) == "checked"
+    assert page.actions == ["Save"]
+    assert reviews == [False, False, True]
+
+
+@pytest.mark.parametrize(
+    "enabled,change_window", [(True, False), (False, False), (True, True)]
+)
+def test_review_after_checkbox_state_changes(
+    monkeypatch, desktop, enabled, change_window
+):
+    class Checkbox(Desktop):
+        checked = False
+
+        def foreground(self):
+            return LargeDisplay(display_id=self.window)
+
+        async def elements(self, target):
+            return [
+                {
+                    "role": "checkbox",
+                    "name": "Alerts",
+                    "state": " checked" if self.checked else " unchecked",
+                    "rect": (1240, 708, 1320, 732),
+                }
+            ]
+
+        async def screenshot(self, *, target):
+            buffer = io.BytesIO()
+            image = Image.new("RGB", target.image_size, "white")
+            if self.checked:
+                ImageDraw.Draw(image).rectangle((634, 354, 646, 366), fill="black")
+            image.save(buffer, "PNG")
+            return buffer.getvalue()
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(action["action"])
+            self.checked = not self.checked
+            if change_window:
+                self.window += 1
+
+    page = Checkbox()
+    prompts = []
+    reviews = []
+
+    async def deltas(self, client, image, text):
+        prompts.append(text)
+        if isinstance(image, tuple):
+            reviews.append(image)
+        yield "click #1\n" if len(prompts) <= 2 else "done checked"
+
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", enabled)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    asyncio.run(runner.run("enable alerts"))
+    assert "Alerts checked" in prompts[1]
+    assert "NO EFFECT" not in prompts[1]
+    if enabled and not change_window:
+        assert page.actions == ["click"]
+        assert page.checked
+        assert len(reviews) == 1
+        _, before, after = reviews[0]
+        for uri, expected in [(before, 255), (after, 0)]:
+            with Image.open(io.BytesIO(base64.b64decode(uri.split(",")[1]))) as crop:
+                center = crop.getpixel((crop.width // 2, crop.height // 2))[0]
+                assert abs(center - expected) < 10
+    else:
+        assert not reviews
+        assert page.actions == ["click", "click"]
+
+
 @pytest.mark.parametrize("total", [3, 7])
-@pytest.mark.parametrize("mode", ["counter", "renumber", "no_handle"])
+@pytest.mark.parametrize(
+    "mode", ["counter", "renumber", "no_handle", "resize", "shift"]
+)
 def test_desktop_count_follows_the_control(monkeypatch, desktop, total, mode):
     class Counter(ButtonDesktop):
         handle = object()
@@ -1702,6 +1793,10 @@ def test_desktop_count_follows_the_control(monkeypatch, desktop, total, mode):
             control["name"] = self.label
             if mode != "no_handle":
                 control["element"] = self.handle
+            if self.actions and mode in ("resize", "shift"):
+                # Symmetric growth keeps the center fixed. One-sided growth moves it.
+                left = 1220 if mode == "resize" else 1240
+                control["rect"] = (left, 708, 1340, 732)
             if mode == "renumber" and self.actions:
                 return [
                     dict(control, name="Other", rect=(0, 0, 40, 40), element=object()),
@@ -1718,6 +1813,8 @@ def test_desktop_count_follows_the_control(monkeypatch, desktop, total, mode):
 
     async def deltas(self, client, image, text):
         reviews.append(isinstance(image, tuple))
+        if page.actions and mode == "shift":
+            assert self.expected_clicks == ((504, 500, page.label),)
         number = 2 if mode == "renumber" and page.actions else 1
         yield f"click #{number}\n"
 
@@ -1736,7 +1833,10 @@ def test_desktop_count_follows_the_control(monkeypatch, desktop, total, mode):
     assert not any(reviews)
 
 
-@pytest.mark.parametrize("change", ["handle", "role", "position", "window", "replaced"])
+@pytest.mark.parametrize(
+    "change",
+    ["handle", "role", "position", "resize_without_handle", "window", "replaced"],
+)
 def test_desktop_count_drops_on_target_change(monkeypatch, desktop, change):
     class Replacement(ButtonDesktop):
         handle = object()
@@ -1748,7 +1848,8 @@ def test_desktop_count_drops_on_target_change(monkeypatch, desktop, change):
 
         async def elements(self, target):
             entry = (await super().elements(target))[0]
-            entry["element"] = self.handle
+            if change not in ("position", "resize_without_handle"):
+                entry["element"] = self.handle
             if self.actions:
                 if change == "handle":
                     entry["element"] = object()
@@ -1762,13 +1863,19 @@ def test_desktop_count_drops_on_target_change(monkeypatch, desktop, change):
                     entry["role"] = "checkbox"
                 elif change == "position":
                     entry["rect"] = (100, 100, 180, 124)
+                elif change == "resize_without_handle":
+                    entry["rect"] = (1220, 708, 1340, 732)
             return [entry]
 
     page = Replacement()
 
     async def deltas(self, client, image, text):
-        if len(page.actions) == 1 and change != "window":
-            assert not self.expected_clicks
+        if len(page.actions) == 1:
+            if change == "replaced":
+                # The original handle moved. Its replacement at the old location must not bypass review.
+                assert self.expected_clicks == ((16, 8, "Save"),)
+            else:
+                assert not self.expected_clicks
         yield "click #1\n" if len(page.actions) < 2 else "done checked"
 
     monkeypatch.setattr(executor, "SETTLE_S", 0)

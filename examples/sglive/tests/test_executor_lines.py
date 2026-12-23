@@ -158,6 +158,25 @@ def test_select_ignores_a_full_stop_unless_the_option_has_it(
     run_script(monkeypatch, [line, "done"], check, page_html)
 
 
+@pytest.mark.parametrize("second, count", [("Plant", 1), ("Other", 2)])
+def test_review_compares_snapped_clicks(monkeypatch, second, count):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+    content = """<style>button{position:absolute;top:300px;width:80px;height:40px}</style>
+    <button style="left:600px">Plant</button><button style="left:480px">Other</button>
+    <script>window.hits=[];document.onclick=e=>hits.push(e.target.textContent)</script>"""
+
+    async def check(page, runner, answer, texts):
+        assert await page.evaluate("hits") == ["Plant", "Other"][:count]
+        assert ("NOT been executed" in texts[-1]) == (count == 1)
+
+    run_script(
+        monkeypatch,
+        ["click 453 400 Plant", f"click 453 400 {second}", "done checked"],
+        check,
+        content,
+    )
+
+
 def test_click_beside_a_named_link_snaps_onto_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1625,6 +1644,29 @@ def test_click_mark_stays_until_the_next_action(
     run_script(monkeypatch, ["click 80 30 Pricing link\n", after, "done"], check)
 
 
+@pytest.mark.parametrize("repeat", [False, True])
+def test_review_counts_only_dispatched_rounds(monkeypatch, repeat):
+    """The proposed third round is held. Only the review reply can add it to the count."""
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+    pair = "click 250 500 A\nclick 750 500 B\n"
+    html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
+
+    async def check(page, runner, answer, texts):
+        clicks = 6 if repeat else 4
+        assert await page.title() == str(clicks)
+        assert len(runner.metrics) == clicks
+        assert "NOT been executed" in texts[2]
+        assert all("BATCH COUNT" not in t for t in texts[:3])
+        if repeat:
+            assert "BATCH COUNT: 3 rounds of 2 clicks" in texts[3]
+        else:
+            assert len(texts) == 3
+
+    replacement = pair if repeat else "done checked"
+    run_script(monkeypatch, [pair * 2, pair, replacement, "done checked"], check, html)
+
+
 @pytest.mark.parametrize(
     "enabled,progress",
     [(False, ""), (True, ""), (True, "Source"), (True, "Destination")],
@@ -1632,6 +1674,7 @@ def test_click_mark_stays_until_the_next_action(
 def test_repeated_click_sequence_feedback(
     monkeypatch: pytest.MonkeyPatch, enabled: bool, progress: str
 ) -> None:
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", enabled)
     # Note (EddieTzy): move a distant panel while keeping both click targets in place.
     html = """<style>body{margin:0}button{position:absolute;width:120px;height:80px;background:white;top:360px}</style>
@@ -1665,6 +1708,7 @@ def test_repeated_click_sequence_feedback(
 def test_click_sequence_resets_on_another_action(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
     batch = "click 250 500 Source\nclick 750 500 Destination\n"
 
@@ -1690,6 +1734,7 @@ def test_small_distant_change_does_not_suggest_a_stall():
 
 
 def test_counter_advances_away_from_clicks(monkeypatch):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
     html = """<output>0</output><script>
     document.onclick = () => document.querySelector("output").textContent++;
@@ -1707,6 +1752,7 @@ def test_counter_advances_away_from_clicks(monkeypatch):
 
 
 def test_batched_rounds_and_new_request(monkeypatch):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
     pair = "click 250 500 A\nclick 750 500 B\n"
     html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
@@ -1733,6 +1779,7 @@ def test_batched_rounds_and_new_request(monkeypatch):
     ["click 750 500 B\nclick 250 500 A", "click 250 500 A\nclick 750 600 C"],
 )
 def test_order_or_position_change_breaks_streak(monkeypatch, different):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
     pair = "click 250 500 A\nclick 750 500 B\n"
 
@@ -1746,6 +1793,7 @@ def test_order_or_position_change_breaks_streak(monkeypatch, different):
 
 
 def test_count_reports_executed_rounds_without_truncating_reply(monkeypatch):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
     pair = "click 250 500 A\nclick 750 500 B\n"
     html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
@@ -1761,6 +1809,7 @@ def test_count_reports_executed_rounds_without_truncating_reply(monkeypatch):
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_blink_preserves_no_effect(monkeypatch, enabled):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", enabled)
     batch = "click 250 500 A\nclick 750 500 B\n"
     html = """<div style="width:12px;height:12px"></div><script>
@@ -1780,6 +1829,7 @@ def test_blink_preserves_no_effect(monkeypatch, enabled):
 
 @pytest.mark.parametrize("switch_window", [False, True])
 def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
     monkeypatch.setattr(executor, "DESKTOP", True)
     monkeypatch.setattr(executor, "MACOS", True)
