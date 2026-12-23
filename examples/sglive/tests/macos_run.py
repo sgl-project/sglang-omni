@@ -1,4 +1,4 @@
-"""Opt-in smoke test on a disposable macOS window. Run with DESKTOP=1 python -m tests.macos_run."""
+"""Opt-in smoke test on a disposable macOS window. Run with python -m tests.macos_run."""
 
 from __future__ import annotations
 
@@ -10,10 +10,13 @@ import time
 
 import AppKit
 import Quartz as Q
-from gateway import accessibility as ax
-from gateway.executor import MACOS, STYLE, Executor, Tabs
-from gateway.macos import DesktopPage, InputMonitor, front_app
+from gateway import config
 from PIL import Image
+
+config.settings = config.Settings(desktop=True)
+from gateway import accessibility as ax  # noqa: E402
+from gateway.executor import MACOS, Executor, Tabs  # noqa: E402
+from gateway.macos import DesktopPage, InputMonitor, front_app  # noqa: E402
 
 TITLE = "SGLive local desktop test"
 
@@ -154,8 +157,8 @@ async def run() -> None:
 
 
 if __name__ == "__main__":
-    if not MACOS or STYLE != "line":
-        raise SystemExit("Run with DESKTOP=1 and EXECUTOR_STYLE=line on macOS")
+    if not MACOS:
+        raise SystemExit("Run on macOS")
     if "--fixture" in sys.argv:
         fixture()
     else:
