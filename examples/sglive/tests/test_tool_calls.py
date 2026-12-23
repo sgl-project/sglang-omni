@@ -257,6 +257,33 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_action_of_a_model_that_thinks_first(self) -> None:
+        """The server ends a reply at the request's stop strings, and this model thinks although it was asked not to."""
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            text = "The button is on the right.\n</think>\n\nclick 500 300 Next\n"
+            for stop in json.loads(request.content).get("stop") or []:
+                text = text.partition(stop)[0]
+            pieces = [text[i : i + 7] for i in range(0, len(text), 7)]
+            events = [event({"content": piece}) for piece in pieces]
+            return httpx.Response(200, text="".join(events) + event({}, "stop"))
+
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([AsyncMock()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        transport = httpx.MockTransport(respond)
+        with patch.object(agent, "step_text", AsyncMock(return_value="")):
+            async with httpx.AsyncClient(transport=transport) as client:
+                actions = [
+                    action["action"]
+                    async for action, _ in agent.ask_model(client, "test", [], "", b"")
+                ]
+        self.assertEqual(actions, ["click"])
+
     async def test_reasoning_effort(self) -> None:
         """A reasoning effort replaces the thinking switch and widens max_tokens, with none for long typed text."""
         bodies = []
@@ -288,9 +315,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     item
                     async for item in agent.ask_tools_model(client, "test", "", "image")
                 ]
-        # The line style ends a reply at a leaked </think>, but the action of a model that thinks comes after that tag.
-        stops = [body.pop("stop", None) for body in bodies]
-        self.assertEqual(stops, [["</think>"]] + [None] * 5)
+        # A stop string would end the reply of a model that thinks before it writes its action.
+        self.assertFalse(any("stop" in body for body in bodies))
         plain = bodies[:2]
         efforts = ("low", "low", "none", "none")
         for before, after, effort in zip(plain * 2, bodies[2:], efforts):
