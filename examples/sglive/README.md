@@ -94,6 +94,23 @@ utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3
 
 To compare executors on a task with one right answer at every step, start the gateway with `--cdp-port 9222` and run `CDP_PORT=9222 python tests/minesweeper_run.py ws://127.0.0.1:8900/ws 0 solo`. Close the web client first: the session memory is cleared only when no client is connected, so with it open the next game's model reads the clicks of the last one. The script plays one of three fixed Minesweeper boards (`0` easy, `1` medium, `2` hard), either alone (`solo`) or one requested cell at a time (`guided`, which leaves out the reasoning), and prints the first wrong click and whether the model chose the wrong cell or missed the one it named, the distance from the cell's centre, the time of each step and `RESULT PASS` or `FAIL`.
 
+### Concurrent browser sessions
+
+Run the same typed click task on independent offline Chromium pages sharing one OpenAI-compatible router and vision endpoint. Start the model server first. From this folder, run
+
+```bash
+python tests/shared_run.py --base-url http://127.0.0.1:28903/v1 --model Qwen/Qwen3.8-27B \
+  --sessions 1 2 4 8 16 --modes off speculate draft --rounds 3 --collect-loads
+```
+
+Each wave starts after all pages are ready. `off` disables speculation, `speculate` runs the first vision step alongside routing, `draft` enables prefill and drafting during the wait after a click, and `both` combines them. The mode order rotates between rounds. Add `--late-change` to change the page 260 ms after the click, when an early screenshot may already have been taken. Drafting checks the server's `/loads` endpoint when available.
+
+Each JSON line reports a wave and its individual sessions. Success requires a completed task and exactly one click on the requested button. Times in milliseconds cover routing, submission to the first gateway action event, and submission to task termination. Missing events are excluded from that metric's sample count. Total time includes failures and timeouts. The script counts attempted model POSTs, prefills sent and events using a draft. This measures typed requests without speech, preview streaming or WebSocket transport.
+
+Use `--collect-loads` on SGLang to poll `/v1/loads` with one sampler per wave, waiting 200 ms between polls. The `load` field reports successful samples, errors and the peak running and waiting request counts summed over workers per sample. Peaks can miss short bursts. Unsupported endpoints give null peaks instead of zero. Polls do not count as model POSTs.
+
+For an independent ABBA comparison, start a fresh dedicated model server on the same GPUs for each of four runs. Use identical model, priority, cache and concurrency settings. After each startup, run the same unmeasured warm-up with `--sessions 1 --modes off`. Then run the command above with `--rounds 1` and a single mode in turn, `off`, `speculate`, `speculate`, `off`. Repeat separately with `draft` in place of `speculate`. Keep the session order fixed and record startup and memory separately. Rotating modes with `--rounds` alone keeps the server warm and does not restart it.
+
 ## Desktop setup
 
 Use the gateway dependencies above. Install the additional packages for the machine you want to control. Desktop mode does not need a Chromium download.
@@ -146,7 +163,7 @@ To run checks without model services, install `pytest` and run `python -m pytest
 * **Warm-up** (`gateway/warmup.py`): when the gateway starts, it sends the model servers a few small requests, with blank screenshots and silence, so that yours does not meet a cold server. It runs once, so start the servers first, and it ends for good when you speak or type. Only servers at `localhost` or a loopback or private IP address are warmed, because a hosted endpoint may charge for each request. A chat server whose `/v1/loads` shows other requests within 0.2 s is skipped.
 * **Session memory** (`gateway/memory.py`): what was said and done in the session so far. The newest 16 events stay word for word, and the router reads only those, as before. The executor reads all of it: an older request folds to its instruction, in full, and one line for its outcome, and consecutive dictation folds to one line. Over the size limit of 2000 characters the memory gives up interrupted requests first, then dictation, then the detail of outcomes (a finished request keeps a `you: done` line), and the oldest instructions last. No model is called for this. The memory is cleared when the last client disconnects.
 * **Status bar** (`gateway/bar.py`): in desktop mode the page with the captions is behind the application being operated, so a small process of its own draws them above every window. The gateway sends it the events it sends the client. A browser started with `--headed` gets the same bar.
-* **Emergency stop**: the STOP button, Esc, a physical key or click on the desktop, or saying "停" / "等等" / "stop".
+* **Emergency stop**: the STOP button, Esc, a physical key, click or scroll on the desktop, or saying "停" / "等等" / "stop".
 * **Confirmation** pauses actions recognized as send, post, submit, order, transfer, delete or pay. Only a plain yes ("确认", "好的", "yes", "OK") approves; any
   other reply declines and is not taken as a new request. The browser mode also accepts a button click.
 * **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that

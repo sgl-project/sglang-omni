@@ -1,4 +1,4 @@
-"""Unit tests for the router check script (tests/route_run.py)."""
+"""Check how the router and dictation scripts send requests and score replies without a live model."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ for path in (TESTS_DIR.parent, TESTS_DIR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+import dictation_route_run
 import route_run
 from gateway import router
 
@@ -52,6 +53,60 @@ def test_case_sets_are_split_have_english_cases_and_bypass_instant() -> None:
     )
     with pytest.raises(AssertionError, match="hits router.instant"):
         route_run.validate_no_instant_cases({"windows": [instant_case]})
+
+
+def test_dictation_check_sends_every_case_to_the_router(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Instant commands used to count as correct without ever reaching the model."""
+    monkeypatch.delenv("EXECUTOR_BASE_URL", raising=False)
+    monkeypatch.delenv("EXECUTOR_MODEL", raising=False)
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        call = {"function": {"name": "ignore"}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+
+    assert asyncio.run(dictation_route_run.main()) == 1
+    assert len(requests) == len(dictation_route_run.CASES)
+    assert str(requests[0].url) == f"{route_run.DEFAULT_EXECUTOR_URL}/chat/completions"
+    assert json.loads(requests[0].content)["model"] == route_run.DEFAULT_EXECUTOR_MODEL
+
+
+def test_dictation_check_uses_windows_tools_at_the_configured_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Notepad check sent browser tools to a fixed server and rejected open_app."""
+    monkeypatch.setenv("EXECUTOR_BASE_URL", "https://router.example/v1/")
+    monkeypatch.setenv("EXECUTOR_MODEL", "dictation-router")
+    monkeypatch.setenv("EXECUTOR_REASONING", "none")
+    monkeypatch.setenv("VOCABULARY", "Test vocabulary")
+    case = (dictation_route_run.TYPING, "切换到 Chrome", "open_app")
+    monkeypatch.setattr(dictation_route_run, "CASES", [case])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert str(request.url) == "https://router.example/v1/chat/completions"
+        assert payload["model"] == "dictation-router"
+        assert payload["reasoning_effort"] == "none"
+        prompt = payload["messages"][0]["content"]
+        assert "Windows computer" in prompt and "Test vocabulary" in prompt
+        tools = {tool["function"]["name"] for tool in payload["tools"]}
+        assert "open_app" in tools and "switch_tab" not in tools
+        call = {"function": {"name": "open_app", "arguments": {"name": "chrome"}}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    assert asyncio.run(dictation_route_run.main()) == 0
 
 
 def test_matches_expected_checks_action_and_key_arguments() -> None:

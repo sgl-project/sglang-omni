@@ -22,10 +22,15 @@ func (a *app) taskSessionChips(panel bool) []sessionChipViewState {
 			chips[i].Current, chips[i].Renaming = false, false
 		}
 	}
-	add := func(id, title, tone string) {
+	add := func(id, title, tone string, custom bool) {
 		// Negative scroll markers never enter the persisted session list.
 		chip := sessionChipViewState{ID: -len(chips), Task: true, TaskID: id, Tone: tone, Current: panel && a.panel.current == id}
-		chip.Title = cutTitle(oneLine(plainText(title)), sessionShortMax)
+		if panel && custom {
+			// The panel already ellipsizes to the available width.
+			chip.Title = title
+		} else {
+			chip.Title = cutTitle(oneLine(plainText(title)), sessionShortMax)
+		}
 		if chip.Title != title {
 			chip.Full = title
 		}
@@ -33,10 +38,10 @@ func (a *app) taskSessionChips(panel bool) []sessionChipViewState {
 	}
 	for _, item := range a.panelTasks() {
 		_, tone := taskStatus(i18n.CurrentTranslator(), item.snap)
-		add(item.id, item.title(), tone)
+		add(item.id, item.title(), tone, item.name != "")
 	}
 	if a.panel.draft && a.tasks.to == "" {
-		add("", i18n.T("New task"), "")
+		add("", i18n.T("New task"), "", false)
 	}
 	return chips
 }
@@ -109,4 +114,70 @@ func (a *app) panelShowTask(id string) {
 	p.current, p.draft, p.question = id, draft, 0
 	a.tasksUI.focusDraft = draft
 	a.overlaySync()
+}
+
+// Closing a tab only removes its panel entry. The Tasks page owns history.
+func (a *app) closeTaskTab(id string) {
+	a.post(func() {
+		p := &a.panel
+		if !p.open || a.tasks.sending || a.sess.State.Live() || a.taskVoiceOnCard() {
+			return
+		}
+		if id == "" {
+			if p.current == "" && p.draft {
+				a.panelFold()
+			}
+			return
+		}
+		i := slices.Index(p.ids, id)
+		item := a.task(id)
+		if i < 0 || item == nil || !item.atRest() {
+			return
+		}
+		if p.current == id {
+			if len(p.ids) > 1 {
+				next := i + 1
+				if next == len(p.ids) {
+					next = i - 1
+				}
+				a.panelShowTask(p.ids[next])
+				if p.current == id {
+					return
+				}
+			} else {
+				if !a.parkTaskDraft() {
+					return
+				}
+				a.showTaskDraft(waitingTaskDraft{})
+				a.tasks.to = ""
+				p.keyed, p.hover = false, false
+			}
+		}
+		a.panelDrop(id)
+	})
+}
+
+// A single capsule represents all panel tabs. Leave history and parked
+// follow-ups intact, and never hide work that needs a response or a Stop button.
+func (a *app) dismissTaskCapsule() {
+	ids := slices.Clone(a.panel.ids)
+	a.post(func() {
+		p := &a.panel
+		if p.open || !slices.Equal(p.ids, ids) || a.tasks.sending || a.sess.State.Live() || a.taskVoiceOnCard() {
+			return
+		}
+		for _, item := range a.panelTasks() {
+			if !item.atRest() {
+				return
+			}
+		}
+		if !a.parkTaskDraft() {
+			return
+		}
+		a.showTaskDraft(waitingTaskDraft{})
+		a.tasks.to = ""
+		p.ids, p.current = nil, ""
+		p.keyed, p.hover, p.selected, p.fromList = false, false, false, false
+		a.overlaySync()
+	})
 }
