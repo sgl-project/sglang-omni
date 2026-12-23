@@ -916,6 +916,8 @@
 "Kept your wording: the cleanup failed." = "元の表現のまま保持：整形に失敗したため。";
 "Kept your wording: the cleanup took too long." = "元の表現のまま保持：整形がタイムアウトしたため。";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "音声認識モデルを準備するための空き容量が不足しています。空き容量を確保してから、もう一度お試しください。";
+"Not enough free storage to prepare %@. Free up %@ more, then try again." = "%@を準備するための空き容量が不足しています。あと%@空けてから、もう一度お試しください。";
+"Preparing the model again" = "モデルを再準備中";
 "The model list (manifest.json) is damaged. Copy it again together with the models." = "モデルリスト（manifest.json）が破損しています。モデルと一緒にもう一度コピーしてください。";
 "The download server answered with error %d. Try again later." = "ダウンロードサーバーからエラー %d が返されました。しばらくしてからもう一度お試しください。";
 "Part of the download kept arriving damaged. Try again." = "ダウンロード中にデータの一部が繰り返し破損しました。もう一度お試しください。";

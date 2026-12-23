@@ -123,6 +123,8 @@ public enum SessionProblem: Codable, Equatable, Sendable {
     case other(String)
     /// The local models cannot load, and what to do about it (the raw reason is in the trace).
     case localModels(PackageProblem)
+    /// A local model could not be prepared: its name and the storage (bytes) it lacks.
+    case noStorage(String, Int64)
     /// H4: a warning beside a local result: why it is not the full clean-up.
     case cleanupSkipped(CleanupSkip)
 }
@@ -2712,13 +2714,17 @@ public final class VoiceSession: ObservableObject {
         case SpeechError.unavailable(let locale): return .speech(locale)
         case let e as CoreError where e.code == CoreError.config: return .speechConfig(e.message)
         case let e as CoreError: return .speech(e.message)
-        case LocalEngineError.unavailable(let why): return .localModels(PackageProblem(why))
+        case LocalEngineError.unavailable(let why): return problem(local: why)
         default: return .speech(error.localizedDescription)
         }
     }
 
+    private nonisolated static func problem(local why: String) -> SessionProblem {
+        PackageProblem.shortage(why).map { .noStorage($0.model, $0.bytes) } ?? .localModels(PackageProblem(why))
+    }
+
     nonisolated static func problem(core error: Error) -> SessionProblem {
-        if case LocalEngineError.unavailable(let why) = error { return .localModels(PackageProblem(why)) }
+        if case LocalEngineError.unavailable(let why) = error { return problem(local: why) }
         guard let e = error as? CoreError else {
             return .other(error.localizedDescription)
         }

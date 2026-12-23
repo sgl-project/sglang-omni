@@ -1256,7 +1256,9 @@ struct NegatedChangeTests {
     func a4BThatRanOutOfStorageWaitsForSpace() async throws {
         let staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
         let fm = FileManager.default, broken = scratchDirectory()
-        defer { try? fm.removeItem(at: broken); LocalEngines.freeStorage = { nil } }
+        let storage = (LocalEngines.freeStorage, LocalEngines.purgeableStorage)
+        defer { try? fm.removeItem(at: broken); (LocalEngines.freeStorage, LocalEngines.purgeableStorage) = storage }
+        LocalEngines.purgeableStorage = { nil }
         try fm.createDirectory(at: broken, withIntermediateDirectories: true)
         for p in [LocalInstall.asr, LocalInstall.cleanFolder] {
             try fm.createSymbolicLink(at: broken.appendingPathComponent(p), withDestinationURL: staged.appendingPathComponent(p).resolvingSymlinksInPath())

@@ -94,6 +94,7 @@ extension SessionProblem {
         case .noSource: return L("Type or paste the text first.")
         case .other(let detail): return detail
         case .localModels(let p): return p.message
+        case .noStorage(let model, let bytes): return PackageProblem.message(model, lacks: bytes)
         case .cleanupSkipped(let s): return s.message
         }
     }
@@ -136,6 +137,11 @@ extension PackageProblem {
         case .loadFailed: L("The models could not be loaded. Try again; if it keeps failing, copy the models again.")
         case .noSpace: L("Not enough free storage to prepare the speech model. Free up space, then try again.")
         }
+    }
+
+    static func message(_ why: String) -> String { shortage(why).map { message($0.model, lacks: $0.bytes) } ?? PackageProblem(why).message }
+    static func message(_ model: String, lacks bytes: Int64) -> String {
+        L("Not enough free storage to prepare %@. Free up %@ more, then try again.", model, LocalSetup.bytes(bytes))
     }
 
     /// A model's row on the settings page.
@@ -220,6 +226,7 @@ public enum VoxtErrorDisplay {
     }
 
     public static func message(for raw: String) -> String {
+        if PackageProblem.shortage(raw) != nil { return PackageProblem.message(raw) }
         let lower = raw.lowercased()
         if lower.contains("llm.sign_in")
             || lower.contains("sign-in expired")

@@ -610,7 +610,7 @@ public actor Qwen3ASRANERuntime {
 
     private func ensureLoaded(store: Qwen3ASRANEModelStore) async throws -> LoadedResources {
         try await loader.load {
-            try await Self.loadResources(store: store)
+            try await ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { try await Self.loadResources(store: store) }
         }
     }
 

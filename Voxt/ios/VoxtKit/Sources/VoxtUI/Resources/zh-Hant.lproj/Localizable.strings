@@ -916,6 +916,8 @@
 "Kept your wording: the cleanup failed." = "已保留原話：整理失敗。";
 "Kept your wording: the cleanup took too long." = "已保留原話：整理逾時。";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "可用儲存空間不足，無法準備語音辨識模型。請釋出空間後重試。";
+"Not enough free storage to prepare %@. Free up %@ more, then try again." = "儲存空間不足，無法準備 %@。請再釋出 %@，然後重試。";
+"Preparing the model again" = "正在重新準備模型";
 "The model list (manifest.json) is damaged. Copy it again together with the models." = "模型清單（manifest.json）已損毀。請將模型清單和模型一起重新拷貝。";
 "The download server answered with error %d. Try again later." = "下載伺服器回傳錯誤 %d，請稍後重試。";
 "Part of the download kept arriving damaged. Try again." = "下載的部分內容多次損毀，請重試。";

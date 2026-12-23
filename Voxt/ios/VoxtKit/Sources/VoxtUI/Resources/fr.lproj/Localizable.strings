@@ -916,6 +916,8 @@
 "Kept your wording: the cleanup failed." = "Texte d’origine conservé : la correction a échoué.";
 "Kept your wording: the cleanup took too long." = "Texte d’origine conservé : la correction a pris trop de temps.";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "L’espace disponible est insuffisant pour préparer le modèle vocal. Libérez de l’espace, puis réessayez.";
+"Not enough free storage to prepare %@. Free up %@ more, then try again." = "L’espace disponible est insuffisant pour préparer %@. Libérez encore %@, puis réessayez.";
+"Preparing the model again" = "Nouvelle préparation du modèle";
 "The model list (manifest.json) is damaged. Copy it again together with the models." = "La liste des modèles (manifest.json) est endommagée. Copiez-la à nouveau avec les modèles.";
 "The download server answered with error %d. Try again later." = "Le serveur de téléchargement a renvoyé l’erreur %d. Réessayez plus tard.";
 "Part of the download kept arriving damaged. Try again." = "Une partie des données téléchargées est arrivée endommagée à plusieurs reprises. Réessayez.";

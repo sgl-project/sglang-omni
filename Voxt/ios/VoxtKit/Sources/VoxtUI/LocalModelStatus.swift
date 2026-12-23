@@ -96,6 +96,7 @@ enum LocalModelStatus {
     /// What a take waits for, in words: recognition loading, or the cleanup coming back. "" when neither.
     static func waiting(_ readiness: LocalReadiness, _ speech: AppSettings.Speech) -> String {
         guard speech.engine == .local else { return "" }
+        if readiness.preparingAgain { return L("Preparing the model again") }
         if readiness.asr == .loading { return L("Preparing recognition") }
         return speech.localCleanup && readiness.restoringCleanup ? L("Restoring the cleanup") : ""
     }
@@ -104,7 +105,9 @@ enum LocalModelStatus {
     /// nothing is under way and the models' rows say why.
     static func stage(_ readiness: LocalReadiness) -> Stage? {
         // taking turns, the recognition is out while the 4B loads: the step is still the 4B's
-        if let share = readiness.cleanupLoaded { return Stage(step: 3, text: L("Preparing the cleanup"), fraction: share) }
+        let again = readiness.preparingAgain ? L("Preparing the model again") : nil
+        if let share = readiness.cleanupLoaded { return Stage(step: 3, text: again ?? L("Preparing the cleanup"), fraction: share) }
+        if let again { return Stage(step: readiness.asr == .loading ? 2 : 3, text: again) }
         switch readiness.asr {
         case .installing(let fraction): return Stage(step: 1, text: L("Checking the model files"), fraction: fraction)
         case .loading: return Stage(step: 2, text: L("Preparing recognition"))
@@ -164,7 +167,7 @@ enum LocalModelStatus {
         for model in [readiness.asr, readiness.cleanup] {
             switch model {
             case .notInstalled: return PackageProblem.missing.message
-            case .damaged(let why), .failed(let why, _): return PackageProblem(why).message
+            case .damaged(let why), .failed(let why, _): return PackageProblem.message(why)
             case .unsupported(let why): return why
             case .released(.memory): return L("The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now.")
             default: continue

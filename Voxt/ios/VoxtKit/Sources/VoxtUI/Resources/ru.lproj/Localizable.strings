@@ -916,6 +916,8 @@
 "Kept your wording: the cleanup failed." = "Оставлен исходный текст: ошибка обработки.";
 "Kept your wording: the cleanup took too long." = "Оставлен исходный текст: обработка заняла слишком много времени.";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "Недостаточно свободного места для подготовки речевой модели. Освободите место и повторите попытку.";
+"Not enough free storage to prepare %@. Free up %@ more, then try again." = "Недостаточно свободного места для подготовки %@. Освободите ещё %@ и повторите попытку.";
+"Preparing the model again" = "Повторная подготовка модели";
 "The model list (manifest.json) is damaged. Copy it again together with the models." = "Список моделей (manifest.json) повреждён. Скопируйте его ещё раз вместе с моделями.";
 "The download server answered with error %d. Try again later." = "Сервер загрузки вернул ошибку %d. Повторите попытку позже.";
 "Part of the download kept arriving damaged. Try again." = "Часть данных несколько раз загрузилась повреждённой. Повторите попытку.";

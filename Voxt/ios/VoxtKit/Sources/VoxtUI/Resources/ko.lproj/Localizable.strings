@@ -916,6 +916,8 @@
 "Kept your wording: the cleanup failed." = "원래 표현을 유지했습니다: 다듬기에 실패했습니다.";
 "Kept your wording: the cleanup took too long." = "원래 표현을 유지했습니다: 다듬기에 시간이 너무 오래 걸렸습니다.";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "여유 저장 공간이 부족해 음성 인식 모델을 준비할 수 없습니다. 공간을 확보한 후 다시 시도하세요.";
+"Not enough free storage to prepare %@. Free up %@ more, then try again." = "저장 공간이 부족해 %@을(를) 준비할 수 없습니다. %@를 더 확보한 후 다시 시도하세요.";
+"Preparing the model again" = "모델을 다시 준비하는 중";
 "The model list (manifest.json) is damaged. Copy it again together with the models." = "모델 목록(manifest.json)이 손상되었습니다. 모델과 함께 다시 복사하세요.";
 "The download server answered with error %d. Try again later." = "다운로드 서버가 오류(%d)를 반환했습니다. 나중에 다시 시도하세요.";
 "Part of the download kept arriving damaged. Try again." = "다운로드 과정에서 일부 데이터가 반복해서 손상되었습니다. 다시 시도하세요.";
