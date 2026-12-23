@@ -182,16 +182,19 @@ extension LocalEnginesTests {
         let phone = Phone(free: 30000, withPurgeable: 30000)
         defer { phone.end() }
         ModelLoad.again = 0.05
-        let calls = StagedModels.OutsideCalls()
+        let calls = StagedModels.OutsideCalls(), compiled = AsyncStream<Void>.makeStream()
         let outside = OutsideRecognition(engine: calls, load: {
-            try await ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { try await Task.sleep(for: .milliseconds(400)) }
+            // the first load is quick; the one after it lasts until the test ends it
+            try await ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { if calls.all.contains("load") { for await _ in compiled.stream { break } } }
             calls.add("load")
         }, unload: { calls.add("unload") })
         let models = try LocalModels(outside: outside, vocab: "/nowhere", takesTurns: true)
         Thread.detachNewThread { _ = try? models.prepare(URL(fileURLWithPath: "/nowhere")) { false } }  // it fails, and the recognition comes back
         await waitUntil { LocalEngines.readiness.preparingAgain }
         #expect(LocalEngines.readiness.preparingAgain && calls.all == ["load", "unload"])
-        let text = try await OutsideSpeechEngine(models: models, outside: outside).transcribe(SpeechInput(recording: Recording(samples: [0]), language: nil, terms: []))
+        async let heard = OutsideSpeechEngine(models: models, outside: outside).transcribe(SpeechInput(recording: Recording(samples: [0]), language: nil, terms: []))
+        compiled.continuation.yield()
+        let text = try await heard
         #expect(text == "one two" && calls.all == ["load", "unload", "load", "transcribe"])
     }
     #endif
