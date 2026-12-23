@@ -254,6 +254,7 @@ def test_only_the_gateway_page_may_connect(
         gateway = Gateway()
         monkeypatch.setattr(server, "gateway", gateway)
         monkeypatch.setattr(server, "DESKTOP", False)
+        monkeypatch.setattr(server, "MACOS", False)
         monkeypatch.setattr(server, "FRONT_WS", "")
         socket.accept, socket.close = AsyncMock(), AsyncMock()
         socket.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
