@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from typing import Literal, TypedDict
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
+
+TAB_INDEX = TypeAdapter(int)
 
 
 class Parameters(TypedDict):
@@ -35,6 +37,21 @@ def tool_parameters(tools: list[ToolDefinition]) -> dict[str, dict[str, str]]:
         }
         for function in functions
     }
+
+
+def parse_tool_integer(
+    function_name: str, parameter_name: str, value: str | int | float
+) -> int:
+    """Only pixel values may have a fractional part."""
+    try:
+        if parameter_name == "index":
+            return TAB_INDEX.validate_python(value)
+        else:
+            return int(float(value))
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(
+            f"Invalid integer for {function_name}.{parameter_name}"
+        ) from exc
 
 
 def tool_action(name: str, arguments: dict[str, str | int]) -> dict[str, str | int]:
@@ -77,10 +94,7 @@ class ToolCall(BaseModel):
         else:
             for key, value in arguments.items():
                 if fields[key] == "integer" and type(value) in (int, float, str):
-                    try:
-                        arguments[key] = int(float(value))
-                    except (ValueError, OverflowError) as exc:
-                        raise ValueError(f"Invalid integer for {name}.{key}") from exc
+                    arguments[key] = parse_tool_integer(name, key, value)
                 elif fields[key] == "string" and isinstance(value, str):
                     continue
                 else:
