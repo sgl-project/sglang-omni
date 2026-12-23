@@ -1,34 +1,42 @@
 import Foundation
 
-/// A local model as the user chose it: its name in messages, and the storage its compile needs.
+/// A local model as the user chose it: its name in messages, and the storage its compile takes.
 public protocol LocalModelChoice: Sendable {
     var rawValue: String { get }
     var name: String { get }
-    var compileSpace: Int64 { get }
+    /// The most its first load took from the free storage of an iPhone, measured each second.
+    var compilePeak: Int64 { get }
+}
+extension LocalModelChoice {
+    /// What must be free before its compile starts: `ModelLoad.spaceLeft` stays free at its peak.
+    public var compileSpace: Int64 { compilePeak + ModelLoad.spaceLeft }
 }
 extension LocalCleanupChoice: LocalModelChoice {
-    /// What compiling it took on an iPhone, with room to spare: 3.3 GB for the 4B, 2.7 GB of it kept; 0.4 GB for the 0.8B.
-    public var compileSpace: Int64 { self == .qwen3_4B ? 3584 << 20 : 1 << 30 }
+    public var compilePeak: Int64 { self == .qwen3_4B ? 3400 << 20 : 800 << 20 }
 }
 extension LocalRecognitionChoice: LocalModelChoice {
-    public var compileSpace: Int64 { 2 << 30 }  // up to 1.8 GB on an iPhone
+    public var compilePeak: Int64 { self == .qwen3_17B ? 3900 << 20 : 3200 << 20 }
 }
 
 /// One load of a local model. iOS compiles the model at its first load after an install or a system update, and again
 /// when it threw the result away. The compiler writes into the storage that is free at that moment, and iOS deletes
 /// purgeable files only in reaction (5 to 15 s later on a full iPhone), so a compile can fail for want of space that is
 /// there a moment later.
-/// So a first compile that cannot fit even with everything purgeable deleted does not start; any other load that runs
-/// out of storage waits for iOS to make room and runs once more.
+/// So a first compile that cannot fit even with everything purgeable deleted does not start; one that fits only then
+/// makes iOS delete first. A load that runs out of storage all the same waits for room and runs once more.
 public final class ModelLoad: @unchecked Sendable {
     /// Runs `work`, the load of `choice`. Running out of storage throws a LocalEngineError that names the model and what
     /// is missing (`PackageProblem.shortage`); any other error passes through.
     public static func run<T>(_ choice: some LocalModelChoice, _ work: () throws -> T) throws -> T {
         let load = try ModelLoad(choice)
         do {
+            while !load.compiledBefore, load.waitsForRoom() { Thread.sleep(forTimeInterval: pause) }
+            load.release()
             do { return load.ready(try work()) } catch where load.ranOut(error) {
+                load.pausesLeft = pauses
                 while load.waitsForRoom() { Thread.sleep(forTimeInterval: pause) }
                 guard load.hasRoom else { throw error }
+                load.release()
                 load.retried = true
                 return load.ready(try work())
             }
@@ -38,16 +46,29 @@ public final class ModelLoad: @unchecked Sendable {
     public static func run<T>(_ choice: some LocalModelChoice, isolation: isolated (any Actor)? = #isolation, _ work: () async throws -> T) async throws -> T {
         let load = try ModelLoad(choice)
         do {
+            while !load.compiledBefore, load.waitsForRoom() { try await Task.sleep(for: .seconds(pause)) }
+            load.release()
             do { return load.ready(try await work()) } catch where load.ranOut(error) {
+                load.pausesLeft = pauses
                 while load.waitsForRoom() { try await Task.sleep(for: .seconds(pause)) }
                 guard load.hasRoom else { throw error }
+                load.release()
                 load.retried = true
                 return load.ready(try await work())
             }
         } catch { throw load.failed(error) }
     }
 
+    /// What a compile leaves free for iOS and the other apps.
+    public static let spaceLeft: Int64 = 2 << 30
+    private static let pauses = 30
+
     /// Tests inject their own.
+    /// Takes this much of the free storage for an open file; whether it could.
+    nonisolated(unsafe) static var claim: (Int32, Int64) -> Bool = { file, bytes in
+        var store = fstore_t(fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE, fst_offset: 0, fst_length: bytes, fst_bytesalloc: 0)
+        return fcntl(file, F_PREALLOCATE, &store) != -1
+    }
     nonisolated(unsafe) static var defaults = UserDefaults.standard
     nonisolated(unsafe) static var caches = CoreAICompile.caches
     nonisolated(unsafe) static var pause = 0.5
@@ -58,7 +79,9 @@ public final class ModelLoad: @unchecked Sendable {
     private let started = Date()
     /// Before the load: a failed compile frees what it wrote, and iOS may have made room since.
     private let free = LocalEngines.freeStorage(), withPurgeable = LocalEngines.purgeableStorage()
-    private var pausesLeft = 30, retried = false
+    private var pausesLeft = ModelLoad.pauses, retried = false
+    /// The file that holds the free storage above `spaceLeft` while iOS makes room. It has no name, so it goes with the app.
+    private var file: Int32 = -1, claimed: Int64 = 0
     private let lock = NSLock()
     private var over = false
 
@@ -79,17 +102,36 @@ public final class ModelLoad: @unchecked Sendable {
         }
     }
 
-    private var hasRoom: Bool { LocalEngines.freeStorage().map { $0 >= choice.compileSpace } == true }
+    deinit { release() }
 
+    private var hasRoom: Bool { LocalEngines.freeStorage().map { $0 + claimed >= choice.compileSpace } == true }
+
+    /// iOS deletes purgeable files only when the free storage gets low, so this makes it low.
     private func waitsForRoom() -> Bool {
         pausesLeft -= 1
-        return pausesLeft >= 0 && !hasRoom && withPurgeable.map { $0 >= choice.compileSpace } == true
+        guard pausesLeft >= 0, !hasRoom, let withPurgeable, withPurgeable >= choice.compileSpace else { return false }
+        if file < 0 {
+            var path = Array((NSTemporaryDirectory() + "room.XXXXXX").utf8CString)
+            file = mkstemp(&path)
+            unlink(path)
+        }
+        let more = (LocalEngines.freeStorage() ?? 0) - Self.spaceLeft
+        if more > 0, file >= 0 {
+            let size = claimed + more
+            if Self.claim(file, more), ftruncate(file, size) == 0 { claimed = size }
+        }
+        return true
+    }
+
+    private func release() {
+        if file >= 0 { close(file) }
+        (file, claimed) = (-1, 0)
     }
 
     private func ranOut(_ error: Error) -> Bool {
         if error is LocalEngineError || error is CancellationError { return false }
         guard let least = [free, LocalEngines.freeStorage()].compactMap({ $0 }).min() else { return false }
-        return LocalEngines.outOfStorage(error, free: least) || (!compiledBefore && least < choice.compileSpace)
+        return LocalEngines.outOfStorage(error, free: least) || (!compiledBefore && least < choice.compilePeak)
     }
 
     private func ready<T>(_ model: T) -> T {

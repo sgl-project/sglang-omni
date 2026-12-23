@@ -553,9 +553,9 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         await waitFor(downloader) { $0.phase == .ready }
     }
 
-    /// The room asked for before a download covers the 4B's first compile, which fails as out of storage under 4 GB free;
-    /// recognition alone needs less.
-    @Test func theReserveCoversTheCompile() throws {
+    /// The room asked for before a download covers what each model takes when it compiles, with 2 GB left; one that is
+    /// there took its part already, so its compile does not stop the rest of the download.
+    @Test func theReserveCoversTheCompile() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let fixture = try makeModelsFixture(dir, files: sampleModels)
@@ -563,8 +563,25 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
             ModelDownloader(catalog: catalog, baseURL: fixture.base, root: dir.appendingPathComponent("staging"), configuration: .ephemeral,
                             maximumConcurrentChunks: 0, freeBytes: { _ in 0 }).shortfall
         }
-        #expect(shortfall(fixture.catalog) == 37 + (4 << 30))
-        #expect(shortfall(fixture.catalog.recognitionOnly) == 16 + (1 << 30))
+        #expect(shortfall(fixture.catalog) == 37 + (3200 + 3400 + 2048) << 20)
+        #expect(shortfall(fixture.catalog.recognitionOnly) == 16 + (3200 + 2048) << 20)
+        #expect(ModelDownloader.defaultReserveBytes(["coreml-4b-am", "q4b.gguf"]) == (3400 + 2048) << 20)
+        #expect(ModelDownloader.defaultReserveBytes(["coreai-08b"]) == (800 + 2048) << 20)
+
+        final class Space: @unchecked Sendable { var bytes: Int64 = (3200 + 3400 + 2048) << 20 + 64 }
+        let space = Space(), configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ChunkServer.self]
+        fixture.site.lock.withLock { fixture.site.held = Set(fixture.chunks("coreml-4b-am/dec.mlmodelc/weight.bin")) }
+        let downloader = ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, root: dir.appendingPathComponent("staging"),
+                                         configuration: configuration, freeBytes: { _ in space.bytes })
+        downloader.start()
+        await waitFor(downloader) { $0.readyParts.contains("qasr06am") }
+        space.bytes -= 3200 << 20  // it compiled
+        fixture.site.lock.withLock { fixture.site.held = [] }
+        downloader.pause()
+        await waitFor(downloader) { $0.phase == .paused }
+        downloader.resume()
+        await waitFor(downloader) { $0.phase == .ready }
     }
 
     /// A new catalog fetches only the files that changed: the others come from the previous version's ready folder. Once

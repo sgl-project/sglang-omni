@@ -12,14 +12,22 @@ extension LocalEnginesTests {
     /// A phone with this much storage (MB), its own record of compiled models and an empty compile cache.
     private final class Phone: @unchecked Sendable {
         let suite = "voxt.tests.\(UUID().uuidString)", cache = scratchDirectory()
-        private let old = (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.defaults, ModelLoad.caches, ModelLoad.pause, ModelLoad.again)
+        private let old = (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.defaults, ModelLoad.caches, ModelLoad.pause, ModelLoad.again, ModelLoad.claim)
         private let lock = NSLock()
-        private var _free: Int64
+        private var _free: Int64, claims: [(file: Int32, free: Int64)] = []
+        /// What iOS deletes (MB) when something claims free storage.
+        var purges: Int64 = 0
         /// iOS makes this much room once the free storage was read `reads` more times.
         var later: (reads: Int, free: Int64)?
         var free: Int64 {
             get {
                 lock.withLock {
+                    var s = stat()
+                    claims.removeAll { claim in  // a closed file gives its storage back
+                        guard fstat(claim.file, &s) != 0 || s.st_nlink != 0 else { return false }
+                        _free += claim.free
+                        return true
+                    }
                     if let l = later { if l.reads == 0 { (_free, later) = (l.free, nil) } else { later?.reads -= 1 } }
                     return _free
                 }
@@ -32,10 +40,14 @@ extension LocalEnginesTests {
             LocalEngines.purgeableStorage = { withPurgeable << 20 }
             (ModelLoad.defaults, ModelLoad.caches, ModelLoad.pause) = (UserDefaults(suiteName: suite)!, [cache], 0.01)
             LocalEngines.freeStorage = { [unowned self] in self.free << 20 }
+            ModelLoad.claim = { [unowned self] file, bytes in
+                self.lock.withLock { self.claims.append((file, bytes >> 20)); self._free += self.purges - bytes >> 20 }
+                return true
+            }
         }
 
         func end() {
-            (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.defaults, ModelLoad.caches, ModelLoad.pause, ModelLoad.again) = old
+            (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.defaults, ModelLoad.caches, ModelLoad.pause, ModelLoad.again, ModelLoad.claim) = old
             UserDefaults.standard.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: cache)
             LocalEngines.update { $0 = LocalReadiness() }
@@ -59,20 +71,52 @@ extension LocalEnginesTests {
         let error = #expect(throws: LocalEngineError.self) { try ModelLoad.run(LocalCleanupChoice.qwen3_4B) { ran += 1 } }
         #expect(ran == 0)
         let problem = VoiceSession.problem(core: try #require(error))
-        #expect(problem == .noStorage("Qwen3-4B", 584 << 20))
+        #expect(problem == .noStorage("Qwen3-4B", 2448 << 20))
         #expect(VoiceSession.problem(speech: try #require(error)) == problem)
-        let text = L("Not enough free storage to prepare %@. Free up %@ more, then try again.", "Qwen3-4B", LocalSetup.bytes(584 << 20))
+        let text = L("Not enough free storage to prepare %@. Free up %@ more, then try again.", "Qwen3-4B", LocalSetup.bytes(2448 << 20))
         #expect(problem.message == text)
         #expect(LocalModelStatus.advice(LocalReadiness(asr: .ready, cleanup: .init(problem: "\(error!)"))) == text)
         #expect(VoxtErrorDisplay.message(for: error!.localizedDescription) == text)
         // the user frees what the message asked for: that much is enough for the next try
-        #expect(LocalEngines.freeWhenFull(error!) == (1000 + 584) << 20 - LocalEngines.spaceToRetry)
+        #expect(LocalEngines.freeWhenFull(error!) == 1000 << 20, "2 GB more, and then it asks again")
 
-        try ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { ran += 1 }
-        #expect(ran == 1, "2 GB fit")
+        try ModelLoad.run(LocalCleanupChoice.qwen35_08B) { ran += 1 }
+        #expect(ran == 1, "2.8 GB fit")
         ModelLoad.defaults.set(Qwen3ASRANEModelStore.currentInstall, forKey: "modelLoad.compiled.qwen3-4b")
         try ModelLoad.run(LocalCleanupChoice.qwen3_4B) { ran += 1 }
         #expect(ran == 2, "a warm load needs no room")
+    }
+
+    /// What each model's compile took on an iPhone, and 2 GB that stay free beside it.
+    @Test func eachModelAsksForItsOwnPeakAnd2GB() {
+        let models: [any LocalModelChoice] = [LocalRecognitionChoice.qwen3_06B, LocalRecognitionChoice.qwen3_17B, LocalCleanupChoice.qwen35_08B, LocalCleanupChoice.qwen3_4B]
+        let peaks: [Int64] = [3200, 3900, 800, 3400]
+        #expect(models.map { $0.compileSpace >> 20 } == peaks.map { $0 + 2048 })
+    }
+
+    /// Room only in purgeable files: iOS is made to delete them before the first compile, which then starts with all the
+    /// room it needs. A compiled model does not wait.
+    @Test func iOSMakesRoomBeforeTheCompile() async throws {
+        let phone = Phone(free: 2600, withPurgeable: 21000)
+        defer { phone.end() }
+        phone.purges = 1500
+        var free: [Int64] = []
+        try ModelLoad.run(LocalCleanupChoice.qwen3_4B) { free.append(phone.free) }
+        #expect(free[0] >= 5448, "started with \(free[0]) MB")
+        phone.free = 2600
+        try await ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { free.append(phone.free) }
+        #expect(free[1] >= 5948, "started with \(free[1]) MB")
+        phone.free = 2600
+        try ModelLoad.run(LocalCleanupChoice.qwen3_4B) { free.append(phone.free) }
+        #expect(free[2] == 2600)
+    }
+
+    /// The file that makes iOS delete takes real storage, and none once it is closed.
+    @Test func theClaimTakesStorage() {
+        var path = Array((NSTemporaryDirectory() + "claim.XXXXXX").utf8CString), s = stat()
+        let file = mkstemp(&path)
+        defer { close(file); unlink(path) }
+        #expect(ModelLoad.claim(file, 64 << 20) && fstat(file, &s) == 0 && s.st_blocks * 512 >= 64 << 20)
     }
 
     /// iOS made room only after the compile had failed: it runs once more, on both paths, and only once.
@@ -110,7 +154,7 @@ extension LocalEnginesTests {
         defer { phone.end() }
         var runs = 0
         let error = #expect(throws: LocalEngineError.self) { try ModelLoad.run(LocalRecognitionChoice.qwen3_06B) { runs += 1; throw Broken() } }
-        #expect(runs == 1 && error.map { VoiceSession.problem(core: $0) } == .noStorage("Qwen3-ASR 0.6B", (2048 - 700) << 20))
+        #expect(runs == 1 && error.map { VoiceSession.problem(core: $0) } == .noStorage("Qwen3-ASR 0.6B", (5248 - 700) << 20))
         phone.free = 30000
         #expect(throws: Broken.self) { try ModelLoad.run(LocalRecognitionChoice.qwen3_06B) { runs += 1; throw Broken() } }
         #expect(runs == 2)
@@ -145,7 +189,7 @@ extension LocalEnginesTests {
 
     /// Every load leaves the storage before it, whether iOS compiled, how long it took and how it ended.
     @Test func aLoadLeavesItsStorageAndWhetherItCompiled() throws {
-        let phone = Phone(free: 5000, withPurgeable: 21000), file = phone.cache.appendingPathExtension("jsonl"), log = TakeLog.shared
+        let phone = Phone(free: 6000, withPurgeable: 21000), file = phone.cache.appendingPathExtension("jsonl"), log = TakeLog.shared
         defer { phone.end(); TakeLog.shared = log; try? FileManager.default.removeItem(at: file) }
         TakeLog.shared = TakeLog(file: file, facts: [:])
         try ModelLoad.run(LocalCleanupChoice.qwen3_4B) { try Data("x".utf8).write(to: phone.cache.appendingPathComponent("program")) }
@@ -156,7 +200,7 @@ extension LocalEnginesTests {
             .map { try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
         #expect(lines.map { $0["event"] as? String } == Array(repeating: "load.qwen3-4b", count: 3))
         #expect(lines.map { $0["compiled"] as? Int } == [1, 0, 0] && lines.map { $0["failed"] as? Int } == [0, 0, 1])
-        #expect(lines.allSatisfy { $0["freeMB"] as? Int == 5000 && $0["withPurgeableMB"] as? Int == 21000 && $0["ms"] is Int })
+        #expect(lines.allSatisfy { $0["freeMB"] as? Int == 6000 && $0["withPurgeableMB"] as? Int == 21000 && $0["ms"] is Int })
     }
 
     #if canImport(CoreAI)

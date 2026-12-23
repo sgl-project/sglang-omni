@@ -38,13 +38,12 @@ public struct DownloadState: Equatable, Sendable {
 public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDelegate, @unchecked Sendable {
     public enum Network: Sendable { case unknown, offline, wifi, cellular }
 
-    /// Room kept free beyond the download itself: the Core ML compile cache and LocalInstall's rollback copy. With the
-    /// 4B, the 4 GB under which its failed compile reads as out of storage (LocalEngines.loadFailure).
-    /// shortcut: a guess until a clean device measures the 4B's first compile; raise it if installs run out of room.
-    /// The 0.8B compiles to about 0.8 GB, kept twice: 2 GB.
-    static func defaultReserveBytes(_ catalog: ModelCatalog) -> Int64 {
-        let parts = Set(catalog.files.map(\.part)).subtracting([ModelCatalog.firstPart])
-        return parts.isEmpty ? 1 << 30 : parts.isSubset(of: LocalCleanupChoice.qwen35_08B.parts) ? 2 << 30 : 4 << 30
+    /// Room kept free beyond the download itself: what the models of `parts` still take when they compile, and what a
+    /// compile leaves free. A part that is there has begun to compile: the free storage already shows what it took.
+    static func defaultReserveBytes(_ parts: Set<String>) -> Int64 {
+        let recognition = parts.contains(ModelCatalog.firstPart) ? LocalRecognitionChoice.qwen3_06B.compilePeak : 0
+        let cleanup = LocalCleanupChoice.allCases.filter { !parts.isDisjoint(with: $0.parts) }.map(\.compilePeak).max() ?? 0
+        return recognition + cleanup + ModelLoad.spaceLeft
     }
     static let maximumBackoffSeconds: TimeInterval = 300
     static let maximumCorruptArrivals = 3
@@ -76,7 +75,6 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     private let settingsURL: URL
     private let maximumConcurrentChunks: Int
     private let fixedReserveBytes: Int64?
-    private var reserveBytes: Int64 { fixedReserveBytes ?? Self.defaultReserveBytes(catalog) }
     private let reuseFolders: [URL]
     private let freeBytes: @Sendable (URL) -> Int64
     private let after: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
@@ -251,7 +249,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
 
     /// The rest of the download, a chunk per transfer (temporary files) and the reserve.
     private func neededBytes(_ s: DownloadState) -> Int64 {
-        s.bytesTotal - s.bytesDone + Int64(maximumConcurrentChunks) * catalog.chunkBytes + reserveBytes
+        s.bytesTotal - s.bytesDone + Int64(maximumConcurrentChunks) * catalog.chunkBytes
+            + (fixedReserveBytes ?? Self.defaultReserveBytes(Set(catalog.files.map(\.part)).subtracting(s.readyParts)))
     }
 
     /// Starts or continues the download; a user's pause stays until resume().

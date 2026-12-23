@@ -645,7 +645,7 @@ extension LocalEnginesTests {
         #expect(LocalEngines.readiness.asr == .failed(LocalEngines.readiness.asr.reason!, retryAt: nil), "no set time")
         #expect(load(free: 1536 << 20, at: t + 3600) == .noSpace)
         #expect(LocalEngines.readiness.asr.reason?.contains("300 MB free") == true, "not loaded: not what it lacks more")
-        #expect(load(free: (300 << 20) + (2 << 30), at: t + 3600) == .loadFailed, "2 GB more: loaded")
+        #expect(load(free: 4 << 30, at: t + 3600) == .loadFailed, "2 GB more, enough for its compile: loaded")
         #expect(load(free: 300 << 20, at: t + 7200) == .noSpace)
         cache.forgetFailures()  // Try again
         #expect(load(free: 1536 << 20, at: t + 7200) == .noSpace)
