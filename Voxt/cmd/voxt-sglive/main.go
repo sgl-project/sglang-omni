@@ -77,7 +77,7 @@ func run(ctx context.Context, url string, in io.Reader, out io.Writer, interrupt
 				continue
 			}
 			if turn.Ask.Confirms() && line != "" && line != "y" && line != "n" && line != "stop" {
-				// The gateway would take a request as the answer.
+				// A request would decline the action.
 				fmt.Fprintln(out, "answer y or n, or stop")
 			} else if err := command(ctx, client, &turn, line); err != nil {
 				return err

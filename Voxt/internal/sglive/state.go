@@ -46,8 +46,8 @@ type Ask struct {
 	Text     string
 }
 
-// Confirms reports whether an action waits for a yes or no. The gateway would
-// read a text sent now as that answer.
+// Confirms reports whether an action waits for a yes or no. A text sent now
+// declines it.
 func (a Ask) Confirms() bool { return a.ID != 0 && !a.Question }
 
 type request struct {

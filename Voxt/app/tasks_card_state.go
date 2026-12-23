@@ -43,6 +43,7 @@ type taskViewState struct {
 	// Status ("Working", "Result ready") is in Tone; Time is how long
 	// the turn took, or takes.
 	Status  string `json:"status"`
+	Hint    string `json:"hint,omitempty"` // when a paused task goes on
 	Tone    string `json:"tone"`
 	Time    string `json:"time"`
 	Running bool   `json:"running"`
@@ -168,7 +169,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	}
 	addTaskProgress(translator, &task, in)
 	if in.Paused {
-		task.Status, task.Progress = translator.T("Paused"), translator.T("It goes on after you send or clear your words.")
+		task.Status, task.Hint = translator.T("Paused"), translator.T("It goes on after you send your words, or stop editing them.")
 	}
 	if !task.Running {
 		task.Files = in.Files
@@ -357,7 +358,7 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 		}
 	}
 	switch s.Reason {
-	case reasonSGLiveAway, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveError:
+	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveError:
 		problem := again(sgliveProblem(translator, s.Reason))
 		if s.Err != nil {
 			problem.Detail = s.Err.Error()

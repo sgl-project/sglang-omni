@@ -29,9 +29,16 @@ const (
 // While another client holds the desktop, the gateway closes a new connection
 // with this code. After a disconnect it cleans up before it frees the place.
 const (
-	placeTaken     websocket.StatusCode = 4001
-	placeWait                           = 2 * time.Second
-	placeRetryWait                      = 100 * time.Millisecond
+	placeTaken websocket.StatusCode = 4001
+	placeWait                       = 2 * time.Second
+)
+
+var placeRetryWait = 100 * time.Millisecond // tests change it
+
+// What Dial returns for a gateway that runs and does not serve this client.
+var (
+	ErrTooOld = errors.New("this gateway is too old for this client: update the gateway")
+	ErrInUse  = errors.New("another client uses this gateway")
 )
 
 // Client is one connection to a gateway.
@@ -62,10 +69,17 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 		if err == nil {
 			return c, nil
 		}
-		if websocket.CloseStatus(err) != placeTaken || time.Since(start) > placeWait {
+		if websocket.CloseStatus(err) != placeTaken {
 			return nil, fmt.Errorf("sglive: %w", err)
 		}
-		time.Sleep(placeRetryWait)
+		if time.Since(start) > placeWait {
+			return nil, fmt.Errorf("sglive: %w", ErrInUse)
+		}
+		select {
+		case <-time.After(placeRetryWait):
+		case <-hctx.Done():
+			return nil, fmt.Errorf("sglive: %w", hctx.Err())
+		}
 	}
 }
 
@@ -86,7 +100,7 @@ func open(ctx, hctx context.Context, endpoint string) (*Client, error) {
 	first, err := c.next(hctx)
 	if err == nil && first.Type != "ready" {
 		// Without ready it does not send ended either, and no request would end.
-		err = errors.New("this gateway is too old for this client")
+		err = ErrTooOld
 	}
 	if err == nil {
 		// On the desktop a click stops the task, except a click on this process's

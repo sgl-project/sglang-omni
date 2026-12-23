@@ -1,14 +1,17 @@
 package sglive
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -58,7 +61,7 @@ func TestRecordedSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"look": "done", "confirmed": "done", "declined": "declined", "routed": "done", "routed_failed": "error screen",
+		"look": "done", "confirmed": "done", "declined": "declined", "routed": "done", "routed_failed": "error internal",
 		"ignored": "ignored", "ignored_follow_up": "stopped", "stopped": "stopped", "replaced": "done", "composing": "done",
 		"stop_then_send": "done", "failed": "done", "error": "error model", "question": "done", "question_text": "done",
 		"no_change": "done", "dictation": "dictation", "dictation_text": "dictation", "dictation_failed": "error screen",
@@ -222,8 +225,24 @@ func TestDialGivesUp(t *testing.T) {
 		t.Errorf("refused: %d connections, error %v", dialed.Load(), err)
 	}
 	old, _ := serveCloses(t, websocket.StatusNormalClosure, `{"type":"session_state","connected":true}`)
-	if _, err := Dial(t.Context(), old); err == nil || !strings.Contains(err.Error(), "too old") {
+	if _, err := Dial(t.Context(), old); !errors.Is(err, ErrTooOld) {
 		t.Errorf("a gateway that does not say ready: %v", err)
+	}
+	taken, _ := serveCloses(t, placeTaken)
+	if _, err := Dial(t.Context(), taken); !errors.Is(err, ErrInUse) {
+		t.Errorf("a gateway with another client: %v", err)
+	}
+}
+
+func TestDialStopsWaitingWithItsContext(t *testing.T) {
+	defer func(wait time.Duration) { placeRetryWait = wait }(placeRetryWait)
+	placeRetryWait = time.Minute
+	url, _ := serveCloses(t, placeTaken)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	start := time.Now()
+	if _, err := Dial(ctx, url); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 30*time.Second {
+		t.Errorf("after %s: %v", time.Since(start), err)
 	}
 }
 

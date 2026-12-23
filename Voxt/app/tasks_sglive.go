@@ -25,25 +25,31 @@ const (
 	screenTool = "screen"
 	// sgliveStopWait is how long the gateway has to confirm a stop.
 	sgliveStopWait = 5 * time.Second
+	// sgliveDraftHold is how long a draft holds the task after its last change.
+	sgliveDraftHold = 30 * time.Second
 
 	// sgliveNoAnswer is the reply to a question that the user does not answer.
 	// The model reads it.
 	sgliveNoAnswer = "I do not want to answer that. Do what you can without it."
 
 	reasonSGLiveAway   harness.Reason = "sglive-away"   // no connection, or it broke
+	reasonSGLiveOld    harness.Reason = "sglive-old"    // the gateway is older than Voxt needs
+	reasonSGLiveInUse  harness.Reason = "sglive-in-use" // another client has its desktop
 	reasonSGLiveModel  harness.Reason = "sglive-model"  // the gateway did not reach its model
 	reasonSGLiveScreen harness.Reason = "sglive-screen" // it could not read or use the screen
 	reasonSGLiveError  harness.Reason = "sglive-error"  // any other error of the gateway
 )
 
-// errSGLiveConfirming refuses words while an action waits for a yes or no: the
-// gateway would read them as that answer.
+// errSGLiveConfirming refuses words while an action waits for a yes or no: they
+// would decline it unasked.
 var errSGLiveConfirming = errors.New("sglive: answer the confirmation first")
 
 type sgliveState struct {
 	// tellComposing tells the gateway whether the user speaks or writes to a
 	// task; nil without a gateway.
 	tellComposing func(on bool)
+	heldDraft     string    // the draft at its last change
+	draftChanged  time.Time // zero after the user left the draft
 }
 
 func (a *app) useSGLive(endpoint string) {
@@ -60,9 +66,10 @@ func (a *app) useSGLive(endpoint string) {
 }
 
 // taskComposing reports whether the user speaks or writes to a task: from the
-// start of the recording until the draft is sent or thrown away.
+// start of the recording until the draft is sent, thrown away or left alone.
 func (a *app) taskComposing() bool {
-	return a.sess.Task && a.sess.State.Live() || strings.TrimSpace(a.tasksUI.draft) != ""
+	return a.sess.Task && a.sess.State.Live() ||
+		strings.TrimSpace(a.tasksUI.draft) != "" && a.now().Sub(a.draftChanged) < sgliveDraftHold
 }
 
 // taskPaused reports whether the gateway holds item's task for the user's words.
@@ -72,9 +79,21 @@ func (a *app) taskPaused(item *taskItem) bool {
 
 // syncTaskComposing runs after each change of the draft or the recording.
 func (a *app) syncTaskComposing() {
-	if a.tellComposing != nil {
-		a.tellComposing(a.taskComposing())
+	if a.tellComposing == nil {
+		return
 	}
+	if a.tasksUI.draft != a.heldDraft {
+		a.heldDraft, a.draftChanged = a.tasksUI.draft, a.now()
+		a.later(sgliveDraftHold, a.syncTaskComposing)
+	}
+	a.tellComposing(a.taskComposing())
+}
+
+// leaveTaskDraft lets the task go on when the keyboard leaves the draft, which
+// stays. The next change holds the task again.
+func (a *app) leaveTaskDraft() {
+	a.draftChanged = time.Time{}
+	a.syncTaskComposing()
 }
 
 // sgliveLink is the one connection all tasks share: the gateway accepts one
@@ -157,15 +176,13 @@ func (l *sgliveLink) send(r *sgliveRun, id, words string, replaces bool) {
 	l.mu.Lock()
 	wanted := l.run == r && r.snap.State.Busy() && r.snap.State != harness.Stopping && r.turn.Live(id)
 	if wanted && err != nil {
-		r.fail(reasonSGLiveAway, err)
+		r.fail(sgliveDialReason(err), err)
 	}
-	// A confirmation that opened meanwhile must not take the words as its answer.
-	stop := replaces || wanted && r.turn.Ask.Confirms()
 	l.mu.Unlock()
 	if err != nil {
 		return
 	}
-	if stop {
+	if replaces {
 		err = client.Stop(context.Background())
 	}
 	if wanted && err == nil {
@@ -327,7 +344,9 @@ func (r *sgliveRun) Answer(ask string, answers map[string]string) error {
 	}
 	id, text := r.turn.Ask.ID, sgliveNoAnswer
 	if answers != nil {
-		text = answers[ask]
+		if text = answers[ask]; text == "" {
+			return harness.ErrNoAsk
+		}
 	}
 	go l.reply(l.client, func(client *sglive.Client) error { return client.Answer(context.Background(), id, text) })
 	return nil

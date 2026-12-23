@@ -81,6 +81,16 @@ func (r *sgliveRun) showAsk() {
 	r.snap.State, r.snap.Asks = harness.Asking, []harness.Ask{ask}
 }
 
+func sgliveDialReason(err error) harness.Reason {
+	switch {
+	case errors.Is(err, sglive.ErrTooOld):
+		return reasonSGLiveOld
+	case errors.Is(err, sglive.ErrInUse):
+		return reasonSGLiveInUse
+	}
+	return reasonSGLiveAway
+}
+
 func sgliveReason(e sglive.Event) harness.Reason {
 	switch e.Code {
 	case "model":
@@ -96,6 +106,10 @@ func sgliveProblem(translator *i18n.Translator, reason harness.Reason) string {
 	switch reason {
 	case reasonSGLiveAway:
 		return translator.T("Could not reach SGLive. Check that its gateway is running.")
+	case reasonSGLiveOld:
+		return translator.T("This SGLive gateway is too old for Voxt. Update it.")
+	case reasonSGLiveInUse:
+		return translator.T("Another client uses SGLive on this desktop. Close it, then try again.")
 	case reasonSGLiveModel:
 		return translator.T("SGLive could not reach its model. Check that the model server is running.")
 	case reasonSGLiveScreen:

@@ -300,6 +300,9 @@ def test_speech_that_interrupts_a_routed_text_names_it_before_it_ends(
         (httpx.ConnectError("refused"), "model"),
         (PlaywrightError("Screen capture timed out"), "screen"),
         (ValueError("no such route"), "internal"),
+        (PlaywrightError('Keyboard.press: Unknown key: "Nope"'), "internal"),
+        (PlaywrightError("unknown key 'nope'"), "internal"),
+        (PlaywrightError("Unknown macOS shortcut 'nope'"), "internal"),
     ],
 )
 def test_an_error_says_what_failed(
@@ -332,6 +335,28 @@ def test_on_a_mac_the_client_window_may_answer_a_question(
             await until(lambda: "a" in socket.ended())
             assert monitor.client_process_id is None
             assert socket.of("done")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("owner", ["a", None])
+@pytest.mark.parametrize("request_id", ["b", None])
+def test_a_text_with_an_id_never_approves(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    owner: str | None,
+    request_id: str | None,
+) -> None:
+    """Its client answers with confirm, so its words are a request of their own."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("send", owner))
+            await until(lambda: socket.of("confirm_request"))
+            socket.send(text("yes", request_id))
+            await until(lambda: socket.of("done"))
+            assert session.acted == (["yes"] if request_id else ["send"])
+            assert session.gateway.pending_confirm is None
 
     asyncio.run(run())
 

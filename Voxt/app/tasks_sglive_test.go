@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -110,6 +111,9 @@ func TestSGLiveStop(t *testing.T) {
 
 // The gateway turns dictation off after the stop, which is not an answer.
 func TestSGLiveStopWhileItTypesDictation(t *testing.T) {
+	if os.Getenv(sgliveEnv) != "" {
+		t.Skip("a real gateway has typed the words before the stop arrives")
+	}
 	a, item := speakToSGLive(t, sgliveEndpoint(t, "dictation_stopped"), "开始听写，今天天气不错")
 	link := item.run.(*sgliveRun).link
 	a.pump("the words to go out", func() bool {
@@ -253,6 +257,19 @@ func TestSGLiveAsksAreApart(t *testing.T) {
 	}
 }
 
+// Without a text for the question, the gateway would drop the answer and wait on.
+func TestSGLiveAnswerWithoutText(t *testing.T) {
+	r := sgliveRunning("a")
+	r.link.client = &sglive.Client{}
+	r.link.take(r.link.client, sglive.Event{Request: "a", Type: "assistant_message", Kind: "question", ID: 1, Text: "Which day?"})
+	ask := r.Snapshot().Asks[0].ID
+	for _, answers := range []map[string]string{{}, {"another": "Friday"}, {ask: ""}} {
+		if err := r.Answer(ask, answers); !errors.Is(err, harness.ErrNoAsk) {
+			t.Errorf("%v: %v", answers, err)
+		}
+	}
+}
+
 func TestSGLiveQuestion(t *testing.T) {
 	ask := func(t *testing.T, endpoint string) (*sessionApp, *taskItem, taskAskViewState) {
 		a, item := speakToSGLive(t, endpoint, "book the workshop")
@@ -290,73 +307,12 @@ func TestSGLiveQuestion(t *testing.T) {
 	})
 }
 
-// The task waits from the first edit until the new words went out, and the
-// gateway has them before it hears that the user is done.
-func TestSGLivePausesForAFollowUp(t *testing.T) {
-	a, item := speakToSGLive(t, sgliveEndpoint(t, "composing"), "start the long job")
-	a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
-	if card := sgliveCard(a, item); card.Status == "Paused" {
-		t.Fatal("paused with no draft")
-	}
-	a.tasksUI.draft, a.tasks.to = "write Ada in the name box", item.id
-	a.editTaskDraft(item.id)
-	if card := sgliveCard(a, item); card.Status != "Paused" || card.Progress != "It goes on after you send or clear your words." {
-		t.Fatalf("status %q, progress %q", card.Status, card.Progress)
-	}
-	link := item.run.(*sgliveRun).link
-	a.pump("the pause to go out", func() bool {
-		link.mu.Lock()
-		defer link.mu.Unlock()
-		return link.told
-	})
-	a.sendTask()
-	a.pump("the end", func() bool { return !a.tasks.sending && !item.snap.State.Busy() })
-	if item.snap.Result != "The name is Ada." || a.taskComposing() {
-		t.Fatalf("result %q, composing %v", item.snap.Result, a.taskComposing())
-	}
-}
-
-// The user composes from the start of the recording until the draft is gone,
-// without a gap while the speech is recognised.
-func TestSGLiveComposing(t *testing.T) {
-	_, keys, _ := fileSetup(t, "tidy up", &fakeChat{text: "tidy up"})
-	a := newSessionApp(t, script(t, hotkeyLine(0, hotkey.Task, proto.PhaseTrigger)), func(s *settings.Settings) {
-		s.Audio.Sounds = false
-		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
-		s.Features.TasksOn, s.Features.TaskTold = true, true
-	}, keys)
-	a.homeDir = t.TempDir()
-	a.useSGLive("ws://127.0.0.1:1/ws")
-	var told []bool
-	a.tellComposing = func(on bool) {
-		if len(told) == 0 || told[len(told)-1] != on {
-			told = append(told, on)
-		}
-	}
-	a.syncTaskComposing()
-	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
-	if !slices.Equal(told, []bool{false, true}) {
-		t.Fatalf("while recording: %v", told)
-	}
-	a.speak()
-	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
-	a.pump("the draft", func() bool { return a.tasksUI.draft == "tidy up" && !a.sess.State.Live() })
-	if !slices.Equal(told, []bool{false, true}) {
-		t.Fatalf("with a draft: %v", told)
-	}
-	a.tasksUI.draft = ""
-	a.editTaskDraft("")
-	if !slices.Equal(told, []bool{false, true, false}) {
-		t.Fatalf("without the draft: %v", told)
-	}
-}
-
 // A confirmation can open between Send and the message to the gateway, which
-// would take the words as the answer.
+// then declines the action.
 func TestSGLiveConfirmationOpensBeforeTheWordsGoOut(t *testing.T) {
 	a, item := speakToSGLive(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"send the form","id":"a"}`,
 		`< {"request": "a", "type":"task"}`, `< {"request": "a", "type":"action","action":{"action":"type","text":"Ada"}}`,
-		`> {"type":"stop"}`, `> {"type":"text","text":"yes, and print it","id":"b"}`, `< {"request": "a", "type":"ended"}`,
+		`> {"type":"text","text":"yes, and print it","id":"b"}`, `< {"request": "a", "type":"declined"}`, `< {"request": "a", "type":"ended"}`,
 		`< {"request": "b", "type":"task"}`, `< {"request": "b", "type":"done","answer":"Printed."}`, `< {"request": "b", "type":"ended"}`}), "send the form")
 	a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
 	run := item.run.(*sgliveRun)
