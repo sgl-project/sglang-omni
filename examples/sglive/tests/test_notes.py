@@ -187,12 +187,24 @@ def test_desktop_window_left_by_a_click_is_reported_until_it_has_a_note():
     assert "NOT NOTED: you left [Form] without" in prompts[3]
 
 
-def test_desktop_changing_title_does_not_fill_the_history():
+def test_desktop_window_with_a_changing_title_is_held_once_and_not_reported():
     titles = (f"Inbox ({count} unread)" for count in itertools.count())
     with patch.object(Windows, "title", AsyncMock(side_effect=titles)):
-        _, prompts = run_desktop(["key Escape\n"] * 2 + ["key Tab\n"] * 2 + ["done\n"])
-    assert prompts[-1].count("NOT NOTED") == 1
-    assert "NOT NOTED" not in prompts[-1].split("Actions already done")[1]
+        desktop, prompts = run_desktop(["key Tab\n"] + ["open Form\n"] * 2 + ["done\n"])
+    assert desktop.log == ["key", "open_app"]
+    assert not any("NOT NOTED" in text for text in prompts)
+
+
+def test_desktop_click_that_opens_another_document_in_the_window_is_reported():
+    async def title(desktop: Windows) -> str:
+        return f"Mail {len(desktop.log)}"
+
+    with (
+        patch.object(Windows, "title", title),
+        patch.object(Window, "window", "Mail"),
+    ):
+        _, prompts = run_desktop(["click 100 200 Second mail\n", "done ok\n"])
+    assert "NOT NOTED: you left [Mail 0] without" in prompts[1]
 
 
 def test_desktop_only_a_click_without_effect_suggests_open():

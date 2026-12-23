@@ -1550,7 +1550,7 @@ class Executor:
         )
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         if self.unnoted:
-            # Not in the history: a title that keeps changing, such as an unread count, would fill it.
+            # Not in the history: a title that changes after every click would fill it.
             titles = ", ".join(
                 f"[{title}]" for title in list(self.unnoted.values())[-3:]
             )
@@ -2247,7 +2247,7 @@ class Executor:
         clicked_at = None
         outcome = ""
         guessed = ""
-        noted_page, label = None, ""
+        noted_page, label, looked_at_metric = None, "", 0
         last_batch: list[tuple[int, int]] = []
         repetitions = 0
         last_fence = None
@@ -2528,10 +2528,22 @@ class Executor:
                 if NOTES:
                     left_page, left_label = noted_page, label
                     title = await self.page.title() or self.page.url
-                    # Two pages or windows often share a title, so it only labels the note. A window that shows another
-                    # document or web page changes its title.
+                    # Two pages or windows often share a title, so it only labels the note.
                     if DESKTOP:
-                        noted_page = (fence.window if MACOS else fence, title)
+                        window = fence.window if MACOS else fence
+                        clicked_since = any(
+                            metric.action["action"] in ("click", "double_click")
+                            for metric in self.metrics[looked_at_metric:]
+                        )
+                        looked_at_metric = len(self.metrics)
+                        # Typing, a timer or a spinner also changes the title, so a new one means another document only
+                        # after a click.
+                        if (
+                            left_page is None
+                            or left_page[0] != window
+                            or (clicked_since and title != left_label)
+                        ):
+                            noted_page = (window, title)
                         label = title
                     else:
                         # A link to a section only changes the fragment.
