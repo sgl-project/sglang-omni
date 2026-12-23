@@ -128,6 +128,11 @@ DICTATE = re.compile(
     + r"(?:再|接着|继续)?(?:打字|输入|键入|写上|写下|写一句话?|打一句话?|写[，,:：\s])[，,:：\s]*(.+)$",
     re.DOTALL,
 )
+# Words that make a dictation's leading skip an instruction rather than part of the text
+INSTRUCTION_WORDS = re.compile(
+    r"打字|输入|写|记|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
+    re.IGNORECASE,
+)
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
 ENGLISH_OPEN = re.compile(
     r"^(?:please\s+)?open\s+([a-zA-Z\s]{1,24})$", re.IGNORECASE | re.ASCII
@@ -373,11 +378,10 @@ async def route_request(
         skip = route.get("skip", "").strip(" ，,。:：")
         # Note (Jiaxin Deng): the model marked "D.M.V" and other content as instruction words; only a real
         # instruction phrase may be dropped.
-        if not re.search(r"打字|输入|写|记|帮我|请", skip):
+        if not INSTRUCTION_WORDS.search(skip):
             skip = ""
-        rest = (text[len(skip) :] if skip and text.startswith(skip) else text).lstrip(
-            " ，,。:："
-        )
+        starts = skip and text[: len(skip)].casefold() == skip.casefold()
+        rest = (text[len(skip) :] if starts else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.
         return {"action": "type_text", "text": rest or text}
     return route
