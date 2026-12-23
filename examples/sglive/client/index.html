@@ -118,7 +118,7 @@ const overlay = $("overlay").getContext("2d");
 let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
 let playCtx = null, playAt = 0, confirmationId;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
-let taskActive = false, taskRoute = "", pendingAction = null;
+let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let draftQuestionId = null, draftBound = false;
 let nativeControls = false;
@@ -265,6 +265,7 @@ function startTask(e) {
   subtitlesBlocked = false;
   taskActive = true;
   taskRoute = e.route || "look";
+  taskFrom = requestedAt;
   pendingSpeech = false;
   $("voiceState").textContent = "指令已接收";
   if (e.text) $("heard").textContent = e.text;
@@ -275,6 +276,13 @@ function startTask(e) {
   $("activityEmpty").hidden = false;
   actionRows.clear();
   pendingAction = null;
+}
+function completedLabel() {
+  const parts = ["任务完成"];
+  if (actionRows.size) parts.push(`${actionRows.size} 步`);
+  // A page that connected in the middle of a task does not know when it was asked.
+  if (taskFrom) parts.push(`${((performance.now() - taskFrom) / 1000).toFixed(1)} 秒`);
+  return parts.join(" · ");
 }
 function finishTask(state, label, result = "") {
   clearSubtitle();
@@ -527,7 +535,10 @@ ws.onmessage = (message) => {
   if (e.type === "user_text") {
     $("heard").textContent = e.text || "—";
     $("voiceState").textContent = e.partial ? "正在识别语音…" : "正在理解指令…";
-    if (!e.partial) caption("你：" + e.text, "you");
+    if (!e.partial) {
+      requestedAt = performance.now();
+      caption("你：" + e.text, "you");
+    }
   }
   if (e.type === "phase" && phaseLabels[e.phase]) {
     if (e.phase === "recognizing" || e.phase === "routing") $("voiceState").textContent = phaseLabels[e.phase];
@@ -605,7 +616,7 @@ ws.onmessage = (message) => {
     const status = e.status || inferredStatus;
     if (taskRoute !== "dictation") {
       const previousResult = $("taskResult").textContent;
-      finishTask(status, status === "completed" ? "任务完成" : status === "stuck" ? "遇到阻碍" : "任务未完成", answer || previousResult);
+      finishTask(status, status === "completed" ? completedLabel() : status === "stuck" ? "遇到阻碍" : "任务未完成", answer || previousResult);
     }
     if (answer) caption(answer, status === "completed" ? "front" : "err");
     const failureAnswer = String(e.answer || "").startsWith("Stuck:") || ["The model wrote no command for this request.", "The action limit was reached before the task was completed.", "The model stopped without completing the task."].includes(e.answer);

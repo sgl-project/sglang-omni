@@ -42,6 +42,7 @@ from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.memory import EventKind, SessionMemory
 from gateway.native_client import NativeDesktopClient
 from gateway.router import KEYS, instant, route_request
+from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
 if MACOS:
@@ -119,11 +120,13 @@ QUESTION_REPLACEMENT = re.compile(
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_PAUSE = r"[ \t,，]+"
+ENGLISH_DICTATION_PREFIX_SEPARATOR: str = r"""[^\w"'“”‘’]"""
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
 # to stop dictation" stay ordinary text.
 DICTATION_ON = re.compile(
-    rf"^\W*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
-    r"|(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s)\W+)*"
+    rf"^(?:\W*(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
+    rf"|{ENGLISH_DICTATION_PREFIX_SEPARATOR}*"
+    rf"(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){ENGLISH_DICTATION_PREFIX_SEPARATOR}+)*"
     r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
     rf"(?:{DICTATION_PAUSE}(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
     re.DOTALL | re.IGNORECASE,
@@ -131,7 +134,7 @@ DICTATION_ON = re.compile(
 DICTATION_OFF = re.compile(
     rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
     rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE})*"
-    r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|stop\s+dictating)"
+    r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:stop|end|finish)\s+dictating)"
     rf"(?:{DICTATION_PAUSE}(?:now|please|thanks|thank you))*[^\w?？]*$",
     re.IGNORECASE,
 )
@@ -665,9 +668,11 @@ class Gateway:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         started = time.perf_counter()
         self.cancel_question()
+        stopped_dictation = self.dictating and reason != "superseded"
         if reason == "superseded":
             pending = None
         else:
+            self.dictating = False
             pending, self.pending = self.pending, None
             self.utterance_final = None
             self.carried = self.pending_audio = b""
@@ -701,8 +706,7 @@ class Gateway:
                 (time.perf_counter() - (since or started)) * 1000,
             )
             self.memory.record(EventKind.INTERRUPTION, reason)
-        if self.dictating and reason != "superseded":
-            self.dictating = False
+        if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:
             if self.front_response_id is None:
@@ -1063,7 +1067,16 @@ class Gateway:
         session = "\n".join(self.memory.lines())
         self.record("context_characters", len(session))
         session = session or "(nothing yet)"
-        return f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {VOCABULARY}. {self.revision_note(session)})'
+        names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
+        # The session also holds what the executor typed, and a name it got wrong must not count as heard.
+        said = [line for line in session.splitlines() if line.startswith("User")]
+        heard = [name for name in names if name in "\n".join([*said, text])]
+        examples = VOCABULARY
+        if heard:
+            # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
+            others = [name for name in names if name not in heard]
+            examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
+        return f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(session)})'
 
     @staticmethod
     def revision_note(session: str) -> str:
@@ -1487,6 +1500,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         gateway.http = httpx.AsyncClient(timeout=60)
     else:
         pass
+    warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
     if DESKTOP:
         loop = asyncio.get_running_loop()
 
@@ -1536,6 +1550,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             for listener in listeners:
                 listener.stop()
+            warming.cancel()
+            await asyncio.gather(warming, return_exceptions=True)
             if native_client is not None:
                 native_client.cancel()
                 await asyncio.gather(native_client, return_exceptions=True)
@@ -1580,6 +1596,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         try:
+            warming.cancel()
+            await asyncio.gather(warming, return_exceptions=True)
             await gateway.stop("shutdown")
             await gateway.close_bar()
             frames.cancel()
@@ -1723,7 +1741,7 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.set_composing(False)
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
-            if gateway.pending_question is not None:
+            if gateway.dictating or gateway.pending_question is not None:
                 await gateway.stop("disconnect")
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()
