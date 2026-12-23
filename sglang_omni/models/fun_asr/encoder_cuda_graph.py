@@ -95,7 +95,7 @@ def compile_encoder_layers(
 class FunASREncoderCudaGraphRunner:
     """Capture-once/replay per (batch, LFR-length) bucket.
 
-    Holds references to the eager audio_tower and multi_modal_projector. With is_encoder_compiled the captures use compiled encoder layers.
+    Holds references to the eager audio_tower and multi_modal_projector. With is_encoder_compiled, precapture compiles the encoder layers. A capture without precapture stays uncompiled, so no request waits for a compile.
     """
 
     def __init__(
@@ -112,10 +112,9 @@ class FunASREncoderCudaGraphRunner:
         self.audio_tower = audio_tower
         self.projector = multi_modal_projector
         self.graph_backend = graph_backend
+        self.is_encoder_compiled = is_encoder_compiled
         # note (emre570): only the captures use compiled layers. The eager fallback sees every length, and each new length would compile again.
-        self.compiled_layers = (
-            compile_encoder_layers(audio_tower) if is_encoder_compiled else None
-        )
+        self.compiled_layers: list[torch.nn.Module] | None = None
         reference = next(audio_tower.parameters())
         self.device = reference.device
         self.dtype = reference.dtype
@@ -171,11 +170,6 @@ class FunASREncoderCudaGraphRunner:
                 _masked_forward()
         self.device_module.current_stream().wait_stream(stream)
         self.device_module.synchronize()
-        if self.compiled_layers is not None:
-            # note (emre570): autotuning leaves its trial buffers in the allocator cache, and the free memory check does not count them as free.
-            self.device_module.empty_cache()
-        else:
-            pass
 
         if self.pool is None:
             # note (siju): one pool for every bucket. The replay lock keeps
@@ -217,13 +211,29 @@ class FunASREncoderCudaGraphRunner:
             for t_bucket in range(_T_BUCKET_STEP, _T_BUCKET_MAX + 1, _T_BUCKET_STEP)
             for batch_bucket in batch_buckets
         ]
+        # note (emre570): every bucket views a prefix of one buffer, because its size only matters for the largest bucket.
+        zeros = torch.zeros(
+            batch_buckets[-1] * _T_BUCKET_MAX * feat_dim,
+            device=self.device,
+            dtype=self.dtype,
+        )
         features = {
-            (batch_bucket, t_bucket): torch.zeros(
-                batch_bucket, t_bucket, feat_dim, device=self.device, dtype=self.dtype
+            (batch_bucket, t_bucket): zeros[: batch_bucket * t_bucket * feat_dim].view(
+                batch_bucket, t_bucket, feat_dim
             )
             for batch_bucket, t_bucket in buckets
         }
+        if self.is_encoder_compiled:
+            self.compile_buckets(features)
+        else:
+            pass
+        for (batch_bucket, t_bucket), bucket_features in features.items():
+            self.run(bucket_features, [t_bucket] * batch_bucket)
+
+    def compile_buckets(self, features: dict[tuple[int, int], torch.Tensor]) -> None:
+        """Compile the encoder for every bucket. On a failure the captures use the uncompiled encoder."""
         try:
+            self.compiled_layers = compile_encoder_layers(self.audio_tower)
             for (batch_bucket, t_bucket), bucket_features in features.items():
                 lengths = torch.full((batch_bucket,), t_bucket, device=self.device)
                 mask = sanm_mask_from_lengths(
@@ -237,11 +247,10 @@ class FunASREncoderCudaGraphRunner:
             )
             self.compiled_layers = None
         finally:
-            # note (emre570): the autotuning process holds more than 2 GB, and the capture checks for free memory.
+            # note (emre570): the autotuning process holds more than 2 GB, and its trial buffers stay in the allocator cache. The memory check before each capture counts neither as free.
             get_tuning_process_pool().shutdown()
             get_tuning_process_pool.cache_clear()
-        for (batch_bucket, t_bucket), bucket_features in features.items():
-            self.run(bucket_features, [t_bucket] * batch_bucket)
+            self.device_module.empty_cache()
 
     @torch.no_grad()
     def run(self, xs: torch.Tensor, lengths: list[int]) -> torch.Tensor | None:

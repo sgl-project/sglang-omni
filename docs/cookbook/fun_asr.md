@@ -59,6 +59,20 @@ sgl-omni serve \
   --port 8000
 ```
 
+### Encoder Compilation on SM120
+
+On SM120 GPUs such as the RTX 5080 and RTX 5090 the audio encoder layers run through `torch.compile` inside the encoder CUDA graphs, with or without the DFlash draft. The server compiles and captures every batch and length bucket before the first request. This adds about 2 minutes to the first start on an RTX 5080, and about 7 s to later starts, which reuse the disk cache. Other GPUs capture uncompiled graphs with the first requests.
+
+With encoder graphs in use, the encoder no longer waits 10 ms to fill a batch. This also holds on GPUs without the compile. To go back to the uncompiled encoder and the earlier wait, pass both flags, since the first one does not change the wait:
+
+```bash
+sgl-omni serve \
+  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
+  --asr.factory.enable_encoder_torch_compile false \
+  --asr.factory.pre_lm_max_batch_wait_ms 10 \
+  --port 8000
+```
+
 ### Ascend NPU
 
 Prepare the runtime using the [NPU installation guide](../get_started/installation_npu.md). The NPU example uses a pipeline configuration to collect the recommended NPU settings in one reusable launch command.
@@ -167,7 +181,6 @@ sgl-omni serve \
 - **Sampling.** `temperature` and `repetition_penalty` work. Verify applies the penalty exactly to every token it checks, so realtime transcription, which sets it once a session carries a transcript prefix, also serves with the draft.
 - **Latency.** Fun-ASR holds a ready prefill until 16 requests are ready or 24 ms have passed. With the draft it stops holding while decode runs, since each decode round is a whole verify round; `--asr.factory.prefill_coalesce_after_builds_during_decode true` keeps the hold. Streamed first text p95 on one H200 is within 2 ms of no draft at concurrency 1, 35–39% lower at 4, and 4–7% higher at 16 on SeedTTS EN and ZH.
 - **Compilation.** Torch compile is turned off under the draft: on SGLang 0.5.23 the compiled path makes the draft half as fast as no draft at concurrency 1. Without a draft it stays on, since it speeds up concurrency 1 by about 17%. A server with the draft therefore starts in about 30 s, against about 3 minutes without it.
-- **Encoder compilation.** On SM120 GPUs such as the RTX 5080 and RTX 5090 the audio encoder layers run through `torch.compile` inside the encoder CUDA graphs. The first start compiles every batch and length bucket, about 2 minutes on an RTX 5080, and later starts reuse the disk cache and take about 7 s for it. To turn it off, pass `--asr.factory.enable_encoder_torch_compile false`.
 - **Cost.** The draft's KV takes about 15% of the pool, and async decode is off.
 - **Acceptance.** Send the form field `return_spec_tokens_details=true` to get `sglext.spec_tokens_details` (`spec_accept_length`, `spec_accept_rate`, the draft counts and the per-verify histogram) on `json` and `verbose_json` responses and on the streamed `transcript.text.done` event. Audio long enough to be transcribed in chunks returns none.
 

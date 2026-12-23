@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
 import torch
 import torch.nn as nn
+from torch._dynamo.eval_frame import OptimizedModule
+from torch._dynamo.utils import counters
 
 import sglang_omni.models.fun_asr.encoder_cuda_graph as encoder_cuda_graph
 from sglang_omni.models.fun_asr.encoder_cuda_graph import (
@@ -70,7 +73,9 @@ class EagerProjector(nn.Module):
 
 
 class PassThroughProjector(nn.Module):
-    def forward(self, encoder_output, mask):
+    def forward(
+        self, encoder_output: torch.Tensor, mask: torch.Tensor | None
+    ) -> torch.Tensor:
         return encoder_output
 
 
@@ -212,6 +217,9 @@ class FakeDeviceModule:
     def synchronize(self, device=None) -> None:
         pass
 
+    def empty_cache(self) -> None:
+        self.log.append("empty_cache")
+
     @contextlib.contextmanager
     def device(self, device):
         self.log.append("device:enter")
@@ -224,6 +232,7 @@ def runner_on(
     monkeypatch,
     free_gb: float = 40.0,
     backend: FakeGraphBackend | None = None,
+    is_encoder_compiled: bool = False,
 ) -> FunASREncoderCudaGraphRunner:
     backend = backend or FakeGraphBackend(module.log, module.capture_kwargs)
     monkeypatch.setattr(
@@ -233,7 +242,11 @@ def runner_on(
     )
     monkeypatch.setattr(torch, "get_device_module", lambda device: module)
     return FunASREncoderCudaGraphRunner(
-        EagerTower(), EagerProjector(), graph_backend=backend, max_batch_size=4
+        EagerTower(),
+        EagerProjector(),
+        graph_backend=backend,
+        is_encoder_compiled=is_encoder_compiled,
+        max_batch_size=4,
     )
 
 
@@ -309,82 +322,132 @@ def test_stacked_qkv_keeps_the_output_and_follows_weight_updates() -> None:
     assert torch.allclose(value, expected_value, atol=1e-6)
 
 
-@pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-def test_compiled_graphs_cover_every_bucket_and_match_eager(monkeypatch) -> None:
-    """A bucket missing after startup would make its first request wait for a compile."""
-    monkeypatch.setattr(encoder_cuda_graph, "_T_BUCKET_MAX", 64)
-    torch.manual_seed(0)
-    encoder = (
-        FunAsrNanoAudioEncoder(
-            input_size=16,
-            output_size=64,
-            attention_heads=2,
-            linear_units=128,
-            num_blocks=4,
-            tp_blocks=2,
-        )
-        .to("cuda", torch.bfloat16)
-        .eval()
-    )
-    projector = PassThroughProjector()
-    runner = FunASREncoderCudaGraphRunner(
-        encoder,
-        projector,
-        graph_backend=current_platform.get_device_graph_backend(torch.device("cuda:0")),
-        is_encoder_compiled=True,
-        max_batch_size=3,
-        min_free_gb=0.0,
-    )
-    runner.precapture(16)
-    assert runner.compiled_layers is not None
-    assert set(runner.graphs) == {(1, 64), (2, 64), (3, 64)}
+def test_a_capture_without_precapture_stays_uncompiled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the encoder service nothing runs at startup, and a compile would block the first request."""
 
-    features = torch.randn(3, 64, 16, device="cuda", dtype=torch.bfloat16)
-    lengths = [64, 40, 7]
-    mask = sanm_mask_from_lengths(
-        torch.tensor(lengths, device="cuda"), 64, dtype=torch.bfloat16, device="cuda"
-    )
-    with torch.inference_mode():
-        expected_output = encoder(features, mask).float()
-        output = runner.run(features, lengths).float()
-    relative_error = (output - expected_output).norm() / expected_output.norm()
-    assert relative_error < 0.02
-    assert set(runner.graphs) == {(1, 64), (2, 64), (3, 64)}
+    def fail(audio_tower: nn.Module) -> list[nn.Module]:
+        raise AssertionError("compiled on the request path")
+
+    monkeypatch.setattr(encoder_cuda_graph, "compile_encoder_layers", fail)
+    runner = runner_on(FakeDeviceModule([]), monkeypatch, is_encoder_compiled=True)
+
+    assert runner.run(torch.zeros(1, 17, 560), [17]) is not None
+    assert runner.compiled_layers is None
 
 
-@pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-def test_a_failed_compile_falls_back_to_uncompiled_graphs(monkeypatch) -> None:
-    """Compile is on by default, so its failure must not stop the server from starting."""
-
-    def fail(*args) -> torch.Tensor:
-        raise RuntimeError("no compiler")
-
+def test_precapture_empties_the_allocator_cache_before_the_first_memory_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Autotuning leaves cached blocks, and the memory check would reject every bucket."""
     monkeypatch.setattr(encoder_cuda_graph, "_T_BUCKET_MAX", 64)
     monkeypatch.setattr(
-        encoder_cuda_graph, "compile_encoder_layers", lambda audio_tower: [fail]
+        encoder_cuda_graph, "compile_encoder_layers", lambda audio_tower: []
     )
-    encoder = (
-        FunAsrNanoAudioEncoder(
-            input_size=16,
-            output_size=64,
-            attention_heads=2,
-            linear_units=128,
-            num_blocks=2,
-            tp_blocks=0,
-        )
-        .to("cuda", torch.bfloat16)
-        .eval()
+    log: list[str] = []
+    runner = runner_on(FakeDeviceModule(log), monkeypatch, is_encoder_compiled=True)
+
+    def free_memory(device_type: str, gpu_id: int, **kwargs: bool) -> float:
+        return 40.0 if "empty_cache" in log else 1.0
+
+    monkeypatch.setattr(encoder_cuda_graph, "get_available_gpu_memory", free_memory)
+    runner.precapture(560)
+
+    assert set(runner.graphs) == {(1, 64), (2, 64), (4, 64)}
+
+
+def small_encoder(*, num_blocks: int, tp_blocks: int) -> FunAsrNanoAudioEncoder:
+    torch.manual_seed(0)
+    encoder = FunAsrNanoAudioEncoder(
+        input_size=16,
+        output_size=64,
+        attention_heads=2,
+        linear_units=128,
+        num_blocks=num_blocks,
+        tp_blocks=tp_blocks,
     )
-    runner = FunASREncoderCudaGraphRunner(
+    return encoder.to("cuda", torch.bfloat16).eval()
+
+
+def compiled_runner(
+    encoder: FunAsrNanoAudioEncoder, *, max_batch_size: int
+) -> FunASREncoderCudaGraphRunner:
+    return FunASREncoderCudaGraphRunner(
         encoder,
         PassThroughProjector(),
         graph_backend=current_platform.get_device_graph_backend(torch.device("cuda:0")),
         is_encoder_compiled=True,
-        max_batch_size=2,
+        max_batch_size=max_batch_size,
         min_free_gb=0.0,
     )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_compiled_graphs_cover_every_bucket_and_match_eager(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bucket missing after startup would make its first request wait for a compile."""
+    monkeypatch.setattr(encoder_cuda_graph, "_T_BUCKET_MAX", 64)
+    encoder = small_encoder(num_blocks=4, tp_blocks=2)
+    features = torch.randn(3, 64, 16, device="cuda", dtype=torch.bfloat16)
+    lengths_of_calls = [[64, 40, 7], [5, 64, 33]]
+
+    # The reference runs before precapture, because the compile packs the q/k/v weights in place.
+    expected_outputs = []
+    with torch.inference_mode():
+        for lengths in lengths_of_calls:
+            mask = sanm_mask_from_lengths(
+                torch.tensor(lengths, device="cuda"),
+                64,
+                dtype=torch.bfloat16,
+                device="cuda",
+            )
+            expected_outputs.append(encoder(features, mask).float())
+
+    runner = compiled_runner(encoder, max_batch_size=3)
+    compiled_before = counters["stats"]["unique_graphs"]
+    runner.precapture(16)
+    compiled_at_startup = counters["stats"]["unique_graphs"]
+    assert runner.compiled_layers is not None
+    assert any(isinstance(layer, OptimizedModule) for layer in runner.compiled_layers)
+    assert compiled_at_startup > compiled_before
+    assert set(runner.graphs) == {(1, 64), (2, 64), (3, 64)}
+
+    with torch.inference_mode():
+        for lengths, expected_output in zip(lengths_of_calls, expected_outputs):
+            output = runner.run(features, lengths).float()
+            for row, length in enumerate(lengths):
+                expected_row = expected_output[row, :length]
+                error = (output[row, :length] - expected_row).norm()
+                assert error / expected_row.norm() < 0.02
+    assert counters["stats"]["unique_graphs"] == compiled_at_startup
+    assert set(runner.graphs) == {(1, 64), (2, 64), (3, 64)}
+
+
+def failing_layers(audio_tower: nn.Module) -> list[Callable[..., torch.Tensor]]:
+    def fail(*args: object) -> torch.Tensor:
+        raise RuntimeError("no compiler")
+
+    return [fail]
+
+
+def failing_construction(audio_tower: nn.Module) -> list[nn.Module]:
+    raise RuntimeError("no compiler")
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.parametrize("compile_layers", [failing_layers, failing_construction])
+def test_a_failed_compile_falls_back_to_uncompiled_graphs(
+    monkeypatch: pytest.MonkeyPatch,
+    compile_layers: Callable[[nn.Module], list[Callable[..., torch.Tensor]]],
+) -> None:
+    """Compile is on by default, so its failure must not stop the server from starting."""
+    monkeypatch.setattr(encoder_cuda_graph, "_T_BUCKET_MAX", 64)
+    monkeypatch.setattr(encoder_cuda_graph, "compile_encoder_layers", compile_layers)
+    runner = compiled_runner(small_encoder(num_blocks=2, tp_blocks=0), max_batch_size=2)
     runner.precapture(16)
     assert runner.compiled_layers is None
     assert set(runner.graphs) == {(1, 64), (2, 64)}
