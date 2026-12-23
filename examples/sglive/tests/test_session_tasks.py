@@ -375,6 +375,8 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
     [
         ("开始听写", ""),
         ("请开始听写，今天下午三点开会", "今天下午三点开会"),
+        ("，开始听写：“你好。”", "“你好。”"),
+        ("「开始听写」是按钮名称。", None),
         ("start dictation", ""),
         ("Start dictation, please.", ""),
         ("Hey, start dictation. Meet at noon.", "Meet at noon."),
@@ -436,6 +438,8 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
     ("text", "kept"),
     [
         ("就到这里。结束听写。", "就到这里。"),
+        ("就到这里，听写完毕！", "就到这里，"),
+        ("按钮上写着『听写结束』。", None),
         ("Stop dictation.", ""),
         ("Stop dictation, thanks.", ""),
         ("Stop dictation. Thanks.", ""),
@@ -486,8 +490,28 @@ def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
     asyncio.run(run())
 
 
+def test_quoted_chinese_stop_command_keeps_dictation_active() -> None:
+    """Quoting the stop command used to cut off the typed sentence and end dictation."""
+
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "开始听写")
+            await ask(gateway, "按钮上写着“结束听写”。")
+            assert await page.locator("input").input_value() == "按钮上写着“结束听写”。"
+            assert gateway.dictating
+            await ask(gateway, "结束听写")
+            assert not gateway.dictating
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "text", ["“Start dictation,” is the button label.", "“开始听写”是按钮名称。"]
+)
 def test_quoted_dictation_command_does_not_type(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
     """A quoted command leaves dictation off and the focused input empty."""
     route_request = AsyncMock(return_value={"action": "ignore"})
@@ -496,7 +520,7 @@ def test_quoted_dictation_command_does_not_type(
     async def run() -> None:
         async with session("<input>") as (gateway, client, page):
             await page.focus("input")
-            await ask(gateway, "“Start dictation,” is the button label.")
+            await ask(gateway, text)
             assert await page.locator("input").input_value() == ""
             assert not gateway.dictating
             assert not client.of("dictation")

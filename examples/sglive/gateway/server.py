@@ -129,14 +129,13 @@ QUESTION_REPLACEMENT = re.compile(
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_PAUSE = r"[ \t,，]+"
 DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank you)"
-ENGLISH_DICTATION_PREFIX_SEPARATOR: str = r"""[^\w"'“”‘’]"""
+DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
 # to stop dictation" stay ordinary text. Comma-separated courtesies are only stripped at a sentence end so opening
 # dictated words like "please, don't forget." stay intact.
 DICTATION_ON = re.compile(
-    rf"^(?:\W*(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}[\s，,。.!！:：;；]*"
-    rf"|{ENGLISH_DICTATION_PREFIX_SEPARATOR}*"
-    rf"(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){ENGLISH_DICTATION_PREFIX_SEPARATOR}+)*"
+    rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}[\s，,。.!！:：;；]*"
+    rf"|(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){DICTATION_SEPARATOR}+)*"
     r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
     rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
     rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
@@ -147,7 +146,7 @@ DICTATION_ON = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
-    rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
+    rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕)){DICTATION_SEPARATOR}*$"
     rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.)(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE}){{0,3}}"
     r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:stop|end|finish)\s+dictating)"
     rf"(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？]*$",
