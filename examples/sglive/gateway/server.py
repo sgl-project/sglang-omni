@@ -125,7 +125,7 @@ DICTATION_ON = re.compile(
     rf"^\W*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
     r"|(?:(?:ok(?:ay)?|please|now|can you|could you|let['’]s)\W+)*"
     r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
-    r"(?:\W+(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
+    r"(?:[ \t,，]+(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
     re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
