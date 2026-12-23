@@ -1,16 +1,14 @@
 # SGLive
 
-Talk to your computer: you speak, an agent looks at the screen and operates a browser or the real macOS or Windows desktop, and
-you can change your mind or stop it at any time by voice. Speech recognition, intent routing and the optional
-full-duplex front are served by sglang-omni / SGLang; the screen executor takes any OpenAI-compatible vision model or a
-Claude model.
+Talk to your computer: you speak, an agent looks at the screen and operates a browser or the real macOS or Windows desktop, and you can change your mind or stop it at any time by voice. Speech recognition, intent routing, optional voice replies and the optional full-duplex front are served by sglang-omni / SGLang; the screen executor takes any OpenAI-compatible vision model or a Claude model.
 
 ```
  mic ─► web client ─ws─► gateway ─┬─► Qwen3-ASR       /v1/audio/transcriptions (what the user said)
- screen, captions ◄──────────────┤ ├─► Qwen3.8-27B     /v1/chat/completions     (intent routing, fast path)
-                                  │ ├─► vision model    screenshot (+ UI tree)  → action lines (--vision-model)
-                                  │ ├─► MiniCPM-o 4.5   /v1/realtime             (optional full-duplex front, --front-ws)
-                                  │ └─► Playwright Chromium (fresh profile), or the desktop with --desktop
+ screen, captions, audio ◄────────┼─► Qwen3.8-27B     /v1/chat/completions     (intent routing, fast path)
+                                  ├─► vision model    screenshot (+ UI tree)  → action lines (--vision-model)
+                                  ├─► Qwen3-TTS       /v1/audio/speech         (optional voice replies, --tts-base-url)
+                                  ├─► MiniCPM-o 4.5   /v1/realtime             (optional full-duplex front, --front-ws)
+                                  └─► Playwright Chromium (fresh profile), or the desktop with --desktop
 ```
 
 The cascade is the point: every stage is a separate OpenAI-compatible endpoint, so swapping a model is a config change.
@@ -58,7 +56,7 @@ max_steps: 40
 vocabulary: SGLang, SGLive, vLLM
 ```
 
-A launch argument wins over the file. A misspelled name stops the start. API keys (`EXECUTOR_API_KEY`, `VISION_API_KEY`, `ANTHROPIC_API_KEY`) and the experimental switches written as `NAME=1` in [docs/settings.md](docs/settings.md) are read from the environment; nothing else is.
+A launch argument wins over the file. A misspelled name stops the start. API keys (`EXECUTOR_API_KEY`, `VISION_API_KEY`, `ANTHROPIC_API_KEY`, `TTS_API_KEY`) and the experimental switches written as `NAME=1` in [docs/settings.md](docs/settings.md) are read from the environment; nothing else is.
 
 What each setting does: [docs/settings.md](docs/settings.md)
 
@@ -110,7 +108,7 @@ python -m gateway --desktop
 
 Mac desktop mode shows one compact floating capsule when a client connects. Click its status to type a command in place, then press Enter to submit it. The single icon on the right starts or mutes listening while idle, and stops the current task while working. Hover over the capsule to reveal ×, which ends the session and closes the microphone. Drag the background to move the capsule. Esc always stops the current task. The browser preview hides duplicate controls while native controls are available and restores the sidebar if the native bar exits. On Windows, the status bar stays on the primary monitor and displays the live transcript and task status. The status bar does not activate other windows and is excluded from screen capture (on Windows this needs Windows 10 version 2004 or later, and Python's tkinter). Pass `--no-status-bar` to use the browser controls instead. Headed browser mode (`--headed`) also shows the status bar, with `pyobjc-framework-Cocoa` and `pyobjc-framework-Quartz` on macOS and tkinter on Windows. A headless browser or a platform without those dependencies uses only the browser client.
 
-The executor can show a short progress update or ask for missing information. Subtitles appear beside the agent pointer overlay on macOS and beside its animated pointer in the browser preview. They flip to the other side near an edge and stay inside the display or preview; before the agent pointer has a position, the preview uses a quiet corner fallback. They never follow the physical mouse. Progress and successful final results disappear after eight seconds. Failures do not appear as subtitles; the existing task status remains available. Questions remain visible and pause the task until answered. Click the capsule to type a reply, or speak if microphone capture is already active. In the browser, use the existing text field. A reply continues the same task with a fresh screen observation; it is not typed into the application being controlled. Esc, stop, and session end cancel a waiting question. There is no added speech synthesis or automatic microphone activation.
+The executor can show a short progress update or ask for missing information. Subtitles appear beside the agent pointer overlay on macOS and beside its animated pointer in the browser preview. They flip to the other side near an edge and stay inside the display or preview; before the agent pointer has a position, the preview uses a quiet corner fallback. They never follow the physical mouse. Progress and successful final results disappear after eight seconds. Failures do not appear as subtitles; the existing task status remains available. Questions remain visible and pause the task until answered. Click the capsule to type a reply, or speak if microphone capture is already active. In the browser, use the existing text field. A reply continues the same task with a fresh screen observation; it is not typed into the application being controlled. Esc, stop, and session end cancel a waiting question. Voice replies are optional (`--tts-base-url`) and never activate the microphone.
 
 To try clarification, ask: “先问我需要哪个日期范围，再帮我整理这份表格。” The model should ask for the range before continuing. Replies belong to the displayed question; a late answer to an older question cannot answer a newer one. Dangerous-action confirmation remains a separate step: answering a model question does not approve sending, deleting, or paying.
 
@@ -120,7 +118,7 @@ Typed and spoken replies use the same cancellation and task-replacement rules. A
 
 On macOS desktop mode also displays a standard agent pointer. It animates toward completed action targets independently of dispatch, briefly presses on a successful click or twice for a double-click, and stays at the last displayed location between actions. The browser preview shows the same pointer feedback. A slow or unavailable overlay never delays input.
 
-Connect one client at `http://127.0.0.1:8900`. Keep the server on loopback and use a dedicated account. Desktop mode controls real applications. Screenshots include the entire display with the largest overlap with the foreground window on macOS; while the front app has no window, they stay on the display shown last. The configured vision service receives screenshots, actions and visible control labels. With more than one display on a Mac, it also receives the names of applications that have a window on the other displays. If enabled, the realtime service also receives screen frames and microphone audio. Close private windows before connecting.
+Connect one client at `http://127.0.0.1:8900`. Keep the server on loopback and use a dedicated account. Desktop mode controls real applications. Screenshots include the entire display with the largest overlap with the foreground window on macOS; while the front app has no window, they stay on the display shown last. The configured vision service receives screenshots, actions and visible control labels. With more than one display on a Mac, it also receives the names of applications that have a window on the other displays. If enabled, the realtime service also receives screen frames and microphone audio, and the optional speech service receives the text it reads aloud (including confirmation action descriptions). Close private windows before connecting.
 
 On a Mac, try “打开文本编辑”, then “新建文档”, then “开始听写，今天下午三点开会” and “结束听写”. In English, say “Start dictation” and “Stop dictation”, each as a sentence of its own. The gateway uses Accessibility for named controls and editable selections, Quartz for pointer and shortcut events, and the pasteboard when a field requires pasting. A key press, click, Esc or disconnect stops a running task. For a confirmation, keep the target in front and say “确认” or “取消”. The native capsule shows these reply instructions above the complete, wrapping action description; descriptions longer than the available screen height can be scrolled. Changes to the target can invalidate the action. Confirmation uses labels and shortcuts and cannot identify every sensitive operation.
 
