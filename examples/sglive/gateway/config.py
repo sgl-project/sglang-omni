@@ -90,6 +90,9 @@ class Settings(BaseModel):
         "line", "executor", "action lines or streamed function calls"
     )
     max_steps: int = option(25, "executor", "most steps in one request", ge=1)
+    speculate: bool = option(
+        True, "executor", "start the first step while the router decides"
+    )
     executor_notes: bool = option(
         False, "executor", "keep notes across pages or windows, in line style"
     )
