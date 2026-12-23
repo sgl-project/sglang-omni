@@ -84,6 +84,9 @@ import Testing
         await wait("deleted") { third.phase == .notDownloaded }
         third.startDownload()
         await wait("downloaded again") { store.isDownloaded && third.phase == .downloaded }
+        // the install took the staging away: another pass over a finished download is not a failure
+        third.downloader?.start()
+        #expect(third.downloader?.snapshot.phase == .ready)
     }
 
     /// A damaged range never becomes part of a file.

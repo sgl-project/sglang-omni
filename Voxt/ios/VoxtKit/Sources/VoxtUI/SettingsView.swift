@@ -977,7 +977,7 @@ private struct Qwen3ASRANESettingsSection: View {
                         manager.startDownload()
                     }
                 } label: {
-                    Text(L("Download model (2.14 GB)"))
+                    Text(L("Download model (%@)", LocalModelStatus.rounded(Qwen3ASRANEModelStore.totalBytes)))
                 }
                 .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
                 .disabled(!capability.isAllowed || !hasEnoughDisk)
@@ -1029,7 +1029,7 @@ private struct Qwen3ASRANESettingsSection: View {
                 VStack(alignment: .leading, spacing: 10) {
                     VoxtNotice(
                         tone: .neutral,
-                        message: L("Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating.")
+                        message: L("Model downloaded (%@). Precompile once in foreground (~30 s) before dictating.", LocalModelStatus.rounded(Qwen3ASRANEModelStore.totalBytes))
                     )
                     Button {
                         manager.precompile()

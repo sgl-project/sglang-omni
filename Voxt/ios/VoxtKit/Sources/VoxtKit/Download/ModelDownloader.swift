@@ -800,6 +800,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
 
     /// Every part is ready: drop the staging leftovers and the folders of other catalog versions.
     private func finish() throws {
+        guard current.phase != .ready else { return }  // a second pass: the install may have taken the folders already
         let files = FileManager.default
         // a clean-up model not accepted yet may stand beside another one's half-finished download: choosing that one
         // again goes on where it was

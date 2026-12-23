@@ -266,7 +266,7 @@
 "Don't Allow" = "Не разрешать";
 "Done" = "Готово";
 "Download anyway" = "Всё равно загрузить";
-"Download model (2.14 GB)" = "Загрузить модель (2,14 ГБ)";
+"Download model (%@)" = "Загрузить модель (%@)";
 "Download source" = "Источник загрузки";
 "Duration" = "Длительность";
 "Dynamic Island controls" = "Управление в Dynamic Island";
@@ -418,7 +418,7 @@
 "Model ID (e.g. gpt-4.1-mini)" = "ID модели (напр. gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "Не удалось загрузить модель. Проверьте сеть и повторите попытку.";
 "Model download was incomplete. Please retry." = "Загрузка модели не завершена. Повторите попытку.";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "Модель загружена (2,14 ГБ). Один раз скомпилируйте её на переднем плане (~30 с) перед диктовкой.";
+"Model downloaded (%@). Precompile once in foreground (~30 s) before dictating." = "Модель загружена (%@). Один раз скомпилируйте её на переднем плане (~30 с) перед диктовкой.";
 "Model package" = "Пакет модели";
 "Models" = "Модели";
 "More" = "Ещё";
@@ -958,7 +958,6 @@
 "Downloads over Wi-Fi only." = "Загрузка возможна только по Wi-Fi.";
 "Downloading" = "Загрузка";
 "The microphone could not start for now. Tap to try again." = "Сейчас не удаётся запустить микрофон. Нажмите, чтобы повторить попытку.";
-"Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B лучше обрабатывает текст. Qwen3.5-0.8B быстрее и расходует меньше памяти.";
 "Dictation uses the on-device model. Everything else uses the cloud model below." = "Для диктовки используется модель на устройстве, для всего остального — облачная модель ниже.";
 "You can dictate; recordings are typed as recognised until the cleanup is ready." = "Можно диктовать; пока обработка не готова, вводится распознанный текст без изменений.";
 "Waiting for Wi-Fi" = "Ожидание Wi-Fi";
@@ -982,3 +981,13 @@
 "Kept your wording: a term changed." = "Оставлен исходный текст: обработка изменила термин.";
 "Recognition only: cleanup waits while the iPhone is hot." = "Только распознавание: обработка отложена из-за перегрева iPhone.";
 "Load in turns" = "Загружать по очереди";
+"Quality" = "Качество";
+"Speed" = "Скорость";
+"Size" = "Размер";
+"%@: %d of 3" = "%@: %d из 3";
+"About 3.9% of words wrong in our tests." = "Около 3,9 % слов с ошибками в наших тестах.";
+"About 4.3% of words wrong in our tests." = "Около 4,3 % слов с ошибками в наших тестах.";
+"Follows most corrections you make while speaking." = "Учитывает большинство исправлений, сделанных по ходу речи.";
+"Removes some filler words. Rarely follows a correction you make while speaking." = "Убирает часть слов-паразитов. Редко учитывает исправления по ходу речи.";
+"Download %@, memory %@, free space to prepare it %@." = "Загрузка %@, память %@, свободное место для подготовки %@.";
+"Preparing a model for the first time takes about a minute. When memory is short, Voxt recommends loading recognition and Qwen3-4B in turns." = "Первая подготовка модели занимает около минуты. Если памяти мало, Voxt советует загружать распознавание и Qwen3-4B по очереди.";

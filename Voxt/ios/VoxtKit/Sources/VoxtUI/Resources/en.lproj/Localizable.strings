@@ -266,7 +266,7 @@
 "Don't Allow" = "Don't Allow";
 "Done" = "Done";
 "Download anyway" = "Download anyway";
-"Download model (2.14 GB)" = "Download model (2.14 GB)";
+"Download model (%@)" = "Download model (%@)";
 "Download source" = "Download source";
 "Duration" = "Duration";
 "Dynamic Island controls" = "Dynamic Island controls";
@@ -418,7 +418,7 @@
 "Model ID (e.g. gpt-4.1-mini)" = "Model ID (e.g. gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "Model download failed. Check your network and try again.";
 "Model download was incomplete. Please retry." = "Model download was incomplete. Please retry.";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating.";
+"Model downloaded (%@). Precompile once in foreground (~30 s) before dictating." = "Model downloaded (%@). Precompile once in foreground (~30 s) before dictating.";
 "Model package" = "Model package";
 "Models" = "Models";
 "More" = "More";
@@ -975,7 +975,6 @@
 "The download does not match this build's model list. Try again later." = "The download does not match this build's model list. Try again later.";
 "The download could not be saved: %@" = "The download could not be saved: %@";
 "Cleanup: %@" = "Cleanup: %@";
-"Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory.";
 "Dictation uses the on-device model. Everything else uses the cloud model below." = "Dictation uses the on-device model. Everything else uses the cloud model below.";
 "Recognition only" = "Recognition only";
 "Recognition: %@" = "Recognition: %@";
@@ -988,3 +987,13 @@
 "In turns: uses less memory, but cleanup starts later." = "In turns: uses less memory, but cleanup starts later.";
 "Recommended: %@." = "Recommended: %@.";
 "Recommended: %@. iOS gives Voxt %@ of memory here; both models together need about %@." = "Recommended: %@. iOS gives Voxt %@ of memory here; both models together need about %@.";
+"Quality" = "Quality";
+"Speed" = "Speed";
+"Size" = "Size";
+"%@: %d of 3" = "%@: %d of 3";
+"About 3.9% of words wrong in our tests." = "About 3.9% of words wrong in our tests.";
+"About 4.3% of words wrong in our tests." = "About 4.3% of words wrong in our tests.";
+"Follows most corrections you make while speaking." = "Follows most corrections you make while speaking.";
+"Removes some filler words. Rarely follows a correction you make while speaking." = "Removes some filler words. Rarely follows a correction you make while speaking.";
+"Download %@, memory %@, free space to prepare it %@." = "Download %@, memory %@, free space to prepare it %@.";
+"Preparing a model for the first time takes about a minute. When memory is short, Voxt recommends loading recognition and Qwen3-4B in turns." = "Preparing a model for the first time takes about a minute. When memory is short, Voxt recommends loading recognition and Qwen3-4B in turns.";

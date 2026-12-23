@@ -31,6 +31,31 @@ import Testing
                         readiness: r ?? R(asr: .notInstalled, cleanup: .notInstalled), speech: s ?? speech(.onDevice))
     }
 
+    /// Each local model says its quality, speed and size on one scale, with its download, memory and free space, and
+    /// nothing about battery until that is measured. Both screens read the same definition.
+    @Test func everyModelSaysItsQualitySpeedAndSize() throws {
+        let models = LocalRecognitionChoice.allCases.map { ($0.name, $0.facts, LocalModelStatus.note($0), $0.compileSpace) }
+            + LocalCleanupChoice.allCases.map { ($0.name, $0.facts, LocalModelStatus.note($0), $0.compileSpace) }
+        #expect(models.count == 4)
+        for (name, facts, note, space) in models {
+            let scale = LocalModelStatus.scale(facts), spoken = LocalModelStatus.spokenScale(facts)
+            for (label, level) in [(L("Quality"), facts.quality), (L("Speed"), facts.speed), (L("Size"), facts.size)] {
+                #expect(scale.contains(label) && spoken.contains(L("%@: %d of 3", label, level.rawValue)), "\(name) \(label)")
+            }
+            #expect(scale.filter { "\u{25CF}\u{25CB}".contains($0) }.count == 9, "\(name)")
+            for bytes in [facts.downloadBytes, facts.memoryBytes, space] { #expect(note.contains(LocalModelStatus.rounded(bytes)), "\(name)") }
+            #expect(facts.battery == nil, "\(name): show it once it is measured")
+        }
+        #expect(Set(models.map(\.2)).count == 4)
+        // the levels agree with the numbers beside them
+        let bySize = models.map(\.1).sorted { $0.downloadBytes + $0.memoryBytes < $1.downloadBytes + $1.memoryBytes }
+        #expect(bySize.map(\.size.rawValue) == bySize.map(\.size.rawValue).sorted())
+        for file in ["ModelPickerSheet.swift", "LocalModelStatus.swift"] {
+            let source = try String(contentsOf: LocalizationTests.ui.appendingPathComponent(file), encoding: .utf8)
+            #expect(source.components(separatedBy: "facts: $0.facts").count + source.components(separatedBy: "facts: choice.facts").count == 4, "\(file): one row each for recognition and cleanup")
+        }
+    }
+
     /// Before the first tap: the exact size from the catalog, the room (with the shortfall when short), the network
     /// choice and one button. No API key, no Files app.
     @Test func theOfferSaysTheSizeTheRoomAndTheNetwork() {
