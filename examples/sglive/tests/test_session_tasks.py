@@ -458,6 +458,7 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
     ("text", "rest"),
     [
         ("开始听写", ""),
+        ("开始听写：.gitignore", ".gitignore"),
         ("请开始听写，今天下午三点开会", "今天下午三点开会"),
         ("，开始听写：“你好。”", "“你好。”"),
         ("「开始听写」是按钮名称。", None),
@@ -469,6 +470,11 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Start dictating. Meeting at three.", "Meeting at three."),
         ("Let's start dictation now. Hello", "Hello"),
         ("Start dictation. Now, take a breath.", "Now, take a breath."),
+        ("Start dictation: .gitignore", ".gitignore"),
+        ("Start dictation. .NET 10 is available.", ".NET 10 is available."),
+        ("Start dictation, please. .5 percent.", ".5 percent."),
+        ("Start dictation. .now", ".now"),
+        ("Start dictation...Hello", "Hello"),
         ("Start dictation: Please, call me.", "Please, call me."),
         ("Start dictation, thanks.", ""),
         ("Start dictation, thank you.", ""),
@@ -587,6 +593,20 @@ def test_english_dictation_types_what_comes_between_the_two_phrases(
                 await page.locator("input").input_value()
                 == "Press stop dictation to end, then rest."
             )
+
+    asyncio.run(run())
+
+
+def test_english_dictation_keeps_a_leading_decimal_point() -> None:
+    """The gateway used to type .5 percent as 5 percent in the focused field."""
+
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Start dictation. .5 percent. Stop dictation.")
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
+            assert not gateway.dictating
+            assert await page.locator("input").input_value() == ".5 percent."
 
     asyncio.run(run())
 
