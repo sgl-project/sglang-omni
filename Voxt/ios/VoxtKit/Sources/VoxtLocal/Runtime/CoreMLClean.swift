@@ -52,9 +52,14 @@ final class CoreMLClean {
         ((try? FileManager.default.contentsOfDirectory(atPath: models.path)) ?? []).contains { $0.hasPrefix("chunk_L") }
     }
 
-    static func isCoreAI(_ models: URL) -> Bool { FileManager.default.fileExists(atPath: models.appendingPathComponent("head.aimodel").path) }
+    /// The 4B on Core AI is not yet proven equal to the Core ML one: off in the app whatever its folder holds; tests turn it on.
+    @TaskLocal static var coreAI4B = false
 
-    /// Core AI (iOS 27) when the folder holds its packages, else Core ML.
+    static func isCoreAI(_ models: URL) -> Bool {
+        FileManager.default.fileExists(atPath: models.appendingPathComponent("head.aimodel").path) && (coreAI4B || isSmall(models))
+    }
+
+    /// Core AI (iOS 27) when the folder holds its packages (the 0.8B; the 4B only with `coreAI4B`), else Core ML.
     private static func decoder(_ models: URL, mode: CoreMLDecoder.Load, loaded: @escaping (Double) -> Void) throws -> any CleanDecoder {
         if isCoreAI(models) {
             #if canImport(CoreAI)

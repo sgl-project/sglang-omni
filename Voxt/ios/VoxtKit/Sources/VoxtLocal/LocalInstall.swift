@@ -490,7 +490,7 @@ public enum LocalInstall {
         let models = names.filter { $0.hasSuffix(".mlmodelc") }
         let whole = models.allSatisfy { m in ["coremldata.bin", "model.mil", "weights"].allSatisfy { fm.fileExists(atPath: url.appendingPathComponent(m).appendingPathComponent($0).path) } }
         let embeds = EmbedTable.files.contains(where: names.contains)
-        if names.contains("head.aimodel") {
+        if names.contains("head.aimodel"), url.lastPathComponent != cleanFolder || CoreMLClean.coreAI4B {
             let packages = names.filter { $0.hasSuffix(".aimodel") }
             let others = url.lastPathComponent.hasPrefix("qasr") ? ["enc.aimodel", "prompt.json", "vocab.bin", "mel_filters.f32"]
                 : url.lastPathComponent == LocalCleanupChoice.qwen35_08B.folder ? ["vocab.gguf"] : []

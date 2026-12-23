@@ -197,7 +197,11 @@ import Testing
             try fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fm.copyItem(at: Self.folder, to: copy)
             if let gone { try fm.removeItem(at: copy.appendingPathComponent(gone)) }
-            #expect(LocalInstall.check(copy) == (gone == nil ? "ready" : "incomplete"), "\(gone ?? "whole")")
+            CoreMLClean.$coreAI4B.withValue(true) {
+                #expect(LocalInstall.check(copy) == (gone == nil ? "ready" : "incomplete"), "\(gone ?? "whole")")
+            }
+            // the app never takes the 4B on Core AI, however whole its folder is
+            #expect(LocalInstall.check(copy) == "incomplete" && !CoreMLClean.isCoreAI(copy), "\(gone ?? "whole")")
         }
     }
 }
@@ -213,7 +217,9 @@ extension LocalEnginesTests {
         defer { LocalEngines.update { $0 = before } }
         LocalEngines.update { $0.cleanup = .installing(nil) }
         LocalEngines.update { $0.cleanup = .loading }
-        #expect(throws: (any Error).self) { try LocalModels.cleanup(CoreAIDecoderTests.folder, vocab: "/none.gguf") }
+        CoreMLClean.$coreAI4B.withValue(true) {
+            #expect(throws: (any Error).self) { try LocalModels.cleanup(CoreAIDecoderTests.folder, vocab: "/none.gguf") }
+        }
         #expect(LocalEngines.readiness.cleanupLoaded == 1)
     }
 }

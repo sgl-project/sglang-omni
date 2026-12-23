@@ -42,7 +42,7 @@ import Testing
         try FileManager.default.createDirectory(at: at.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: CoreAIDecoderTests.folder, to: at)
         try FileManager.default.moveItem(at: at.appendingPathComponent("embed.f16"), to: at.appendingPathComponent("embed.q8"))
-        #expect(LocalInstall.check(at) == "ready")
+        CoreMLClean.$coreAI4B.withValue(true) { #expect(LocalInstall.check(at) == "ready") }
     }
 }
 #endif
