@@ -35,6 +35,7 @@ def dictation(text: str, skip: str) -> dict:
     ("text", "skip", "typed"),
     [
         ("type hello world", "type", "hello world"),
+        ("Type你好", "type", "你好"),
         ("Type: meeting at three.", "Type:", "meeting at three."),
         ("Please write down buy milk", "Please write down", "buy milk"),
         (
@@ -44,6 +45,7 @@ def dictation(text: str, skip: str) -> dict:
         ),
         ("麻烦记一下明天交报告", "麻烦记一下", "明天交报告"),
         ("请记录，下午三点出发", "请记录", "下午三点出发"),
+        ("记录，下午三点出发", "记录", "下午三点出发"),
         ("Can you write down eggs and flour.", "Can you write down", "eggs and flour."),
         ("帮忙记一下，下午开会", "帮忙记一下", "下午开会"),
         ("Please type in eggs and flour.", "Please type in", "eggs and flour."),
@@ -61,7 +63,12 @@ def test_leaves_out_the_instruction_words(text, skip, typed):
         ("Bob said hi", "Bob said"),
         ("D.M.V换机油。", "D.M.V"),
         ("记得保存小票。", "记得"),
+        ("记得保存小票。", "记"),
         ("记录显示昨天有雨", "记录显示"),
+        ("记录显示昨天有雨", "记录"),
+        ("记录表明设备正常。", "记录"),
+        ("TypeScript is useful.", "type"),
+        ("Type hello", "Ty"),
     ],
 )
 def test_keeps_words_that_are_not_an_instruction(text, skip):
