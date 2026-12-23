@@ -54,7 +54,7 @@ One WebSocket at `/ws` carries JSON text messages.
 
 | Message | Meaning | Client | Recording |
 |---|---|---|---|
-| `{"type":"hello","pid":…}` | The process whose windows show the confirmation. | `Dial` | all |
+| `{"type":"hello","pid":…,"frames":false}` | Identify the process showing confirmations and opt out of screen previews on this connection. | `Dial` | all (recorded before the preview option) |
 | `{"type":"text","text":…}` | A request. It replaces the running task. | `SendText` | `look.txt`, `replaced.txt` |
 | `{"type":"confirm","id":…,"ok":…}` | The answer to the confirmation with that id. | `Confirm` | `confirmed.txt`, `declined.txt` |
 | `{"type":"stop"}` | Stop everything. | `Stop` | `stopped.txt`, `stop_then_send.txt` |
@@ -81,7 +81,7 @@ The client refuses a request while a confirmation is open. The gateway would rea
 | `error` | Routing or the task failed. | Yes, see below | `error.txt`, `routed_failed.txt` |
 | `stopped` | `reason` says why. `superseded` means that a new request replaced the task. | Unless `superseded` | `stopped.txt`, `replaced.txt` |
 | `dictation` | Dictation mode went on or off. In this mode a text has no `task` event. `typing` means that the request also has text, which the gateway types next. A stop also turns the mode off, before its `stopped`. | Unless `typing` or a stop | `dictation.txt`, `dictation_text.txt`, `dictation_failed.txt`, `dictation_stopped.txt` |
-| `frame` | A picture of the screen, five times a second. | No | The client drops it. |
+| `frame` | A screen preview from an older gateway or already in flight before `hello`. The client keeps its large read limit and discards these frames. | No | The client drops it. |
 
 A request that is ignored or cannot be routed does not stop the task before it. `ignored` and `error` then come without `"terminal":true`, and the client goes back to that task, with its open confirmation (`TestARequestThatDoesNotStart`). If that task ended in the meantime, `State.Before` is the event that ended it, and its card shows that answer or error (`TestSGLiveTaskEndsBeforeItsRefusedFollowUp`). In the app, a follow-up leaves the card working. If the request was for another card, the app stops the first task, because its card already says that it stopped (`TestSGLiveRequestThatDoesNotStart`).
 
@@ -94,9 +94,8 @@ The prototype works around these gaps or cannot handle them. They are input for 
 1. **Events do not name their request.** The client works out the owner from the order of the events. While it waits for the route of a request, it takes an `error` with `"terminal":true` as the end of the task before it. Each request needs an id that every event repeats.
 2. **A new connection learns nothing.** The gateway sends no protocol version, running task, or open confirmation, so a client cannot recover after it reconnects. On the desktop, the gateway stops the task and drops the open confirmation when the client leaves. **Try again** therefore sends the request again, with the instruction to do only what is left, and the gateway asks for a new approval.
 3. **The client cannot say that the user is speaking.** The gateway pauses its actions for speech that it hears itself. When Voxt recognises the speech, the gateway hears about it only after the sentence ends.
-4. **Frames cannot be turned off.** Each one is a base64 JPEG inside a JSON message, so a client needs a large read limit (`readLimit`).
-5. **An `error` has only a text.** It has no code, so the app cannot translate it or decide whether to retry.
-6. **No event says that the gateway is ready.** On a Mac with a local model, the first request waited 21 seconds for the model to load, and the client could not show why.
+4. **An `error` has only a text.** It has no code, so the app cannot translate it or decide whether to retry.
+5. **No event says that the gateway is ready.** On a Mac with a local model, the first request waited 21 seconds for the model to load, and the client could not show why.
 
 ## Record the sessions again
 
