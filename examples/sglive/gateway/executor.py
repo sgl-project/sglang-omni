@@ -2811,7 +2811,8 @@ class Executor:
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
                             # again first; without this history line the model restarted the request.
                             history.append(
-                                "done   NOT CONFIRMED YET: if this screenshot shows the request finished, write done again"
+                                "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
+                                "do it now. If this screenshot shows them all done, write done again"
                             )
                             unconfirmed_done = True
                             guessed = action.get("answer") or guessed
