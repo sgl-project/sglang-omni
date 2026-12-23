@@ -46,7 +46,6 @@ from sglang_omni.serve.realtime.output import (
     ResponseStarted,
     TextFinished,
 )
-from sglang_omni.serve.realtime.output_buffer import output_event_size_bytes
 from sglang_omni.serve.realtime.schema import JsonObject, SessionConfiguration
 from sglang_omni.serve.realtime.types import (
     InteractionAdapter,
@@ -1273,7 +1272,7 @@ async def test_partial_audio_does_not_complete_failed_or_closed_unit(end: str) -
         "event_budget": SessionLimits(max_output_chunks=2),
         "byte_budget": SessionLimits(
             max_output_bytes=sum(
-                output_event_size_bytes(event)
+                len(repr(event).encode())
                 for event in (
                     ResponseStarted(FIRST_RESPONSE),
                     AudioDelta(FIRST_RESPONSE, FIRST_ITEM, TAIL_PCM),

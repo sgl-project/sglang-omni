@@ -141,23 +141,14 @@ class SessionAppend:
     context: SessionContext
 
 
-@dataclass(frozen=True, kw_only=True)
-class AppendArrival:
-    """When a session's latest append reached this stage, in time.monotonic seconds, with its chunk's duration and end of stream."""
-
-    arrival_seconds: float
-    duration_ms: float
-    eos: bool
-
-
 class BatchedSessionHooks(SessionHooks):
     """Hooks that run one unit of each ready session in one call.
 
-    gather_window_ms is how long the stage waits for the appends of the sessions that sessions_to_wait_for names; 0 runs with what is ready. Only a call from an idle stage waits, unless should_gather_when_backlogged is set.
+    gather_window_ms is how long an idle stage waits for more appends when
+    fewer sessions are ready than open; 0 runs with what is ready.
     """
 
     gather_window_ms: float = 0.0
-    should_gather_when_backlogged: bool = False
 
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
         """Run one unit for each of several distinct sessions, in order."""
@@ -167,15 +158,6 @@ class BatchedSessionHooks(SessionHooks):
         """Whether waiting for other sessions' appends can batch this one's work."""
         return True
 
-    def sessions_to_wait_for(
-        self,
-        latest_arrivals: dict[SessionIdentity, AppendArrival | None],
-        now_seconds: float,
-        deadline_seconds: float,
-    ) -> set[SessionIdentity]:
-        """The open sessions the gather window waits for, given each one's latest append arrival (None before its first)."""
-        return set(latest_arrivals)
-
 
 @dataclass(kw_only=True)
 class StageSession:
@@ -184,7 +166,6 @@ class StageSession:
     # note (luojiaxuan): the fragments held for the chunk the next append restores; all of one turn.
     fragments: list[TimedChunk] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
-    latest_arrival: AppendArrival | None = None
 
     def take_fragments(self, chunk: TimedChunk) -> list[TimedChunk]:
         """Release the held fragments, returning the ones chunk continues.
@@ -293,7 +274,7 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
         )
         self.inbox = SessionInbox(self.register_operation)
         self.gather_window_seconds = gather_window_seconds
-        # note (Junnan Li): Operations that arrived while the previous call ran are batched as they are unless the hooks set should_gather_when_backlogged.
+        # note (Junnan Li): Operations that arrived while the previous call ran are batched as they are; only a call that starts from an idle stage waits.
         self.is_backlogged = False
         self.batch_gathers_peers = True
 
@@ -336,18 +317,6 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                     sequence=cursor.next_sequence,
                 )
                 cursor.next_sequence += 1
-                if (
-                    session is not None
-                    and session_operation.operation == "append"
-                    and session_operation.chunk is not None
-                ):
-                    session.latest_arrival = AppendArrival(
-                        arrival_seconds=time.monotonic(),
-                        duration_ms=session_operation.chunk.duration_ms,
-                        eos=session_operation.chunk.eos,
-                    )
-                else:
-                    pass
                 if session_operation.should_preempt:
                     for request_id, arrival in self.arrivals_by_request_id.items():
                         cancel_event = self.append_cancel_events.get(request_id)
@@ -475,63 +444,49 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 self.emit_result(message.request_id, result, self.outbox)
 
     def collect_batch(self, first_msg: IncomingMessage) -> list[IncomingMessage]:
-        """Take every ready operation; from an idle stage, or any stage if the hooks opt in, wait up to the hooks' gather window for more appends.
+        """Take every ready operation; from an idle stage, wait up to the hooks' gather window for more appends.
 
-        The wait ends at the window, once the batch holds an append of every open session the hooks wait for (by default every open session) and of every open session with an append already queued, or when an operation other than an append is in the batch. Messages keep their inbox order, so the cursor contract above is untouched.
+        The wait ends at the window, once the batch holds an append of every
+        open session, or when an operation other than an append is in the
+        batch. Messages keep their inbox order, so the cursor contract above
+        is untouched.
         """
         batch = super().collect_batch(first_msg)
         self.batch_gathers_peers = self.gather_window_seconds == 0 or any(
             self.gathers_peers(message) for message in batch
         )
-        if self.gather_window_seconds == 0:
+        if self.gather_window_seconds == 0 or self.is_backlogged:
             return batch
         elif not self.batch_gathers_peers:
             return batch
         else:
             pass
-        assert isinstance(self.session_hooks, BatchedSessionHooks)
-        if self.is_backlogged and not self.session_hooks.should_gather_when_backlogged:
-            return batch
-        else:
-            pass
-        deadline_seconds = time.monotonic() + self.gather_window_seconds
+        deadline = time.monotonic() + self.gather_window_seconds
         while len(batch) < self.max_batch_size:
-            batch_request_ids = {message.request_id for message in batch}
             with self.session_table_lock:
                 arrivals = [
                     self.arrivals_by_request_id.get(message.request_id)
                     for message in batch
                 ]
-                latest_arrivals = {
-                    session_identity: session.latest_arrival
-                    for session_identity, session in self.open_sessions.items()
-                }
-                # note (Yucheng Hu): An append is registered, moving its session's latest arrival on, before the inbox hands it out; such a session is waited for whatever the hooks say.
-                queued_sessions = {
-                    arrival.session_identity
-                    for request_id, arrival in self.arrivals_by_request_id.items()
-                    if arrival.operation == "append"
-                    and request_id not in batch_request_ids
-                    and arrival.session_identity in self.open_sessions
-                }
-            now_seconds = time.monotonic()
+                open_session_count = len(self.open_sessions)
             if any(
                 arrival is None or arrival.operation != "append" for arrival in arrivals
             ):
                 break
             elif (
-                self.session_hooks.sessions_to_wait_for(
-                    latest_arrivals, now_seconds, deadline_seconds
-                ).intersection(latest_arrivals)
-                | queued_sessions
-            ) <= {arrival.session_identity for arrival in arrivals}:
+                len({arrival.session_identity for arrival in arrivals})
+                >= open_session_count
+            ):
                 break
-            elif now_seconds >= deadline_seconds:
+            else:
+                pass
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 break
             else:
                 pass
             try:
-                message = self.inbox.get(timeout=deadline_seconds - now_seconds)
+                message = self.inbox.get(timeout=remaining)
             except queue.Empty:
                 break
             if message.type == "new_request":

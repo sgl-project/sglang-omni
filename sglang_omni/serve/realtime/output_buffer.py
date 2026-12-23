@@ -39,8 +39,9 @@ ENVELOPE_BYTES = 256
 MAX_PRIORITY_CONTROLS = 16
 
 
-def output_event_size_bytes(event: OutputEvent | ControlEvent) -> int:
+def envelope_size_bytes(envelope: Envelope) -> int:
     """The bytes the event puts on the websocket: its base64 audio or UTF-8 text plus the envelope."""
+    event = envelope.event
     if isinstance(event, AudioDelta):
         return math.ceil(len(event.pcm) / 3) * 4 + ENVELOPE_BYTES
     elif isinstance(
@@ -55,11 +56,6 @@ def output_event_size_bytes(event: OutputEvent | ControlEvent) -> int:
         return len(json.dumps(event.payload).encode()) + ENVELOPE_BYTES
     else:
         return ENVELOPE_BYTES
-
-
-def envelope_size_bytes(envelope: Envelope) -> int:
-    """The bytes the event puts on the websocket: its base64 audio or UTF-8 text plus the envelope."""
-    return output_event_size_bytes(envelope.event)
 
 
 @dataclass(kw_only=True)

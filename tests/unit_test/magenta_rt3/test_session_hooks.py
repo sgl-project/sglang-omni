@@ -20,7 +20,7 @@ from sglang_omni.proto.streams import (
     PCM16_STEREO,
     SESSION_CONTROL,
 )
-from sglang_omni.scheduling.session import AppendArrival, SessionAppend, SessionContext
+from sglang_omni.scheduling.session import SessionAppend, SessionContext
 from tests.unit_test.magenta_rt3.conftest import (
     FakeMusicCoCa,
     create_engine,
@@ -127,7 +127,7 @@ class Session:
 @pytest.fixture
 def hooks():
     return IngestHooks(StyleResolver(FakeMusicCoCa())), MagentaRT3Hooks(
-        create_engine(max_rows=2), gather_window_ms=0.0
+        create_engine(max_rows=2)
     )
 
 
@@ -303,39 +303,6 @@ def test_an_update_applies_from_its_input_position_not_on_arrival(hooks):
     assert session.ingest_unit(silence).payload.data["controls"]["seed"] == 3
 
 
-def test_the_gather_window_waits_only_for_streams_due_by_the_deadline(hooks):
-    """A stream's next unit is due one unit after its last; new, ended, stopped and off-phase sessions are not waited for."""
-    _, generate = hooks
-    now_seconds = 100.0
-
-    def arrived_ms_ago(milliseconds: float, eos: bool = False) -> AppendArrival:
-        return AppendArrival(
-            arrival_seconds=now_seconds - milliseconds / 1000,
-            duration_ms=40.0,
-            eos=eos,
-        )
-
-    latest_arrivals = {
-        SessionIdentity("no unit yet"): None,
-        SessionIdentity("due in 5 ms"): arrived_ms_ago(35),
-        SessionIdentity("due at the deadline"): arrived_ms_ago(30),
-        SessionIdentity("due in 15 ms"): arrived_ms_ago(25),
-        SessionIdentity("15 ms overdue"): arrived_ms_ago(55),
-        SessionIdentity("half a unit overdue"): arrived_ms_ago(60),
-        SessionIdentity("25 ms overdue"): arrived_ms_ago(65),
-        SessionIdentity("ended"): arrived_ms_ago(35, eos=True),
-    }
-
-    assert generate.sessions_to_wait_for(
-        latest_arrivals, now_seconds, now_seconds + 0.010
-    ) == {
-        SessionIdentity("due in 5 ms"),
-        SessionIdentity("due at the deadline"),
-        SessionIdentity("15 ms overdue"),
-        SessionIdentity("half a unit overdue"),
-    }
-
-
 @pytest.mark.parametrize("output_channels", [1, 2])
 def test_single_format_batch_emits_the_same_samples_as_a_mixed_batch(
     hooks: tuple[IngestHooks, MagentaRT3Hooks], output_channels: int
@@ -343,7 +310,7 @@ def test_single_format_batch_emits_the_same_samples_as_a_mixed_batch(
     ingest, generate_mixed = hooks
     mixed_mono = Session(ingest, generate_mixed, "mono", {}, output_channels=1)
     mixed_stereo = Session(ingest, generate_mixed, "stereo", {}, output_channels=2)
-    generate_single = MagentaRT3Hooks(create_engine(max_rows=2), gather_window_ms=0.0)
+    generate_single = MagentaRT3Hooks(create_engine(max_rows=2))
     single = Session(
         ingest, generate_single, "single", {}, output_channels=output_channels
     )

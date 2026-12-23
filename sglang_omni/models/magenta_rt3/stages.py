@@ -20,6 +20,7 @@ from sglang_omni.models.magenta_rt3.offline import (
     prepare_request,
 )
 from sglang_omni.models.magenta_rt3.session_hooks import IngestHooks, MagentaRT3Hooks
+from sglang_omni.models.magenta_rt3.session_scheduler import MagentaRT3SessionScheduler
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.session import SessionScheduler
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
@@ -125,9 +126,10 @@ def create_session_generate_executor(
     device = resolve_concrete_device(device, gpu_id)
     use_reference_kernels(device)
     engine = load_engine(model_path, max_rows=max_open_sessions, device=device)
-    return SessionScheduler(
-        MagentaRT3Hooks(engine, gather_window_ms=gather_window_ms),
+    return MagentaRT3SessionScheduler(
+        MagentaRT3Hooks(engine),
         max_open_sessions=max_open_sessions,
+        gather_window_ms=gather_window_ms,
     )
 
 

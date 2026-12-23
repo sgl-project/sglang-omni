@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 from collections.abc import Iterable
 from unittest.mock import AsyncMock, Mock
@@ -15,22 +14,9 @@ from sglang_omni.client.client import Client
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.profiler.duplex_events import SessionUnitReadyObservation
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import (
-    ChunkPayload,
-    OutputChunk,
-    SessionIdentity,
-    SessionLimits,
-    TimedChunk,
-    wire_size,
-)
+from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
-from sglang_omni.serve.realtime.output import (
-    AudioDelta,
-    OutputEvent,
-    TextDelta,
-    TurnFailure,
-)
-from sglang_omni.serve.realtime.output_buffer import ENVELOPE_BYTES
+from sglang_omni.serve.realtime.output import OutputEvent, TextDelta, TurnFailure
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import OutputBudgetError, RuntimeLimits, Unit
 from tests.unit_test.fixtures.session_client import FakeSessionClient
@@ -50,9 +36,7 @@ SESSION_CONFIG: SessionConfiguration = {
 class SessionCoordinator(FakeSessionClient):
     """Answers each appended chunk with scripted text outputs, then input_done."""
 
-    def __init__(
-        self, replies: list[ChunkPayload], stale_reply: bytes | None = None
-    ) -> None:
+    def __init__(self, replies: list[bytes], stale_reply: bytes | None = None) -> None:
         super().__init__()
         self.replies = replies
         self.stale_reply = stale_reply
@@ -337,64 +321,3 @@ async def test_coordinator_failure_without_pending_unit_fails_the_session_withou
 
     assert sink.published == [(TurnFailure("server_error", code, str(error)), None)]
     assert not any(record.name == ADAPTER_LOGGER_NAME for record in caplog.records)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "defer_output_conversion", [False, True], ids=["native", "deferred"]
-)
-@pytest.mark.parametrize("within_budget", [True, False], ids=["fits", "over-budget"])
-async def test_audio_output_budget(
-    defer_output_conversion: bool, within_budget: bool
-) -> None:
-    """Budget audio without counting repr escapes or rejecting structured payloads."""
-    pcm = bytes(1024)
-    payload = (
-        {"pcm": pcm, "text": "", "end_of_turn": False}
-        if defer_output_conversion
-        else pcm
-    )
-    coordinator = SessionCoordinator([payload])
-    expected = AudioDelta("resp", "item", pcm)
-    event_bytes = len(base64.b64encode(pcm)) + ENVELOPE_BYTES
-    if within_budget:
-        budget_bytes = event_bytes
-    elif defer_output_conversion:
-        chunk = OutputChunk(coordinator.identity, 0, 0, "text", 0, 0, payload)
-        budget_bytes = wire_size(chunk.to_dict()) - 1
-    else:
-        budget_bytes = event_bytes - 1
-
-    def convert_audio(output: OutputChunk) -> list[AudioDelta]:
-        audio = (
-            output.payload["pcm"]
-            if isinstance(output.payload, dict)
-            else output.payload
-        )
-        assert isinstance(audio, bytes)
-        return [AudioDelta("resp", "item", audio)]
-
-    converter = Mock(side_effect=convert_audio)
-    sink = RecordingSink()
-    adapter = CoordinatorAdapter(
-        Client(coordinator),
-        request_builder=build_request,
-        output_converter=converter,
-        atomic_consumption=True,
-        defer_output_conversion=defer_output_conversion,
-        limits=SessionLimits(max_output_bytes=budget_bytes),
-    )
-    await adapter.open("sess_1", SESSION_CONFIG, sink)
-    unit = build_unit(0)
-    try:
-        if within_budget:
-            await adapter.process(unit)
-            assert sink.published == [(expected, unit)]
-        else:
-            with pytest.raises(OutputBudgetError, match="output budget"):
-                await adapter.process(unit)
-            assert sink.published == []
-    finally:
-        await adapter.close()
-
-    assert converter.call_count == int(within_budget or not defer_output_conversion)

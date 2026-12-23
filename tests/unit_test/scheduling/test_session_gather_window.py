@@ -8,19 +8,9 @@ import time
 import pytest
 
 from sglang_omni.proto import OmniRequest, StagePayload
-from sglang_omni.proto.session import (
-    SESSION_METADATA_KEY,
-    SessionIdentity,
-    SessionOperation,
-    TimedChunk,
-)
+from sglang_omni.proto.session import TimedChunk
 from sglang_omni.scheduling.message import IncomingMessage
-from sglang_omni.scheduling.session import (
-    AppendArrival,
-    OperationRegistrar,
-    SessionAppend,
-    SessionScheduler,
-)
+from sglang_omni.scheduling.session import SessionAppend, SessionScheduler
 from tests.unit_test.scheduling.test_session_batch import (
     RecordingHooks,
     SequentialHooks,
@@ -43,84 +33,24 @@ class IdleSessionHooks(WindowHooks):
         return not payload.request_id.startswith("a")
 
 
-class NamedPeerHooks(WindowHooks):
-    """The window waits for sessions a and b, whether they are open or not."""
-
-    def sessions_to_wait_for(
-        self,
-        latest_arrivals: dict[SessionIdentity, AppendArrival | None],
-        now_seconds: float,
-        deadline_seconds: float,
-    ) -> set[SessionIdentity]:
-        return {SessionIdentity("a"), SessionIdentity("b")}
-
-
-class ArrivalRecordingHooks(WindowHooks):
-    """Records what the scheduler hands the hooks, and waits for no session."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.seen: list[dict[SessionIdentity, AppendArrival | None]] = []
-
-    def sessions_to_wait_for(
-        self,
-        latest_arrivals: dict[SessionIdentity, AppendArrival | None],
-        now_seconds: float,
-        deadline_seconds: float,
-    ) -> set[SessionIdentity]:
-        self.seen.append(dict(latest_arrivals))
-        return set()
-
-
 class ScriptedInbox:
-    """Inbox on a clock the test advances: a message reaches the stage at its scripted time, where it is registered as SessionInbox.put does, and is handed out from then on."""
+    """Inbox whose messages arrive at scripted times on a clock the test advances."""
 
     def __init__(self) -> None:
         self.now_seconds = 0.0
-        self.register: OperationRegistrar | None = None
-        self.registrations: list[tuple[float, IncomingMessage]] = []
         self.arrivals: list[tuple[float, IncomingMessage]] = []
         self.timeouts: list[float] = []
 
-    def schedule(
-        self,
-        queued: IncomingMessage,
-        seconds: float,
-        visible_after_seconds: float = 0.0,
-    ) -> None:
-        """Register queued at seconds; the inbox hands it out visible_after_seconds later."""
-        self.registrations.append((seconds, queued))
-        self.registrations.sort(key=lambda registration: registration[0])
-        self.arrivals.append((seconds + visible_after_seconds, queued))
-        self.arrivals.sort(key=lambda arrival: arrival[0])
-
-    def register_reached(self) -> None:
-        """Register every message whose time has come, each at its own time on the clock."""
-        assert self.register is not None, "script_arrivals sets the registrar"
-        now_seconds = self.now_seconds
-        while self.registrations and self.registrations[0][0] <= now_seconds:
-            seconds, queued = self.registrations.pop(0)
-            self.now_seconds = seconds
-            self.register(queued)
-        self.now_seconds = now_seconds
-
     def get(self, timeout: float) -> IncomingMessage:
-        if timeout < 0:
-            raise ValueError("'timeout' must be a non-negative number")
-        else:
-            pass
         self.timeouts.append(timeout)
         if self.arrivals and self.arrivals[0][0] <= self.now_seconds + timeout:
             self.now_seconds = max(self.now_seconds, self.arrivals[0][0])
-            self.register_reached()
             return self.arrivals.pop(0)[1]
         else:
             self.now_seconds += timeout
-            self.register_reached()
             raise queue.Empty
 
     def get_nowait(self) -> IncomingMessage:
-        self.register_reached()
         if self.empty():
             raise queue.Empty
         else:
@@ -155,12 +85,12 @@ def script_arrivals(
         scheduler.compute(queued.data)
     for request_id, seconds in arrivals:
         operation, _, session_id = request_id.rpartition("-")
-        if operation in ("open", "close"):
+        if operation:
             queued = message(request_id, operation, session_id)
         else:
             queued = message(request_id, "append", request_id[0])
-        inbox.schedule(queued, seconds)
-    inbox.register = scheduler.register_operation
+        scheduler.register_operation(queued)
+        inbox.arrivals.append((seconds, queued))
     scheduler.inbox = inbox
     monkeypatch.setattr(time, "monotonic", lambda: inbox.now_seconds)
 
@@ -180,10 +110,10 @@ def run_next_batch(scheduler: SessionScheduler, inbox: ScriptedInbox) -> list[st
 def run_batches(
     monkeypatch: pytest.MonkeyPatch,
     scheduler: SessionScheduler,
-    inbox: ScriptedInbox,
     session_ids: str,
     arrivals: list[tuple[str, float]],
 ) -> list[list[str]]:
+    inbox = ScriptedInbox()
     script_arrivals(monkeypatch, scheduler, inbox, session_ids, arrivals)
     batches: list[list[str]] = []
     while inbox.arrivals:
@@ -198,80 +128,35 @@ def run_batches(
         (WindowHooks, "abc", [("a0", 0), ("b0", 0.05)], [["a0"], ["b0"]], 2),
         (WindowHooks, "ab", [("open-c", 0), ("a0", 0)], [["open-c", "a0"]], 0),
         (WindowHooks, "ab", [("a0", 0), ("b0", 0.005)], [["a0", "b0"]], 1),
-        (
-            WindowHooks,
-            "abcd",
-            [("a0", 0), ("b0", WINDOW_SECONDS), ("c0", WINDOW_SECONDS)],
-            [["a0", "b0"], ["c0"]],
-            1,
-        ),
         (SequentialHooks, "ab", [("a0", 0), ("b0", 0.005)], [["a0"], ["b0"]], 0),
         (RecordingHooks, "ab", [("a0", 0), ("b0", 0.005)], [["a0"], ["b0"]], 0),
         (IdleSessionHooks, "ab", [("a0", 0), ("b0", 0.005)], [["a0"], ["b0"]], 1),
         (IdleSessionHooks, "ab", [("b0", 0), ("a0", 0.005)], [["b0", "a0"]], 1),
-        (NamedPeerHooks, "abcd", [("a0", 0), ("b0", 0.005)], [["a0", "b0"]], 1),
-        (NamedPeerHooks, "ac", [("a0", 0)], [["a0"]], 0),
     ],
     ids=[
         "appends-inside-the-window-share-one-call",
         "append-after-the-window-runs-in-a-second-call",
         "open-is-not-held",
         "wait-ends-once-every-open-session-has-an-append",
-        "wait-ends-at-the-deadline-with-more-appends-ready",
         "unbatched-hooks-never-wait",
         "zero-window-never-waits",
         "appends-without-work-are-not-held",
         "an-append-with-work-still-gathers-idle-peers",
-        "wait-ends-once-the-sessions-the-hooks-name-have-an-append",
-        "a-session-the-hooks-name-that-is-not-open-is-not-waited-for",
     ],
 )
 def test_idle_stage_gathers_appends_within_the_window(
     monkeypatch, hooks_class, session_ids, arrivals, batches, waits
 ):
-    inbox = ScriptedInbox()
     scheduler = SessionScheduler(hooks_class(), max_concurrency=1)
-    assert run_batches(monkeypatch, scheduler, inbox, session_ids, arrivals) == batches
-    assert len(inbox.timeouts) == waits
-
-
-class BackloggedWindowHooks(TimedWindowHooks):
-    should_gather_when_backlogged = True
-
-
-def test_hooks_can_gather_peers_while_backlogged(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    inbox = ScriptedInbox()
-    scheduler = SessionScheduler(BackloggedWindowHooks(inbox))
-    arrivals = [("a0", 0), ("b0", 0.035), ("c0", 0.045)]
-    assert run_batches(monkeypatch, scheduler, inbox, "abc", arrivals) == [
-        ["a0"],
-        ["b0", "c0"],
-    ]
-
-
-def test_a_registered_append_can_join_before_it_is_visible_in_the_inbox(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The scheduler waits for a registered peer even when the hook names no peers."""
-    inbox = ScriptedInbox()
-    scheduler = SessionScheduler(ArrivalRecordingHooks())
-    script_arrivals(monkeypatch, scheduler, inbox, "ab", [("a0", 0)])
-    inbox.schedule(message("b0", "append", "b"), 0, visible_after_seconds=0.0001)
-
-    assert run_next_batch(scheduler, inbox) == ["a0", "b0"]
+    assert run_batches(monkeypatch, scheduler, session_ids, arrivals) == batches
+    assert len(scheduler.inbox.timeouts) == waits
 
 
 def test_hooks_without_session_batches_never_wait(monkeypatch):
-    inbox = ScriptedInbox()
     scheduler = SessionScheduler(WindowHooks(), batch_sessions=False)
     arrivals = [("a0", 0), ("b0", 0.005)]
-    assert run_batches(monkeypatch, scheduler, inbox, "ab", arrivals) == [
-        ["a0"],
-        ["b0"],
-    ]
-    assert inbox.timeouts == []
+    assert run_batches(monkeypatch, scheduler, "ab", arrivals) == [["a0"], ["b0"]]
+    assert scheduler.inbox.timeouts == []
 
 
 def test_an_ordinary_request_in_the_batch_is_neither_held_nor_fatal(monkeypatch):
@@ -282,58 +167,11 @@ def test_an_ordinary_request_in_the_batch_is_neither_held_nor_fatal(monkeypatch)
     plain = IncomingMessage(
         "plain-0", "new_request", StagePayload("plain-0", OmniRequest(None), {})
     )
-    inbox.schedule(plain, 0.0)
+    scheduler.register_operation(plain)
+    inbox.arrivals.append((0.0, plain))
 
     assert run_next_batch(scheduler, inbox) == ["plain-0"]
     assert inbox.timeouts == []
-
-
-def test_hooks_see_each_open_session_latest_append_with_its_arrival_time(
-    monkeypatch,
-):
-    """An append is stamped when it reaches the stage; a closed session is forgotten and one without appends has none."""
-    inbox = ScriptedInbox()
-    hooks = ArrivalRecordingHooks()
-    scheduler = SessionScheduler(hooks)
-    script_arrivals(monkeypatch, scheduler, inbox, "abcd", [])
-    appends: dict[str, IncomingMessage] = {}
-    for request_id, seconds in [("a0", 1.0), ("b0", 1.5), ("a1", 2.0)]:
-        inbox.now_seconds = seconds
-        appends[request_id] = message(
-            request_id, "append", request_id[0], int(request_id[1])
-        )
-        scheduler.register_operation(appends[request_id])
-    for request_id in ("a0", "b0"):
-        scheduler.finish_operation(request_id)
-    control = SessionOperation(
-        operation="control",
-        session_identity=SessionIdentity("b"),
-        stages=("speech",),
-        chunk=TimedChunk("control", 0.0, 0.0, 0, b""),
-    )
-    request = OmniRequest(None, metadata={SESSION_METADATA_KEY: control.to_dict()})
-    queued = IncomingMessage(
-        "control-b", "new_request", StagePayload("control-b", request, {})
-    )
-    scheduler.register_operation(queued)
-    scheduler.compute(queued.data)
-    close = message("close-c", "close", "c")
-    scheduler.register_operation(close)
-    scheduler.compute(close.data)
-
-    assert scheduler.collect_batch(appends["a1"]) == [appends["a1"]]
-    assert inbox.timeouts == []
-    assert hooks.seen == [
-        {
-            SessionIdentity("a"): AppendArrival(
-                arrival_seconds=2.0, duration_ms=1000, eos=False
-            ),
-            SessionIdentity("b"): AppendArrival(
-                arrival_seconds=1.5, duration_ms=1000, eos=False
-            ),
-            SessionIdentity("d"): None,
-        }
-    ]
 
 
 class IdleTimedHooks(TimedWindowHooks):
