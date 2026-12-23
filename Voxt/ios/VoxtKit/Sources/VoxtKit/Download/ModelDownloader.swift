@@ -61,7 +61,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Everything this build lists, both clean-up models included.
     private let full: ModelCatalog
     private let asksForCleanup: Bool
-    private let baseURL: URL
+    /// The build's base URL, then its mirrors. A transfer that fails moves on to the next one; every chunk is checked
+    /// against its SHA-256 whichever host served it.
+    private let baseURLs: [URL]
+    private var baseIndex = 0
     private let root: URL
     private let chunksFolder: URL
     private let incomingFolder: URL
@@ -115,7 +118,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// - Parameters:
     ///   - asksForCleanup: a first download leaves the 4B out until addCleanup.
     ///   - reuseFolders: folders with a manifest.json (the installed Models) whose matching files are cloned instead of fetched.
-    public init(catalog: ModelCatalog, baseURL: URL, root: URL, configuration: URLSessionConfiguration,
+    public init(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], root: URL, configuration: URLSessionConfiguration,
                 maximumConcurrentChunks: Int = 3, reserveBytes: Int64? = nil,
                 asksForCleanup: Bool = false, reuseFolders: [URL] = [],
                 freeBytes: @escaping @Sendable (URL) -> Int64 = { ModelDownloader.volumeFreeBytes($0) },
@@ -125,7 +128,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         self.catalog = catalog
         full = catalog
         self.asksForCleanup = asksForCleanup
-        self.baseURL = baseURL
+        baseURLs = [baseURL] + mirrors
         self.root = root
         chunksFolder = root.appendingPathComponent("chunks", isDirectory: true)
         incomingFolder = root.appendingPathComponent("incoming", isDirectory: true)
@@ -154,13 +157,13 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The app's one downloader: a background session that iOS keeps running after the app is suspended or ended.
     /// Create it once, at launch, so that it re-attaches to the session's tasks; root defaults to Application
     /// Support/ModelDownload, on the same volume as the Models folder.
-    public static func background(catalog: ModelCatalog, baseURL: URL, root: URL? = nil,
+    public static func background(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], root: URL? = nil,
                                   asksForCleanup: Bool = false, reuseFolders: [URL] = []) -> ModelDownloader {
         let configuration = URLSessionConfiguration.background(withIdentifier: (Bundle.main.bundleIdentifier ?? "voxt") + ".models")
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let downloader = ModelDownloader(catalog: catalog, baseURL: baseURL,
+        let downloader = ModelDownloader(catalog: catalog, baseURL: baseURL, mirrors: mirrors,
                                          root: root ?? support.appendingPathComponent("ModelDownload", isDirectory: true),
                                          configuration: configuration, asksForCleanup: asksForCleanup, reuseFolders: reuseFolders)
         downloader.monitorNetwork()
@@ -177,8 +180,19 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         let asks = LocalEngines.littleMemory
         guard let base = baseURL.flatMap(URL.init(string:)), base.scheme == "https",
               let catalog = catalog.flatMap({ try? ModelCatalog(data: $0) }) else { return nil }
-        guard let root, let configuration else { return background(catalog: catalog, baseURL: base, asksForCleanup: asks, reuseFolders: [models]) }
-        return ModelDownloader(catalog: catalog, baseURL: base, root: root, configuration: configuration, asksForCleanup: asks, reuseFolders: [models])
+        let mirrors = Self.mirrors(of: base)
+        guard let root, let configuration else {
+            return background(catalog: catalog, baseURL: base, mirrors: mirrors, asksForCleanup: asks, reuseFolders: [models])
+        }
+        return ModelDownloader(catalog: catalog, baseURL: base, mirrors: mirrors, root: root, configuration: configuration,
+                               asksForCleanup: asks, reuseFolders: [models])
+    }
+
+    /// Where Hugging Face cannot be reached, hf-mirror.com serves the same paths; any other host has no mirror.
+    static func mirrors(of base: URL) -> [URL] {
+        let official = Qwen3ASRANEMirror.huggingFace.baseURLString + "/", text = base.absoluteString
+        guard text.hasPrefix(official) else { return [] }
+        return [URL(string: Qwen3ASRANEMirror.hfMirror.baseURLString + "/" + text.dropFirst(official.count))].compactMap { $0 }
     }
 
     /// Why the 4B in `models` must not load on this launch, nil when it may. Where the models take turns only this
@@ -614,7 +628,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
                 }
             }
             for chunk in wanted.prefix(max(0, maximumConcurrentChunks - inflight.count)) {
-                var request = URLRequest(url: baseURL.appendingPathComponent(chunk))
+                var request = URLRequest(url: baseURLs[baseIndex].appendingPathComponent(chunk))
                 request.allowsCellularAccess = settings.allowCellular
                 request.allowsExpensiveNetworkAccess = settings.allowCellular
                 let task = session.downloadTask(with: request)
@@ -780,6 +794,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         switch (error, rejection) {
         case (.some, _), (nil, .server(statusCode: 429)), (nil, .server(statusCode: 500..<600)):
             networkFailures += 1
+            baseIndex = (baseIndex + 1) % baseURLs.count
             if !retryPending {
                 retryPending = true
                 let delay = min(pow(2, Double(networkFailures - 1)), Self.maximumBackoffSeconds), generation = retryGeneration
