@@ -40,6 +40,9 @@ If the models are on another machine, forward the ports first
 Environment:
 
 * `EXECUTOR_BASE_URL`, `EXECUTOR_MODEL`: the router and fast path (default Qwen3.8-27B on :28903).
+  For a Claude router, set `EXECUTOR_BASE_URL=https://api.anthropic.com/v1`, `EXECUTOR_MODEL` to a `claude-*` model and
+  `EXECUTOR_API_KEY` to the Anthropic key; the router then omits `temperature`, which that endpoint rejects, and
+  `priority`, which is for an SGLang server.
 * Set `EXECUTOR_API_KEY` to the raw token if the Chat Completions server requires Bearer authentication. Both the router and the screenshot executor use it for requests to `EXECUTOR_BASE_URL` in line and tools modes. Leave it unset for servers without authentication. ASR, realtime and the Anthropic SDK use separate connections.
 * `VISION_MODEL`: the screenshot executor. A `claude-*` name uses the Anthropic API (`ANTHROPIC_API_KEY`); anything else
   goes to `VISION_BASE_URL`. Defaults to `EXECUTOR_MODEL`.
@@ -86,6 +89,8 @@ python -m uvicorn gateway.server:app --host 127.0.0.1 --port 8900
 ```
 
 Mac desktop mode shows one compact floating capsule when a client connects. Click its status to type a command in place, then press Enter to submit it. The single icon on the right starts or mutes listening while idle, and stops the current task while working. Hover over the capsule to reveal ×, which ends the session and closes the microphone. Drag the background to move the capsule. Esc always stops the current task. The browser preview hides duplicate controls while native controls are available and restores the sidebar if the native bar exits. On Windows, the status bar stays on the primary monitor and displays the live transcript and task status. The status bar does not activate other windows and is excluded from screen capture (on Windows this needs Windows 10 version 2004 or later, and Python's tkinter). Set `STATUS_BAR=0` to use the browser controls instead. Headed browser mode (`HEADED=1`) also shows the status bar, with `pyobjc-framework-Cocoa` and `pyobjc-framework-Quartz` on macOS and tkinter on Windows. A headless browser or a platform without those dependencies uses only the browser client.
+
+On macOS desktop mode also displays a standard agent pointer. It animates toward completed action targets independently of dispatch, briefly presses on a successful click or twice for a double-click, and stays at the last displayed location between actions. The browser preview shows the same pointer feedback. A slow or unavailable overlay never delays input.
 
 Connect one client at `http://127.0.0.1:8900`. Keep the server on loopback and use a dedicated account. Desktop mode controls real applications. Screenshots include the entire display with the largest overlap with the foreground window on macOS. The configured vision service receives screenshots, actions and visible control labels. If enabled, the realtime service also receives screen frames and microphone audio. Close private windows before connecting.
 

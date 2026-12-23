@@ -2163,6 +2163,43 @@ class Executor:
                             # message box above Send).
                             await self.snap(action)
                         action_id += 1
+                        pixel = self.pixel(action) if "x" in action else None
+                        desktop_point = (
+                            fence.point(action["x"], action["y"])
+                            if MACOS
+                            and pixel is not None
+                            and all(0 <= action[axis] <= 1000 for axis in ("x", "y"))
+                            else None
+                        )
+                        pixel_end = None
+                        desktop_end_point = None
+                        if action["action"] == "drag":
+                            pixel_end = self.pixel(
+                                {"x": action["to_x"], "y": action["to_y"]}
+                            )
+                            if MACOS and all(
+                                0 <= action[axis] <= 1000 for axis in ("to_x", "to_y")
+                            ):
+                                desktop_end_point = fence.point(
+                                    action["to_x"], action["to_y"]
+                                )
+                                pixel_end = fence.image_point(desktop_end_point)
+                            else:
+                                pass
+                        else:
+                            pass
+                        if MACOS:
+                            if action["action"] == "scroll":
+                                desktop_point = self.page.pointer_position(fence)
+                            else:
+                                pass
+                            pixel = (
+                                fence.image_point(desktop_point)
+                                if desktop_point is not None
+                                else None
+                            )
+                        else:
+                            pass
                         # Emit before the final gate so notifying the UI cannot weaken the focus or confirmation checks.
                         await self.emit(
                             {
@@ -2170,6 +2207,10 @@ class Executor:
                                 "action_id": action_id,
                                 "step": step,
                                 "action": action.copy(),
+                                "px": pixel,
+                                "px_end": pixel_end,
+                                "desktop_point": desktop_point,
+                                "desktop_end_point": desktop_end_point,
                             }
                         )
                         # On a Mac, a listed control is checked as it is pressed, and a capture is too slow (60-120 ms) to
@@ -2254,6 +2295,7 @@ class Executor:
                         clicked_at = None
                         status = "succeeded"
                         message = ""
+                        execution_method = None
                         try:
                             clicked = action["action"] in (
                                 "click",
@@ -2262,7 +2304,11 @@ class Executor:
                             )
                             needs_settle = clicked
                             if MACOS and action["action"] != "wait":
-                                await self.page.act(
+                                if self.stopped.is_set() or not self.may_act.is_set():
+                                    raise PlaywrightError(
+                                        "Action interrupted by user input"
+                                    )
+                                observation = await self.page.act(
                                     fence,
                                     action,
                                     entry,
@@ -2270,6 +2316,21 @@ class Executor:
                                     stopped=self.stopped,
                                     expected_hits=self.approved_desktop_hits,
                                 )
+                                if isinstance(observation, dict):
+                                    execution_method = observation.get(
+                                        "execution_method"
+                                    )
+                                    if "desktop_point" in observation:
+                                        desktop_point = observation.get("desktop_point")
+                                        pixel = (
+                                            fence.image_point(desktop_point)
+                                            if desktop_point is not None
+                                            else None
+                                        )
+                                    else:
+                                        pass
+                                else:
+                                    pass
                                 if clicked:
                                     await asyncio.sleep(0.08)
                                 # Command+l or Tab moves the focus as a click does; the next line types into the new field.
@@ -2321,11 +2382,15 @@ class Executor:
                             {
                                 "type": "action",
                                 "t": time.time(),
-                                "px": self.pixel(action) if "x" in action else None,
-                                "failed": "FAILED" in history[-1],
+                                "px": pixel,
+                                "px_end": pixel_end,
+                                "desktop_point": desktop_point,
+                                "desktop_end_point": desktop_end_point,
+                                "execution_method": execution_method,
                                 "action_id": action_id,
                                 "status": status,
                                 "message": message,
+                                "failed": "FAILED" in history[-1],
                                 **metric.__dict__,
                             }
                         )

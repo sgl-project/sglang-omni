@@ -13,6 +13,8 @@ import AppKit
 import objc
 import Quartz
 from gateway.bar import BarView, Phase, panel_anchor, panel_origin, start_reading
+from gateway.bar_pointer import POLL_SECONDS as POINTER_POLL_SECONDS
+from gateway.bar_pointer import AgentPointerOverlay
 
 MARGIN = 12
 POLL_SECONDS = 0.05
@@ -526,6 +528,11 @@ def main() -> None:
     panel_visible = not has_controls
     if panel_visible:
         panel.orderFrontRegardless()
+    pointer = (
+        AgentPointerOverlay(panel.collectionBehavior())
+        if "--cursor" in sys.argv
+        else None
+    )
 
     def refresh(timer: AppKit.NSTimer) -> None:
         nonlocal panel_visible, placed, tracked_screen, checked_at, current_view
@@ -552,6 +559,8 @@ def main() -> None:
                     anchor, (size.width, size.height), visible_frame(screen)
                 )
                 panel.setFrameOrigin_(placed)
+            if pointer is not None:
+                pointer.refresh_display()
         while True:
             try:
                 view = views.get_nowait()
@@ -560,6 +569,8 @@ def main() -> None:
             if view is None:
                 app.terminate_(None)
                 return
+            if pointer is not None:
+                pointer.apply(view)
             if not has_controls:
                 card.setHidden_(not view.voice)
                 voice.setStringValue_(view.voice)
@@ -607,8 +618,11 @@ def main() -> None:
             if not view.connected:
                 end_editing(False)
 
+        if pointer is not None:
+            pointer.refresh()
+
     AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
-        POLL_SECONDS, True, refresh
+        POINTER_POLL_SECONDS if pointer is not None else POLL_SECONDS, True, refresh
     )
     app.run()
 

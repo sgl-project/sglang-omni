@@ -282,6 +282,8 @@ def test_child_exit_restores_web_controls(monkeypatch: pytest.MonkeyPatch) -> No
         try:
             await gateway.broadcast({"type": "frame"})
             await gateway.broadcast({"type": "frame"})
+            assert gateway.bar_cleanup is not None
+            await gateway.bar_cleanup
             events = [
                 json.loads(call.args[0]) for call in socket.send_text.await_args_list
             ]

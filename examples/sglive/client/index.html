@@ -111,7 +111,8 @@ const $ = (id) => document.getElementById(id);
 const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
-let marks = [], playCtx = null, playAt = 0, confirmationId;
+let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
+let playCtx = null, playAt = 0, confirmationId;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
 let taskActive = false, taskRoute = "", pendingAction = null;
 let nativeControls = false;
@@ -125,11 +126,12 @@ $("screen").onload = () => {
   if (!width || !height) return;
   $("screenPlaceholder").hidden = true;
   $("screen").hidden = false;
+  if (screenSize && (screenSize[0] !== width || screenSize[1] !== height)) clearAgentPoint();
+  screenSize = [width, height];
   if (overlay.canvas.width !== width || overlay.canvas.height !== height) {
     overlay.canvas.width = width;
     overlay.canvas.height = height;
     $("stage").style.aspectRatio = width + " / " + height;
-    marks = [];
   }
 };
 
@@ -241,15 +243,72 @@ function finishTask(state, label, result = "") {
   setTaskState(state, label);
   setResult(result);
 }
-function draw() {
-  overlay.clearRect(0, 0, overlay.canvas.width, overlay.canvas.height);
+function clearAgentPoint() {
+  agentPoint = pointerMotion = clickFeedback = null;
+}
+function validPoint(point) {
+  return Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
+}
+function pointerPosition(now) {
+  if (!pointerMotion) return agentPoint;
+  const progress = Math.min(1, Math.max(0, (now - pointerMotion.start) / pointerMotion.duration));
+  if (progress === 1) {
+    pointerMotion = null;
+    return agentPoint;
+  }
+  const eased = progress * progress * (3 - 2 * progress);
+  return pointerMotion.from.map((value, index) => value + (agentPoint[index] - value) * eased);
+}
+function updateAgentPoint(point, animate = false) {
+  if (!validPoint(point)) return;
+  if (agentPoint && agentPoint.every((value, index) => value === point[index])) return;
   const now = performance.now();
-  marks = marks.filter((m) => now - m.t < 2500);
-  for (const m of marks) {
-    const age = (now - m.t) / 2500;
-    overlay.strokeStyle = `rgba(255,64,64,${1 - age})`; overlay.lineWidth = 4;
-    overlay.beginPath(); overlay.arc(m.x, m.y, 14 + age * 30, 0, 7); overlay.stroke();
-    overlay.fillStyle = `rgba(255,235,59,${1 - age})`; overlay.font = "16px system-ui"; overlay.fillText(m.label, m.x + 18, m.y - 14);
+  const from = pointerPosition(now);
+  pointerMotion = null;
+  clickFeedback = null;
+  if (animate && from) {
+    const scale = overlay.canvas.clientWidth ? overlay.canvas.clientWidth / overlay.canvas.width : 1;
+    const distance = Math.hypot(point[0] - from[0], point[1] - from[1]) * scale;
+    if (distance > 0) pointerMotion = { from, start: now, duration: Math.max(70, Math.min(220, distance * .35)), confirmed: false };
+  }
+  agentPoint = point;
+}
+function cancelPendingPointerMotion() {
+  if (pointerMotion && !pointerMotion.confirmed) {
+    agentPoint = pointerPosition(performance.now());
+    pointerMotion = null;
+  }
+}
+function showClick(action, point) {
+  if (!validPoint(point) || !["click", "double_click"].includes(action)) return;
+  const now = performance.now();
+  const arrival = pointerMotion ? pointerMotion.start + pointerMotion.duration : now;
+  clickFeedback = { start: Math.max(now, arrival), double: action === "double_click" };
+}
+function draw() {
+  const { width, height, clientWidth } = overlay.canvas;
+  overlay.clearRect(0, 0, width, height);
+  const now = performance.now();
+  const point = pointerPosition(now);
+  if (point) {
+    const scale = clientWidth ? width / clientWidth : 1;
+    const [x, y] = point;
+    const elapsed = clickFeedback ? now - clickFeedback.start : -1;
+    const pressed = clickFeedback && (elapsed >= 0 && elapsed < 110 || clickFeedback.double && elapsed >= 140 && elapsed < 250);
+    if (clickFeedback && elapsed >= (clickFeedback.double ? 250 : 110)) clickFeedback = null;
+    const arrowScale = pressed ? .76 * scale : scale;
+    overlay.beginPath();
+    overlay.moveTo(x, y);
+    for (const [px, py] of [[0, 16], [5, 11], [9, 19], [12, 17], [8, 10], [14, 10]]) {
+      overlay.lineTo(x + px * arrowScale, y + py * arrowScale);
+    }
+    overlay.closePath();
+    overlay.lineWidth = scale;
+    overlay.lineJoin = "round";
+    overlay.fillStyle = "#fff";
+    overlay.strokeStyle = "#171717";
+    overlay.fill();
+    overlay.stroke();
   }
   requestAnimationFrame(draw);
 }
@@ -260,6 +319,7 @@ function stopPlayback() {
   playAt = 0;
 }
 function stopAll() {
+  cancelPendingPointerMotion();
   send({ type: "stop" });
   stopPlayback();
 }
@@ -320,6 +380,7 @@ function releaseMic(message = "") {
   reportMicState(message);
 }
 function disconnect() {
+  clearAgentPoint();
   releaseMic();
   ended = true;
   stopPlayback();
@@ -352,6 +413,10 @@ ws.onopen = () => {
 ws.onmessage = (message) => {
   if (ended) return;
   const e = JSON.parse(message.data);
+  if (e.type === "session_state") {
+    if (e.connected) updateAgentPoint(e.px);
+    else clearAgentPoint();
+  }
   if (e.type === "session_state" && e.connected && typeof e.native_controls === "boolean" && e.native_controls !== nativeControls) {
     nativeControls = e.native_controls;
     $("side").hidden = nativeControls;
@@ -399,6 +464,7 @@ ws.onmessage = (message) => {
     } else if (taskRoute === "dictation" && taskActive) finishTask("completed", "听写已结束");
   }
   if (e.type === "action_started") {
+    updateAgentPoint(e.px, true);
     finishPending("cancelled");
     pendingAction = addAction(e.action, e.action_id);
     setTaskState("working", describe(e.action));
@@ -409,7 +475,10 @@ ws.onmessage = (message) => {
     const status = e.status || (e.failed ? "failed" : "succeeded");
     setActionStatus(row, status, e.message);
     if (row === pendingAction) pendingAction = null;
-    if (e.px) marks.push({ x: e.px[0], y: e.px[1], t: performance.now(), label: e.action.target || e.action.action });
+    if (e.status === "succeeded" && validPoint(e.px_end)) updateAgentPoint(e.px_end);
+    else updateAgentPoint(e.px);
+    if (validPoint(e.px) && pointerMotion) pointerMotion.confirmed = true;
+    if (e.status === "succeeded") showClick(e.action.action, e.px);
     showMetrics(e.summary);
     if (taskRoute !== "look" && taskRoute !== "dictation" && taskActive) finishTask(status === "failed" ? "failed" : "completed", status === "failed" ? "操作失败" : "已执行", e.message || describe(e.action));
     else if (taskActive && taskRoute === "look") setTaskState("working", status === "failed" ? "操作失败，正在重新评估…" : "正在检查结果…");
@@ -430,6 +499,7 @@ ws.onmessage = (message) => {
     setTaskState("working", "等待你的确认");
   }
   if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
+  if (e.type === "declined" || e.type === "stopped" || (e.type === "action_feedback" && e.status === "skipped")) cancelPendingPointerMotion();
   if (e.type === "declined") {
     finishPending("cancelled", "你取消了确认。");
     finishTask("cancelled", "已取消", "需要确认的操作没有执行。");

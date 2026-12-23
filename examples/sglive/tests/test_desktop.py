@@ -35,6 +35,9 @@ class Desktop:
     def foreground(self) -> int:
         return self.window
 
+    def initial_pointer(self) -> dict[str, tuple[float, float]]:
+        return {"desktop_point": (20, 50), "px": (32, 80)}
+
     def focus(self, target: int) -> int:
         return self.editable
 
@@ -682,6 +685,8 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
                 "type": "session_state",
                 "connected": True,
                 "native_controls": native_enabled,
+                "desktop_point": [20, 50],
+                "px": [32, 80],
             }
             assert (
                 not gateway.dictating
@@ -694,7 +699,7 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         assert gateway.bar is None
         if native_enabled:
             start_bar.assert_called_once_with(
-                [sys.executable, "-m", server.BAR_MODULE, "--controls"],
+                [sys.executable, "-m", server.BAR_MODULE, "--controls", "--cursor"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 cwd=server.ROOT,
@@ -976,6 +981,15 @@ class LargeDisplay:
     size: tuple[int, int] = (2560, 1440)
     image_size: tuple[int, int] = (1280, 720)
     display_id: int = 1
+
+    def point(self, x: int, y: int) -> tuple[float, float]:
+        return x / 1000 * self.size[0], y / 1000 * self.size[1]
+
+    def image_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        return (
+            point[0] * self.image_size[0] / self.size[0],
+            point[1] * self.image_size[1] / self.size[1],
+        )
 
 
 @dataclass

@@ -65,6 +65,31 @@ class BarView:
     mic_message: str = ""
     pointer_lock_id: int | None = None
     pointer_ack_id: int | None = None
+    cursor_point: tuple[float, float] | None = None
+    pointer_press_count: int = 0
+
+
+@dataclass(kw_only=True, frozen=True)
+class CursorMotion:
+    start_point: tuple[float, float]
+    target_point: tuple[float, float]
+    started_at_seconds: float
+
+    @property
+    def duration_seconds(self) -> float:
+        distance_points = math.dist(self.start_point, self.target_point)
+        return min(0.22, max(0.07, distance_points / 4500)) if distance_points else 0.0
+
+    def sample(self, now_seconds: float) -> tuple[tuple[float, float], bool]:
+        duration = self.duration_seconds
+        if not duration or now_seconds >= self.started_at_seconds + duration:
+            return self.target_point, True
+        progress = max(0, (now_seconds - self.started_at_seconds) / duration)
+        eased = progress * progress * (3 - 2 * progress)
+        return (
+            self.start_point[0] + (self.target_point[0] - self.start_point[0]) * eased,
+            self.start_point[1] + (self.target_point[1] - self.start_point[1]) * eased,
+        ), False
 
 
 def wave_heights(phase: Phase, seconds: float) -> list[float]:
@@ -150,6 +175,52 @@ def panel_origin(
     )
 
 
+def appkit_display_point(
+    point: tuple[float, float],
+    quartz_bounds: tuple[float, float, float, float],
+    appkit_frame: tuple[float, float, float, float],
+) -> tuple[float, float] | None:
+    """Map a Quartz point on one display to its AppKit frame (whose y axis goes up)."""
+    x, y = point
+    left, top, width, height = quartz_bounds
+    if not (left <= x < left + width and top <= y < top + height):
+        return None
+    frame_x, frame_y, frame_width, frame_height = appkit_frame
+    return (
+        frame_x + (x - left) * frame_width / width,
+        frame_y + frame_height - (y - top) * frame_height / height,
+    )
+
+
+def cursor_panel_geometry(
+    point: tuple[float, float],
+    display_frame: tuple[float, float, float, float],
+    panel_size_points: float,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Keep the panel on the display, preserving the target as the local arrow tip."""
+    x, y = point
+    left, bottom, width, height = display_frame
+    origin = (
+        max(left, min(x - panel_size_points / 2, left + width - panel_size_points)),
+        max(
+            bottom, min(y - panel_size_points / 2, bottom + height - panel_size_points)
+        ),
+    )
+    return origin, (x - origin[0], y - origin[1])
+
+
+def desktop_action_point(point: object) -> tuple[float, float] | None:
+    if (
+        isinstance(point, (list, tuple))
+        and len(point) == 2
+        and all(
+            isinstance(value, (int, float)) and math.isfinite(value) for value in point
+        )
+    ):
+        return float(point[0]), float(point[1])
+    return None
+
+
 class Bar:
     def __init__(self, chinese: bool = False) -> None:
         self.chinese = chinese
@@ -166,10 +237,12 @@ class Bar:
         self.mic_message = ""
         self.pointer_lock_id: int | None = None
         self.last_pointer_lock_id = -1
+        self.cursor_point: tuple[float, float] | None = None
 
     def apply(self, event: dict[str, object]) -> BarView:
         kind = event["type"]
         chinese = self.chinese
+        press_count = 0
         if kind == "pointer_lock":
             lock_id = int(event["id"])
             if lock_id == self.pointer_lock_id:
@@ -182,8 +255,12 @@ class Bar:
             if event["id"] == self.pointer_lock_id:
                 self.pointer_lock_id = None
         elif kind == "session_state":
+            was_connected = self.connected
             self.connected = event["connected"]
+            if self.connected and not was_connected:
+                self.cursor_point = desktop_action_point(event.get("desktop_point"))
             if not self.connected:
+                self.cursor_point = None
                 self.mic_active = self.mic_pending = False
                 self.mic_message = ""
                 self.heard = ""
@@ -230,6 +307,21 @@ class Bar:
             self.phase = Phase.WORKING
             self.status = f"{'准备' if chinese else 'Preparing to'} {describe(event['action'], chinese)}"
         elif kind == "action":
+            action = event["action"]
+            if (
+                self.connected
+                and event.get("status", "succeeded") == "succeeded"
+                and action["action"] in ("click", "double_click", "drag", "scroll")
+            ):
+                point = desktop_action_point(event.get("desktop_point"))
+                if action["action"] == "drag":
+                    point = (
+                        desktop_action_point(event.get("desktop_end_point")) or point
+                    )
+                if point is not None:
+                    self.cursor_point = point
+                    if action["action"] in ("click", "double_click"):
+                        press_count = 2 if action["action"] == "double_click" else 1
             description = describe(event["action"], chinese)
             status = event.get("status", "succeeded")
             if status == "failed":
@@ -310,9 +402,11 @@ class Bar:
         ):
             # Note (Yanchuan Tang): an error does not always end the screen task, for example when words said meanwhile fail to transcribe, and no event tells the two apart. The next step or the next request settles it.
             self.phase, self.status = Phase.FAILED, event["message"]
-        return self.view()
+        return self.view(pointer_press_count=press_count)
 
-    def view(self, pointer_ack_id: int | None = None) -> BarView:
+    def view(
+        self, pointer_ack_id: int | None = None, pointer_press_count: int = 0
+    ) -> BarView:
         # Note (Yanchuan Tang): speech holds the executor back, so hearing shows over the work it interrupts.
         if self.is_hearing:
             voice, phase = f"{one_line(self.heard)} …".lstrip(), Phase.HEARING
@@ -332,6 +426,8 @@ class Bar:
             mic_message=self.mic_message,
             pointer_lock_id=self.pointer_lock_id,
             pointer_ack_id=pointer_ack_id,
+            cursor_point=self.cursor_point,
+            pointer_press_count=pointer_press_count,
         )
 
 
@@ -348,7 +444,7 @@ def read_views(
         except (ValueError, KeyError, TypeError):
             # Note (Yanchuan Tang): a line this bar cannot read must not end the thread that keeps the gateway's pipe empty.
             continue
-        if view.pointer_ack_id is not None or view != shown:
+        if view.pointer_ack_id is not None or view.pointer_press_count or view != shown:
             views.put(view)
             shown = bar.view()
     views.put(None)
@@ -376,7 +472,7 @@ class BarExitHandler(Protocol):
 
 
 class BarProcess:
-    """The gateway's end of the bar. A thread does the writing, so a bar that stops reading cannot hold up the gateway."""
+    """Write events on a separate thread so a slow overlay cannot delay desktop actions."""
 
     def __init__(
         self,

@@ -25,7 +25,10 @@ from gateway.bar import (
     Bar,
     BarProcess,
     BarView,
+    CursorMotion,
     Phase,
+    appkit_display_point,
+    cursor_panel_geometry,
     panel_anchor,
     panel_origin,
     read_views,
@@ -642,3 +645,143 @@ def test_noise_during_confirmation_does_not_erase_prompt() -> None:
         == prompt.status
     )
     assert bar.view().phase is Phase.CONFIRMING
+
+
+def test_agent_pointer_is_seeded_once_and_kept_through_task_states() -> None:
+    bar = Bar()
+    assert bar.view().cursor_point is None
+    bar.apply({"type": "session_state", "connected": True, "desktop_point": [110, 230]})
+    assert bar.view().cursor_point == (110, 230)
+    bar.apply({"type": "session_state", "connected": True, "desktop_point": [900, 300]})
+    assert bar.view().cursor_point == (110, 230)
+    for event in (
+        LOOK,
+        {
+            "type": "action_started",
+            "action": CLICK["action"],
+            "desktop_point": [512, 300],
+        },
+        {"type": "phase", "phase": "verifying"},
+        {"type": "speech_started"},
+        {"type": "speech_stopped"},
+        {
+            "type": "action",
+            "step": 3,
+            "action": {"action": "type_text", "text": "Hello"},
+        },
+        {"type": "stopped", "reason": "voice"},
+        {"type": "done", "answer": "Done"},
+    ):
+        assert bar.apply(event).cursor_point == (110, 230)
+    assert bar.apply({"type": "session_state", "connected": False}).cursor_point is None
+    assert bar.apply(
+        {"type": "session_state", "connected": True, "desktop_point": [60, 80]}
+    ).cursor_point == (60, 80)
+
+
+def test_agent_pointer_only_shows_successful_click_feedback() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True, "desktop_point": [110, 230]})
+    event = {**CLICK, "desktop_point": [512, 300]}
+    assert bar.apply({**event, "type": "action_started"}).cursor_point == (110, 230)
+    assert bar.apply({**event, "status": "failed"}).pointer_press_count == 0
+    assert bar.apply(event).pointer_press_count == 1
+    assert bar.view().pointer_press_count == 0
+    assert (
+        bar.apply(
+            {**event, "action": {"action": "double_click", "x": 1, "y": 2}}
+        ).pointer_press_count
+        == 2
+    )
+
+
+def test_cursor_moves_on_supported_successful_action_result() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True, "desktop_point": [110, 230]})
+    for action in ("click", "double_click", "scroll"):
+        point = (512, 300) if action != "scroll" else (800, 400)
+        event = {
+            **CLICK,
+            "action": {**CLICK["action"], "action": action},
+            "desktop_point": point,
+            "status": "succeeded",
+        }
+        view = bar.apply(event)
+        assert view.cursor_point == point
+        assert (
+            view.pointer_press_count
+            == {"click": 1, "double_click": 2, "scroll": 0}[action]
+        )
+    failed = bar.apply({**CLICK, "desktop_point": [2, 3], "status": "failed"})
+    assert failed.cursor_point == (800, 400)
+    malformed = bar.apply({**CLICK, "desktop_point": [float("inf"), 3]})
+    assert malformed.cursor_point == (800, 400)
+
+
+def test_reading_keeps_each_press_event_and_does_not_replay_it_on_status_change() -> (
+    None
+):
+    events = [
+        {"type": "session_state", "connected": True, "desktop_point": [12, 34]},
+        {**CLICK, "desktop_point": [50, 80]},
+        {**CLICK, "desktop_point": [50, 80]},
+        {"type": "phase", "phase": "observing"},
+    ]
+    stream = io.BytesIO("".join(json.dumps(event) + "\n" for event in events).encode())
+    views: queue.Queue[BarView | None] = queue.Queue()
+    read_views(stream, views)
+    output = [views.get_nowait() for _ in range(views.qsize())]
+    assert [
+        view.pointer_press_count for view in output if view and view.pointer_press_count
+    ] == [1, 1]
+    assert output[-2].cursor_point == (50, 80)
+
+
+@pytest.mark.parametrize("distance,duration", [(1, 0.07), (450, 0.1), (3000, 0.22)])
+def test_cursor_motion_is_bounded_and_arrives_at_the_real_target(
+    distance: float, duration: float
+) -> None:
+    motion = CursorMotion(
+        start_point=(0, 10), target_point=(distance, 10), started_at_seconds=1.0
+    )
+    assert motion.duration_seconds == pytest.approx(duration)
+    assert motion.sample(1.0) == ((0, 10), False)
+    midpoint, arrived = motion.sample(1 + duration / 2)
+    assert midpoint == pytest.approx((distance / 2, 10))
+    assert not arrived
+    assert motion.sample(1.0 + duration) == ((distance, 10), True)
+
+
+def test_stationary_cursor_is_already_at_the_target() -> None:
+    motion = CursorMotion(
+        start_point=(4, 5), target_point=(4, 5), started_at_seconds=1.0
+    )
+    assert motion.sample(1.0) == ((4, 5), True)
+
+
+def test_cursor_tip_uses_display_local_coordinates_and_stays_exact_at_edges() -> None:
+    quartz = (-1920, -180, 1920, 1080)
+    appkit = (-1920, 0, 1920, 1080)
+    point = appkit_display_point((-100, 800), quartz, appkit)
+    assert point == (-100, 100)
+    assert appkit_display_point((0, 800), quartz, appkit) is None
+    for target in ((-1920, 1080), (-1, 1), point):
+        origin, tip = cursor_panel_geometry(target, appkit, 44)
+        assert origin[0] >= appkit[0] and origin[0] + 44 <= 0
+        assert origin[1] >= appkit[1] and origin[1] + 44 <= 1080
+        assert (origin[0] + tip[0], origin[1] + tip[1]) == target
+
+
+def test_drag_updates_agent_cursor_to_actual_end_point_only_after_execution() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True, "desktop_point": [110, 230]})
+    event = {
+        "type": "action",
+        "step": 0,
+        "action": {"action": "drag"},
+        "desktop_point": [300, 400],
+        "desktop_end_point": [700, 800],
+    }
+    assert bar.apply({**event, "type": "action_started"}).cursor_point == (110, 230)
+    assert bar.apply({**event, "status": "failed"}).cursor_point == (110, 230)
+    assert bar.apply({**event, "status": "succeeded"}).cursor_point == (700, 800)

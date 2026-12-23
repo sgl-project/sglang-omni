@@ -99,6 +99,15 @@ class Target:
     size: tuple[int, int] = (1000, 1000)
     image_size: tuple[int, int] = (1000, 1000)
 
+    def point(self, x: int, y: int) -> tuple[float, float]:
+        return x / 1000 * self.size[0], y / 1000 * self.size[1]
+
+    def image_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        return (
+            point[0] * self.image_size[0] / self.size[0],
+            point[1] * self.image_size[1] / self.size[1],
+        )
+
 
 @dataclass
 class ScriptedMac:

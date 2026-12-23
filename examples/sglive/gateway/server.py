@@ -168,6 +168,7 @@ class Gateway:
         self.composing = False
         # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
         self.bar: BarProcess | None = None
+        self.bar_cleanup: asyncio.Task | None = None
         self.tabs = None
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
@@ -217,11 +218,18 @@ class Gateway:
         self.partials = AsrPartials(self, self.listen_ahead) if LISTEN_AHEAD else None
 
     async def broadcast(self, event: dict) -> None:
-        if self.native_controls_active and not self.bar_is_available():
-            await self.close_bar()
-            await self.broadcast(
-                {"type": "session_state", "connected": True, "native_controls": False}
-            )
+        if MACOS and self.bar and not self.bar_is_available():
+            if self.bar_cleanup is None:
+                self.bar_cleanup = asyncio.create_task(self.close_bar())
+            if self.native_controls_active:
+                self.native_controls_active = False
+                await self.broadcast(
+                    {
+                        "type": "session_state",
+                        "connected": True,
+                        "native_controls": False,
+                    }
+                )
         text = json.dumps(event, ensure_ascii=False, default=str)
         if event["type"] != "frame" and not DESKTOP:
             # Every session leaves a record, so a bad run can be diagnosed afterwards.
@@ -239,7 +247,7 @@ class Gateway:
         args = [sys.executable, "-m", BAR_MODULE]
         if DESKTOP and MACOS:
             process = subprocess.Popen(
-                [*args, "--controls"],
+                [*args, "--controls", "--cursor"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 cwd=ROOT,
@@ -397,6 +405,12 @@ class Gateway:
                 self.tabs.page.hidden_process_id = None
                 if hasattr(self.tabs.page, "monitor"):
                     self.tabs.page.monitor.ignored_process_id = None
+        if (
+            self.bar_cleanup is not None
+            and self.bar_cleanup is not asyncio.current_task()
+        ):
+            await self.bar_cleanup
+            self.bar_cleanup = None
 
     def record(self, name: str, value: float) -> None:
         self.samples[name].append(value)
@@ -884,6 +898,8 @@ class Gateway:
         started = time.perf_counter()
         try:
             if MACOS:
+                if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
+                    return
                 await page.act(
                     target,
                     action,
@@ -1375,6 +1391,7 @@ async def client_socket(socket: WebSocket) -> None:
                     "type": "session_state",
                     "connected": True,
                     "native_controls": gateway.native_controls_active,
+                    **(gateway.tabs.page.initial_pointer() if MACOS else {}),
                 }
             )
             await gateway.broadcast(
