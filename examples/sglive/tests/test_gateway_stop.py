@@ -144,24 +144,37 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.gateway.broadcast.await_args.args[0]["type"], "stopped")
         self.page.keyboard.press.assert_not_awaited()
 
-    async def test_stop_drops_in_flight_audio(self) -> None:
-        """Audio already sent by the front could restart playback after a stop."""
+    async def test_stop_drops_in_flight_audio_and_transcript(self) -> None:
+        """Late chunks could restart playback or display stale captions after a stop."""
 
         async def messages() -> AsyncIterator[str]:
             yield '{"type":"session.updated"}'
             yield '{"type":"response.created","response":{"id":"A"}}'
             yield '{"type":"response.output_audio.delta","response_id":"A","delta":"first"}'
+            yield '{"type":"response.output_audio_transcript.delta","response_id":"A","delta":"first caption"}'
             yield '{"type":"response.done","response":{"id":"previous"}}'
             await self.gateway.stop("voice")
             yield '{"type":"response.output_audio.delta","response_id":"A","delta":"late"}'
+            yield '{"type":"response.output_audio_transcript.delta","response_id":"A","delta":"late caption"}'
             yield '{"type":"response.done","response":{"id":"A","status":"cancelled"}}'
             yield '{"type":"response.created","response":{"id":"B"}}'
             yield '{"type":"response.output_audio.delta","response_id":"B","delta":"next"}'
+            yield '{"type":"response.output_audio_transcript.delta","response_id":"A","delta":"another late caption"}'
+            yield '{"type":"response.output_audio_transcript.delta","response_id":"B","delta":"next caption"}'
             yield '{"type":"response.output_audio.delta","delta":"untagged"}'
+            yield '{"type":"response.output_audio_transcript.delta","delta":"untagged caption"}'
             raise asyncio.CancelledError
 
         self.assertEqual(
             await self.forwarded_audio(messages()), ["first", "next", "untagged"]
+        )
+        self.assertEqual(
+            [
+                call.args[0]["text"]
+                for call in self.gateway.broadcast.await_args_list
+                if call.args[0]["type"] == "front_text"
+            ],
+            ["first caption", "next caption", "untagged caption"],
         )
 
     async def test_stop_before_response_created(self) -> None:
