@@ -356,6 +356,8 @@ def test_session_logs_go_to_the_folder_that_was_set(
         ("开始听写，今天天气不错", True),
         ("Start dictation.", False),
         ("Start dictation. The weather is nice", True),
+        ("Start dictation, thanks.", False),
+        ("Start dictation, please buy milk.", True),
     ],
 )
 def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -> None:
@@ -384,6 +386,29 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Let's start dictation now. Hello", "Hello"),
         ("Start dictation. Now, take a breath.", "Now, take a breath."),
         ("Start dictation: Please, call me.", "Please, call me."),
+        ("Start dictation, thanks.", ""),
+        ("Start dictation, thank you.", ""),
+        ("Start dictation. Thanks.", ""),
+        ("Start dictation. Thank you.", ""),
+        ("Start dictation. Please.", ""),
+        ("Start dictation. Now, please.", ""),
+        ("Start dictation, thanks. Buy milk.", "Buy milk."),
+        ("Start dictation, please, don't forget.", "please, don't forget."),
+        ("Start dictation, now, let's go.", "now, let's go."),
+        (
+            "Start dictation, thank you, John, for all your help.",
+            "thank you, John, for all your help.",
+        ),
+        ("Start dictation, thanks, Alice.", "thanks, Alice."),
+        ("Start dictation, please buy milk.", "please buy milk."),
+        ("Start dictation. Thank you for coming.", "Thank you for coming."),
+        (
+            "Start dictation, thanks.smith@example.com",
+            "thanks.smith@example.com",
+        ),
+        ("Start dictation thanks.smith@example.com", None),
+        ("Start dictation.今天下午开会。", "今天下午开会。"),
+        ("Start dictation, please.今天下午开会。", "今天下午开会。"),
         ("Hey, start dictation is the first button.", None),
         ("Start dictation. “Hello,” she said.", "“Hello,” she said."),
         ("“Start dictation,” is the button label.", None),
@@ -394,6 +419,9 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Start dictation settings", None),
         ("Start dictation?", None),
         ("Start dictation? Please.", None),
+        ("Start dictation, please?", None),
+        ("Start dictation, thanks?", None),
+        ("Start dictation, now?", None),
         ("How do I start dictation?", None),
         ("Open the page about how to start dictation.", None),
         ("Restart dictation", None),
@@ -414,6 +442,11 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("按钮上写着『听写结束』。", None),
         ("Stop dictation.", ""),
         ("Stop dictation, thanks.", ""),
+        ("Stop dictation. Thanks.", ""),
+        ("Meeting at three. Stop dictation. Thanks.", "Meeting at three."),
+        ("Try example.now, stop dictation.", "Try example.now,"),
+        ("Check config.please, stop dictation.", "Check config.please,"),
+        ("Call Alice.Stop dictation.", "Call Alice."),
         ("All done. Hey, stop dictation, thank you.", "All done."),
         ("Okay. Stop dictation.", "Okay."),
         ("Meeting at three. Stop dictation.", "Meeting at three."),
@@ -577,5 +610,31 @@ def test_dictation_mode_runs_english_and_chinese_editing_keys() -> None:
             {"action": "type_text", "text": "Start a new line of work."},
             {"action": "type_text", "text": "New line?"},
         ]
+
+    asyncio.run(run())
+
+
+def test_english_dictation_preserves_opening_words_and_skips_courtesies() -> None:
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Start dictation, thanks.")
+            assert gateway.dictating
+            await ask(gateway, "Try example.now, stop dictation.")
+            assert not gateway.dictating
+            await ask(gateway, "Start dictation, please, don't forget.")
+            assert gateway.dictating
+            await ask(gateway, "Stop dictation. Thanks.")
+            assert not gateway.dictating
+            assert [event["on"] for event in client.of("dictation")] == [
+                True,
+                False,
+                True,
+                False,
+            ]
+            assert (
+                await page.locator("input").input_value()
+                == "Try example.now,please, don't forget."
+            )
 
     asyncio.run(run())
