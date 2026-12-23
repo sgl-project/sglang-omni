@@ -136,6 +136,7 @@ def budget_test_builder(monkeypatch, num_samples: int):
         input_features=torch.zeros((1, 128, 100)),
         attention_mask=torch.ones((1, 100), dtype=torch.long),
     )
+    feature_extractor.n_fft = 400
     monkeypatch.setattr(
         transcription,
         "load_audio",
@@ -282,6 +283,7 @@ def test_qwen3_asr_request_builder_uses_canonical_language_prompt(
         input_features=torch.zeros((1, 128, 100)),
         attention_mask=torch.ones((1, 100), dtype=torch.long),
     )
+    feature_extractor.n_fft = 400
     monkeypatch.setattr(
         transcription,
         "load_audio",
@@ -317,6 +319,7 @@ def test_qwen3_asr_request_builder_omits_language_prompt_for_auto_detection(
         input_features=torch.zeros((1, 128, 100)),
         attention_mask=torch.ones((1, 100), dtype=torch.long),
     )
+    feature_extractor.n_fft = 400
     monkeypatch.setattr(
         transcription,
         "load_audio",
@@ -386,6 +389,7 @@ def template_for_prompt(monkeypatch, prompt: str | None) -> str:
         input_features=torch.zeros((1, 128, 3000)),
         attention_mask=torch.ones((1, num_mel_frames), dtype=torch.long),
     )
+    feature_extractor.n_fft = 400
     monkeypatch.setattr(
         transcription,
         "load_audio",
@@ -441,6 +445,7 @@ def test_qwen3_asr_request_builder_records_inclusive_audio_offsets(monkeypatch) 
         input_features=torch.zeros((1, 128, 3000)),
         attention_mask=torch.ones((1, num_mel_frames), dtype=torch.long),
     )
+    feature_extractor.n_fft = 400
     monkeypatch.setattr(
         transcription,
         "load_audio",
@@ -491,6 +496,7 @@ def test_qwen3_asr_request_builder_preserves_sampling_mode(
         input_features=torch.zeros((1, 128, 3000)),
         attention_mask=torch.ones((1, 101), dtype=torch.long),
     )
+    feature_extractor.n_fft = 400
     monkeypatch.setattr(
         transcription,
         "load_audio",
@@ -519,6 +525,7 @@ def test_qwen3_asr_greedy_only_rejects_non_greedy_sampling(monkeypatch) -> None:
         input_features=torch.zeros((1, 128, 3000)),
         attention_mask=torch.ones((1, 101), dtype=torch.long),
     )
+    feature_extractor.n_fft = 400
     monkeypatch.setattr(
         transcription,
         "load_audio",
@@ -695,6 +702,7 @@ def test_qwen3_asr_rejects_full_context_before_mel_extraction(
 ) -> None:
     class UnexpectedFeatureExtractor:
         hop_length = 160
+        n_fft = 400
 
         def __call__(self, *args, **kwargs):
             raise AssertionError("feature extractor should not be called")
@@ -725,6 +733,7 @@ def test_qwen3_asr_rejects_full_context_before_mel_extraction(
 def test_qwen3_asr_embedding_cache_hit_skips_mel_extraction(monkeypatch) -> None:
     class UnexpectedFeatureExtractor:
         hop_length = 160
+        n_fft = 400
 
         def __call__(self, *args, **kwargs):
             raise AssertionError("feature extractor should not be called")
@@ -781,6 +790,7 @@ def test_qwen3_asr_embedding_cache_hit_skips_mel_extraction(monkeypatch) -> None
 def test_qwen3_asr_embedding_cache_miss_extracts_and_encodes(monkeypatch) -> None:
     class FeatureExtractor:
         hop_length = 160
+        n_fft = 400
 
         def __init__(self) -> None:
             self.calls = 0
@@ -857,6 +867,7 @@ def test_qwen3_asr_cache_hit_keeps_the_placeholder_ids_of_the_miss(monkeypatch) 
 
     class FeatureExtractor:
         hop_length = 160
+        n_fft = 400
 
         def __call__(self, *args, **kwargs):
             return SimpleNamespace(
@@ -918,6 +929,7 @@ def test_qwen3_asr_cache_hit_keeps_the_placeholder_ids_of_the_miss(monkeypatch) 
 def test_qwen3_asr_cache_miss_waits_in_builder_when_asked(monkeypatch) -> None:
     class FeatureExtractor:
         hop_length = 160
+        n_fft = 400
 
         def __call__(self, *args, **kwargs):
             return SimpleNamespace(
@@ -1044,6 +1056,7 @@ def test_qwen3_asr_request_builder_encodes_after_offsets_are_final(
         input_features=torch.zeros((1, 128, 3000)),
         attention_mask=torch.ones((1, num_mel_frames), dtype=torch.long),
     )
+    feature_extractor.n_fft = 400
     feature_extractor.hop_length = 160
     monkeypatch.setattr(
         transcription,
@@ -1240,3 +1253,31 @@ def test_qwen3_asr_refresh_admits_after_every_window_is_encoded(monkeypatch) -> 
     assert result.ready.done()
     with pytest.raises(RuntimeError, match="encode failed"):
         result.ready.result()
+
+
+@pytest.mark.parametrize("num_samples", [1, 160, 200, 201, 319, 320])
+def test_qwen3_asr_short_clip_reaches_the_mel_extractor(
+    monkeypatch, num_samples: int
+) -> None:
+    """Clips at or below n_fft // 2 samples used to fail inside torch.stft."""
+    feature_extractor = WhisperFeatureExtractor()
+    monkeypatch.setattr(
+        transcription,
+        "load_audio",
+        lambda source, **kwargs: np.zeros(num_samples, dtype=np.float32),
+    )
+    request_builder, _ = make_qwen3_asr_scheduler_adapters(
+        tokenizer=FakeTokenizer(),
+        max_new_tokens=32,
+        feature_extractor=feature_extractor,
+    )
+    payload = StagePayload(
+        request_id=f"req-short-{num_samples}",
+        request=OmniRequest(inputs={"audio_bytes": b"wav"}),
+        data={},
+    )
+
+    data = unwrap_built(request_builder(payload))
+
+    audio_item = data.req.multimodal_inputs.mm_items[0]
+    assert int(audio_item.feature_attention_mask.sum()) >= 1

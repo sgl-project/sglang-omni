@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import io
 import wave
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
@@ -59,6 +60,7 @@ def audio_preprocessor() -> Qwen3OmniPreprocessor:
     preprocessor.processor.apply_chat_template.side_effect = (
         template_processor.apply_chat_template
     )
+    preprocessor.processor.feature_extractor = SimpleNamespace(n_fft=400)
     return preprocessor
 
 
@@ -128,10 +130,14 @@ def test_transcription_upload_decodes_audio_and_sets_task(
         assert "Transcription context:" not in prompt_text
     processor_call = audio_preprocessor.processor.call_args
     assert len(processor_call.kwargs["audio"]) == 1
+    # The 4-sample clip is padded to the shortest STFT length (n_fft // 2 + 1).
+    processed_audio = processor_call.kwargs["audio"][0]
+    assert processed_audio.shape == (201,)
     np.testing.assert_array_equal(
-        processor_call.kwargs["audio"][0],
+        processed_audio[:4],
         np.array([0.25, -0.25, 0.125, -0.125], dtype=np.float32),
     )
+    assert not processed_audio[4:].any()
     assert "input_features" in state.encoder_inputs["audio_encoder"]
 
 

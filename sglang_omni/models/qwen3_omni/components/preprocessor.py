@@ -56,7 +56,7 @@ from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.preprocessing.video import check_caller_video_budget
 from sglang_omni.profiler.event_recorder import emit as _emit_event
 from sglang_omni.proto import StagePayload
-from sglang_omni.utils.audio import AudioDecodeError
+from sglang_omni.utils.audio import AudioDecodeError, pad_waveform_for_feature_extractor
 
 logger = logging.getLogger(__name__)
 
@@ -905,6 +905,23 @@ class Qwen3OmniPreprocessor:
                 if isinstance(message["content"], list)
                 for part in message["content"]
                 if part["type"] in ("audio", "video")
+            ]
+        else:
+            pass
+
+        # WhisperFeatureExtractor's STFT reflect-pads n_fft // 2 samples on each
+        # side, so a clip of n_fft // 2 samples or fewer cannot be extracted;
+        # pad each short clip up to that minimum.
+        if audios:
+            audios = [
+                (
+                    pad_waveform_for_feature_extractor(
+                        audio, self.processor.feature_extractor
+                    )
+                    if isinstance(audio, np.ndarray)
+                    else audio
+                )
+                for audio in audios
             ]
         else:
             pass
