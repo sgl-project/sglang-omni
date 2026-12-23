@@ -167,7 +167,7 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
 
         if current_platform.is_rocm():
             # Keep torch.compile off on ROCm until compiled Fast-AR + HIP graph replay is validated.
-            return {
+            defaults: GenerationDefaults = {
                 "max_running_requests": 64,
                 "disable_cuda_graph": False,
                 "mem_fraction_static": 0.85,
@@ -176,6 +176,8 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
                 "enable_torch_compile": False,
                 "random_seed": int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF,
             }
+            self.apply_platform_attention_defaults(defaults)
+            return defaults
         else:
             pass
 

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from sglang_omni import platforms
 from sglang_omni.models.fishaudio_s2_pro import engine_builder
 from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.text2semantic import (
     audio_decoder,
@@ -41,7 +42,9 @@ def test_rocm_fast_ar_backend_follows_rocm_platform_defaults(
 def test_rocm_engine_builder_defaults_and_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(engine_builder, "current_platform", ROCMOmniPlatform())
+    rocm_platform = ROCMOmniPlatform()
+    monkeypatch.setattr(platforms, "current_platform", rocm_platform)
+    monkeypatch.setattr(engine_builder, "current_platform", rocm_platform)
     fake_gcn_arch_name(monkeypatch, "gfx950:sramecc+:xnack-")
 
     builder = engine_builder.FishS2ProEngineBuilder(max_new_tokens=256, ras_window=16)
@@ -54,6 +57,7 @@ def test_rocm_engine_builder_defaults_and_overrides(
     assert defaults["chunked_prefill_size"] == 8192
     assert defaults["dtype"] == "bfloat16"
     assert defaults["enable_torch_compile"] is False
+    assert defaults["attention_backend"] == "aiter"
 
     overrides: dict[str, object] = {}
     builder.adjust_overrides(overrides)
@@ -62,6 +66,22 @@ def test_rocm_engine_builder_defaults_and_overrides(
     explicit: dict[str, object] = {"attention_backend": "triton"}
     builder.adjust_overrides(explicit)
     assert explicit["attention_backend"] == "triton"
+
+
+def test_rocm_rdna_generation_defaults_disable_lean_attention(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rocm_platform = ROCMOmniPlatform()
+    monkeypatch.setattr(platforms, "current_platform", rocm_platform)
+    monkeypatch.setattr(engine_builder, "current_platform", rocm_platform)
+    fake_gcn_arch_name(monkeypatch, "gfx1100")
+
+    builder = engine_builder.FishS2ProEngineBuilder(max_new_tokens=256, ras_window=16)
+    builder.gpu_id = 0
+
+    defaults = builder.generation_defaults(dtype="bfloat16")
+    assert defaults["attention_backend"] == "triton"
+    assert defaults["enable_lean_attention"] is False
 
 
 def test_rocm_flash_attn_kvcache_dispatches_to_sdpa(
