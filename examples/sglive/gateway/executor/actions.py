@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from gateway.executor.browser import BROWSER_ARROWS, HOLD_NAMES
+from gateway.executor.browser import BROWSER_ARROWS, CLICK_KEYS, HOLD_NAMES
 from gateway.executor.options import DESKTOP, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.tool_calls import parse_tool_integer, tool_action, tool_parameters
@@ -74,6 +74,10 @@ DRAG_COORDINATES_LINE = re.compile(
 )
 HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join([*BROWSER_ARROWS, *HOLD_NAMES])})|\S)"
 HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
+CLICK_KEY = "|".join(CLICK_KEYS)
+HELD_CLICK_LINE = re.compile(
+    rf"^click\s+((?:{CLICK_KEY})(?:\+(?:{CLICK_KEY}))*)\s+(?=#?-?\d)", re.IGNORECASE
+)
 
 
 def is_command(line: str, in_text: bool = False) -> bool:
@@ -112,6 +116,11 @@ def split_point(rest: str) -> tuple[str, str, str]:
 def parse_action(line: str) -> dict:
     lines = line.strip().strip("`").strip().splitlines()
     line = next(part for part in lines if part.strip()).strip()
+    if held := HELD_CLICK_LINE.match(line):
+        return {
+            **parse_action("click " + line[held.end() :]),
+            "modifiers": held.group(1),
+        }
     line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")
     rest = rest.strip()

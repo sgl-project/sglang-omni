@@ -2475,6 +2475,74 @@ def test_a_click_hovers_and_holds_so_a_game_sees_it(quartz_page) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "modifiers,held",
+    [
+        ("Command", macos_input.Q.kCGEventFlagMaskCommand),
+        (
+            "Shift+Command",
+            macos_input.Q.kCGEventFlagMaskShift | macos_input.Q.kCGEventFlagMaskCommand,
+        ),
+        (None, 0),
+    ],
+)
+def test_a_click_with_a_held_key_uses_the_pointer(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, modifiers: str | None, held: int
+) -> None:
+    page, target, log = quartz_page
+    quartz, flags, pressed = macos_input.Q, [], []
+    keys = quartz.kCGEventFlagMaskShift | quartz.kCGEventFlagMaskCommand
+    monkeypatch.setattr(
+        quartz,
+        "CGEventPost",
+        lambda tap, event: flags.append(quartz.CGEventGetFlags(event) & keys),
+    )
+
+    async def press_listed(*args) -> bool:
+        pressed.append(True)
+        return True
+
+    monkeypatch.setattr(page, "press_listed", press_listed)
+    action = {"action": "click", "x": 500, "y": 500}
+    if modifiers:
+        action["modifiers"] = modifiers
+    asyncio.run(page.act(target, action, {"name": "Budget"}))
+    if modifiers:
+        # The last events let go of the keys: macOS would keep them held for the clicks that follow.
+        released = [0] * len(modifiers.split("+"))
+        assert (flags[1:], pressed) == ([held, held, *released], [])
+    else:
+        # A listed control is still pressed without the pointer.
+        assert (flags, pressed) == ([], [True])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_a_cancelled_click_lets_go_of_the_held_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    quartz, sent = macos_input.Q, []
+    monkeypatch.setattr(quartz, "CGEventPost", lambda tap, event: sent.append(event))
+
+    async def sleep(seconds: float) -> None:
+        if len(sent) == 2:
+            raise asyncio.CancelledError
+
+    async def before_press() -> None:
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            macos_input.click(5, 5, False, before_press, quartz.kCGEventFlagMaskShift)
+        )
+    assert [quartz.CGEventGetType(event) for event in sent[-2:]] == [
+        quartz.kCGEventLeftMouseUp,
+        quartz.kCGEventFlagsChanged,
+    ]
+    assert quartz.CGEventGetFlags(sent[-1]) == 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_a_cancelled_click_releases_the_button(
     quartz_page, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2936,6 +3004,23 @@ def test_keys_that_move_the_focus_do_not_cancel_the_typing_after_them(
     monkeypatch.setattr(runner, "deltas", deltas)
     assert asyncio.run(runner.run("type hello")) == "ok"
     assert page.actions == ["key", "type"]
+
+
+def test_the_history_says_which_key_a_listed_click_held(monkeypatch, desktop):
+    texts, replies = [], iter(["click Shift #1", "click #1", "done checked"])
+
+    async def deltas(self, client, image, text):
+        texts.append(text)
+        yield next(replies) + "\n"
+
+    patch_all(monkeypatch, "executor", "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([ButtonDesktop()]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("select it")) == "checked"
+    assert '"Save" (click with Shift)' in texts[1]
+    assert '"Save" (click)' not in texts[1]
+    assert '"Save" (click)' in texts[2]
 
 
 @pytest.mark.parametrize("second", ["click #1", "click 500 500 Save"])

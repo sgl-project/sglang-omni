@@ -73,6 +73,9 @@ Card games that show a number key above each card in hand (Slay the Spire) are t
 plan the whole turn in one reply. Play cards by number, highest number first, so the lower numbers stay where they
 are: key N, then click its target (an enemy, or your own character for a skill or power). After the last card you
 can afford, key e ends the turn; then wait."""
+# After every other line, like hold: a form in the command list makes Qwen fail ordinary tasks.
+HELD_CLICK_RULE = """
+To select several items of a list together, hold a key during the click: click {key} X Y NAME adds one item to the selection, click Shift X Y NAME selects everything from the last clicked item to this one."""
 NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
 NOTE_PLACE, NOTE_LEAVING = (
     ("window", "an open, or a click or key")
@@ -118,6 +121,8 @@ SYSTEM_PROMPT = (
     .format(calls=CALLS_PER_STEP)
     .replace("\ndone ANSWER", (NOTE_LINES if NOTES else "") + "\ndone ANSWER", 1)
 )
+if MACOS or not DESKTOP:
+    SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
 TOOLS_PROMPT = (
     "You control a web browser for a user who talks to you by voice. Act on the browser with the tools. "
     + BATCH_RULE

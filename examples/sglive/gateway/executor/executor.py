@@ -624,7 +624,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.resolve_control(action, entry, fence)
                             # Note (Jiaxin Deng): the history names the control. A bare "#3" means another control once the
                             # window changes, and the model then clicked "Add New Tab" a second time.
-                            line = f'{entry["role"]} "{entry["name"]}" ({action["action"]})'
+                            keys = action.get("modifiers")
+                            line = f'{entry["role"]} "{entry["name"]}" ({action["action"]}{f" with {keys}" if keys else ""})'
                         if action["action"] == "unreadable":
                             history.append(
                                 f"{line}   FAILED: not a valid command, write it exactly in one of the forms above"

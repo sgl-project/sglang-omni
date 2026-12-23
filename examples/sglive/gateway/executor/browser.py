@@ -41,6 +41,12 @@ SETTLE_S = 0.4
 HOLD_NAMES = {
     name.lower(): name for name in ("Space", "Enter", "Shift", "Control", "Alt", "Tab")
 } | {"ctrl": "Control"}
+# The key a page expects for "add this one": on a Mac, Playwright's Control would be a right click.
+CLICK_KEYS = {
+    **dict.fromkeys(("control", "ctrl", "command", "cmd", "meta"), "ControlOrMeta"),
+    **dict.fromkeys(("alt", "option"), "Alt"),
+    "shift": "Shift",
+}
 
 
 def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
@@ -172,7 +178,12 @@ class BrowserActions:
                     pass
                 raise
         elif kind == "click":
-            await self.page.mouse.click(*self.pixel(action))
+            async with self.keys_down(
+                [CLICK_KEYS[key.lower()] for key in action["modifiers"].split("+")]
+                if "modifiers" in action
+                else []
+            ):
+                await self.page.mouse.click(*self.pixel(action))
             if CLICK_MARK:
                 await self.mark(self.pixel(action))
         elif kind == "double_click":
@@ -289,12 +300,22 @@ class BrowserActions:
     async def hold(self, keys: list[str], ms: int) -> None:
         if not 0 < ms <= MAX_HOLD_MS:
             raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
+        async with self.keys_down(keys):
+            await asyncio.sleep(ms / 1000)
+
+    @asynccontextmanager
+    async def keys_down(self, keys: list[str]) -> AsyncIterator[None]:
+        if not keys:
+            yield
+            return
+        elif DESKTOP:
+            raise PlaywrightError("Holding a key is not supported here")
         keyboard, down = self.page.keyboard, []
         try:
             for key in keys:
                 down.append(key)
                 await keyboard.down(key)
-            await asyncio.sleep(ms / 1000)
+            yield
         finally:
             # Sent but not waited for on a stop, as a page busy in a script must not hold it up.
             releases = asyncio.gather(

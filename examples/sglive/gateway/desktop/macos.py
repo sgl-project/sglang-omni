@@ -22,6 +22,7 @@ from gateway.desktop.macos_input import (
     click,
     drag,
     keypress,
+    modifier_flags,
     scroll,
     type_characters,
     window_frames,
@@ -677,14 +678,23 @@ class DesktopPage:
                 await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
             elif kind in ("click", "double_click"):
                 double = kind == "double_click"
-                if control is None or not await self.press_listed(
-                    target, action, control, double, still_ours
+                held = action.get("modifiers", "").lower()
+                # An accessibility press cannot carry a held key.
+                if (
+                    held
+                    or control is None
+                    or not await self.press_listed(
+                        target, action, control, double, still_ours
+                    )
                 ):
                     if target.generation != self.monitor.generation:
                         raise PlaywrightError("User took control before click")
                     await still_ours()
                     await click(
-                        *target.point(action["x"], action["y"]), double, still_ours
+                        *target.point(action["x"], action["y"]),
+                        double,
+                        still_ours,
+                        modifier_flags(held.split("+")) if held else 0,
                     )
                     execution_method = "pointer"
                 else:
