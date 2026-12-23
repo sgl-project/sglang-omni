@@ -132,6 +132,9 @@ CASES += [
 @patch.multiple(router, **route_run.build_router_config("windows"))
 async def main() -> int:
     """Report each Notepad case and return 1 if any route is wrong or falls back."""
+    # The lines quote Chinese dictation; written to a file or a pipe on Windows, stdout would otherwise use the locale
+    # encoding and the first such line would end the report with an error.
+    sys.stdout.reconfigure(encoding="utf-8")
     base_url = (
         os.environ.get("EXECUTOR_BASE_URL") or route_run.DEFAULT_EXECUTOR_URL
     ).rstrip("/")
