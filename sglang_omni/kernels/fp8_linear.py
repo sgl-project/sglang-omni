@@ -1,5 +1,6 @@
 """FP8 e4m3 decoder linears for Qwen3 decoders on SM120: a weight-only decode kernel and the W8A8 prefill dispatch."""
 
+import logging
 from typing import NamedTuple
 
 import cuda.bindings.driver as cuda
@@ -18,6 +19,8 @@ from sglang_omni.kernels.w8a8_linear import (
     make_smem_layout_ab,
     store_tile,
 )
+
+logger = logging.getLogger(__name__)
 
 MMA_SHAPE = (16, 8, 16)
 FP8_MAX = 448.0
@@ -549,6 +552,18 @@ def install_fp8_linears(
     is_lm_head_used: bool = True,
 ) -> int:
     """Swap lm_head and the decoder linears to FP8 where is_fp8_supported allows. Returns the decoder count."""
+    decoder_linears = []
+    for name, module in language_model.model.named_modules():
+        if name.split(".")[-1] in DECODER_LINEAR_NAMES:
+            decoder_linears.append(module)
+        else:
+            pass
+    # note (emre570): cpu_offload_gb keeps layers on the host and moves their bf16 parameters for each call.
+    if any(not module.weight.is_cuda for module in decoder_linears):
+        logger.info("FP8 linears are off, because decoder weights are offloaded to CPU")
+        return 0
+    else:
+        pass
     is_lm_head_converted = is_lm_head_used and is_fp8_supported(
         language_model.lm_head.weight
     )
@@ -557,11 +572,8 @@ def install_fp8_linears(
     else:
         pass
     count = 0
-    for name, module in language_model.model.named_modules():
-        short_name = name.split(".")[-1]
-        if short_name not in DECODER_LINEAR_NAMES:
-            continue
-        elif not is_fp8_supported(module.weight):
+    for module in decoder_linears:
+        if not is_fp8_supported(module.weight):
             continue
         else:
             pass

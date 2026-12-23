@@ -73,6 +73,7 @@ def test_model_worker_reports_actual_prefill_graph_replays_by_bucket(
     runner = SimpleNamespace(
         forward=forward,
         prefill_cuda_graph_runner=prefill_runner,
+        weight_update_blocked_reason=lambda: None,
     )
     worker = object.__new__(ModelWorker)
     worker.dllm_algorithm = None
@@ -115,7 +116,11 @@ def test_model_worker_reports_actual_prefill_graph_replays_by_bucket(
     )
     ModelWorker.record_custom_prefill_eager(worker)
 
-    stats = ModelWorker.model_info(worker)["prefill_cuda_graph"]
+    model_info = ModelWorker.model_info(worker)
+    assert model_info["supports_weight_update"] is True
+    runner.weight_update_blocked_reason = lambda: "FP8 weights"
+    assert ModelWorker.model_info(worker)["supports_weight_update"] is False
+    stats = model_info["prefill_cuda_graph"]
 
     assert isinstance(stats, dict)
     assert stats["backend"] == "breakable"

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import base64
+import json
 import logging
 import os
 import queue
@@ -497,6 +498,18 @@ def test_higgs_tts_engine_prefill_backend_policy() -> None:
 def test_higgs_tts_engine_rejects_out_of_range_memory_fraction(fraction) -> None:
     with pytest.raises(ValueError, match="total_gpu_memory_fraction"):
         make_higgs_builder(total_gpu_memory_fraction=fraction)
+
+
+def test_the_fp8_off_switch_reaches_the_model_config() -> None:
+    """The model only sees its config, so the factory argument travels as a config override."""
+    from sglang_omni.models.higgs_tts.hf_config import HiggsMultimodalQwen3Config
+
+    overrides: dict[str, object] = {"json_model_override_args": '{"kept": 1}'}
+    make_higgs_builder(enable_fp8_decoder=False).adjust_overrides(overrides)
+    config_overrides = json.loads(str(overrides["json_model_override_args"]))
+    assert config_overrides == {"kept": 1, "enable_fp8_decoder": False}
+    assert HiggsMultimodalQwen3Config().enable_fp8_decoder
+    assert not HiggsMultimodalQwen3Config(**config_overrides).enable_fp8_decoder
 
 
 def test_higgs_tts_engine_memory_budget_override_is_loud(caplog) -> None:

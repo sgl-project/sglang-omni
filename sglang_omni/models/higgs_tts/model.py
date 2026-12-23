@@ -107,7 +107,7 @@ class HiggsTTSModel(nn.Module):
         super().__init__()
         self.config = config
 
-        self.is_quantized = quant_config is not None
+        self.is_fp8_enabled = quant_config is None and config.enable_fp8_decoder
         self.is_fp8_installed = False
         text_config = config.get_text_config()
         self.backbone = Qwen3ForCausalLM(
@@ -601,7 +601,7 @@ class HiggsTTSModel(nn.Module):
     @property
     def weight_update_blocked_reason(self) -> str | None:
         if self.is_fp8_installed:
-            return "Higgs TTS weight updates are disabled on SM120, because the decoder weights are converted to FP8 at load. Restart the server with the new weights"
+            return "Higgs TTS weight updates are disabled on SM120, because the decoder weights are converted to FP8 at load. Restart the server with the new weights, or start it with --tts_engine.factory.enable_fp8_decoder false"
         else:
             return None
 
@@ -655,9 +655,12 @@ class HiggsTTSModel(nn.Module):
             param.data.copy_(tensor.to(param.dtype))
             loaded.add(name)
 
+        # own_params holds the bf16 parameters. Drop it first, so the FP8 swap below can free them.
+        del own_params
+
         # note (emre570): the FP8 kernels import CuTe DSL, so they load only on NVIDIA SM120. ROCm gfx1200 also reports major 12, and SM121 is not measured. A weight sharing follower never loads a checkpoint, so its layers stay bf16 and the leader must match.
         if (
-            not self.is_quantized
+            self.is_fp8_enabled
             and get_weight_share_config() is None
             and current_platform.is_cuda()
             and torch.cuda.get_device_capability() == (12, 0)
@@ -666,7 +669,7 @@ class HiggsTTSModel(nn.Module):
 
             # note (emre570): the codes come from modality_head, and nothing reads the text lm_head.
             count = install_fp8_linears(self.backbone, is_lm_head_used=False)
-            self.is_fp8_installed = True
+            self.is_fp8_installed = count > 0
             logger.info(f"Higgs TTS FP8 linears: {count} decoder linears")
         else:
             pass

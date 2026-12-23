@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import sys
 import types
+import weakref
 
 import pytest
 import torch
@@ -12,6 +13,10 @@ from sglang_omni.utils.ipc_weights import ENV_WEIGHT_SHARE
 
 
 class Backbone(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.decoder_linear = nn.Linear(2, 2, bias=False)
+
     def load_weights(self, weights) -> None:
         list(weights)
 
@@ -19,12 +24,20 @@ class Backbone(nn.Module):
 def loaded_model(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    is_quantized: bool = False,
+    is_fp8_enabled: bool = True,
     capability: tuple[int, int] = (12, 0),
+    converted_linears: int = 1,
 ) -> HiggsTTSModel:
-    """A model with no layers that loads an empty checkpoint on a fake card."""
+    """A model with one linear that loads an empty checkpoint on a fake card."""
+
+    def install_fp8_linears(backbone: Backbone, *, is_lm_head_used: bool) -> int:
+        bf16_weight = weakref.ref(backbone.decoder_linear.weight)
+        del backbone.decoder_linear.weight
+        assert bf16_weight() is None, "load_weights keeps the bf16 weight alive"
+        return converted_linears
+
     kernels = types.ModuleType("sglang_omni.kernels.fp8_linear")
-    kernels.install_fp8_linears = lambda backbone, *, is_lm_head_used: 1
+    kernels.install_fp8_linears = install_fp8_linears
     monkeypatch.setitem(sys.modules, "sglang_omni.kernels.fp8_linear", kernels)
     monkeypatch.setattr(
         higgs_model, "current_platform", types.SimpleNamespace(is_cuda=lambda: True)
@@ -35,7 +48,7 @@ def loaded_model(
     nn.Module.__init__(model)
     model.backbone = Backbone()
     model.tie_modality = True
-    model.is_quantized = is_quantized
+    model.is_fp8_enabled = is_fp8_enabled
     model.is_fp8_installed = False
     model.load_weights([])
     return model
@@ -70,9 +83,16 @@ def test_other_gpus_stay_bf16(
     assert not model.is_fp8_installed
 
 
-def test_a_quantized_model_keeps_its_own_kernels(
+def test_a_model_with_no_converted_linear_accepts_updates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """FP16 and offloaded weights skip every linear, so the original weights are still there."""
     monkeypatch.delenv(ENV_WEIGHT_SHARE, raising=False)
-    model = loaded_model(monkeypatch, is_quantized=True)
+    model = loaded_model(monkeypatch, converted_linears=0)
+    assert model.weight_update_blocked_reason is None
+
+
+def test_the_off_switch_keeps_bf16(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(ENV_WEIGHT_SHARE, raising=False)
+    model = loaded_model(monkeypatch, is_fp8_enabled=False)
     assert not model.is_fp8_installed

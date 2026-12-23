@@ -153,6 +153,26 @@ def test_install_keeps_an_unused_lm_head() -> None:
     assert layer.mlp.gate_up_proj.weight.dtype == torch.float8_e4m3fn
 
 
+def test_install_keeps_an_offloaded_decoder() -> None:
+    """With cpu_offload_gb some layers stay on the host, and the kernels need every weight on the GPU."""
+    language_model = nn.Module()
+    language_model.lm_head = nn.Linear(
+        2048, 4096, bias=False, device="cuda", dtype=torch.bfloat16
+    )
+    layer = nn.Module()
+    layer.mlp = nn.Module()
+    layer.mlp.gate_up_proj = nn.Linear(2048, 12288, bias=False, dtype=torch.bfloat16)
+    layer.mlp.down_proj = nn.Linear(
+        6144, 2048, bias=False, device="cuda", dtype=torch.bfloat16
+    )
+    language_model.model = nn.Module()
+    language_model.model.layers = nn.ModuleList([layer])
+
+    assert install_fp8_linears(language_model) == 0
+    assert isinstance(language_model.lm_head, nn.Linear)
+    assert layer.mlp.down_proj.weight.dtype == torch.bfloat16
+
+
 def test_install_skips_repack_without_conversion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
