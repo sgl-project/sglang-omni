@@ -91,6 +91,7 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "shortcut preset", fixture: "en/settings-shortcuts-normal", steps: settingsDemoSelect("Shortcut preset", ui.KeyDown), want: []string{"applyShortcutPreset fn"}},
 		{name: "strict shortcuts", fixture: "en/settings-shortcuts-normal", steps: historySteps("Strict shortcuts"), want: []string{"setStrictShortcuts true"}},
 		{name: "return finishes", fixture: "en/settings-shortcuts-normal", scroll: "Return finishes a recording", steps: historySteps("Return finishes a recording"), want: []string{"setReturnFinishes false"}},
+		{name: "tasks capsule", fixture: "en/settings-tasks-normal", steps: historySteps("Show floating task capsule"), want: []string{"setTaskCapsule true"}},
 		{name: "tasks backup", fixture: "en/settings-tasks-normal", steps: historySteps("Back up the task folder"), want: []string{"setTaskBackup true"}},
 		{name: "show backups", fixture: "en/settings-tasks-normal", steps: []historyDemoStep{{label: "Show backups"}, {label: "ZIP archives", menu: true}}, want: []string{"showTaskBackups false"}},
 		{name: "show versions", fixture: "en/settings-tasks-normal", steps: []historyDemoStep{{label: "Show backups"}, {label: "File versions", menu: true}}, want: []string{"showTaskBackups true"}},
