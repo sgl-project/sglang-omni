@@ -5,7 +5,7 @@ W=${WORK_DIR:?set WORK_DIR to the folder with venv/, src/sglang-omni, models/ an
 # and the omni venv must stay on its pinned sglang for the ASR.
 LLM_PY=${LLM_PYTHON:-$V/bin/python}
 mkdir -p $L
-export HF_HOME=$W/hf HF_HUB_OFFLINE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID SGLANG_OMNI_STARTUP_TIMEOUT=3600 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8
+export PATH=$V/bin:$PATH HF_HOME=$W/hf HF_HUB_OFFLINE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID SGLANG_OMNI_STARTUP_TIMEOUT=3600 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8
 cd $REPO
 ( CUDA_VISIBLE_DEVICES=2,3,4,5 exec $LLM_PY -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --tp 4 --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85 --enable-priority-scheduling ) > $L/llm.log 2>&1 &
 echo $! > $L/llm.pid

@@ -386,7 +386,7 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 		} else if ask.Writes != "" {
 			show = i18n.T("Show what it writes")
 		}
-		if (ask.Warning != "" && !ask.ToolDetails) || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
+		if ask.ShowCommand || (ask.Warning != "" && !ask.ToolDetails) || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
 			what := ui.Text(c.Key("what"), ask.Writes+ask.Command).FontSize(12).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).MaxLines(12).Ellipsis("…").Selectable()
 			if ask.Writes == "" {
 				what.Font("monospace").FontSize(11.5)

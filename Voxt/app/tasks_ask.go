@@ -31,6 +31,7 @@ type taskAskViewState struct {
 	Reason      string `json:"reason"`
 	Warning     string `json:"warning"`
 	ToolDetails bool   `json:"toolDetails,omitempty"`
+	ShowCommand bool   `json:"showCommand,omitempty"`
 	Checking    bool   `json:"checking,omitempty"`
 }
 
@@ -101,6 +102,12 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	step, args := ask.Step, stepArgs(ask.Step)
 	file := step.Tool == "write" || step.Tool == "edit"
 	view.Reason = plainText(oneLine(args.Justification))
+	if step.Tool == screenTool {
+		view.Sentence = translator.T("It wants to do this on the screen")
+		view.Where = translator.T("SGLive asks before it sends, submits, deletes or pays.")
+		view.Command, view.ShowCommand = plainText(step.Detail), true
+		return view
+	}
 	switch {
 	case file && args.FilePath != "":
 		// The file by its name in the title, its folder in the line under it.

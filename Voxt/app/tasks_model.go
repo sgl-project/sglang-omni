@@ -134,6 +134,13 @@ func (a *app) taskModelInput(in *tasksViewStateInput) {
 // Check the saved destination again before releasing any key. Custom IDs
 // may be recycled after a provider was removed.
 func (a *app) taskModelProblem(item *taskItem) *taskFixViewState {
+	// A conversation stays with what began it.
+	if item != nil && item.sglive != a.tasks.sglive {
+		return &taskFixViewState{Text: i18n.T("The original model is no longer available. Start a new task instead."), Warn: true, Progress: -1}
+	}
+	if a.tasks.sglive {
+		return nil // the gateway has its own model
+	}
 	model := a.prefs.Features.TaskModel
 	var message string
 	switch {
@@ -182,6 +189,9 @@ func taskKeyID(model settings.TaskModel) string {
 
 // Called off the UI thread with the model captured at Send.
 func (a *app) taskKey(model settings.TaskModel) string {
+	if a.tasks.sglive {
+		return "no-key" // and no saved key goes near it
+	}
 	if a.keys == nil {
 		return ""
 	}

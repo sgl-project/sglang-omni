@@ -96,6 +96,7 @@ func (a *app) panelSaid(item *taskItem) {
 
 // panelDrop takes a task off the panel; the Tasks page keeps it.
 func (a *app) panelDrop(id string) {
+	a.silenceAnswer()
 	p := &a.panel
 	p.ids = slices.DeleteFunc(p.ids, func(other string) bool { return other == id })
 	if p.current == id {
