@@ -982,6 +982,11 @@ async def released_on_cancel(page: Page) -> AsyncIterator[None]:
         raise
 
 
+def control_key(entry: dict) -> tuple:
+    """A table index or a live label can change after every press."""
+    return entry["role"], entry.get("element"), entry["rect"]
+
+
 @dataclass
 class Executor:
     base_url: str
@@ -1024,7 +1029,26 @@ class Executor:
     # Total rounds and clicks per round, set before may_act opens, even on speculative runs.
     click_count: tuple[int, int] | None = None
     # Empty unless another complete group is requested and its first round has been observed.
-    expected_clicks: tuple[tuple[int, int, str], ...] = field(default=(), init=False)
+    expected_group: tuple[tuple[int, int, str | tuple], ...] = field(
+        default=(), init=False, repr=False
+    )
+
+    @property
+    def expected_clicks(self) -> tuple[tuple[int, int, str], ...]:
+        """Only offer review a bypass for controls still present in the current table."""
+        expected = []
+        for x, y, target in self.expected_group:
+            if isinstance(target, str):
+                name = target
+            else:
+                matches = [
+                    entry for entry in self.table if control_key(entry) == target
+                ]
+                if len(matches) != 1:
+                    return ()
+                name = matches[0]["name"]
+            expected.append((x, y, name))
+        return tuple(expected)
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -1928,9 +1952,9 @@ class Executor:
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         dispatched = 0
-        pattern: list[tuple[int, int, str]] = []
+        pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
-        self.expected_clicks = ()
+        self.expected_group = ()
         history: list[str] = []
         previous_shot = None
         clicked_at = None
@@ -2507,7 +2531,11 @@ class Executor:
                                 point = (
                                     action["x"],
                                     action["y"],
-                                    action.get("element", ""),
+                                    (
+                                        control_key(entry)
+                                        if entry is not None
+                                        else action.get("element", "")
+                                    ),
                                 )
                                 if dispatched < width:
                                     pattern.append(point)
@@ -2526,7 +2554,7 @@ class Executor:
                                 dispatched += 1
                             else:
                                 pass
-                            self.expected_clicks = ()
+                            self.expected_group = ()
                             if self.click_count and dispatched == rounds * width:
                                 answer = f"Dispatched {dispatched} clicks."
                                 await self.emit({"type": "done", "answer": answer})
@@ -2536,7 +2564,7 @@ class Executor:
                                 and dispatched
                                 and dispatched % width == 0
                             ):
-                                self.expected_clicks = tuple(pattern)
+                                self.expected_group = tuple(pattern)
                             else:
                                 pass
                         else:

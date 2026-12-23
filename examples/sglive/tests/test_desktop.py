@@ -1689,3 +1689,130 @@ def test_keys_that_move_the_focus_do_not_cancel_the_typing_after_them(
     monkeypatch.setattr(runner, "deltas", deltas)
     assert asyncio.run(runner.run("type hello")) == "ok"
     assert page.actions == ["key", "type"]
+
+
+@pytest.mark.parametrize("total", [3, 7])
+@pytest.mark.parametrize("mode", ["counter", "renumber", "no_handle"])
+def test_desktop_count_follows_the_control(monkeypatch, desktop, total, mode):
+    class Counter(ButtonDesktop):
+        handle = object()
+
+        async def elements(self, target):
+            control = (await super().elements(target))[0]
+            control["name"] = self.label
+            if mode != "no_handle":
+                control["element"] = self.handle
+            if mode == "renumber" and self.actions:
+                return [
+                    dict(control, name="Other", rect=(0, 0, 40, 40), element=object()),
+                    control,
+                ]
+            return [control]
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(action["element"])
+            self.label = f"Pad {len(self.actions)}" if mode != "renumber" else "Updated"
+
+    page = Counter(label="Pad")
+    reviews = []
+
+    async def deltas(self, client, image, text):
+        reviews.append(isinstance(image, tuple))
+        number = 2 if mode == "renumber" and page.actions else 1
+        yield f"click #{number}\n"
+
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor, "MAX_STEPS", 25)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor(
+        "", "local", Tabs([page]), AsyncMock(), AsyncMock(), click_count=(total, 1)
+    )
+    runner.may_act.set()
+    answer = asyncio.run(runner.run("click the counter"))
+    assert len(page.actions) == total
+    assert page.actions[0] == "Pad"
+    assert page.actions[1] == ("Updated" if mode == "renumber" else "Pad 1")
+    assert answer == f"Dispatched {total} clicks."
+    assert not any(reviews)
+
+
+@pytest.mark.parametrize("change", ["handle", "role", "position", "window", "replaced"])
+def test_desktop_count_drops_on_target_change(monkeypatch, desktop, change):
+    class Replacement(ButtonDesktop):
+        handle = object()
+
+        def foreground(self):
+            return LargeDisplay(
+                display_id=2 if self.actions and change == "window" else 1
+            )
+
+        async def elements(self, target):
+            entry = (await super().elements(target))[0]
+            entry["element"] = self.handle
+            if self.actions:
+                if change == "handle":
+                    entry["element"] = object()
+                elif change == "replaced":
+                    # The original control still exists elsewhere, with the same name.
+                    return [
+                        dict(entry, element=object()),
+                        dict(entry, rect=(0, 0, 80, 24)),
+                    ]
+                elif change == "role":
+                    entry["role"] = "checkbox"
+                elif change == "position":
+                    entry["rect"] = (100, 100, 180, 124)
+            return [entry]
+
+    page = Replacement()
+
+    async def deltas(self, client, image, text):
+        if len(page.actions) == 1 and change != "window":
+            assert not self.expected_clicks
+        yield "click #1\n" if len(page.actions) < 2 else "done checked"
+
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor(
+        "", "local", Tabs([page]), AsyncMock(), AsyncMock(), click_count=(2, 1)
+    )
+    runner.may_act.set()
+    assert asyncio.run(runner.run("press twice")) == "checked"
+    assert runner.click_count is None
+    assert not runner.expected_clicks
+
+
+def test_desktop_count_matches_a_renamed_group(monkeypatch, desktop):
+    class Pair(ButtonDesktop):
+        async def elements(self, target):
+            return [
+                {
+                    "role": "button",
+                    "name": f"{key} {self.actions.count(key)}",
+                    "rect": (x, 700, x + 80, 740),
+                    "element": key,
+                }
+                for x, key in [(600, "A"), (1880, "B")]
+            ]
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(control["element"])
+
+    async def deltas(self, client, image, text):
+        assert not isinstance(image, tuple)
+        if page.actions:
+            n = len(page.actions) // 2
+            assert self.expected_clicks == ((250, 500, f"A {n}"), (750, 500, f"B {n}"))
+        yield "click #1\nclick #2\n"
+
+    page = Pair()
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor(
+        "", "local", Tabs([page]), AsyncMock(), AsyncMock(), click_count=(3, 2)
+    )
+    runner.may_act.set()
+    assert (
+        asyncio.run(runner.run("repeat the pair three times")) == "Dispatched 6 clicks."
+    )
+    assert page.actions == list("ABABAB")
