@@ -32,7 +32,6 @@
 "1 snippet" = "1 条短语";
 "1 term" = "1 个词条";
 "1:1" = "一对一";
-"2 models" = "2 个模型";
 "AI model ready" = "AI 模型已就绪";
 "API key" = "API 密钥";
 "API key (optional)" = "API 密钥（可不填）";
@@ -973,3 +972,8 @@
 "Part of the download kept arriving damaged. Try again." = "有一部分下载内容多次损坏，请重试。";
 "The download does not match this build's model list. Try again later." = "下载内容与这个版本的模型清单不符，请稍后重试。";
 "The download could not be saved: %@" = "下载内容无法保存：%@";
+"Cleanup: Qwen3-4B" = "润色：Qwen3-4B";
+"Recognition and 4B cleanup" = "识别并用 4B 润色";
+"Recognition only" = "仅识别";
+"Recognition: Qwen3-ASR 0.6B" = "识别：Qwen3-ASR 0.6B";
+"Voxt's models on this iPhone (experimental)" = "本机运行 Voxt 模型（实验）";
