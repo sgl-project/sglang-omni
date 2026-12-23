@@ -24,6 +24,8 @@ from gateway.session.questions import Questions
 from gateway.session.routing import Routing
 from gateway.session.speech import NOISE_WINDOW_CHUNKS, Speech
 
+# note (Wilson Zheng): people pause longer than httpx's 5 s between two spoken requests, and a new connection to a hosted endpoint took 0.6 s.
+HTTP_LIMITS = httpx.Limits(keepalive_expiry=60)
 # A gateway inside a signed app must write outside the app: a new file in there breaks the signature.
 SESSION_LOG = (
     Path(settings.session_log_dir or ROOT / "results" / "sessions")
@@ -34,6 +36,17 @@ if not DESKTOP:
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = 16
 MEMORY_BUDGET_CHARACTERS = 2000
+
+
+class ModelClient(httpx.AsyncClient):
+    """Sends a request again when the server closed the idle connection while the request was on its way."""
+
+    async def send(self, request: httpx.Request, **options: bool) -> httpx.Response:
+        try:
+            return await super().send(request, **options)
+        except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
+            # note (Wilson Zheng): an SGLang server closes after 5 s idle; a request sent around then failed in 36 of 150 tries through an SSH tunnel.
+            return await super().send(request, **options)
 
 
 class Gateway(Speech, Routing, Questions, BarControl, Front):
@@ -81,7 +94,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.cancel_pending = False
         self.front_seq = 0
         self.mic_ms = 0.0
-        self.http = httpx.AsyncClient(timeout=60)
+        self.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
         self.speech: list[bytes] = []
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)
         self.silence_s = 0.0
