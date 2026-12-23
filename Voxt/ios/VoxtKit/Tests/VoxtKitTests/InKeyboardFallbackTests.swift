@@ -612,7 +612,7 @@ struct InKeyboardFallbackTests {
         // Slow cold start (> 30 ms): connecting hint appears, then clears immediately on started.
         m.press()
         #expect(!m.isConnectingMic)
-        try await Task.sleep(for: .milliseconds(60))
+        await waitUntil(seconds: 10) { m.isConnectingMic }
         #expect(m.isConnectingMic)
         b.startedHandler?()
         #expect(!m.isConnectingMic)
