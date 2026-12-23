@@ -486,17 +486,24 @@ def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
     asyncio.run(run())
 
 
-def test_quoted_dictation_command_does_not_type(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        pytest.param("“Start dictation,” is the button label.", id="quoted-command"),
+        pytest.param("Start dictation, please\u00a0?", id="nonbreaking-space-question"),
+    ],
+)
+def test_mention_or_question_does_not_start_dictation(
+    monkeypatch: pytest.MonkeyPatch, transcript: str
 ) -> None:
-    """A quoted command leaves dictation off and the focused input empty."""
+    """Quoted commands and questions leave dictation off and the input empty."""
     route_request = AsyncMock(return_value={"action": "ignore"})
     monkeypatch.setattr(server, "route_request", route_request)
 
     async def run() -> None:
         async with session("<input>") as (gateway, client, page):
             await page.focus("input")
-            await ask(gateway, "“Start dictation,” is the button label.")
+            await ask(gateway, transcript)
             assert await page.locator("input").input_value() == ""
             assert not gateway.dictating
             assert not client.of("dictation")
@@ -612,5 +619,47 @@ def test_english_dictation_preserves_opening_words_and_skips_courtesies() -> Non
                 await page.locator("input").input_value()
                 == "Try example.now,please, don't forget."
             )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("start_command", "stop_command"),
+    [
+        pytest.param(
+            "Start dictation\u00a0please\u00a0!",
+            "Stop dictation.",
+            id="start-courtesy",
+        ),
+        pytest.param(
+            "Start dictation.",
+            "Please\u00a0stop dictation.",
+            id="stop-prefix",
+        ),
+        pytest.param(
+            "Start dictation.",
+            "Stop dictation\u00a0please.",
+            id="stop-suffix",
+        ),
+    ],
+)
+def test_english_dictation_accepts_nonbreaking_spaces_in_commands(
+    monkeypatch: pytest.MonkeyPatch, start_command: str, stop_command: str
+) -> None:
+    """Nonbreaking spaces in commands should preserve the dictated text and mode changes."""
+    monkeypatch.setattr(
+        server, "route_request", AsyncMock(return_value={"action": "ignore"})
+    )
+
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            field = page.locator("input")
+            await field.focus()
+            await ask(gateway, start_command)
+            assert [event["on"] for event in client.of("dictation")] == [True]
+            await ask(gateway, "First\u00a0draft.")
+            await ask(gateway, stop_command)
+            assert await field.input_value() == "First\u00a0draft."
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
 
     asyncio.run(run())

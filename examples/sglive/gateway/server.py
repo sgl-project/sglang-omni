@@ -127,7 +127,8 @@ QUESTION_REPLACEMENT = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
-DICTATION_PAUSE = r"[ \t,，]+"
+DICTATION_HORIZONTAL_SPACES: str = r" \t\u00a0"
+DICTATION_PAUSE: str = rf"[{DICTATION_HORIZONTAL_SPACES},，]+"
 DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank you)"
 ENGLISH_DICTATION_PREFIX_SEPARATOR: str = r"""[^\w"'“”‘’]"""
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
@@ -138,11 +139,13 @@ DICTATION_ON = re.compile(
     rf"|{ENGLISH_DICTATION_PREFIX_SEPARATOR}*"
     rf"(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){ENGLISH_DICTATION_PREFIX_SEPARATOR}+)*"
     r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
-    rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
-    rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
-    rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
-    rf"|(?=[ \t]*(?:[，,。.!！:：;；\r\n]|$)))"
-    rf"(?:[ \t，,。.!！:：;；]+{DICTATION_TAIL_WORDS}(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{0,2}}[ \t.。!！]*$"
+    rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[{DICTATION_HORIZONTAL_SPACES}.。!！]*[?？])"
+    rf"(?:[{DICTATION_HORIZONTAL_SPACES}]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
+    rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}"
+    rf"(?=[{DICTATION_HORIZONTAL_SPACES}]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
+    rf"|(?=[{DICTATION_HORIZONTAL_SPACES}]*(?:[，,。.!！:：;；\r\n]|$)))"
+    rf"(?:[{DICTATION_HORIZONTAL_SPACES}，,。.!！:：;；]+{DICTATION_TAIL_WORDS}"
+    rf"(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{0,2}}[{DICTATION_HORIZONTAL_SPACES}.。!！]*$"
     rf"|[\s，,。.!！:：;；]*))(.*)$",
     re.DOTALL | re.IGNORECASE,
 )
@@ -150,7 +153,7 @@ DICTATION_OFF = re.compile(
     rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
     rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.)(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE}){{0,3}}"
     r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:stop|end|finish)\s+dictating)"
-    rf"(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？]*$",
+    rf"(?:[{DICTATION_HORIZONTAL_SPACES},，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？]*$",
     re.IGNORECASE,
 )
 FRONT_INSTRUCTIONS = (
