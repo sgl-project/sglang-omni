@@ -144,6 +144,123 @@ def test_shortcut_scoring_follows_target_keyboard(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("expected_key", "model_key", "should_pass"),
+    [
+        ("Ctrl+Shift+S", "Shift+Control+s", True),
+        ("Control+s", "Ctrl+Ctrl+s", True),
+        ("Shift+Win+S", "Meta+Shift+S", True),
+        ("Control+s", "s+Control", False),
+        ("Ctrl+K+C", "K+Ctrl+C", False),
+        ("Ctrl+K+C", "Ctrl+K+K+C", False),
+        ("Ctrl+Shift+K+C", "Shift+Control+K+C", True),
+    ],
+)
+def test_windows_shortcut_scoring_normalizes_modifier_order_and_duplicates(
+    expected_key: str, model_key: str, should_pass: bool
+) -> None:
+    """Windows modifier order and duplicate modifiers match the same shortcut."""
+    case = route_run.RouteCase(
+        (),
+        "Active window: Untitled - Notepad",
+        "Use the shortcut once.",
+        "press_key",
+        {"key": expected_key},
+    )
+    assert (
+        route_run.matches_expected(
+            {"action": "press_key", "key": model_key}, case, "windows"
+        )
+        is should_pass
+    )
+
+
+@pytest.mark.parametrize(
+    ("malformed_reply", "expected_error"),
+    [
+        ({}, "Expected a routing choice"),
+        ({"choices": []}, "Expected a routing choice"),
+        ({"choices": [None]}, "Expected a routing choice"),
+        ({"choices": ["bad"]}, "Expected a routing choice"),
+        ({"choices": [{"message": None}]}, "Expected a routing message"),
+        ({"choices": [{"message": "bad"}]}, "Expected a routing message"),
+        ({"choices": [{"message": ["bad"]}]}, "Expected a routing message"),
+    ],
+)
+def test_malformed_reply_fails_one_case_and_keeps_summary(
+    malformed_reply: dict, expected_error: str
+) -> None:
+    """Malformed choice or message payloads fail that case without aborting the run."""
+    assert route_run.is_fallback_look(malformed_reply) is False
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    valid_reply = {
+        "choices": [
+            {
+                "finish_reason": "tool_calls",
+                "message": {
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "look", "arguments": "{}"},
+                        }
+                    ]
+                },
+            }
+        ]
+    }
+    replies = iter([malformed_reply, valid_reply])
+
+    async def run() -> tuple[int, int, list[str]]:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json=next(replies))
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            passed, count, _, _, lines = await route_run.run_set(
+                "browser", [case, case], http=client
+            )
+            return passed, count, lines
+
+    passed, count, lines = asyncio.run(run())
+    assert (passed, count) == (1, 2)
+    assert "[FAIL]" in lines[1] and expected_error in lines[1]
+    assert "[PASS]" in lines[2]
+    assert "Summary [browser]: 1/2 passed" in lines[-1]
+    assert "fallbacks 0" in lines[-1]
+
+
+def test_length_finish_reason_without_message_counts_as_fallback_look() -> None:
+    """A truncated choice with message None still reports a fallback look."""
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    reply = {"choices": [{"finish_reason": "length", "message": None}]}
+
+    async def run() -> tuple[int, int, list[str]]:
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+        async with httpx.AsyncClient(transport=transport) as client:
+            passed, count, _, _, lines = await route_run.run_set(
+                "browser", [case], http=client
+            )
+            return passed, count, lines
+
+    passed, count, lines = asyncio.run(run())
+    assert (passed, count) == (0, 1)
+    assert "[FAIL]" in lines[1] and "fallback look" in lines[1]
+    assert "Summary [browser]: 0/1 passed" in lines[-1]
+    assert "fallbacks 1" in lines[-1]
+
+
 def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -237,6 +354,73 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
     assert "Model: demo-router-model" in captured
     assert "Summary [browser]:" in captured
     assert "[FAIL]" in captured
+
+
+@pytest.mark.parametrize("error", ["ReadTimeout", "HTTP 503"])
+def test_request_error_preserves_completed_results(
+    error: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failed request used to hide every result from earlier in the run."""
+    first = route_run.RouteCase((), "", "Click the inbox.", "look", {})
+    second = route_run.RouteCase((), "", "Read the subject.", "look", {})
+    third = route_run.RouteCase((), "", "Scroll to the bottom.", "look", {})
+    monkeypatch.setitem(route_run.CASE_SETS, "browser", [first, second, third])
+    request_count = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        if request_count == 1:
+            call = {"function": {"name": "look", "arguments": "{}"}}
+            return httpx.Response(
+                200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+            )
+        elif error == "ReadTimeout":
+            raise httpx.ReadTimeout("", request=request)
+        else:
+            return httpx.Response(503)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+
+    assert route_run.main(["browser", "windows"]) == 1
+    output = capsys.readouterr().out
+    assert "[PASS]" in output and first.text in output
+    assert "[ERROR]" in output and second.text in output and error in output
+    assert "Stopped [browser] after 1/3 cases." in output
+    assert "[FAIL]" not in output
+    assert "Summary [browser]" not in output and "Total:" not in output
+    assert request_count == 2
+
+
+def test_request_error_keeps_previous_set_summary(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failure on the first request of a new set used to hide completed sets."""
+    first = route_run.RouteCase((), "", "Click the inbox.", "look", {})
+    second = route_run.RouteCase((), "", "Read the subject.", "look", {})
+    monkeypatch.setitem(route_run.CASE_SETS, "macos", [first])
+    monkeypatch.setitem(route_run.CASE_SETS, "browser", [second])
+
+    call = {"function": {"name": "look", "arguments": "{}"}}
+    reply = {"choices": [{"message": {"tool_calls": [call]}}]}
+    responses = iter([httpx.Response(200, json=reply), httpx.Response(503)])
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: next(responses))
+    )
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+
+    assert route_run.main(["macos", "browser", "windows"]) == 1
+    output = capsys.readouterr().out
+    assert (
+        output.index(first.text)
+        < output.index("Summary [macos]: 1/1 passed")
+        < output.index(f"[ERROR] {second.text}  ->  HTTP 503")
+    )
+    assert "Stopped [browser] after 0/1 cases." in output
+    assert "Summary [browser]" not in output
+    assert "=== windows" not in output
+    assert "Total:" not in output
 
 
 @pytest.mark.parametrize(
@@ -347,6 +531,66 @@ def test_fallback_look_fails_look_cases_and_reports_count(
     else:
         assert "[FAIL]" in joined
         assert "fallback look" in joined
+
+
+@pytest.mark.parametrize(
+    "text,typed",
+    [
+        ("写上明天见，然后保存", None),
+        ("输入你好，再按回车。", None),
+        ("打字今天下雨，然后换行", None),
+        ("帮我写下会议改到三点，保存一下", None),
+        ("写上明天见并保存", None),
+        ("输入密码提示，然后关掉窗口", None),
+        ("写上我到了，再发送", None),
+        ("写上我到了然后再发送", None),
+        ("写上我到了，并提交", None),
+        ("写下请大家修改后再提交", "请大家修改后再提交"),
+        ("写下请大家看完再保存", "请大家看完再保存"),
+        ("写下请大家检查并提交", "请大家检查并提交"),
+        ("写上明天见", "明天见"),
+        ("输入保存", "保存"),
+        ("帮我打字请大家及时保存", "请大家及时保存"),
+        ("写下我先备份，然后保存体力", "我先备份，然后保存体力"),
+        ("打字先洗菜，然后切菜", "先洗菜，然后切菜"),
+    ],
+)
+def test_dictation_that_ends_in_a_command_goes_to_the_agent(
+    monkeypatch: pytest.MonkeyPatch, text: str, typed: str | None
+) -> None:
+    """ "写上明天见，然后保存" typed "明天见，然后保存" and saved nothing."""
+    monkeypatch.setattr(router, "DESKTOP", True)
+    expected = (
+        {"action": "look"} if typed is None else {"action": "type_text", "text": typed}
+    )
+    assert router.instant(text) == expected
+
+
+@pytest.mark.parametrize("desktop", [True, False])
+@pytest.mark.parametrize(
+    ("text", "to_agent"),
+    [
+        ("Type see you tomorrow and save it.", True),
+        ("Please type buy milk and then save.", True),
+        ("Write hello, then press the Enter key.", True),
+        ("Write sounds good and hit send.", True),
+        ("输入 hello 然后换行", True),
+        ("写，明天见，然后保存", True),
+        ("记一句明天放假，然后保存", True),
+        ("Type see you tomorrow.", False),
+        ("Write we should send the invoice and close the deal.", False),
+        ("Type I pressed Enter and nothing happened.", False),
+        ("Please save your receipts and send them to finance.", False),
+        ("Then press Enter to confirm your order.", False),
+        ("记一句发送之前先检查", False),
+    ],
+)
+def test_text_followed_by_a_command_goes_to_the_agent(
+    monkeypatch: pytest.MonkeyPatch, desktop: bool, text: str, to_agent: bool
+) -> None:
+    """The router model typed "see you tomorrow and save it" and saved nothing."""
+    monkeypatch.setattr(router, "DESKTOP", desktop)
+    assert router.instant(text) == ({"action": "look"} if to_agent else None)
 
 
 @pytest.mark.parametrize(

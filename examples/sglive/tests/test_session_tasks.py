@@ -433,6 +433,7 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Start dictation: Please, call me.", "Please, call me."),
         ("Start dictation, thanks.", ""),
         ("Start dictation, thank you.", ""),
+        ("Hey, start dictation, thank  you.", ""),
         ("Start dictation. Thanks.", ""),
         ("Start dictation. Thank you.", ""),
         ("Start dictation. Please.", ""),
@@ -493,6 +494,9 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("Check config.please, stop dictation.", "Check config.please,"),
         ("Call Alice.Stop dictation.", "Call Alice."),
         ("All done. Hey, stop dictation, thank you.", "All done."),
+        ("All done. Stop dictation, thank  you!", "All done."),
+        ("Stop dictation, thank\nyou.", None),
+        ("Stop dictation, thank  you for the reminder.", None),
         ("Okay. Stop dictation.", "Okay."),
         ("Meeting at three. Stop dictation.", "Meeting at three."),
         ("Meeting at three, please end dictation mode", "Meeting at three,"),
@@ -518,13 +522,22 @@ def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
     assert (text[: leaving.start()] if leaving else None) == kept
 
 
-def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
+@pytest.mark.parametrize(
+    ("start", "stop"),
+    [
+        ("Start dictation.", "Stop dictation."),
+        ("Hey, start dictation.", "Stop dictation, thank\tyou."),
+    ],
+)
+def test_english_dictation_types_what_comes_between_the_two_phrases(
+    start: str, stop: str
+) -> None:
     async def run() -> None:
         async with session("<input>") as (gateway, client, page):
             await page.focus("input")
-            await ask(gateway, "Start dictation. Press stop dictation to end")
+            await ask(gateway, f"{start} Press stop dictation to end")
             assert gateway.dictating
-            await ask(gateway, ", then rest. Stop dictation.")
+            await ask(gateway, f", then rest. {stop}")
             assert not gateway.dictating
             assert [event["on"] for event in client.of("dictation")] == [True, False]
             assert (

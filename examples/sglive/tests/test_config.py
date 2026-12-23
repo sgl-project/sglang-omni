@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from gateway import config
+from gateway.native_client import NativeDesktopClient
 
 ROOT = Path(__file__).parent.parent
 
@@ -110,3 +111,205 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         text=True,
     )
     assert shown.stdout.split() == ["gateway.server:app", "9000", "7"], shown.stderr
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected_field"),
+    [
+        (["--port", "-1"], "port"),
+        (["--port", "65536"], "port"),
+        (["--cdp-port", "0"], "cdp_port"),
+        (["--cdp-port", "-5"], "cdp_port"),
+        (["--cdp-port", "65536"], "cdp_port"),
+        (["--max-steps", "0"], "max_steps"),
+        (["--max-steps", "-2"], "max_steps"),
+        (["--vad-rms", "0"], "vad_rms"),
+        (["--vad-rms", "-10"], "vad_rms"),
+        (["--vad-rms", "nan"], "vad_rms"),
+        (["--vad-rms", "inf"], "vad_rms"),
+        (["--vad-rms=-inf"], "vad_rms"),
+    ],
+)
+def test_invalid_numeric_arguments_are_rejected(
+    capsys: pytest.CaptureFixture[str], arguments: list[str], expected_field: str
+) -> None:
+    """Ports, max_steps, and vad_rms must fail fast instead of breaking at runtime."""
+    with pytest.raises(SystemExit):
+        config.from_command_line(arguments)
+    assert f"{expected_field}:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("line", "expected_field"),
+    [
+        ("port: -1", "port"),
+        ("port: 65536", "port"),
+        ("port: true", "port"),
+        ("port: false", "port"),
+        ("port: on", "port"),
+        ("cdp_port: 0", "cdp_port"),
+        ("cdp_port: -5", "cdp_port"),
+        ("cdp_port: 65536", "cdp_port"),
+        ("cdp_port: true", "cdp_port"),
+        ("cdp_port: on", "cdp_port"),
+        ("max_steps: 0", "max_steps"),
+        ("max_steps: true", "max_steps"),
+        ("max_steps: yes", "max_steps"),
+        ("vad_rms: 0", "vad_rms"),
+        ("vad_rms: .nan", "vad_rms"),
+        ("vad_rms: .inf", "vad_rms"),
+        ("vad_rms: -.inf", "vad_rms"),
+        ("vad_rms: true", "vad_rms"),
+        ("vad_rms: yes", "vad_rms"),
+    ],
+)
+def test_invalid_numeric_yaml_values_are_rejected(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    line: str,
+    expected_field: str,
+) -> None:
+    """Out-of-range, non-finite, or boolean YAML numbers must be rejected."""
+    file = tmp_path / "sglive.yaml"
+    file.write_text(line + "\n")
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--config", str(file)])
+    error = capsys.readouterr().err
+    assert f"{expected_field}:" in error
+    assert "Value error, " not in error
+
+
+def test_numeric_boundary_values_are_accepted(tmp_path: Path) -> None:
+    ephemeral = config.from_command_line(["--port", "0"])
+    assert ephemeral.port == 0
+    file = tmp_path / "ephemeral.yaml"
+    file.write_text("port: 0\n")
+    assert config.from_command_line(["--config", str(file)]).port == 0
+    low = config.from_command_line(
+        ["--port", "1", "--cdp-port", "65535", "--max-steps", "1", "--vad-rms", "0.5"]
+    )
+    assert (low.port, low.cdp_port, low.max_steps, low.vad_rms) == (1, 65535, 1, 0.5)
+    high = config.from_command_line(["--port", "65535", "--cdp-port", "1"])
+    assert (high.port, high.cdp_port) == (65535, 1)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "yaml_line"),
+    [
+        (["--front-ws", "OFF"], None),
+        (["--front-ws", "Off"], None),
+        (["--front-ws", " off "], None),
+        ([], 'front_ws: "OFF"'),
+        ([], 'front_ws: " Off "'),
+        ([], "front_ws: OFF"),
+        (["--front-ws", "OFF"], "front_ws: ws://127.0.0.1:28900/v1/realtime"),
+        (
+            ["--desktop", "--native-client", "--front-ws", "OFF"],
+            "front_ws: ws://127.0.0.1:28900/v1/realtime",
+        ),
+    ],
+)
+def test_front_ws_off_is_case_insensitive(
+    tmp_path: Path, arguments: list[str], yaml_line: str | None
+) -> None:
+    """Case variants of off must disable front_ws rather than become a literal URL."""
+    if yaml_line is not None:
+        file = tmp_path / "sglive.yaml"
+        file.write_text(yaml_line + "\n")
+        loaded = config.from_command_line(["--config", str(file), *arguments])
+    else:
+        loaded = config.from_command_line(arguments)
+    assert loaded.front_ws == ""
+
+
+def test_front_ws_url_is_preserved() -> None:
+    url = "ws://127.0.0.1:28900/v1/realtime"
+    assert config.from_command_line(["--front-ws", url]).front_ws == url
+
+
+@pytest.mark.parametrize(
+    ("arguments", "yaml_text", "expected_text"),
+    [
+        (["--native-client"], None, "--desktop"),
+        (["--native-client", "--no-desktop"], "desktop: true\n", "--desktop"),
+        (["--desktop", "--native-client", "--no-status-bar"], None, "--status-bar"),
+        (["--desktop", "--native-client"], "status_bar: false\n", "--status-bar"),
+        (["--desktop", "--native-client", "--port", "0"], None, "--port"),
+        ([], "desktop: true\nnative_client: true\nport: 0\n", "--port"),
+        (["--desktop", "--native-client", "--host", "192.168.1.5"], None, "--host"),
+        (["--desktop", "--native-client", "--host", "127.0.0.2"], None, "--host"),
+        (["--desktop", "--native-client", "--host", "[::1]"], None, "--host"),
+        (["--desktop", "--native-client", "--host", "hunter2"], None, "--host"),
+        (
+            [
+                "--desktop",
+                "--native-client",
+                "--front-ws",
+                "ws://hunter2@127.0.0.1:28900/v1/realtime",
+            ],
+            None,
+            "--front-ws off",
+        ),
+        (
+            ["--desktop", "--native-client"],
+            "front_ws: ws://127.0.0.1:28900/v1/realtime\n",
+            "--front-ws off",
+        ),
+    ],
+)
+def test_native_client_rejects_incompatible_settings(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    yaml_text: str | None,
+    expected_text: str,
+) -> None:
+    """Invalid native_client combinations must fail at config load without leaking values."""
+    if yaml_text is not None:
+        file = tmp_path / "sglive.yaml"
+        file.write_text(yaml_text)
+        arguments = ["--config", str(file), *arguments]
+    else:
+        pass
+    with pytest.raises(SystemExit):
+        config.from_command_line(arguments)
+    error = capsys.readouterr().err
+    assert expected_text in error
+    assert "hunter2" not in error
+    assert "error: :" not in error
+    assert "Value error, " not in error
+
+
+@pytest.mark.parametrize(
+    ("host", "front_ws"),
+    [
+        ("127.0.0.1", "off"),
+        ("localhost", "OFF"),
+        ("LOCALHOST", " Off "),
+        ("::1", ""),
+        ("0.0.0.0", "off"),
+        ("::", "OFF"),
+    ],
+)
+def test_native_client_accepts_desktop_loopback_hosts_and_off_front(
+    host: str, front_ws: str
+) -> None:
+    loaded = config.from_command_line(
+        ["--desktop", "--native-client", "--host", host, "--front-ws", front_ws]
+    )
+    assert (loaded.desktop, loaded.native_client, loaded.front_ws) == (True, True, "")
+    assert NativeDesktopClient(loaded.native_client_url).url == loaded.native_client_url
+
+
+def test_non_native_modes_keep_accepting_remote_host_and_front_ws() -> None:
+    front = "ws://127.0.0.1:28900/v1/realtime"
+    browser = config.from_command_line(["--host", "192.168.1.5", "--front-ws", front])
+    desktop = config.from_command_line(
+        ["--desktop", "--host", "192.168.1.5", "--front-ws", front]
+    )
+    assert (browser.host, browser.front_ws) == ("192.168.1.5", front)
+    assert (desktop.desktop, desktop.host, desktop.front_ws) == (
+        True,
+        "192.168.1.5",
+        front,
+    )
