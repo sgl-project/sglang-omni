@@ -241,7 +241,14 @@ def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
             else:
                 messages.append(message)
         parser.error("; ".join(messages))
-    except (OSError, ValueError, yaml.YAMLError) as error:
+    except yaml.YAMLError as error:
+        if isinstance(error, yaml.MarkedYAMLError) and error.problem_mark is not None:
+            mark = error.problem_mark
+            location = f" at line {mark.line + 1}, column {mark.column + 1}"
+        else:
+            location = ""
+        parser.error(f"--config: invalid YAML{location}")
+    except (OSError, ValueError) as error:
         parser.error(f"--config: {error}")
 
 

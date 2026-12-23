@@ -33,10 +33,12 @@ from gateway.executor import (
     DESKTOP,
     IGNORED,
     MACOS,
+    STYLE,
     VIEWPORT,
     Confirm,
     Emit,
     Executor,
+    ScreenPrefill,
     Tabs,
     press_shortcut,
     released_on_cancel,
@@ -53,7 +55,8 @@ from gateway.router import (
     route_request,
     shortcut_key,
 )
-from gateway.warmup import warm_up
+from gateway.warmup import is_own_server, warm_up
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 if MACOS:
@@ -101,14 +104,15 @@ VAD_TRACE = settings.vad_trace
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
 STOP_WORDS = re.compile(
-    r"^\W*(?:(?:停|停下|停住|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|stop it|stop now",
+    r"^\W*(?:(?:停|停下|停住|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|(?a:\bstop (?:it|now)\b)",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
 # last sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
 STOP_SENTENCE = re.compile(
     r"(?:(?:ok(?:ay)?|please|hey|so|now|no|好了?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
-    r"(?:stop(?: please)?|halt|停|停下|停止|stop (?:playing|doing (?:that|it)|that|everything|the game)(?: for me)?(?: please)?"
+    r"(?:stop(?: (?:playing|doing (?:that|it)|that|everything|the game)(?: for me)?)?"
+    r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
     r"|(?:你们|大家|两个人?|俩人?)*(?:全部?|都|快|赶紧|赶快|马上|立刻|立即|先)*(?:停|停下|停住|停止|停手|停一下)[吧啊呀]?"
     r"|住手|(?:别|不要)[点按]了)",
@@ -155,7 +159,10 @@ DICTATION_ON = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
-    rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕)){DICTATION_SEPARATOR}*$"
+    r"""(?:(?:^|(?<=[，,。.!！?？:：;；、…”’」』"'\n]))\s*|[ \t\u3000]+)"""
+    r"(?:(?:请你?|麻烦你?|帮我|我要|现在|那就|好[的了]?|嗯)[ \t,，]*){0,4}"
+    rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕))"
+    r"""[^\w?？"'“”‘’「」『』]*$"""
     rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.)(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE}){{0,3}}"
     rf"(?:(?:stop|end|finish|exit|leave|turn off){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating)"
     rf"""(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？"'“”‘’「」『』]*$""",
@@ -179,6 +186,13 @@ BAR_MODULE = "gateway.bar_macos" if sys.platform == "darwin" else "gateway.bar_w
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = os.environ.get("SPECULATE") == "1"
+# Prefill the screen while the user speaks.
+LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
+if LISTEN_PREFILL and LISTEN_AHEAD:
+    raise RuntimeError("LISTEN_PREFILL=1 and LISTEN_AHEAD=1 cannot be used together")
+# Note (Jiaxin Deng): per utterance, so an animated page or a failing server cannot keep the GPU busy.
+LISTEN_PREFILL_SENDS = 12
+LISTEN_PREFILL_PERIOD_S = 0.125
 MAX_REQUEST_ID_CHARACTERS = 64
 REQUEST_ID: ContextVar[str | None] = ContextVar("REQUEST_ID", default=None)
 
@@ -240,6 +254,8 @@ class Gateway:
         self.pending_audio = b""
         self.carried = b""
         self.carried_bytes = 0
+        self.screen: ScreenPrefill | None = None
+        self.screen_task: asyncio.Task | None = None
         self.input_target = self.input_focus = None
         self.confirmation_id = 0
         self.client_process_id: int | None = None
@@ -275,6 +291,7 @@ class Gateway:
         )
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
+        self.ready_models: tuple[str, ...] = ()
         self.utterance_final: asyncio.Event | None = None
         self.last_action_t: float | None = None
         self.samples: dict[str, list[float]] = {
@@ -585,6 +602,8 @@ class Gateway:
     async def ask_confirm(self, action: dict) -> bool:
         if self.pending_question is not None:
             raise RuntimeError("A clarification reply is already pending")
+        if not DESKTOP and not self.clients:
+            return False
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
         if MACOS:
@@ -726,6 +745,7 @@ class Gateway:
             self.pending_text = None
             self.utterance_final = None
             self.carried = self.pending_audio = b""
+            self.close_screen()
             self.drop_speech()
             self.preroll.clear()
             self.silence_s = 0.0
@@ -810,6 +830,50 @@ class Gateway:
         ):
             self.executor.may_act.set()
 
+    def open_screen(self) -> None:
+        if (
+            LISTEN_PREFILL
+            and STYLE == "line"
+            and not DESKTOP
+            and not VISION_MODEL.startswith("claude-")
+            and is_own_server(VISION_URL)
+            and not self.dictating
+            and not self.pending_confirm
+            and not self.pending_question
+        ):
+            # Note (Jiaxin Deng): the same capture as step 0's, since only a frame equal to the byte is reused.
+            camera = self.make_executor(True, self.on_executor_event)
+            self.screen = ScreenPrefill(
+                camera.base_url, self.http, camera.key_variable, camera=camera
+            )
+
+    def pause_screen(self) -> None:
+        if self.screen_task:
+            self.screen_task.cancel()
+            self.screen_task = None
+
+    def close_screen(self) -> None:
+        self.pause_screen()
+        if self.screen:
+            self.screen.close()
+            self.screen = None
+
+    async def prefill_screen(self, screen: ScreenPrefill) -> None:
+        """Keeps the current screen prefilled until the utterance ends, one request at a time."""
+        while self.speech and self.clients and screen.sent < LISTEN_PREFILL_SENDS:
+            if not screen.inflight:
+                try:
+                    # Note (Jiaxin Deng): one try. Executor.screenshot() ends by stopping a page that does not load.
+                    shot = await screen.camera.capture()
+                except PlaywrightError:
+                    shot = None
+                if shot and self.speech:
+                    screen.head = self.look_head()
+                    for body in screen.bodies(shot):
+                        if not screen.inflight:
+                            screen.warm(body)
+            await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
+
     def start_text(
         self, text: str, received: float, request_id: str | None = None
     ) -> None:
@@ -821,6 +885,7 @@ class Gateway:
         self.cancel_pending = False
         self.hold()
         self.carried = self.pending_audio = b""
+        self.close_screen()
         self.drop_speech()
         self.preroll.clear()
         self.silence_s = 0.0
@@ -879,6 +944,7 @@ class Gateway:
             http=self.http,
             key_variable="VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
             reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
+            screen=self.screen if vision else None,
         )
         return executor
 
@@ -1144,9 +1210,8 @@ class Gateway:
                     await asyncio.gather(run, return_exceptions=True)
 
     def look_task(self, text: str) -> str:
-        session = "\n".join(self.memory.lines())
-        self.record("context_characters", len(session))
-        session = session or "(nothing yet)"
+        session = self.session_text()
+        self.record("context_characters", len(session) if self.memory.lines() else 0)
         names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
         # The session also holds what the executor typed, and a name it got wrong must not count as heard.
         said = [line for line in session.splitlines() if line.startswith("User")]
@@ -1156,7 +1221,14 @@ class Gateway:
             # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
             others = [name for name in names if name not in heard]
             examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
-        return f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(session)})'
+        return f'{self.look_head()}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(session)})'
+
+    def look_head(self) -> str:
+        """The part of look_task that is known before the user has said anything."""
+        return f'Session so far:\n{self.session_text()}\nThe user now says: "'
+
+    def session_text(self) -> str:
+        return "\n".join(self.memory.lines()) or "(nothing yet)"
 
     @staticmethod
     def revision_note(session: str) -> str:
@@ -1213,15 +1285,22 @@ class Gateway:
             # The few editing words that stay commands inside the mode; everything else is text.
             phrase = text.strip().rstrip("。.!！ ")
             editing_key: str | None
-            if ENGLISH_UNDO.match(phrase):
+            if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
                 editing_key = shortcut_key("z")
-            elif ENGLISH_SELECT_ALL.match(phrase):
+            elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
                 editing_key = shortcut_key("a")
             elif ENGLISH_NEWLINE.match(phrase):
                 editing_key = "Enter"
             else:
                 editing_key = KEYS.get(phrase)
-            self.memory.record(EventKind.DICTATION, text)
+            self.memory.record(
+                (
+                    EventKind.INSTRUCTION
+                    if editing_key and editing_key != "Enter"
+                    else EventKind.DICTATION
+                ),
+                text,
+            )
             await self.fast(
                 (
                     {"action": "press_key", "key": editing_key}
@@ -1383,16 +1462,6 @@ class Gateway:
         else:
             is_speech = rms >= VAD_RMS
         self.cancel_pending = self.cancel_pending and not is_speech
-        if self.front:
-            await self.front_send(
-                {
-                    "type": "input_audio_buffer.append",
-                    "audio": base64.b64encode(pcm).decode(),
-                    "sglang": {"seq": self.front_seq},
-                }
-            )
-            self.front_seq += 1
-        self.mic_ms += seconds * 1000
         if VAD_TRACE:
             trace(f"rms {rms:.0f}")
         if is_speech:
@@ -1404,6 +1473,8 @@ class Gateway:
                 if self.carried and self.speech_question_id != question_id:
                     self.carried = b""
                 self.speech_question_id = question_id
+                self.close_screen()
+                self.open_screen()
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
                 # "停" lost its t and was heard as "赢".
                 self.speech = (
@@ -1418,6 +1489,8 @@ class Gateway:
                 self.pending.cancel()
                 self.pending = None
             self.speech.append(pcm)
+            if self.screen and not self.screen_task:
+                self.screen_task = asyncio.create_task(self.prefill_screen(self.screen))
             self.silence_s = 0.0
             if self.partials:
                 if starting:
@@ -1445,6 +1518,8 @@ class Gateway:
             spoken_s = len(self.speech) * seconds - self.silence_s
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
             if self.silence_s >= VAD_EARLY_S and not self.pending and spoken_s >= 0.1:
+                # Note (Jiaxin Deng): from here a capture or a new prefill would delay the router and step 0.
+                self.pause_screen()
                 self.utterance_final = asyncio.Event()
                 self.pending_audio = b"".join(self.speech)
                 # Latencies are measured from the true end of speech, not from the end of the silence.
@@ -1466,6 +1541,17 @@ class Gateway:
                         self.pending = None
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
+
+        if self.front:
+            await self.front_send(
+                {
+                    "type": "input_audio_buffer.append",
+                    "audio": base64.b64encode(pcm).decode(),
+                    "sglang": {"seq": self.front_seq},
+                }
+            )
+            self.front_seq += 1
+        self.mic_ms += seconds * 1000
 
     async def front_send(self, event: dict) -> None:
         try:
@@ -1630,6 +1716,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         gateway.http = httpx.AsyncClient(timeout=60)
     else:
         pass
+    gateway.ready_models = ()
     warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
     if DESKTOP:
         loop = asyncio.get_running_loop()
@@ -1682,6 +1769,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 listener.stop()
             warming.cancel()
             await asyncio.gather(warming, return_exceptions=True)
+            gateway.ready_models = ()
             if native_client is not None:
                 native_client.cancel()
                 await asyncio.gather(native_client, return_exceptions=True)
@@ -1728,6 +1816,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             warming.cancel()
             await asyncio.gather(warming, return_exceptions=True)
+            gateway.ready_models = ()
             await gateway.stop("shutdown")
             await gateway.close_bar()
             frames.cancel()
@@ -1801,6 +1890,12 @@ async def client_socket(socket: WebSocket) -> None:
         await socket.accept()
         ready = {"type": "ready", "screen": "desktop" if DESKTOP else "browser"}
         await socket.send_text(json.dumps(ready))
+        sent_models: tuple[str, ...] = ()
+        while gateway.ready_models and gateway.ready_models != sent_models:
+            sent_models = gateway.ready_models
+            await socket.send_text(
+                json.dumps({"type": "models_ready", "models": list(sent_models)})
+            )
         gateway.clients.add(socket)
         if not DESKTOP:
             sender = BrowserSender(socket)
@@ -1901,19 +1996,28 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.set_composing(False)
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
-            if gateway.dictating or gateway.pending_question is not None:
+            # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
+            unresolved_speech = (
+                gateway.pending and gateway.pending_text is None and not gateway.speech
+            )
+            if (
+                gateway.dictating
+                or gateway.pending_question is not None
+                or (gateway.pending_confirm and not gateway.pending_confirm.done())
+                or (unresolved_speech and gateway.task and not gateway.task.done())
+            ):
                 await gateway.stop("disconnect")
-            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
-            gateway.memory.reset()
-            # Nor may its speech still being transcribed be carried into the next client's first utterance.
-            gateway.carried = gateway.pending_audio = b""
-            if gateway.speech:
+            elif gateway.speech or unresolved_speech:
                 # Cut off mid-sentence: a running task must not stay held for speech that will never end.
                 gateway.drop_speech()
                 if gateway.pending:
                     gateway.pending.cancel()
                     gateway.pending = None
                 gateway.release()
+            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
+            gateway.memory.reset()
+            # Nor may its speech still being transcribed be carried into the next client's first utterance.
+            gateway.carried = gateway.pending_audio = b""
         if sender is not None:
             await sender.stop()
         else:
