@@ -799,6 +799,11 @@ def test_instant_matches_exact_chinese_and_english_editing_commands(
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
+        ("向上翻页。", "PageUp"),
+        ("向下翻页", "PageDown"),
+        ("下一页", None),
+        ("向下翻页然后点击确认", None),
+        ("不要向上翻页", None),
         ("下", "ArrowDown"),
         ("往下一步", "ArrowDown"),
         ("向上一步。", "ArrowUp"),
@@ -851,6 +856,7 @@ def test_dictation_mode_runs_english_and_chinese_editing_keys() -> None:
         await say("换行")
         await say("Please undo the last change.")
         await say("Start a new line of work.")
+        await say("向下翻页")
         await say("New line?")
         await say("Stop dictation.")
         assert not gateway.dictating
@@ -863,6 +869,7 @@ def test_dictation_mode_runs_english_and_chinese_editing_keys() -> None:
             {"action": "press_key", "key": "Enter"},
             {"action": "type_text", "text": "Please undo the last change."},
             {"action": "type_text", "text": "Start a new line of work."},
+            {"action": "type_text", "text": "向下翻页"},
             {"action": "type_text", "text": "New line?"},
         ]
 

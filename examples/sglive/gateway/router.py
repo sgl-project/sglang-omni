@@ -291,6 +291,10 @@ def instant(text: str) -> dict[str, str | int] | None:
         return {"action": "press_key", "key": "Enter"}
     elif phrase in KEYS:
         return {"action": "press_key", "key": KEYS[phrase]}
+    elif phrase == "向上翻页":
+        return {"action": "press_key", "key": "PageUp"}
+    elif phrase == "向下翻页":
+        return {"action": "press_key", "key": "PageDown"}
     elif match := ARROW.match(phrase):
         return {"action": "press_key", "key": ARROWS[match.group(1)]}
     elif match := ENGLISH_ARROW.match(phrase):
