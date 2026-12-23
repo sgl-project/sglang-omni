@@ -508,6 +508,7 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("‘Start dictation.’ is the label.", None),
         ("Start dictation is the first button.", None),
         ("Start dictation settings", None),
+        ("Start\ndictation. Meeting notes.", None),
         ("Start dictation.txt in TextEdit", None),
         ("Start dictation?", None),
         ("Start dictation? Please.", None),
@@ -542,6 +543,9 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("All done. Hey, stop dictation, thank you.", "All done."),
         ("All done. Stop dictation, thank  you!", "All done."),
         ("Stop dictation, thank\nyou.", None),
+        ("Stop\ndictation.", None),
+        ("Finish\r\ndictating.", None),
+        ("All done.\nStop dictation.", "All done."),
         ("Stop dictation, thank  you for the reminder.", None),
         ("Okay. Stop dictation.", "Okay."),
         ("Meeting at three. Stop dictation.", "Meeting at three."),
@@ -633,6 +637,17 @@ def test_dictation_stop_after_failed_input(
             assert client.of("error")[-1]["terminal"]
             assert gateway.dictating is expected_modes[-1]
             assert [event["on"] for event in client.of("dictation")] == expected_modes
+
+    asyncio.run(run())
+
+
+def test_dictation_keeps_mode_heading_on_the_next_line() -> None:
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await ask(gateway, "Start dictation\nMode: review")
+            assert gateway.dictating
+            assert await page.locator("textarea").input_value() == "Mode: review"
 
     asyncio.run(run())
 
