@@ -77,8 +77,7 @@ into it, click the next field, type into it); stop after anything that changes t
 screenshot afterwards. {coords} NAME is the control's label in a
 few words. """
     + COMMUNICATION_RULES
-    + "In line mode, write progress or question before type/append, never after it in the same turn: "
-    "those lines belong to the text being typed. Wait for the next turn to communicate. "
+    + "A progress or question command ends the preceding type/append text. "
 )
 BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
 {rules}
@@ -560,13 +559,11 @@ def no_effect(
         return "NO EFFECT: the screen did not change"
 
 
-def is_command(line: str, *, allow_communication: bool = True) -> bool:
+def is_command(line: str) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
     cleaned = line.strip().strip("`").strip()
     kind, _, rest = cleaned.partition(" ")
-    if kind in ("progress", "question") and not allow_communication:
-        return False
-    elif kind == "drag":
+    if kind == "drag":
         arguments = rest.strip()
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
@@ -772,9 +769,8 @@ def split_point(rest: str) -> tuple[str, str, str]:
 
 
 def parse_action(line: str) -> dict:
-    line = next(
-        part for part in line.strip().strip("`").splitlines() if part.strip()
-    ).strip()
+    lines = line.strip().strip("`").strip().splitlines()
+    line = next(part for part in lines if part.strip()).strip()
     line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")
     rest = rest.strip()
@@ -823,6 +819,10 @@ def parse_action(line: str) -> dict:
         # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
         return {"action": "key", "key": re.sub(r"(?<=\w)[.。]$", "", rest)}
     elif kind in ("progress", "question"):
+        if kind == "question":
+            rest = "\n".join([rest, *lines[1:]]).strip()
+        else:
+            pass
         if not rest:
             raise ValueError(f"Missing text for {kind}")
         else:
@@ -1305,6 +1305,7 @@ class Executor:
         pending, yielded, done = "", 0, None
         # A type or append line and the lines of its text after it, until the next command.
         held: list[str] = []
+        question: list[str] = []
         fenced = False
         try:
             async with aclosing(self.deltas(client, image, text)) as deltas:
@@ -1313,15 +1314,19 @@ class Executor:
                     while (
                         done is None
                         and "\n" in pending
-                        and (held or yielded < MAX_LINES)
+                        and (held or question or yielded < MAX_LINES)
                     ):
                         line, _, pending = pending.partition("\n")
                         fence = line.strip().startswith("```")
-                        if (
-                            held
-                            and not is_command(line, allow_communication=False)
-                            and not (fenced and fence)
-                        ):
+                        if question:
+                            if is_command(line) or fence:
+                                message = "\n".join(question).rstrip()
+                                yield self.read_action(message), message.strip()
+                                return
+                            else:
+                                question.append(line.rstrip())
+                                continue
+                        if held and not is_command(line) and not (fenced and fence):
                             held.append(line.rstrip())
                             continue
                         elif held:
@@ -1337,20 +1342,31 @@ class Executor:
                             # Note (Jiaxin Deng): done ends the step, so every later line belongs to its answer (a read-out
                             # paragraph); acting on the first line alone cut such answers short.
                             done = line
+                        elif line.strip(" `").split(" ", 1)[0] == "question":
+                            yielded += 1
+                            question = [line]
                         elif line.strip(" `").split(" ", 1)[0] in ("type", "append"):
                             yielded += 1
                             held = [line]
                         elif is_command(line):
                             yielded += 1
                             yield self.read_action(line), line.strip()
-                    if yielded == MAX_LINES and not held:
+                    if yielded == MAX_LINES and not held and not question:
                         return
         except (httpx.HTTPError, anthropic.APIError):
             # A reply cut off after its done line still has that answer.
             if done is None:
                 raise
+        if question:
+            if not is_command(pending) and not pending.strip().startswith("```"):
+                question.append(pending)
+            else:
+                pass
+            message = "\n".join(question).rstrip()
+            yield self.read_action(message), message.strip()
+            return
         if held:
-            if not is_command(pending, allow_communication=False):
+            if not is_command(pending):
                 held.append(pending)
                 pending = ""
             yield self.read_text(held)
@@ -2015,6 +2031,7 @@ class Executor:
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         history: list[str] = []
+        screen_action_history_indices: list[int] = []
         previous_shot = None
         clicked_at = None
         outcome = ""
@@ -2179,20 +2196,26 @@ class Executor:
                         pass
                 self.load_stopped = False
                 previous_shot = sample
+                recent_screen_actions = [
+                    history[index] for index in screen_action_history_indices[-3:]
+                ]
                 if (
-                    len(history) >= 3
-                    and len(set(history[-3:])) == 1
-                    and ("NO EFFECT" in history[-1] or STOPPED_NOTE in history[-1])
+                    len(recent_screen_actions) == 3
+                    and len(set(recent_screen_actions)) == 1
+                    and (
+                        "NO EFFECT" in recent_screen_actions[-1]
+                        or STOPPED_NOTE in recent_screen_actions[-1]
+                    )
                 ):
                     # Note (Jiaxin Deng): this model does not recover from a no-op by itself; it repeated one click 20 times.
                     await self.emit(
                         {
                             "type": "done",
                             "status": "stuck",
-                            "answer": f"Stuck: '{history[-1].split('   ')[0]}' "
+                            "answer": f"Stuck: '{recent_screen_actions[-1].split('   ')[0]}' "
                             + (
                                 "opens a page that does not answer."
-                                if STOPPED_NOTE in history[-1]
+                                if STOPPED_NOTE in recent_screen_actions[-1]
                                 else "has no effect."
                             ),
                         }
@@ -2238,6 +2261,9 @@ class Executor:
                                     results.append(f"{line}   ok")
                                     last_screen_result = results[-1]
                                     last_screen_history_index = len(history) - 1
+                                    screen_action_history_indices.append(
+                                        last_screen_history_index
+                                    )
                                     last_screen_tool_id = (
                                         call["id"] if isinstance(call, dict) else None
                                     )
@@ -2251,6 +2277,9 @@ class Executor:
                                     " ".join(str(value) for value in done.values())
                                 )
                                 last_screen_history_index = len(history) - 1
+                                screen_action_history_indices.append(
+                                    last_screen_history_index
+                                )
                                 last_screen_tool_id = None
                                 results.append(
                                     f"{line}   SKIPPED: {history[-1]} was done first, look again"
@@ -2347,6 +2376,7 @@ class Executor:
                                 "done   NOT CONFIRMED YET: if this screenshot shows the request finished, write done again"
                             )
                             guessed = action.get("answer") or guessed
+                            last_screen_history_index = len(history) - 1
                             break
                         if action["action"] == "done" and not action.get("answer"):
                             # Note (Jiaxin Deng): the answer often comes with the unconfirmed done and the confirming one is bare.
@@ -2612,6 +2642,7 @@ class Executor:
                             results.append(history[-1])
                         last_screen_result = results[-1]
                         last_screen_history_index = len(history) - 1
+                        screen_action_history_indices.append(last_screen_history_index)
                         last_screen_tool_id = (
                             call["id"] if isinstance(call, dict) else None
                         )

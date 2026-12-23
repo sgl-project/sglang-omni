@@ -612,7 +612,10 @@ show("请选择接收人。", "question", 3);
 const beforeStale = sent.length;
 getElement("textform").onsubmit({preventDefault() {}});
 assert.equal(sent.length, beforeStale);
-assert.match(getElement("voiceState").textContent, /问题已结束/);
+assert.equal(getElement("text").value, "旧版本草稿");
+assert.match(getElement("voiceState").textContent, /问题已更新.*输入已保留/);
+getElement("textform").onsubmit({preventDefault() {}});
+assert.equal(sent.length, beforeStale);
 input("张三");
 assert.deepEqual(sent.pop(), {type: "question_response", id: 3, text: "张三"});
 emit({type: "question_answered", id: 2});
@@ -621,9 +624,23 @@ emit({type: "question_answered", id: 3});
 show("不应重现的旧问题", "question", 2);
 assert.equal(getElement("subtitle").hidden, true);
 
+// A normal command draft survives a question arriving before submission.
+begin();
+input("正在输入的草稿", false);
+show("请选择一份报告。", "question", 4);
+const beforeQuestionDraft = sent.length;
+getElement("textform").onsubmit({preventDefault() {}});
+assert.equal(sent.length, beforeQuestionDraft);
+assert.equal(getElement("text").value, "正在输入的草稿");
+assert.match(getElement("voiceState").textContent, /问题已更新.*输入已保留/);
+assert.equal(getElement("subtitleText").textContent, "请选择一份报告。");
+input("修改后的草稿");
+assert.deepEqual(sent.pop(), {type: "question_response", id: 4, text: "修改后的草稿"});
+emit({type: "question_answered", id: 4});
+
 // Clarification never replaces the independent dangerous-action confirmation.
 emit({type: "confirm_request", id: 7, action: {action: "click", target: "删除"}});
-show("不能覆盖操作确认", "question", 4);
+show("不能覆盖操作确认", "question", 5);
 assert.equal(getElement("subtitle").hidden, true);
 assert.equal(getElement("confirm").style.display, "block");
 getElement("no").onclick();
@@ -639,7 +656,7 @@ getElement("stop").onclick();
 show("停止之后迟到的消息");
 assert.equal(getElement("subtitle").hidden, true);
 begin();
-show("这是新任务的问题", "question", 5);
+show("这是新任务的问题", "question", 6);
 emit({type: "error", terminal: false, message: "暂时没听清"});
 assert.equal(getElement("subtitle").hidden, false);
 emit({type: "error", terminal: true, message: "会话错误"});
@@ -651,7 +668,7 @@ assert.equal(getElement("subtitleText").textContent, "报告已整理完成。")
 assert.equal(getElement("subtitleLabel").textContent, "任务结果");
 activeWs.close();
 assert.equal(getElement("subtitle").hidden, true);
-show("断连之后的消息", "question", 6);
+show("断连之后的消息", "question", 7);
 assert.equal(getElement("subtitle").hidden, true);
 console.log(JSON.stringify({passed: true}));
 """

@@ -630,7 +630,7 @@ $("yes").onclick = () => { send({ type: "confirm", id: confirmationId, ok: true 
 $("no").onclick = () => { send({ type: "confirm", id: confirmationId, ok: false }); $("confirm").style.display = "none"; };
 $("text").oninput = () => {
   if (!$("text").value.trim()) { draftBound = false; draftQuestionId = null; }
-  else if (!draftBound) { draftBound = true; draftQuestionId = pendingQuestionId; }
+  else if (!draftBound || draftQuestionId !== pendingQuestionId) { draftBound = true; draftQuestionId = pendingQuestionId; }
 };
 $("textform").onsubmit = (e) => {
   e.preventDefault();
@@ -638,7 +638,8 @@ $("textform").onsubmit = (e) => {
   if (!text || !connected()) return;
   const replyId = draftBound ? draftQuestionId : pendingQuestionId;
   if (draftBound && replyId !== pendingQuestionId) {
-    $("voiceState").textContent = "这个问题已结束，请重新输入";
+    $("voiceState").textContent = pendingQuestionId === null ? "问题已结束，输入已保留，请编辑后重新发送" : "问题已更新，输入已保留，请检查问题并编辑后发送";
+    return;
   } else {
     send(replyId === null ? { type: "text", text } : { type: "question_response", id: replyId, text });
   }

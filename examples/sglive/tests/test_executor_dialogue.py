@@ -63,6 +63,7 @@ def line_executor(
     monkeypatch.setattr(executor, "PREFILL", False)
     monkeypatch.setattr(executor, "DUMP_DIR", None)
     monkeypatch.setattr(executor, "MAX_STEPS", 30)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
     page = Mock()
     page.foreground.return_value = "window"
     page.elements = AsyncMock(return_value=[])
@@ -259,9 +260,7 @@ def test_communication_words_inside_typed_text_remain_literal(
     monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
     async def run() -> None:
-        literal = (
-            "First line\nprogress is a document heading\nquestion is a literal word"
-        )
+        literal = "First line\nA progress update is a document heading\nThe question is a literal word"
         ask = AsyncMock(return_value="Do not ask this")
         agent, prompts, closed = line_executor(
             monkeypatch, [f"{action} {literal}", "done Finished\n"], ask
@@ -465,5 +464,187 @@ def test_progress_after_gui_keeps_screen_feedback_on_its_matching_result(
                 in results[0]["content"]
             )
         agent.execute.assert_awaited_once_with({"action": "key", "key": "ArrowRight"})
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("after_click", [False, True])
+def test_progress_cannot_hide_three_repeated_dead_screen_actions(
+    monkeypatch: pytest.MonkeyPatch,
+    after_click: bool,
+) -> None:
+    """Interleaved progress previously let a dead click repeat through the step cap."""
+
+    async def run() -> None:
+        turn = (
+            "click 500 500 Target\nprogress Checking the target\n"
+            if after_click
+            else "progress Checking the target\nclick 500 500 Target\n"
+        )
+        agent, prompts, closed = line_executor(monkeypatch, [turn] * 30)
+        agent.may_act.set()
+        assert await agent.run("Open the target") is None
+        assert agent.execute.await_count == 3
+        assert len(prompts) == 3
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert events[-1]["status"] == "stuck"
+        assert "has no effect" in events[-1]["answer"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("with_progress", [False, True])
+@pytest.mark.parametrize("style", ["line", "xml", "native"])
+def test_done_after_copy_does_not_claim_the_click_had_no_effect(
+    monkeypatch: pytest.MonkeyPatch, style: str, with_progress: bool
+) -> None:
+    """An unchanged clipboard action followed by done must not invite a second click."""
+
+    async def run() -> None:
+        turn = (
+            "progress Found the link\n" if with_progress else ""
+        ) + "click 500 500 Copy link\ndone Copied\n"
+        agent, prompts, closed = line_executor(monkeypatch, [turn, "done Copied\n"])
+        bodies: list[dict] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            functions = (
+                [("click", {"x": 500, "y": 500}), ("answer", {"content": "Copied"})]
+                if len(bodies) == 1
+                else [("answer", {"content": "Copied"})]
+            )
+            if len(bodies) == 1 and with_progress:
+                functions.insert(0, ("progress", {"text": "Found the link"}))
+            if style == "native":
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": index,
+                            "id": f"call-{len(bodies)}-{index}",
+                            "type": "function",
+                            "function": {
+                                "name": name,
+                                "arguments": json.dumps(arguments),
+                            },
+                        }
+                        for index, (name, arguments) in enumerate(functions)
+                    ]
+                }
+            else:
+                delta = {
+                    "content": "".join(
+                        f"<function={name}>"
+                        + "".join(
+                            f"<parameter={key}>{value}</parameter>"
+                            for key, value in arguments.items()
+                        )
+                        + "</function>"
+                        for name, arguments in functions
+                    )
+                }
+            event = {
+                "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls"}]
+            }
+            return httpx.Response(
+                200, text="data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n"
+            )
+
+        agent.may_act.set()
+        if style == "line":
+            assert await agent.run("Copy the link") == "Copied"
+            assert "NO EFFECT:" not in prompts[1]
+        else:
+            monkeypatch.setattr(executor, "STYLE", "tools")
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(respond)
+            ) as client:
+                agent.http = client
+                assert await agent.run("Copy the link") == "Copied"
+            assert "NO EFFECT:" not in json.dumps(bodies[1])
+        assert agent.execute.await_count == 1
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert not any(
+            event["type"] == "action_feedback" and event.get("status") == "no_effect"
+            for event in events
+        )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("newline", ["", "\n"])
+@pytest.mark.parametrize("kind", ["progress", "question"])
+@pytest.mark.parametrize("action", ["type", "append"])
+def test_communication_after_held_text_never_enters_the_user_document(
+    monkeypatch: pytest.MonkeyPatch, kind: str, action: str, newline: str
+) -> None:
+    """A communication command following held typing was inserted into the document."""
+
+    async def run() -> None:
+        ask = AsyncMock(return_value="Final report")
+        agent, prompts, closed = line_executor(
+            monkeypatch,
+            [
+                f"{action} Written document text\n{kind} Which report?{newline}",
+                "done Finished\n",
+            ],
+            ask,
+        )
+        agent.may_act.set()
+        assert await agent.run("Write the report") == "Finished"
+        agent.execute.assert_awaited_once_with(
+            {"action": action, "text": "Written document text"}
+        )
+        if kind == "question":
+            ask.assert_awaited_once_with("Which report?")
+        else:
+            events = [call.args[0] for call in agent.emit.await_args_list]
+            assert {
+                "type": "assistant_message",
+                "kind": "progress",
+                "text": "Which report?",
+            } in events
+            ask.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("following_command", ["", "key Enter\n"])
+def test_multiline_question_keeps_options_but_discards_following_actions(
+    monkeypatch: pytest.MonkeyPatch,
+    following_command: str,
+) -> None:
+    """Only the question's first line reached the user; its answer options were lost."""
+
+    async def run() -> None:
+        expected = "Which report?\nA) Draft\n\nB) Final"
+
+        async def ask(text: str) -> str:
+            assert closed[0].is_set()
+            assert text == expected
+            return "B"
+
+        agent, prompts, closed = line_executor(monkeypatch, ["", ""], ask)
+
+        async def deltas(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            index = len(prompts)
+            prompts.append(text)
+            try:
+                if index == 0:
+                    yield "question Which report?\n"
+                    yield "A) Draft\n\nB) Final\n"
+                    yield following_command
+                else:
+                    yield "done Finished\n"
+            finally:
+                closed[index].set()
+
+        monkeypatch.setattr(agent, "deltas", deltas)
+        agent.may_act.set()
+        assert await agent.run("Choose a report") == "Finished"
+        assert "A) Draft" in prompts[1] and "B) Final" in prompts[1]
+        agent.execute.assert_not_awaited()
 
     asyncio.run(run())

@@ -103,6 +103,14 @@ YES_WORDS = re.compile(
     r"\s*(?:确认(?:发送)?|确定|是的|好的|ok(?:ay)?|yes(?:,? send it)?|confirm|go ahead)[\s。.!！]*",
     re.IGNORECASE,
 )
+QUESTION_FILLER = re.compile(
+    r"[\s，,。.!！？?；;:：]*(?:(?:嗯+|呃+|啊+|那个|uh+|um+|hmm+)[\s，,。.!！？?；;:：]*)+",
+    re.IGNORECASE,
+)
+QUESTION_REPLACEMENT = re.compile(
+    r"^\s*(?:算了(?:吧)?|换(?:个|一个)任务|never\s*mind\b)[\s，,。.!！:：;；]*(.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_ON = re.compile(
     rf"^\W*(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}[\s，,。.!！:：]*(.*)$",
@@ -328,6 +336,16 @@ class Gateway:
 
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
         if is_bar_input and not is_escape:
+            return
+        # Note (Jinyan): the Windows bar is read-only, so the browser receives the clicks and keys used to answer.
+        if (
+            DESKTOP
+            and not MACOS
+            and not is_escape
+            and self.pending_confirm is None
+            and self.pending_question is not None
+            and self.owns_question(self.question_id, self.pending_question)
+        ):
             return
         if (
             is_escape
@@ -881,9 +899,23 @@ class Gateway:
             if not self.owns_question(question_id, pending):
                 return
             await self.commit_transcript(text, partial)
-            if self.owns_question(question_id, pending):
+            if not self.owns_question(question_id, pending):
+                return
+            if QUESTION_FILLER.fullmatch(text):
+                await self.broadcast(
+                    {"type": "ignored", "text": text, "reason": "filler"}
+                )
+                return
+            replacement = QUESTION_REPLACEMENT.fullmatch(text)
+            if replacement is None:
                 await self.answer_question(question_id, text, publish_text=False)
-            return
+                return
+            text = replacement.group(1).strip()
+            # Note (Jinyan): only an explicit replacement leaves the suspended task; ordinary answers need no router.
+            await self.stop("superseded" if text else "voice", since)
+            if not text or self.pending is not asyncio.current_task():
+                return
+            partial = False
         if not await self.dictate(text, since, final, partial=partial):
             await self.broadcast({"type": "phase", "phase": "routing"})
             started = time.perf_counter()
