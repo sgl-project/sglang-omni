@@ -202,19 +202,32 @@ func TestKeyRecorderUIInputEquivalence(t *testing.T) {
 	t.Logf("%d UI-input checks matched hotkey.Parse canonicalization", checks)
 }
 
-func TestTaskCustomShortcut(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	// Custom is the last menu entry and can fall below the test viewport
-	// with the Linux runner's fonts.
-	tt.SetSize(windowWidth, 900)
+func openTaskShortcutRecorder(t *testing.T) (*app, *ui.Tester) {
+	t.Helper()
+	a, tt, _ := newTasksApp(t)
 	tt.SetFocused(true)
-	a.setTasksOn(true)
-	a.navigate("/settings/tasks")
+	a.navigate(tasksSettingsPath)
 	frames(tt)
 	if err := tt.ClickControl("Keys to speak a task"); err != nil {
 		t.Fatal(err)
 	}
-	click(t, tt, "Custom…")
+	frames(tt)
+	if !hasExact(tt, "Custom…") {
+		t.Fatal("missing Custom shortcut option")
+	}
+	// Select the last entry without depending on popup coordinates or font metrics.
+	tt.Key(0, ui.KeyEnd)
+	frames(tt)
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
+	if a.shownPath() != tasksSettingsPath || !a.settingsForm.taskShortcut.custom {
+		t.Fatalf("custom recorder did not open on %s", a.shownPath())
+	}
+	return a, tt
+}
+
+func TestTaskCustomShortcut(t *testing.T) {
+	a, tt := openTaskShortcutRecorder(t)
 	if !a.keysListening {
 		t.Fatal("task shortcut recorder did not take focus")
 	}
@@ -263,18 +276,7 @@ func TestTaskCustomShortcut(t *testing.T) {
 }
 
 func TestTaskTypedShortcut(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	// Custom is the last menu entry and can fall below the test viewport
-	// with the Linux runner's fonts.
-	tt.SetSize(windowWidth, 900)
-	tt.SetFocused(true)
-	a.setTasksOn(true)
-	a.navigate("/settings/tasks")
-	frames(tt)
-	if err := tt.ClickControl("Keys to speak a task"); err != nil {
-		t.Fatal(err)
-	}
-	click(t, tt, "Custom…")
+	a, tt := openTaskShortcutRecorder(t)
 	click(t, tt, "Type the keys instead")
 	click(t, tt, "Custom keys to speak a task")
 	tt.Type("Control+Option+K")
