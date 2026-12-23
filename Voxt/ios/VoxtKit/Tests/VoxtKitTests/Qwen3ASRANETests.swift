@@ -129,11 +129,9 @@ struct Qwen3ASRANETests {
         #expect(files.contains { $0.path == "cai_q4m/chunk0.aimodel/main.mlirb" })
         #expect(files.contains { $0.path == "cai_q4m/head.aimodel/main.mlirb" })
 
-        let hfURL = Qwen3ASRANEModelStore.downloadURL(for: "embed.f16", mirror: .huggingFace)
-        #expect(hfURL.absoluteString == "https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE/resolve/main/embed.f16")
-
-        let cnURL = Qwen3ASRANEModelStore.downloadURL(for: "embed.f16", mirror: .hfMirror)
-        #expect(cnURL.absoluteString == "https://hf-mirror.com/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE/resolve/main/embed.f16")
+        let official = Qwen3ASRANEModelStore.baseURL(.huggingFace).absoluteString
+        #expect(official == "https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE/resolve/68c839bf5f9fe7aed8656461a885e6af492349c2")
+        #expect(ModelDownloader.mirrors(of: URL(string: official)!) == [Qwen3ASRANEModelStore.baseURL(.hfMirror)])
     }
 
     @Test("Model store detects missing, partial, and complete downloads cleanly")
@@ -148,18 +146,15 @@ struct Qwen3ASRANETests {
         ]
         let store = Qwen3ASRANEModelStore(rootDirectory: tmp, manifest: tinyManifest)
         #expect(!store.isDownloaded)
-        #expect(store.existingBytes() == 0)
 
         try FileManager.default.createDirectory(at: tmp.appendingPathComponent("sub"), withIntermediateDirectories: true)
         try Data([1, 2]).write(to: tmp.appendingPathComponent("a.bin")) // wrong size
         #expect(!store.isDownloaded)
-        #expect(store.existingBytes() == 0)
 
         try Data([1, 2, 3, 4]).write(to: tmp.appendingPathComponent("a.bin"))
         try Data([5, 6, 7]).write(to: tmp.appendingPathComponent("sub/b.bin"))
         #expect(store.isDownloaded)
         #expect(!store.isCompiled)
-        #expect(store.existingBytes() == 7)
 
         store.markCompiled()
         #expect(store.isCompiled)
@@ -417,8 +412,8 @@ struct Qwen3ASRANETests {
         #expect(!ram8GB.requiresHighRiskConfirmation)
 
         #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 3.9))
-        #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 4.4))
-        #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 4.5))
+        #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 7.5))
+        #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 8))
         #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 20.0))
 
         // Adaptive idle unload duration scales with physical RAM

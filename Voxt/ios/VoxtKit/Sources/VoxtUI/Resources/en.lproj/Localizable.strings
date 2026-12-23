@@ -588,7 +588,7 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "Repeat with each item in Action Items and save to your Reminders inbox.";
 "Replay setup guide" = "Replay setup guide";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording.";
-"Requires at least 4.5 GB free storage to download and compile this model." = "Requires at least 4.5 GB free storage to download and compile this model.";
+"Requires at least %@ free storage to download and compile this model." = "Requires at least %@ free storage to download and compile this model.";
 "Requires iOS 27+" = "Requires iOS 27+";
 "Reset all data…" = "Reset all data…";
 "Reset all voice data and milestones?" = "Reset all voice data and milestones?";

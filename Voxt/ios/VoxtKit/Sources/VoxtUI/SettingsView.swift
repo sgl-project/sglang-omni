@@ -944,7 +944,7 @@ private struct Qwen3ASRANESettingsSection: View {
             if diskGB > 0 && !Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: diskGB) {
                 VoxtNotice(
                     tone: .warning,
-                    message: L("Requires at least 4.5 GB free storage to download and compile this model.")
+                    message: L("Requires at least %@ free storage to download and compile this model.", LocalSetup.bytes(Qwen3ASRANEDeviceCapability.minimumDownloadBytes))
                 )
             } else if diskGB > 0 && diskGB < 18.0 {
                 VoxtNotice(
@@ -992,15 +992,11 @@ private struct Qwen3ASRANESettingsSection: View {
                     Text(L("Qwen3-ASR 1.7B uses ~2.2 GB of RAM while this iPhone has %.1f GB total. It may freeze your device or crash Voxt. Continue anyway?", ramGB))
                 }
 
-            case .downloading(let progress):
+            case .downloading(let state):
                 VStack(alignment: .leading, spacing: 8) {
-                    ProgressView(value: progress.fraction)
+                    ProgressView(value: Double(state.bytesDone) / Double(max(state.bytesTotal, 1)))
                     HStack {
-                        Text(String(format: "%.2f / %.2f GB (%d/%d)",
-                                    Double(progress.downloadedBytes) / 1_073_741_824.0,
-                                    Double(progress.totalBytes) / 1_073_741_824.0,
-                                    progress.completedFiles,
-                                    progress.totalFiles))
+                        Text(L("%@ of %@", LocalSetup.bytes(state.bytesDone), LocalSetup.bytes(state.bytesTotal)))
                             .voxtText(.caption)
                             .foregroundStyle(theme.colors.textSecondary.color)
                         Spacer()
@@ -1009,13 +1005,23 @@ private struct Qwen3ASRANESettingsSection: View {
                         }
                         .font(.system(size: 13, weight: .semibold))
                     }
-                    if !progress.currentFile.isEmpty {
-                        Text(progress.currentFile)
-                            .font(.system(size: 11, design: .monospaced))
+                    if let text = LocalSetup.text(state.phase) {
+                        Text(text)
+                            .voxtText(.caption)
                             .foregroundStyle(theme.colors.textMuted.color)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
                     }
+                    if state.phase == .waitingForWiFi || state.cellularAllowed {
+                        Toggle(L("Use cellular data"), isOn: Binding(get: { state.cellularAllowed },
+                                                                    set: { manager.downloader?.allowCellular($0) }))
+                    }
+                }
+                .padding(.vertical, 4)
+
+            case .downloadFailed(let failure):
+                VStack(alignment: .leading, spacing: 10) {
+                    VoxtNotice(tone: .error, message: failure.message)
+                    Button(L("Retry download")) { manager.startDownload() }
+                        .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
                 }
                 .padding(.vertical, 4)
 

@@ -588,7 +588,7 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "Пройдите по всем задачам и сохраните их в Напоминания.";
 "Replay setup guide" = "Повторить настройку";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "Требуется удалённый сервис распознавания речи. Для локальных моделей Voxt использует фоновый микрофон. Закрытие клавиатуры или блокировка экрана останавливают запись.";
-"Requires at least 4.5 GB free storage to download and compile this model." = "Для загрузки и компиляции модели требуется не менее 4,5 ГБ свободного места.";
+"Requires at least %@ free storage to download and compile this model." = "Для загрузки и компиляции модели требуется не менее %@ свободного места.";
 "Requires iOS 27+" = "Требуется iOS 27+";
 "Reset all data…" = "Сбросить все данные…";
 "Reset all voice data and milestones?" = "Сбросить все голосовые данные и статистику?";

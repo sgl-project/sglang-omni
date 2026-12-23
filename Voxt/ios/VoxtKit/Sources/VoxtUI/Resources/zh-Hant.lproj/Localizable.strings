@@ -588,7 +588,7 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "逐一處理上一步的「待辦事項」，儲存至提醒事項收件匣。";
 "Replay setup guide" = "重新開啟引導";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "僅支援遠端語音辨識服務。使用本機辨識模型時，會自動改由主 App 在背景收音。收起鍵盤或鎖定螢幕會停止鍵盤內錄音。";
-"Requires at least 4.5 GB free storage to download and compile this model." = "至少需要 4.5 GB 可用儲存空間才能下載並編譯此模型。";
+"Requires at least %@ free storage to download and compile this model." = "至少需要 %@ 可用儲存空間才能下載並編譯此模型。";
 "Requires iOS 27+" = "需要 iOS 27+";
 "Reset all data…" = "重設全部資料…";
 "Reset all voice data and milestones?" = "要重設全部語音資料與里程碑嗎？";

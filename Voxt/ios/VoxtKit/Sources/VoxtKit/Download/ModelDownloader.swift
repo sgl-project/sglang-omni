@@ -168,17 +168,20 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The app's one downloader: a background session that iOS keeps running after the app is suspended or ended.
     /// Create it once, at launch, so that it re-attaches to the session's tasks; root defaults to Application
     /// Support/ModelDownload, on the same volume as the Models folder.
-    public static func background(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], root: URL? = nil,
-                                  asksForCleanup: Bool = false, reuseFolders: [URL] = []) -> ModelDownloader {
-        let configuration = URLSessionConfiguration.background(withIdentifier: (Bundle.main.bundleIdentifier ?? "voxt") + ".models")
+    /// `name` tells the sessions of two downloaders apart.
+    public static func background(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], root: URL? = nil, name: String = "models",
+                                  reserveBytes: Int64? = nil, asksForCleanup: Bool = false, reuseFolders: [URL] = []) -> ModelDownloader {
+        let configuration = URLSessionConfiguration.background(withIdentifier: (Bundle.main.bundleIdentifier ?? "voxt") + "." + name)
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let downloader = ModelDownloader(catalog: catalog, baseURL: baseURL, mirrors: mirrors,
                                          root: root ?? support.appendingPathComponent("ModelDownload", isDirectory: true),
-                                         configuration: configuration, foreground: .ephemeral, asksForCleanup: asksForCleanup, reuseFolders: reuseFolders)
+                                         configuration: configuration, foreground: .ephemeral, reserveBytes: reserveBytes,
+                                         asksForCleanup: asksForCleanup, reuseFolders: reuseFolders)
         downloader.monitorNetwork()
         downloader.watchForStalls()
+        inApp[configuration.identifier!] = downloader
         return downloader
     }
 
@@ -417,8 +420,28 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         }
     }
 
+    /// Fetches the models again after a cancel, a failure or their deletion, from `baseURLs[index]` first.
+    public func restart(from index: Int) {
+        queue.async {
+            self.settings.paused = false
+            self.settings.base = index
+            self.networkFailures = 0
+            self.retryPending = false
+            self.saveSettings()
+        }
+        repair()
+    }
+
+    /// The app's downloaders by the identifier of their background session. Main thread.
+    nonisolated(unsafe) private static var inApp: [String: ModelDownloader] = [:]
+
     /// From application(_:handleEventsForBackgroundURLSession:completionHandler:).
-    public func handleBackgroundEvents(_ completion: @escaping () -> Void) { queue.async { self.backgroundCompletion = completion } }
+    public static func handleBackgroundEvents(of session: String, _ completion: @escaping () -> Void) {
+        guard let downloader = inApp[session] else { return completion() }
+        downloader.handleBackgroundEvents(completion)
+    }
+
+    func handleBackgroundEvents(_ completion: @escaping () -> Void) { queue.async { self.backgroundCompletion = completion } }
 
     func monitorNetwork() {
         let monitor = NWPathMonitor()
@@ -695,7 +718,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
             }
             let session = inForeground ? foregroundSession ?? self.session! : self.session!
             for chunk in wanted.prefix(max(0, maximumConcurrentChunks - inflight.count)) {
-                var request = URLRequest(url: base.appendingPathComponent(chunk))
+                var request = request(chunk)
                 request.allowsCellularAccess = settings.allowCellular
                 request.allowsExpensiveNetworkAccess = settings.allowCellular
                 let task = session.downloadTask(with: request)
@@ -706,6 +729,16 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
             }
             current.phase = .downloading
         }
+    }
+
+    private func request(_ chunk: String) -> URLRequest {
+        guard catalog.wholeFiles, let file = catalog.files.first(where: { $0.chunks.contains(chunk) }), let index = file.chunks.firstIndex(of: chunk) else {
+            return URLRequest(url: base.appendingPathComponent(chunk))
+        }
+        var request = URLRequest(url: base.appendingPathComponent(file.path))
+        let start = Int64(index) * catalog.chunkBytes
+        if file.chunks.count > 1 { request.setValue("bytes=\(start)-\(min(start + catalog.chunkBytes, file.bytes) - 1)", forHTTPHeaderField: "Range") }
+        return request
     }
 
     /// Appends every chunk that is next in its file; a file with all its chunks is verified and moved to the ready folder.
