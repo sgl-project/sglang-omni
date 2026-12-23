@@ -266,7 +266,7 @@
 "Don't Allow" = "許可しない";
 "Done" = "完了";
 "Download anyway" = "それでもダウンロード";
-"Download model (2.14 GB)" = "モデルをダウンロード (2.14 GB)";
+"Download model (%@)" = "モデルをダウンロード (%@)";
 "Download source" = "ダウンロード元";
 "Duration" = "長さ";
 "Dynamic Island controls" = "Dynamic Island コントロール";
@@ -418,7 +418,7 @@
 "Model ID (e.g. gpt-4.1-mini)" = "モデル ID（例：gpt-4.1-mini）";
 "Model download failed. Check your network and try again." = "モデルのダウンロードに失敗しました。ネットワークを確認して再試行してください。";
 "Model download was incomplete. Please retry." = "モデルのダウンロードが不完全です。再試行してください。";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "モデルをダウンロード済み (2.14 GB)。使用する前にフォアグラウンドで一度事前コンパイル（約 30 秒）を行ってください。";
+"Model downloaded (%@). Precompile once in foreground (~30 s) before dictating." = "モデルをダウンロード済み (%@)。使用する前にフォアグラウンドで一度事前コンパイル（約 30 秒）を行ってください。";
 "Model package" = "モデルパッケージ";
 "Models" = "モデル";
 "More" = "その他";
@@ -958,7 +958,6 @@
 "Downloads over Wi-Fi only." = "ダウンロードは Wi-Fi 経由でのみ行われます。";
 "Downloading" = "ダウンロード中";
 "The microphone could not start for now. Tap to try again." = "現在マイクを開始できません。タップしてもう一度お試しください。";
-"Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B は整形の品質が高く、Qwen3.5-0.8B は高速でメモリ使用量も少なくなります。";
 "Dictation uses the on-device model. Everything else uses the cloud model below." = "音声入力にはオンデバイスのモデルを、そのほかには下のクラウドモデルを使います。";
 "You can dictate; recordings are typed as recognised until the cleanup is ready." = "音声入力できます。整形の準備が完了するまでは、認識結果がそのまま文字起こしされます。";
 "Waiting for Wi-Fi" = "Wi-Fi を待機中";
@@ -982,3 +981,13 @@
 "Kept your wording: a term changed." = "元の表現のまま保持：用語が変わったため。";
 "Recognition only: cleanup waits while the iPhone is hot." = "認識のみ：iPhone の温度が高いため、整形を待機しています。";
 "Load in turns" = "交互に読み込む";
+"Quality" = "品質";
+"Speed" = "速度";
+"Size" = "サイズ";
+"%@: %d of 3" = "%@：3段階中%d";
+"About 3.9% of words wrong in our tests." = "テストでは約 3.9% の語句を誤認識しました。";
+"About 4.3% of words wrong in our tests." = "テストでは約 4.3% の語句を誤認識しました。";
+"Follows most corrections you make while speaking." = "話しながらの言い直しをおおむね反映します。";
+"Removes some filler words. Rarely follows a correction you make while speaking." = "つなぎ言葉の一部を取り除きます。言い直しはほとんど反映できません。";
+"Download %@, memory %@, free space to prepare it %@." = "ダウンロード %@、メモリ %@、初回準備に必要な空き容量 %@。";
+"Preparing a model for the first time takes about a minute. When memory is short, Voxt recommends loading recognition and Qwen3-4B in turns." = "各モデルの初回準備には約 1 分かかります。メモリが足りないときは、認識と Qwen3-4B を交互に読み込むことをおすすめします。";

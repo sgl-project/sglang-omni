@@ -68,7 +68,9 @@ struct LocalModelsSection: View {
                 VoxtSectionHeader(L("Voxt's models on this iPhone (experimental)")).textCase(nil)
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(L("Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory."))
+                    ForEach(LocalRecognitionChoice.allCases, id: \.self) { LocalFactsText(name: $0.name, facts: $0.facts, note: LocalModelStatus.note($0)) }
+                    ForEach(LocalCleanupChoice.allCases, id: \.self) { LocalFactsText(name: $0.name, facts: $0.facts, note: LocalModelStatus.note($0)) }
+                    Text(LocalModelStatus.preparation)
                     if model.settings.speech.localCleanup {
                         Text(LocalModelStatus.effect(model.settings.speech.memoryMode))
                         Text(LocalModelStatus.recommendation(model.settings.speech.recommendedMemory))
@@ -82,6 +84,22 @@ struct LocalModelsSection: View {
 
     private func option(_ name: String, runs: Bool) -> some View {
         Text(verbatim: runs ? name : "\(name) (\(L("Not supported on this iPhone")))").selectionDisabled(!runs)
+    }
+}
+
+/// One local model in the same words and scale everywhere: quality, speed and size out of three, then what they mean.
+struct LocalFactsText: View {
+    var name: String?
+    let facts: LocalModelFacts
+    let note: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let name { Text(verbatim: name).bold() }
+            Text(LocalModelStatus.scale(facts)).accessibilityLabel(LocalModelStatus.spokenScale(facts))
+            Text(note)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -120,6 +138,32 @@ enum LocalModelStatus {
         case .ready: Stage(step: 4, text: L("Ready to use"))
         default: nil
         }
+    }
+
+    static func scale(_ facts: LocalModelFacts) -> String {
+        levels(facts).map { $0 + " " + String(repeating: "\u{25CF}", count: $1.rawValue) + String(repeating: "\u{25CB}", count: 3 - $1.rawValue) }
+            .joined(separator: "   ")
+    }
+    static func spokenScale(_ facts: LocalModelFacts) -> String {
+        levels(facts).map { L("%@: %d of 3", $0, $1.rawValue) }.joined(separator: ", ")
+    }
+    private static func levels(_ facts: LocalModelFacts) -> [(String, LocalModelFacts.Level)] {
+        [(L("Quality"), facts.quality), (L("Speed"), facts.speed), (L("Size"), facts.size)]
+    }
+    static func note(_ choice: LocalRecognitionChoice) -> String {
+        (choice == .qwen3_17B ? L("About 3.9% of words wrong in our tests.") : L("About 4.3% of words wrong in our tests.")) + "\n" + room(choice.facts, choice.compileSpace)
+    }
+    static func note(_ choice: LocalCleanupChoice) -> String {
+        (choice == .qwen3_4B ? L("Follows most corrections you make while speaking.") : L("Removes some filler words. Rarely follows a correction you make while speaking."))
+            + "\n" + room(choice.facts, choice.compileSpace)
+    }
+    private static func room(_ facts: LocalModelFacts, _ space: Int64) -> String {
+        L("Download %@, memory %@, free space to prepare it %@.", rounded(facts.downloadBytes), rounded(facts.memoryBytes), rounded(space))
+    }
+    /// One decimal from 1 GB on: these are guides.
+    static func rounded(_ n: Int64) -> String { LocalSetup.bytes(n < 1_000_000_000 ? n : (n + 50_000_000) / 100_000_000 * 100_000_000) }
+    static var preparation: String {
+        L("Preparing a model for the first time takes about a minute. When memory is short, Voxt recommends loading recognition and Qwen3-4B in turns.")
     }
 
     static func name(_ mode: LocalMemoryMode) -> String { mode == .together ? L("Keep both loaded") : L("Load in turns") }

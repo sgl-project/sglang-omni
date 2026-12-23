@@ -433,12 +433,13 @@ struct ActiveSpeechPickerSheet: View {
                                 selected: isAppleActive
                             )
                             if offersVoxt {
-                                localRow(title: model.settings.speech.localRecognition.name, subtitle: L("Offline multilingual"), engine: .local, selected: isVoxtActive)
+                                localRow(title: model.settings.speech.localRecognition.name, subtitle: L("Offline multilingual"), choice: model.settings.speech.localRecognition, engine: .local, selected: isVoxtActive)
                             }
                             if hasQwen {
                                 localRow(
                                     title: L("Qwen3-ASR 1.7B"),
                                     subtitle: L("Offline multilingual"),
+                                    choice: LocalEngines.available ? .qwen3_17B : nil,
                                     engine: .localANE,
                                     selected: isQwenActive
                                 )
@@ -697,7 +698,7 @@ struct ActiveSpeechPickerSheet: View {
         }
     }
 
-    private func localRow(title: String, subtitle: String, engine: SpeechEngineKind, selected: Bool) -> some View {
+    private func localRow(title: String, subtitle: String, choice: LocalRecognitionChoice? = nil, engine: SpeechEngineKind, selected: Bool) -> some View {
         Button {
             VoxtHaptics.selection()
             if let onSelect {
@@ -713,9 +714,15 @@ struct ActiveSpeechPickerSheet: View {
                     Text(title)
                         .voxtText(.body)
                         .foregroundStyle(theme.colors.textPrimary.color)
-                    Text(subtitle)
-                        .voxtText(.caption)
-                        .foregroundStyle(theme.colors.textSecondary.color)
+                    Group {
+                        if let choice {
+                            LocalFactsText(facts: choice.facts, note: LocalModelStatus.note(choice))
+                        } else {
+                            Text(subtitle)
+                        }
+                    }
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
                 }
                 Spacer()
                 if selected {
@@ -939,7 +946,7 @@ struct ActiveLanguagePickerSheet: View {
                             VoxtSectionHeader(L("On-device"))
                                 .textCase(nil)
                         } footer: {
-                            Text(L("Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory.") + "\n"
+                            Text(LocalModelStatus.preparation + "\n"
                                 + L("Dictation uses the on-device model. Everything else uses the cloud model below."))
                         }
                     }
@@ -1206,11 +1213,12 @@ struct ActiveLanguagePickerSheet: View {
                     Text(verbatim: choice.name)
                         .voxtText(.body)
                         .foregroundStyle(theme.colors.textPrimary.color)
-                    if !choice.runs() {
-                        Text(L("Not supported on this iPhone"))
-                            .voxtText(.caption)
-                            .foregroundStyle(theme.colors.textSecondary.color)
+                    Group {
+                        LocalFactsText(facts: choice.facts, note: LocalModelStatus.note(choice))
+                        if !choice.runs() { Text(L("Not supported on this iPhone")) }
                     }
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
                 }
                 Spacer()
                 if model.activeLocalCleanup == choice {

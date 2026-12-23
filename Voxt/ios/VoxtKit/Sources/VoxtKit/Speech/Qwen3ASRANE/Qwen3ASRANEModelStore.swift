@@ -50,7 +50,7 @@ public enum Qwen3ASRANEDeviceCapability: Equatable, Sendable {
     }
 
     public static func hasEnoughStorageForDownload(availableDiskGB: Double) -> Bool {
-        availableDiskGB * 1_073_741_824 >= Double(minimumDownloadBytes)
+        availableDiskGB * 1_000_000_000 >= Double(minimumDownloadBytes)
     }
 
     /// Adaptive idle-unload timeout scaled to device physical memory (paired with OS memory-pressure unload):

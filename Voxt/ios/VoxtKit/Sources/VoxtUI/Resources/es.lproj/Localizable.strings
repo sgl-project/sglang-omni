@@ -266,7 +266,7 @@
 "Don't Allow" = "No permitir";
 "Done" = "Listo";
 "Download anyway" = "Descargar de todos modos";
-"Download model (2.14 GB)" = "Descargar modelo (2.14 GB)";
+"Download model (%@)" = "Descargar modelo (%@)";
 "Download source" = "Origen de descarga";
 "Duration" = "Duración";
 "Dynamic Island controls" = "Controles en Dynamic Island";
@@ -418,7 +418,7 @@
 "Model ID (e.g. gpt-4.1-mini)" = "ID de modelo (p. ej., gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "Error al descargar el modelo. Comprueba tu conexión e inténtalo de nuevo.";
 "Model download was incomplete. Please retry." = "La descarga del modelo quedó incompleta. Vuelve a intentarlo.";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "Modelo descargado (2.14 GB). Precompílalo una vez en primer plano (~30 s) antes de dictar.";
+"Model downloaded (%@). Precompile once in foreground (~30 s) before dictating." = "Modelo descargado (%@). Precompílalo una vez en primer plano (~30 s) antes de dictar.";
 "Model package" = "Paquete del modelo";
 "Models" = "Modelos";
 "More" = "Más";
@@ -958,7 +958,6 @@
 "Downloads over Wi-Fi only." = "Descargas solo por Wi-Fi.";
 "Downloading" = "Descargando";
 "The microphone could not start for now. Tap to try again." = "El micrófono no se pudo iniciar de momento. Toca para volver a intentarlo.";
-"Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B corrige mejor. Qwen3.5-0.8B es más rápido y usa menos memoria.";
 "Dictation uses the on-device model. Everything else uses the cloud model below." = "El dictado usa el modelo en el dispositivo. Todo lo demás usa el modelo en la nube de abajo.";
 "You can dictate; recordings are typed as recognised until the cleanup is ready." = "Puedes dictar; las grabaciones conservarán el texto reconocido hasta que la corrección esté lista.";
 "Waiting for Wi-Fi" = "Esperando Wi-Fi";
@@ -982,3 +981,13 @@
 "Kept your wording: a term changed." = "Se conservó lo que dijiste: se cambió un término.";
 "Recognition only: cleanup waits while the iPhone is hot." = "Solo reconocimiento: la corrección espera mientras el iPhone está caliente.";
 "Load in turns" = "Cargar por turnos";
+"Quality" = "Calidad";
+"Speed" = "Velocidad";
+"Size" = "Tamaño";
+"%@: %d of 3" = "%@: %d de 3";
+"About 3.9% of words wrong in our tests." = "Alrededor del 3,9 % de palabras erróneas en nuestras pruebas.";
+"About 4.3% of words wrong in our tests." = "Alrededor del 4,3 % de palabras erróneas en nuestras pruebas.";
+"Follows most corrections you make while speaking." = "Aplica la mayoría de las correcciones que haces al hablar.";
+"Removes some filler words. Rarely follows a correction you make while speaking." = "Quita algunas muletillas. Rara vez aplica una corrección hecha al hablar.";
+"Download %@, memory %@, free space to prepare it %@." = "Descarga %@, memoria %@, espacio libre para prepararlo %@.";
+"Preparing a model for the first time takes about a minute. When memory is short, Voxt recommends loading recognition and Qwen3-4B in turns." = "Preparar un modelo por primera vez tarda alrededor de un minuto. Si falta memoria, Voxt recomienda cargar el reconocimiento y Qwen3-4B por turnos.";
