@@ -520,10 +520,13 @@ public final class AppModel: ObservableObject {
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
         codexRotationBridge.bind(model: self, preset: loaded.languageModel.preset)
-        // models in memory leave too little room for another; they go when idle, and the compile runs then
+        // models in memory leave too little room for another: with no dictation they go at once, and the compile runs then
         self.aneModelManager.busy = { [weak self] in
             let r = LocalEngines.readiness
-            return self?.dictating == true || r.preparing || r.asr == .ready || r.cleanup == .ready
+            if self?.dictating == true || r.preparing { return true }
+            guard r.asr == .ready || r.cleanup == .ready else { return false }
+            LocalEngines.makeRoom()
+            return true
         }
         self.aneModelManager.$phase
             .sink { [weak self, weak awakeCoordinator] phase in

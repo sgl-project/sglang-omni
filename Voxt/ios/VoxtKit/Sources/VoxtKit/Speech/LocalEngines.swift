@@ -231,6 +231,13 @@ public enum LocalEngines {
         }
     }
 
+    /// Lets the models go before their idle time, for a compile that needs their memory. A load or a take's end from
+    /// here on keeps them. Off the caller's thread: the loader's lock is held through a model load.
+    public static func makeRoom() {
+        let now = stateLock.withLock { idleTimer }
+        DispatchQueue.global(qos: .utility).async { _ = unloadIdle? { stateLock.withLock { idleTimer == now } } }
+    }
+
     static func load(_ s: AppSettings.Speech) throws -> Loaded {
         guard let factory else { throw LocalEngineError.notInThisBuild }
         let id = stateLock.withLock { started += 1; idleTimer += 1; loadedMode = s.memoryMode; return started }

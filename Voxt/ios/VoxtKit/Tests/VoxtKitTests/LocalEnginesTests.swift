@@ -970,6 +970,33 @@ struct NegatedChangeTests {
         #expect(unloaded.value == 1)
     }
 
+    /// The 1.7B's compile after its download does not wait out the idle time of the models in memory, but no dictation loses them.
+    @MainActor @Test func aCompileLetsUnusedModelsGoAtOnce() async throws {
+        let dir = scratchDirectory(), unloaded = Counter()
+        LocalEngines.unloadIdle = { still in
+            if still() { unloaded.add(); LocalEngines.update { $0.asr = .released(.idle) } }
+            return true
+        }
+        defer {
+            LocalEngines.unloadIdle = nil
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, microphoneAllowed: { true })
+        LocalEngines.update { $0 = LocalReadiness(asr: .ready) }
+        await app.session.start()
+        #expect(app.dictating && app.aneModelManager.busy())
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(unloaded.value == 0, "a dictation keeps its models")
+        app.session.cancel()
+        try await require { !app.dictating }
+        #expect(app.aneModelManager.busy(), "the models are still going")
+        try await require { !app.aneModelManager.busy() }
+        #expect(unloaded.value >= 1 && LocalEngines.readiness.asr == .released(.idle))
+        LocalEngines.update { $0.asr = .loading }
+        #expect(app.aneModelManager.busy(), "a load that runs is waited for")
+    }
+
     /// Taking turns without a model: a clean-up that cannot load brings the 1.7B back, one that waits for a recording
     /// touches nothing, and a 1.7B that failed to come back is loaded again for the next take.
     @Test func theRecognitionComesBackWhateverTheCleanupDid() throws {
