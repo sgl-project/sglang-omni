@@ -28,9 +28,11 @@ type taskAskViewState struct {
 	Where    string `json:"where"`
 	Writes   string `json:"writes"`
 	Command  string `json:"command"`
-	Reason   string `json:"reason"`
-	Warning  string `json:"warning"`
-	Checking bool   `json:"checking,omitempty"`
+	// ShowCommand: only the command says what it would do.
+	ShowCommand bool   `json:"showCommand,omitempty"`
+	Reason      string `json:"reason"`
+	Warning     string `json:"warning"`
+	Checking    bool   `json:"checking,omitempty"`
 }
 
 type taskQuestionViewState struct {
@@ -98,7 +100,7 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	if step.Tool == screenTool {
 		view.Sentence = translator.T("It wants to do this on the screen")
 		view.Where = translator.T("SGLive asks before it sends, submits, deletes or pays.")
-		view.Command = plainText(step.Detail)
+		view.Command, view.ShowCommand = plainText(step.Detail), true
 		return view
 	}
 	if args.FilePath != "" && file {
