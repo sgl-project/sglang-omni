@@ -79,8 +79,9 @@ VAD_TRACE = os.environ.get("VAD_TRACE")
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
+# Note (Jiaxin Deng): ASR can return a short "停" as "听", and the task then ran on. "听" alone is no request.
 STOP_WORDS = re.compile(
-    r"^\W*(?:(?:停|停下|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|stop it|stop now",
+    r"^\W*(?:(?:停|听|停下|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|stop it|stop now",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole

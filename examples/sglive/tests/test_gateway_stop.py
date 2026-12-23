@@ -342,6 +342,7 @@ def test_stop_phrases_stop_the_agent() -> None:
         "Okay, stop playing for me.",
         "Stop playing.",
         "停",
+        "听。",
         "别玩了",
         "先停一下",
         "Open the next level. Stop.",
@@ -351,6 +352,7 @@ def test_stop_phrases_stop_the_agent() -> None:
     ):
         assert server.is_stop(text), text
     for text in (
+        "听歌",
         "Go to the next level.",
         "停止播放音乐",
         "不要停，继续玩",
