@@ -178,7 +178,17 @@ public final class Qwen3ASRANEModelStore: Sendable {
 
     public static let shared = Qwen3ASRANEModelStore()
 
-    public init(rootDirectory: URL = Qwen3ASRANEModelStore.defaultRootDirectory, manifest: [FileEntry] = Qwen3ASRANEModelStore.manifest) {
+    /// iOS puts the app at a new path with every install, and each install (and system update) compiles the encoder
+    /// again, so a marker written by another one no longer counts.
+    public static let currentInstall: String = {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion) \(Bundle.main.bundlePath)"
+    }()
+    private let install: String
+
+    public init(rootDirectory: URL = Qwen3ASRANEModelStore.defaultRootDirectory, manifest: [FileEntry] = Qwen3ASRANEModelStore.manifest,
+                install: String = Qwen3ASRANEModelStore.currentInstall) {
+        self.install = install
         self.rootDirectory = rootDirectory
         self.files = manifest
     }
@@ -197,6 +207,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
     public var vocabURL: URL { fileURL(for: "vocab.json") }
     public var mergesURL: URL { fileURL(for: "merges.txt") }
     private var compiledMarkerURL: URL { fileURL(for: ".ane-compiled") }
+    private var markedByThisInstall: Bool { (try? String(contentsOf: compiledMarkerURL, encoding: .utf8)) == install }
 
     /// Explicitly invalidates cached `isDownloaded` / `isCompiled` status so the next read re-verifies disk state.
     public func invalidateStatusCache() {
@@ -220,7 +231,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
                 return .incomplete(firstMissingIndex: idx)
             }
         }
-        let compiled = fm.fileExists(atPath: compiledMarkerURL.path)
+        let compiled = markedByThisInstall
         return .downloaded(compiled: compiled)
     }
 
@@ -255,7 +266,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
             case .downloaded(compiled: true):
                 return true
             case .downloaded(compiled: false):
-                if FileManager.default.fileExists(atPath: compiledMarkerURL.path) {
+                if markedByThisInstall {
                     statusCache.set(.downloaded(compiled: true))
                     return true
                 }
@@ -278,7 +289,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
         let fm = FileManager.default
         try? fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
         var url = compiledMarkerURL
-        try? Data("ok\n".utf8).write(to: url, options: .atomic)
+        try? Data(install.utf8).write(to: url, options: .atomic)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? url.setResourceValues(values)
@@ -520,6 +531,6 @@ public final class Qwen3ASRANEModelStore: Sendable {
                 currentFile: entry.path
             ))
         }
-        statusCache.set(.downloaded(compiled: fm.fileExists(atPath: compiledMarkerURL.path)))
+        statusCache.set(.downloaded(compiled: markedByThisInstall))
     }
 }

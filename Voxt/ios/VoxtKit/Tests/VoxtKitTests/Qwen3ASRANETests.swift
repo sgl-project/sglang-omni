@@ -449,6 +449,38 @@ struct Qwen3ASRANETests {
     }
 
     @MainActor
+    @Test("The 1.7B compiles without a tap after its download and after an app update, once nothing else runs")
+    func compilesByItself() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data([1, 2, 3, 4]).write(to: dir.appendingPathComponent("a.bin"))
+        func manager(install: String) -> Qwen3ASRANEModelManager {
+            let store = Qwen3ASRANEModelStore(rootDirectory: dir, manifest: [.init(path: "a.bin", bytes: 4)], install: install)
+            return Qwen3ASRANEModelManager(engine: Qwen3ASRANESpeechEngine(store: store, capabilityProvider: { .supported }))
+        }
+        // the four bytes are no model, so a compile that started ends as failed
+        func compiled(_ m: Qwen3ASRANEModelManager) -> Bool { if case .failed = m.phase { true } else { false } }
+
+        let downloaded = manager(install: "1")
+        var busy = true
+        downloaded.busy = { busy }
+        downloaded.startDownload()
+        try await require { downloaded.phase == .downloaded }
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(downloaded.phase == .downloaded, "waits for the dictation or the other model")
+        busy = false
+        try await require { compiled(downloaded) }
+
+        downloaded.store.markCompiled()
+        #expect(manager(install: "1").phase == .ready(compileSeconds: nil))
+        let updated = manager(install: "2")
+        #expect(updated.phase == .downloaded, "an update compiles it again: not ready")
+        updated.prewarmIfCompiled()
+        try await require { compiled(updated) }
+    }
+
+    @MainActor
     @Test("AppModel refuses enabling Qwen3-ASR ANE on unsupported devices and allows supported tiers")
     func appModelCapabilityGateOnLocalSelection() {
         let dir = FileManager.default.temporaryDirectory

@@ -11,6 +11,8 @@ import VoxtKit
 private final class ScreenAwakeCoordinator {
     private var sessionAwake = false
     private var aneBusy = false
+    private var preparingModels = false
+    private(set) var isAwake = false
 
     func setSessionAwake(_ awake: Bool) {
         sessionAwake = awake
@@ -22,9 +24,15 @@ private final class ScreenAwakeCoordinator {
         apply()
     }
 
+    func setPreparingModels(_ preparing: Bool) {
+        preparingModels = preparing
+        apply()
+    }
+
     private func apply() {
+        isAwake = sessionAwake || aneBusy || preparingModels
         #if os(iOS)
-        UIApplication.shared.isIdleTimerDisabled = sessionAwake || aneBusy
+        UIApplication.shared.isIdleTimerDisabled = isAwake
         #endif
     }
 }
@@ -324,6 +332,7 @@ public final class AppModel: ObservableObject {
     private var didCleanupLiveActivityOrphans = false
     private var backgroundANEUnloadTask: Task<Void, Never>?
     private let screenAwakeCoordinator = ScreenAwakeCoordinator()
+    var keepsScreenAwake: Bool { screenAwakeCoordinator.isAwake }
     private let codexRotationBridge = CodexRotationBridge()
     private var isApplyingCloudUpdate = false
     private var deletedTermTombstones: [String: Date] = [:]
@@ -511,8 +520,17 @@ public final class AppModel: ObservableObject {
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
         codexRotationBridge.bind(model: self, preset: loaded.languageModel.preset)
+        // models in memory leave too little room for another; they go when idle, and the compile runs then
+        self.aneModelManager.busy = { [weak self] in
+            let r = LocalEngines.readiness
+            return self?.dictating == true || r.preparing || r.asr == .ready || r.cleanup == .ready
+        }
         self.aneModelManager.$phase
-            .sink { [weak awakeCoordinator] phase in
+            .sink { [weak self, weak awakeCoordinator] phase in
+                // the 1.7B is compiled: the clean-up model chosen with it is next
+                if case .ready(_?) = phase, let self, self.settings.speech.uses17B {
+                    LocalEngines.preload(self.preparedSpeech, busy: self.dictating)
+                }
                 let busy: Bool
                 switch phase {
                 case .downloading, .compiling:
@@ -545,6 +563,7 @@ public final class AppModel: ObservableObject {
         LocalEngines.readinessChanged = { [weak self] _ in
             Task { @MainActor in
                 self?.localReadiness = LocalEngines.readiness
+                self?.screenAwakeCoordinator.setPreparingModels(LocalEngines.readiness.preparing)
                 self?.dictation?.localReadinessChanged()
                 self?.switchWhenReady()
             }

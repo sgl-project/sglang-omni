@@ -394,6 +394,10 @@ public struct LocalReadiness: Equatable, Sendable {
     /// P0 LOAD: the 4B is loading back after a release. A take that chose it waits up to `LocalEngines.restoreWait`
     /// at its first clean-up, and the keyboard says "Restoring the cleanup" (the settings stage's text) meanwhile.
     public var restoringCleanup: Bool { cleanup == .loading && cleanupWasReady }
+    /// A model is being checked, compiled or loaded: a locked screen would suspend the app in the middle of it.
+    public var preparing: Bool {
+        [asr, cleanup].contains { if case .installing = $0 { true } else { $0 == .loading } }
+    }
 
     public init(asr: Model = .released(.idle), cleanup: Model = .released(.idle), cleanupWanted: Bool = true) {
         self.asr = asr
