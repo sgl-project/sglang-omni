@@ -8,6 +8,7 @@ work unchanged.
 from __future__ import annotations
 
 import time
+from array import array
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
@@ -209,7 +210,7 @@ def build_sglang_zonos2_request(
     req = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=row_keys,
+        origin_input_ids=array("q", row_keys),
         sampling_params=sp,
         eos_token_ids={RADIX_HASH_SPACE},
         vocab_size=RADIX_HASH_SPACE + 1,

@@ -7,6 +7,7 @@ import logging
 import math
 import re
 import time
+from array import array
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Callable, overload
@@ -632,7 +633,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=padded_input_ids,
+            origin_input_ids=array("q", padded_input_ids),
             sampling_params=sampling_params,
             vocab_size=vocab_size,
             extra_key=fingerprint,

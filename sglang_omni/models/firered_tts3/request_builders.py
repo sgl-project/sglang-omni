@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+from array import array
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -175,7 +176,7 @@ def build_sglang_firered_tts3_request(
     request = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=origin_input_ids,
+        origin_input_ids=array("q", origin_input_ids),
         sampling_params=sampling_params,
         eos_token_ids=set(),
         vocab_size=int(vocab_size),

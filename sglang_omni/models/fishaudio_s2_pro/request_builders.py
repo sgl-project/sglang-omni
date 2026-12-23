@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from array import array
 from dataclasses import dataclass, field
 
 import torch
@@ -160,7 +161,7 @@ def build_sglang_tts_request(
     req = Req(
         rid=request_id,
         origin_input_text="",
-        origin_input_ids=input_ids_list,
+        origin_input_ids=array("q", input_ids_list),
         sampling_params=sampling_params,
         vocab_size=vocab_size,
         eos_token_ids={im_end_token_id},

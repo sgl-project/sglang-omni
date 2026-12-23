@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 import time
+from array import array
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -372,7 +373,7 @@ class SophonFlashTalkerBuilder:
         scheduler_request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling.params,
             eos_token_ids={codec_eos},
             vocab_size=vocabulary_size,

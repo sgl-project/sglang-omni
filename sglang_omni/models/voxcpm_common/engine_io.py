@@ -9,6 +9,7 @@ import io
 import os
 import threading
 import time
+from array import array
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
@@ -527,7 +528,7 @@ def make_voxcpm_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids.tolist(),
+            origin_input_ids=array("q", input_ids.tolist()),
             sampling_params=sampling,
             eos_token_ids={stop_id},
             vocab_size=vocab_size,

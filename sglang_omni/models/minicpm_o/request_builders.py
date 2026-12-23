@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import uuid
+from array import array
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -193,7 +194,7 @@ def build_sglang_thinker_request(
     req = ThinkerRequest(
         rid=request_id or "req-0",
         origin_input_text="",
-        origin_input_ids=input_ids.tolist(),
+        origin_input_ids=array("q", input_ids.tolist()),
         sampling_params=sampling_params,
         vocab_size=vocab_size,
     )

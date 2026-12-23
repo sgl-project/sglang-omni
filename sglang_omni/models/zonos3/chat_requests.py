@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from array import array
 from dataclasses import dataclass, field, replace
 
 import torch
@@ -244,7 +245,7 @@ class Zonos3ChatRequestBuilder:
             req=Req(
                 rid=request_id,
                 origin_input_text="",
-                origin_input_ids=[CONTINUE_TOKEN_ID] * prompt_row_count,
+                origin_input_ids=array("q", [CONTINUE_TOKEN_ID]) * prompt_row_count,
                 sampling_params=sampling_params,
                 vocab_size=vocab_size,
                 eos_token_ids=stop_token_ids,

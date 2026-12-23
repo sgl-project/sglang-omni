@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from array import array
 from collections.abc import Callable
 from typing import TYPE_CHECKING, TypeAlias
 
@@ -209,7 +210,7 @@ def make_thinker_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids_list,
+            origin_input_ids=array("q", input_ids_list),
             sampling_params=sampling_params,
             vocab_size=vocab_size,
             eos_token_ids=eos_token_ids,

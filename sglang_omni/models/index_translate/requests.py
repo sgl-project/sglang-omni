@@ -2,6 +2,7 @@
 """Build native Index-Translate prompts and SGLang prefill requests."""
 
 import time
+from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -311,7 +312,7 @@ class TranslationProcessor:
         request.req = req_type(
             rid=request.stage_payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling,
             vocab_size=len(self.tokenizer),
         )

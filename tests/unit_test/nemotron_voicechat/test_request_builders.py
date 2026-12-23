@@ -58,7 +58,7 @@ def test_thinker_prefill_carries_prompt_then_one_pad_position():
         make_payload(4), vocab_size=8, prompt_token_ids=[1, 2, 5], pad_token_id=3
     )
     assert data.input_ids.tolist() == [1, 2, 5, 3]
-    assert data.req.origin_input_ids == [1, 2, 5, 3]
+    assert list(data.req.origin_input_ids) == [1, 2, 5, 3]
     assert data.pending_stream_tokens == []
     assert data.acoustic_frames is not None
     assert data.acoustic_frames.shape == (5, 4)

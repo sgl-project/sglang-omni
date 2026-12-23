@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Mapping
 from uuid import uuid4
 
@@ -148,7 +149,7 @@ class TextToSemanticRequestBuilder:
         sglang_request = Req(
             rid=row_id,
             origin_input_text="",
-            origin_input_ids=[0] * prompt_length,
+            origin_input_ids=array("q", [0]) * prompt_length,
             sampling_params=sampling_params,
             vocab_size=config.vocab_size,
             eos_token_ids={config.eos_token_id},

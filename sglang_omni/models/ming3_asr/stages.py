@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from array import array
 from contextlib import ExitStack
 from pathlib import Path
 from typing import ClassVar
@@ -268,7 +269,7 @@ def create_thinker_executor(
             request = Req(
                 rid=payload.request_id,
                 origin_input_text="",
-                origin_input_ids=state["input_ids"].tolist(),
+                origin_input_ids=array("q", state["input_ids"].tolist()),
                 sampling_params=sampling,
                 vocab_size=model_config.vocab_size,
                 eos_token_ids={end_token_id},

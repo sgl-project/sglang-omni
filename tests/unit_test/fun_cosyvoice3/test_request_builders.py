@@ -867,7 +867,7 @@ def test_cuda_preprocessing_builds_prompt_rows_without_a_host_wait(
     finally:
         torch.cuda.set_sync_debug_mode(sync_debug_mode)
 
-    assert request_data.req.origin_input_ids == [
+    assert list(request_data.req.origin_input_ids) == [
         SOS_ID,
         TOTAL_VOCAB_SIZE + 3,
         TOTAL_VOCAB_SIZE + 4,

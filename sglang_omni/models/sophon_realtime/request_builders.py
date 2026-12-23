@@ -12,6 +12,7 @@ import io
 import json
 import re
 import time
+from array import array
 from dataclasses import dataclass
 
 import numpy as np
@@ -483,7 +484,7 @@ class SophonThinkerRequestBuilder:
         scheduler_request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling,
             vocab_size=len(self.tokenizer),
             # A conversation shares its prefix with the next turn's; each clip's pad ids already tell clips apart.

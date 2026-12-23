@@ -11184,7 +11184,7 @@ def test_qwen3_tts_request_builder_consumes_prepared_payload(
     assert torch.equal(data.prompt_input_embeds, prepared.prompt_input_embeds)
     assert data.prefill_input_embeds is data.prompt_input_embeds
     assert data.ref_code is None and data.ref_code_len == 0
-    assert data.req.origin_input_ids == [11, 12, 13, 14, 15]
+    assert list(data.req.origin_input_ids) == [11, 12, 13, 14, 15]
     assert data.max_new_tokens == 8
     assert data.req.sampling_params.top_k == 7
     assert torch.equal(data.pending_text_queue.rows, prepared.trailing_text_hidden)

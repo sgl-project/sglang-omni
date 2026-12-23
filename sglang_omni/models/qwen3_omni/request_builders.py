@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import math
+from array import array
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict, overload
@@ -886,7 +887,7 @@ def build_sglang_thinker_request(
     req = request_class(
         rid=rid,
         origin_input_text="",
-        origin_input_ids=input_ids_list,
+        origin_input_ids=array("q", input_ids_list),
         sampling_params=sampling_params,
         vocab_size=vocab_size,
     )
@@ -1032,7 +1033,7 @@ def build_sglang_talker_request(
     req = Req(
         rid=rid,
         origin_input_text="",
-        origin_input_ids=input_ids_list,
+        origin_input_ids=array("q", input_ids_list),
         sampling_params=sampling_params,
         input_embeds=None,
         eos_token_ids={int(codec_eos_id)} if codec_eos_id is not None else None,

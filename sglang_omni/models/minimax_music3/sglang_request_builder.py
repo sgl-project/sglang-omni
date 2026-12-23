@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+from array import array
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -100,7 +101,7 @@ def build_sglang_minimax_request(
     req = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=prompt_token_ids.tolist(),
+        origin_input_ids=array("q", prompt_token_ids.tolist()),
         sampling_params=sampling_params,
         eos_token_ids={SPECIAL_TOKEN_IDS["<|audio_end|>"]},
         vocab_size=vocab_size,
@@ -114,7 +115,7 @@ def build_sglang_minimax_request(
     uncond_req = Req(
         rid=cfg_uncond_rid(payload.request_id),
         origin_input_text="",
-        origin_input_ids=uncond_ids.tolist(),
+        origin_input_ids=array("q", uncond_ids.tolist()),
         sampling_params=sampling_params,
         eos_token_ids={SPECIAL_TOKEN_IDS["<|audio_end|>"]},
         vocab_size=vocab_size,

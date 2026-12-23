@@ -8,6 +8,7 @@ import copy
 import json
 import logging
 import queue
+from array import array
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Protocol, TypedDict
@@ -701,7 +702,7 @@ def create_tts_engine_executor(
         request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=prompt["input_ids"].tolist(),
+            origin_input_ids=array("q", prompt["input_ids"].tolist()),
             sampling_params=sampling_params,
             vocab_size=model_config.vocab_size,
             eos_token_ids={audio_end_token_id},

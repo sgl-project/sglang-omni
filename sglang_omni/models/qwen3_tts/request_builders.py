@@ -11,6 +11,7 @@ import math
 import queue
 import threading
 import time
+from array import array
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, TypedDict, overload
@@ -2007,7 +2008,7 @@ def build_sglang_qwen3_tts_request(
     req = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=prepared.input_ids_list,
+        origin_input_ids=array("q", prepared.input_ids_list),
         sampling_params=sampling_params,
         eos_token_ids={int(model.config.codec_eos_token_id)},
         vocab_size=int(model.config.vocab_size),
