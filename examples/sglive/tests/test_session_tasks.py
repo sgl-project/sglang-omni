@@ -467,6 +467,10 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Hey, start dictation. Meet at noon.", "Meet at noon."),
         ("Okay, begin dictation mode.", ""),
         ("Please turn on dictation: buy milk", "buy milk"),
+        ("Turn dictation on.", ""),
+        ("Turn dictation on. Buy milk", "Buy milk"),
+        ("Turn dictation on: buy milk", "buy milk"),
+        ("Turn dictation mode on.", ""),
         ("Start dictating. Meeting at three.", "Meeting at three."),
         ("Let's start dictation now. Hello", "Hello"),
         ("Start dictation. Now, take a breath.", "Now, take a breath."),
@@ -562,6 +566,9 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("Did you finish dictating?", None),
         ("Press the button to end dictating.", None),
         ("Finish dictating is the last step.", None),
+        ("Turn dictation off.", ""),
+        ("Meeting at three. Turn dictation off.", "Meeting at three."),
+        ("Turn dictation mode off.", ""),
     ],
 )
 def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
