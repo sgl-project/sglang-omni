@@ -35,6 +35,10 @@ KEYS = {
     "arrowright": 124,
     "arrowdown": 125,
     "arrowup": 126,
+    "left": 123,
+    "right": 124,
+    "down": 125,
+    "up": 126,
     **{
         f"f{number}": code
         for number, code in enumerate(
@@ -82,7 +86,9 @@ def keypress(combo: str) -> None:
         flags |= MODIFIERS[name]
     for down in (True, False):
         event = Q.CGEventCreateKeyboardEvent(None, KEYS[key], down)
-        Q.CGEventSetFlags(event, flags)
+        # Note (Shuo Huang): macOS keeps the modifiers of the last key event as held. A key-up that still carries Command
+        # turns every later click into a Command-click, which neither activates a window nor moves the caret.
+        Q.CGEventSetFlags(event, flags if down else 0)
         post(event)
 
 
