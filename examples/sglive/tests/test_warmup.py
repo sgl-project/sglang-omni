@@ -420,16 +420,19 @@ def test_models_ready_is_sent_after_warm_up_and_replayed_on_late_connect(
     monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
     monkeypatch.setattr(server, "FRONT_WS", "")
     monkeypatch.setattr(server, "DESKTOP", False)
-    release_warmup = asyncio.Event()
-    warmup_started = asyncio.Event()
+    asr_started = asyncio.Event()
+    router_started = asyncio.Event()
+    release_asr = asyncio.Event()
+    release_models = asyncio.Event()
 
     class GatedModelServer(ModelServer):
         async def respond(self, request: httpx.Request) -> httpx.Response:
-            if request.method == "POST" and not request.url.path.endswith(
-                "/audio/transcriptions"
-            ):
-                warmup_started.set()
-                await release_warmup.wait()
+            if request.url.path.endswith("/audio/transcriptions"):
+                asr_started.set()
+                await release_asr.wait()
+            elif request.method == "POST":
+                router_started.set()
+                await release_models.wait()
             return await super().respond(request)
 
     async def run() -> None:
@@ -452,33 +455,42 @@ def test_models_ready_is_sent_after_warm_up_and_replayed_on_late_connect(
         reconnect_socket = make_socket(reconnect_events, reconnect_disconnect)
 
         async with server.lifespan(server.app):
-            await asyncio.wait_for(warmup_started.wait(), timeout=2)
+            await asyncio.wait_for(asr_started.wait(), timeout=2)
+            await asyncio.wait_for(router_started.wait(), timeout=2)
             early_task = asyncio.create_task(server.client_socket(early_socket))
             await until(lambda: early_socket in gateway.clients)
-            assert not gateway.models_ready
+            assert gateway.ready_models == ()
             assert early_events == [{"type": "ready", "screen": "browser"}]
 
-            release_warmup.set()
-            await warm_up_line(capsys)
+            release_asr.set()
             await until(
                 lambda: early_events
                 == [
                     {"type": "ready", "screen": "browser"},
-                    {"type": "models_ready"},
+                    {"type": "models_ready", "models": ["asr"]},
                 ]
             )
-            assert gateway.models_ready
+            assert gateway.ready_models == ("asr",)
+
+            release_models.set()
+            await warm_up_line(capsys)
+            await until(
+                lambda: early_events[-1]
+                == {
+                    "type": "models_ready",
+                    "models": ["router", "executor", "asr"],
+                }
+            )
+            assert gateway.ready_models == ("router", "executor", "asr")
+            early_count = len(early_events)
 
             late_task = asyncio.create_task(server.client_socket(late_socket))
             await until(lambda: late_socket in gateway.clients)
             assert late_events == [
                 {"type": "ready", "screen": "browser"},
-                {"type": "models_ready"},
+                {"type": "models_ready", "models": ["router", "executor", "asr"]},
             ]
-            assert early_events == [
-                {"type": "ready", "screen": "browser"},
-                {"type": "models_ready"},
-            ]
+            assert len(early_events) == early_count
 
             late_disconnect.set()
             await asyncio.wait_for(late_task, timeout=2)
@@ -487,7 +499,7 @@ def test_models_ready_is_sent_after_warm_up_and_replayed_on_late_connect(
             await until(lambda: reconnect_socket in gateway.clients)
             assert reconnect_events == [
                 {"type": "ready", "screen": "browser"},
-                {"type": "models_ready"},
+                {"type": "models_ready", "models": ["router", "executor", "asr"]},
             ]
 
             early_disconnect.set()
@@ -496,41 +508,183 @@ def test_models_ready_is_sent_after_warm_up_and_replayed_on_late_connect(
                 asyncio.gather(early_task, reconnect_task), timeout=2
             )
 
-        assert not gateway.models_ready
+        assert gateway.ready_models == ()
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("case", ["hosted", "unreachable", "user_request"])
-def test_models_ready_still_fires_when_warm_up_is_skipped_interrupted_or_fails(
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("asr_down", ()),
+        ("asr_answered", ("asr",)),
+        ("router_answered", ("router",)),
+    ],
+)
+def test_user_request_while_loading_does_not_claim_unanswered_models_ready(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: AsyncMock,
+    tmp_path: Path,
+    case: str,
+    expected: tuple[str, ...],
+) -> None:
+    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+    monkeypatch.setattr(server, "FRONT_WS", "")
+    monkeypatch.setattr(server, "DESKTOP", False)
+    executor_started = asyncio.Event()
+    asr_answered = asyncio.Event()
+
+    class LoadingModelServer(ModelServer):
+        async def respond(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/audio/transcriptions"):
+                if case in ("asr_down", "router_answered"):
+                    raise httpx.ConnectError("refused")
+                response = await super().respond(request)
+                asr_answered.set()
+                return response
+            if case == "router_answered" and request.method == "POST":
+                body = json.loads(request.content)
+                if body.get("stream") and not self.steps:
+                    self.steps.append(body)
+                    executor_started.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        self.given_up.set()
+                elif not body.get("stream") and len(self.routes) >= 2:
+                    await self.given_up.wait()
+            return await super().respond(request)
+
+    async def run() -> None:
+        models = LoadingModelServer()
+        if case in ("asr_down", "asr_answered"):
+            models.is_stuck = True
+        gateway = server.Gateway()
+        await gateway.http.aclose()
+        gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(models.respond))
+        monkeypatch.setattr(server, "gateway", gateway)
+        for name in ("EXECUTOR_URL", "VISION_URL", "ASR_URL"):
+            monkeypatch.setattr(server, name, LOCAL)
+
+        early_events: list[dict] = []
+        early_disconnect = asyncio.Event()
+        early_socket = make_socket(early_events, early_disconnect)
+        late_events: list[dict] = []
+        late_disconnect = asyncio.Event()
+        late_socket = make_socket(late_events, late_disconnect)
+
+        async with server.lifespan(server.app):
+            early_task = asyncio.create_task(server.client_socket(early_socket))
+            await until(lambda: early_socket in gateway.clients)
+            if case == "asr_answered":
+                await asyncio.wait_for(asr_answered.wait(), timeout=2)
+                await until(lambda: models.routes)
+                await until(lambda: gateway.ready_models == ("asr",))
+            elif case == "router_answered":
+                await asyncio.wait_for(executor_started.wait(), timeout=2)
+                await until(lambda: gateway.ready_models == ("router",))
+            else:
+                await until(lambda: models.routes)
+
+            gateway.start_text("Submit it with the keyboard", 0.0)
+            await until(lambda: page.keyboard.press.await_count)
+            assert "stopped" in await warm_up_line(capsys)
+            assert gateway.ready_models == expected
+            ready_events = [e for e in early_events if e["type"] == "models_ready"]
+            if expected:
+                assert ready_events[-1] == {
+                    "type": "models_ready",
+                    "models": list(expected),
+                }
+                assert all(set(e["models"]) <= set(expected) for e in ready_events)
+            else:
+                assert ready_events == []
+
+            late_task = asyncio.create_task(server.client_socket(late_socket))
+            await until(lambda: late_socket in gateway.clients)
+            expected_late = [{"type": "ready", "screen": "browser"}]
+            if expected:
+                expected_late.append({"type": "models_ready", "models": list(expected)})
+            assert late_events == expected_late
+
+            early_disconnect.set()
+            late_disconnect.set()
+            await asyncio.wait_for(asyncio.gather(early_task, late_task), timeout=2)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("all_down", ()),
+        ("server_500", ()),
+        ("timeout", ()),
+        ("hosted", ()),
+        ("busy_local", ("asr",)),
+        ("asr_down", ("router", "executor")),
+        ("router_down", ("executor", "asr")),
+        ("executor_down", ("router", "asr")),
+        ("unreadable_200", ("router", "executor", "asr")),
+    ],
+)
+def test_models_ready_reports_only_models_that_answered(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     page: AsyncMock,
     case: str,
+    expected: tuple[str, ...],
 ) -> None:
+    if case == "unreadable_200":
+        monkeypatch.setattr(executor, "STYLE", "tools")
+
+    class ConfigurableModelServer(ModelServer):
+        async def respond(self, request: httpx.Request) -> httpx.Response:
+            if case == "all_down":
+                raise httpx.ConnectError("refused")
+            elif case == "server_500":
+                if request.method == "GET":
+                    return httpx.Response(200, json=IDLE)
+                return httpx.Response(500, json={"error": "server error"})
+            elif case == "timeout":
+                raise httpx.ReadTimeout("timed out")
+            elif case == "asr_down" and request.url.path.endswith(
+                "/audio/transcriptions"
+            ):
+                raise httpx.ConnectError("refused")
+            return await super().respond(request)
+
     async def run() -> None:
-        models = ModelServer()
-        url = LOCAL
-        if case == "hosted":
-            url = "https://api.example.com/v1"
-        elif case == "unreachable":
+        models = ConfigurableModelServer(BUSY if case == "busy_local" else IDLE)
+        url = "https://api.example.com/v1" if case == "hosted" else LOCAL
+        if case == "router_down":
             models.unreachable_host = "127.0.0.1"
-        else:
-            models.is_stuck = True
+        elif case == "executor_down":
+            models.unreachable_host = "127.0.0.2"
+        elif case == "unreadable_200":
+            call = {"function": {"name": "press_key", "arguments": '{"key": '}}
+            models.route = {"tool_calls": [call]}
+            models.step = "There is nothing to do."
         gateway = await make_gateway(monkeypatch, models, url)
+        if case in ("router_down", "executor_down"):
+            monkeypatch.setattr(server, "VISION_URL", OTHER)
         async with server.lifespan(server.app):
-            if case == "user_request":
-                await until(lambda: models.routes)
-                gateway.start_text("Submit it with the keyboard", 0.0)
-                await until(lambda: page.keyboard.press.await_count)
             await warm_up_line(capsys)
-            await until(lambda: gateway.models_ready)
+            assert gateway.ready_models == expected
             ready_calls = [
                 call.args[0]
                 for call in gateway.broadcast.await_args_list
-                if call.args and call.args[0] == {"type": "models_ready"}
+                if call.args and call.args[0].get("type") == "models_ready"
             ]
-            assert ready_calls == [{"type": "models_ready"}]
+            if expected:
+                assert ready_calls[-1] == {
+                    "type": "models_ready",
+                    "models": list(expected),
+                }
+                assert all(set(call["models"]) <= set(expected) for call in ready_calls)
+            else:
+                assert ready_calls == []
 
     asyncio.run(run())
 
@@ -538,18 +692,24 @@ def test_models_ready_still_fires_when_warm_up_is_skipped_interrupted_or_fails(
 def test_cancelled_warm_up_on_shutdown_does_not_emit_models_ready(
     monkeypatch: pytest.MonkeyPatch, page: AsyncMock
 ) -> None:
+    class StuckAllServer(ModelServer):
+        async def respond(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/audio/transcriptions"):
+                await asyncio.Event().wait()
+            return await super().respond(request)
+
     async def run() -> None:
-        models = ModelServer()
+        models = StuckAllServer()
         models.is_stuck = True
         gateway = await make_gateway(monkeypatch, models)
         async with server.lifespan(server.app):
             await until(lambda: models.routes)
-            assert not gateway.models_ready
-        assert not gateway.models_ready
+            assert gateway.ready_models == ()
+        assert gateway.ready_models == ()
         ready_calls = [
             call.args[0]
             for call in gateway.broadcast.await_args_list
-            if call.args and call.args[0] == {"type": "models_ready"}
+            if call.args and call.args[0].get("type") == "models_ready"
         ]
         assert ready_calls == []
 
@@ -582,10 +742,14 @@ def test_models_ready_replayed_after_ready_on_desktop_late_connect(
         socket = make_socket(events, disconnect, local=True)
         async with server.lifespan(server.app):
             await warm_up_line(capsys)
-            await until(lambda: gateway.models_ready)
+            await until(lambda: gateway.ready_models == ("router", "executor", "asr"))
             client_task = asyncio.create_task(server.client_socket(socket))
             await until(lambda: any(e["type"] == "mic_state" for e in events))
             assert events[0] == {"type": "ready", "screen": "desktop"}
+            assert events[1] == {
+                "type": "models_ready",
+                "models": ["router", "executor", "asr"],
+            }
             assert [event["type"] for event in events[:4]] == [
                 "ready",
                 "models_ready",
@@ -594,5 +758,423 @@ def test_models_ready_replayed_after_ready_on_desktop_late_connect(
             ]
             disconnect.set()
             await asyncio.wait_for(client_task, timeout=2)
+
+    asyncio.run(run())
+
+
+def test_late_connect_does_not_miss_model_ready_during_handshake(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: AsyncMock,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+    monkeypatch.setattr(server, "FRONT_WS", "")
+    monkeypatch.setattr(server, "DESKTOP", False)
+    release_models = asyncio.Event()
+    handshake_paused = asyncio.Event()
+    resume_handshake = asyncio.Event()
+
+    class GatedAfterAsr(ModelServer):
+        async def respond(self, request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and not request.url.path.endswith(
+                "/audio/transcriptions"
+            ):
+                await release_models.wait()
+            return await super().respond(request)
+
+    async def run() -> None:
+        models = GatedAfterAsr()
+        gateway = server.Gateway()
+        await gateway.http.aclose()
+        gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(models.respond))
+        monkeypatch.setattr(server, "gateway", gateway)
+        for name in ("EXECUTOR_URL", "VISION_URL", "ASR_URL"):
+            monkeypatch.setattr(server, name, LOCAL)
+
+        events: list[dict] = []
+        disconnect = asyncio.Event()
+
+        async def send_text(text: str) -> None:
+            event = json.loads(text)
+            if event["type"] != "frame":
+                events.append(event)
+            if event == {"type": "models_ready", "models": ["asr"]}:
+                handshake_paused.set()
+                await resume_handshake.wait()
+
+        socket = make_socket(events, disconnect)
+        socket.send_text = AsyncMock(side_effect=send_text)
+
+        async with server.lifespan(server.app):
+            await until(lambda: gateway.ready_models == ("asr",))
+            client_task = asyncio.create_task(server.client_socket(socket))
+            await asyncio.wait_for(handshake_paused.wait(), timeout=2)
+            assert socket not in gateway.clients
+
+            release_models.set()
+            await warm_up_line(capsys)
+            assert gateway.ready_models == ("router", "executor", "asr")
+
+            resume_handshake.set()
+            await until(lambda: socket in gateway.clients)
+            assert events == [
+                {"type": "ready", "screen": "browser"},
+                {"type": "models_ready", "models": ["asr"]},
+                {"type": "models_ready", "models": ["router", "executor", "asr"]},
+            ]
+            disconnect.set()
+            await asyncio.wait_for(client_task, timeout=2)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("router_200_error", ("executor", "asr")),
+        ("router_finish_error", ("executor", "asr")),
+        ("router_204_empty", ("executor", "asr")),
+        ("router_bad_json", ("executor", "asr")),
+        ("executor_sse_error", ("router", "asr")),
+        ("executor_event_error", ("router", "asr")),
+        ("executor_empty_choice_dict", ("router", "asr")),
+        ("executor_finish_abort", ("router", "asr")),
+        ("executor_sse_malformed", ("router", "asr")),
+        ("executor_204_empty", ("router", "asr")),
+        ("asr_200_error", ("router", "executor")),
+        ("asr_error_with_empty_text", ("router", "executor")),
+    ],
+)
+def test_models_ready_rejects_http_200_errors_malformed_and_empty_replies(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: AsyncMock,
+    case: str,
+    expected: tuple[str, ...],
+) -> None:
+    class BadReplyServer(ModelServer):
+        async def respond(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/audio/transcriptions"):
+                if case == "asr_200_error":
+                    return httpx.Response(200, json={"error": "model unavailable"})
+                elif case == "asr_error_with_empty_text":
+                    return httpx.Response(
+                        200, json={"error": "model failed", "text": ""}
+                    )
+                return await super().respond(request)
+            if request.method == "POST":
+                body = json.loads(request.content)
+                if not body.get("stream"):
+                    if case == "router_200_error":
+                        return httpx.Response(
+                            200, json={"error": {"message": "model loading"}}
+                        )
+                    elif case == "router_finish_error":
+                        return httpx.Response(
+                            200,
+                            json={
+                                "choices": [
+                                    {"message": self.route, "finish_reason": "error"}
+                                ]
+                            },
+                        )
+                    elif case == "router_204_empty":
+                        return httpx.Response(204)
+                    elif case == "router_bad_json":
+                        return httpx.Response(200, text="<html>bad gateway</html>")
+                else:
+                    if case == "executor_sse_error":
+                        return httpx.Response(
+                            200,
+                            text='data: {"error": {"message": "oom"}}\n\ndata: [DONE]\n\n',
+                        )
+                    elif case == "executor_event_error":
+                        return httpx.Response(
+                            200,
+                            text='event: error\ndata: {"choices": [{"delta": {"content": "ok"}}]}\n\n',
+                        )
+                    elif case == "executor_empty_choice_dict":
+                        return httpx.Response(
+                            200,
+                            text='data: {"choices": [{}]}\n\ndata: [DONE]\n\n',
+                        )
+                    elif case == "executor_finish_abort":
+                        return httpx.Response(
+                            200,
+                            text='data: {"choices": [{"delta": {"content": "x"}, "finish_reason": "abort"}]}\n\ndata: [DONE]\n\n',
+                        )
+                    elif case == "executor_sse_malformed":
+                        return httpx.Response(200, text="data: {broken\n\n")
+                    elif case == "executor_204_empty":
+                        return httpx.Response(204)
+            return await super().respond(request)
+
+    async def run() -> None:
+        models = BadReplyServer()
+        gateway = await make_gateway(monkeypatch, models)
+        async with server.lifespan(server.app):
+            await warm_up_line(capsys)
+            assert gateway.ready_models == expected
+            ready_calls = [
+                call.args[0]
+                for call in gateway.broadcast.await_args_list
+                if call.args and call.args[0].get("type") == "models_ready"
+            ]
+            assert ready_calls[-1] == {
+                "type": "models_ready",
+                "models": list(expected),
+            }
+            assert all(set(call["models"]) <= set(expected) for call in ready_calls)
+
+    asyncio.run(run())
+
+
+def test_stalled_browser_does_not_delay_cancelling_warm_up_on_user_request(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: AsyncMock,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+    monkeypatch.setattr(server, "FRONT_WS", "")
+    monkeypatch.setattr(server, "DESKTOP", False)
+    release_asr = asyncio.Event()
+    release_browser = asyncio.Event()
+    browser_stalled = asyncio.Event()
+
+    class GatedAsrStuckRouter(ModelServer):
+        async def respond(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/audio/transcriptions"):
+                await release_asr.wait()
+            return await super().respond(request)
+
+    async def run() -> None:
+        models = GatedAsrStuckRouter()
+        models.is_stuck = True
+        gateway = server.Gateway()
+        await gateway.http.aclose()
+        gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(models.respond))
+        monkeypatch.setattr(server, "gateway", gateway)
+        for name in ("EXECUTOR_URL", "VISION_URL", "ASR_URL"):
+            monkeypatch.setattr(server, name, LOCAL)
+
+        events: list[dict] = []
+        disconnect = asyncio.Event()
+
+        async def send_text(text: str) -> None:
+            event = json.loads(text)
+            if event["type"] != "frame":
+                events.append(event)
+            if event["type"] == "phase":
+                browser_stalled.set()
+                await release_browser.wait()
+
+        socket = make_socket(events, disconnect)
+        socket.send_text = AsyncMock(side_effect=send_text)
+
+        async with server.lifespan(server.app):
+            await until(lambda: models.routes)
+            client_task = asyncio.create_task(server.client_socket(socket))
+            try:
+                await until(lambda: socket in gateway.browser_senders)
+                sender = gateway.browser_senders[socket]
+                # Fill BrowserSender past its high-water mark so the next broadcast waits on writable.
+                sender.enqueue("phase", json.dumps({"type": "phase", "phase": "fill"}))
+                await asyncio.wait_for(browser_stalled.wait(), timeout=2)
+                for index in range(130):
+                    sender.enqueue(
+                        "phase", json.dumps({"type": "phase", "phase": index})
+                    )
+                assert not sender.writable.is_set()
+
+                release_asr.set()
+                await until(lambda: gateway.ready_models == ("asr",))
+
+                gateway.start_text("Submit it with the keyboard", 0.0)
+                await asyncio.wait_for(models.given_up.wait(), timeout=2)
+                assert not models.steps
+
+                release_browser.set()
+                await until(lambda: page.keyboard.press.await_count == 1)
+                assert "stopped" in await warm_up_line(capsys)
+                assert gateway.ready_models == ("asr",)
+            finally:
+                release_browser.set()
+                disconnect.set()
+                await asyncio.wait_for(client_task, timeout=2)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("yield_before_reentry", [False, True])
+def test_stale_warm_up_from_failed_startup_does_not_pollute_next_lifespan(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: AsyncMock,
+    yield_before_reentry: bool,
+) -> None:
+    release_first = asyncio.Event()
+    first_started = asyncio.Event()
+    first_tasks: list[asyncio.Task] = []
+    fail_second_run = False
+    real_warm_up = server.warm_up
+
+    async def tracked_warm_up(*args, **kwargs) -> None:
+        if not first_tasks:
+            first_tasks.append(asyncio.current_task())
+        await real_warm_up(*args, **kwargs)
+
+    monkeypatch.setattr(server, "warm_up", tracked_warm_up)
+
+    class TwoPhaseServer(ModelServer):
+        async def respond(self, request: httpx.Request) -> httpx.Response:
+            if fail_second_run:
+                raise httpx.ConnectError("refused")
+            if request.url.path.endswith("/audio/transcriptions"):
+                first_started.set()
+                await release_first.wait()
+            elif request.method == "POST":
+                await release_first.wait()
+            return await super().respond(request)
+
+    async def run() -> None:
+        nonlocal fail_second_run
+        models = TwoPhaseServer()
+        gateway = await make_gateway(monkeypatch, models)
+        real_playwright = server.async_playwright
+        if yield_before_reentry:
+            failing_manager = MagicMock(
+                start=AsyncMock(side_effect=RuntimeError("playwright startup failed"))
+            )
+            monkeypatch.setattr(
+                server, "async_playwright", Mock(return_value=failing_manager)
+            )
+        else:
+            monkeypatch.setattr(
+                server,
+                "async_playwright",
+                Mock(side_effect=RuntimeError("sync playwright startup failed")),
+            )
+
+        try:
+            with pytest.raises(RuntimeError, match="playwright startup failed"):
+                async with server.lifespan(server.app):
+                    pass
+            if yield_before_reentry:
+                await asyncio.wait_for(first_started.wait(), timeout=2)
+
+            fail_second_run = True
+            monkeypatch.setattr(server, "async_playwright", real_playwright)
+            async with server.lifespan(server.app):
+                await warm_up_line(capsys)
+                assert gateway.ready_models == ()
+                release_first.set()
+                if first_tasks:
+                    await asyncio.wait_for(first_tasks[0], timeout=2)
+                assert gateway.ready_models == ()
+                ready_calls = [
+                    call.args[0]
+                    for call in gateway.broadcast.await_args_list
+                    if call.args and call.args[0].get("type") == "models_ready"
+                ]
+                assert ready_calls == []
+        finally:
+            release_first.set()
+            if first_tasks and not first_tasks[0].done():
+                first_tasks[0].cancel()
+                await asyncio.gather(first_tasks[0], return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_stalled_browser_does_not_freeze_ready_models_for_new_clients(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: AsyncMock,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+    monkeypatch.setattr(server, "FRONT_WS", "")
+    monkeypatch.setattr(server, "DESKTOP", False)
+    release_asr = asyncio.Event()
+    release_models = asyncio.Event()
+    release_browser = asyncio.Event()
+    browser_stalled = asyncio.Event()
+
+    class TwoStageServer(ModelServer):
+        async def respond(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/audio/transcriptions"):
+                await release_asr.wait()
+            elif request.method == "POST":
+                await release_models.wait()
+            return await super().respond(request)
+
+    async def run() -> None:
+        models = TwoStageServer()
+        gateway = server.Gateway()
+        await gateway.http.aclose()
+        gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(models.respond))
+        monkeypatch.setattr(server, "gateway", gateway)
+        for name in ("EXECUTOR_URL", "VISION_URL", "ASR_URL"):
+            monkeypatch.setattr(server, name, LOCAL)
+
+        stalled_events: list[dict] = []
+        stalled_disconnect = asyncio.Event()
+
+        async def stalled_send(text: str) -> None:
+            event = json.loads(text)
+            if event["type"] != "frame":
+                stalled_events.append(event)
+            if event["type"] == "phase":
+                browser_stalled.set()
+                await release_browser.wait()
+
+        stalled_socket = make_socket(stalled_events, stalled_disconnect)
+        stalled_socket.send_text = AsyncMock(side_effect=stalled_send)
+
+        fresh_events: list[dict] = []
+        fresh_disconnect = asyncio.Event()
+        fresh_socket = make_socket(fresh_events, fresh_disconnect)
+
+        async with server.lifespan(server.app):
+            stalled_task = asyncio.create_task(server.client_socket(stalled_socket))
+            fresh_task: asyncio.Task | None = None
+            try:
+                await until(lambda: stalled_socket in gateway.browser_senders)
+                sender = gateway.browser_senders[stalled_socket]
+                sender.enqueue("phase", json.dumps({"type": "phase", "phase": "fill"}))
+                await asyncio.wait_for(browser_stalled.wait(), timeout=2)
+                for index in range(130):
+                    sender.enqueue(
+                        "phase", json.dumps({"type": "phase", "phase": index})
+                    )
+                assert not sender.writable.is_set()
+
+                release_asr.set()
+                await until(lambda: gateway.ready_models == ("asr",))
+
+                release_models.set()
+                await until(
+                    lambda: gateway.ready_models == ("router", "executor", "asr")
+                )
+
+                fresh_task = asyncio.create_task(server.client_socket(fresh_socket))
+                await until(lambda: fresh_socket in gateway.clients)
+                assert fresh_events[:2] == [
+                    {"type": "ready", "screen": "browser"},
+                    {
+                        "type": "models_ready",
+                        "models": ["router", "executor", "asr"],
+                    },
+                ]
+                release_browser.set()
+                await warm_up_line(capsys)
+            finally:
+                release_browser.set()
+                stalled_disconnect.set()
+                fresh_disconnect.set()
+                tasks = [stalled_task] + ([fresh_task] if fresh_task else [])
+                await asyncio.wait_for(asyncio.gather(*tasks), timeout=2)
 
     asyncio.run(run())

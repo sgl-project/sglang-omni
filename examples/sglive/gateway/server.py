@@ -272,7 +272,8 @@ class Gateway:
         )
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
-        self.models_ready = False
+        self.ready_models: tuple[str, ...] = ()
+        self.warmup_run: object | None = None
         self.utterance_final: asyncio.Event | None = None
         self.last_action_t: float | None = None
         self.samples: dict[str, list[float]] = {
@@ -1355,7 +1356,14 @@ class Gateway:
             data={"model": ASR_MODEL}
             | ({"prompt": VOCABULARY} if "qwen3-asr" in ASR_MODEL.lower() else {}),
         )
-        text = reply.raise_for_status().json().get("text", "").strip()
+        payload = reply.raise_for_status().json()
+        if (
+            not isinstance(payload, dict)
+            or payload.get("error") is not None
+            or not isinstance(payload.get("text"), str)
+        ):
+            raise ValueError("Expected an ASR transcript")
+        text = payload["text"].strip()
         self.record(sample, (time.perf_counter() - started) * 1000)
         if VAD_TRACE:
             trace(f"asr {text!r}")
@@ -1621,8 +1629,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         gateway.http = httpx.AsyncClient(timeout=60)
     else:
         pass
-    gateway.models_ready = False
-    warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
+    gateway.ready_models = ()
+    run_token = object()
+    gateway.warmup_run = run_token
+    warming = asyncio.create_task(
+        warm_up(gateway, ASR_URL, VOCABULARY, run_token=run_token)
+    )
     if DESKTOP:
         loop = asyncio.get_running_loop()
 
@@ -1674,7 +1686,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 listener.stop()
             warming.cancel()
             await asyncio.gather(warming, return_exceptions=True)
-            gateway.models_ready = False
+            gateway.warmup_run = None
+            gateway.ready_models = ()
             if native_client is not None:
                 native_client.cancel()
                 await asyncio.gather(native_client, return_exceptions=True)
@@ -1721,7 +1734,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             warming.cancel()
             await asyncio.gather(warming, return_exceptions=True)
-            gateway.models_ready = False
+            gateway.warmup_run = None
+            gateway.ready_models = ()
             await gateway.stop("shutdown")
             await gateway.close_bar()
             frames.cancel()
@@ -1795,8 +1809,12 @@ async def client_socket(socket: WebSocket) -> None:
         await socket.accept()
         ready = {"type": "ready", "screen": "desktop" if DESKTOP else "browser"}
         await socket.send_text(json.dumps(ready))
-        if gateway.models_ready:
-            await socket.send_text(json.dumps({"type": "models_ready"}))
+        sent_models: tuple[str, ...] = ()
+        while gateway.ready_models and gateway.ready_models != sent_models:
+            sent_models = gateway.ready_models
+            await socket.send_text(
+                json.dumps({"type": "models_ready", "models": list(sent_models)})
+            )
         gateway.clients.add(socket)
         if not DESKTOP:
             sender = BrowserSender(socket)
