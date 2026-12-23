@@ -67,11 +67,27 @@ func TestSGLiveSpokenRequest(t *testing.T) {
 	if len(card.Asks) != 1 || card.Asks[0].Command != "click Submit" || card.Asks[0].Sentence != "It wants to do this on the screen" || len(card.Details) != 0 {
 		t.Fatalf("asks %+v, details %q", card.Asks, card.Details)
 	}
+	if item.before != nil {
+		t.Fatal("a snapshot of the task folder takes the files and Undo from a task that works there at the same time")
+	}
 	a.replyTask(item.id, card.Asks[0].ID, true)
 	a.pump("the end", func() bool { return !item.snap.State.Busy() })
 	card = sgliveCard(a, item)
-	if item.snap.State != harness.Waiting || item.snap.Result != "Sent." || !slices.Equal(card.Details, []string{"click Submit"}) || card.Status != "Model reply" && card.Status != "Result ready" {
+	if item.snap.State != harness.Waiting || item.snap.Result != "Sent." || !slices.Equal(card.Details, []string{"click Submit"}) || card.Status != "Result ready" || card.Note != "" {
 		t.Fatalf("state %s, result %q, details %q, status %q", item.snap.State, item.snap.Result, card.Details, card.Status)
+	}
+}
+
+// TestSGLiveAskShowsTheAction: what it would press is on the card without a click.
+func TestSGLiveAskShowsTheAction(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	item := send(t, a, tt, "tidy up")
+	tt = openListedTask(t, a, tt, item)
+	change(a, item, func(s *harness.Snapshot) {
+		s.State, s.Asks = harness.Asking, []harness.Ask{{ID: "1", Step: harness.Step{ID: "1", Tool: screenTool, Detail: "click Delete draft"}}}
+	})
+	if frames(tt); !has(tt, "click Delete draft") {
+		t.Errorf("the action: %q", tt.Texts())
 	}
 }
 
