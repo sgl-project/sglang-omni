@@ -560,6 +560,8 @@ def is_command(line: str) -> bool:
 GENERIC = set(
     "the field input box button link text area textarea checkbox radio dropdown menu first result and".split()
 )
+# Note (Jiaxin Deng): the model writes "day 15" for a cell that shows only 15, but "result 2" is not a control that shows 2.
+LABEL_FILLER = GENERIC - {"first", "result"} | {"day"}
 # Note (Jiaxin Deng): a role word in a name says which kind of control is meant. Dropped as filler, "Call mom checkbox"
 # left "call mom", and a click on the box, which has no text of its own, was moved onto the link "Call mom" beside it.
 BOXES = "input[type=checkbox],input[type=radio],[role=checkbox],[role=radio]"
@@ -578,25 +580,38 @@ ROW_TEXT = (
     f"(c.matches('{BOXES}')&&!(c.labels&&c.labels.length)&&!c.getAttribute('aria-label')?"
     "((c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement||{}).innerText||''):'')"
 )
-CONTROL_TEXT = (
-    "[c.innerText,c.value,c.placeholder,c.getAttribute('aria-label'),c.name,c.id,c.title,"
-    f"c.labels?[...c.labels].map(l=>l.innerText).join(' '):'',{ROW_TEXT}].filter(Boolean).join(' ')"
+LABELS = (
+    "c.placeholder,c.getAttribute('aria-label'),c.title,"
+    f"c.labels?[...c.labels].map(l=>l.innerText).join(' '):'',{ROW_TEXT}"
+)
+CONTROL_TEXT = f"[c.innerText,c.value,c.name,c.id,{LABELS}].filter(Boolean).join(' ')"
+IS_LABEL = (
+    ".some(s=>labels.includes(String(s||'').toLowerCase().replace(/\\s+/g,' ').trim()))"
 )
 DESCRIBE_JS = (
-    f"([x,y,kind])=>{{const e=document.elementFromPoint(x,y);if(!e)return null;const c=e.closest('{CONTROLS}')||e;"
+    f"([x,y,kind,labels])=>{{const e=document.elementFromPoint(x,y);if(!e)return null;const c=e.closest('{CONTROLS}')||e;"
     f"return {{tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),kind:!kind||!!e.closest(kind),"
+    # Note (Jiaxin Deng): the space around a control shows its label too, but a click there misses it.
+    f"labelled:(c.matches('{CONTROLS}')||!c.querySelector('{CONTROLS}'))&&[c.innerText,c.value,{LABELS}]{IS_LABEL},"
     f"text:{CONTROL_TEXT}.slice(0,300)}}}}"
 )
 SNAP_JS = (
-    f"([x,y,words,radius,kind])=>{{let best=null,bs=1e9;for(const c of document.querySelectorAll(kind||'{CONTROLS}')){{"
+    "([x,y,words,radius,kind,labels])=>{let best=null,bs=1e9,on=null;const near=[];"
+    f"for(const c of document.querySelectorAll(kind||'{CONTROLS}')){{"
     "const r=c.getBoundingClientRect();if(!r.width||!r.height)continue;"
     f"const t={CONTROL_TEXT}.toLowerCase();const k=t.match(/[a-z0-9]+/g)||[];"
-    "if(!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
+    # Note (Jiaxin Deng): an id, a form value or typed text is no label: "15" must not press the Delete button of row 15.
+    "if(labels.length?![c.innerText,c.matches('input[type=submit],input[type=button]')?c.value:'',"
+    f"{LABELS}]{IS_LABEL}:"
+    "!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
     "const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));"
     "const h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);if(!h||!(c===h||c.contains(h)))continue;"
     # A control with no words beyond the name ("Save", not "Save as template") wins over a nearer one.
-    "const sc=d+(k.filter(w=>w.length>2).every(w=>words.includes(w))?0:radius);"
-    "if(d<=radius&&sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
+    "const sc=d+(labels.length||k.filter(w=>w.length>2).every(w=>words.includes(w))?0:radius);"
+    "if(d<=radius)near.push([c,d]);if(d<=radius&&sc<bs){bs=sc;on=c;best=[r.x+r.width/2,r.y+r.height/2];}}"
+    # Note (Jiaxin Deng): two equal labels at a similar distance leave open which is meant; a field and its label are one.
+    "return labels.length&&near.some(([c,d])=>d<=2*bs&&"
+    "!(c.contains(on)||on.contains(c)||c.control===on||on.control===c))?null:best}"
 )
 SNAP_RADIUS_PX = 80
 # What each control was on the screenshot: its place, its text with its row's, and whether a click reached its middle.
@@ -1486,18 +1501,35 @@ class Executor:
 
     async def snap(self, action: dict) -> None:
         """Moves a click that misses its named control onto the nearest control with that name, within SNAP_RADIUS_PX."""
-        words = name_words(action.get("element", ""))
-        if not words:
+        name = action.get("element", "").lower()
+        words = name_words(name)
+        # Note (Jiaxin Deng): "15" and "OK" have no word to search a page for, so only an equal whole label counts.
+        # The full stop of a spoken request is copied into the name.
+        label = " ".join(
+            word
+            for word in re.sub(r"(?<=\w)[.。]$", "", name).split()
+            if word not in LABEL_FILLER
+        )
+        labels = (
+            [" ".join(name.split()), label]
+            if label and not NAME_WORD.search(label)
+            else []
+        )
+        if not words and not labels:
             return
-        kind = name_kind(action["element"])
+        kind = name_kind(name)
         x, y = self.pixel(action)
         try:
-            target = await self.page.evaluate(DESCRIBE_JS, [x, y, kind])
-            named = hits_named(words, target)
+            target = await self.page.evaluate(DESCRIBE_JS, [x, y, kind, labels])
+            named = (
+                target is None or not target["text"].strip() or target["labelled"]
+                if labels
+                else hits_named(words, target)
+            )
             if named and (target is None or target["kind"]):
                 return
             centre = await self.page.evaluate(
-                SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
+                SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind, labels]
             )
             # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
             # Note (Jiaxin Deng): never across kinds off a control already hit; a wrong snap opens a link, a miss costs a retry.
@@ -1508,7 +1540,7 @@ class Executor:
                 and not (target and target["control"])
             ):
                 centre = await self.page.evaluate(
-                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
+                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, "", labels]
                 )
         except PlaywrightError:
             return
