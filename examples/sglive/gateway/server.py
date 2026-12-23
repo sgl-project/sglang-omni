@@ -644,6 +644,7 @@ class Gateway:
         vision: bool,
         executor: Executor | None = None,
         draft=None,
+        click_count: tuple[int, int] | None = None,
     ) -> None:
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
@@ -658,6 +659,7 @@ class Gateway:
         self.pending = None
         self.speech_end, self.last_action_t = since, None
         self.executor = executor or self.make_executor(vision, self.on_executor_event)
+        self.executor.click_count = click_count
         if self.composing:
             self.executor.may_act.clear()
         else:
@@ -800,6 +802,7 @@ class Gateway:
                     vision=look,
                     executor=executor if look else None,
                     draft=draft,
+                    click_count=route.get("click_count") if look else None,
                 )
                 if not run or draft is not None:
                     task = self.look_task(text)

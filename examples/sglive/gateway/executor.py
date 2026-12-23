@@ -1022,6 +1022,12 @@ async def released_on_cancel(page: Page) -> AsyncIterator[None]:
         raise
 
 
+def control_key(entry: dict) -> tuple:
+    """A table index or a live label can change after every press."""
+    handle = entry.get("element")
+    return entry["role"], handle, entry["rect"] if handle is None else None
+
+
 @dataclass
 class Executor:
     base_url: str
@@ -1061,6 +1067,29 @@ class Executor:
     thinking: str = ""
     # Whether the current step used the reply its prefill drafted; None when drafting is off.
     used_draft: bool | None = None
+    # Total rounds and clicks per round, set before may_act opens, even on speculative runs.
+    click_count: tuple[int, int] | None = None
+    # Empty unless another complete group is requested and its first round has been observed.
+    expected_clicks: tuple[tuple[int, int, str], ...] = field(default=(), init=False)
+
+    def expected_round(
+        self, pattern: list[tuple[int, int, str | tuple]], fence
+    ) -> tuple[tuple[int, int, str], ...]:
+        """Give review the current center and name of each expected control."""
+        expected = []
+        for x, y, target in pattern:
+            if isinstance(target, str):
+                expected.append((x, y, target))
+            else:
+                matches = [
+                    entry for entry in self.table if control_key(entry) == target
+                ]
+                if len(matches) != 1:
+                    return ()
+                click = {}
+                self.resolve_control(click, matches[0], fence)
+                expected.append((click["x"], click["y"], click["element"]))
+        return tuple(expected)
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -2000,6 +2029,10 @@ class Executor:
 
     async def run(self, task: str) -> str | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
+        dispatched = 0
+        pattern: list[tuple[int, int, str | tuple]] = []
+        click_context = None
+        self.expected_clicks = ()
         history: list[str] = []
         previous_shot = None
         review = None
@@ -2114,6 +2147,15 @@ class Executor:
                         self.table = controls
                 else:
                     shot = await self.screenshot()
+                if (
+                    self.click_count
+                    and dispatched
+                    and dispatched % self.click_count[1] == 0
+                    and click_context == (self.page, fence)
+                ):
+                    self.expected_clicks = self.expected_round(pattern, fence)
+                else:
+                    self.expected_clicks = ()
                 if review_enabled and step <= 2:
                     context = (self.page, fence if DESKTOP else self.page.url)
                     if step == 0:
@@ -2206,7 +2248,16 @@ class Executor:
                 if (
                     len(history) >= 3
                     and len(set(history[-3:])) == 1
-                    and ("NO EFFECT" in history[-1] or STOPPED_NOTE in history[-1])
+                    and (
+                        STOPPED_NOTE in history[-1]
+                        or (
+                            "NO EFFECT" in history[-1]
+                            and not (
+                                len(self.expected_clicks) == 1
+                                and self.metrics[-1].action["action"] == "click"
+                            )
+                        )
+                    )
                 ):
                     # Note (Jiaxin Deng): this model does not recover from a no-op by itself; it repeated one click 20 times.
                     await self.emit(
@@ -2641,6 +2692,64 @@ class Executor:
                                 },
                             }
                         )
+                        if self.click_count is not None:
+                            rounds, width = self.click_count
+                            # A page can navigate or change its button text after each press.
+                            # Count dispatches in that tab or window, independently of model history.
+                            context = (self.page, fence)
+                            if click_context is None:
+                                click_context = context
+                            else:
+                                pass
+                            if (
+                                context != click_context
+                                or self.irreversible
+                                or action.get("disabled")
+                                or status != "succeeded"
+                                or action["action"] not in ("click", "wait")
+                            ):
+                                self.click_count = None
+                            elif action["action"] == "click":
+                                point = (
+                                    action["x"],
+                                    action["y"],
+                                    (
+                                        control_key(entry)
+                                        if entry is not None
+                                        else action.get("element", "")
+                                    ),
+                                )
+                                if dispatched < width:
+                                    pattern.append(point)
+                                    if (
+                                        len(pattern) == width
+                                        and width > 1
+                                        and len({point[:2] for point in pattern}) == 1
+                                    ):
+                                        self.click_count = None
+                                    else:
+                                        pass
+                                else:
+                                    prior = pattern[dispatched % width]
+                                    # A listed control can resize and move its center as its label changes.
+                                    if entry is not None:
+                                        matches = point[2] == prior[2]
+                                    else:
+                                        matches = point == prior
+                                    if not matches:
+                                        self.click_count = None
+                                dispatched += 1
+                            else:
+                                pass
+                            self.expected_clicks = ()
+                            if self.click_count and dispatched == rounds * width:
+                                answer = f"Dispatched {dispatched} clicks."
+                                await self.emit({"type": "done", "answer": answer})
+                                return answer
+                            else:
+                                pass
+                        else:
+                            pass
                         started = time.perf_counter()
                         # A failed call ends the step too: the calls after it were planned on its success.
                         if action["action"] in ENDS_STEP or any(
