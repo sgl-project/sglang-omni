@@ -70,7 +70,7 @@ import Testing
     /// Try again; with recognition only chosen it is not asked for.
     @Test func a4BThatDoesNotInstallAfterTheDownloadSaysWhyAndRetries() {
         let r = R(asr: .ready, cleanup: .notInstalled)
-        #expect(make(download(.ready), r, speech(.local))?.lines.last == L("The 4B cleanup has not started installing."))
+        #expect(make(download(.ready), r, speech(.local))?.lines.last == L("The cleanup has not started installing."))
         #expect(make(download(.ready), r, speech(.local))?.actions == [.retryModels])
         #expect(make(download(.ready), r, speech(.local, cleanup: false))?.actions.contains(.retryModels) != true, "recognition only")
         #expect(make(download(.downloading, done: 1), R(asr: .ready, cleanup: .notInstalled), speech(.local))?.actions == [.pause], "still on its way")
@@ -116,10 +116,10 @@ import Testing
                                        L("Step %d of 4: %@, while the download continues", 2, L("Preparing recognition"))])
         #expect(recognition?.fraction == Double(total / 4) / Double(total), "the download's bar")
         let dictating = make(d, R(asr: .ready, cleanup: .notInstalled), speech(.local))
-        #expect(dictating?.lines.last == L("You can dictate; recordings are typed as recognised until the 4B cleanup is ready."))
+        #expect(dictating?.lines.last == L("You can dictate; recordings are typed as recognised until the cleanup is ready."))
         #expect(dictating?.actions == [.pause])
         let cleanup = make(download(.ready), R(asr: .ready, cleanup: .loading), speech(.local))
-        #expect(cleanup?.lines.first == L("Step %d of 4: %@", 3, L("Preparing the 4B cleanup")))
+        #expect(cleanup?.lines.first == L("Step %d of 4: %@", 3, L("Preparing the cleanup")))
         let failed = make(download(.ready), R(asr: .ready, cleanup: .failed("load failed: x", retryAt: nil)), speech(.local))
         #expect(failed?.lines.first == L("%@ could not be prepared: %@", L("Cleanup"), PackageProblem.loadFailed.label))
         #expect(failed?.actions == [.retryModels])
@@ -815,7 +815,7 @@ extension LocalEnginesTests {
         #expect(app.settings.speech.engine == .local)
         #expect(LocalEngines.readiness.asr == .ready && LocalEngines.readiness.cleanup == .notInstalled, "dictation before the 4B")
         #expect(LocalInstall.missing(models) == LocalInstall.cleanParts)
-        #expect(app.localSetup?.lines.last == L("You can dictate; recordings are typed as recognised until the 4B cleanup is ready."))
+        #expect(app.localSetup?.lines.last == L("You can dictate; recordings are typed as recognised until the cleanup is ready."))
 
         fixture.site.lock.withLock { fixture.site.held = [] }
         downloader.pause()  // the held requests never answer: start them again

@@ -919,12 +919,12 @@
 /* The local models' readiness on the speech settings page */
 "Qwen3-4B removes fillers and fixes punctuation, keeping what you said." = "Qwen3-4B removes fillers and fixes punctuation, keeping what you said.";
 "Not ready: %@" = "Not ready: %@";
-"You can dictate; recordings are typed as recognised until the 4B cleanup is ready." = "You can dictate; recordings are typed as recognised until the 4B cleanup is ready.";
+"You can dictate; recordings are typed as recognised until the cleanup is ready." = "You can dictate; recordings are typed as recognised until the cleanup is ready.";
 "Step %d of 4: %@" = "Step %d of 4: %@";
 "Step %d of 4: %@, while the download continues" = "Step %d of 4: %@, while the download continues";
 "Checking the model files" = "Checking the model files";
 "Preparing recognition" = "Preparing recognition";
-"Preparing the 4B cleanup" = "Preparing the 4B cleanup";
+"Preparing the cleanup" = "Preparing the cleanup";
 "Ready to use" = "Ready to use";
 "Not installed" = "Not installed";
 "Installing… %@" = "Installing… %@";
@@ -963,7 +963,7 @@
 "%@ of %@" = "%@ of %@";
 "Progress" = "Progress";
 "Ready: use the Voxt keyboard in any app." = "Ready: use the Voxt keyboard in any app.";
-"The 4B cleanup has not started installing." = "The 4B cleanup has not started installing.";
+"The cleanup has not started installing." = "The cleanup has not started installing.";
 "Recognition" = "Recognition";
 "Cleanup" = "Cleanup";
 "%@ could not be prepared: %@" = "%@ could not be prepared: %@";
@@ -972,8 +972,8 @@
 "Part of the download kept arriving damaged. Try again." = "Part of the download kept arriving damaged. Try again.";
 "The download does not match this build's model list. Try again later." = "The download does not match this build's model list. Try again later.";
 "The download could not be saved: %@" = "The download could not be saved: %@";
-"Cleanup: Qwen3-4B" = "Cleanup: Qwen3-4B";
-"Recognition and 4B cleanup" = "Recognition and 4B cleanup";
+"Cleanup: %@" = "Cleanup: %@";
+"Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory.";
 "Recognition only" = "Recognition only";
 "Recognition: Qwen3-ASR 0.6B" = "Recognition: Qwen3-ASR 0.6B";
 "Voxt's models on this iPhone (experimental)" = "Voxt's models on this iPhone (experimental)";

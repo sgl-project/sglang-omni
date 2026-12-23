@@ -393,8 +393,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var model = ""
         /// Optional App ID for speech services that use one (e.g. Doubao).
         public var appID = ""
-        /// Engine .local: the local 4B cleans up the text once it is ready; off types what was recognised.
+        /// Engine .local: the local model cleans up the text once it is ready; off types what was recognised.
         public var localCleanup = true
+        /// Which local model does it.
+        public var localCleanupModel = LocalCleanupChoice.qwen3_4B
 
         /// Effective local model even if an in-memory caller still sets legacy `engine = .localANE`.
         public var effectiveLocalModel: LocalSpeechModelID {
@@ -402,7 +404,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup
+            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup, localCleanupModel
         }
 
         public init(from decoder: Decoder) throws {
@@ -423,6 +425,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
             self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
             self.appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? ""
             self.localCleanup = try c.decodeIfPresent(Bool.self, forKey: .localCleanup) ?? true
+            // a model this build does not know (settings synced from a newer one) reads as the default
+            self.localCleanupModel = try c.decodeIfPresent(String.self, forKey: .localCleanupModel).flatMap(LocalCleanupChoice.init) ?? .qwen3_4B
         }
     }
 

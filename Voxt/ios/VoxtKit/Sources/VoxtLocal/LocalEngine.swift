@@ -119,7 +119,7 @@ public final class LocalModels: @unchecked Sendable {
 
     private func turn(_ folder: URL) throws -> CoreMLClean {
         if asr != nil { LocalEngines.release { asr = nil } }
-        if let mark { try? "\(LocalInstall.unfinishedLoads(mark.deletingLastPathComponent()) + 1)".write(to: mark, atomically: true, encoding: .utf8) }
+        if let mark { try? "\(LocalInstall.unfinishedLoads(mark: mark) + 1)".write(to: mark, atomically: true, encoding: .utf8) }
         let c = try Self.cleanup(folder, vocab: vocab)
         cleanLock.withLock { _clean = c }
         return c
@@ -134,7 +134,7 @@ public final class LocalModels: @unchecked Sendable {
                 guard open == nil else { return false }
                 LocalEngines.update { if $0.asr == .ready { $0.asr = .loading } }
                 defer { LocalEngines.update { if $0.asr == .loading { $0.asr = .ready } } }
-                let ended = mark.map { LocalInstall.unfinishedLoads($0.deletingLastPathComponent()) } ?? 0
+                let ended = mark.map { LocalInstall.unfinishedLoads(mark: $0) } ?? 0
                 let result = Result { try autoreleasepool { _ = try turn(folder).clean(system: "Repeat the input.", user: "<input>one</input>", maxTokens: 4) } }
                 _ = try recognizer()
                 // only a take that ends clears the count: a 4B that survives this but not a take would never reach two

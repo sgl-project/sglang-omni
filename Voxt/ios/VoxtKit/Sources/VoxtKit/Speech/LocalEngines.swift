@@ -1,6 +1,16 @@
 import Foundation
 import VoxtBridge
 
+/// The local clean-up models a user can choose.
+public enum LocalCleanupChoice: String, Codable, CaseIterable, Sendable {
+    /// Core AI on the Neural Engine: fast and small, with more mistakes than the 4B.
+    case qwen35_08B = "qwen3.5-0.8b"
+    /// Core ML: the best text, and the most memory.
+    case qwen3_4B = "qwen3-4b"
+
+    public var name: String { self == .qwen3_4B ? "Qwen3-4B" : "Qwen3.5-0.8B" }
+}
+
 /// Experimental, off by default: Voxt's own models on this iPhone. A build with VoxtLocal registers a factory at
 /// launch; without one, choosing the local models fails with a message and never falls back to Apple's recognition
 /// or a remote service.

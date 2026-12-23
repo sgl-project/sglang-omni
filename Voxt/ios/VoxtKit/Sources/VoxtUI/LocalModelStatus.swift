@@ -41,11 +41,12 @@ struct LocalModelsSection: View {
                 LocalStageRow(readiness: readiness)
                 LabeledContent(L("Recognition: Qwen3-ASR 0.6B"), value: LocalModelStatus.describe(readiness.asr))
                     .accessibilityIdentifier("speech.localASR")
-                LabeledContent(L("Cleanup: Qwen3-4B"), value: LocalModelStatus.describe(readiness.cleanup))
+                LabeledContent(L("Cleanup: %@", model.settings.speech.localCleanupModel.name), value: LocalModelStatus.describe(readiness.cleanup))
                     .accessibilityIdentifier("speech.local4B")
-                Picker(L("Cleanup"), selection: $model.settings.speech.localCleanup) {
-                    Text(L("Recognition only")).tag(false)
-                    Text(L("Recognition and 4B cleanup")).tag(true)
+                Picker(L("Cleanup"), selection: Binding(get: { model.settings.speech.localCleanup ? model.settings.speech.localCleanupModel : nil },
+                                                        set: choose)) {
+                    Text(L("Recognition only")).tag(LocalCleanupChoice?.none)
+                    ForEach(LocalCleanupChoice.allCases, id: \.self) { Text(verbatim: $0.name).tag(LocalCleanupChoice?.some($0)) }
                 }
                 .accessibilityIdentifier("speech.localCleanup")
                 if let action = LocalModelStatus.action(readiness) {
@@ -55,9 +56,20 @@ struct LocalModelsSection: View {
             } header: {
                 Text(L("Voxt's models on this iPhone (experimental)")).textCase(nil)
             } footer: {
-                if let advice = LocalModelStatus.advice(readiness) { Text(advice) }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L("Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory."))
+                    if let advice = LocalModelStatus.advice(readiness) { Text(advice) }
+                }
             }
         }
+    }
+
+    /// nil: recognition only; the model chosen before stays chosen for when cleanup is turned on again.
+    private func choose(_ choice: LocalCleanupChoice?) {
+        var speech = model.settings.speech
+        speech.localCleanup = choice != nil
+        if let choice { speech.localCleanupModel = choice }
+        model.settings.speech = speech
     }
 }
 
@@ -73,7 +85,7 @@ enum LocalModelStatus {
     /// nothing is under way and the models' rows say why.
     static func stage(_ readiness: LocalReadiness) -> Stage? {
         // taking turns, the recognition is out while the 4B loads: the step is still the 4B's
-        if let share = readiness.cleanupLoaded { return Stage(step: 3, text: L("Preparing the 4B cleanup"), fraction: share) }
+        if let share = readiness.cleanupLoaded { return Stage(step: 3, text: L("Preparing the cleanup"), fraction: share) }
         switch readiness.asr {
         case .installing(let fraction): return Stage(step: 1, text: L("Checking the model files"), fraction: fraction)
         case .loading: return Stage(step: 2, text: L("Preparing recognition"))
@@ -81,8 +93,8 @@ enum LocalModelStatus {
         default: return nil
         }
         return switch readiness.cleanup {
-        case .installing(let fraction): Stage(step: 3, text: L("Preparing the 4B cleanup"), fraction: fraction)
-        case .loading: Stage(step: 3, text: readiness.restoringCleanup ? L("Restoring the cleanup") : L("Preparing the 4B cleanup"))
+        case .installing(let fraction): Stage(step: 3, text: L("Preparing the cleanup"), fraction: fraction)
+        case .loading: Stage(step: 3, text: readiness.restoringCleanup ? L("Restoring the cleanup") : L("Preparing the cleanup"))
         case .ready: Stage(step: 4, text: L("Ready to use"))
         default: nil
         }
