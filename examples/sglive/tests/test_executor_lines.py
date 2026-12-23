@@ -1854,6 +1854,53 @@ def test_repeated_click_sequence_feedback(
     run_script(monkeypatch, [batch] * 4 + ["done finished"], check, html)
 
 
+@pytest.mark.parametrize("progress_only_turn", [False, True])
+def test_progress_keeps_repeated_click_batch_feedback(
+    monkeypatch: pytest.MonkeyPatch, progress_only_turn: bool
+) -> None:
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    content = """<style>body{margin:0}button{position:absolute;width:120px;height:80px;top:360px}</style>
+    <button style="left:260px">Source</button><button style="left:900px">Destination</button>
+    <script>let clicks=0;document.onclick=()=>document.title=String(++clicks)</script>"""
+    batch = (
+        "progress Found both targets\nclick 250 500 Source\nclick 750 500 Destination\n"
+    )
+    replies = [batch] * 4 + ["done finished\n"]
+    if progress_only_turn:
+        replies.insert(3, "progress The task is still running\n")
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "8"
+        assert answer == "finished"
+        assert "BATCH COUNT: 3" in texts[3]
+        if progress_only_turn:
+            assert "BATCH COUNT: 3" in texts[4]
+            assert "BATCH COUNT: 4" in texts[5]
+        else:
+            assert "BATCH COUNT: 4" in texts[4]
+
+    run_script(monkeypatch, replies, check, content)
+
+
+def test_progress_after_click_pair_keeps_feedback_on_the_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content = """<style>body{margin:0}button{position:absolute;width:120px;height:80px;top:360px}</style>
+    <button style="left:260px">Source</button><button style="left:900px">Destination</button>"""
+    batch = "click 250 500 Source\nclick 750 500 Destination\nprogress Checked both targets\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+        lines = texts[1].splitlines()
+        action = next(line for line in lines if line.startswith("click 750 500"))
+        progress = next(line for line in lines if line.startswith("progress "))
+        feedback = ("NO EFFECT:", "SMALL CHANGE:")
+        assert any(marker in action for marker in feedback)
+        assert not any(marker in progress for marker in feedback)
+
+    run_script(monkeypatch, [batch, "done finished\n"], check, content)
+
+
 def test_click_sequence_resets_on_another_action(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

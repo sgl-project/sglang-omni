@@ -14,7 +14,7 @@ from gateway.server import Gateway
 from playwright.async_api import Error as PlaywrightError
 
 if sys.platform == "darwin":
-    from gateway import bar_macos, macos
+    from gateway import bar_macos, macos, macos_input
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS controls")
@@ -358,13 +358,32 @@ def test_panel_mouse_events_do_not_invalidate_actions(
         monitor.client_process_id = None
         monitor.generation = 1
         monitor.composing = False
-        from gateway import macos_input
-
         field = Mock(return_value=0)
         monkeypatch.setattr(macos_input.Q, "CGEventGetIntegerValueField", field)
+        windows = [
+            {
+                "kCGWindowOwnerPID": 42,
+                "kCGWindowName": "Controls",
+                "kCGWindowBounds": {"X": 10, "Y": 10, "Width": 100, "Height": 40},
+            },
+            {
+                "kCGWindowOwnerPID": 42,
+                "kCGWindowName": "SGLive Agent Pointer",
+                "kCGWindowBounds": {"X": 500, "Y": 10, "Width": 44, "Height": 44},
+            },
+            {
+                "kCGWindowOwnerPID": 42,
+                "kCGWindowName": "SGLive Agent Subtitle",
+                "kCGWindowBounds": {"X": 150, "Y": 10, "Width": 200, "Height": 80},
+            },
+        ]
         monkeypatch.setattr(
-            macos_input, "window_frames", lambda pid: [(10, 10, 110, 50)]
+            macos_input.Q, "CGWindowListCopyWindowInfo", lambda *args: windows
         )
+        for on_screen_only in (True, False):
+            assert macos_input.window_frames(42, on_screen_only=on_screen_only) == [
+                (10, 10, 110, 50)
+            ]
         location = Mock(return_value=Mock(x=20, y=30))
         monkeypatch.setattr(macos_input.Q, "CGEventGetLocation", location)
         try:
@@ -372,7 +391,7 @@ def test_panel_mouse_events_do_not_invalidate_actions(
             await asyncio.sleep(0)
             gateway.stop.assert_not_awaited()
             assert monitor.generation == 1
-            location.return_value = Mock(x=120, y=30)
+            location.return_value = Mock(x=200, y=30)
             monitor.receive(None, macos_input.Q.kCGEventLeftMouseDown, None, None)
             await asyncio.sleep(0)
             assert monitor.generation == 2
