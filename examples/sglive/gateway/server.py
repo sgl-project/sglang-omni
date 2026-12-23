@@ -41,7 +41,15 @@ from gateway.executor import (
 from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.memory import EventKind, SessionMemory
 from gateway.native_client import NativeDesktopClient
-from gateway.router import KEYS, instant, route_request
+from gateway.router import (
+    ENGLISH_NEWLINE,
+    ENGLISH_SELECT_ALL,
+    ENGLISH_UNDO,
+    KEYS,
+    instant,
+    route_request,
+    shortcut_key,
+)
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
@@ -120,22 +128,29 @@ QUESTION_REPLACEMENT = re.compile(
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_PAUSE = r"[ \t,，]+"
+DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank you)"
 ENGLISH_DICTATION_PREFIX_SEPARATOR: str = r"""[^\w"'“”‘’]"""
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
-# to stop dictation" stay ordinary text.
+# to stop dictation" stay ordinary text. Comma-separated courtesies are only stripped at a sentence end so opening
+# dictated words like "please, don't forget." stay intact.
 DICTATION_ON = re.compile(
-    rf"^(?:\W*(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
+    rf"^(?:\W*(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}[\s，,。.!！:：;；]*"
     rf"|{ENGLISH_DICTATION_PREFIX_SEPARATOR}*"
     rf"(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){ENGLISH_DICTATION_PREFIX_SEPARATOR}+)*"
     r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
-    rf"(?:{DICTATION_PAUSE}(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
+    rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
+    rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
+    rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
+    rf"|(?=[ \t]*(?:[，,。.!！:：;；\r\n]|$)))"
+    rf"(?:[ \t，,。.!！:：;；]+{DICTATION_TAIL_WORDS}(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{0,2}}[ \t.。!！]*$"
+    rf"|[\s，,。.!！:：;；]*))(.*)$",
     re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
     rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
-    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE})*"
+    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.)(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE}){{0,3}}"
     r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:stop|end|finish)\s+dictating)"
-    rf"(?:{DICTATION_PAUSE}(?:now|please|thanks|thank you))*[^\w?？]*$",
+    rf"(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？]*$",
     re.IGNORECASE,
 )
 FRONT_INSTRUCTIONS = (
@@ -206,6 +221,7 @@ class Gateway:
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
         self.pending: asyncio.Task | None = None
+        self.pending_text: str | None = None
         # The audio of the utterance self.pending handles, and that of one cut off before it started a task.
         self.pending_audio = b""
         self.carried = b""
@@ -674,6 +690,7 @@ class Gateway:
         else:
             self.dictating = False
             pending, self.pending = self.pending, None
+            self.pending_text = None
             self.utterance_final = None
             self.carried = self.pending_audio = b""
             self.drop_speech()
@@ -742,6 +759,7 @@ class Gateway:
             self.carried = self.pending_audio if keep else b""
             self.pending.cancel()
             self.pending = None
+            self.pending_text = None
         if DESKTOP:
             self.input_target = self.tabs.page.foreground()
             self.input_focus = (
@@ -770,6 +788,7 @@ class Gateway:
             self.listen_ahead.reset()
         final = asyncio.Event()
         final.set()
+        self.pending_text = text
         self.pending = asyncio.create_task(
             self.handle_utterance(
                 text, received, final, question_id=self.current_question_id()
@@ -834,6 +853,7 @@ class Gateway:
         self.task, self.task_text = asyncio.current_task(), text
         self.task_target = self.input_target, self.input_focus
         self.pending = None
+        self.pending_text = None
         self.speech_end, self.last_action_t = since, None
         self.executor = executor or self.make_executor(vision, self.on_executor_event)
         self.executor.click_count = click_count
@@ -870,6 +890,11 @@ class Gateway:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if isinstance(utterance, str) and asyncio.current_task() not in (
+                self.pending,
+                self.task,
+            ):
+                return
             # Note (Sh-Gao): a discarded partial will never get a final signal, even if its transport raises during cancellation.
             if not final.is_set():
                 if self.pending is not asyncio.current_task():
@@ -889,6 +914,7 @@ class Gateway:
         finally:
             if self.pending is asyncio.current_task() and final.is_set():
                 self.pending = None
+                self.pending_text = None
                 self.release()
 
     async def commit_transcript(self, text: str, partial: bool) -> None:
@@ -1003,6 +1029,7 @@ class Gateway:
                 if self.pending is not asyncio.current_task():
                     return
                 if route["action"] == "ignore":
+                    self.pending_text = None
                     await self.broadcast({"type": "ignored", "text": text})
                     return
                 look = route["action"] == "look"
@@ -1125,7 +1152,15 @@ class Gateway:
             )
         if text:
             # The few editing words that stay commands inside the mode; everything else is text.
-            key = KEYS.get(text.rstrip("。.!！ "))
+            phrase = text.strip().rstrip("。.!！ ")
+            if ENGLISH_UNDO.match(phrase):
+                key = shortcut_key("z")
+            elif ENGLISH_SELECT_ALL.match(phrase):
+                key = shortcut_key("a")
+            elif ENGLISH_NEWLINE.match(phrase):
+                key = "Enter"
+            else:
+                key = KEYS.get(phrase)
             if not entering:
                 await self.begin_task(text, since, vision=False)
             self.memory.record(EventKind.DICTATION, text)
@@ -1302,6 +1337,7 @@ class Gateway:
         if is_speech:
             starting = not self.speech
             if starting:
+                interrupted_text = self.pending_text
                 self.hold()
                 question_id = self.current_question_id()
                 if self.carried and self.speech_question_id != question_id:
@@ -1327,6 +1363,17 @@ class Gateway:
                     self.listen_ahead.reset()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
             if starting:
+                # Note (Sh-Gao): close only the unstarted text request, before the client starts tracking the new speech.
+                if interrupted_text is not None:
+                    await self.broadcast(
+                        {
+                            "type": "ignored",
+                            "text": interrupted_text,
+                            "reason": "interrupted_by_speech",
+                        }
+                    )
+                    if not self.speech:
+                        return
                 await self.broadcast({"type": "speech_started"})
         elif not self.speech:
             self.preroll.append(pcm)

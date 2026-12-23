@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import websockets
-from gateway import executor, server
+from gateway import executor, router, server
 from gateway.executor import Executor, Tabs
 from gateway.server import Gateway
 from playwright.async_api import Page, async_playwright
@@ -356,6 +356,8 @@ def test_session_logs_go_to_the_folder_that_was_set(
         ("开始听写，今天天气不错", True),
         ("Start dictation.", False),
         ("Start dictation. The weather is nice", True),
+        ("Start dictation, thanks.", False),
+        ("Start dictation, please buy milk.", True),
     ],
 )
 def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -> None:
@@ -382,6 +384,29 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Let's start dictation now. Hello", "Hello"),
         ("Start dictation. Now, take a breath.", "Now, take a breath."),
         ("Start dictation: Please, call me.", "Please, call me."),
+        ("Start dictation, thanks.", ""),
+        ("Start dictation, thank you.", ""),
+        ("Start dictation. Thanks.", ""),
+        ("Start dictation. Thank you.", ""),
+        ("Start dictation. Please.", ""),
+        ("Start dictation. Now, please.", ""),
+        ("Start dictation, thanks. Buy milk.", "Buy milk."),
+        ("Start dictation, please, don't forget.", "please, don't forget."),
+        ("Start dictation, now, let's go.", "now, let's go."),
+        (
+            "Start dictation, thank you, John, for all your help.",
+            "thank you, John, for all your help.",
+        ),
+        ("Start dictation, thanks, Alice.", "thanks, Alice."),
+        ("Start dictation, please buy milk.", "please buy milk."),
+        ("Start dictation. Thank you for coming.", "Thank you for coming."),
+        (
+            "Start dictation, thanks.smith@example.com",
+            "thanks.smith@example.com",
+        ),
+        ("Start dictation thanks.smith@example.com", None),
+        ("Start dictation.今天下午开会。", "今天下午开会。"),
+        ("Start dictation, please.今天下午开会。", "今天下午开会。"),
         ("Hey, start dictation is the first button.", None),
         ("Start dictation. “Hello,” she said.", "“Hello,” she said."),
         ("“Start dictation,” is the button label.", None),
@@ -392,6 +417,9 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Start dictation settings", None),
         ("Start dictation?", None),
         ("Start dictation? Please.", None),
+        ("Start dictation, please?", None),
+        ("Start dictation, thanks?", None),
+        ("Start dictation, now?", None),
         ("How do I start dictation?", None),
         ("Open the page about how to start dictation.", None),
         ("Restart dictation", None),
@@ -410,6 +438,11 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("就到这里。结束听写。", "就到这里。"),
         ("Stop dictation.", ""),
         ("Stop dictation, thanks.", ""),
+        ("Stop dictation. Thanks.", ""),
+        ("Meeting at three. Stop dictation. Thanks.", "Meeting at three."),
+        ("Try example.now, stop dictation.", "Try example.now,"),
+        ("Check config.please, stop dictation.", "Check config.please,"),
+        ("Call Alice.Stop dictation.", "Call Alice."),
         ("All done. Hey, stop dictation, thank you.", "All done."),
         ("Okay. Stop dictation.", "Okay."),
         ("Meeting at three. Stop dictation.", "Meeting at three."),
@@ -468,5 +501,116 @@ def test_quoted_dictation_command_does_not_type(
             assert not gateway.dictating
             assert not client.of("dictation")
             route_request.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("换行", "Enter"),
+        ("回车。", "Enter"),
+        ("另起一行！", "Enter"),
+        ("撤销", router.shortcut_key("z")),
+        ("撤销一下", router.shortcut_key("z")),
+        ("全选", router.shortcut_key("a")),
+        ("new line", "Enter"),
+        ("New line.", "Enter"),
+        ("newline!", "Enter"),
+        ("Please new line.", "Enter"),
+        ("undo", router.shortcut_key("z")),
+        ("Undo.", router.shortcut_key("z")),
+        ("Please undo!", router.shortcut_key("z")),
+        ("select all", router.shortcut_key("a")),
+        ("Select all.", router.shortcut_key("a")),
+        ("Please select all.", router.shortcut_key("a")),
+        ("Start a new line of work.", None),
+        ("Please undo the last change.", None),
+        ("Select all items in the list.", None),
+        ("New line?", None),
+        ("Undo?", None),
+        ("Select all?", None),
+    ],
+)
+def test_instant_matches_exact_chinese_and_english_editing_commands(
+    text: str, expected: str | None
+) -> None:
+    assert router.instant(text) == (
+        {"action": "press_key", "key": expected} if expected is not None else None
+    )
+
+
+def test_dictation_mode_runs_english_and_chinese_editing_keys() -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        actions: list[dict] = []
+
+        async def noop(*args, **kwargs) -> None:
+            return None
+
+        async def record_fast(action: dict, route_ms: float) -> None:
+            actions.append(action)
+
+        gateway.commit_transcript = noop  # type: ignore[method-assign]
+        gateway.begin_task = noop  # type: ignore[method-assign]
+        gateway.broadcast = noop  # type: ignore[method-assign]
+        gateway.fast = record_fast  # type: ignore[method-assign]
+
+        done = asyncio.Event()
+        done.set()
+
+        async def say(utterance: str) -> None:
+            gateway.pending = asyncio.current_task()
+            assert await gateway.dictate(utterance, None, done)
+
+        await say("Start dictation.")
+        assert gateway.dictating
+        await say("Hello world")
+        await say("New line.")
+        await say("Undo.")
+        await say("Please select all.")
+        await say("换行")
+        await say("Please undo the last change.")
+        await say("Start a new line of work.")
+        await say("New line?")
+        await say("Stop dictation.")
+        assert not gateway.dictating
+
+        assert actions == [
+            {"action": "type_text", "text": "Hello world"},
+            {"action": "press_key", "key": "Enter"},
+            {"action": "press_key", "key": router.shortcut_key("z")},
+            {"action": "press_key", "key": router.shortcut_key("a")},
+            {"action": "press_key", "key": "Enter"},
+            {"action": "type_text", "text": "Please undo the last change."},
+            {"action": "type_text", "text": "Start a new line of work."},
+            {"action": "type_text", "text": "New line?"},
+        ]
+
+    asyncio.run(run())
+
+
+def test_english_dictation_preserves_opening_words_and_skips_courtesies() -> None:
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Start dictation, thanks.")
+            assert gateway.dictating
+            await ask(gateway, "Try example.now, stop dictation.")
+            assert not gateway.dictating
+            await ask(gateway, "Start dictation, please, don't forget.")
+            assert gateway.dictating
+            await ask(gateway, "Stop dictation. Thanks.")
+            assert not gateway.dictating
+            assert [event["on"] for event in client.of("dictation")] == [
+                True,
+                False,
+                True,
+                False,
+            ]
+            assert (
+                await page.locator("input").input_value()
+                == "Try example.now,please, don't forget."
+            )
 
     asyncio.run(run())

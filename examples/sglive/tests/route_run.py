@@ -27,6 +27,10 @@ DEFAULT_EXECUTOR_MODEL = "Qwen/Qwen3.8-27B"
 DEFAULT_VOCABULARY = "SGLang, SGLive, vLLM"
 
 
+class UnknownPlatformError(ValueError):
+    """A requested platform has no routing case set."""
+
+
 @dataclass(frozen=True)
 class RouteCase:
     log: tuple[str, ...]
@@ -515,16 +519,22 @@ async def run_set(
                     )
                 recording_client.last_reply = None
                 started = time.perf_counter()
-                route = await route_callable(
-                    recording_client,
-                    base_url,
-                    model,
-                    case.text,
-                    list(case.log),
-                    case.screen,
-                    vocabulary,
-                    reasoning,
-                )
+                try:
+                    route = await route_callable(
+                        recording_client,
+                        base_url,
+                        model,
+                        case.text,
+                        list(case.log),
+                        case.screen,
+                        vocabulary,
+                        reasoning,
+                    )
+                except ValueError as error:
+                    if recording_client.last_reply is None or route_fn is not None:
+                        raise
+                    else:
+                        route = {"error": str(error)}
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 latencies_ms.append(elapsed_ms)
                 fallback_look = route.get("action") == "look" and is_fallback_look(
@@ -594,8 +604,8 @@ async def run_all(
     modes = list(selected) if selected else list(CASE_SETS)
     for mode in modes:
         if mode not in CASE_SETS:
-            raise ValueError(
-                f"Unknown case set {mode!r}; choose from {', '.join(CASE_SETS)}"
+            raise UnknownPlatformError(
+                f"Unknown platform {mode!r}; choose from {', '.join(CASE_SETS)}"
             )
     output = [
         f"Model: {resolved_model}",
@@ -633,7 +643,11 @@ async def run_all(
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    ok, lines = asyncio.run(run_all(args or None))
+    try:
+        ok, lines = asyncio.run(run_all(args or None))
+    except UnknownPlatformError as error:
+        print(error, file=sys.stderr)
+        return 2
     for line in lines:
         print(line)
     return 0 if ok else 1
