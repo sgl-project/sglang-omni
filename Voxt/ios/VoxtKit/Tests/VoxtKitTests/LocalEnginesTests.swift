@@ -65,6 +65,37 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
 }
 
 @Suite(.serialized) struct LocalEnginesTests {
+    /// The 1.7B has its own download: once it is compiled, the clean-up chosen with it loads too, not at the next launch.
+    @Test @MainActor func theCleanupFollowsACompiled17B() async throws {
+        let before = LocalEngines.readiness, factory = LocalEngines.factory, dir = scratchDirectory(), asked = Counter()
+        LocalEngines.factory = { s in
+            if s.localRecognition == .qwen3_17B, s.localCleanup { asked.add() }
+            throw LocalEngineError.unavailable("test")
+        }
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, microphoneAllowed: { true })
+        defer { LocalEngines.factory = factory; LocalEngines.readinessChanged = nil; LocalEngines.update { $0 = before }; try? FileManager.default.removeItem(at: dir) }
+        app.settings.speech.engine = .local
+        app.settings.speech.localRecognition = .qwen3_17B
+        app.settings.speech.localCleanup = true
+        try await require { !LocalEngines.loading }
+        let start = asked.value
+        app.aneModelManager.phase = .ready(compileSeconds: 1)
+        try await require { asked.value > start }
+    }
+
+    /// A locked screen suspends the app, and with it the minute the 4B compiles.
+    @Test @MainActor func theScreenStaysOnWhileModelsPrepare() async throws {
+        let before = LocalEngines.readiness, dir = scratchDirectory()
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, microphoneAllowed: { true })
+        defer { LocalEngines.readinessChanged = nil; LocalEngines.update { $0 = before }; try? FileManager.default.removeItem(at: dir) }
+        for state in [LocalReadiness.Model.installing(nil), .loading] {
+            LocalEngines.update { $0.asr = .ready; $0.cleanup = state }
+            try await require { app.keepsScreenAwake }
+            LocalEngines.update { $0.cleanup = .ready }
+            try await require { !app.keepsScreenAwake }
+        }
+    }
+
     func settings(_ engine: SpeechEngineKind, cleanup: Bool = true) -> AppSettings {
         var s = AppSettings()
         s.speech.engine = engine

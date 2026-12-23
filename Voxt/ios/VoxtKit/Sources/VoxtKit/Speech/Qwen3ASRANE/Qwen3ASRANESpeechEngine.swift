@@ -956,7 +956,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         case failed(String)
     }
 
-    @Published public private(set) var phase: Phase = .notDownloaded
+    @Published public internal(set) var phase: Phase = .notDownloaded
     @Published public var mirror: Qwen3ASRANEMirror = .huggingFace
     @Published public private(set) var lastTelemetry: Qwen3ASRANETelemetry?
     @Published public private(set) var isLoadedInMemory: Bool = false
@@ -966,6 +966,8 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
 
     public let engine: Qwen3ASRANESpeechEngine
     public var store: Qwen3ASRANEModelStore { engine.store }
+    /// Set by the app: a dictation runs or another model loads, so a compile nobody tapped for waits.
+    public var busy: () -> Bool = { false }
 
     private var activeTask: Task<Void, Never>?
     private var compileTimerTask: Task<Void, Never>?
@@ -1023,6 +1025,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
                 try await storeRef.downloadAll(mirror: selectedMirror, onProgress: progressHandler)
                 guard !Task.isCancelled else { return }
                 self?.phase = .downloaded
+                self?.compileWhenIdle()
             } catch is CancellationError {
                 self?.refreshStatus()
             } catch {
@@ -1078,10 +1081,25 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         }
     }
 
+    /// Compiles a downloaded model without a tap, so that the first dictation does not wait for it.
+    private func compileWhenIdle() {
+        activeTask?.cancel()
+        activeTask = Task { [weak self] in
+            while self?.busy() == true, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
+            guard !Task.isCancelled, let self, self.phase == .downloaded else { return }
+            self.precompile()
+        }
+    }
+
     /// Warm-loads an already compiled ANE model in the foreground (typically ~0.36 s) so the
-    /// first dictation from the keyboard or main app never stalls cold-loading in the background.
+    /// first dictation from the keyboard or main app never stalls cold-loading in the background. One that an app or
+    /// system update left uncompiled compiles again, and says so.
     public func prewarmIfCompiled() {
-        guard engine.canPrewarmCompiledModel() else { return }
+        guard engine.canPrewarmCompiledModel() else {
+            refreshStatus()
+            if phase == .downloaded { compileWhenIdle() }
+            return
+        }
         prewarmRequestCount += 1
         engine.prewarmInBackground(priority: .userInitiated)
     }

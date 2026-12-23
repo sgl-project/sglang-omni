@@ -626,9 +626,12 @@ extension AppModel {
         objectWillChange.send()
     }
 
+    /// It can be chosen: one that an update left uncompiled compiles once chosen.
     public var isQwenANEReady: Bool {
-        if case .ready = aneModelManager.phase { return true }
-        return false
+        switch aneModelManager.phase {
+        case .ready, .downloaded, .compiling: true
+        default: false
+        }
     }
 
     public func activateLocalSpeech(_ engine: SpeechEngineKind) {
