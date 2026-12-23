@@ -792,6 +792,34 @@ FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
     "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
 )
+# Note (Jiaxin Deng): a list puts a dropped item before or after another by the middle of that one, and the model aims at
+# the middle, so a card dragged onto the first one often stayed second. null where the drop is not onto such a sibling.
+PAST_MIDDLE_JS = (
+    "([x,y,u,v])=>{const from=document.elementFromPoint(x,y),to=document.elementFromPoint(u,v);"
+    "if(!from||!to||/resize/.test(getComputedStyle(from).cursor))return null;"
+    "const rect=e=>e.getBoundingClientRect(),near=(m,n)=>m<n*2&&n<m*2;"
+    "for(let item=from.ownerSVGElement||from;!item.contains(to);item=item.parentElement){"
+    "const a=rect(item),like=[...item.parentElement.children].filter(e=>{const b=rect(e);"
+    "return e.localName===item.localName&&near(a.width,b.width)&&near(a.height,b.height)});"
+    "const other=like.find(e=>e!==item&&e.contains(to));"
+    "if(other){if(/absolute|fixed/.test(getComputedStyle(other).position))return null;"
+    # Note (Jiaxin Deng): where a grid wraps or a page reads from right to left, the later item can be the one to the left.
+    "const [p,q]=like.map(rect),across=Math.abs(q.left-p.left)>Math.abs(q.top-p.top),at=across?'left':'top';"
+    "const onward=(like.indexOf(other)>like.indexOf(item))===(q[at]>p[at]);"
+    # Note (Jiaxin Deng): only a tenth of the item, as a folder takes a file in its middle part and some lists go by where
+    # the dragged item is. An aim that is further from the middle is meant for the edge.
+    "const size=rect(other)[across?'width':'height'],middle=rect(other)[at]+size/2;"
+    "if(Math.abs((across?u:v)-middle)>size/10)return null;"
+    "const past=middle+(onward?size:-size)/10;return across?[past,v]:[u,past]}"
+    # Note (Jiaxin Deng): what holds the item, such as a column of a board, is not what is dragged.
+    "if(item.matches('[draggable=true],[aria-roledescription],[data-rbd-draggable-id],[data-rfd-draggable-id],"
+    "li,tr,[role=row],[role=listitem]'))return null}return null}"
+)
+# Note (Jiaxin Deng): a drag over text selects it up to the pointer, so it ends where the model aimed.
+SELECTED_JS = (
+    "([x,y])=>{const s=getSelection();"
+    "return s.type==='Range'&&document.elementFromPoint(x,y).contains(s.focusNode)}"
+)
 # Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
 # 0/5 in text mode); "screen did not change" alone did not tell it why.
 FIELD_NOTE = (
@@ -1901,6 +1929,13 @@ class Executor:
         except asyncio.TimeoutError:
             raise PlaywrightError("The page did not answer") from None
 
+    async def read_drag(self, script: str, *points: float) -> list[float] | bool | None:
+        """What a script reads at points of a drag; None while the page cannot be read."""
+        try:
+            return await self.answered(self.page.evaluate(script, list(points)))
+        except PlaywrightError:
+            return None
+
     async def held(self, script: str) -> JSHandle | None:
         """What a script reads from the page, kept in the page until release; None while the page cannot be read."""
         try:
@@ -2077,6 +2112,9 @@ class Executor:
             if DESKTOP:
                 await self.page.mouse.drag(start_x, start_y, end_x, end_y)
             else:
+                past_middle = await self.read_drag(
+                    PAST_MIDDLE_JS, start_x, start_y, end_x, end_y
+                )
                 step_x = 4 if end_x >= start_x else -4
                 step_y = 4 if end_y >= start_y else -4
                 await self.page.mouse.move(start_x, start_y)
@@ -2086,6 +2124,12 @@ class Executor:
                         start_x + step_x, start_y + step_y, steps=2
                     )
                     await self.page.mouse.move(end_x, end_y, steps=16)
+                    if past_middle and not await self.read_drag(
+                        SELECTED_JS, end_x, end_y
+                    ):
+                        await self.page.mouse.move(*past_middle)
+                    else:
+                        pass
                 except asyncio.CancelledError:
                     # Sent but not waited for, as a page busy in a script must not hold up the stop.
                     asyncio.gather(self.page.mouse.up(), return_exceptions=True)
