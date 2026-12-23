@@ -36,7 +36,7 @@ class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
         async def send(text: str) -> None:
             self.assertFalse(writing.locked())
             async with writing:
-                if slow:
+                if slow and json.loads(text)["type"] != "ready":
                     self.blocked.set()
                     await self.release.wait()
                 else:
@@ -54,6 +54,7 @@ class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
 
         self.addAsyncCleanup(disconnect)
         await asyncio.wait_for(listening.wait(), 2)
+        self.assertEqual(socket.sent.get_nowait()["type"], "ready")
         return socket
 
     async def stall(self) -> None:

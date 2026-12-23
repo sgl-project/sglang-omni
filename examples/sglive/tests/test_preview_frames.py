@@ -49,7 +49,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
 
         async def send(text: str) -> None:
             kind = json.loads(text)["type"]
-            if kind == "frame" and not received:
+            if kind == "frame" and received == ["ready"]:
                 await asyncio.Event().wait()
             received.append(kind)
 
@@ -58,7 +58,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             await self.tick()
             await self.gateway.broadcast({"type": "stopped"})
             await asyncio.sleep(0)
-            self.assertEqual(received, ["stopped"])
+            self.assertEqual(received, ["ready", "stopped"])
             self.assertEqual(
                 [
                     json.loads(c.args[0])["type"]
@@ -69,7 +69,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             yield {"type": "hello", "frames": True}
             self.assertEqual(self.gateway.client_process_id, 12)
             await self.tick()
-            self.assertEqual(received, ["stopped", "frame"])
+            self.assertEqual(received, ["ready", "stopped", "frame"])
             yield {"type": "hello", "frames": False}
 
         self.socket.send_text.side_effect = send
@@ -78,6 +78,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_the_executor_and_front_need_a_screenshot(self) -> None:
         async def messages():
+            self.socket.send_text.reset_mock()
             yield {"type": "hello", "frames": False}
             with patch.object(self.gateway.tabs, "follow") as follow:
                 await self.tick()
@@ -99,6 +100,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_boolean_preferences_change_the_subscription(self) -> None:
         async def messages():
+            self.socket.send_text.reset_mock()
             yield {"type": "hello", "frames": 0}
             await self.tick()
             self.socket.send_text.assert_awaited_once()
