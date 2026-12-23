@@ -13,13 +13,13 @@ import (
 // PolishCase is one dictation cleanup / structuring / translation benchmark case
 // shared across desktop and iOS evaluation loops.
 type PolishCase struct {
-	ID            string   `json:"id"`
-	Set           string   `json:"set"`
-	Task          string   `json:"task"` // "transcribe" or "translate"
-	Lang          string   `json:"lang"`
-	TargetLang    string   `json:"targetLang,omitempty"`
-	Structure     bool     `json:"structure"`
-	Input         string   `json:"input,omitempty"`
+	ID         string `json:"id"`
+	Set        string `json:"set"`
+	Task       string `json:"task"` // "transcribe" or "translate"
+	Lang       string `json:"lang"`
+	TargetLang string `json:"targetLang,omitempty"`
+	Structure  bool   `json:"structure"`
+	Input      string `json:"input,omitempty"`
 	// Turns simulates real-time ASR turn boundaries (VAD pauses or soft-commits)
 	// for evaluating streaming / incremental cleanup against full-context cleanup.
 	Turns         []string `json:"turns,omitempty"`

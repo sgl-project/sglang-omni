@@ -121,7 +121,9 @@ func isMiniMaxTarget(baseURL, model string) bool {
 }
 
 // IsMiniMaxEndpoint reports whether raw targets MiniMax's /speech_to_text endpoint.
-func IsMiniMaxEndpoint(raw string) bool { return strings.HasSuffix(urlPathLower(raw), "/speech_to_text") }
+func IsMiniMaxEndpoint(raw string) bool {
+	return strings.HasSuffix(urlPathLower(raw), "/speech_to_text")
+}
 
 // IsChatCompletionsEndpoint reports whether raw targets a /chat/completions audio endpoint.
 func IsChatCompletionsEndpoint(raw string) bool {
@@ -154,9 +156,9 @@ func IsMOSSHostedTarget(endpoint, model string) bool {
 }
 
 const (
-	mossMaxKeyterms           = 20
-	mossMaxKeytermLen         = 30
-	selfHostedMaxKeyterms     = 200
+	mossMaxKeyterms       = 20
+	mossMaxKeytermLen     = 30
+	selfHostedMaxKeyterms = 200
 )
 
 // KeytermsJSON formats dictionary hints into a bounded JSON array string
@@ -480,7 +482,9 @@ func (c *Client) postWithMode(ctx context.Context, body []byte, ctype string, re
 func parseChatCompletions(raw []byte) (asr.Result, error) {
 	var v struct {
 		Choices []struct {
-			Message struct{ Content json.RawMessage `json:"content"` } `json:"message"`
+			Message struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
 		} `json:"choices"`
 		Error json.RawMessage `json:"error"`
 	}
@@ -496,7 +500,9 @@ func parseChatCompletions(raw []byte) (asr.Result, error) {
 	if json.Unmarshal(content, &text) == nil {
 		return asr.Result{Text: strings.TrimSpace(text)}, nil
 	}
-	var parts []struct{ Text string `json:"text"` }
+	var parts []struct {
+		Text string `json:"text"`
+	}
 	if json.Unmarshal(content, &parts) == nil {
 		var b strings.Builder
 		for _, p := range parts {
