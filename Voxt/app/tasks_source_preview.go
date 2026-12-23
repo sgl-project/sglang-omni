@@ -108,6 +108,9 @@ func singleTaskSource(text string) *taskResult {
 	title, summary, raw := "", "", text
 	if m := taskMarkdownURL.FindStringSubmatch(text); m != nil {
 		title, raw = m[1], m[2]
+		if taskAddressLabel.MatchString(strings.TrimSpace(title)) {
+			title = raw
+		}
 	} else if before, after, ok := strings.Cut(text, "\n"); ok {
 		title, raw = before, strings.TrimSpace(after)
 		if line, rest, ok := strings.Cut(raw, "\n"); ok {

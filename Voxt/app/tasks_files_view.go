@@ -124,7 +124,7 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 				if target != nil && *pending == target && task.launching != target {
 					ui.Text(c, i18n.T("Run %s with your account’s permissions?", target.display)).FontSize(13)
 					ui.Text(c, i18n.T("The task changed this script. It can access files outside the task folder. Stops after 5 minutes.")).FontSize(12)
-					ui.Text(c, target.preview).FontSize(12)
+					ui.Text(c, target.script).FontSize(12)
 					buttons := ui.Row(c.Key(path)).Gap(8)
 					if *reveal {
 						buttons.ScrollIntoView()

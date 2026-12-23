@@ -20,9 +20,9 @@ import (
 // Keep identity only for this session. Saved task text and old paths are
 // never sufficient to make a file runnable.
 type taskExecutable struct {
-	full, display   string
-	info            os.FileInfo
-	script, preview string
+	full, display string
+	info          os.FileInfo
+	script        string
 }
 
 func taskExecutables(root string, files []foldersnap.Change) map[string]*taskExecutable {
@@ -35,17 +35,10 @@ func taskExecutables(root string, files []foldersnap.Change) map[string]*taskExe
 		full := filepath.Join(root, filepath.FromSlash(path))
 		if info := executableInfo(full); info != nil {
 			script := readTaskScript(full)
-			preview := script
-			if lines := strings.SplitN(script, "\n", 7); len(lines) > 6 {
-				preview = strings.Join(lines[:6], "\n") + "…"
-			}
-			if chars := []rune(preview); len(chars) > 400 {
-				preview = string(chars[:400]) + "…"
-			}
 			if runs == nil {
 				runs = make(map[string]*taskExecutable)
 			}
-			runs[path] = &taskExecutable{full, strconv.Quote(full), info, script, preview}
+			runs[path] = &taskExecutable{full, strconv.Quote(full), info, script}
 		}
 	}
 	return runs
@@ -68,13 +61,20 @@ func readTaskScript(full string) string {
 		return ""
 	}
 	defer f.Close()
-	const limit = 256 << 10
+	const limit = 400 * utf8.UTFMax
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || len(data) > limit || !utf8.Valid(data) || strings.ContainsRune(string(data), 0) || !strings.HasPrefix(string(data), "#!") {
+	script := string(data)
+	if err != nil || len(data) > limit || !utf8.Valid(data) || !strings.HasPrefix(script, "#!") {
 		return ""
 	}
-	return string(data)
+	// Offer Run only when the complete script fits the confirmation unchanged.
+	if utf8.RuneCount(data) > 400 || strings.Count(strings.TrimSuffix(script, "\n"), "\n") >= 6 || plainText(script) != script {
+		return ""
+	}
+	return script
 }
+
+var taskProgramTimeout = 5 * time.Minute
 
 func (a *app) stopTaskFile(id string) {
 	if item := a.task(id); item != nil && item.cancelLaunch != nil {
@@ -115,7 +115,7 @@ func (a *app) runTaskFile(id, path string, target *taskExecutable) {
 	if item.launching != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), taskProgramTimeout)
 	done := make(chan struct{})
 	item.launching, item.cancelLaunch, item.launchDone = target, cancel, done
 	a.async(func() {

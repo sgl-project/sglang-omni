@@ -7,7 +7,10 @@ import (
 	"unicode/utf8"
 )
 
-type taskInlineReply struct{ parts []taskInlinePart }
+type taskInlineReply struct {
+	parts []taskInlinePart
+	plain string
+}
 
 type taskInlinePart struct {
 	text, url string
@@ -16,6 +19,9 @@ type taskInlinePart struct {
 // Match labelled web links before bare addresses. Never reinterpret an image,
 // escaped link, code sample or an unsafe destination as a clickable substring.
 var taskInlinePattern = regexp.MustCompile(`!?\[([^\]\n]+)\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)|` + taskSummaryAddress.String())
+
+// Address-like labels must show the exact destination, including the path.
+var taskAddressLabel = regexp.MustCompile(`://|//|[\pL\pN_-][.。．｡]\pL|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|(?i:^localhost(?:[:/]|$))`)
 var taskBullet = regexp.MustCompile(`(?m)^([ \t]*)[-*] `)
 
 // A fragment after a link starts mid-line. Only replace list markers at
@@ -56,6 +62,7 @@ func taskInlineParts(text string, result *taskResult) *taskInlineReply {
 		}
 	}
 	var parts []taskInlinePart
+	var plain strings.Builder
 	last := 0
 	for _, m := range taskInlinePattern.FindAllStringSubmatchIndex(text, -1) {
 		start, end := m[0], m[1]
@@ -72,6 +79,9 @@ func taskInlineParts(text string, result *taskResult) *taskInlineReply {
 			label, raw = text[m[2]:m[3]], text[m[4]:m[5]]
 			if strings.TrimSpace(label) == "" || strings.ContainsAny(label, "[`") || strings.IndexFunc(label, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
 				continue
+			}
+			if taskAddressLabel.MatchString(strings.TrimSpace(label)) {
+				label = raw
 			}
 		} else {
 			if r, _ := utf8.DecodeLastRuneInString(before); start > 0 && !unicode.IsSpace(r) && !strings.ContainsRune("：:", r) {
@@ -90,6 +100,12 @@ func taskInlineParts(text string, result *taskResult) *taskInlineReply {
 		if last < start {
 			parts = append(parts, taskInlineText(text[last:start], last))
 		}
+		plain.WriteString(text[last:start])
+		if label == raw {
+			plain.WriteString(raw)
+		} else {
+			plain.WriteString(label + " (" + raw + ")")
+		}
 		parts = append(parts, taskInlinePart{text: label, url: raw})
 		last = end
 	}
@@ -99,5 +115,6 @@ func taskInlineParts(text string, result *taskResult) *taskInlineReply {
 	if last < len(text) {
 		parts = append(parts, taskInlineText(text[last:], last))
 	}
-	return &taskInlineReply{parts}
+	plain.WriteString(text[last:])
+	return &taskInlineReply{parts, plain.String()}
 }
