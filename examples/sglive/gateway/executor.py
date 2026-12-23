@@ -1168,6 +1168,8 @@ class Executor:
     # The tab and URL of each page, or the window and its title on the desktop, that has a note or that the model was told
     # it is leaving without one.
     noted: set[tuple[Page | int, str]] = field(default_factory=set)
+    # The titles of the desktop windows that were left without a note, by the same key; a later note removes its window.
+    unnoted: dict[tuple[int, str], str] = field(default_factory=dict)
     # The last screenshot was possible only after the page's loading was stopped.
     load_stopped: bool = False
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
@@ -1547,6 +1549,15 @@ class Executor:
             for number, entry in enumerate(self.table, 1)
         )
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
+        if self.unnoted:
+            # Not in the history: a title that keeps changing, such as an unread count, would fill it.
+            titles = ", ".join(
+                f"[{title}]" for title in list(self.unnoted.values())[-3:]
+            )
+            notes += (
+                f"NOT NOTED: you left {titles} without a note. If the request needs facts from there, go back and note them "
+                "in the same reply as the action that leaves it again\n"
+            )
         return (
             f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Previous actions:\n"
@@ -2178,7 +2189,13 @@ class Executor:
             and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
         ):
             note += FIELD_NOTE
-        elif note and DESKTOP and NOTES:
+        elif (
+            note
+            and DESKTOP
+            and NOTES
+            and self.metrics
+            and self.metrics[-1].action["action"] == "click"
+        ):
             note += OPEN_NOTE
         if history and repetitions >= REPEATED_BATCHES:
             count = sequence_feedback(previous, sample, last_batch, repetitions)
@@ -2526,11 +2543,7 @@ class Executor:
                     ):
                         # A click or a shortcut that switches windows is only seen afterwards, too late to hold it.
                         self.noted.add(left_page)
-                        history.append(
-                            f"left [{left_label}]   NOT NOTED: if the request needs facts from it, go back and note them "
-                            "in the same reply as the action that leaves it again"
-                        )
-                        communication_history_count += 1
+                        self.unnoted[left_page] = left_label
                 started = time.perf_counter()
                 prefilled = (
                     await self.prefill.claim(
@@ -2686,6 +2699,7 @@ class Executor:
                             break
                         if action["action"] == "note":
                             self.noted.add(noted_page)
+                            self.unnoted.pop(noted_page, None)
                             if (label, action["text"]) not in self.notes:
                                 self.notes.append((label, action["text"]))
                             # Counted like a progress line, so the feedback on screen actions passes over it.

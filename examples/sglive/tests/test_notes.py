@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -161,20 +162,34 @@ def test_desktop_open_without_a_note_is_held_once_after_the_first_step():
     assert desktop.log == ["key", "open_app"]
 
 
-def test_desktop_click_that_left_a_window_without_a_note_is_reported_once():
+def test_desktop_window_left_by_a_click_is_reported_until_it_has_a_note():
     leave = "click 500 950 Dock\n"
-    _, prompts = run_desktop([leave, leave, leave, "done ok\n"])
-    assert "left [Rules]   NOT NOTED" in prompts[1]
-    assert prompts[3].count("left [Rules]") == 1
+    _, prompts = run_desktop(
+        [leave, leave, "note the owner is Hugo\n" + leave, "done ok\n"]
+    )
+    assert "NOT NOTED: you left [Rules] without" in prompts[1]
+    assert "NOT NOTED: you left [Rules], [Form] without" in prompts[2]
+    assert "NOT NOTED: you left [Form] without" in prompts[3]
 
 
-def test_desktop_action_without_effect_suggests_open():
-    _, prompts = run_desktop(["key Escape\n", "done ok\n"])
-    assert "key Escape   NO EFFECT" in prompts[1] and "write open NAME" in prompts[1]
+def test_desktop_changing_title_does_not_fill_the_history():
+    titles = (f"Inbox ({count} unread)" for count in itertools.count())
+    with patch.object(Windows, "title", AsyncMock(side_effect=titles)):
+        _, prompts = run_desktop(["key Escape\n"] * 2 + ["key Tab\n"] * 2 + ["done\n"])
+    assert prompts[-1].count("NOT NOTED") == 1
+    assert "NOT NOTED" not in prompts[-1].split("Previous actions:")[1]
+
+
+def test_desktop_only_a_click_without_effect_suggests_open():
+    with patch.object(Windows, "act", AsyncMock()):
+        _, prompts = run_desktop(["key Escape\n", "click 500 950 Dock\n", "done ok\n"])
+    assert (
+        "key Escape   NO EFFECT" in prompts[1] and "write open NAME" not in prompts[1]
+    )
+    assert "Dock   NO EFFECT" in prompts[2] and "write open NAME" in prompts[2]
 
 
 def test_desktop_windows_with_one_title_are_reported_separately():
-    leave = "click 500 950 Dock\n"
     with patch.object(Windows, "title", AsyncMock(return_value="Portal")):
-        _, prompts = run_desktop([leave, leave, leave, "done ok\n"])
-    assert prompts[3].count("left [Portal]   NOT NOTED") == 2
+        _, prompts = run_desktop(["click 500 950 Dock\n"] * 2 + ["done ok\n"])
+    assert "you left [Portal], [Portal] without" in prompts[2]
