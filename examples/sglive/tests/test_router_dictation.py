@@ -48,6 +48,7 @@ def dictation(text: str, skip: str) -> dict:
         ("帮忙记一下，下午开会", "帮忙记一下", "下午开会"),
         ("Please type in eggs and flour.", "Please type in", "eggs and flour."),
         ("Please type information here.", "Please type in", "information here."),
+        ("type5个苹果", "type", "5个苹果"),
         ("Write download instructions.", "write down", "download instructions."),
         ("帮我记个事，明天交房租", "帮我记个事", "明天交房租"),
     ],

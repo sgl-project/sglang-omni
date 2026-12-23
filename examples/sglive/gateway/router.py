@@ -159,7 +159,7 @@ ENGLISH_TYPE_THEN_ACT = re.compile(
     r"(?:\s+for\s+me)?[.!\s]*$",
     re.IGNORECASE | re.ASCII | re.DOTALL,
 )
-ASCII_WORD_CHARS = string.ascii_letters + string.digits + "_"
+ASCII_WORD_CHARS = string.ascii_letters + "_"
 # Words that make a dictation's leading skip an instruction rather than part of the text
 INSTRUCTION_WORDS = re.compile(
     r"打字|输入|写|记(?!得|录显示)|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
