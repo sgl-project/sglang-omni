@@ -2431,8 +2431,7 @@ def test_long_json_fits_the_model_request_before_writing_document(
         )
 
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
-    monkeypatch.setattr(executor_browser, "PREFILL", False)
-    monkeypatch.setattr(model, "DRAFT", False)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
     async def run() -> None:
         async with async_playwright() as playwright:

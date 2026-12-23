@@ -459,7 +459,7 @@ def test_planning_again_does_not_warm_frames_for_the_failed_run() -> None:
     async def check(session: Session) -> None:
         with (
             patched("executor", "FramePrefill", Prefill),
-            patch.object(executor_browser, "PREFILL", True),
+            patch.object(executor_browser, "DRAFT_STEPS", True),
             patch.object(executor_browser, "SETTLE_S", 0.3),
         ):
             await session.say_final("fill the name with Ada")
@@ -865,9 +865,13 @@ def test_first_step_after_a_draft_click_waits_for_the_page() -> None:
             )
             return await screenshot(self)
 
-        with patch.object(executor_browser, "SETTLE_S", 0.4):
-            with patch.object(Executor, "screenshot", timed):
-                await session.say_final("fill the name")
+        # An early frame of --draft-steps comes before the page has settled.
+        with (
+            patch.object(executor_browser, "DRAFT_STEPS", False),
+            patch.object(executor_browser, "SETTLE_S", 0.4),
+            patch.object(Executor, "screenshot", timed),
+        ):
+            await session.say_final("fill the name")
         # NaN before the click: only the screenshots taken after it are timed.
         after = [ms for ms in state["steps"] if ms is not None and ms == ms]
         assert after and after[0] >= 380

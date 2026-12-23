@@ -19,7 +19,6 @@ from gateway.executor.actions import (
 from gateway.executor.click_review import ClickReview
 from gateway.executor.options import DESKTOP, NOTES, STYLE, dump
 from gateway.executor.page_scripts import OFFERS_JS
-from gateway.executor.prefill import DRAFT
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
     DRAW_LINE_HELP,
@@ -557,7 +556,7 @@ class ModelCalls:
                         raise
                     await asyncio.sleep(0.5)
         body = self.request(line_body(self.model, image, text, system, max_tokens))
-        if DRAFT and self.prefill:
+        if self.prefill:
             draft = self.prefill.take(body)
             self.used_draft = bool(draft)
             for raw in draft:
