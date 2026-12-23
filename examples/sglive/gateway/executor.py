@@ -108,6 +108,7 @@ plan the whole turn in one reply. Play cards by number, highest number first, so
 are: key N, then click its target (an enemy, or your own character for a skill or power). After the last card you
 can afford, key e ends the turn; then wait."""
 IGNORED = "ignored"
+NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
 
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
@@ -1317,6 +1318,7 @@ class Executor:
         outcome: str,
         shot: bytes,
         review: ClickReview | None = None,
+        note: str = "",
     ):
         image = data_url(shot)
         if STYLE == "tools":
@@ -1325,7 +1327,7 @@ class Executor:
             ):
                 yield action, call
             return
-        text = await self.step_text(task, history)
+        text = await self.step_text(task, history) + note
         pending, yielded, done = "", 0, None
         # A type or append line and the lines of its text after it, until the next command.
         held: list[str] = []
@@ -1401,6 +1403,28 @@ class Executor:
             ).strip()
         elif is_command(pending) and yielded < MAX_LINES:
             yield self.read_action(pending), pending.strip()
+
+    async def ask_for_action(
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        history: list[str],
+        outcome: str,
+        shot: bytes,
+        review: ClickReview | None = None,
+    ):
+        """ask_model, asked once more when the reply has no action."""
+        # Note (Jiaxin Deng): at temperature 0 the same request likely gets the same empty reply, so the second one
+        # adds a note. It is not in the history, so later steps never see it.
+        for note in ("", NO_ACTION_NOTE):
+            answered = False
+            reply = self.ask_model(client, task, history, outcome, shot, review, note)
+            async with aclosing(reply) as stream:
+                async for action, call in stream:
+                    answered = True
+                    yield action, call
+            if answered or self.stopped.is_set():
+                return
 
     async def step_text(self, task: str, history: list[str]) -> str:
         controls = "".join(
@@ -2341,12 +2365,12 @@ class Executor:
                 batch: list[tuple[int, int]] = []
                 self.usage = {}
                 if review is not None and review.proposal:
-                    response = self.ask_model(
+                    response = self.ask_for_action(
                         client, task, history, outcome, shot, review=review
                     )
                     review = None
                 else:
-                    response = self.ask_model(client, task, history, outcome, shot)
+                    response = self.ask_for_action(client, task, history, outcome, shot)
                     if review is not None:
 
                         async def resolve(click: dict) -> None:
@@ -2836,6 +2860,8 @@ class Executor:
                             + "\n"
                         )
                 if not calls:
+                    if self.stopped.is_set():
+                        return None
                     # Note (Jiaxin Deng): a reply with no command line used to loop silently until the step cap.
                     await self.emit(
                         {
