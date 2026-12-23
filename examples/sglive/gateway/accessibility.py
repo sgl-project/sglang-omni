@@ -162,7 +162,21 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                         rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                     )
                 )
-        return found + outside[: MAX_CONTROLS - len(found)]
+        outside = outside[: MAX_CONTROLS - len(found)]
+        # The prompt shows only #N, role and name; controls that share a name keep the screen's top-to-bottom order.
+        # The page and the browser are ordered apart, so a page's Back stays before the toolbar's.
+        for group in (found, outside):
+            slots: dict[str, list[int]] = {}
+            for index, control in enumerate(group):
+                slots.setdefault(control["name"], []).append(index)
+            for indices in slots.values():
+                ordered = sorted(
+                    (group[i] for i in indices),
+                    key=lambda c: (c["rect"][1], c["rect"][0]),
+                )
+                for i, control in zip(indices, ordered):
+                    group[i] = control
+        return found + outside
 
 
 def hit(x: float, y: float) -> AXUIElementRef | None:
