@@ -119,7 +119,8 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         async def deltas(agent: Executor, client: object, image: str, text: str):
             test.calls.append((agent, client, test.route_returned))
             test.model_called.set()
-            yield test.reply if len(test.calls) == 1 else "done ok"
+            asked_again = text.endswith(executor.NO_ACTION_NOTE)
+            yield test.reply if len(test.calls) == 1 or asked_again else "done ok"
 
         return deltas
 

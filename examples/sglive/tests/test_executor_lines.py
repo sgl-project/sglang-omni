@@ -35,12 +35,15 @@ def run_script(
     *,
     requested_clicks: int | None = None,
     group_width: int = 1,
+    on_request=None,
 ) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
 
     async def deltas(self, client, image: str, text: str):
         texts.append(text)
+        if on_request:
+            on_request(self, len(texts))
         await asyncio.sleep(reply_s)
         yield replies[len(texts) - 1] if len(texts) <= len(replies) else "done"
 
@@ -92,6 +95,106 @@ def test_done_answer_keeps_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
         assert answer == "first line\nsecond line"
 
     run_script(monkeypatch, ["done first line\nsecond line\n"], check)
+
+
+NO_ACTION = "I will press the key now."
+
+
+@pytest.mark.parametrize("empty", ["", NO_ACTION])
+def test_reply_without_an_action_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch, empty: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+        assert len(texts) == 3
+        assert texts[1] == texts[0] + executor.NO_ACTION_NOTE
+        assert executor.NO_ACTION_NOTE not in texts[2]
+
+    events: list[dict] = []
+    run_script(monkeypatch, [empty, "key a\n", "done finished"], check, events=events)
+    assert [e["status"] for e in events if e["type"] == "done"] == ["completed"]
+
+
+def test_second_reply_in_a_row_without_an_action_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer is None
+        assert len(texts) == 2
+
+    events: list[dict] = []
+    run_script(monkeypatch, [NO_ACTION, NO_ACTION, "key a\n"], check, events=events)
+    assert [e for e in events if e["type"] in ("action", "done")] == [
+        {
+            "type": "done",
+            "status": "failed",
+            "answer": "The model wrote no command for this request.",
+        }
+    ]
+
+
+def test_an_action_resets_the_count_and_asking_again_costs_no_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "MAX_STEPS", 3)
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+        assert len(texts) == 5
+        assert [metric.action["key"] for metric in runner.metrics] == ["a", "b"]
+
+    replies = [NO_ACTION, "key a\n", NO_ACTION, "key b\n", "done finished"]
+    run_script(monkeypatch, replies, check)
+
+
+def test_ignore_when_asked_again_is_still_ignored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == executor.IGNORED
+
+    run_script(monkeypatch, [NO_ACTION, "ignore"], check)
+
+
+@pytest.mark.parametrize("request_number", [1, 2])
+@pytest.mark.parametrize("second", [NO_ACTION, "key a\n"])
+def test_stop_while_asking_again(
+    monkeypatch: pytest.MonkeyPatch, request_number: int, second: str
+) -> None:
+    def stop(runner: Executor, number: int) -> None:
+        if number == request_number:
+            runner.stopped.set()
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer is None
+        assert len(texts) == request_number
+        assert not runner.metrics
+
+    events: list[dict] = []
+    replies = [NO_ACTION, second, "done"]
+    run_script(monkeypatch, replies, check, events=events, on_request=stop)
+    assert not [e for e in events if e["type"] == "done"]
+
+
+def test_hold_while_asking_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[dict] = []
+
+    def hold(runner: Executor, number: int) -> None:
+        def release() -> None:
+            events.append({"type": "released"})
+            runner.may_act.set()
+
+        if number == 2:
+            runner.may_act.clear()
+            asyncio.get_running_loop().call_later(0.3, release)
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+
+    replies = [NO_ACTION, "key a\n", "done finished"]
+    run_script(monkeypatch, replies, check, events=events, on_request=hold)
+    order = [e["type"] for e in events if e["type"] in ("released", "action")]
+    assert order == ["released", "action"]
 
 
 def test_select_off_a_dropdown_is_a_failed_step(
