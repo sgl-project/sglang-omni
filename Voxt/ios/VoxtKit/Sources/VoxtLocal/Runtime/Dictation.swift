@@ -2,6 +2,8 @@ import Foundation
 
 /// The release rules for a clean-up answer: what of it may go into the user's text.
 enum Dictation {
+    /// Speech with nothing to keep ("嗯。", "Oh."): its empty answer is a clean-up, not a failure.
+    static let onlyFiller = try! NSRegularExpression(pattern: #"^(?:[嗯呃啊哦噢欸诶唔]|\b(?:um+|uh+|er+|ah+|oh+|hm+)\b|[^\p{L}\p{N}])+$"#, options: [.caseInsensitive])
     /// The model's answer as Voxt inserts it (compose.CleanOutput): the content of the <output> tags the prompt asks for;
     /// if the transcript itself has the tags, only one outermost pair wrapping the whole answer goes. Returns nil and the
     /// reason when the answer has no closing tag, nothing left, lost a digit string the speaker read out (DigitRuns) or
@@ -26,7 +28,7 @@ enum Dictation {
         // Markdown line breaks ("  " before a newline) from the 4B would be typed into the field as spaces.
         s = s.split(separator: "\n", omittingEmptySubsequences: false)
             .map { line in String(line.reversed().drop { $0 == " " || $0 == "\t" }.reversed()) }.joined(separator: "\n")
-        if s.isEmpty { return (nil, "empty answer") }
+        if s.isEmpty { return (nil, Meaning.has(onlyFiller, input) ? "empty answer: filler" : "empty answer") }
         s = Meaning.restoringQuestionMark(input: input, answer: s)
         let lost = DigitRuns.changed(input: input, answer: s)
         if !lost.isEmpty { return (nil, "digits changed: \(lost.joined(separator: ","))") }
@@ -108,7 +110,7 @@ enum Meaning {
         return n(firstPerson, input) - n(firstPerson, answer) >= 2 && n(secondPerson, answer) - n(secondPerson, input) >= 2
     }
     static let filler = try! NSRegularExpression(pattern: #"(那个)?怎么说(呢)?[？?]|是吧[？?]|对吧[？?]|\bhow (should|do) I (put|say) (it|this)\?|\byou know\?|\bright\?|\bhuh\?|\byeah\?|\bwhat'?s it called\?"#, options: [.caseInsensitive])
-    static let corrected = try! NSRegularExpression(pattern: #"^[?？]\s*[,，。.]?\s*(哦|oh|嗯|呃|啊)?[,，]?\s*(不对|不是|错了|等等|说错|我是说|no\b|wait\b|not\b|sorry\b|actually\b|I mean\b|oh no\b)"#, options: [.caseInsensitive])
+    static let corrected = try! NSRegularExpression(pattern: #"^[?？]\s*[,，。.]?\s*(哦|oh|嗯|呃|啊)?[,，]?\s*(不对|不是|不[，,]|错了|等等|说错|我是说|no\b|wait\b|not\b|sorry\b|actually\b|I mean\b|oh no\b)"#, options: [.caseInsensitive])
     static let unsure = try! NSRegularExpression(pattern: #"\bnot (totally |really |quite |entirely |a hundred percent |100% )?sure\b|\bunsure\b|不确定|不太确定|拿不准|说不准|不敢肯定"#, options: [.caseInsensitive])
 
     /// The questions in s that count (each `?` or `？`).

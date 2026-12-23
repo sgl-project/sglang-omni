@@ -101,6 +101,7 @@ public final class TakeLog: @unchecked Sendable {
             if let outcome {
                 f["kept"] = outcome.source
                 f["skip"] = outcome.skip?.logKey
+                f["skipWhy"] = outcome.why
                 f["cleanupState"] = outcome.cleanup
             }
             if state == .done, speech.uses17B, let run = Qwen3ASRANESpeechEngine.shared.latestRunSummary() {

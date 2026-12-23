@@ -452,6 +452,7 @@ public struct LocalCleanupModel: LocalLanguageModel {
         let all = [
             "hedge dropped": ("注意：要保留“可能”“大概”这类说法。", "Note: keep words such as \"might\" and \"maybe\"."),
             "uncertainty dropped": ("注意：要保留“不太确定”这类说法。", "Note: keep phrases such as \"I'm not totally sure, but\"."),
+            "exclusion dropped": ("注意：说话人排除的选项（“不是 X”）也要写出来，不能省。", "Note: keep what the speaker rules out (\"not X\")."),
             "question dropped": ("注意：问句要保持问句，保留问号。", "Note: keep questions as questions."),
             "digits changed": ("注意：数字照原话写，一个都不要漏。", "Note: write the numbers exactly as spoken."),
         ]
