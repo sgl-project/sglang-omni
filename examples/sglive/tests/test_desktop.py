@@ -2119,6 +2119,8 @@ def test_a_hit_on_the_container_of_a_control_is_not_a_cover(
     [
         ({}, True),  # what Chrome lays over its tab strip
         ({"AXParent": "page"}, False),  # the backdrop of a dialog in a web page
+        ({"AXParent": "sheet"}, False),
+        ({"AXParent": "other window"}, False),
         ({"AXChildren": ["item"]}, False),
         ({"actions": ["AXPress"]}, False),
         ({"label": "Tips"}, False),
@@ -2132,7 +2134,9 @@ def test_an_empty_layer_of_the_browser_window_does_not_cover_a_tab(
         "tab": {"AXParent": "strip", "AXRole": "AXRadioButton", "label": "Answer"},
         "strip": {"AXParent": "window", "AXRole": "AXTabGroup"},
         "page": {"AXParent": "window", "AXRole": "AXWebArea"},
+        "sheet": {"AXParent": "window", "AXRole": "AXSheet"},
         "window": {"AXRole": "AXWindow"},
+        "other window": {"AXRole": "AXWindow"},
         "layer": {"AXParent": "window", "AXRole": "AXGroup", "actions": [], **layer},
     }
     tree["tab"].update(AXEnabled=True, actions=["AXPress"])

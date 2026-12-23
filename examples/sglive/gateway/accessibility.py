@@ -259,9 +259,10 @@ def contains(ancestor: AXUIElementRef, element: AXUIElementRef) -> bool:
     return False
 
 
-def is_empty_layer(element: AXUIElementRef) -> bool:
+def is_empty_layer(element: AXUIElementRef, control: AXUIElementRef) -> bool:
     """Chrome answers a hit on any of its tabs with an empty group that spans the tab strip. In a web page the same group
-    can be the backdrop of a dialog, which does cover."""
+    can be the backdrop of a dialog, which does cover, and so does one in a sheet or in another window.
+    """
     error, actions = AX.AXUIElementCopyActionNames(element, None)
     if (
         error
@@ -276,8 +277,10 @@ def is_empty_layer(element: AXUIElementRef) -> bool:
         if element is None:
             return False
         role = attribute(element, "AXRole")
-        if role in ("AXWebArea", "AXWindow"):
-            return role == "AXWindow"
+        if role in ("AXWebArea", "AXSheet"):
+            return False
+        if role == "AXWindow":
+            return contains(element, control)
     return False
 
 
@@ -313,7 +316,9 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         and attribute(chain[0], "AXRole") not in CONTAINERS
         and contains(chain[0], element)
     )
-    if not (direct or labelled or around or (chain and is_empty_layer(chain[0]))):
+    if not (
+        direct or labelled or around or (chain and is_empty_layer(chain[0], element))
+    ):
         cover = (
             f"{attribute(chain[0], 'AXRole')} {label(chain[0])!r}"
             if chain
