@@ -24,6 +24,7 @@ from sglang.srt.runtime_context import (
 from sglang_omni.scheduling.sglang_backend.evict_heap_radix_cache import (
     EvictHeapRadixCache,
 )
+from sglang_omni.vendor.sglang.radix_cache import slice_keys_directly
 
 
 def create_tree_cache(
@@ -33,6 +34,7 @@ def create_tree_cache(
     sliding_window_size: int | None,
 ) -> BasePrefixCache:
     """Select the pools' cache: upstream's for radix-disabled and session stages."""
+    slice_keys_directly()
     if not get_memory().disable_radix_cache and isinstance(
         req_to_token_pool, HybridReqToTokenPool
     ):
