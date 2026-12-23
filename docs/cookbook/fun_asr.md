@@ -51,7 +51,7 @@ Requests take `language`, `prompt` as comma-separated hotwords, `max_new_tokens`
 
 ## Server Configuration
 
-Fun-ASR-Nano runs a single ASR stage on one accelerator.
+The default profile runs a single ASR stage on one accelerator.
 
 ```bash
 sgl-omni serve \
@@ -91,6 +91,16 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 On builds without the [CPU binding fix](https://github.com/sgl-project/sglang-omni/pull/4733), the audio encoder can time out if it is pinned to one core. If that happens, use `taskset -apc <allowed-cpu-list> <asr-worker-pid>` to widen the running ASR worker’s affinity before retrying. Choose multiple CPUs within your host or container’s allocation. The validation below used a widened CPU affinity mask.
 
 By default the KV pool is capped at `max_running_requests` requests at the full context length plus two pages of SGLang admission headroom each, 64 × 288 = 18,432 tokens or about 2 GiB, rather than sized from host RAM. SGLang allocates less on a host without that much free memory, which leaves fewer full-context slots. Set `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` to size it yourself. English and Chinese transcription, hotwords, all three response formats and SSE streaming were validated on an AMX-capable Intel Xeon CPU with `intel_amx` and with `torch_native` forced; a CPU without AMX and Japanese are not yet validated.
+
+### Experimental Prefill and Decode
+
+Select the CUDA PD profile to run audio encoding and Prefill on visible GPU 0 and Decode on GPU 1.
+
+```bash
+sgl-omni serve --config examples/configs/fun_asr_nano_pd.yaml
+```
+
+Both stages use the same checkpoint, TP=1, one token per KV page, and disabled RadixCache and speculative decoding. The handoff transfers prompt KV, the first sampled token, and the transcription state used by the existing JSON and streaming output paths.
 
 ## Transcribe Audio
 
