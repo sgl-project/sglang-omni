@@ -328,3 +328,37 @@ def test_fallback_look_fails_look_cases_and_reports_count(
     else:
         assert "[FAIL]" in joined
         assert "fallback look" in joined
+
+
+def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A bad tab index must not prevent the next case from running."""
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail  [2] Calendar",
+        "Switch to Calendar.",
+        "switch_tab",
+        {"index": 2},
+    )
+    monkeypatch.setattr(route_run, "CASE_SETS", {"browser": [case, case]})
+    indices = iter(["invalid", 2])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        call = {
+            "function": {"name": "switch_tab", "arguments": {"index": next(indices)}}
+        }
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+
+    assert route_run.main(["browser"]) == 1
+    output = capsys.readouterr().out
+    assert output.index("[FAIL]") < output.index("[PASS]")
+    assert "Invalid integer for switch_tab.index" in output
+    assert "Summary [browser]: 1/2 passed" in output
+    assert "p50" in output
+    assert "Total: 1/2 passed" in output
