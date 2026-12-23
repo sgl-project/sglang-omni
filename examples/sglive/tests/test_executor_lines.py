@@ -338,7 +338,9 @@ def test_snap_matches_whole_words() -> None:
     words = executor.name_words("Save draft")
     target = {"tag": "button", "control": True, "text": "delete-unsaved-draft"}
     assert not executor.hits_named(words, target)
-    assert executor.hits_named(executor.name_words("发送"), {**target, "text": "发送邮件"})
+    assert executor.hits_named(
+        executor.name_words("发送"), {**target, "text": "发送邮件"}
+    )
 
 
 def test_done_survives_a_dropped_stream(monkeypatch: pytest.MonkeyPatch) -> None:
