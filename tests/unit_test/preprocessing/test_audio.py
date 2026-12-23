@@ -216,3 +216,25 @@ def test_audio_media_io_reports_malformed_local_file_as_bad_request(tmp_path) ->
 
     assert str(exc_info.value) == "Could not decode local audio input"
     assert generation_error_status_code(exc_info.value) == 400
+
+
+def test_audio_media_io_reports_track_without_codec_context_as_bad_request() -> None:
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="mp4") as container:
+        stream = container.add_stream("aac", rate=SAMPLE_RATE)
+        frame = av.AudioFrame.from_ndarray(
+            np.zeros((1, 1024), dtype=np.float32), format="fltp", layout="mono"
+        )
+        frame.sample_rate = SAMPLE_RATE
+        container.mux(stream.encode(frame))
+        container.mux(stream.encode())
+    media = buffer.getvalue()
+    cut_media = media[: media.index(b"soun") + 13]
+    with av.open(io.BytesIO(cut_media)) as container:
+        assert container.streams.audio[0].codec_context is None
+
+    with pytest.raises(AudioDecodeError) as exc_info:
+        AudioMediaIO().load_bytes(cut_media)
+
+    assert str(exc_info.value) == "Could not decode uploaded audio input"
+    assert generation_error_status_code(exc_info.value) == 400

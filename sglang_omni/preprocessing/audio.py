@@ -41,8 +41,9 @@ def decode_audio_bytes_av(
     container = av.open(io.BytesIO(data))
     try:
         audio_stream = next((s for s in container.streams if s.type == "audio"), None)
-        if audio_stream is None:
-            raise ValueError("No audio stream found in data")
+        # note: PyAV 16.1 segfaults when it decodes a stream without a codec context.
+        if audio_stream is None or audio_stream.codec_context is None:
+            raise ValueError("No decodable audio stream found in data")
         else:
             pass
 
