@@ -1418,13 +1418,14 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
     }
 
     calls: list[tuple[float, float, float, float]] = []
-    monkeypatch.setattr(
-        macos,
-        "drag",
-        lambda start_x, start_y, end_x, end_y: calls.append(
-            (start_x, start_y, end_x, end_y)
-        ),
-    )
+
+    async def fake_drag(
+        start_x: float, start_y: float, end_x: float, end_y: float, before_press
+    ) -> None:
+        await before_press()
+        calls.append((start_x, start_y, end_x, end_y))
+
+    monkeypatch.setattr(macos, "drag", fake_drag)
     monitor = Mock(generation=3)
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.monitor = monitor
@@ -1448,6 +1449,7 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
                 {"action": "drag", "x": 200, "y": 250, "to_x": 700, "to_y": 500},
             )
         )
+    assert calls == [(200, 200, 700, 400)]
 
 
 @dataclass(frozen=True)
@@ -2286,6 +2288,162 @@ def test_speech_during_hover_prevents_click(
 
     asyncio.run(run())
     assert log == ["move"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_a_drag_hovers_holds_and_paces_steps(quartz_page) -> None:
+    page, target, log = quartz_page
+    asyncio.run(
+        page.act(
+            target, {"action": "drag", "x": 100, "y": 200, "to_x": 900, "to_y": 600}
+        )
+    )
+    assert log == [
+        "move",
+        macos_input.HOVER_S,
+        "down",
+        macos_input.HOLD_S,
+        *["drag", macos_input.DRAG_STEP_S] * macos_input.DRAG_STEP_COUNT,
+        "up",
+        macos.SETTLE_S,
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("cancel_at", ["hover", "hold", "mid_drag"])
+def test_a_cancelled_drag_releases_the_button_at_the_last_point(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, cancel_at: str
+) -> None:
+    page, target, _ = quartz_page
+    quartz = macos_input.Q
+    names = {
+        quartz.kCGEventMouseMoved: "move",
+        quartz.kCGEventLeftMouseDown: "down",
+        quartz.kCGEventLeftMouseDragged: "drag",
+        quartz.kCGEventLeftMouseUp: "up",
+    }
+    events: list[tuple[str, tuple[float, float], int, int]] = []
+
+    def record(tap, event) -> None:
+        point = quartz.CGEventGetLocation(event)
+        events.append(
+            (
+                names[quartz.CGEventGetType(event)],
+                (float(point.x), float(point.y)),
+                quartz.CGEventGetIntegerValueField(
+                    event, quartz.kCGEventSourceUserData
+                ),
+                quartz.CGEventGetIntegerValueField(
+                    event, quartz.kCGMouseEventClickState
+                ),
+            )
+        )
+
+    monkeypatch.setattr(quartz, "CGEventPost", record)
+
+    async def run() -> None:
+        reached = asyncio.Event()
+
+        async def sleep(seconds: float) -> None:
+            if seconds == macos.READ_STOP_S:
+                return
+            kinds = [kind for kind, *_ in events]
+            should_block = (
+                (cancel_at == "hover" and kinds == ["move"])
+                or (cancel_at == "hold" and kinds == ["move", "down"])
+                or (cancel_at == "mid_drag" and kinds.count("drag") == 3)
+            )
+            if should_block:
+                reached.set()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        action = {"action": "drag", "x": 100, "y": 200, "to_x": 900, "to_y": 600}
+        task = asyncio.create_task(page.act(target, action))
+        try:
+            await asyncio.wait_for(reached.wait(), timeout=0.5)
+        finally:
+            if not task.done():
+                task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    kinds = [kind for kind, *_ in events]
+    assert all(marker == macos_input.MARKER for _, _, marker, _ in events)
+    if cancel_at == "hover":
+        assert kinds == ["move"]
+    elif cancel_at == "hold":
+        assert kinds == ["move", "down", "up"]
+        assert events[-1][1] == (10.0, 20.0)
+        assert events[-1][3] == 1
+    else:
+        assert kinds == ["move", "down", "drag", "drag", "drag", "up"]
+        assert events[-1][1] == events[-2][1] == (25.0, 27.5)
+        assert events[-1][3] == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "reason,pattern",
+    [
+        ("takeover", "interrupted by user"),
+        ("speech", "Action interrupted"),
+        ("stop", "Action interrupted"),
+        ("target", "Action target changed"),
+    ],
+)
+def test_a_change_during_drag_hover_prevents_the_press(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, reason: str, pattern: str
+) -> None:
+    page, target, log = quartz_page
+    checks = 0
+
+    def check(current_target, window: bool = True) -> None:
+        nonlocal checks
+        checks += 1
+
+    page.check = check
+
+    async def run() -> None:
+        may_act = asyncio.Event()
+        may_act.set()
+        stopped = asyncio.Event()
+        destination = (2, "Column")
+
+        def hit(current_target, entry: dict):
+            return (1, "Card") if entry["x"] == 100 else destination
+
+        page.hit = hit
+
+        async def sleep(seconds: float) -> None:
+            nonlocal destination
+            if seconds != macos.READ_STOP_S and "move" in log:
+                if reason == "takeover":
+                    page.monitor.generation += 1
+                elif reason == "speech":
+                    may_act.clear()
+                elif reason == "stop":
+                    stopped.set()
+                else:
+                    destination = (3, "Trash")
+
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        action = {"action": "drag", "x": 100, "y": 200, "to_x": 900, "to_y": 600}
+        expected_hits = ((1, "Card"), (2, "Column")) if reason == "target" else None
+        with pytest.raises(PlaywrightError, match=pattern):
+            await page.act(
+                target,
+                action,
+                may_act=may_act,
+                stopped=stopped,
+                expected_hits=expected_hits,
+            )
+
+    asyncio.run(run())
+    assert log == ["move"]
+    if reason == "takeover":
+        assert checks == 1
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
