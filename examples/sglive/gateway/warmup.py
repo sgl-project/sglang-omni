@@ -7,6 +7,7 @@ import io
 import ipaddress
 import sys
 import time
+from contextlib import suppress
 from urllib.parse import urlsplit
 
 import httpx
@@ -44,8 +45,8 @@ async def is_warmable(server: Executor) -> bool:
         prefill = FramePrefill(server.base_url, server.http, server.key_variable)
     try:
         return not await prefill.busy()
-    except httpx.TimeoutException:
-        # Note (Jiaxin Deng): a cold or distant server reports its load late.
+    except httpx.TransportError:
+        # Note (Jiaxin Deng): late is not busy: a round trip through an SSH tunnel or a first connection to localhost on Windows can take 0.25 s, and the limit is 0.2 s. A server that is down fails the request itself.
         return True
 
 
@@ -55,33 +56,45 @@ async def warm_models(gateway, vocabulary: str) -> str:
     vision.tabs = NoScreen([])
     # Note (Jiaxin Deng): asked before the first request, which would count as load on a server that does both.
     routes, looks = await is_warmable(router), await is_warmable(vision)
+    router_report = executor_report = "skipped"
+    # Note (Jiaxin Deng): a server that has replied is warm, even if its reply cannot be read as an action.
     if routes:
-        for request, session in zip(REQUESTS, ([], [f'User: "{REQUESTS[0]}"'])):
-            await route_request(
-                gateway.http,
-                router.base_url,
-                router.model,
-                request,
-                session,
-                "",
-                vocabulary,
-                router.reasoning,
-            )
+        router_report = "warm"
+        try:
+            for request, session in zip(REQUESTS, ([], [f'User: "{REQUESTS[0]}"'])):
+                with suppress(ValueError):
+                    await route_request(
+                        gateway.http,
+                        router.base_url,
+                        router.model,
+                        request,
+                        session,
+                        "",
+                        vocabulary,
+                        router.reasoning,
+                    )
+        except httpx.HTTPError as exc:
+            router_report = f"failed with {exc!r}"
     else:
         pass
     if looks:
-        for request, shade in zip(REQUESTS, ("black", "white")):
-            shot = io.BytesIO()
-            size = VIEWPORT["width"], VIEWPORT["height"]
-            Image.new("RGB", size, shade).save(shot, "JPEG")
-            vision.messages.clear()
-            async for _ in vision.ask_model(
-                gateway.http, request, [], "", shot.getvalue()
-            ):
-                pass
+        executor_report = "warm"
+        try:
+            for request, shade in zip(REQUESTS, ("black", "white")):
+                shot = io.BytesIO()
+                size = VIEWPORT["width"], VIEWPORT["height"]
+                Image.new("RGB", size, shade).save(shot, "JPEG")
+                vision.messages.clear()
+                with suppress(ValueError):
+                    async for _ in vision.ask_model(
+                        gateway.http, request, [], "", shot.getvalue()
+                    ):
+                        pass
+        except httpx.HTTPError as exc:
+            executor_report = f"failed with {exc!r}"
     else:
         pass
-    return f"router {'warm' if routes else 'skipped'}, executor {'warm' if looks else 'skipped'}"
+    return f"router {router_report}, executor {executor_report}"
 
 
 async def warm_speech(gateway, asr_url: str) -> str:
@@ -102,8 +115,10 @@ async def warm_up(gateway, asr_url: str, vocabulary: str) -> None:
         "speech recognition": asyncio.create_task(warm_speech(gateway, asr_url)),
     }
     try:
-        while not all(task.done() for task in warming.values()) and not any(
-            task and not task.done() for task in (gateway.pending, gateway.task)
+        while not all(task.done() for task in warming.values()) and not (
+            # Note (Jiaxin Deng): listening ahead sends requests while the user is still talking.
+            (gateway.listen_ahead and gateway.speech)
+            or any(task and not task.done() for task in (gateway.pending, gateway.task))
         ):
             await asyncio.wait(warming.values(), timeout=YIELD_CHECK_S)
     finally:
@@ -113,7 +128,7 @@ async def warm_up(gateway, asr_url: str, vocabulary: str) -> None:
     reports = []
     for name, task in warming.items():
         if task.cancelled():
-            reports.append(f"{name} stopped for the user's request")
+            reports.append(f"{name} stopped for the user")
         elif task.exception():
             reports.append(f"{name} failed with {task.exception()!r}")
         else:

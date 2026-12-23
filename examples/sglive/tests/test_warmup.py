@@ -8,6 +8,7 @@ import io
 import json
 import os
 import wave
+from array import array
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -18,7 +19,9 @@ from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
 LOCAL = "http://127.0.0.1:28903/v1"
+OTHER = "http://127.0.0.2:28905/v1"
 IDLE = {"loads": [{"num_running_reqs": 0}]}
+BUSY = {"loads": [{"num_running_reqs": 1}]}
 # Any click or key press on this page changes its title.
 PAGE = """<title>untouched</title><button style="position:fixed;inset:0;width:100%"
 onclick="document.title='clicked'">button</button><script>onkeydown=()=>document.title='pressed'</script>"""
@@ -29,42 +32,49 @@ class ModelServer:
 
     def __init__(self, loads: dict | None = IDLE) -> None:
         self.loads = loads
-        self.is_reachable = True
+        self.unreachable_host = ""
+        self.route = {
+            "content": "<function=press_key><parameter=key>Enter</parameter></function>"
+        }
         self.step = "click 500 500 button\n"
         self.routes: list[dict] = []
         self.steps: list[dict] = []
         self.recordings: list[bytes] = []
-        # A stuck server never answers its first routing request, and the next one only once the first was given up.
+        # A stuck server never answers its first routing request, and the held requests only once that one was given up.
         self.is_stuck = False
+        self.held = self.routes
         self.given_up = asyncio.Event()
 
     async def respond(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/audio/transcriptions"):
             self.recordings.append(request.content)
             return httpx.Response(200, json={"text": ""})
-        elif not self.is_reachable:
+        elif request.url.host == self.unreachable_host:
             raise httpx.ConnectError("refused")
         elif request.method == "GET" and self.loads is None:
             raise httpx.ReadTimeout("")
         elif request.method == "GET":
-            return httpx.Response(200, json=self.loads)
+            # A server still counts a request just after replying to it.
+            return httpx.Response(200, json=BUSY if self.routes else self.loads)
         body = json.loads(request.content)
-        if "tools" not in body:
-            self.steps.append(body)
-            chunk = {"choices": [{"index": 0, "delta": {"content": self.step}}]}
-            return httpx.Response(
-                200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
-            )
-        self.routes.append(body)
-        if self.is_stuck and len(self.routes) == 1:
+        requests = self.steps if body.get("stream") else self.routes
+        requests.append(body)
+        if self.is_stuck and requests is self.routes and len(requests) == 1:
             try:
                 await asyncio.Event().wait()
             finally:
                 self.given_up.set()
-        elif self.is_stuck:
+        elif self.is_stuck and requests is self.held:
             await self.given_up.wait()
-        call = "<function=press_key><parameter=key>Enter</parameter></function>"
-        return httpx.Response(200, json={"choices": [{"message": {"content": call}}]})
+        else:
+            pass
+        if requests is self.routes:
+            return httpx.Response(200, json={"choices": [{"message": self.route}]})
+        else:
+            chunk = {"choices": [{"index": 0, "delta": {"content": self.step}}]}
+            return httpx.Response(
+                200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+            )
 
 
 async def make_gateway(
@@ -85,6 +95,9 @@ def page(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """The gateway's only page, in place of a browser."""
     page = AsyncMock()
     page.evaluate.return_value = ["", False, False]
+    shot = io.BytesIO()
+    Image.new("RGB", (1280, 800)).save(shot, "JPEG")
+    page.screenshot.return_value = shot.getvalue()
     context = AsyncMock(on=Mock(), new_page=AsyncMock(return_value=page))
     driver = AsyncMock()
     driver.chromium.launch.return_value.new_context.return_value = context
@@ -192,19 +205,50 @@ def test_both_routing_prompts_start_as_the_users_does(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("is_routed_at_once", [False, True])
 def test_a_request_during_the_warm_up_is_served_and_ends_it(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: AsyncMock,
+    is_routed_at_once: bool,
+) -> None:
+    async def run() -> None:
+        models = ModelServer()
+        models.is_stuck = True
+        if is_routed_at_once:
+            models.held = models.steps
+            models.route = {"content": "<function=look></function>"}
+            models.step = "key Enter\ndone ok\n"
+        else:
+            pass
+        gateway = await make_gateway(monkeypatch, models)
+        async with server.lifespan(server.app):
+            await until(lambda: models.routes)
+            gateway.start_text("Submit it with the keyboard", 0.0)
+            await until(lambda: page.keyboard.press.await_count)
+            assert "stopped" in await warm_up_line(capsys)
+        assert len(models.routes) == 2
+        assert all("Submit it" in str(body) for body in models.steps)
+
+    asyncio.run(run())
+
+
+def test_the_warm_up_ends_before_listening_ahead_sends_a_partial(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
 ) -> None:
+    """The partial transcripts and drafts competed with the warm-up until the user stopped talking."""
+    monkeypatch.setattr(server, "LISTEN_AHEAD", True)
+
     async def run() -> None:
         models = ModelServer()
         models.is_stuck = True
         gateway = await make_gateway(monkeypatch, models)
         async with server.lifespan(server.app):
             await until(lambda: models.routes)
-            gateway.start_text("Submit it with the keyboard", 0.0)
-            await until(lambda: page.keyboard.press.await_count)
-            assert "request" in await warm_up_line(capsys)
-        assert (len(models.routes), len(models.steps)) == (2, 0)
+            await gateway.on_mic(array("h", [10000, -10000] * 1024).tobytes())
+            assert "stopped" in await warm_up_line(capsys)
+            assert gateway.speech and gateway.pending is None
+        assert len(models.recordings) == 1
 
     asyncio.run(run())
 
@@ -223,19 +267,59 @@ def test_the_warm_up_does_not_outlive_the_gateway(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "vision_url,unreachable_host,routes,steps",
+    [
+        (LOCAL, "127.0.0.1", 0, 0),
+        (OTHER, "127.0.0.1", 0, 2),
+        (OTHER, "127.0.0.2", 2, 0),
+    ],
+)
 def test_an_unreachable_model_server_is_only_reported(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: AsyncMock,
+    vision_url: str,
+    unreachable_host: str,
+    routes: int,
+    steps: int,
 ) -> None:
+    """One that was down also kept the other cold."""
+
     async def run() -> None:
         models = ModelServer()
-        models.is_reachable = False
+        models.unreachable_host = unreachable_host
         gateway = await make_gateway(monkeypatch, models)
+        monkeypatch.setattr(server, "VISION_URL", vision_url)
         async with server.lifespan(server.app):
             assert "ConnectError" in await warm_up_line(capsys)
+            assert (len(models.routes), len(models.steps)) == (routes, steps)
             assert len(models.recordings) == 1
-            models.is_reachable = True
+            models.unreachable_host = ""
             gateway.start_text("Submit it with the keyboard", 0.0)
             await until(lambda: page.keyboard.press.await_count)
+
+    asyncio.run(run())
+
+
+def test_a_reply_that_cannot_be_read_does_not_end_the_warm_up(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
+) -> None:
+    """A malformed routing call left the executor cold, and prose in tools style left its second prompt unsent."""
+    monkeypatch.setattr(executor, "STYLE", "tools")
+
+    async def run() -> None:
+        models = ModelServer()
+        call = {"function": {"name": "press_key", "arguments": '{"key": '}}
+        models.route = {"tool_calls": [call]}
+        models.step = "There is nothing to do."
+        await make_gateway(monkeypatch, models)
+        async with server.lifespan(server.app):
+            assert "failed" not in await warm_up_line(capsys)
+        assert (len(models.routes), len(models.steps)) == (2, 2)
+        # The task comes before the screenshots here, so the two part at the task.
+        first, second = (body["messages"] for body in models.steps)
+        assert first[0] == second[0] and first[1] != second[1]
 
     asyncio.run(run())
 
@@ -250,8 +334,8 @@ def test_an_unreachable_model_server_is_only_reported(
         ("https://8.8.8.8/v1", "local", IDLE, 0, 0, 0),
         (LOCAL, "claude-sonnet-5-5", IDLE, 2, 0, 1),
         # Another session's steps would wait for the warm-up.
-        (LOCAL, "local", {"loads": [{"num_running_reqs": 1}]}, 0, 0, 1),
-        # A cold server, or one behind a slow link, does not report its load in time.
+        (LOCAL, "local", BUSY, 0, 0, 1),
+        # A distant server reports its load too late, and so does localhost on Windows, where connecting takes 0.25 s.
         (LOCAL, "local", None, 2, 2, 1),
     ],
 )
