@@ -95,40 +95,94 @@ class LabelProvenance(BaseModel):
     sources: list[LabelSource] = Field(min_length=1)
 
 
-def evidence_problems(
+def is_naive(moment: datetime) -> bool:
+    return moment.tzinfo is None or moment.tzinfo.utcoffset(moment) is None
+
+
+def later_than(first: datetime, second: datetime, what: str) -> bool:
+    """Whether first is after second; a time without a time zone is never guessed to be UTC."""
+    if is_naive(first) != is_naive(second):
+        raise ValueError(
+            f"{what}: {first.isoformat()} and {second.isoformat()} cannot be "
+            "compared because only one of them has a time zone; give both times "
+            "with a time zone"
+        )
+    else:
+        return first > second
+
+
+def is_pinned_commit(commit_sha: str, pinned: set[str]) -> bool:
+    """The commit is one of pinned, written in full or abbreviated to 7 or more hex digits."""
+    sha = commit_sha.lower()
+    if sha in pinned:
+        return True
+    elif len(sha) >= 7 and all(c in "0123456789abcdef" for c in sha):
+        return any(commit.startswith(sha) for commit in pinned)
+    else:
+        return False
+
+
+# leakage: evidence a historical review could not have had; record: the
+# reference lacks what the check needs, so leakage cannot be ruled out.
+EvidenceProblemKind = Literal["leakage", "record"]
+
+
+def classified_evidence_problems(
     case: ReplayCase, merge_base: str | None, ref: EvidenceRef
-) -> list[str]:
-    """Why a piece of evidence could not have been available to a review at the case's cutoff."""
-    problems: list[str] = []
+) -> list[tuple[EvidenceProblemKind, str]]:
+    """Every problem of one evidence reference, each named leakage or an incomplete record."""
+    problems: list[tuple[EvidenceProblemKind, str]] = []
     pinned = {case.base_commit_sha, case.head_commit_sha} | (
         {merge_base} if merge_base else set()
     )
-    if ref.captured_at is not None and ref.captured_at > case.review_cutoff_time:
+    if ref.captured_at is not None and later_than(
+        ref.captured_at, case.review_cutoff_time, f"{ref.kind} {ref.ref}"
+    ):
         problems.append(
-            f"{ref.kind} {ref.ref} was read at {ref.captured_at.isoformat()}, after "
-            f"the cutoff {case.review_cutoff_time.isoformat()}"
+            (
+                "leakage",
+                f"{ref.kind} {ref.ref} was read at {ref.captured_at.isoformat()}, "
+                f"after the cutoff {case.review_cutoff_time.isoformat()}",
+            )
         )
     else:
         pass
     if ref.kind in ("repository_file", "cli_schema", "package_manifest"):
         if ref.commit_sha is None:
-            problems.append(f"{ref.kind} {ref.ref} names no commit")
-        elif ref.commit_sha not in pinned:
+            problems.append(("record", f"{ref.kind} {ref.ref} names no commit"))
+        elif not is_pinned_commit(ref.commit_sha, pinned):
             problems.append(
-                f"{ref.kind} {ref.ref} is read at {ref.commit_sha[:9]}, not at the "
-                "case's base, head or merge base"
+                (
+                    "leakage",
+                    f"{ref.kind} {ref.ref} is read at {ref.commit_sha[:9]}, not at "
+                    "the case's base, head or merge base",
+                )
             )
         else:
             pass
     elif ref.kind == "ci_run" and ref.captured_at is None:
         problems.append(
-            f"ci_run {ref.ref} has no captured_at, so its cutoff cannot be checked"
+            (
+                "record",
+                f"ci_run {ref.ref} has no captured_at, so its cutoff cannot be checked",
+            )
         )
     elif ref.kind == "deterministic_audit" and not ref.policy_version:
-        problems.append(f"deterministic_audit {ref.ref} names no policy version")
+        problems.append(
+            ("record", f"deterministic_audit {ref.ref} names no policy version")
+        )
     else:
         pass
     return problems
+
+
+def evidence_problems(
+    case: ReplayCase, merge_base: str | None, ref: EvidenceRef
+) -> list[str]:
+    """Why a piece of evidence could not have been available to a review at the case's cutoff, or cannot be checked."""
+    return [
+        message for _, message in classified_evidence_problems(case, merge_base, ref)
+    ]
 
 
 EvidenceRecord = list[EvidenceRef] | Literal["not_recorded"]
@@ -153,13 +207,48 @@ def evidence_of_report(raw_report: dict[str, object]) -> list[EvidenceRecord]:
 
 
 def to_adjudication_notation(source: LabelSource) -> str:
-    """The private benchmark's finding_source notation for one source."""
+    """The private benchmark's finding_source notation for one source.
+
+    The notation holds a reviewer run, a historical review comment and an
+    independent human adjudication. Reject any lossy conversion.
+    Any other source, or one without the part it is named by, raises
+    ValueError rather than being written as a source it is not: an
+    AI-assisted adjudication or a multi-agent review must never read back
+    as an independent human one. The notation does not carry the
+    adjudication status, dates or evidence.
+    """
     if source.source_type == "reviewer_discovered_candidate":
-        return f"reviewer:{source.reviewer_version or 'unknown'}/{source.run_id or 'unknown'}"
+        text = f"reviewer:{source.reviewer_version or ''}/{source.run_id or ''}"
     elif source.source_type == "historical_human_review" and source.ref:
-        return f"comment:{source.ref}"
+        text = f"comment:{source.ref}"
+    elif (
+        source.source_type == "independent_human_adjudication"
+        and source.decided_by.strip()
+    ):
+        text = f"human:{source.decided_by}"
+    elif source.source_type == "historical_human_review":
+        raise ValueError(
+            "a historical_human_review source without a review comment ref cannot "
+            "be written in the adjudication notation"
+        )
+    elif source.source_type == "independent_human_adjudication":
+        raise ValueError(
+            "an independent_human_adjudication source that names no decided_by "
+            "cannot be written in the adjudication notation"
+        )
     else:
-        return f"human:{source.decided_by or source.ref or 'unknown'}"
+        raise ValueError(
+            f"a source of type {source.source_type} cannot be written in the "
+            "adjudication notation: it has no form for it, and human: would read it "
+            "back as an independent human adjudication"
+        )
+    back = from_adjudication_notation(text)
+    if back != [source]:
+        raise ValueError(
+            f"{text!r} would not read back as the same {source.source_type} source"
+        )
+    else:
+        return text
 
 
 def from_adjudication_notation(text: str) -> list[LabelSource]:
@@ -171,7 +260,11 @@ def from_adjudication_notation(text: str) -> list[LabelSource]:
         else:
             kind, _, value = part.partition(":")
         if kind == "reviewer":
-            version, _, run_id = value.partition("/")
+            # A reviewer version may contain "/"; the run id is after the last one.
+            if "/" in value:
+                version, _, run_id = value.rpartition("/")
+            else:
+                version, run_id = value, ""
             sources.append(
                 LabelSource(
                     source_type="reviewer_discovered_candidate",

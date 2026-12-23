@@ -281,4 +281,70 @@ def test_applicability_follows_the_revision_not_the_creation_date(
     )
 
 
+def test_a_sample_that_lists_a_case_twice_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "labels.json"
+    path.write_text(
+        label_set([label("a", PE, "should_trigger")], ["a", "a"]).model_dump_json(),
+        encoding="utf-8",
+    )
+
+    # Counted twice, the case would double every count it is in.
+    with pytest.raises(ValueError, match="lists a twice"):
+        load_audit_labels(path)
+
+
+def two_branch_repository(tmp_path: Path) -> tuple[Path, str, str, str]:
+    """main: base then the rule commit; the pull request branches from base."""
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    git(repository, "init", "-q", "-b", "main")
+    t0 = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    base = commit(repository, "base.md", t0)
+    rule_commit = commit(repository, "rule.md", t0 + timedelta(days=5))
+    git(repository, "checkout", "-q", "-b", "pr", base)
+    head = commit(repository, "pr.md", t0 + timedelta(days=1))
+    return repository, base, rule_commit, head
+
+
+def pull_request_case(base: str, head: str) -> ReplayCase:
+    return ReplayCase(
+        sample_id="c",
+        pull_request_number=1,
+        base_commit_sha=base,
+        head_commit_sha=head,
+        review_cutoff_time=datetime(2026, 11, 22, tzinfo=timezone.utc),
+    )
+
+
+def test_a_rule_commit_git_does_not_have_is_an_error_not_a_no(tmp_path: Path) -> None:
+    repository, base, _, head = two_branch_repository(tmp_path)
+    missing = PolicyRule(
+        name="R1",
+        commit_sha="f" * 40,
+        introduced_at=datetime(2026, 11, 25, tzinfo=timezone.utc),
+    )
+
+    # git exits 128 for a commit it does not have, which is not "not an ancestor".
+    with pytest.raises(ValueError, match="fetch the missing commit"):
+        rule_applicability(pull_request_case(base, head), missing, repository)
+
+
+def test_a_time_with_a_zone_is_not_compared_with_one_without(tmp_path: Path) -> None:
+    repository, base, rule_commit, head = two_branch_repository(tmp_path)
+    naive = PolicyRule(
+        name="R1", commit_sha=rule_commit, introduced_at=datetime(2026, 11, 25)
+    )
+
+    # Which came first depends on the zone the naive time was meant in: never guessed.
+    with pytest.raises(ValueError, match="time zone"):
+        rule_applicability(pull_request_case(base, head), naive, repository)
+    aware = naive.model_copy(
+        update={"introduced_at": datetime(2026, 11, 25, tzinfo=timezone.utc)}
+    )
+    assert (
+        rule_applicability(pull_request_case(base, head), aware, repository)
+        == "does_not_apply"
+    )
+
+
 # Provenance

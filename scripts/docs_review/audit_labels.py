@@ -34,7 +34,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from scripts.docs_review.provenance import LabelSource
+from scripts.docs_review.provenance import LabelSource, later_than
 from scripts.docs_review.replay import ReplayCase
 
 AuditRule = Literal["CONTRIBUTOR_CHECKLIST", "PERFORMANCE_EVIDENCE"]
@@ -106,12 +106,23 @@ class AuditScore(BaseModel):
 
 
 def git_contains(repository: Path, commit: str, revision: str) -> bool:
+    """Whether commit is an ancestor of revision; a git failure is an error, never a no."""
     completed = subprocess.run(
         ["git", "-C", str(repository), "merge-base", "--is-ancestor", commit, revision],
         capture_output=True,
+        text=True,
         check=False,
     )
-    return completed.returncode == 0
+    if completed.returncode == 0:
+        return True
+    elif completed.returncode == 1:
+        return False
+    else:
+        raise ValueError(
+            f"{repository}: git cannot tell whether {commit} is in {revision} "
+            f"(exit {completed.returncode}): {completed.stderr.strip()}; fetch the "
+            "missing commit first"
+        )
 
 
 def merge_base_of(repository: Path, base: str, head: str) -> str:
@@ -130,9 +141,12 @@ def rule_applicability(
     merge_base = merge_base_of(repository, case.base_commit_sha, case.head_commit_sha)
     if git_contains(repository, rule.commit_sha, merge_base):
         return "applies"
-    elif (
-        not git_contains(repository, rule.commit_sha, case.head_commit_sha)
-        and case.review_cutoff_time < rule.introduced_at
+    elif not git_contains(
+        repository, rule.commit_sha, case.head_commit_sha
+    ) and later_than(
+        rule.introduced_at,
+        case.review_cutoff_time,
+        f"{case.sample_id} cutoff and rule {rule.name}",
     ):
         return "does_not_apply"
     else:
@@ -143,6 +157,17 @@ def load_audit_labels(path: Path) -> AuditLabelSet:
     label_set = AuditLabelSet.model_validate_json(path.read_text(encoding="utf-8"))
     seen: set[tuple[str, str, str]] = set()
     sampled = set(label_set.sample)
+    if len(sampled) != len(label_set.sample):
+        repeated = sorted(
+            {
+                sample_id
+                for sample_id, head in label_set.sample
+                if label_set.sample.count((sample_id, head)) > 1
+            }
+        )
+        raise ValueError(f"{path}: the sample lists {', '.join(repeated)} twice")
+    else:
+        pass
     for label in label_set.labels:
         key = (label.sample_id, label.head_commit_sha, label.rule_id)
         if key in seen:
