@@ -14,6 +14,8 @@ import VoxtBridge
 public final class DictationHost: ObservableObject {
     /// Whether the keyboard's session is on (the app holds the microphone).
     @Published public private(set) var active = false
+    /// A keyboard take is recording or being processed.
+    public var isBusy: Bool { session.isBusy }
     /// Human-readable reason if the most recent activation failed; nil once active.
     @Published public private(set) var lastError: String?
     /// Invoked whenever the keyboard extension queues one or more learned dictionary suggestions.

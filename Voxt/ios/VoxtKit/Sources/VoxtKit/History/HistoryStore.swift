@@ -215,6 +215,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     public var title: String
     /// Why the result is the speech as recognised, when it is.
     public var warning: String
+    /// H4: why a local result is not the full clean-up; nil otherwise (and in entries written before it).
+    public var cleanupSkip: CleanupSkip?
     public var seconds: Double
     /// Saved raw audio ID in `TakeStore`, allowing playback and re-transcription with another model.
     public var audioID: UUID?
@@ -230,7 +232,7 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     public var sourceEntryIDs: [UUID]
 
     public init(id: UUID = UUID(), date: Date = Date(), feature: Feature, speech: String, source: String = "",
-                result: String, title: String = "", warning: String = "", seconds: Double = 0, audioID: UUID? = nil,
+                result: String, title: String = "", warning: String = "", cleanupSkip: CleanupSkip? = nil, seconds: Double = 0, audioID: UUID? = nil,
                 noiseFloorDB: Double? = nil, speechLevelDB: Double? = nil, metrics: HistoryPerformanceMetrics? = nil,
                 meeting: KotoMeetingSummary? = nil, sourceEntryIDs: [UUID] = []) {
         self.id = id
@@ -241,6 +243,7 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         self.result = result
         self.title = title
         self.warning = warning
+        self.cleanupSkip = cleanupSkip
         self.seconds = seconds
         self.audioID = audioID
         self.noiseFloorDB = noiseFloorDB
