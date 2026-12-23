@@ -8,6 +8,7 @@ import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gateway.router import route_request
+from route_run import _RecordingClient, is_fallback_look
 
 OPENED = ['User: "打开记事本。"', "  you: open_app notepad"]
 TYPING = OPENED + ['User: "今天去买菜。"', "  you: type_text 今天去买菜。"]
@@ -37,29 +38,44 @@ CASES = [
 ]
 
 
-async def main() -> None:
+async def main() -> int:
     wrong = 0
     async with httpx.AsyncClient(timeout=60) as http:
+        recording_client = _RecordingClient(http)
         for log, text, expected in CASES:
-            route = await route_request(
-                http,
-                "http://127.0.0.1:28900/v1",
-                "Qwen/Qwen3.8-27B",
-                text,
-                log,
-                WINDOW,
-                "SGLang, vLLM",
+            recording_client.last_reply = None
+            try:
+                route = await route_request(
+                    recording_client,
+                    "http://127.0.0.1:28900/v1",
+                    "Qwen/Qwen3.8-27B",
+                    text,
+                    log,
+                    WINDOW,
+                    "SGLang, vLLM",
+                )
+            except ValueError as error:
+                wrong += 1
+                print("BAD ", text, "->", str(error))
+                continue
+            fallback = route["action"] == "look" and is_fallback_look(
+                recording_client.last_reply
             )
-            ok = route["action"] == expected
+            ok = route["action"] == expected and not fallback
             wrong += not ok
+            detail = "(fallback look)" if fallback else ""
+            if not ok:
+                detail += f" (expected {expected})"
             print(
                 "ok  " if ok else "BAD ",
                 text,
                 "->",
                 route,
-                "" if ok else f"(expected {expected})",
+                detail,
             )
     print(f"{len(CASES) - wrong}/{len(CASES)}")
+    return int(wrong > 0)
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
