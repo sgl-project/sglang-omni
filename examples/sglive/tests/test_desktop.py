@@ -2668,3 +2668,143 @@ def test_desktop_count_matches_a_renamed_group(monkeypatch, desktop):
         asyncio.run(runner.run("repeat the pair three times")) == "Dispatched 6 clicks."
     )
     assert page.actions == list("ABABAB")
+
+
+def test_desktop_missed_named_click_reports_failed_not_succeeded(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop
+) -> None:
+    """Case B2 of #5646: clicking empty space beside a listed control with its name fails instead of succeeding."""
+
+    class TwoButtonPage(ButtonDesktop):
+        def __init__(self) -> None:
+            super().__init__()
+            self.counter = 0
+
+        async def elements(self, target) -> list[dict]:
+            return [
+                {
+                    "role": "button",
+                    "name": "Blue",
+                    "rect": (600, 700, 720, 740),
+                    "element": "blue",
+                },
+                {
+                    "role": "button",
+                    "name": "Green",
+                    "rect": (1220, 700, 1340, 740),
+                    "element": "green",
+                },
+                {
+                    "role": "textarea",
+                    "name": "Note",
+                    "rect": (600, 820, 1340, 960),
+                    "element": "note",
+                },
+            ]
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append((action.get("x"), action.get("y"), control))
+            if control is not None and control["name"] == "Green":
+                self.counter += 1
+
+    page = TwoButtonPage()
+    events: list[dict] = []
+    prompts: list[str] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    async def deltas(self, client, image, text):
+        prompts.append(text)
+        if len(prompts) == 1:
+            # Empty space to the right of Green (x=900 is 2304 px, well outside 1220..1340).
+            yield "click 900 500 Green\n"
+        elif len(prompts) == 2:
+            yield "click #2\n"
+        else:
+            yield "done clicked Green"
+
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("click Green")) == "clicked Green"
+
+    action_events = [event for event in events if event.get("type") == "action"]
+    assert len(action_events) == 2
+    assert action_events[0]["status"] == "failed"
+    assert action_events[0]["failed"] is True
+    assert "use click #2" in action_events[0]["message"]
+    assert "FAILED: Click missed listed control 'Green'; use click #2" in prompts[1]
+    assert action_events[1]["status"] == "succeeded"
+    assert len(page.actions) == 1
+    assert page.counter == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "expected_actions"),
+    [
+        ("click 500 500 Green\n", 1),
+        ("click 900 500 Peashooter\n", 1),
+    ],
+)
+def test_desktop_named_click_on_target_or_unlisted_canvas_still_dispatches(
+    monkeypatch: pytest.MonkeyPatch,
+    desktop: Desktop,
+    command: str,
+    expected_actions: int,
+) -> None:
+    page = ButtonDesktop(label="Green")
+    events: list[dict] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    turns = 0
+
+    async def deltas(self, client, image, text):
+        nonlocal turns
+        turns += 1
+        yield command if turns == 1 else "done ok"
+
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("click")) == "ok"
+
+    action_events = [event for event in events if event.get("type") == "action"]
+    assert len(action_events) == 1
+    assert action_events[0]["status"] == "succeeded"
+    assert len(page.actions) == expected_actions
+
+
+def test_desktop_empty_click_reports_no_effect(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop
+) -> None:
+    """Case A2 of #5646: clicking an empty part of the page reports that nothing changed."""
+    page = ButtonDesktop(label="Green")
+    events: list[dict] = []
+    prompts: list[str] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    async def deltas(self, client, image, text):
+        prompts.append(text)
+        yield "click 900 500\n" if len(prompts) == 1 else "done nothing changed"
+
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("click empty space")) == "nothing changed"
+
+    assert "NO EFFECT: the screen did not change" in prompts[1]
+    feedback = [
+        event
+        for event in events
+        if event.get("type") == "action_feedback" and event.get("status") == "no_effect"
+    ]
+    assert len(feedback) == 1
+    assert feedback[0]["message"] == "The screen did not visibly change."

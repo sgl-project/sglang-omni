@@ -1937,6 +1937,42 @@ class Executor:
         )
         return bool(self.page.in_place(target, control, action))
 
+    def missed_named_click(self, action: dict, target: Any) -> str | None:
+        """Error when a macOS coordinate click misses every listed control matching its stated target."""
+        if (
+            action["action"] not in ("click", "double_click")
+            or "x" not in action
+            or not self.table
+        ):
+            return None
+        stated = str(action.get("element", "")).strip()
+        words = name_words(stated)
+        if not words:
+            return None
+        matched = [
+            (number, control)
+            for number, control in enumerate(self.table, 1)
+            if all(has_word(control["name"].lower(), word) for word in words)
+        ]
+        if not matched:
+            return None
+        x, y = (action[axis] / 1000 * size for axis, size in zip("xy", target.size))
+        if any(
+            left <= x < right and top <= y < bottom
+            for _, control in matched
+            for left, top, right, bottom in [control["rect"]]
+        ):
+            return None
+        hit = self.page.hit(target, action)
+        if hit and hit[1] and all(has_word(hit[1].lower(), word) for word in words):
+            return None
+        verb = "double" if action["action"] == "double_click" else "click"
+        if len(matched) == 1:
+            return (
+                f"Click missed listed control {stated!r}; use {verb} #{matched[0][0]}"
+            )
+        return f"Click missed listed control {stated!r}; aim inside it or use {verb} #N"
+
     async def moved_on(
         self, shot: bytes, action: dict, target, focused, layout, aim, again, acted
     ) -> bool:
@@ -2858,6 +2894,10 @@ class Executor:
                                     raise PlaywrightError(
                                         "Action interrupted by user input"
                                     )
+                                if entry is None and (
+                                    miss := self.missed_named_click(action, fence)
+                                ):
+                                    raise PlaywrightError(miss)
                                 observation = await self.page.act(
                                     fence,
                                     action,

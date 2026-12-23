@@ -57,7 +57,9 @@ async def run() -> None:
     pointer = Q.CGEventGetLocation(Q.CGEventCreate(None))
     interrupted = asyncio.Event()
     loop = asyncio.get_running_loop()
-    monitor = InputMonitor(lambda escape: loop.call_soon_threadsafe(interrupted.set))
+    monitor = InputMonitor(
+        lambda escape, bar_input: loop.call_soon_threadsafe(interrupted.set)
+    )
     process = subprocess.Popen([sys.executable, "-m", "tests.macos_run", "--fixture"])
     try:
         page = DesktopPage(monitor, None)
@@ -96,17 +98,27 @@ async def run() -> None:
         assert ax.selection(element) == (0, 9), ax.selection(element)
         print("Unicode text and Command+A passed")
 
-        async def emit(event: dict) -> None:
-            if event["type"] == "action":
-                assert event["action"]["element"] == "Enable demo"
-
         async def decline(action: dict) -> bool:
             return False
+
+        events: list[dict] = []
+        prompts: list[str] = []
+        check_x1, check_y1, check_x2, check_y2 = check["rect"]
+        target_width, target_height = target.size
+        empty_x = round(1000 * (check_x2 + 120) / target_width)
+        empty_y = round(500 * (check_y1 + check_y2) / target_height)
+
+        async def emit(event: dict) -> None:
+            events.append(event)
 
         class ScriptedExecutor(Executor):
             async def deltas(self, client, image: str, text: str):
                 page.check(target)
-                if not self.metrics:
+                prompts.append(text)
+                if len(prompts) == 1:
+                    # Empty space inside the window to the right of Enable demo, with Enable demo as the stated target.
+                    yield f"click {empty_x} {empty_y} Enable demo\n"
+                elif len(prompts) == 2:
                     number = (
                         self.table.index(
                             next(c for c in self.table if c["name"] == "Enable demo")
@@ -120,8 +132,14 @@ async def run() -> None:
         runner = ScriptedExecutor("", "", Tabs([page]), emit, decline)
         runner.may_act.set()
         assert await runner.run("Toggle Enable demo") == "ok"
+        action_events = [event for event in events if event.get("type") == "action"]
+        assert len(action_events) == 2
+        assert action_events[0]["status"] == "failed"
+        assert action_events[0]["failed"] is True
+        assert "Click missed listed control 'Enable demo'" in prompts[1]
+        assert action_events[1]["status"] == "succeeded"
         assert ax.attribute(check["element"], "AXValue") == 1
-        print("AX control ID passed")
+        print("Missed named click (B2) and AX control ID passed")
         x1, y1, x2, y2 = check["rect"]
         width, height = target.size
         await page.act(
