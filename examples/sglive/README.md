@@ -94,6 +94,23 @@ utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3
 
 To compare executors on a task with one right answer at every step, start the gateway with `--cdp-port 9222` and run `CDP_PORT=9222 python tests/minesweeper_run.py ws://127.0.0.1:8900/ws 0 solo`. Close the web client first: the session memory is cleared only when no client is connected, so with it open the next game's model reads the clicks of the last one. The script plays one of three fixed Minesweeper boards (`0` easy, `1` medium, `2` hard), either alone (`solo`) or one requested cell at a time (`guided`, which leaves out the reasoning), and prints the first wrong click and whether the model chose the wrong cell or missed the one it named, the distance from the cell's centre, the time of each step and `RESULT PASS` or `FAIL`.
 
+### Concurrent browser sessions
+
+Run the same typed click task on independent offline Chromium pages sharing one OpenAI-compatible router and vision endpoint. Start the model server first. From this folder, run
+
+```bash
+python tests/shared_run.py --base-url http://127.0.0.1:28903/v1 --model Qwen/Qwen3.8-27B \
+  --sessions 1 2 4 8 16 --modes off speculate draft --rounds 3 --collect-loads
+```
+
+Each wave starts after all pages are ready. `off` disables speculation, `speculate` runs the first vision step alongside routing, `draft` enables prefill and drafting during the wait after a click, and `both` combines them. The mode order rotates between rounds. Add `--late-change` to change the page 260 ms after the click, when an early screenshot may already have been taken. Drafting checks the server's `/loads` endpoint when available.
+
+Each JSON line reports a wave and its individual sessions. Success requires a completed task and exactly one click on the requested button. Times in milliseconds cover routing, submission to the first gateway action event, and submission to task termination. Missing events are excluded from that metric's sample count. Total time includes failures and timeouts. The script counts attempted model POSTs, prefills sent and events using a draft. This measures typed requests without speech, preview streaming or WebSocket transport.
+
+Use `--collect-loads` on SGLang to poll `/v1/loads` with one sampler per wave, waiting 200 ms between polls. The `load` field reports successful samples, errors and the peak running and waiting request counts summed over workers per sample. Peaks can miss short bursts. Unsupported endpoints give null peaks instead of zero. Polls do not count as model POSTs.
+
+For an independent ABBA comparison, start a fresh dedicated model server on the same GPUs for each of four runs. Use identical model, priority, cache and concurrency settings. After each startup, run the same unmeasured warm-up with `--sessions 1 --modes off`. Then run the command above with `--rounds 1` and a single mode in turn, `off`, `speculate`, `speculate`, `off`. Repeat separately with `draft` in place of `speculate`. Keep the session order fixed and record startup and memory separately. Rotating modes with `--rounds` alone keeps the server warm and does not restart it.
+
 ## Desktop setup
 
 Use the gateway dependencies above. Install the additional packages for the machine you want to control. Desktop mode does not need a Chromium download.
