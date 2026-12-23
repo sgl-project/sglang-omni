@@ -13,7 +13,7 @@ STYLE = """<!doctype html><style>body{margin:0}.at{position:absolute;left:0;top:
 <script>window.keys = []; window.presses = 0;
 addEventListener('keydown', e => top.keys.push(e.key), true);
 addEventListener('click', () => top.presses++, true)</script>"""
-CLICK = "click 100 30 Visit date\n"
+CLICK = "click 100 30\n"
 
 
 def in_shadow_root(content: str, mode: str = "open") -> str:
