@@ -555,11 +555,13 @@ func (local *meetingOverlayLocalUI) resetTargetScroll() {
 	local.targetScroll = ui.ScrollState{}
 }
 
-// Give the fixed action a brief highlight only while pressed.
+// Hint that the entire row is clickable and give a stronger press response.
 func meetingTranslationAction(c *ui.Context, label string) bool {
 	b := ui.ButtonBase(c).Height(ovLangRowH).Padding(0, 10).Radius(8).Shrink(0).Label(label).Cursor(ui.CursorPointer)
 	if b.Pressed() {
 		b.Background(ovInk(c, 0.16))
+	} else if b.Hovered() {
+		b.Background(ovInk(c, 0.08))
 	}
 	return b.Children(func() {
 		ui.Row(c).Fill().AlignItems(ui.Center).Children(func() {
