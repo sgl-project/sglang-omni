@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import io
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
@@ -39,28 +39,30 @@ class ClickReview:
     proposal: list[Point] = field(default_factory=list)
     expected: tuple[tuple[int, int, str], ...] = ()
 
-    async def filter_proposal(self, stream: LineStream) -> LineStream:
+    async def filter_proposal(
+        self, stream: LineStream, resolve: Callable[[dict], Awaitable[None]]
+    ) -> LineStream:
         """After A B, review A B or B unless explicitly requested. Pass A C through in order."""
         held = []
+        proposed = []
         async with aclosing(stream):
             async for action, line in stream:
                 held.append((action, line))
-                if action["action"] == "click" and "x" in action and "y" in action:
-                    point = (int(action["x"]), int(action["y"]))
+                if action["action"] == "click":
+                    # Only preview a target. Released actions must still resolve against the live page.
+                    click = action.copy()
+                    await resolve(click)
+                else:
+                    click = {}
+                if "x" in click and "y" in click:
+                    point = (int(click["x"]), int(click["y"]))
+                    proposed.append((*point, str(click.get("element", ""))))
                     suffix = len(held) == 1 and near(point, self.previous[-1])
                     prefix = near(point, self.previous[len(held) - 1])
                     if prefix and not suffix and len(held) < len(self.previous):
                         continue
                     elif suffix or prefix:
-                        proposed = tuple(
-                            (
-                                int(click["x"]),
-                                int(click["y"]),
-                                str(click.get("element", "")),
-                            )
-                            for click, _ in held
-                        )
-                        if proposed != self.expected:
+                        if tuple(proposed) != self.expected:
                             self.proposal = [(x, y) for x, y, _ in proposed]
                             return
                         else:

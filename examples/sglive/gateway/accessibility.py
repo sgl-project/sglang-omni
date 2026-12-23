@@ -12,6 +12,7 @@ import AppKit
 import ApplicationServices as AX
 import objc
 from ApplicationServices import AXUIElementRef
+from gateway.executor import Unanswered
 from playwright.async_api import Error as PlaywrightError
 
 ROLES = {
@@ -161,7 +162,21 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                         rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                     )
                 )
-        return found + outside[: MAX_CONTROLS - len(found)]
+        outside = outside[: MAX_CONTROLS - len(found)]
+        # The prompt shows only #N, role and name; controls that share a name keep the screen's top-to-bottom order.
+        # The page and the browser are ordered apart, so a page's Back stays before the toolbar's.
+        for group in (found, outside):
+            slots: dict[str, list[int]] = {}
+            for index, control in enumerate(group):
+                slots.setdefault(control["name"], []).append(index)
+            for indices in slots.values():
+                ordered = sorted(
+                    (group[i] for i in indices),
+                    key=lambda c: (c["rect"][1], c["rect"][0]),
+                )
+                for i, control in zip(indices, ordered):
+                    group[i] = control
+        return found + outside
 
 
 def hit(x: float, y: float) -> AXUIElementRef | None:
@@ -169,6 +184,19 @@ def hit(x: float, y: float) -> AXUIElementRef | None:
         AX.AXUIElementCreateSystemWide(), x, y, None
     )
     return element if error == AX.kAXErrorSuccess else None
+
+
+def in_place(control: Control, x: float, y: float) -> bool:
+    """Whether a listed control is still the one at a point; if it is gone, the next row may have taken its place."""
+    rect = bounds(control["element"])
+    if rect is None:
+        return False
+    left, top, right, bottom = rect
+    return (
+        left <= x < right
+        and top <= y < bottom
+        and label(control["element"]) == control["name"]
+    )
 
 
 def contains(ancestor: AXUIElementRef, element: AXUIElementRef) -> bool:
@@ -230,7 +258,11 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         or (not error and "AXPress" not in (actions or ()))
     ):
         return False
-    if error or AX.AXUIElementPerformAction(element, "AXPress") != AX.kAXErrorSuccess:
+    if not error:
+        error = AX.AXUIElementPerformAction(element, "AXPress")
+        if error == AX.kAXErrorCannotComplete:
+            raise Unanswered("The app did not answer AXPress; look again before acting")
+    if error:
         raise PlaywrightError("Could not verify AXPress; look again before acting")
     return True
 
@@ -255,6 +287,8 @@ def insert(element: AXUIElementRef, text: str) -> bool:
         return True
     if error in (AX.kAXErrorAttributeUnsupported, AX.kAXErrorNotImplemented):
         return False
+    if error == AX.kAXErrorCannotComplete:
+        raise Unanswered("The app did not answer the text insertion; not repeating it")
     raise PlaywrightError(f"Text insertion failed ({error}); not repeating it")
 
 

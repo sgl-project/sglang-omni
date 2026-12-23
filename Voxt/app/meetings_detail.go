@@ -221,6 +221,9 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 					if state.CanRevealAudio && menu.Item(i18n.T("Show in Finder")).Chosen() {
 						actions.showMeetingInFinder(state.ID)
 					}
+					if menu.Item(i18n.T("Dictionary…")).Chosen() {
+						actions.openMeetingDictionary()
+					}
 				})
 			}
 			if iconButton(c.Key("mt-del"), icons.TrashBinMinimalistic, i18n.T("Delete meeting…")).Disabled(state.DeleteDisabled).Clicked() {
@@ -231,6 +234,9 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 			}
 		})
 		caption(c, state.Meta)
+		if state.CanReprocessSpeech {
+			caption(c, i18n.T("In power saving, recognition does not get the dictionary's terms. Reprocess with the speech model to use them."))
+		}
 		if state.Correcting {
 			caption(c, i18n.T("Correcting the transcript with the language model…"))
 		}

@@ -56,7 +56,10 @@ def test_hold_only_a_repeated_prefix(
     async def run() -> None:
         page = MagicMock()
         page.url = "https://example.org"
-        page.screenshot = AsyncMock(side_effect=[frame(0), frame(50), frame(200)])
+        # The executor may take another screenshot between clicks in one reply.
+        page.screenshot = AsyncMock(
+            side_effect=lambda **kw: frame((0, 50, 200)[len(bodies)])
+        )
         page.wait_for_load_state = AsyncMock()
         page.mouse.click = AsyncMock()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
@@ -69,6 +72,9 @@ def test_hold_only_a_repeated_prefix(
                 http=client,
             )
             agent.may_act.set()
+            agent.laid_out = AsyncMock(return_value=None)
+            agent.read_focus = MagicMock(return_value=None)
+            agent.moved_on = AsyncMock(return_value=False)
             with (
                 patch.object(agent, "snap", AsyncMock()),
                 patch.object(
@@ -163,6 +169,9 @@ def test_review_replaces_the_old_stream_once(
                 http=client,
             )
             agent.may_act.set()
+            agent.laid_out = AsyncMock(return_value=None)
+            agent.read_focus = MagicMock(return_value=None)
+            agent.moved_on = AsyncMock(return_value=False)
             with (
                 patch.object(agent, "snap", AsyncMock()),
                 patch.object(
@@ -222,7 +231,9 @@ def test_only_the_whole_expected_round_bypasses_review(
             for x, label in proposal:
                 yield {"action": "click", "x": x, "y": 500, "element": label}, label
 
-        released = [line async for _, line in review.filter_proposal(actions())]
+        released = [
+            line async for _, line in review.filter_proposal(actions(), AsyncMock())
+        ]
         assert released == (["Left", "Right"] if pass_through else [])
         assert bool(review.proposal) != pass_through
 
