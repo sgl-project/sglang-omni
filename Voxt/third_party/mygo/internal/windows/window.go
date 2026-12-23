@@ -243,6 +243,11 @@ func (w *window) styles() (style, ex uint32) {
 		ex |= wsExToolWindow | wsExTopmost
 		style &^= wsSysMenu
 	}
+	if o.Frameless && o.Vibrancy != "" {
+		// The same close button shows over a frameless window's material,
+		// where the window has no caption to take its click.
+		style &^= wsSysMenu
+	}
 	if w.noRedirect {
 		ex |= wsExNoRedirect
 	}
