@@ -24,6 +24,7 @@ from typing import Awaitable, Callable
 import anthropic
 import httpx
 from gateway.click_review import ClickReview, HasExpectedClicks, basic_round
+from gateway.effects import PAGE_STATE_JS, page_changed, read_page
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -490,9 +491,14 @@ class ScreenSample:
     """Keep the comparison image only while this screenshot is in use."""
 
     data: bytes
+    # The hash of the page read beside it; None on the desktop and while the page cannot be read.
+    state: int | None = None
 
-    def next_sample(self, data: bytes) -> ScreenSample:
-        return self if self.data == data else ScreenSample(data)
+    def next_sample(self, data: bytes, state: int | None = None) -> ScreenSample:
+        if (self.data, self.state) == (data, state):
+            return self
+        else:
+            return ScreenSample(data, state)
 
     @cached_property
     def thumbnail(self) -> Image.Image:
@@ -1193,6 +1199,16 @@ class Executor:
         else:
             pass
         return await self.page.screenshot(type="jpeg", quality=70)
+
+    async def look(self) -> tuple[bytes, int | None]:
+        """A screenshot, and in the browser the hash of the page read beside it."""
+        if DESKTOP:
+            return await self.screenshot(), None
+        else:
+            shot, state = await asyncio.gather(
+                self.screenshot(), read_page(self.page, PAGE_STATE_JS)
+            )
+            return shot, state
 
     async def ask_tools_model(
         self, client: httpx.AsyncClient, task: str, outcome: str, image: str
@@ -2056,11 +2072,24 @@ class Executor:
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
         if (
+            note.startswith("NO EFFECT")
+            and not DESKTOP
+            and await page_changed(
+                self.page,
+                (previous.state, sample.state),
+                (previous.data, sample.data),
+                clicked_at,
+            )
+        ):
+            note = ""
+        elif (
             note
             and clicked_at
             and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
         ):
             note += FIELD_NOTE
+        else:
+            pass
         if history and repetitions >= REPEATED_BATCHES:
             count = sequence_feedback(previous, sample, last_batch, repetitions)
             return f"{note} {count}" if note else count
@@ -2079,11 +2108,11 @@ class Executor:
         deadline = time.perf_counter() + SETTLE_S
         if self.prefill:
             await asyncio.sleep(PREFILL_AT_S)
-            shot = await self.screenshot()
+            shot, state = await self.look()
             sample = (
-                previous_shot.next_sample(shot)
+                previous_shot.next_sample(shot, state)
                 if previous_shot is not None
-                else ScreenSample(shot)
+                else ScreenSample(shot, state)
             )
             note = await self.screen_note(
                 sample, previous_shot, history, clicked_at, last_batch, repetitions
@@ -2164,6 +2193,7 @@ class Executor:
                     if review_enabled and step == 1 and previous_shot is not None
                     else None
                 )
+                state = None
                 if MACOS:
                     self.image_size = fence.image_size
                     screenshot_task = asyncio.create_task(
@@ -2213,7 +2243,7 @@ class Executor:
                     else:
                         self.table = controls
                 else:
-                    shot = await self.screenshot()
+                    shot, state = await self.look()
                 if (
                     self.click_count
                     and dispatched
@@ -2241,9 +2271,9 @@ class Executor:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
                 sample = (
-                    previous_shot.next_sample(shot)
+                    previous_shot.next_sample(shot, state)
                     if previous_shot is not None
-                    else ScreenSample(shot)
+                    else ScreenSample(shot, state)
                 )
                 # A refreshed accessibility table invalidates the screenshot, not the clicks already issued.
                 if fence != last_fence:

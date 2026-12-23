@@ -62,6 +62,7 @@ def test_hold_only_a_repeated_prefix(
         )
         page.wait_for_load_state = AsyncMock()
         page.mouse.click = AsyncMock()
+        page.evaluate = AsyncMock(return_value=False)
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent = Executor(
                 "https://example.org",
