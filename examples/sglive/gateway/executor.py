@@ -411,10 +411,21 @@ def request_key(body: dict) -> bytes:
     return hashlib.sha1(json.dumps(body["messages"]).encode()).digest()
 
 
+def sse_payload(line: str) -> str:
+    return line[5:].strip() if line.startswith("data:") else ""
+
+
 def finished(lines: list[str]) -> bool:
-    if "data: [DONE]" not in lines:
+    payloads = [sse_payload(line) for line in lines]
+    if "[DONE]" not in payloads:
         return False
-    chunks = [json.loads(raw[6:]) for raw in lines if raw.startswith("data: {")]
+    else:
+        try:
+            chunks = [
+                json.loads(payload) for payload in payloads if payload.startswith("{")
+            ]
+        except json.JSONDecodeError:
+            return False
     reasons = [
         choice.get("finish_reason")
         for data in chunks
@@ -1362,12 +1373,13 @@ class Executor:
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
-                if not raw.startswith("data:") or not raw[5:].strip():
+                payload = sse_payload(raw)
+                if not payload:
                     continue
-                elif raw[5:].strip() == "[DONE]":
+                elif payload == "[DONE]":
                     break
                 else:
-                    data = json.loads(raw[5:])
+                    data = json.loads(payload)
                     self.usage = data.get("usage") or self.usage
                     choices = data.get("choices", [])
                 if not choices or choices[0].get("index", 0) != 0:
@@ -1659,9 +1671,11 @@ class Executor:
                     yield content
 
     def read_chunk(self, raw: str) -> list[str]:
-        if not raw.startswith("data: {"):
+        payload = sse_payload(raw)
+        if not payload.startswith("{"):
             return []
-        data = json.loads(raw[6:])
+        else:
+            data = json.loads(payload)
         self.usage = data.get("usage") or self.usage
         return [
             choice["delta"].get("content") or "" for choice in data.get("choices", [])
