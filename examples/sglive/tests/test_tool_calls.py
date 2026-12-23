@@ -257,6 +257,33 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_action_of_a_model_that_thinks_first(self) -> None:
+        """The server ends a reply at the request's stop strings, and this model thinks although it was asked not to."""
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            text = "The button is on the right.\n</think>\n\nclick 500 300 Next\n"
+            for stop in json.loads(request.content).get("stop") or []:
+                text = text.partition(stop)[0]
+            pieces = [text[i : i + 7] for i in range(0, len(text), 7)]
+            events = [event({"content": piece}) for piece in pieces]
+            return httpx.Response(200, text="".join(events) + event({}, "stop"))
+
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([AsyncMock()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        transport = httpx.MockTransport(respond)
+        with patch.object(agent, "step_text", AsyncMock(return_value="")):
+            async with httpx.AsyncClient(transport=transport) as client:
+                actions = [
+                    action["action"]
+                    async for action, _ in agent.ask_model(client, "test", [], "", b"")
+                ]
+        self.assertEqual(actions, ["click"])
+
     async def test_reasoning_effort(self) -> None:
         """A reasoning effort replaces the thinking switch and widens max_tokens, with none for long typed text."""
         bodies = []
