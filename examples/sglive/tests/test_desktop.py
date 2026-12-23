@@ -1577,6 +1577,58 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
+    "point,asks",
+    [
+        ("text in Delete", True),
+        ("icon in Delete", True),
+        ("Delete", True),
+        ("text in Save", False),
+        ("text in the row", False),  # the row is named by its Delete button
+        ("text in the page", False),
+    ],
+)
+def test_a_click_on_the_text_in_a_risky_button_asks_first(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, point: str, asks: bool
+) -> None:
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    tree = {
+        "text in Delete": ("AXStaticText", "", "span"),
+        "icon in Delete": ("AXImage", "Bin", "Delete"),
+        "span": ("AXGroup", "", "Delete"),
+        "Delete": ("AXButton", "Delete", "row"),
+        "text in Save": ("AXStaticText", "", "Save"),
+        "Save": ("AXButton", "Save", "row"),
+        "text in the row": ("AXStaticText", "", "row"),
+        "row": ("AXRow", "Draft Delete", "page"),
+        "text in the page": ("AXStaticText", "", "page"),
+        "page": ("AXWebArea", "How to delete a file", "window"),
+        "window": ("AXWindow", "How to delete a file", None),
+    }
+    keys = {"AXRole": 0, "AXTitle": 1, "AXParent": 2}
+    monkeypatch.setattr(ax, "hit", lambda x, y: point)
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, name: tree[element][keys[name]] if name in keys else None,
+    )
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> bool:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        # The model names something harmless, so only what is at the point can raise the question.
+        action = {"action": "click", "element": "the first one", "x": 500, "y": 500}
+        return await runner.allowed(action, target)
+
+    assert asyncio.run(run()) != asks
+    assert confirm.await_count == asks
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
     "role,name",
     [("AXTextField", "Text field"), ("AXPopUpButton", "Dropdown"), ("AXButton", "")],
 )

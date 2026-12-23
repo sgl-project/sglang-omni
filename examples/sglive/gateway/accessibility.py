@@ -37,6 +37,15 @@ UNNAMED = {
 }
 # What is around every control of a page.
 PAGE_ROLES = ("AXWebArea", "AXScrollArea", "AXWindow")
+# A press on anything inside one of these presses it.
+PRESSED_ROLES = (
+    "AXButton",
+    "AXLink",
+    "AXMenuItem",
+    "AXMenuBarItem",
+    "AXMenuButton",
+    "AXPopUpButton",
+)
 MAX_CONTROLS = 60
 CONTAINERS = {
     "AXWebArea",
@@ -87,6 +96,21 @@ def label(element: AXUIElementRef) -> str:
         "AXFullScreenButton": "Full screen",
         "AXMinimizeButton": "Minimize window",
     }.get(subrole) or UNNAMED.get(attribute(element, "AXRole"), "")
+
+
+def pressed_labels(element: AXUIElementRef) -> list[str]:
+    """The labels of an element and of the control around it. A page can answer a hit test with the text or the icon in a
+    button, which has no label of its own."""
+    labels = [label(element)]
+    for _ in range(MAX_DEPTH):
+        role = attribute(element, "AXRole")
+        if role in PRESSED_ROLES:
+            labels.append(label(element))
+            break
+        element = attribute(element, "AXParent")
+        if element is None or role in PAGE_ROLES:
+            break
+    return [text for text in labels if text]
 
 
 def bounds(element: AXUIElementRef) -> Rectangle | None:
