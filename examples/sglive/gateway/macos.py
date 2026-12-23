@@ -384,7 +384,9 @@ class DesktopPage:
             return None
         if element is None:
             return None
-        return element, ax.label(element)
+        labels = ax.pressed_labels(element)
+        risky = (text for text in labels if RISKY.search(text))
+        return element, next(risky, labels[0] if labels else "")
 
     def check(self, target: Target) -> None:
         if (
