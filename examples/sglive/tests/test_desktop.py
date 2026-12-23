@@ -2942,15 +2942,26 @@ def test_desktop_count_matches_a_renamed_group(monkeypatch, desktop):
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize("kind", ["click", "double_click"])
-@pytest.mark.parametrize("background_role", ["AXWebArea", "AXGroup"])
+@pytest.mark.parametrize("name", ["Green", "Green button"])
+@pytest.mark.parametrize(
+    "hit_role,parent_role",
+    [
+        ("AXWebArea", "AXWebArea"),
+        ("AXGroup", "AXWebArea"),
+        ("AXButton", "AXWebArea"),
+        ("AXStaticText", "AXButton"),
+    ],
+)
 def test_named_coordinate_miss_fails_before_posting_mouse_events(
     quartz_page,
     desktop: Desktop,
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
-    background_role: str,
+    name: str,
+    hit_role: str,
+    parent_role: str,
 ) -> None:
-    """A named click on empty space reported success without activating the control."""
+    """A named miss must fail before a wrong button can receive input."""
     page, target, posted_events = quartz_page
     control = {
         "role": "button",
@@ -2971,9 +2982,20 @@ def test_named_coordinate_miss_fails_before_posting_mouse_events(
 
     def attribute(element: int, attribute_name: str) -> str | int | None:
         if attribute_name == "AXRole":
-            return background_role if element == 2 else "AXWebArea"
+            return (
+                hit_role
+                if element == 2
+                else parent_role if element == 3 else "AXWebArea"
+            )
         elif attribute_name == "AXParent":
-            return 3 if element == 2 else None
+            return element + 1 if element < 4 else None
+        elif attribute_name == "AXTitle":
+            return (
+                "Blue"
+                if (element == 2 and hit_role == "AXButton")
+                or (element == 3 and parent_role == "AXButton")
+                else None
+            )
         else:
             return None
 
@@ -2986,7 +3008,7 @@ def test_named_coordinate_miss_fails_before_posting_mouse_events(
     monkeypatch.setattr(executor, "MAX_STEPS", 2)
     monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
     command = "double" if kind == "double_click" else "click"
-    replies = iter([f"{command} 800 500 Green\n", "done inspected\n"])
+    replies = iter([f"{command} 800 500 {name}\n", "done inspected\n"])
 
     async def deltas(
         client: httpx.AsyncClient, image: str, text: str
@@ -3099,3 +3121,100 @@ def test_background_guard_uses_display_relative_control_bounds(
         )
     )
     assert posted_events.count("down") == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_literal_button_name_takes_precedence_over_role_suffix(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Green button names a literal control before it describes the Green button."""
+    page, target, posted_events = quartz_page
+    controls = [
+        {
+            "role": "button",
+            "name": "Green",
+            "rect": (20, 40, 40, 60),
+            "element": 1,
+            "state": "",
+        },
+        {
+            "role": "button",
+            "name": "Green button",
+            "rect": (60, 40, 80, 60),
+            "element": 2,
+            "state": "",
+        },
+    ]
+    monkeypatch.setattr(page, "hit", lambda target, action: (1, "Green"))
+    monkeypatch.setattr(
+        ax, "attribute", lambda element, name: "AXButton" if name == "AXRole" else None
+    )
+    monkeypatch.setattr(ax, "label", lambda element: "Green")
+    with pytest.raises(PlaywrightError, match="Click missed 'Green button'"):
+        asyncio.run(
+            page.act(
+                target,
+                {"action": "click", "element": "Green button", "x": 300, "y": 500},
+                listed_controls=controls,
+            )
+        )
+    assert "down" not in posted_events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("child_role", ["AXStaticText", "AXImage"])
+@pytest.mark.parametrize("inside_button", [False, True])
+def test_unlisted_content_group_can_share_a_listed_control_name(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    child_role: str,
+    inside_button: bool,
+) -> None:
+    """Chromium exposes a canvas with fallback text as a group around its content."""
+    page, target, posted_events = quartz_page
+    roles = {
+        2: "AXGroup",
+        3: "AXButton" if inside_button else "AXWebArea",
+        4: child_role,
+    }
+
+    def attribute(element: int, attribute_name: str) -> str | int | list[int] | None:
+        if attribute_name == "AXRole":
+            return roles.get(element)
+        elif attribute_name == "AXTitle":
+            return "Blue" if inside_button and element == 3 else None
+        elif attribute_name == "AXParent":
+            return 3 if element == 2 else None
+        elif attribute_name == "AXChildren":
+            return [4] if element == 2 else []
+        else:
+            return None
+
+    monkeypatch.setattr(page, "hit", lambda target, action: (2, ""))
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, output: (0, [])
+    )
+    controls = [
+        {
+            "role": "radio",
+            "name": "Whiteboard",
+            "rect": (20, 40, 40, 60),
+            "element": 1,
+            "state": "",
+        }
+    ]
+    operation = page.act(
+        target,
+        {"action": "click", "element": "Whiteboard", "x": 800, "y": 500},
+        listed_controls=controls,
+    )
+    if inside_button:
+        with pytest.raises(PlaywrightError, match="Click missed"):
+            asyncio.run(operation)
+        assert "down" not in posted_events
+    else:
+        observation = asyncio.run(operation)
+        assert observation["execution_method"] == "pointer"
+        assert posted_events.count("down") == 1

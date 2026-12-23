@@ -654,6 +654,16 @@ class DesktopPage:
                         for entry in listed_controls
                         if name and " ".join(entry["name"].split()).casefold() == name
                     ]
+                    if not matches and name.endswith(" button"):
+                        matches = [
+                            entry
+                            for entry in listed_controls
+                            if entry["role"] == "button"
+                            and " ".join(entry["name"].split()).casefold()
+                            == name.removesuffix(" button").strip()
+                        ]
+                    else:
+                        pass
                     screen_x, screen_y = target.point(action["x"], action["y"])
                     local_x = screen_x - target.display[0]
                     local_y = screen_y - target.display[1]
@@ -667,18 +677,45 @@ class DesktopPage:
                         background = element is not None and ax.attribute(
                             element, "AXRole"
                         ) in (*ax.PAGE_ROLES, "AXGroup")
+                        if background and ax.attribute(element, "AXRole") == "AXGroup":
+                            children = ax.attribute(element, "AXChildren")
+                            if (
+                                children
+                                and len(children) == 1
+                                and ax.attribute(children[0], "AXRole")
+                                in ("AXStaticText", "AXImage")
+                            ):
+                                background = False
+                            else:
+                                pass
+                        else:
+                            pass
+                        wrong_control = ""
                         for _ in range(ax.MAX_DEPTH):
-                            if not background:
-                                break
-                            elif element is None:
+                            if element is None:
                                 background = False
-                                break
-                            elif ax.attribute(element, "AXRole") in ax.PRESSED_ROLES:
-                                background = False
-                                break
-                            elif ax.attribute(element, "AXRole") in ax.PAGE_ROLES:
                                 break
                             else:
+                                role = ax.attribute(element, "AXRole")
+                            if role in (
+                                *ax.PRESSED_ROLES,
+                                "AXCheckBox",
+                                "AXRadioButton",
+                            ):
+                                hit_name = ax.label(element)
+                                label = " ".join(hit_name.split()).casefold()
+                                if label and not any(
+                                    " ".join(entry["name"].split()).casefold() == label
+                                    for entry in matches
+                                ):
+                                    wrong_control = hit_name
+                                else:
+                                    pass
+                                background = False
+                                break
+                            elif role in ax.PAGE_ROLES:
+                                break
+                            elif background:
                                 error, actions = AX.AXUIElementCopyActionNames(
                                     element, None
                                 )
@@ -686,12 +723,20 @@ class DesktopPage:
                                     background = False
                                     break
                                 else:
-                                    element = ax.attribute(element, "AXParent")
+                                    pass
+                            else:
+                                pass
+                            element = ax.attribute(element, "AXParent")
                         else:
                             background = False
-                        if background:
+                        if background or wrong_control:
+                            hit_description = (
+                                f"hits {wrong_control!r}"
+                                if wrong_control
+                                else "hits background"
+                            )
                             raise PlaywrightError(
-                                f"Click missed {action['element']!r}: the point is outside its listed bounds and hits background; look again"
+                                f"Click missed {action['element']!r}: the point is outside its listed bounds and {hit_description}; look again"
                             )
                         else:
                             pass
