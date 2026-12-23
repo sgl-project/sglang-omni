@@ -79,22 +79,22 @@ First follow the [Intel XPU installation instructions](../other_platforms/instal
 
 ```bash
 hf download openbmb/VoxCPM2 --local-dir /models/VoxCPM2
-sgl-omni serve --config examples/configs/voxcpm2.yaml --model-path /models/VoxCPM2 --host 127.0.0.1 --port 8000
+ZE_AFFINITY_MASK=0 sgl-omni serve --config examples/configs/voxcpm2.yaml --model-path /models/VoxCPM2 --host 127.0.0.1 --port 8000
 curl http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json' \
   -d '{"input":"Hello, this is a speech test.","response_format":"wav","seed":7}' --output speech.wav
 curl --no-buffer http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json' \
   -d '{"input":"Hello, this is a speech test.","stream":true,"response_format":"pcm","seed":7}' --output speech.pcm
 ```
 
-Measured on one Intel Arc Pro B60 (23.91 GiB) with seed 7, after one warm-up request at each concurrency:
+Measured on one Intel Arc Pro B60 (23.91 GiB) with seed 7 for single requests and seeds 100 to 107 for concurrent streams, after one warm-up request at each concurrency:
 
 | Measurement | Result |
 | --- | --- |
 | Startup to ready | 74 s on the first start, 38 s once the compile cache is warm |
-| Peak device memory | 12.97 GiB |
+| Peak device memory | 12.10 GiB |
 | Streaming PCM, 11.04 s of speech | first audio after 0.068 s, a 160 ms chunk every 33 ms, real-time factor 0.21 |
 | WAV, 4.32 s and 11.04 s of speech | 0.90 s and 2.25 s |
 | Four concurrent streams | 13.5 to 14.1 s of audio per second, first audio within 0.21 s |
 | Eight concurrent streams | 20.0 to 20.3 s of audio per second, first audio within 0.21 s |
 
-Whisper large-v3 transcribes every measured output without a word error, including the reference-only, continuation and `ref_continuation` modes. A seeded request served alone returns the same samples across requests and server restarts, and its WAV equals the concatenated streaming PCM. The first request at a new concurrency waits about 1 s longer for its first audio. VoxCPM 1.0 and 1.5 run the same code but are untested on Intel GPUs, as are the batch speech endpoint, the speech WebSocket and speaker similarity.
+Whisper large-v3 transcribes every measured output without a word error, including the reference-only, continuation and `ref_continuation` modes. A seeded request served alone returns the same samples across requests and server restarts, and its WAV equals the concatenated streaming PCM. The first request at a new concurrency waits about 1 s longer for its first audio. VoxCPM 1.5 takes the same compiled path on Intel GPUs and VoxCPM 1.0 keeps its unfused path; both serve with the configurations above. The batch speech endpoint, the speech WebSocket and speaker similarity are untested on Intel GPUs.
