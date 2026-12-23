@@ -429,6 +429,7 @@ public enum LocalInstall {
             for c in LocalCleanupChoice.allCases { try? FileManager.default.removeItem(at: loadMark(folder, c)) }
         }
         LocalEngines.relieveMemory = { cache.shed() }
+        LocalEngines.unloadIdle = { cache.unloadIdle($0) }
         LocalEngines.factory = { s in
             let models: LocalModels
             do { models = try cache.models(folder: folder, cleanup: s.localCleanup, s.localCleanupModel, s.localRecognition, takesTurns: s.memoryMode == .turns) } catch {
@@ -582,6 +583,20 @@ public enum LocalInstall {
             }
             CoreMLDecoder.trace?("let go of \(models != nil ? "the 4B" : all ? "every model" : "nothing"): low memory")
             models?.detach()
+        }
+
+        /// Nothing was dictated for a while: every model goes, and the next recording loads them. False, and nothing
+        /// goes, while the clean-up loads. `still` is asked under the lock, so a recording that begins now keeps them.
+        func unloadIdle(_ still: () -> Bool) -> Bool {
+            lock.withLock {
+                guard cleanup != .loading, !loadInFlight else { return false }
+                guard loaded != nil, still() else { return true }
+                generation += 1
+                (loaded, rejected, cleanup) = (nil, nil, .out)
+                LocalEngines.update { $0.asr = .released(.idle); if $0.cleanup == .ready { $0.cleanup = .released(.idle) } }
+                CoreMLDecoder.trace?("let go of every model: idle")
+                return true
+            }
         }
 
         /// Item 3: the last failed load (its files) and the failures in a row, and the same for the 4B loaded after

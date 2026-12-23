@@ -124,6 +124,14 @@ final class CoreAIDecoder: CleanDecoder {
         length = l
     }
 
+    func history(_ n: Int, filling: Bool, _ body: (UnsafeMutableRawBufferPointer) throws -> Void) throws -> Bool {
+        if filling { try resize(keeping: 0, end: n) }
+        for b in histories[length] {
+            for h in 0..<b.shape[0] { try body(.init(start: b.p + h * b.strides[0], count: n * b.strides[1] * 2)) }
+        }
+        return true
+    }
+
     static func isKV(_ n: String) -> Bool { (n.hasPrefix("k") || n.hasPrefix("v")) && Int(n.dropFirst()) != nil }
 
     /// Every function of one package on the Neural Engine. The first load compiles it. iOS may drop a compiled model

@@ -196,17 +196,37 @@ public enum LocalEngines {
         if stateLock.withLock({ defer { relievePending = false }; return relievePending && (loadedMode ?? recommendedMemory) == .together }) {
             DispatchQueue.global(qos: .userInitiated).async { relieveMemory?() }
         }
+        restartIdleTimer()
+    }
+
+    /// How long loaded models stay unused: 90 s, 5 or 10 minutes by the device's memory.
+    nonisolated(unsafe) static var idleTime = Duration.seconds(Qwen3ASRANEDeviceCapability.recommendedIdleUnloadSeconds(
+        physicalMemoryGB: Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824))
+    /// Set by the loader: lets go of every model if `still` idle once no load runs; false when a clean-up is loading.
+    nonisolated(unsafe) public static var unloadIdle: (@Sendable (_ still: () -> Bool) -> Bool)?
+    /// Under `stateLock`: a load or a take's end makes the timers before it void.
+    nonisolated(unsafe) private static var idleTimer = 0
+
+    private static func restartIdleTimer() {
+        let mine = stateLock.withLock { idleTimer += 1; return idleTimer }
+        let still: @Sendable () -> Bool = { stateLock.withLock { idleTimer == mine } }
+        Task.detached {
+            try? await Task.sleep(for: idleTime)
+            guard still(), await !(dictating?() ?? false) else { return }  // the take's end starts another
+            DispatchQueue.global(qos: .utility).async { if unloadIdle?(still) == false, still() { restartIdleTimer() } }
+        }
     }
 
     static func load(_ s: AppSettings.Speech) throws -> Loaded {
         guard let factory else { throw LocalEngineError.notInThisBuild }
-        let id = stateLock.withLock { started += 1; loadedMode = s.memoryMode; return started }
+        let id = stateLock.withLock { started += 1; idleTimer += 1; loadedMode = s.memoryMode; return started }
         // a load that finds the models in memory returns at once: a ready ASR does not blink to loading; nor does a
         // noSpace failure the loader refuses to retry (it says loading itself when it does load)
         update(load: id) { if $0.asr != .ready && PackageProblem($0.asr.reason ?? "") != .noSpace { $0.asr = .loading } }
         do {
             let loaded = try factory(s)
             update(load: id) { $0.asr = .ready }
+            restartIdleTimer()
             return loaded
         } catch {
             let error = loadFailure(error)

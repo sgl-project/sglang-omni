@@ -1,6 +1,7 @@
 import Accelerate
 import CoreML
 import Foundation
+import VoxtKit
 
 // Qwen3-ASR: 16 kHz mono samples in, text out. A folder with enc.aimodel runs on Core AI (iOS 27), any other on Core ML.
 // Models (from convert_encoder.py / convert_decoder.py + merge.py, compiled to .mlmodelc):
@@ -157,8 +158,28 @@ final class QwenASR {
         return pieces(x[..<cut], maxS: maxS) + pieces(x[cut...], maxS: maxS)
     }
 
-    func transcribeLong(_ samples: [Float]) throws -> Result {
-        let rs = try Self.pieces(samples[...]).map { try transcribe(Array($0)) }
+    /// The system prompt's tokens, at most `hintCap`: a 20 s piece (about 275 positions) and its transcript fit beside them.
+    /// Qwen's token ids are in the order of its merges, so the pair whose joined token has the lowest id merges first.
+    func hint(_ prompt: String?) -> [Int] {
+        guard let prompt, !prompt.isEmpty else { return [] }
+        if hinted.prompt != prompt {
+            let ids = Dictionary(zip(vocab.prefix(Qwen3ASRBPE.endOfTextID), 0...), uniquingKeysWith: { a, _ in a })
+            hinted = (prompt, Array(Tokenizer.words(prompt).flatMap { Self.merge($0, ids) }.prefix(Self.hintCap)))
+        }
+        return hinted.ids
+    }
+    static let hintCap = 100
+    private var hinted: (prompt: String, ids: [Int]) = ("", [])
+    static func merge(_ word: String, _ ids: [Data: Int]) -> [Int] {
+        var parts = word.utf8.map { Data([$0]) }
+        while let best = zip(parts, parts.dropFirst()).enumerated().compactMap({ i, p in ids[p.0 + p.1].map { (id: $0, at: i) } }).min(by: { $0.id < $1.id }) {
+            parts[best.at] += parts.remove(at: best.at + 1)
+        }
+        return parts.compactMap { ids[$0] }
+    }
+
+    func transcribeLong(_ samples: [Float], prompt: String? = nil) throws -> Result {
+        let rs = try Self.pieces(samples[...]).map { try transcribe(Array($0), prompt: prompt) }
         return Result(text: Self.join(rs.map(\.text)), hitEOS: rs.allSatisfy(\.hitEOS), tokens: rs.reduce(0) { $0 + $1.tokens }, melS: rs.reduce(0) { $0 + $1.melS },
                       encS: rs.reduce(0) { $0 + $1.encS }, prefillS: rs.reduce(0) { $0 + $1.prefillS }, decodeS: rs.reduce(0) { $0 + $1.decodeS })
     }
@@ -173,7 +194,8 @@ final class QwenASR {
     struct Result { let text: String; let hitEOS: Bool; let tokens: Int; let melS: Double, encS: Double, prefillS: Double, decodeS: Double; var ids: [Int] = [] }
 
     /// `cancelled` is polled before the encoder, the prefill and each decode step; a cancel throws `LlamaClean.Cancelled`.
-    func transcribe(_ samples: [Float], cancelled: () -> Bool = { false }) throws -> Result {
+    /// `prompt`: the dictionary's terms, as the model's system message.
+    func transcribe(_ samples: [Float], prompt: String? = nil, cancelled: () -> Bool = { false }) throws -> Result {
         let t0 = Date()
         let (m, frames) = mel(samples)
         let t1 = Date()
@@ -182,14 +204,15 @@ final class QwenASR {
         let audio = try encode(m, frames: frames)
         Self.trace?("encoded \(audio.count) tokens")
         let t2 = Date()
-        let rows = prefix.map(embedRow) + audio + suffix.map(embedRow)
+        let system = prefix.firstIndex(of: Qwen3ASRBPE.imEndID) ?? prefix.endIndex
+        let rows = (prefix[..<system] + hint(prompt) + prefix[system...]).map(embedRow) + audio + suffix.map(embedRow)
         precondition(rows.count < decoder.maxLen - 64, "audio too long for the \(decoder.maxLen)-position cache; cut it first")
         decoder.reset()
         if cancelled() { throw LlamaClean.Cancelled() }
         let next = try decoder.prefill(rows[...], start: 0)
         let t3 = Date()
         Self.trace?("prefilled \(rows.count)")
-        let (text, out, eosHit) = try decodeFrom(next, pos: rows.count, cancelled: cancelled)
+        let (text, out, eosHit) = try decodeFrom(next, pos: rows.count, seconds: Double(samples.count) / 16000, cancelled: cancelled)
         var r = Result(text: text, hitEOS: eosHit, tokens: out, melS: t1.timeIntervalSince(t0), encS: t2.timeIntervalSince(t1),
                        prefillS: t3.timeIntervalSince(t2), decodeS: Date().timeIntervalSince(t3))
         r.ids = lastIds
@@ -201,14 +224,18 @@ final class QwenASR {
     /// checks up to 16 of them per call. Every draft is checked, so the transcript does not change. Empty: one per call.
     var earlyDraft: [Int] = []
     private(set) var steps = 0
-    private func decodeFrom(_ first: Int, pos start: Int, cancelled: () -> Bool = { false }) throws -> (String, Int, Bool) {
-        var next = first, out: [Int] = [], pos = start
+    private func decodeFrom(_ first: Int, pos start: Int, seconds: Double, cancelled: () -> Bool = { false }) throws -> (String, Int, Bool) {
+        var next = first, out: [Int] = [], pos = start, looped = false
         defer { lastIds = out }
         let src = earlyDraft.map { Int32($0) }, spec = !src.isEmpty && decoder.canVerify
         steps = 0
         while !eos.contains(next) && pos < decoder.maxLen - 1 && out.count < Self.decodeCap {
             out.append(next)
             if cancelled() { throw LlamaClean.Cancelled() }
+            if let kept = Qwen3ASRANERepetitionGuard.runawayTrimIndex(out, audioSeconds: seconds, atLimit: pos + 1 >= decoder.maxLen - 1) {
+                out = Array(out[..<kept]); looped = true
+                break
+            }
             steps += 1
             guard spec else { next = try decoder.decode(embedRow(next), pos: pos); pos += 1; continue }
             let d = LlamaClean.draft(src: src, hist: out.map { Int32($0) }, k: min(Self.draftK, decoder.maxLen - 2 - pos)).toks.map(Int.init)
@@ -223,7 +250,7 @@ final class QwenASR {
             guard let l = decoder.lastLogits([out[skip + i + 1], Self.comma, Self.asciiComma]) else { return nil }
             return l[0] - max(l[1], l[2])
         }
-        return (String(decoding: body.reduce(into: Data()) { $0.append(vocab[$1]) }, as: UTF8.self), out.count, eos.contains(next))
+        return (String(decoding: body.reduce(into: Data()) { $0.append(vocab[$1]) }, as: UTF8.self), out.count, looped || eos.contains(next))
     }
 
     // Qwen3 token ids: 不, ，, ",", and the tokens that start the change after it (改成 换成 改为 改 换).

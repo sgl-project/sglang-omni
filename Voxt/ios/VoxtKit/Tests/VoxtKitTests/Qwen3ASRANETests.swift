@@ -570,6 +570,18 @@ struct Qwen3ASRANETests {
         #expect(Qwen3ASRANERepetitionGuard.detectLoopTrimIndex(Array(1...80)) == nil)
     }
 
+    @Test func aPhraseTheSpeakerRepeatedIsKeptAndARunawayLoopIsNot() {
+        let phrase = [1, 2, 3, 4], said = [9, 8] + phrase + phrase + phrase
+        // detectLoopTrimIndex alone would end the transcript here and lose what follows
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex(said, audioSeconds: 5) == nil)
+        let runaway = [9, 8] + (0..<20).flatMap { _ in phrase }
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex(runaway, audioSeconds: 5) == 6, "one copy stays")
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex(runaway, audioSeconds: 14) == nil)
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex(runaway, audioSeconds: 14, atLimit: true) == 6)
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex([9] + Array(repeating: 7, count: 40), audioSeconds: 1) == 2)
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex(Array(1...80), audioSeconds: 1, atLimit: true) == nil, "no loop")
+    }
+
     @Test("Qwen3ASRANEPauseChunker splits at natural pauses and preserves 100% of samples")
     func pauseChunkerSplitsAtNaturalPausesAndPreservesEverySample() {
         let rate = 16_000

@@ -61,6 +61,19 @@ public actor Qwen3ASRANESingleFlight<Value: Sendable> {
 /// 20+ times on a language/prompt mismatch) so ANE decoding breaks immediately instead of burning
 /// the remaining KV budget and polluting downstream LLM cleanup.
 public enum Qwen3ASRANERepetitionGuard {
+    /// The prefix to keep, one copy of the phrase, when the decode runs away: `tokens` ends in a loop and is more than
+    /// the audio can hold, or reached the decode's limit (`atLimit`). A phrase the speaker did repeat fits its audio
+    /// and is kept, with what follows it. 200 real recordings: at most 5.4 tokens per second.
+    public static func runawayTrimIndex(_ tokens: [Int], audioSeconds: Double, atLimit: Bool = false) -> Int? {
+        guard atLimit || Double(tokens.count) > 16 + 10 * audioSeconds, let trimmed = detectLoopTrimIndex(tokens) else { return nil }
+        // the shortest period that explains what was trimmed, then back to where the loop began
+        guard let period = (1...12).first(where: { p in (trimmed..<tokens.count).allSatisfy { $0 >= p && tokens[$0] == tokens[$0 - p] } }) else { return trimmed }
+        var start = trimmed
+        while start > period, tokens[start - 1] == tokens[start - 1 - period] { start -= 1 }
+        TakeLog.shared?.event("asr.loop", ["tokens": tokens.count, "kept": start])
+        return start
+    }
+
     /// Returns the prefix length to keep (retaining the first occurrence of the repeated phrase)
     /// when `tokens` ends in a consecutive repetition loop, or `nil` when no loop is present.
     public static func detectLoopTrimIndex(
@@ -808,20 +821,26 @@ public actor Qwen3ASRANERuntime {
                 }
             }
 
-            let kmArray = try MLMultiArray(shape: [1, 1, 1, 104], dataType: .float16)
+            // The smaller encoder names its mask and output differently and takes one mask row per audio token.
+            let small = resources.encoder.modelDescription.inputDescriptionsByName["attention_mask"] != nil
+            let maskRows = small ? 104 : 1
+            let kmArray = try MLMultiArray(shape: [1, 1, NSNumber(value: maskRows), 104], dataType: .float16)
             let kmPtr = kmArray.dataPointer.assumingMemoryBound(to: Float16.self)
             let maskNeg = Float16(-10000.0)
-            for i in 0..<104 {
-                kmPtr[i] = i < window.validAudioTokens ? Float16(0.0) : maskNeg
+            let maskStride = kmArray.strides[2].intValue
+            for row in 0..<maskRows {
+                for i in 0..<104 {
+                    kmPtr[row * maskStride + i] = i < window.validAudioTokens ? Float16(0.0) : maskNeg
+                }
             }
 
             let provider = try MLDictionaryFeatureProvider(dictionary: [
                 "mel": MLFeatureValue(multiArray: melArray),
-                "km": MLFeatureValue(multiArray: kmArray),
+                small ? "attention_mask" : "km": MLFeatureValue(multiArray: kmArray),
             ])
             let output = try resources.encoder.prediction(from: provider)
-            guard let embArray = output.featureValue(for: "emb")?.multiArrayValue else {
-                throw SpeechError.unavailable("Audio encoder output 'emb' missing.")
+            guard let embArray = output.featureValue(for: small ? "audio_embeds" : "emb")?.multiArrayValue else {
+                throw SpeechError.unavailable("Audio encoder output missing.")
             }
 
             let embPtr = embArray.dataPointer.assumingMemoryBound(to: Float16.self)
@@ -966,14 +985,16 @@ public actor Qwen3ASRANERuntime {
         let decodeStart = CFAbsoluteTimeGetCurrent()
         var generated: [Int] = []
         let decodeLimit = min(maxNewTokens, Self.kvCapacity - pos - 1)
-        var decodeBuffersInitialized = false
+        var decodeBuffersInitialized = false, looped = false
+        let seconds = Double(samples.count) / Double(Qwen3ASRMelSpectrogram.sampleRate)
 
         while !Qwen3ASRBPE.eosTokenIDs.contains(nextToken), generated.count < decodeLimit {
             try Task.checkCancellation()
             generated.append(nextToken)
 
-            if let trimIndex = Qwen3ASRANERepetitionGuard.detectLoopTrimIndex(generated) {
+            if let trimIndex = Qwen3ASRANERepetitionGuard.runawayTrimIndex(generated, audioSeconds: seconds, atLimit: generated.count == decodeLimit) {
                 generated = Array(generated.prefix(trimIndex))
+                looped = true
                 break
             }
 
@@ -995,6 +1016,10 @@ public actor Qwen3ASRANERuntime {
             )
             pos += 1
             nextToken = try await runLMHeadV1(resources: resources, columnIndex: 0)
+        }
+        // Half a sentence is never returned as the transcript; the recording is kept to try again. The warm-up asks for 4 tokens.
+        if !looped, maxNewTokens > 4, !Qwen3ASRBPE.eosTokenIDs.contains(nextToken) {
+            throw SpeechError.unavailable("recognition stopped before the end of speech")
         }
         let decodeMs = (CFAbsoluteTimeGetCurrent() - decodeStart) * 1000.0
         let totalMs = (CFAbsoluteTimeGetCurrent() - totalStart) * 1000.0
