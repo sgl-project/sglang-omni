@@ -88,6 +88,78 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         router.assert_awaited_once()
         self.assertEqual(router.await_args.args[3], "Open settings.")
 
+    async def test_late_transcript_cannot_start_dictation_after_disconnect(
+        self,
+    ) -> None:
+        gateway = self.gateway
+
+        async def transcribe(pcm: bytes) -> str:
+            self.started.set()
+            await self.resume.wait()
+            return "开始听写"
+
+        gateway.transcribe = transcribe
+        await self.start_partial_utterance()
+        await asyncio.wait_for(self.started.wait(), timeout=2)
+        for _ in range(10):
+            await gateway.on_mic(bytes(4096))
+        self.assertTrue(gateway.utterance_final.is_set())
+        self.assertFalse(gateway.speech)
+        pending = gateway.pending
+
+        with patch.object(server, "DESKTOP", False):
+            await self.send({"type": "hello"})
+        self.resume.set()
+        await asyncio.gather(pending, return_exceptions=True)
+        self.assertFalse(gateway.dictating)
+        self.assertTrue(pending.cancelled())
+
+        gateway.clients.add(AsyncMock())
+        gateway.tabs.pages.append(AsyncMock())
+        gateway.start_text("切换到第二个标签页", 0.0)
+        await gateway.pending
+        self.assertEqual(gateway.tabs.index, 1)
+        self.page.keyboard.type.assert_not_awaited()
+
+    async def test_leaving_stops_the_running_task_only_after_unresolved_speech(
+        self,
+    ) -> None:
+        """Speech dropped before its transcript came back could be a stop, and the task kept acting."""
+        gateway = self.gateway
+        for spoken in (False, True):
+            with self.subTest(spoken=spoken):
+                gateway.task = running = asyncio.create_task(asyncio.sleep(10))
+                self.addCleanup(running.cancel)
+                if spoken:
+                    await self.start_partial_utterance()
+                    for _ in range(10):
+                        await gateway.on_mic(bytes(4096))
+                    self.assertTrue(gateway.utterance_final.is_set())
+                with patch.object(server, "DESKTOP", False):
+                    await self.send({"type": "hello"})
+                await asyncio.sleep(0)
+                self.assertEqual(running.cancelled(), spoken)
+                self.assertIsNone(gateway.pending)
+
+    async def test_late_speech_does_not_stop_loading_after_the_task_ends(self) -> None:
+        gateway = self.gateway
+        gateway.executor = gateway.make_executor(False, gateway.on_executor_event)
+        gateway.task = asyncio.create_task(asyncio.sleep(0))
+        await gateway.task
+        await self.start_partial_utterance()
+        for _ in range(10):
+            await gateway.on_mic(bytes(4096))
+        self.assertTrue(gateway.utterance_final.is_set())
+        pending = gateway.pending
+        with (
+            patch.object(server, "DESKTOP", False),
+            patch.object(gateway.executor, "stop_loading") as stop_loading,
+        ):
+            await self.send({"type": "hello"})
+        await asyncio.gather(pending, return_exceptions=True)
+        self.assertTrue(pending.cancelled())
+        stop_loading.assert_not_awaited()
+
     async def test_browser_dictation_ends_before_disconnect_cleanup(self) -> None:
         """A reconnect during browser cleanup could still inherit dictation mode."""
         gateway = self.gateway
