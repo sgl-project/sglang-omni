@@ -247,6 +247,9 @@ func TestModeMenuSwitchesTheMeetingsView(t *testing.T) {
 	s.pump("automatic subtitles", func() bool {
 		return s.meetSnap.AutomaticTarget && s.meetOvView.Targets[0].ID == "auto" && s.meetOvView.Targets[0].Selected
 	})
+	if got := s.prefs.Features.Meeting.TranslateTarget; got != "zh-Hans" {
+		t.Fatalf("automatic action overwrote saved target: %q", got)
+	}
 	s.meetingSetTargetID("auto")
 	s.pump("automatic off", func() bool { return s.meetSnap.Translate == "" })
 	s.meetingSetTargetID("zh-Hans")

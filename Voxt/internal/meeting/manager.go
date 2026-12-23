@@ -52,13 +52,15 @@ type Manager struct {
 	segIdx     int
 	segWrites  sync.WaitGroup // segments on their way to the store
 	// compressing are the kept recordings being compressed (compressLater).
-	compressing  sync.WaitGroup
-	translator   *LiveTranslator
-	captions     chan captionJob
-	captionLimit time.Duration
-	captionStop  context.CancelFunc // the caption worker and its log
-	captionGen   uint64             // ignore queued replies from a previous target
-	diag         captionDiag
+	compressing      sync.WaitGroup
+	translator       *LiveTranslator
+	captions         chan captionJob
+	captionLimit     time.Duration
+	captionStop      context.CancelFunc // the caption worker and its log
+	captionGen       uint64             // retry unfinished captions after a target change
+	translationCache [2]string          // target and automatic main language, retained while off
+	translationMu    sync.Mutex         // order writes and target changes, before mu
+	diag             captionDiag
 	// speechLang is SetSpeechLang's language, once speechLangSet.
 	speechLang    string
 	speechLangSet bool

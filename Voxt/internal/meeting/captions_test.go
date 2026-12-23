@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 type captionChat func(context.Context, llm.Request) (llm.Response, error)
@@ -47,6 +48,9 @@ func TestCaptionQueue(t *testing.T) {
 	chat := captionChat(func(ctx context.Context, req llm.Request) (llm.Response, error) {
 		switch strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(req.Messages[len(req.Messages)-1].Content, "<input>"), "</input>")) {
 		case "first":
+			if strings.Contains(req.Messages[0].Content, "Target: English") {
+				return llm.Response{Text: "retried"}, nil
+			}
 			close(blocked)
 			select {
 			case <-ctx.Done():
@@ -57,14 +61,19 @@ func TestCaptionQueue(t *testing.T) {
 			return llm.Response{}, nil
 		case "failure":
 			return llm.Response{}, errors.New("offline")
-		case "last":
-			if !strings.Contains(req.Messages[0].Content, "English") {
+		case "last", "queued":
+			if !strings.Contains(req.Messages[0].Content, "Target: English") {
 				t.Error("new target missing")
 			}
 		}
 		return llm.Response{Text: "你好"}, nil
 	})
-	m := NewManager(Config{LLM: func(context.Context, string) (SummaryChat, error) { return chat, nil }})
+	var prefs settings.Settings
+	prefs.Features.Translate.Prompt = "Target: {{TARGET_LANGUAGE}}"
+	m := NewManager(Config{
+		SpeechSettings: func() (settings.Settings, string) { return prefs, "en" },
+		LLM:            func(context.Context, string) (SummaryChat, error) { return chat, nil },
+	})
 	m.snap = Snapshot{ID: "test", Translate: "zh-Hans", Presenting: true}
 	m.id = m.snap.ID
 	m.state = StateRecording
@@ -83,6 +92,7 @@ func TestCaptionQueue(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("first request not started")
 	}
+	m.queueCaption(Segment{ID: "queued", Text: "queued"})
 	if err := m.SetTranslate("test", "en", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -90,10 +100,15 @@ func TestCaptionQueue(t *testing.T) {
 		m.queueCaption(Segment{ID: text, Text: text})
 	}
 	close(release)
-	for i, want := range []int{0, 0, 1} {
+	for i, want := range []struct {
+		count  int
+		last   string
+		missed bool
+	}{{1, "1", false}, {2, "queued", false}, {2, "queued", true}, {2, "queued", true}, {3, "last", false}} {
 		select {
 		case s := <-delivered:
-			if len(s.Captions) != want || s.CaptionMissed != (i < 2) || want == 1 && s.Captions[0].ID != "last" {
+			if len(s.Captions) != want.count || s.CaptionMissed != want.missed ||
+				s.Captions[0].Translation != "retried" || s.Captions[want.count-1].ID != want.last {
 				t.Fatalf("step %d: %+v", i, s)
 			}
 		case <-time.After(3 * time.Second):
@@ -103,7 +118,7 @@ func TestCaptionQueue(t *testing.T) {
 	m.mu.Lock()
 	d := m.diag
 	m.mu.Unlock()
-	if d.queued != 4 || d.published != 1 || d.returned != 3 || d.failed != 2 || d.timeouts != 0 || d.dropped != 0 || d.lastPublished.IsZero() {
+	if d.queued != 5 || d.published != 3 || d.returned != 5 || d.failed != 2 || d.timeouts != 0 || d.dropped != 0 || d.lastPublished.IsZero() {
 		t.Fatalf("diagnostics counted %+v", d)
 	}
 }

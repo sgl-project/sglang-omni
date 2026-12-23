@@ -22,9 +22,9 @@ type Caption struct {
 
 type captionJob struct {
 	id, text, target string
-	generation       uint64
-	deadline         time.Time
-	input            speechInput
+
+	deadline time.Time
+	input    speechInput
 }
 
 func (m *Manager) captionChat(ctx context.Context) (TranslationChat, error) {
@@ -63,22 +63,35 @@ func (m *Manager) startCaptionsLocked(ctx context.Context, chat TranslationChat)
 			case <-ctx.Done():
 				return
 			case job := <-jobs:
-				m.mu.Lock()
-				stale := job.generation != m.captionGen
-				m.mu.Unlock()
-				if stale {
-					continue
-				}
 				job.input = m.speechInput
-				pair, ok := job.render(ctx, chat)
+				var pair Caption
+				var ok bool
 				m.mu.Lock()
-				if ctx.Err() != nil || m.captions != jobs {
+				for {
+					if ctx.Err() != nil || m.captions != jobs {
+						m.mu.Unlock()
+						return
+					}
+					gen := m.captionGen
+					job.target = m.snap.Translate
+					if job.target != "" && m.translateMain != "" {
+						job.target = compose.TranslateInto(job.target, m.translateMain, job.text)
+					}
 					m.mu.Unlock()
-					return
-				}
-				if job.generation != m.captionGen {
-					m.mu.Unlock()
-					continue
+					pair, ok = job.render(ctx, chat)
+					m.mu.Lock()
+					if ctx.Err() != nil || m.captions != jobs {
+						m.mu.Unlock()
+						return
+					}
+					if gen == m.captionGen {
+						break
+					}
+					// Retry in order, charging the old request to the same deadline.
+					if !time.Now().Before(job.deadline) {
+						ok = false
+						break
+					}
 				}
 				m.snap.CaptionMissed = !ok
 				switch {
@@ -106,12 +119,8 @@ func (m *Manager) startCaptionsLocked(ctx context.Context, chat TranslationChat)
 
 // Queue under the commit lock: concurrent database writes can finish out of order.
 func (m *Manager) queueCaption(seg Segment) {
-	target := m.snap.Translate
-	if target != "" && m.translateMain != "" {
-		target = compose.TranslateInto(target, m.translateMain, seg.Text)
-	}
 	// Time spent waiting counts too: don't replay stale subtitles after an outage.
-	job := captionJob{generation: m.captionGen, id: seg.ID, text: seg.Text, target: target, deadline: time.Now().Add(maximumLiveSegment)}
+	job := captionJob{id: seg.ID, text: seg.Text, deadline: time.Now().Add(maximumLiveSegment)}
 	select {
 	case m.captions <- job:
 		m.diag.queued++
@@ -150,6 +159,7 @@ func (j captionJob) render(parent context.Context, chat TranslationChat) (Captio
 // or the live translator when req asks for none. Called with m.mu held.
 func (m *Manager) startCaptionState(req StartRequest) {
 	m.translateMain = req.CaptionMain
+	m.translationCache = [2]string{req.CaptionTarget, req.CaptionMain}
 	m.diag, m.speechLang, m.speechLangSet = captionDiag{}, "", false
 	m.snap.Presenting = req.Mode == ModeCaptions || req.CaptionTarget != ""
 	m.snap.Translate = req.CaptionTarget

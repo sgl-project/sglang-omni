@@ -266,19 +266,25 @@ func (a *app) meetingSetTargetID(code string) {
 	target, main := "", ""
 	if code == "off" || code == selected {
 		a.meetLastTarget = selected
+	} else if code == "on" {
+		target, main = a.automaticMeetingTarget()
 	} else {
-		if code == "auto" || code == "on" {
+		if code == "auto" {
 			code = ""
 		}
-		a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = code })
+		a.saveMeetingTarget(code)
 		target, main = a.meetingTranslateTarget()
 	}
+	a.applyMeetingTarget(target, main)
+	a.syncMeetingOverlay()
+}
+
+func (a *app) applyMeetingTarget(target, main string) {
 	if a.meetMgr != nil && a.meetSnap.ID != "" {
 		if err := a.meetMgr.SetTranslate(a.meetSnap.ID, target, main); err != nil {
 			a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
 		}
 	}
-	a.syncMeetingOverlay()
 }
 
 func (a *app) meetingSetModeID(id string) {

@@ -466,7 +466,7 @@
   "Open Tasks": "打开任务",
   "Finish setup and stop any running tasks or background services before turning this off.": "请先完成安装，并停止运行中的任务和后台服务，再关闭此功能。",
   "Sessions (experimental)": "会话（实验功能）",
-  "The language live translation (the meeting window's ⋯ menu) writes in. Automatic follows Translate.": "实时翻译（会议浮窗的 ⋯ 菜单）译成的语言。自动时和“翻译”一样。",
+  "Choose a language for live translation in meetings and subtitles. Automatic follows Translate.": "选择会议和字幕的实时翻译语言。自动时沿用“翻译”的设置。",
   "Colours": "颜色",
   "As Appearance": "跟随外观",
   "As Appearance: light or dark with the app's theme. Light: a white face with blue accents. Dark: Voxt's dark face.": "跟随外观：随应用的主题变浅或变深。浅色：白底，蓝色点缀。深色：Voxt 原来的深色浮窗。",
