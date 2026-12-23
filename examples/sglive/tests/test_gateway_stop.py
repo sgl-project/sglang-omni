@@ -243,6 +243,69 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         events = [call.args[0] for call in self.gateway.broadcast.await_args_list]
         return [event["pcm"] for event in events if event["type"] == "front_audio"]
 
+    async def start_partial_utterance(self) -> None:
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        for _ in range(2):
+            await self.gateway.on_mic(bytes(4096))
+        await asyncio.sleep(0)
+        self.assertFalse(self.gateway.utterance_final.is_set())
+
+    def errors(self) -> list[dict]:
+        return [
+            call.args[0]
+            for call in self.gateway.broadcast.await_args_list
+            if call.args[0]["type"] == "error"
+        ]
+
+    async def test_resuming_speech_discards_a_partial_transcription_error(self) -> None:
+        transcribe = AsyncMock(side_effect=[httpx.ReadTimeout("early ASR"), "换行"])
+        with patch.object(self.gateway, "transcribe", transcribe):
+            await self.start_partial_utterance()
+            transcribe.assert_awaited_once()
+            await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+            for _ in range(5):
+                await self.gateway.on_mic(bytes(4096))
+            await asyncio.wait_for(self.gateway.pending, timeout=5)
+        self.assertEqual(self.errors(), [])
+        self.page.keyboard.press.assert_awaited_once_with("Enter")
+
+    async def test_partial_route_error_waits_for_final_silence(self) -> None:
+        route = AsyncMock(side_effect=httpx.ReadTimeout("routing"))
+        with (
+            patch.object(
+                self.gateway, "transcribe", AsyncMock(return_value="press enter")
+            ),
+            patch.object(server, "route_request", route),
+        ):
+            await self.start_partial_utterance()
+            route.assert_awaited_once()
+            self.assertEqual(self.errors(), [])
+            pending = self.gateway.pending
+            for _ in range(3):
+                await self.gateway.on_mic(bytes(4096))
+            await asyncio.wait_for(pending, timeout=5)
+        self.assertEqual(
+            self.errors(),
+            [{"type": "error", "message": "ReadTimeout: routing", "terminal": True}],
+        )
+        self.assertIsNone(self.gateway.pending)
+
+    async def test_stop_discards_a_late_partial_error(self) -> None:
+        async def transcribe(pcm: bytes) -> str:
+            self.started.set()
+            try:
+                await self.resume.wait()
+            except asyncio.CancelledError:
+                raise httpx.ReadError("stream closed")
+            return "press enter"
+
+        with patch.object(self.gateway, "transcribe", transcribe):
+            await self.start_partial_utterance()
+            await asyncio.wait_for(self.started.wait(), timeout=5)
+            await asyncio.wait_for(self.gateway.stop("button"), timeout=5)
+        self.assertEqual(self.errors(), [])
+        self.assertEqual(self.gateway.broadcast.await_args.args[0]["type"], "stopped")
+
     async def test_stop_during_partial_route(self) -> None:
         """A transport may deliver its reply even after receiving cancellation."""
 
