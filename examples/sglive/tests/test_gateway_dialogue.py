@@ -21,6 +21,7 @@ async def dialogue(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[server.Gate
     monkeypatch.setattr(server, "LISTEN_AHEAD", False)
     gateway = server.Gateway()
     gateway.broadcast = AsyncMock()
+    gateway.clients.add(Mock())
     gateway.executor = Mock(
         stopped=asyncio.Event(), may_act=asyncio.Event(), stop_loading=AsyncMock()
     )
@@ -174,6 +175,7 @@ def test_stop_or_last_client_disconnect_cancels_the_question(
             elif stop_source == "explicit":
                 await gateway.answer_question(gateway.question_id, "stop")
             else:
+                gateway.clients.clear()
                 monkeypatch.setattr(server, "gateway", gateway)
                 monkeypatch.setattr(server, "own_page", Mock(return_value=True))
                 monkeypatch.setattr(server, "FRONT_WS", False)
@@ -405,5 +407,45 @@ def test_carried_audio_from_old_question_is_not_rebound_to_new_question(
             await asyncio.gather(audio, return_exceptions=True)
             assert await second == "answer B"
             gateway.transcribe_carried.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("waiting_for_adoption", [False, True])
+def test_late_question_after_last_client_disconnect_cannot_create_a_future(
+    monkeypatch: pytest.MonkeyPatch, waiting_for_adoption: bool
+) -> None:
+    """A model finishing after disconnect previously opened an unanswerable question."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            owner = gateway.make_executor(True, gateway.on_executor_event)
+            gateway.executor = owner
+            if waiting_for_adoption:
+                question = asyncio.create_task(owner.ask("Late question?"))
+                await asyncio.sleep(0)
+                assert gateway.pending_question is None
+            else:
+                owner.may_act.set()
+            gateway.clients.clear()
+            monkeypatch.setattr(server, "gateway", gateway)
+            monkeypatch.setattr(server, "own_page", Mock(return_value=True))
+            monkeypatch.setattr(server, "FRONT_WS", False)
+            socket = Mock(
+                accept=AsyncMock(),
+                receive=AsyncMock(return_value={"type": "websocket.disconnect"}),
+            )
+            await server.client_socket(socket)
+            assert not gateway.clients and not owner.stopped.is_set()
+            owner.may_act.set()
+            if not waiting_for_adoption:
+                question = asyncio.create_task(owner.ask("Late question?"))
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(question, 1)
+            await owner.emit(
+                {"type": "assistant_message", "kind": "progress", "text": "Late update"}
+            )
+            assert gateway.pending_question is None and gateway.question_id == 0
+            gateway.broadcast.assert_not_awaited()
 
     asyncio.run(run())

@@ -2024,6 +2024,8 @@ class Executor:
         last_fence = None
         action_id = 0
         last_screen_action_id = None
+        last_screen_history_index: int | None = None
+        last_screen_tool_id: str | None = None
         if self.http is not None:
             client_context = nullcontext(self.http)
         else:
@@ -2041,10 +2043,15 @@ class Executor:
                     )
                 else:
                     pass
+                screen_history = (
+                    history[: last_screen_history_index + 1]
+                    if last_screen_history_index is not None
+                    else []
+                )
                 if needs_settle:
                     await self.settle(
                         task,
-                        history,
+                        screen_history,
                         previous_shot,
                         clicked_at,
                         last_batch,
@@ -2132,13 +2139,30 @@ class Executor:
                     repetitions = 0
                 last_fence = fence
                 if note := await self.screen_note(
-                    sample, previous_shot, history, clicked_at, last_batch, repetitions
+                    sample,
+                    previous_shot,
+                    screen_history,
+                    clicked_at,
+                    last_batch,
+                    repetitions,
                 ):
-                    history[-1] += "   " + note
-                    if self.messages and self.messages[-1]["role"] == "tool":
-                        self.messages[-1]["content"] += "\n" + note
+                    assert last_screen_history_index is not None
+                    screen_action = history[last_screen_history_index]
+                    history[last_screen_history_index] += "   " + note
+                    result_message = next(
+                        (
+                            message
+                            for message in reversed(self.messages)
+                            if last_screen_tool_id is not None
+                            and message.get("role") == "tool"
+                            and message.get("tool_call_id") == last_screen_tool_id
+                        ),
+                        None,
+                    )
+                    if result_message is not None:
+                        result_message["content"] += "\n" + note
                     else:
-                        outcome += "\n" + note
+                        outcome += f"\nScreen feedback for {screen_action}: {note}"
                     # Only a step with one successful action can attribute a screen comparison to that action.
                     if last_screen_action_id is not None and note.startswith(
                         "NO EFFECT:"
@@ -2212,6 +2236,11 @@ class Executor:
                                 if same_action(action, done):
                                     history.append(line)
                                     results.append(f"{line}   ok")
+                                    last_screen_result = results[-1]
+                                    last_screen_history_index = len(history) - 1
+                                    last_screen_tool_id = (
+                                        call["id"] if isinstance(call, dict) else None
+                                    )
                                     if action["action"] in ENDS_STEP:
                                         break
                                     started = time.perf_counter()
@@ -2221,6 +2250,8 @@ class Executor:
                                 history.append(
                                     " ".join(str(value) for value in done.values())
                                 )
+                                last_screen_history_index = len(history) - 1
+                                last_screen_tool_id = None
                                 results.append(
                                     f"{line}   SKIPPED: {history[-1]} was done first, look again"
                                 )
@@ -2580,6 +2611,10 @@ class Executor:
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
                         last_screen_result = results[-1]
+                        last_screen_history_index = len(history) - 1
+                        last_screen_tool_id = (
+                            call["id"] if isinstance(call, dict) else None
+                        )
                         exec_ms = (time.perf_counter() - started) * 1000
                         focused = self.read_focus()
                         metric = StepMetric(
@@ -2650,6 +2685,9 @@ class Executor:
                         previous_shot, clicked_at, needs_settle = None, None, False
                 elif len(results) == communication_results:
                     previous_shot = None
+                elif not last_screen_result:
+                    last_screen_history_index = len(history) - 1
+                    last_screen_tool_id = None
                 last_screen_action_id = (
                     action_id
                     if len(results) - communication_results == 1
@@ -2697,8 +2735,8 @@ class Executor:
                             ),
                         }
                     )
-                if CLICK_SEQUENCE_HINT:
-                    count = len(results)
+                if CLICK_SEQUENCE_HINT and len(results) > communication_results:
+                    count = len(results) - communication_results
                     if (
                         results
                         and action["action"] == "wait"

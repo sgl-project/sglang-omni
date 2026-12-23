@@ -540,12 +540,13 @@ class Gateway:
         )
 
     async def ask_user(self, question: str, owner: Executor) -> str:
-        if owner.stopped.is_set():
+        if owner.stopped.is_set() or not self.clients:
             raise asyncio.CancelledError
         await owner.may_act.wait()
         if (
             self.executor is not owner
             or owner.stopped.is_set()
+            or not self.clients
             or self.task is None
             or self.task.done()
         ):
@@ -738,12 +739,13 @@ class Gateway:
 
         async def owned_emit(event: dict) -> None:
             if event["type"] == "assistant_message":
-                if executor.stopped.is_set():
+                if executor.stopped.is_set() or not self.clients:
                     return
                 await executor.may_act.wait()
                 if (
                     self.executor is not executor
                     or executor.stopped.is_set()
+                    or not self.clients
                     or self.task is None
                     or self.task.done()
                 ):

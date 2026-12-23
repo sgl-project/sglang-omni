@@ -393,3 +393,77 @@ def test_xml_question_resumes_with_its_reply_and_discards_later_calls(
         agent.execute.assert_not_awaited()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("native_calls", [False, True], ids=["xml", "native"])
+def test_progress_after_gui_keeps_screen_feedback_on_its_matching_result(
+    monkeypatch: pytest.MonkeyPatch, native_calls: bool
+) -> None:
+    async def run() -> None:
+        bodies: list[dict] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            functions = (
+                [
+                    ("key", {"key": "ArrowRight"}, "screen-id"),
+                    ("progress", {"text": "Checked the report"}, "progress-id"),
+                ]
+                if len(bodies) == 1
+                else [("answer", {"content": "Finished"}, "done-id")]
+            )
+            if native_calls:
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": index,
+                            "id": identifier,
+                            "type": "function",
+                            "function": {
+                                "name": name,
+                                "arguments": json.dumps(arguments),
+                            },
+                        }
+                        for index, (name, arguments, identifier) in enumerate(functions)
+                    ]
+                }
+            else:
+                delta = {
+                    "content": "".join(
+                        f"<function={name}>"
+                        + "".join(
+                            f"<parameter={name}>{value}</parameter>"
+                            for name, value in arguments.items()
+                        )
+                        + "</function>"
+                        for name, arguments, identifier in functions
+                    )
+                }
+            event = {
+                "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls"}]
+            }
+            return httpx.Response(
+                200, text="data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n"
+            )
+
+        agent, prompts, closed = line_executor(monkeypatch, [])
+        monkeypatch.setattr(executor, "STYLE", "tools")
+        agent.may_act.set()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            agent.http = client
+            assert await agent.run("Check the report") == "Finished"
+        results = [
+            message for message in bodies[1]["messages"] if message["role"] == "tool"
+        ]
+        if native_calls:
+            by_id = {message["tool_call_id"]: message["content"] for message in results}
+            assert "NO EFFECT:" in by_id["screen-id"]
+            assert "NO EFFECT:" not in by_id["progress-id"]
+        else:
+            assert (
+                "Screen feedback for key ArrowRight: NO EFFECT:"
+                in results[0]["content"]
+            )
+        agent.execute.assert_awaited_once_with({"action": "key", "key": "ArrowRight"})
+
+    asyncio.run(run())
