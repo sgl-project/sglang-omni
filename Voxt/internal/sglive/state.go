@@ -123,11 +123,12 @@ func (s *State) Apply(e Event) (ended bool) {
 		}
 	case "dictation":
 		s.Dictating = e.On
-		if e.Typing {
+		switch {
+		case e.Typing:
 			s.enter(task{phase: Running})
-		} else {
+		case before == Routing && s.stops == 0:
 			s.enter(task{})
-		}
+		} // otherwise a stop turned it off, and its stopped event ends the request
 	case "ignored", "error":
 		switch {
 		case before != Routing && !e.Terminal: // not about the running task
