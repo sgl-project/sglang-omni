@@ -143,7 +143,7 @@ class MagentaRT3RealtimeAdapter(CoordinatorAdapter):
         )
 
     def queue_output_events(self, output: OutputChunk) -> int:
-        """Budget PCM at its encoded size and release the audio prefix immediately."""
+        """Match CoordinatorAdapter's per-unit limits and audio prefix using WebSocket byte counts."""
         audio_prefix_count = 0
         for event in self.output_converter(output):
             event_size_bytes = envelope_size_bytes(Envelope(event=event))

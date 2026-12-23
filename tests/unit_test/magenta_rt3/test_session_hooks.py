@@ -330,7 +330,7 @@ def test_single_format_batch_emits_the_same_samples_as_a_mixed_batch(
 
 
 def test_next_batch_does_not_overwrite_priming_batch_input_buffer(
-    hooks, monkeypatch
+    hooks: tuple[IngestHooks, MagentaRT3Hooks], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A priming-only batch skips D2H sync, so the next batch must not overwrite the input buffer handed to engine.step."""
     ingest, generate = hooks

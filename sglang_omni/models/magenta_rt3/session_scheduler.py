@@ -35,9 +35,12 @@ class MagentaRT3SessionScheduler(SessionScheduler):
         max_open_sessions: int,
         gather_window_ms: float,
     ) -> None:
-        super().__init__(session_hooks, max_open_sessions=max_open_sessions)
         self.peer_gather_window_seconds = gather_window_ms / MS_PER_SECOND
         self.expected_appends: dict[SessionIdentity, ExpectedAppend] = {}
+        super().__init__(session_hooks, max_open_sessions=max_open_sessions)
+        assert (
+            self.gather_window_seconds == 0.0
+        ), "Magenta RT3 owns the peer gather window"
 
     def register_operation(self, message: IncomingMessage) -> bool:
         accepted = super().register_operation(message)
@@ -136,3 +139,6 @@ class MagentaRT3SessionScheduler(SessionScheduler):
             else:
                 self.pending_messages.append(message)
         return batch
+
+
+__all__ = ["MagentaRT3SessionScheduler"]
