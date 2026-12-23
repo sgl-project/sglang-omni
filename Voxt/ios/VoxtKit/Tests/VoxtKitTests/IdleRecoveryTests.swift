@@ -17,6 +17,7 @@ import Testing
         await s.host.activate()
         await eventually { s.channel.state()?.phase == .idle }
         s.host.beat = .seconds(3600)
+        s.host.beatOnce()
     }
 
     @Test func anIdleSessionLetsTheMicrophoneGoAndAPressTakesItAgain() async throws {

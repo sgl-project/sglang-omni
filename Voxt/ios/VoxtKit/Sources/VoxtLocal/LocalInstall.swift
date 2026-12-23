@@ -622,9 +622,10 @@ public enum LocalInstall {
         private func startCleanup(_ models: LocalModels, folder: URL) {
             if cleanup == .attached, !models.cleans {  // taking turns: its load failed in a take
                 cleanup = .out
-                let failure = (at: now(), count: (cleanupFailure?.count ?? 0) + 1, free: Int64?.none)
+                let why = models.turnFailure.map { "\($0.error)" } ?? "load failed in a take"
+                let failure = (at: now(), count: (cleanupFailure?.count ?? 0) + 1, free: PackageProblem(why) == .noSpace ? models.turnFailure?.free : nil)
                 cleanupFailure = failure
-                LocalEngines.update { $0.cleanup = .failed("load failed in a take", retryAt: Cache.retryAt(failure.at, failure.count, nil)) }
+                LocalEngines.update { $0.cleanup = .failed(why, retryAt: Cache.retryAt(failure.at, failure.count, failure.free)) }
             }
             guard cleanup == .out else { return }
             if loadInFlight {  // a load let go by shed() still runs: the next request after it ends loads again
@@ -720,6 +721,10 @@ public enum LocalInstall {
             try lock.withLock {
                 let print = LocalInstall.fingerprint(folder)  // a 4B that arrived since, or a replaced package, is looked at
                 let asrPrint = LocalInstall.fingerprint(folder, [LocalInstall.asr])  // only the ASR's own files reload it
+                if let full = loaded?.models.asrFull {  // taking turns: no recognition any more, so load as after a failed load
+                    (loaded, rejected, cleanup) = (nil, nil, .out)
+                    failure = (print, full.error, now(), 1, full.free)
+                }
                 if loaded?.print == print { rejected = nil }  // the files in use are back
                 if let loaded, loaded.print == print || rejected?.print == print {
                     if wanted { startCleanup(loaded.models, folder: folder) }
