@@ -42,27 +42,31 @@ def test_matches_expected_checks_action_and_key_arguments() -> None:
         (), "Active window: Claude", "launch Slack", "open_app", {"name": ("Slack",)}
     )
     assert route_run.matches_expected(
-        {"action": "open_app", "name": "slack"}, open_case
+        {"action": "open_app", "name": "slack"}, open_case, "macos"
     )
     assert not route_run.matches_expected(
-        {"action": "open_app", "name": "Safari"}, open_case
+        {"action": "open_app", "name": "Safari"}, open_case, "macos"
     )
-    assert not route_run.matches_expected({"action": "look"}, open_case)
+    assert not route_run.matches_expected({"action": "look"}, open_case, "macos")
 
     key_case = route_run.RouteCase(
         (), "Active window: Editor", "Save", "press_key", {"key": ("Command+s",)}
     )
-    assert route_run.matches_expected({"action": "press_key", "key": "Cmd+S"}, key_case)
+    assert route_run.matches_expected(
+        {"action": "press_key", "key": "Cmd+S"}, key_case, "macos"
+    )
     assert not route_run.matches_expected(
-        {"action": "press_key", "key": "Control+s"}, key_case
+        {"action": "press_key", "key": "Control+s"}, key_case, "macos"
     )
 
     tab_case = route_run.RouteCase(
         (), "Tabs: [1] Mail  [2] 2048", "切换到 2048", "switch_tab", {"index": 2}
     )
-    assert route_run.matches_expected({"action": "switch_tab", "index": 2}, tab_case)
+    assert route_run.matches_expected(
+        {"action": "switch_tab", "index": 2}, tab_case, "browser"
+    )
     assert not route_run.matches_expected(
-        {"action": "switch_tab", "index": 1}, tab_case
+        {"action": "switch_tab", "index": 1}, tab_case, "browser"
     )
 
     text_case = route_run.RouteCase(
@@ -73,11 +77,52 @@ def test_matches_expected_checks_action_and_key_arguments() -> None:
         {"text": ("明天见",)},
     )
     assert route_run.matches_expected(
-        {"action": "type_text", "text": "明天见"}, text_case
+        {"action": "type_text", "text": "明天见"}, text_case, "macos"
     )
     assert not route_run.matches_expected(
-        {"action": "type_text", "text": "帮我打字明天见"}, text_case
+        {"action": "type_text", "text": "帮我打字明天见"}, text_case, "macos"
     )
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_key", "model_key", "should_pass"),
+    [
+        ("macos", "Command+s", "Cmd++S", False),
+        ("macos", "Option+Left", "Opt+Left", False),
+        ("macos", "Shift+ArrowLeft", "Shift+Left", True),
+        ("windows", "Alt+ArrowDown", "Alt+Down", True),
+        ("windows", "Win+Left", "Meta+ArrowLeft", True),
+        ("macos", "Shift+Left", "Shift+Right", False),
+        ("browser", "ArrowLeft", "Left", False),
+    ],
+)
+def test_shortcut_scoring_follows_target_keyboard(
+    mode: str, expected_key: str, model_key: str, should_pass: bool
+) -> None:
+    """Grade the emitted shortcut as the target keyboard would execute it."""
+    case = route_run.RouteCase(
+        (),
+        "Active editor",
+        "Use the shortcut once.",
+        "press_key",
+        {"key": expected_key},
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        call = {"function": {"name": "press_key", "arguments": {"key": model_key}}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            passed, count, _, _, lines = await route_run.run_set(
+                mode, [case], http=client
+            )
+        assert (passed, count) == (int(should_pass), 1)
+        assert ("[PASS]" if should_pass else "[FAIL]") in lines[1]
+
+    asyncio.run(run())
 
 
 def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
