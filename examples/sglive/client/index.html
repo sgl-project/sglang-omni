@@ -612,7 +612,7 @@ ws.onmessage = (message) => {
     if (pendingAction) setActionStatus(pendingAction, "waiting");
     setTaskState("working", "等待你的确认");
   }
-  if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
+  if (["declined", "stopped", "done", "action"].includes(e.type)) $("confirm").style.display = "none";
   if (e.type === "declined" || e.type === "stopped" || (e.type === "action_feedback" && e.status === "skipped")) cancelPendingPointerMotion();
   if (e.type === "declined") {
     finishPending("cancelled", "你取消了确认。");
@@ -649,10 +649,15 @@ ws.onmessage = (message) => {
     else clearSubtitle();
   }
   if (e.type === "error") {
-    finishPending("failed", e.message);
-    if (e.terminal || pendingQuestionId === null) clearSubtitle();
+    const terminal = e.terminal === true;
+    const hasLiveWork = taskActive || pendingAction !== null || $("confirm").style.display === "block";
+    if (terminal) {
+      $("confirm").style.display = "none";
+      finishPending("failed", e.message);
+    }
+    if (terminal || pendingQuestionId === null) clearSubtitle();
     // A transcription error can occur while another task is still running.
-    if (!taskActive || e.terminal) finishTask("failed", "发生错误", friendlyMessage(e.message) || "请重试。");
+    if (terminal || !hasLiveWork) finishTask("failed", "发生错误", friendlyMessage(e.message) || "请重试。");
     else setResult("发生错误：" + friendlyMessage(e.message));
     $("voiceState").textContent = "出现错误";
     pendingSpeech = false;
