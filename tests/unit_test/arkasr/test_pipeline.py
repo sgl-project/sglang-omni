@@ -259,6 +259,20 @@ def test_arkasr_rejects_invalid_pre_lm_pending_limit():
         )
 
 
+DFLASH_OVERRIDES = {
+    "speculative_algorithm": "DFLASH",
+    "speculative_draft_model_path": "draft",
+}
+
+
+class MarkerTokenizer:
+    eos_token_id = 0
+    all_special_ids = [0, 1]
+
+    def get_added_vocab(self) -> dict[str, int]:
+        return {"<|audio|>": 3, "<tool_call>": 6, "hello": 7}
+
+
 def stub_arkasr_engine_build(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -282,6 +296,7 @@ def stub_arkasr_engine_build(
     encoder_batch_sizes: list[int] = []
     model_worker = SimpleNamespace(
         gpu_id=0,
+        device="cpu",
         model_runner=SimpleNamespace(
             model=SimpleNamespace(set_encoder_max_batch_size=encoder_batch_sizes.append)
         ),
@@ -295,7 +310,7 @@ def stub_arkasr_engine_build(
     monkeypatch.setattr(
         arkasr_builder,
         "AutoTokenizer",
-        SimpleNamespace(from_pretrained=lambda *a, **k: object()),
+        SimpleNamespace(from_pretrained=lambda *a, **k: MarkerTokenizer()),
     )
     monkeypatch.setattr(
         arkasr_builder,
@@ -778,12 +793,7 @@ def test_arkasr_admission_defaults_reach_scheduler(
     assert scheduler.prefill_coalesce_requests == expected_coalesce_requests
 
 
-def test_arkasr_runner_opts_into_speculative_overlap(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        arkasr_builder.ArkasrModelRunner, "__init__", lambda self, *args: None
-    )
+def arkasr_engine_builder() -> arkasr_builder.ArkasrEngineBuilder:
     builder = arkasr_builder.ArkasrEngineBuilder(
         max_running_requests=32,
         encoder_max_batch_size=8,
@@ -801,11 +811,54 @@ def test_arkasr_runner_opts_into_speculative_overlap(
         prefill_coalesce_when_idle=True,
         prefill_coalesce_requires_pending_builds=True,
     )
+    builder.tokenizer = MarkerTokenizer()
+    return builder
 
-    runner = builder.make_model_runner(object(), object())
 
-    assert isinstance(runner, arkasr_builder.ArkasrModelRunner)
+def test_arkasr_runner_masks_the_markers_on_decode_and_verify_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A draft's verify that skipped the mask would let a marker into the transcript."""
+    monkeypatch.setattr(
+        arkasr_builder.ModelRunner, "__init__", lambda self, *args: None
+    )
+    runner = arkasr_engine_builder().make_model_runner(
+        SimpleNamespace(device="cpu"), object()
+    )
     assert runner.supports_speculative_async_decode is True
+    assert runner.speculative_verify_takes_logits_hooks is True
+
+    logits = torch.arange(32.0).view(4, 8)
+    expected = logits.clone()
+    expected[:, [1, 3, 6]] = -torch.inf
+    decode = SimpleNamespace(next_token_logits=logits.clone())
+    verify = SimpleNamespace(next_token_logits=logits.clone())
+    runner.process_sampling_logits(decode, [object()] * 4)
+    runner.apply_speculative_verify_logits(verify, object(), [object()] * 2, 2)
+
+    assert torch.equal(decode.next_token_logits, expected)
+    assert torch.equal(verify.next_token_logits, expected)
+
+
+@pytest.mark.parametrize(("tp_size", "carries"), [(1, False), (2, True)])
+def test_arkasr_requests_carry_the_markers_only_for_a_draft_on_several_ranks(
+    monkeypatch: pytest.MonkeyPatch, tp_size: int, carries: bool
+) -> None:
+    """A rank's verify logits hold its slice of the vocabulary, where the mask would hit other tokens."""
+    monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        arkasr_builder,
+        "prepare_dflash_draft",
+        lambda overrides: (SimpleNamespace(name="draft"), object),
+    )
+    monkeypatch.setattr(
+        arkasr_builder, "dflash_speculative_reserve_tokens", lambda overrides, name: 0
+    )
+    builder = arkasr_engine_builder()
+
+    builder.adjust_overrides({**DFLASH_OVERRIDES, "tp_size": tp_size})
+
+    assert builder.requests_carry_suppressed_tokens is carries
 
 
 def test_arkasr_dflash_worker_reaches_the_decoder() -> None:

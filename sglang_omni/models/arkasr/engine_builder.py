@@ -8,8 +8,11 @@ from collections.abc import Callable
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
+import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -26,7 +29,10 @@ from sglang_omni.models.arkasr.encoder_service import (
     ArkasrPreLMEncoderService,
     build_cache_namespace,
 )
-from sglang_omni.models.arkasr.request_builders import ArkASRRequestData
+from sglang_omni.models.arkasr.request_builders import (
+    ArkASRRequestData,
+    build_suppressed_token_ids,
+)
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.proto.request import StagePayload
@@ -40,7 +46,7 @@ from sglang_omni.scheduling.engine_factory import (
     SchedulerExtras,
 )
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
-from sglang_omni.scheduling.types import DeferredAdmission
+from sglang_omni.scheduling.types import DeferredAdmission, SchedulerRequest
 from sglang_omni.speculative.dflash_draft import (
     dflash_speculative_reserve_tokens,
     prepare_dflash_draft,
@@ -64,12 +70,41 @@ DFLASH_REQUEST_BUILD_WORKERS = 4
 
 
 class ArkasrModelRunner(ModelRunner[ArkASRRequestData]):
-    """The shared AR runner, opted into speculative overlap.
+    """The shared AR runner, opted into speculative overlap, that masks the reserved marker tokens before every sampling step.
 
     Audio embeddings enter only at prefill, so a decode round reads nothing but the tokens the previous round left on the device.
     """
 
     supports_speculative_async_decode: bool = True
+    speculative_verify_takes_logits_hooks: bool = True
+
+    def __init__(
+        self,
+        tp_worker: ModelWorker,
+        output_processor: SGLangOutputProcessor,
+        *,
+        suppress_index: torch.Tensor,
+    ) -> None:
+        super().__init__(tp_worker, output_processor)
+        self.suppress_index = suppress_index
+
+    def process_sampling_logits(
+        self, logits_output: LogitsProcessorOutput, requests: list[SchedulerRequest]
+    ) -> None:
+        """Every request suppresses the same tokens, so one fill covers the batch."""
+        logits_output.next_token_logits.index_fill_(
+            1, self.suppress_index, float("-inf")
+        )
+
+    def apply_speculative_verify_logits(
+        self,
+        logits_output: LogitsProcessorOutput,
+        forward_batch: ForwardBatch,
+        requests: list[SchedulerRequest],
+        rows_per_request: int,
+    ) -> None:
+        """The mask does not depend on the row, so verify rows take the same fill."""
+        self.process_sampling_logits(logits_output, requests)
 
 
 class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
@@ -158,6 +193,7 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         self.audio_encoder_service: ArkasrPreLMEncoderService | None = None
         self.speculative_worker_class: type[BaseSpecWorker] | None = None
         self.draft_checkpoint: TemporaryDirectory[str] | None = None
+        self.requests_carry_suppressed_tokens = False
 
     def resolve_checkpoint(self, model_path: str) -> str:
         if "@" in model_path:
@@ -256,6 +292,10 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             self.draft_checkpoint, self.speculative_worker_class = prepare_dflash_draft(
                 overrides
             )
+            # note (ratish): each tensor parallel rank verifies on its own slice of the vocabulary, where the runner's mask would hit other tokens.
+            self.requests_carry_suppressed_tokens = (
+                int(overrides.get("tp_size", 1)) != 1
+            )
             # note (wilsonzheng0327): async decode under a draft means speculative overlap, so it stays off unless the operator asks for it.
             if self.enable_async_decode is None:
                 self.enable_async_decode = False
@@ -288,7 +328,18 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
     ) -> ArkasrModelRunner:
-        return ArkasrModelRunner(model_worker, output_proc)
+        suppressed_token_ids = (
+            []
+            if self.requests_carry_suppressed_tokens
+            else build_suppressed_token_ids(self.tokenizer)
+        )
+        return ArkasrModelRunner(
+            model_worker,
+            output_proc,
+            suppress_index=torch.tensor(
+                suppressed_token_ids, dtype=torch.int64, device=model_worker.device
+            ),
+        )
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         self.context_length = int(server_args.context_length)
@@ -357,6 +408,7 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             merge_factor=self.merge_factor,
             audio_token_id=self.audio_token_id,
             audio_encoder_service=self.audio_encoder_service,
+            requests_carry_suppressed_tokens=self.requests_carry_suppressed_tokens,
         )
 
     def extra_scheduler_callbacks(self) -> dict[str, Callable[[], None]]:
