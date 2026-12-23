@@ -9,7 +9,8 @@ from gateway.executor import Executor, Tabs
 from playwright.async_api import async_playwright
 
 STYLE = (
-    "<style>body{margin:0}button,a{display:block;box-sizing:border-box;min-width:40px;height:40px}</style>"
+    "<style>body{margin:0}button,a{display:block;box-sizing:border-box;min-width:40px;height:40px}"
+    ".cell{width:40px;height:40px;cursor:pointer}</style>"
     "<script>clicks=[];addEventListener('click',e=>"
     "clicks.push([e.target.id||e.target.innerText,e.clientX,e.clientY]))</script>"
 )
@@ -65,13 +66,18 @@ DAYS = boxes(
     (320 + 48 * 4, 200, "<button>Next day</button>"),
 )
 DIALOG = boxes(
-    (320, 200, '<button style="width:80px">OK</button>'),
+    (320, 200, '<input type=submit id=OK value=OK style="width:80px">'),
     (416, 200, '<button style="width:80px">Cancel</button>'),
 )
 TRIP = boxes(
     (320, 200, "<button>Day 1</button>"),
     (400, 200, "<button>Day 2</button>"),
     (400, 250, "<button>2</button>"),
+)
+# A frame is a page of its own, so it reports its clicks itself.
+FRAME = (
+    "<iframe id=dialog title=Payment style='border:0;width:160px;height:40px' srcdoc=\"<body>OK<script>"
+    "onclick=e=>parent.clicks.push(['frame',e.clientX+320,e.clientY+200])</script>\"></iframe>"
 )
 
 
@@ -93,6 +99,21 @@ def test_a_short_label_moves_the_click_onto_the_control_that_shows_it(
             "+",
             "+",
         ),
+        # Day cells that are plain elements made clickable by a script.
+        (
+            boxes(
+                *(
+                    (320 + 48 * i, 200, f"<div class=cell>{13 + i}</div>")
+                    for i in range(4)
+                )
+            ),
+            388,
+            220,
+            "15",
+            "15",
+        ),
+        # The name as written goes before the 2 that was hit.
+        (TRIP, 420, 270, "Day 2", "Day 2"),
         # Beside the button, in a box that shows nothing but OK.
         (
             '<div style="padding:200px 320px"><button id=inside>OK</button></div>',
@@ -101,10 +122,10 @@ def test_a_short_label_moves_the_click_onto_the_control_that_shows_it(
             "OK",
             "inside",
         ),
-        # The nearer of two.
+        # The nearer of two, in a box that is clickable too.
         (
             boxes(
-                (320, 200, "<button id=near>OK</button>"),
+                (320, 200, "<div class=cell><button id=near>OK</button></div>"),
                 (420, 200, "<button id=far>OK</button>"),
             ),
             370,
@@ -140,18 +161,25 @@ def test_a_short_label_leaves_the_click_where_it_is(
         (boxes((320, 200, "15"), (360, 200, "<button>15</button>")), 328, 208, "15"),
         # A field named by what was typed into it.
         (
-            boxes((320, 200, "<input value=15>"), (320, 230, "<button>15</button>")),
+            boxes(
+                (320, 200, "<input placeholder=Day value=15>"),
+                (320, 230, "<button>15</button>"),
+            ),
             328,
             208,
             "15",
         ),
-        # No control shows 15 alone: it starts a time, is an id and a form value, or was typed into a field.
+        # No control shows 15 alone: it starts a time, is an id and a form value, was typed into a field, counts the
+        # messages of a row, or is covered by another button.
         (
             boxes(
                 (320, 200, "<button>14</button>"),
                 (368, 200, "<button>15:30</button>"),
                 (320, 248, "<button id=15 value=15>Delete</button>"),
                 (320, 296, "<input value=15>"),
+                (368, 248, "<div class=cell>Inbox <b>15</b></div>"),
+                (416, 200, "<button>15</button>"),
+                (416, 200, "<button>16</button>"),
             ),
             340,
             220,
@@ -164,12 +192,70 @@ def test_a_short_label_leaves_the_click_where_it_is(
             248,
             "OK",
         ),
-        # The second search result, not the page number 2.
+        # The second link, not the page number 2.
         (
             boxes((320, 200, "<a href=#x>vLLM</a>"), (320, 248, "<a href=#y>2</a>")),
             340,
             220,
-            "result 2",
+            "link 2",
+        ),
+        # What a frame, a canvas, an icon or a blank cell shows cannot be read, whatever its id, title or aria-label says.
+        (boxes((320, 200, FRAME), (320, 248, "<button>OK</button>")), 340, 220, "OK"),
+        (
+            boxes(
+                (320, 200, "<canvas id=board width=80 height=40></canvas>"),
+                (320, 248, "<button>5</button>"),
+            ),
+            340,
+            220,
+            "5",
+        ),
+        (
+            boxes(
+                (320, 200, "<button id=close aria-label=Close>&times;</button>"),
+                (320, 248, "<a href=#x>X</a>"),
+            ),
+            340,
+            220,
+            "X",
+        ),
+        (
+            boxes(
+                (320, 200, "<button aria-label='cell 5'></button>"),
+                (368, 200, "<button>X</button>"),
+            ),
+            340,
+            220,
+            "X",
+        ),
+        # The right control, which shows more than the name.
+        (
+            boxes(
+                (320, 200, "<button>Day 2 Kyoto</button>"),
+                (320, 248, "<button>2</button>"),
+            ),
+            340,
+            220,
+            "Day 2",
+        ),
+        (
+            boxes(
+                (320, 200, "<select><option>1<option value=qty_2 selected>2</select>"),
+                (368, 200, "<a href=#y>2</a>"),
+            ),
+            328,
+            208,
+            "2",
+        ),
+        # On the price of the day, in a cell made clickable by a script.
+        (
+            boxes(
+                (320, 200, "<div class=cell>15<br><small>$120</small></div>"),
+                (368, 200, "<button>15</button>"),
+            ),
+            330,
+            228,
+            "day 15",
         ),
     ]
     found = landed(monkeypatch, cases)
