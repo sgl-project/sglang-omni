@@ -975,7 +975,8 @@
 "Cleanup: %@" = "Cleanup: %@";
 "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory." = "Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory.";
 "Recognition only" = "Recognition only";
-"Recognition: Qwen3-ASR 0.6B" = "Recognition: Qwen3-ASR 0.6B";
+"Recognition: %@" = "Recognition: %@";
+"Keep both loaded (not enough memory)" = "Keep both loaded (not enough memory)";
 "Voxt's models on this iPhone (experimental)" = "Voxt's models on this iPhone (experimental)";
 "Memory" = "Memory";
 "Keep both loaded" = "Keep both loaded";

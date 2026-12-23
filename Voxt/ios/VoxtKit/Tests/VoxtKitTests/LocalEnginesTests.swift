@@ -827,6 +827,58 @@ struct NegatedChangeTests {
         }
     }
 
+    /// The 1.7B's engine, without its model: what was asked of it, in order.
+    final class OutsideCalls: @unchecked Sendable, StreamingSpeechEngine {
+        private let lock = NSLock()
+        private var _all: [String] = []
+        var all: [String] { lock.withLock { _all } }
+        func add(_ s: String) { lock.withLock { _all.append(s) } }
+        func transcribe(_ input: SpeechInput) async throws -> String { add("transcribe"); return "one two" }
+        func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? { nil }
+        var recognition: OutsideRecognition {
+            OutsideRecognition(engine: self, load: { [self] in add("load") }, unload: { [self] in add("unload") })
+        }
+    }
+
+    /// With the 1.7B no 0.6B file is needed; the other recognition or memory mode lets the 1.7B go.
+    @Test func the17BNeedsNo06BAndGoesWithTheChoice() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder); LocalEngines.update { $0 = LocalReadiness() } }
+        let calls = OutsideCalls(), cache = LocalInstall.Cache()
+        (cache.outside, cache.outsideInstalled) = (calls.recognition, { true })
+        let first = try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_17B, takesTurns: false)
+        #expect(LocalEngines.readiness.asr == .ready && calls.all == ["load"])
+        #expect(try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_17B, takesTurns: false) === first)
+        #expect(try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_17B, takesTurns: true) !== first)
+        #expect(calls.all == ["load", "unload", "load"])
+        #expect(throws: (any Error).self) { try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_06B, takesTurns: true) }
+        #expect(calls.all == ["load", "unload", "load", "unload"], "the 0.6B is not installed, and the 1.7B is not kept for it")
+    }
+
+    /// On a real clean-up model: the 1.7B is let go before the clean-up loads and is back after the take; staying
+    /// together it is never let go.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"].map { FileManager.default.fileExists(atPath: $0 + "/coreai-08b") } == true))
+    func the17BTakesTurnsWithTheCleanup() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        for turns in [true, false] {
+            let calls = OutsideCalls(), cache = LocalInstall.Cache()
+            (cache.outside, cache.outsideInstalled) = (calls.recognition, { true })
+            let models = try cache.models(folder: folder, cleanup: true, .qwen35_08B, .qwen3_17B, takesTurns: turns)
+            for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+            #expect(LocalEngines.readiness.cleanup == .ready)
+            let before = calls.all
+            let text = try await OutsideSpeechEngine(models: models, outside: calls.recognition)
+                .transcribe(SpeechInput(recording: Recording(samples: [0]), language: nil, terms: []))
+            #expect(text == "one two")
+            let cleaned = try await LocalCleanupModel(models: models).answer([CoreMessage(role: "system", content: "Repeat the input."), CoreMessage(role: "user", content: "<input>one two</input>")])
+            #expect(!cleaned.text.isEmpty)
+            models.takeEnded()
+            try await models.run {}
+            #expect(Array(calls.all.dropFirst(before.count)) == (turns ? ["transcribe", "unload", "load"] : ["transcribe"]))
+        }
+    }
+
     /// On real models: the user's memory mode reloads the same files in that mode, there and back; the same mode keeps them.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
     func theMemoryModeReloadsTheModels() async throws {
@@ -1397,6 +1449,19 @@ extension LocalEnginesTests {
     }
 }
 #endif
+
+/// The recognition choice survives a save; settings without it, or with one this build does not know, take the 0.6B.
+@Test func theRecognitionChoiceIsSaved() throws {
+    var speech = AppSettings().speech
+    speech.engine = .local
+    #expect(!speech.uses17B)
+    speech.localRecognition = .qwen3_17B
+    #expect(speech.uses17B)
+    #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: JSONEncoder().encode(speech)).localRecognition == .qwen3_17B)
+    for json in ["{}", #"{"localRecognition": "later"}"#] {
+        #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: Data(json.utf8)).localRecognition == .qwen3_06B)
+    }
+}
 
 /// The clean-up choice survives a save; settings without it, or with one this build does not know, take the 4B.
 @Test func theCleanupChoiceIsSaved() throws {

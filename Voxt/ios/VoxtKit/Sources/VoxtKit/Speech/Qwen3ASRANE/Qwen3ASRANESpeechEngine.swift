@@ -773,6 +773,17 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         #endif
     }
 
+    /// Loads the model into memory, or says why it cannot (LocalEngines' loader; `prewarmInBackground` drops the error).
+    public func load() async throws {
+        try requireSupportedDevice()
+        guard store.isDownloaded else { throw LocalEngineError.unavailable("Qwen3-ASR 1.7B missing") }
+        #if canImport(CoreAI)
+        guard #available(iOS 27.0, macOS 27.0, *), let runtime = runtimeBox as? Qwen3ASRANERuntime else { return }
+        try await runtime.warmLoad(store: store)
+        store.markCompiled()
+        #endif
+    }
+
     public func prepareAndCompile() async throws -> Double {
         try requireSupportedDevice()
         #if canImport(CoreAI)
@@ -860,7 +871,7 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
     }
 
     @MainActor
-    private static func sampleBatteryState() -> (percent: Int?, state: String) {
+    static func sampleBatteryState() -> (percent: Int?, state: String) {
         #if os(iOS)
         let device = UIDevice.current
         let wasMonitoringEnabled = device.isBatteryMonitoringEnabled
