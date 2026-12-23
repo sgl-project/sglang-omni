@@ -36,38 +36,61 @@ class RouteCase:
     expected_args: dict[str, object]
 
 
-def normalize_key(value: str) -> str:
-    parts = [part.strip().lower() for part in value.split("+") if part.strip()]
-    aliases = {
-        "cmd": "command",
-        "meta": "command",
-        "ctrl": "control",
-        "opt": "option",
-        "alt": "option",
-        "return": "enter",
-        "esc": "escape",
-    }
-    if not parts:
-        return ""
-    *modifiers, key = parts
-    normalized_modifiers = sorted(aliases.get(mod, mod) for mod in modifiers)
-    normalized_key = aliases.get(key, key)
-    return "+".join([*normalized_modifiers, normalized_key])
+def normalize_key(shortcut: str, mode: str) -> str | None:
+    """Compare shortcut spellings using the target backend's key aliases."""
+    parts = [part.strip().lower() for part in shortcut.split("+")]
+    if not all(parts):
+        return None
+    elif mode == "browser":
+        return shortcut
+    else:
+        key_aliases = {
+            "return": "enter",
+            "esc": "escape",
+            "arrowleft": "left",
+            "arrowright": "right",
+            "arrowup": "up",
+            "arrowdown": "down",
+        }
+        if mode == "windows":
+            key_aliases.update(
+                ctrl="control", cmd="win", meta="win", super="win", windows="win"
+            )
+            return "+".join(key_aliases.get(part, part) for part in parts)
+        else:
+            *modifiers, key = parts
+            modifier_aliases = {
+                "cmd": "command",
+                "meta": "command",
+                "ctrl": "control",
+                "alt": "option",
+            }
+            normalized_modifiers = sorted(
+                {modifier_aliases.get(modifier, modifier) for modifier in modifiers}
+            )
+            return "+".join([*normalized_modifiers, key_aliases.get(key, key)])
 
 
-def matches_expected(route: dict, case: RouteCase) -> bool:
+def matches_expected(
+    route: dict[str, str | int | tuple[int, int]], case: RouteCase, mode: str
+) -> bool:
     if route.get("action") != case.action:
         return False
     for field, expected in case.expected_args.items():
         actual = route.get(field)
         if field == "key":
-            if not isinstance(actual, str):
-                return False
             candidates = expected if isinstance(expected, tuple) else (expected,)
-            if normalize_key(actual) not in {
-                normalize_key(candidate) for candidate in candidates
+            actual_key = (
+                normalize_key(actual, mode) if isinstance(actual, str) else None
+            )
+            if actual_key is None or actual_key not in {
+                normalize_key(candidate, mode)
+                for candidate in candidates
+                if isinstance(candidate, str)
             }:
                 return False
+            else:
+                continue
         elif field == "name":
             if not isinstance(actual, str):
                 return False
@@ -494,7 +517,7 @@ async def run_set(
                     recording_client.last_reply
                 )
                 fallbacks += int(fallback_look)
-                ok = matches_expected(route, case) and not fallback_look
+                ok = matches_expected(route, case, mode) and not fallback_look
                 passed += int(ok)
                 status = "PASS" if ok else "FAIL"
                 expected_summary = (
