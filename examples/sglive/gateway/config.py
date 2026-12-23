@@ -90,6 +90,9 @@ class Settings(BaseModel):
         "line", "executor", "action lines or streamed function calls"
     )
     max_steps: int = option(25, "executor", "most steps in one request", ge=1)
+    speculate: bool = option(
+        True, "executor", "start the first step while the router decides"
+    )
     executor_notes: bool = option(
         False, "executor", "keep notes across pages or windows, in line style"
     )
@@ -111,7 +114,9 @@ class Settings(BaseModel):
     )
 
     dump_dir: str | None = option(
-        None, "debug", "folder for screenshots and the action log"
+        None,
+        "debug",
+        "folder for screenshots, what the model was told, and the actions",
     )
     vad_trace: str | None = option(
         None, "debug", "file for microphone levels and transcripts"

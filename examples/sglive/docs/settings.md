@@ -43,9 +43,9 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 * Set `LISTEN_PREFILL=1` to prefill the current screen and session text while the user speaks, so the first screenshot step mostly prefills the new words. It serves microphone requests in browser mode and line style, and only when `--vision-base-url` is a loopback or private address, so a hosted endpoint never gets these requests. Each new frame costs up to two extra image requests, and none are sent while the server has other requests. At most 12 are sent per utterance, and a request with a 0.6 s pause in it, or a correction, is more than one utterance. The gateway does not start with both this and `LISTEN_AHEAD=1`. A server with a small Mamba state pool may gain nothing.
 
-* Set `SPECULATE=1` to start the first screenshot step while the router decides. It acts only when the route is `look` on a finished utterance and is discarded otherwise, at the cost of one extra executor request per discarded utterance.
+* `--speculate` (on by default): the first screenshot step starts while the router decides. It acts only when the route is `look` on a finished utterance and is discarded otherwise, at the cost of one extra executor request per discarded utterance. Pass `--no-speculate` to save those requests, for example at an endpoint that charges for each one.
 
-* Set `LISTEN_AHEAD=1` (browser mode only) to draft the first step from partial transcripts while the user is still talking. The draft runs once the utterance ends if it still matches the final transcript and the page; a step that could submit, send or delete never runs from a draft. Use it together with `SPECULATE=1`: alone, the first action comes sooner but the whole task takes longer. It needs about 1.6x the model calls of `SPECULATE=1` per voice request, and a speech recognizer that serves requests concurrently: with one that takes them one at a time, a partial still running when the user stops delays the final transcript.
+* Set `LISTEN_AHEAD=1` (browser mode only) to draft the first step from partial transcripts while the user is still talking. The draft runs once the utterance ends if it still matches the final transcript and the page; a step that could submit, send or delete never runs from a draft. Keep `--speculate` on with it: alone, the first action comes sooner but the whole task takes longer. It needs about 1.6x the model calls of `--speculate` per voice request, and a speech recognizer that serves requests concurrently: with one that takes them one at a time, a partial still running when the user stops delays the final transcript.
 
 ## Voice
 
@@ -57,7 +57,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 * Pass `--client-screen` to let the connected [Voxt](../../../Voxt/docs/sglive.md) app act on its Mac in place of this process, which then needs no permissions, browser or status bar (an experiment, off by default). It can only type dictated text so far. Tasks that need the screen and single keys end with an error.
 
 * `--asr-base-url`, `--asr-model`, `--front-ws` (off by default), `--start-url`, `--vocabulary` (names the recognizer tends to
-  mangle), `--headed` to watch the browser window (with the status bar of [Desktop setup](../README.md#desktop-setup)), `--dump-dir` to keep screenshots and the action log, `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode),
+  mangle), `--headed` to watch the browser window (with the status bar of [Desktop setup](../README.md#desktop-setup)), `--dump-dir` to keep every screenshot and, in `log.txt`, what the model was told at each step, how much the screen had changed and what was done (in desktop mode the session log goes there too; it all shows your screen and your words), `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode),
   `--vad-trace <file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
   in an `utterances/` folder beside it, never deleted.
 

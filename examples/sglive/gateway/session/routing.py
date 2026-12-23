@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import time
 
 import anthropic
 import httpx
+from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
@@ -45,7 +45,7 @@ from gateway.session.phrases import (
 from playwright.async_api import Error as PlaywrightError
 
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
-SPECULATE = os.environ.get("SPECULATE") == "1"
+SPECULATE = settings.speculate
 MAX_REQUEST_ID_CHARACTERS = 64
 # The words of Playwright and of the two desktop backends for a key they do not have.
 UNKNOWN_KEY = re.compile(r"unknown (key|macos shortcut)", re.IGNORECASE)
@@ -558,6 +558,7 @@ class Routing:
                     may_act=self.executor.may_act,
                     stopped=self.executor.stopped,
                     expected_hits=self.executor.approved_desktop_hits,
+                    expected_text_focus=self.executor.approved_desktop_text_focus,
                 )
             elif kind == "type_text":
                 await page.keyboard.type(action["text"])
