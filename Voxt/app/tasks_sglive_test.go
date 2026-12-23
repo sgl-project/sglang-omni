@@ -169,6 +169,74 @@ func TestSGLiveLateEvents(t *testing.T) {
 	}
 }
 
+// An event on its way when the user stops must not put the card back to work.
+func TestSGLiveEventWhileStopping(t *testing.T) {
+	r := sgliveRunning("a")
+	r.snap.State = harness.Stopping
+	for _, e := range []sglive.Event{{Request: "a", Type: "action"}, {Request: "a", Type: "confirm_request", ID: 1}} {
+		r.link.take(nil, e)
+		if snap := r.Snapshot(); snap.State != harness.Stopping || len(snap.Asks) != 0 {
+			t.Fatalf("after %s: %s, asks %+v", e.Type, snap.State, snap.Asks)
+		}
+	}
+}
+
+// sgliveUntil waits until the run has the state.
+func sgliveUntil(t *testing.T, r *sgliveRun, want harness.State) {
+	t.Helper()
+	late := time.After(4 * time.Second) // under sgliveStopWait
+	for r.Snapshot().State != want {
+		select {
+		case <-r.changes:
+		case <-late:
+			t.Fatalf("state %s, want %s", r.Snapshot().State, want)
+		}
+	}
+}
+
+// Words that Stop overtakes never go out, so the gateway cannot end them.
+func TestSGLiveStopBeforeTheWordsGoOut(t *testing.T) {
+	r := sgliveRunning()
+	r.link.endpoint = sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"send the form","id":"a"}`,
+		`< {"request": "a", "type":"confirm_request","id":1}`, `> {"type":"stop"}`, `< {"request": "a", "type":"ended"}`})
+	r.snap.State = harness.Waiting
+	if err := r.SayWithBackup("send the form", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	sgliveUntil(t, r, harness.Asking)
+	r.link.wire.Lock()
+	r.link.mu.Lock()
+	r.turn.Ask = sglive.Ask{} // answered: words may follow
+	r.showAsk()
+	r.link.mu.Unlock()
+	err := r.SayWithBackup("and print it", "", "")
+	r.Stop()
+	r.link.wire.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sgliveUntil(t, r, harness.Stopped)
+}
+
+// A new connection starts empty, so it must hear that the user still composes.
+func TestSGLiveComposingAfterAReconnect(t *testing.T) {
+	r := sgliveRunning()
+	const hello, composing = `> {"type":"hello","pid":1}`, `> {"type":"composing","on":true}`
+	r.link.endpoint = sglivetest.Serve(t, []string{hello, `> {"type":"text","text":"one","id":"a"}`, composing, sglivetest.Broken,
+		hello, `> {"type":"text","text":"two","id":"b"}`, composing, `< {"request": "b", "type":"done"}`, `< {"request": "b", "type":"ended"}`})
+	r.snap.State = harness.Waiting
+	r.link.compose(true)
+	for _, step := range []struct {
+		words string
+		end   harness.State
+	}{{"one", harness.Failed}, {"two", harness.Waiting}} {
+		if err := r.SayWithBackup(step.words, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		sgliveUntil(t, r, step.end)
+	}
+}
+
 // The gateway counts questions and confirmations apart, so both can have id 1:
 // an answer to the first must not reach the second.
 func TestSGLiveAsksAreApart(t *testing.T) {

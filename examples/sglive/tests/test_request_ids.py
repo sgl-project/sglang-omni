@@ -315,6 +315,27 @@ def test_an_error_says_what_failed(
     asyncio.run(run())
 
 
+def test_on_a_mac_the_client_window_may_answer_a_question(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without this, the click on an answer stopped the task as input of the user."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            patch_all(monkeypatch, "session", "MACOS", True)
+            monitor = Mock(client_process_id=None)
+            session.gateway.tabs.page.monitor = monitor
+            socket.send({"type": "hello", "pid": 77}, text("ask", "a"))
+            await until(lambda: socket.of("assistant_message"))
+            assert monitor.client_process_id == 77
+            socket.send(ANSWER)
+            await until(lambda: "a" in socket.ended())
+            assert monitor.client_process_id is None
+            assert socket.of("done")
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("then", ["replaced", "resumed", "client left"])
 def test_composing_holds_the_task(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, then: str

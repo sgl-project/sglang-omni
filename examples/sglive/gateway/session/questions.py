@@ -85,6 +85,9 @@ class Questions:
         question_id = self.question_id
         self.pending_question = pending
         self.question_owner = owner, self.task
+        if MACOS:
+            # The answer starts with a click or a key on the client's own window, which is not a takeover.
+            self.tabs.page.monitor.client_process_id = self.client_process_id
         try:
             text = question.strip()
             self.memory.record(EventKind.DIALOGUE, f"Question: {text}")
@@ -101,6 +104,8 @@ class Questions:
             if self.pending_question is pending:
                 self.pending_question = None
                 self.question_owner = None
+            if MACOS:
+                self.tabs.page.monitor.client_process_id = None
 
     async def answer_question(
         self, question_id: int, text: str, *, publish_text: bool = True

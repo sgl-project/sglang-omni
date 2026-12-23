@@ -241,10 +241,12 @@ class DesktopPage:
         self, type: str = "jpeg", quality: int = 70, timeout: float = 0
     ) -> bytes:
         def grab() -> bytes:
-            image = (
-                ImageGrab.grab()
-                .convert("RGB")
-                .resize((VIEWPORT["width"], VIEWPORT["height"]))
+            try:
+                screen = ImageGrab.grab()
+            except OSError as error:
+                raise PlaywrightError(f"Screen capture failed: {error}") from error
+            image = screen.convert("RGB").resize(
+                (VIEWPORT["width"], VIEWPORT["height"])
             )
             buffer = io.BytesIO()
             image.save(buffer, "JPEG", quality=quality)
