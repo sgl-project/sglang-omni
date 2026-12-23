@@ -303,9 +303,6 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 // switch on. The plan binds Finish then, and routing reads it for a
 // paste-last tap on the same key.
 func (a *app) returnFinishes() bool {
-	if a.sess.Task && a.leaveTaskKeyboardOutside() {
-		return false
-	}
 	return a.sess.State == session.Recording && !a.sess.Note && a.prefs.Features.ReturnFinishes
 }
 

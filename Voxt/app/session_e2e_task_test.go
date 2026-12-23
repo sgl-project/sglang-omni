@@ -246,12 +246,15 @@ func TestTaskVoiceBlurKeepsKeyboardOutside(t *testing.T) {
 	a.pump("voice draft", func() bool { return a.sess.State == session.Recording })
 	a.prefs.Features.ReturnFinishes = true
 	a.panelFocused(true)
+	if !a.panel.keyed || !a.returnFinishes() {
+		t.Fatal("clicking the task editor should give it the keyboard and keep Return bound")
+	}
 	a.speak()
 	a.panelFocused(false)
-	if a.returnFinishes() {
-		t.Fatal("Return in the chat would stop task recording")
+	if !a.returnFinishes() || a.panel.keyed {
+		t.Fatal("leaving the task editor should preserve Return without reclaiming focus")
 	}
-	a.stopSession()
+	tap(a, hotkey.FinishID, textEditApp)
 	a.pump("late draft", func() bool { return a.sess.State.Ended() })
 	if a.panel.keyed || a.tasksUI.focusDraft || a.tasksUI.draft != "More detail." || !a.panelVisible() {
 		t.Fatalf("draft %q, keyed %v, focus %v", a.tasksUI.draft, a.panel.keyed, a.tasksUI.focusDraft)
@@ -265,10 +268,28 @@ func TestTaskFromZoomWithoutVoxtMeeting(t *testing.T) {
 	tap(a, hotkey.Task, zoom)
 	a.pump("task", func() bool { return a.sess.State == session.Recording })
 	a.speak()
-	if a.returnFinishes() || a.meetingActive() {
+	if !a.returnFinishes() || a.meetingActive() {
 		t.Fatalf("Return in Zoom: keyed=%v open=%v draft=%v front=%s target=%s", a.panel.keyed, a.panel.open, a.panel.draft, a.front.BundleID, a.sess.Target.BundleID)
 	}
-	a.stopSession()
+	tap(a, hotkey.FinishID, zoom)
+	a.pump("draft", func() bool { return a.sess.State.Ended() })
+	if a.panel.keyed || a.tasksUI.draft == "" {
+		t.Fatalf("keyboard %v, draft %q", a.panel.keyed, a.tasksUI.draft)
+	}
+}
+
+func TestTaskFromZoomRespectsDisabledReturn(t *testing.T) {
+	a, _, _ := newVoiceTaskCard(t)
+	a.prefs.Features.ReturnFinishes = false
+	zoom := proto.App{PID: 591, BundleID: "us.zoom.xos", Name: "Zoom"}
+	a.front = zoom
+	tap(a, hotkey.Task, zoom)
+	a.pump("task", func() bool { return a.sess.State == session.Recording })
+	a.speak()
+	if a.returnFinishes() || strings.Contains(a.hotkeysSent, `"id":"finish"`) {
+		t.Fatal("Return should stay unbound when disabled")
+	}
+	tap(a, hotkey.Task, zoom)
 	a.pump("draft", func() bool { return a.sess.State.Ended() })
 	if a.panel.keyed || a.tasksUI.draft == "" {
 		t.Fatalf("keyboard %v, draft %q", a.panel.keyed, a.tasksUI.draft)
