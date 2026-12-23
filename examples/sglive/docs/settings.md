@@ -56,7 +56,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 * Pass `--desktop` to operate the Mac or Windows desktop. See [Desktop setup](../README.md#desktop-setup) for permissions and additional dependencies.
 
 * `--asr-base-url`, `--asr-model`, `--front-ws` (off by default), `--start-url`, `--vocabulary` (names the recognizer tends to
-  mangle), `--headed` to watch the browser window (with the status bar of [Desktop setup](../README.md#desktop-setup)), `--dump-dir` to keep screenshots and the action log, `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode),
+  mangle), `--headed` to watch the browser window (with the status bar of [Desktop setup](../README.md#desktop-setup)), `--dump-dir` to keep every screenshot and, in `log.txt`, what the model was told at each step, how much the screen had changed and what was done (in desktop mode the session log goes there too; it all shows your screen and your words), `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode),
   `--vad-trace <file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
   in an `utterances/` folder beside it, never deleted.
 

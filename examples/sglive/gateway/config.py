@@ -109,7 +109,9 @@ class Settings(BaseModel):
     )
 
     dump_dir: str | None = option(
-        None, "debug", "folder for screenshots and the action log"
+        None,
+        "debug",
+        "folder for screenshots, what the model was told, and the actions",
     )
     vad_trace: str | None = option(
         None, "debug", "file for microphone levels and transcripts"
