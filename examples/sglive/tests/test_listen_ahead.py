@@ -202,6 +202,7 @@ def test_draft_is_performed_at_commit_without_the_router() -> None:
         assert time.perf_counter() - started < 5
         actions = session.of("action")
         assert actions[0].get("from_draft") is True
+        assert actions[0].get("status") == "succeeded"
         assert (await session.clicks())[0] == "name"
         assert session.calls["verify"] == 0
 
