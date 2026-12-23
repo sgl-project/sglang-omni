@@ -1532,7 +1532,12 @@ class Gateway:
                 self.tabs.follow()
             else:
                 pass
-            preview = not self.clients.issubset(self.without_frames)
+            preview = any(
+                (sender := self.browser_senders.get(client)) is None
+                or sender.can_preview
+                for client in self.clients
+                if client not in self.without_frames
+            )
             if not preview and (
                 not self.front or time.monotonic() - last_front < FRONT_FRAME_PERIOD_S
             ):
