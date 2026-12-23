@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.docs_review.audit_labels import AuditLabel, AuditLabelSet
 from scripts.docs_review.evaluate import EvaluationThresholds
 from scripts.docs_review.matching import (
     EVIDENCE_V2,
@@ -20,6 +21,7 @@ from scripts.docs_review.matching import (
     finding_key,
 )
 from scripts.docs_review.models import Finding, Report
+from scripts.docs_review.provenance import LabelSource
 from scripts.docs_review.replay import ReplayCase, rescore_run
 from scripts.docs_review.sources import (
     AuditRerun,
@@ -31,6 +33,7 @@ from scripts.docs_review.sources import (
 from scripts.docs_review.views import (
     DuplicateGroup,
     ViewFigures,
+    check_same_denominators,
     load_duplicate_groups,
     render_views,
     score_views,
@@ -638,6 +641,17 @@ def test_views_use_only_reports_of_the_same_input(tmp_path: Path) -> None:
 # Inputs a view refuses
 
 
+def test_views_refuse_a_run_that_lists_a_case_twice(tmp_path: Path) -> None:
+    case = make_case("s")
+    run = write_run(tmp_path / "run", [(case, make_report([audit_pe()]))])
+    rows = json.loads((run / "cases.json").read_text(encoding="utf-8"))
+    (run / "cases.json").write_text(json.dumps(rows + rows), encoding="utf-8")
+
+    # As rescore: which of the two rows is the run's own cannot be told.
+    with pytest.raises(ValueError, match="repeats a sample id"):
+        score_views([case], run, THRESHOLDS, LINES_V1)
+
+
 def test_duplicate_groups_saved_with_a_byte_order_mark_are_read(
     tmp_path: Path,
 ) -> None:
@@ -654,6 +668,366 @@ def test_duplicate_groups_saved_with_a_byte_order_mark_are_read(
     path.write_text(json.dumps([group.model_dump(mode="json")]), encoding="utf-8-sig")
 
     assert load_duplicate_groups(path) == [group]
+
+
+# audit_only on the whole declared sample and the audit's execution.
+
+
+def sample_audit_labels(cases: list[ReplayCase]) -> AuditLabelSet:
+    return AuditLabelSet(
+        sampling="Synthetic cases with two applicable rules each",
+        sample=[(case.sample_id, case.head_commit_sha) for case in cases],
+        labels=[
+            AuditLabel(
+                sample_id=case.sample_id,
+                head_commit_sha=case.head_commit_sha,
+                rule_id=rule,
+                expectation="should_trigger",
+                policy_version="2026-12-14.1",
+                status="final",
+                sources=[
+                    LabelSource(
+                        source_type="independent_human_adjudication",
+                        adjudication_status="final",
+                        decided_by=person,
+                    )
+                    for person in ("annotator-a", "annotator-b")
+                ],
+            )
+            for case in cases
+            for rule in ("CONTRIBUTOR_CHECKLIST", "PERFORMANCE_EVIDENCE")
+        ],
+    )
+
+
+@pytest.mark.parametrize("allow_partial", [False, True])
+@pytest.mark.parametrize("problem", ["no_report", "no_source", "empty_differs"])
+def test_audit_sample_retains_unscorable_cases(
+    tmp_path: Path, problem: str, allow_partial: bool
+) -> None:
+    """A missing observation must neither disappear nor count as two false negatives."""
+    known, missing = make_case("known"), make_case("missing")
+    reports = [(known, make_report([audit_cc(), audit_pe()]))]
+    if problem == "no_source":
+        reports.append((missing, make_report([audit_cc(), audit_pe()])))
+    elif problem == "empty_differs":
+        reports.append((missing, make_report([])))
+    run = write_run(tmp_path / "run", reports)
+    sources = recover_run_sources(
+        run,
+        ["known", "missing"] if problem == "empty_differs" else ["known"],
+        audit_rerun_for=lambda sample_id: lambda report: AuditRerun(
+            findings=[audit_cc(), audit_pe()], input_hash_check="matched"
+        ),
+    )
+    if problem == "empty_differs":
+        assert sources.cases[-1].audit_rerun == "differs"
+    cases = [known, missing]
+    result = score_views(
+        cases,
+        run,
+        THRESHOLDS,
+        LINES_V1,
+        source_records=sources,
+        audit_labels=sample_audit_labels(cases),
+        allow_partial_audit=allow_partial,
+    )
+    for split in ("held_out", "total"):
+        audit = figure(result.figures, "audit_only", split)
+        if allow_partial:
+            assert counts(audit) == (2, 0, 0)
+            assert "partial" in render_views(result).lower()
+        else:
+            assert audit.recall.value == "not_computable"
+        detail = audit.audit_detail
+        assert detail is not None
+        assert detail["sampled_case_count"] == 2
+        assert detail["expected_label_count"] == 4
+        assert detail.get("partial") is allow_partial
+        assert len(detail["missing_labels"]) == 2
+        assert all("missing" in item for item in detail["missing_labels"])
+
+
+@pytest.mark.parametrize("evidence", ["verified_positive", "verified_empty", "absent"])
+def test_audit_evidence_is_independent_of_model_completion(
+    tmp_path: Path, evidence: str
+) -> None:
+    """Model failure must not erase a verified audit, including one with zero findings."""
+    case = make_case("failed_model")
+    findings = [audit_cc(), audit_pe()] if evidence == "verified_positive" else []
+    run = write_run(tmp_path / "run", [(case, make_report(findings, complete=False))])
+    if evidence == "absent":
+        sources = recover_run_sources(run, [])
+    else:
+        sources = recover_run_sources(
+            run,
+            [case.sample_id],
+            audit_rerun_for=lambda sample_id: lambda report: AuditRerun(
+                findings=findings, input_hash_check="matched"
+            ),
+        )
+        assert sources.cases[0].audit_rerun == "matched"
+    result = score_views(
+        [case],
+        run,
+        THRESHOLDS,
+        LINES_V1,
+        source_records=sources,
+        audit_labels=sample_audit_labels([case]),
+    )
+    assert figure(result.figures, "model_only", "held_out").complete_case_count == 0
+    audit = figure(result.figures, "audit_only", "held_out")
+    if evidence == "absent":
+        assert audit.recall.value == "not_computable"
+    elif evidence == "verified_positive":
+        assert counts(audit) == (2, 0, 0)
+    else:
+        assert counts(audit) == (0, 0, 2)
+
+
+def verified_sources(run: Path, sample_ids: list[str]) -> SourceRecords:
+    """Source records whose audit re-run reproduced each report's audit findings on the same input."""
+    reruns = {
+        sample_id: [
+            f
+            for f in Report.model_validate_json(
+                (run / sample_id / "report.json").read_text(encoding="utf-8")
+            ).findings
+            if f.change_relation == "introduced"
+        ]
+        for sample_id in sample_ids
+    }
+    return recover_run_sources(
+        run,
+        sample_ids,
+        audit_rerun_for=lambda sample_id: lambda report: AuditRerun(
+            findings=reruns[sample_id], input_hash_check="matched"
+        ),
+    )
+
+
+def test_a_missing_report_is_excluded_with_its_reason_and_partial_shows_coverage(
+    tmp_path: Path,
+) -> None:
+    # One sampled case has no report in the run.
+    known, absent = make_case("known"), make_case("absent")
+    run = write_run(tmp_path / "run", [(known, make_report([audit_cc(), audit_pe()]))])
+    cases = [known, absent]
+
+    result = score_views(
+        cases,
+        run,
+        THRESHOLDS,
+        LINES_V1,
+        source_records=verified_sources(run, ["known"]),
+        audit_labels=sample_audit_labels(cases),
+        allow_partial_audit=True,
+    )
+
+    audit = figure(result.figures, "audit_only", "held_out")
+    assert (audit.declared_case_count, audit.effective_case_count) == (2, 1)
+    assert audit.excluded_by_reason == {"no report": 1}
+    assert audit.effective_coverage.value == 0.5
+    detail = audit.audit_detail
+    assert detail is not None
+    assert detail["partial"] is True
+    assert (detail["declared_label_count"], detail["valid_label_count"]) == (4, 2)
+    assert detail["missing_label_count"] == 2 and detail["coverage"] == 0.5
+    assert detail["missing_by_reason"] == {"no report": 2}
+    assert detail["missing_labels"] == [
+        "absent CONTRIBUTOR_CHECKLIST: missing (no report: the run has no report)",
+        "absent PERFORMANCE_EVIDENCE: missing (no report: the run has no report)",
+    ]
+    # The technical views count the same declared case as excluded for the same reason.
+    legacy = figure(result.figures, "legacy", "held_out")
+    assert (legacy.declared_case_count, legacy.effective_case_count) == (2, 1)
+    assert legacy.excluded_by_reason == {"no report": 1}
+    assert result.case_coverage["held_out"] == {
+        "declared": 2,
+        "with_report": 1,
+        "scored": 1,
+        "model_complete": 1,
+    }
+    assert "audit_only (partial)" in render_views(result)
+
+
+def test_without_a_valid_label_a_partial_audit_is_still_not_computable(
+    tmp_path: Path,
+) -> None:
+    case = make_case("quiet")
+    run = write_run(tmp_path / "run", [(case, make_report([]))])
+
+    audit = figure(
+        score_views(
+            [case],
+            run,
+            THRESHOLDS,
+            LINES_V1,
+            audit_labels=sample_audit_labels([case]),
+            allow_partial_audit=True,
+        ).figures,
+        "audit_only",
+        "held_out",
+    )
+
+    # An empty report with no verified re-run does not prove the audit ran.
+    assert audit.recall.value == "not_computable"
+    assert "no valid label" in audit.recall.reason
+    assert counts(audit) == (None, None, None)
+    assert audit.audit_detail is not None
+    assert audit.audit_detail["missing_by_reason"] == {"audit execution unconfirmed": 2}
+
+
+def test_a_report_written_without_collecting_the_change_shows_the_audit_did_not_run(
+    tmp_path: Path,
+) -> None:
+    # The failed_case report replay writes has no policy version and no input hash.
+    case = make_case("failed")
+    raw = json.loads(make_report([], complete=False).model_dump_json())
+    raw.update(policy_version="", review_input_sha256="", prompt_version="")
+    run = write_run(tmp_path / "run", [(case, raw)])
+
+    result = score_views(
+        [case],
+        run,
+        THRESHOLDS,
+        LINES_V1,
+        source_records=recover_run_sources(run, [case.sample_id]),
+        audit_labels=sample_audit_labels([case]),
+        allow_partial_audit=True,
+    )
+
+    audit = figure(result.figures, "audit_only", "held_out")
+    assert audit.audit_detail is not None
+    assert audit.audit_detail["execution_states"] == {"not_executed": 1}
+    assert audit.audit_detail["missing_by_reason"] == {"audit not executed": 2}
+    assert result.audit_execution == {"not_executed": 1}
+
+
+def test_a_label_judged_under_another_policy_version_is_missing(
+    tmp_path: Path,
+) -> None:
+    case = make_case("s")
+    run = write_run(tmp_path / "run", [(case, make_report([audit_cc(), audit_pe()]))])
+    labels = sample_audit_labels([case])
+    labels.labels[0] = labels.labels[0].model_copy(update={"policy_version": "R0"})
+
+    audit = figure(
+        score_views(
+            [case],
+            run,
+            THRESHOLDS,
+            LINES_V1,
+            source_records=verified_sources(run, ["s"]),
+            audit_labels=labels,
+            allow_partial_audit=True,
+        ).figures,
+        "audit_only",
+        "held_out",
+    )
+
+    # The audit ran 2026-12-14.1; a label judged under R0 is not scored against it.
+    assert counts(audit) == (1, 0, 0)
+    assert audit.audit_detail is not None
+    assert audit.audit_detail["missing_by_reason"] == {"policy version mismatch": 1}
+
+
+def test_views_may_differ_in_effective_cases_but_never_in_the_cases_they_saw(
+    tmp_path: Path,
+) -> None:
+    # The same raw sample, a smaller effective sample in audit_only.
+    verified, unconfirmed = make_case("verified"), make_case("unconfirmed")
+    run = write_run(
+        tmp_path / "run",
+        [
+            (verified, make_report([audit_cc(), audit_pe()])),
+            (unconfirmed, make_report([])),
+        ],
+    )
+    cases = [verified, unconfirmed]
+
+    result = score_views(
+        cases,
+        run,
+        THRESHOLDS,
+        LINES_V1,
+        source_records=verified_sources(run, ["verified"]),
+        audit_labels=sample_audit_labels(cases),
+        allow_partial_audit=True,
+    )
+
+    for view in ("legacy", "model_only", "audit_only", "e2e_technical"):
+        f = figure(result.figures, view, "held_out")
+        assert (f.case_count, f.complete_case_count) == (2, 2)
+    assert figure(result.figures, "legacy", "held_out").effective_case_count == 2
+    audit = figure(result.figures, "audit_only", "held_out")
+    assert audit.effective_case_count == 1
+    assert audit.excluded_by_reason == {"audit execution unconfirmed": 1}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [("other", HEAD), ("verified", "c" * 40)],
+    ids=["same counts, another case", "same case, another head"],
+)
+def test_equal_counts_of_other_cases_are_not_the_same_denominator(
+    tmp_path: Path, other: tuple[str, str]
+) -> None:
+    # The counts agree, the cases do not.
+    case = make_case("verified")
+    run = write_run(tmp_path / "run", [(case, make_report([]))])
+    figures = score_views([case], run, THRESHOLDS, LINES_V1).figures
+    held_out = [f for f in figures if f.split == "held_out"]
+    ours = (frozenset({("verified", HEAD)}), frozenset({("verified", HEAD)}))
+    theirs = (frozenset({other}), frozenset({other}))
+
+    check_same_denominators(held_out, {("legacy", "held_out"): ours})
+    with pytest.raises(ValueError, match="different cases on held_out"):
+        check_same_denominators(
+            held_out,
+            {("legacy", "held_out"): ours, ("model_only", "held_out"): theirs},
+        )
+
+
+def test_no_common_effective_case_leaves_the_comparison_not_computable(
+    tmp_path: Path,
+) -> None:
+    # Every model review failed, so no technical view scores any case.
+    case = make_case("failed")
+    run = write_run(tmp_path / "run", [(case, make_report([], complete=False))])
+
+    result = score_views([case], run, THRESHOLDS, LINES_V1)
+
+    [held_out] = [c for c in result.common_sample if c.split == "held_out"]
+    assert (held_out.declared_case_count, held_out.common_case_count) == (1, 0)
+    assert held_out.coverage.value == 0.0
+    for view in ("legacy", "model_only", "e2e_technical"):
+        assert held_out.figures[view]["precision"]["value"] == "not_computable"
+        assert held_out.figures[view]["true_positive_count"] is None
+    assert any("cannot be compared" in w for w in held_out.warnings)
+
+
+def test_the_common_sample_repeats_the_views_when_they_scored_the_same_cases(
+    tmp_path: Path,
+) -> None:
+    hit = make_case("hit")
+    run = write_run(
+        tmp_path / "run",
+        [(hit, make_report([audit_pe(), model("DOCS_MATCH_CODE", 5, PORT_CLAIM)]))],
+    )
+
+    result = score_views([hit], run, THRESHOLDS, LINES_V1)
+
+    [total] = [c for c in result.common_sample if c.split == "total"]
+    assert total.common_case_count == 1 and total.coverage.value == 1.0
+    for view in ("legacy", "model_only", "e2e_technical"):
+        f = figure(result.figures, view, "total")
+        common = total.figures[view]
+        assert (
+            common["true_positive_count"],
+            common["false_positive_count"],
+            common["false_negative_count"],
+        ) == counts(f)
 
 
 def test_views_accept_a_re_answered_stale_decision_like_rescore(

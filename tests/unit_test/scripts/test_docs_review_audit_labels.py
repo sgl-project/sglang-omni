@@ -21,6 +21,7 @@ from scripts.docs_review.audit_labels import (
 )
 from scripts.docs_review.matching import LINES_V1
 from scripts.docs_review.replay import ReplayCase
+from scripts.docs_review.sources import AuditRerun, recover_run_sources
 from scripts.docs_review.views import score_views
 from tests.unit_test.scripts.test_docs_review_provenance import PERSON
 from tests.unit_test.scripts.test_docs_review_views import (
@@ -42,13 +43,14 @@ def label(
     expectation: str,
     status: str = "final",
     head: str = HEAD,
+    policy_version: str = "R1",
 ) -> AuditLabel:
     return AuditLabel(
         sample_id=sample_id,
         head_commit_sha=head,
         rule_id=rule_id,  # type: ignore[arg-type]
         expectation=expectation,  # type: ignore[arg-type]
-        policy_version="R1",
+        policy_version=policy_version,
         status=status,  # type: ignore[arg-type]
         sources=[PERSON] if status == "final" else [],
     )
@@ -63,6 +65,8 @@ def label_set(labels: list[AuditLabel], sample: list[str]) -> AuditLabelSet:
 
 
 CC, PE = "CONTRIBUTOR_CHECKLIST", "PERFORMANCE_EVIDENCE"
+# The audit policy make_report's reports ran under; a label must be judged under it.
+REPORT_POLICY = "2026-12-14.1"
 
 
 def test_the_audit_scores_per_case_and_rule_and_leaves_out_rules_that_did_not_apply() -> (
@@ -120,8 +124,13 @@ def test_a_label_that_is_not_final_blocks_every_metric_unless_partial_is_asked()
     assert blocked.precision.value == "not_computable"
     assert "1 of 2" in blocked.precision.reason
     assert blocked.true_positive_count is None
-    assert blocked.missing_labels == ["b PERFORMANCE_EVIDENCE"]
+    assert blocked.missing_labels == [
+        "b PERFORMANCE_EVIDENCE: missing (label not final)"
+    ]
     assert partial.partial and partial.precision.value == 1.0
+    assert (partial.valid_label_count, partial.missing_label_count) == (1, 1)
+    assert partial.coverage == 0.5
+    assert partial.missing_by_reason == {"label not final": 1}
 
 
 def test_a_sampled_case_without_a_complete_review_is_missing_not_clean() -> None:
@@ -130,7 +139,9 @@ def test_a_sampled_case_without_a_complete_review_is_missing_not_clean() -> None
     score = score_audit(labels, {}, rule_id="PERFORMANCE_EVIDENCE")
 
     assert score.precision.value == "not_computable"
-    assert score.missing_labels == ["a: no complete review in the run"]
+    assert score.missing_labels == [
+        "a PERFORMANCE_EVIDENCE: missing (no complete review in the run)"
+    ]
 
 
 def test_a_final_label_needs_a_person_and_a_label_needs_to_be_sampled(
@@ -172,15 +183,37 @@ def test_audit_only_becomes_computable_with_final_labels(tmp_path: Path) -> None
     )
     labels = label_set(
         [
-            label("fired", CC, "should_trigger"),
-            label("fired", PE, "should_not_trigger"),
-            label("quiet", CC, "should_trigger"),
-            label("quiet", PE, "not_applicable"),
+            label("fired", CC, "should_trigger", policy_version=REPORT_POLICY),
+            label("fired", PE, "should_not_trigger", policy_version=REPORT_POLICY),
+            label("quiet", CC, "should_trigger", policy_version=REPORT_POLICY),
+            label("quiet", PE, "not_applicable", policy_version=REPORT_POLICY),
         ],
         ["fired", "quiet"],
     )
+    # The quiet case's empty report proves nothing by itself: a re-run of the
+    # audit on the same input (hash matched) shows the audit ran and found nothing.
+    verified = recover_run_sources(
+        run,
+        ["fired", "quiet"],
+        audit_rerun_for=lambda sample_id: lambda report: AuditRerun(
+            findings=[audit_cc(), audit_pe()] if sample_id == "fired" else [],
+            input_hash_check="matched",
+        ),
+    )
 
     with_labels = figure(
+        score_views(
+            [fired_case, quiet_case],
+            run,
+            THRESHOLDS,
+            LINES_V1,
+            source_records=verified,
+            audit_labels=labels,
+        ).figures,
+        "audit_only",
+        "held_out",
+    )
+    unverified = figure(
         score_views(
             [fired_case, quiet_case], run, THRESHOLDS, LINES_V1, audit_labels=labels
         ).figures,
@@ -201,8 +234,18 @@ def test_audit_only_becomes_computable_with_final_labels(tmp_path: Path) -> None
     ) == (1, 1, 1)
     assert with_labels.audit_detail is not None
     assert with_labels.audit_detail["not_applicable_count"] == 1
+    assert with_labels.audit_detail["execution_states"] == {
+        "executed_with_findings": 1,
+        "executed_without_findings": 1,
+    }
     assert any("sampled as" in w for w in with_labels.warnings)
     assert without.precision.value == "not_computable"
+    # Without the re-run the empty report cannot show that the audit ran.
+    assert unverified.precision.value == "not_computable"
+    assert unverified.audit_detail is not None
+    assert unverified.audit_detail["missing_by_reason"] == {
+        "audit execution unconfirmed": 2
+    }
 
 
 def git(repository: Path, *arguments: str) -> str:
@@ -302,6 +345,31 @@ def test_audit_labels_saved_with_a_byte_order_mark_are_read(tmp_path: Path) -> N
     )
 
     assert len(load_audit_labels(path).labels) == 1
+
+
+def test_a_case_without_a_complete_review_misses_every_rule_and_says_why() -> None:
+    labels = label_set(
+        [
+            label("a", CC, "should_trigger"),
+            label("a", PE, "should_not_trigger"),
+            label("b", CC, "should_trigger"),
+            label("b", PE, "should_trigger", "proposed"),
+        ],
+        ["a", "b"],
+    )
+
+    score = score_audit(labels, {("b", HEAD): {CC, PE}})
+
+    # Both of a's labels are final; what is missing is the review.
+    assert score.missing_labels == [
+        "a CONTRIBUTOR_CHECKLIST: missing (no complete review in the run)",
+        "a PERFORMANCE_EVIDENCE: missing (no complete review in the run)",
+        "b PERFORMANCE_EVIDENCE: missing (label not final)",
+    ]
+    assert score.precision.reason == (
+        "1 of 4 sampled case-rule labels are missing (label not final); "
+        "2 of 4 sampled case-rule labels are missing (no complete review in the run)"
+    )
 
 
 def two_branch_repository(tmp_path: Path) -> tuple[Path, str, str, str]:

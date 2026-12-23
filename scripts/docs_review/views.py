@@ -19,11 +19,25 @@ without audit labels is reported as not computable, with the reason.
 Duplicate groups say which findings report one underlying issue. Only a
 group a person confirmed merges findings; a candidate group is listed and
 merges nothing.
+
+Every view reports, beside its figures, how many cases of the dataset it
+declared, how many it scored and why it left the others out. The technical
+views are also scored on their common effective sample, the cases scored in
+every one of them (by sample id and head), so they can be compared on the
+same cases. audit_only is scored on the declared audit sample instead.
+
+audit_only scores a sampled case only when the run proves that the audit
+ran on it: findings attributed to the audit (by a native field, the marker
+or a re-run of the audit), or, with none, a re-run of the audit on the same
+input that reproduced the empty result. An empty finding list alone proves
+nothing. The model's own failure does not matter: the audit is
+deterministic and its findings are in the report either way.
 """
 
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -47,6 +61,7 @@ from scripts.docs_review.replay import (
     score_report,
 )
 from scripts.docs_review.sources import (
+    CaseSources,
     FindingSource,
     FindingSourceRecord,
     SourceRecords,
@@ -61,6 +76,87 @@ VIEWS_SCHEMA = "evaluation-views/1"
 # listed as pending scope: some may describe a documentation defect.
 PROCESS_RULE_IDS = frozenset({"CONTRIBUTOR_CHECKLIST"})
 NotComputable = Literal["not_computable"]
+TECHNICAL_VIEWS: tuple[ViewName, ...] = ("legacy", "model_only", "e2e_technical")
+# The four things a run can say about the audit on one case.
+AuditExecution = Literal[
+    "executed_with_findings", "executed_without_findings", "not_executed", "unconfirmed"
+]
+# Why a case of the dataset is not scored, as counted per view.
+NO_REPORT = "no report"
+HEAD_MISMATCH = "head mismatch"
+FRESH_REPLAY = "needs a fresh replay"
+INPUT_UNVERIFIED = "input unverified"
+INCOMPLETE_REVIEW = "incomplete review"
+
+
+@dataclass(kw_only=True)
+class AuditObservation:
+    """What a run can say about the audit on one case of the dataset.
+
+    missing is empty when the case can be scored in audit_only; otherwise it
+    is the reason, its kind before any colon.
+    """
+
+    split: Split
+    execution: AuditExecution | None = None
+    fired_rules: set[str] = field(default_factory=set)
+    policy_version: str = ""
+    missing: str = ""
+
+
+def audit_observation(
+    split: Split,
+    report: Report,
+    sources: list[FindingSourceRecord],
+    case_sources: CaseSources | None,
+) -> AuditObservation:
+    """Whether the run proves the audit ran on this case, and what it reported.
+
+    Executed with findings: at least one finding is attributed to the audit
+    and none is of unknown source. Executed without findings: no finding is
+    the audit's and a re-run of the audit on the same input (input hash
+    matched) reproduced that. A report written without collecting the change
+    (no policy version, no input hash) shows the audit did not run.
+    Anything else is unconfirmed.
+    """
+    unknown = sum(1 for r in sources if r.finding_source == "unknown")
+    audit_rules = {
+        r.rule_id for r in sources if r.finding_source == "deterministic_audit"
+    }
+    if unknown:
+        return AuditObservation(
+            split=split,
+            execution="unconfirmed",
+            missing=f"unknown source: {unknown} findings could not be attributed",
+        )
+    elif not report.policy_version and not report.review_input_sha256:
+        return AuditObservation(
+            split=split,
+            execution="not_executed",
+            missing="audit not executed: the report was written without collecting "
+            "the change",
+        )
+    elif audit_rules:
+        return AuditObservation(
+            split=split,
+            execution="executed_with_findings",
+            fired_rules=audit_rules,
+            policy_version=report.policy_version,
+        )
+    elif case_sources is not None and case_sources.audit_rerun == "matched":
+        return AuditObservation(
+            split=split,
+            execution="executed_without_findings",
+            policy_version=report.policy_version,
+        )
+    else:
+        verified = case_sources.audit_rerun if case_sources is not None else "not_run"
+        return AuditObservation(
+            split=split,
+            execution="unconfirmed",
+            missing="audit execution unconfirmed: no finding is the audit's and no "
+            f"re-run of the audit on the same input confirms that (re-run: {verified})",
+        )
 
 
 class DuplicateGroup(BaseModel):
@@ -105,6 +201,27 @@ class ViewFigures(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     # audit_only with audit labels: the sampling, coverage and per-rule detail.
     audit_detail: dict[str, object] | None = None
+    # Declared: the dataset's cases of the split, or for audit_only with audit
+    # labels the sampled cases. Effective: the cases this view's figures count.
+    declared_case_count: int = 0
+    effective_case_count: int = 0
+    excluded_case_count: int = 0
+    excluded_by_reason: dict[str, int] = Field(default_factory=dict)
+    effective_coverage: Metric = Field(
+        default_factory=lambda: Metric(value="not_computable", reason="not recorded")
+    )
+
+
+class CommonSampleFigures(BaseModel):
+    """The technical views on the cases every one of them scored, by sample id and head."""
+
+    split: Split | Literal["total"]
+    views: list[ViewName]
+    declared_case_count: int
+    common_case_count: int
+    coverage: Metric
+    figures: dict[str, dict[str, object]]
+    warnings: list[str] = Field(default_factory=list)
 
 
 @dataclass(kw_only=True)
@@ -266,6 +383,49 @@ def as_metric(value: AuditMetric) -> Metric:
     return Metric(value=value.value, reason=value.reason)
 
 
+def audit_sample_of(
+    split: Split | Literal["total"],
+    audit_labels: AuditLabelSet,
+    observations: dict[tuple[str, str], AuditObservation],
+    dataset_cases: dict[str, tuple[str, Split]],
+) -> tuple[list[tuple[str, str]], dict[tuple[str, str], str]]:
+    """The sampled cases of a split, and why each one that cannot be scored cannot.
+
+    A sampled case belongs to its dataset case's split; one the dataset does
+    not have is only in the total.
+    """
+    keys: list[tuple[str, str]] = []
+    unscorable: dict[tuple[str, str], str] = {}
+    for key in audit_labels.sample:
+        sample_id, head = key
+        observation = observations.get(key)
+        known = dataset_cases.get(sample_id)
+        case_split = (
+            observation.split
+            if observation is not None
+            else known[1] if known is not None else None
+        )
+        if split != "total" and case_split != split:
+            continue
+        else:
+            keys.append(key)
+        if observation is not None:
+            if observation.missing:
+                unscorable[key] = observation.missing
+            else:
+                pass
+        elif known is not None:
+            unscorable[key] = (
+                f"{HEAD_MISMATCH}: the label is for {head[:9]}, the dataset has the "
+                f"case at {known[0][:9]}"
+            )
+        else:
+            unscorable[key] = (
+                "not in the dataset: the sample names a case --cases lacks"
+            )
+    return keys, unscorable
+
+
 def figures_of(
     view: ViewName,
     split: Split | Literal["total"],
@@ -273,8 +433,37 @@ def figures_of(
     thresholds: EvaluationThresholds,
     audit_labels: AuditLabelSet | None = None,
     allow_partial_audit: bool = False,
+    statuses: dict[tuple[str, str], str] | None = None,
+    observations: dict[tuple[str, str], AuditObservation] | None = None,
+    dataset_cases: dict[str, tuple[str, Split]] | None = None,
 ) -> ViewFigures:
+    """One view on one split.
+
+    statuses gives every dataset case of the split and whether it was scored
+    ("complete") or why not; without it the declared cases are the ones the
+    view saw.
+    """
     complete = [c for c in cases if c.complete and c.result is not None]
+    if statuses is None:
+        statuses = {
+            (c.sample_id, c.head_commit_sha): (
+                "complete" if c.complete and c.result is not None else INCOMPLETE_REVIEW
+            )
+            for c in cases
+        }
+    else:
+        pass
+    declared = len(statuses)
+    excluded_by_reason = dict(
+        sorted(Counter(s for s in statuses.values() if s != "complete").items())
+    )
+    technical_coverage = dict(
+        declared_case_count=declared,
+        effective_case_count=len(complete),
+        excluded_case_count=declared - len(complete),
+        excluded_by_reason=excluded_by_reason,
+        effective_coverage=metric(len(complete), declared, "declared cases"),
+    )
     by_source: dict[str, int] = {}
     for c in cases:
         for source, count in c.by_source.items():
@@ -313,22 +502,45 @@ def figures_of(
         finding_count_by_source=by_source,
     )
     if view == "audit_only" and audit_labels is not None:
-        in_split = {(c.sample_id, c.head_commit_sha) for c in cases}
-        restricted = audit_labels.model_copy(
-            update={"sample": [key for key in audit_labels.sample if key in in_split]}
+        if observations is None:
+            raise ValueError(
+                "audit_only with audit labels needs what the run says about the "
+                "audit on every dataset case"
+            )
+        else:
+            pass
+        keys, unscorable = audit_sample_of(
+            split, audit_labels, observations, dataset_cases or {}
         )
-        fired = {
-            (c.sample_id, c.head_commit_sha): c.fired_rules for c in cases if c.complete
-        }
-        score = score_audit(restricted, fired, allow_partial=allow_partial_audit)
+        restricted = audit_labels.model_copy(update={"sample": keys})
+        scorable = {k: o for k, o in observations.items() if not o.missing}
+        score = score_audit(
+            restricted,
+            {k: o.fired_rules for k, o in scorable.items()},
+            allow_partial=allow_partial_audit,
+            unscorable=unscorable,
+            policy_versions={
+                k: o.policy_version for k, o in scorable.items() if o.policy_version
+            },
+        )
         if score.partial:
             warnings.append(
-                f"audit metrics cover {score.final_label_count} of "
-                f"{score.expected_label_count} sampled case-rule labels"
+                f"audit_only is partial: {score.valid_label_count} of "
+                f"{score.expected_label_count} sampled case-rule labels are scored, "
+                f"{score.missing_label_count} are missing"
             )
         else:
             pass
         warnings.append(f"audit labels sampled as: {score.sampling}")
+        effective = [k for k in keys if k not in unscorable]
+        execution_states = Counter(
+            (
+                observations[k].execution or "not observed"
+                if k in observations
+                else "not observed"
+            )
+            for k in keys
+        )
         return ViewFigures(
             **common,
             true_positive_count=score.true_positive_count,
@@ -343,7 +555,15 @@ def figures_of(
             ),
             warnings=warnings,
             audit_detail={
+                "partial": score.partial,
+                "complete_coverage": score.complete_coverage,
                 "sampled_case_count": score.sampled_case_count,
+                "declared_label_count": score.expected_label_count,
+                "valid_label_count": score.valid_label_count,
+                "missing_label_count": score.missing_label_count,
+                "coverage": score.coverage,
+                "missing_by_reason": score.missing_by_reason,
+                "execution_states": dict(sorted(execution_states.items())),
                 "final_label_count": score.final_label_count,
                 "expected_label_count": score.expected_label_count,
                 "true_negative_count": score.true_negative_count,
@@ -351,6 +571,13 @@ def figures_of(
                 "fired_where_not_applicable": score.fired_where_not_applicable,
                 "missing_labels": score.missing_labels,
             },
+            declared_case_count=len(keys),
+            effective_case_count=len(effective),
+            excluded_case_count=len(keys) - len(effective),
+            excluded_by_reason=dict(
+                sorted(Counter(r.split(":", 1)[0] for r in unscorable.values()).items())
+            ),
+            effective_coverage=metric(len(effective), len(keys), "sampled cases"),
         )
     elif view == "audit_only":
         missing = Metric(
@@ -367,6 +594,13 @@ def figures_of(
             f1=missing,
             false_positives_per_case=missing,
             warnings=warnings,
+            declared_case_count=declared,
+            effective_case_count=0,
+            excluded_case_count=declared,
+            excluded_by_reason={"no audit labels": declared} if declared else {},
+            effective_coverage=Metric(
+                value="not_computable", reason="no labels of the audit's rules"
+            ),
         )
     else:
         pass
@@ -388,6 +622,7 @@ def figures_of(
         f1=f1_of(precision, recall),
         false_positives_per_case=metric(fp, len(complete), "complete cases"),
         warnings=warnings,
+        **technical_coverage,  # type: ignore[arg-type]
     )
 
 
@@ -396,6 +631,12 @@ class ViewsResult(BaseModel):
     run_id: str | None
     dataset: dict[str, object]
     scoring_protocol: ScoringProtocol
+    # Per split: dataset cases, those with a report in the run, those scored
+    # (same commits and input) and those whose model review completed.
+    case_coverage: dict[str, dict[str, int]] = Field(default_factory=dict)
+    # What the run says about the audit, per dataset case.
+    audit_execution: dict[str, int] = Field(default_factory=dict)
+    common_sample: list[CommonSampleFigures] = Field(default_factory=list)
     match_decisions_count: int
     # Stale decisions a later decision file replaced, as rescore records them.
     replaced_decisions: list[ReplacedDecision] = Field(default_factory=list)
@@ -489,33 +730,61 @@ def score_views(
         raise ValueError(f"{run_directory}: not a replay output directory")
     else:
         entries = {str(entry["sample_id"]): entry for entry in summary}
+    if len(entries) != len(summary):
+        raise ValueError(f"{run_directory}: cases.json repeats a sample id")
+    else:
+        pass
     if require_rule is None:
         require_rule = baseline.get("matching") == LINES_AND_RULE_MATCHING
     else:
         pass
+    case_records = source_records.by_case() if source_records is not None else {}
     unverified_inputs: list[str] = []
     per_view: dict[ViewName, list[ViewCase]] = {view: [] for view in VIEWS}
     case_rows: list[dict[str, object]] = []
     fresh_replay_required: dict[str, str] = {}
     without_output: list[str] = []
+    # Every dataset case: whether it was scored ("complete") or why not, and
+    # what the run says about the audit on it.
+    statuses: dict[tuple[str, str], tuple[Split, str]] = {}
+    observations: dict[tuple[str, str], AuditObservation] = {}
+    dataset_cases = {c.sample_id: (c.head_commit_sha, c.split) for c in cases}
+    reports_present = Counter[str]()
     for case in cases:
+        key = (case.sample_id, case.head_commit_sha)
         report_path = run_directory / case.sample_id / "report.json"
         entry = entries.get(case.sample_id)
         if entry is None or not report_path.exists():
             without_output.append(case.sample_id)
+            statuses[key] = (case.split, NO_REPORT)
+            observations[key] = AuditObservation(
+                split=case.split, missing=f"{NO_REPORT}: the run has no report"
+            )
             continue
         else:
             report = Report.model_validate_json(report_path.read_text(encoding="utf-8"))
+            reports_present[case.split] += 1
         recorded_input = entry.get("input_sha256")
         if (report.base_commit_sha, report.head_commit_sha) != (
             case.base_commit_sha,
             case.head_commit_sha,
         ):
             fresh_replay_required[case.sample_id] = "the report reviewed other commits"
+            statuses[key] = (case.split, HEAD_MISMATCH)
+            observations[key] = AuditObservation(
+                split=case.split,
+                missing=f"{HEAD_MISMATCH}: the report reviewed other commits",
+            )
             continue
         elif recorded_input is not None and recorded_input != case.input_sha256:
             fresh_replay_required[case.sample_id] = (
                 "the title or the text visible to the reviewer changed"
+            )
+            statuses[key] = (case.split, FRESH_REPLAY)
+            observations[key] = AuditObservation(
+                split=case.split,
+                missing=f"{FRESH_REPLAY}: the title or the text visible to the "
+                "reviewer changed",
             )
             continue
         elif recorded_input is None:
@@ -523,11 +792,27 @@ def score_views(
         else:
             pass
         if recorded_input is None and not allow_unverified_inputs:
+            statuses[key] = (case.split, INPUT_UNVERIFIED)
+            observations[key] = AuditObservation(
+                split=case.split,
+                missing=f"{INPUT_UNVERIFIED}: the run did not record the input it "
+                "reviewed",
+            )
             continue
         else:
             pass
         sources = sources_for_report(
             source_records, case.sample_id, report_path, report
+        )
+        statuses[key] = (
+            case.split,
+            "complete" if report.execution == "complete" else INCOMPLETE_REVIEW,
+        )
+        observations[key] = audit_observation(
+            case.split,
+            report,
+            sources,
+            case_records.get((case.sample_id, report.head_commit_sha)),
         )
         case_decisions = (decisions or {}).get((case.sample_id, case.head_commit_sha))
         case_groups = [
@@ -584,34 +869,77 @@ def score_views(
             )
         case_rows.append(row)
     figures: list[ViewFigures] = []
+    case_keys: dict[tuple[str, str], tuple[frozenset, frozenset]] = {}
     for view in VIEWS:
-        for split in SPLITS:
+        for split in (*SPLITS, "total"):
+            split_cases = [
+                c for c in per_view[view] if split == "total" or c.split == split
+            ]
             figures.append(
                 figures_of(
                     view,
                     split,
-                    [c for c in per_view[view] if c.split == split],
+                    split_cases,
                     thresholds,
                     audit_labels,
                     allow_partial_audit,
+                    statuses={
+                        key: status
+                        for key, (case_split, status) in statuses.items()
+                        if split == "total" or case_split == split
+                    },
+                    observations=observations,
+                    dataset_cases=dataset_cases,
                 )
             )
-        figures.append(
-            figures_of(
-                view,
-                "total",
-                per_view[view],
-                thresholds,
-                audit_labels,
-                allow_partial_audit,
-            )
+            case_keys[(view, split)] = case_key_sets(split_cases)
+    check_same_denominators(figures, case_keys)
+    common_sample = [
+        common_sample_figures(
+            split,
+            per_view,
+            thresholds,
+            sum(1 for s, _ in statuses.values() if split == "total" or s == split),
         )
-    check_same_denominators(figures)
+        for split in (*SPLITS, "total")
+    ]
     run_id = baseline.get("run_id")
     return ViewsResult(
         run_id=run_id if isinstance(run_id, str) else None,
         dataset=dataset or {},
         scoring_protocol=scoring,
+        case_coverage={
+            split: {
+                "declared": sum(
+                    1 for s, _ in statuses.values() if split == "total" or s == split
+                ),
+                "with_report": (
+                    sum(reports_present.values())
+                    if split == "total"
+                    else reports_present[split]
+                ),
+                "scored": sum(
+                    1
+                    for s, status in statuses.values()
+                    if (split == "total" or s == split)
+                    and status in ("complete", INCOMPLETE_REVIEW)
+                ),
+                "model_complete": sum(
+                    1
+                    for s, status in statuses.values()
+                    if (split == "total" or s == split) and status == "complete"
+                ),
+            }
+            for split in (*SPLITS, "total")
+        },
+        audit_execution=dict(
+            sorted(
+                Counter(
+                    o.execution or "not observed" for o in observations.values()
+                ).items()
+            )
+        ),
+        common_sample=common_sample,
         match_decisions_count=sum(len(v) for v in (decisions or {}).values()),
         source_records=(
             {
@@ -635,8 +963,30 @@ def score_views(
     )
 
 
-def check_same_denominators(figures: list[ViewFigures]) -> None:
-    """Every view counts the same cases on each split; a view that drops cases would not be comparable."""
+def case_key_sets(cases: list[ViewCase]) -> tuple[frozenset, frozenset]:
+    """The (sample id, head) of every case a view saw, and of those it scored."""
+    return (
+        frozenset((c.sample_id, c.head_commit_sha) for c in cases),
+        frozenset(
+            (c.sample_id, c.head_commit_sha)
+            for c in cases
+            if c.complete and c.result is not None
+        ),
+    )
+
+
+def check_same_denominators(
+    figures: list[ViewFigures],
+    case_keys: dict[tuple[str, str], tuple[frozenset, frozenset]] | None = None,
+) -> None:
+    """Every view sees the same cases on each split; a view that drops cases would not be comparable.
+
+    The run-level counts must agree, and with case_keys ((view, split) to
+    the (sample id, head) of the cases seen and of those complete) so must
+    the cases themselves: equal counts of other cases, or of the same cases
+    at other heads, are not the same denominator. A view's own effective
+    sample (ViewFigures.effective_case_count) may differ and is reported.
+    """
     by_split: dict[str, set[tuple[int, int]]] = {}
     for figure in figures:
         by_split.setdefault(figure.split, set()).add(
@@ -649,6 +999,86 @@ def check_same_denominators(figures: list[ViewFigures]) -> None:
         raise ValueError(f"the views counted different cases: {uneven}")
     else:
         pass
+    first: dict[str, tuple[str, tuple[frozenset, frozenset]]] = {}
+    for (view, split), keys in (case_keys or {}).items():
+        if split not in first:
+            first[split] = (view, keys)
+            continue
+        else:
+            reference_view, reference = first[split]
+        for kind, ours, theirs in (
+            ("cases", keys[0], reference[0]),
+            ("complete cases", keys[1], reference[1]),
+        ):
+            if ours != theirs:
+                differing = sorted(ours ^ theirs)[:5]
+                raise ValueError(
+                    f"the views counted different {kind} on {split}: {view} and "
+                    f"{reference_view} differ in {differing}"
+                )
+            else:
+                pass
+
+
+def common_sample_figures(
+    split: Split | Literal["total"],
+    per_view: dict[ViewName, list[ViewCase]],
+    thresholds: EvaluationThresholds,
+    declared: int,
+) -> CommonSampleFigures:
+    """The technical views scored again on the cases each of them scored, by sample id and head."""
+    effective = {
+        view: {
+            (c.sample_id, c.head_commit_sha): c
+            for c in per_view[view]
+            if (split == "total" or c.split == split)
+            and c.complete
+            and c.result is not None
+        }
+        for view in TECHNICAL_VIEWS
+    }
+    common = set.intersection(*(set(keys) for keys in effective.values()))
+    warnings: list[str] = []
+    if not common:
+        warnings.append(
+            f"no case of {split} is scored in every technical view: the views "
+            "cannot be compared on common cases"
+        )
+    else:
+        pass
+    figures: dict[str, dict[str, object]] = {}
+    for view in TECHNICAL_VIEWS:
+        samples = [
+            effective[view][key].result.sample  # type: ignore[union-attr]
+            for key in sorted(common)
+        ]
+        evaluation = evaluate_samples(samples, thresholds)
+        tp = evaluation.true_positive_count
+        fp = evaluation.false_positive_count
+        fn = evaluation.false_negative_count
+        precision = metric(tp, tp + fp, "scored findings")
+        recall = metric(tp, tp + fn, "labeled defects")
+        figures[view] = {
+            "effective_case_count": len(effective[view]),
+            "true_positive_count": tp if common else None,
+            "false_positive_count": fp if common else None,
+            "false_negative_count": fn if common else None,
+            "precision": precision.model_dump(),
+            "recall": recall.model_dump(),
+            "f1": f1_of(precision, recall).model_dump(),
+            "false_positives_per_case": metric(
+                fp, len(common), "common cases"
+            ).model_dump(),
+        }
+    return CommonSampleFigures(
+        split=split,
+        views=list(TECHNICAL_VIEWS),
+        declared_case_count=declared,
+        common_case_count=len(common),
+        coverage=metric(len(common), declared, "declared cases"),
+        figures=figures,
+        warnings=warnings,
+    )
 
 
 def render_views(result: ViewsResult) -> str:
@@ -685,14 +1115,82 @@ def render_views(result: ViewsResult) -> str:
                 f.false_negative_count,
             )
         ]
+        partial = bool(f.audit_detail and f.audit_detail.get("partial"))
         lines.append(
-            f"| {f.view} | {f.split} | {f.complete_case_count}/{f.case_count} | "
+            f"| {f.view}{' (partial)' if partial else ''} | {f.split} | "
+            f"{f.complete_case_count}/{f.case_count} | "
             + " | ".join(counts)
             + f" | {shown(f.precision)} | {shown(f.recall)} | {shown(f.f1)} | "
             f"{shown(f.false_positives_per_case)} | {f.out_of_scope_finding_count} | "
             f"{f.pending_scope_finding_count} | {f.unknown_source_finding_count} | "
             f"{f.merged_duplicate_count} |"
         )
+    lines.extend(
+        [
+            "",
+            "## Effective samples",
+            "",
+            "Declared: the dataset's cases, or audit_only's sampled cases. Effective: "
+            "the cases a view's figures count.",
+            "",
+            "| view | split | effective/declared | coverage | excluded |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+    )
+    for f in result.figures:
+        excluded = (
+            ", ".join(f"{reason} {n}" for reason, n in f.excluded_by_reason.items())
+            or "none"
+        )
+        lines.append(
+            f"| {f.view} | {f.split} | {f.effective_case_count}/"
+            f"{f.declared_case_count} | {shown(f.effective_coverage)} | {excluded} |"
+        )
+    if result.common_sample:
+        lines.extend(
+            [
+                "",
+                "## Technical views on their common effective sample",
+                "",
+                "| split | common/declared | coverage | "
+                + " | ".join(f"{v} precision / recall" for v in TECHNICAL_VIEWS)
+                + " |",
+                "| --- | --- | --- | "
+                + " | ".join("---" for _ in TECHNICAL_VIEWS)
+                + " |",
+            ]
+        )
+        for common in result.common_sample:
+            cells = []
+            for view in TECHNICAL_VIEWS:
+                values = common.figures[view]
+                p = Metric.model_validate(values["precision"])
+                r = Metric.model_validate(values["recall"])
+                cells.append(f"{shown(p)} / {shown(r)}")
+            lines.append(
+                f"| {common.split} | {common.common_case_count}/"
+                f"{common.declared_case_count} | {shown(common.coverage)} | "
+                + " | ".join(cells)
+                + " |"
+            )
+    else:
+        pass
+    partial_audit = [
+        f
+        for f in result.figures
+        if f.audit_detail is not None and f.audit_detail.get("partial")
+    ]
+    if partial_audit:
+        lines.append("")
+        lines.extend(
+            f"audit_only on {f.split} is partial: "
+            f"{f.audit_detail.get('valid_label_count')} of "  # type: ignore[union-attr]
+            f"{f.audit_detail.get('declared_label_count')} sampled case-rule labels "  # type: ignore[union-attr]
+            f"are scored; missing by reason {f.audit_detail.get('missing_by_reason')}."  # type: ignore[union-attr]
+            for f in partial_audit
+        )
+    else:
+        pass
     lines.append("")
     lines.append(
         "n/c: not computable; `views.json` gives the reason. legacy repeats the "
@@ -700,7 +1198,10 @@ def render_views(result: ViewsResult) -> str:
         "audit_only needs labels of the audit's rules. e2e_technical is not the "
         "whole system: process compliance is outside it."
     )
-    warnings = sorted({w for f in result.figures for w in f.warnings})
+    warnings = sorted(
+        {w for f in result.figures for w in f.warnings}
+        | {w for c in result.common_sample for w in c.warnings}
+    )
     if warnings:
         lines.append("")
         lines.extend(f"- Warning: {w}" for w in warnings)

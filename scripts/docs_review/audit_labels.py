@@ -14,9 +14,14 @@ applied and whether it should have fired:
 - pending: not decided.
 
 A case scores per rule: the audit fired (any finding under the rule) or did
-not. Only labels whose status is final count. If any label of the declared
-sample is not final, every metric is not computable unless partial results
-are asked for, and then the result says so.
+not. The whole declared sample is the denominator. A label is missing, and
+never a false positive or a false negative, when it is not final, when the
+audit ran under another policy version than the label is judged under, or
+when its case cannot be scored: no report, a report of other commits or
+another input, findings of unknown source, or no proof that the audit ran.
+If any label is missing, every metric is not computable unless partial
+results are asked for; a partial result lists every missing label with its
+reason, and with no valid label at all it is still not computable.
 
 Which rule version applies is decided from the revision, not from the
 pull request's creation date: a rule applies when its commit is in the
@@ -26,8 +31,8 @@ head and the review cutoff precedes it, and is transitional otherwise.
 
 from __future__ import annotations
 
-import json
 import subprocess
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -103,6 +108,11 @@ class AuditScore(BaseModel):
     recall: AuditMetric
     f1: AuditMetric
     missing_labels: list[str]
+    # valid: final, under the observed policy version, on a case that could be scored.
+    valid_label_count: int = 0
+    missing_label_count: int = 0
+    coverage: float | None = None
+    missing_by_reason: dict[str, int] = Field(default_factory=dict)
 
 
 def git_contains(repository: Path, commit: str, revision: str) -> bool:
@@ -203,8 +213,18 @@ def score_audit(
     fired: dict[tuple[str, str], set[str]],
     rule_id: AuditRule | Literal["all"] = "all",
     allow_partial: bool = False,
+    unscorable: dict[tuple[str, str], str] | None = None,
+    policy_versions: dict[tuple[str, str], str] | None = None,
 ) -> AuditScore:
-    """The audit against its labels; fired maps a sampled case to the rules the audit reported on it."""
+    """The audit against its labels over the whole declared sample.
+
+    fired maps a sampled case the audit is known to have run on to the rules
+    it reported there (an empty set: it ran and reported nothing).
+    unscorable gives, for a sampled case that cannot be scored, why; a
+    sampled case in neither has no complete review in the run.
+    policy_versions gives the audit policy a case's report ran under; a
+    label judged under another version is missing for that case.
+    """
     rules: list[AuditRule] = (
         ["CONTRIBUTOR_CHECKLIST", "PERFORMANCE_EVIDENCE"]
         if rule_id == "all"
@@ -212,14 +232,28 @@ def score_audit(
     )
     by_key = {(l.sample_id, l.head_commit_sha, l.rule_id): l for l in label_set.labels}
     missing: list[str] = []
+    missing_by_reason: Counter[str] = Counter()
     tp = fp = fn = tn = not_applicable = final_count = 0
     fired_not_applicable: list[str] = []
+
+    def miss(sample_id: str, rule: str, reason: str) -> None:
+        # The reason's text before any colon is its kind, counted per kind.
+        missing.append(f"{sample_id} {rule}: missing ({reason})")
+        missing_by_reason[reason.split(":", 1)[0]] += 1
+
     for sample_id, head in label_set.sample:
-        if (sample_id, head) not in fired:
-            missing.append(f"{sample_id}: no complete review in the run")
-            continue
+        case_reason = (unscorable or {}).get((sample_id, head))
+        if case_reason is None and (sample_id, head) not in fired:
+            case_reason = "no complete review in the run"
         else:
             pass
+        if case_reason is not None:
+            # Every rule label of the case is missing, whether or not it is final.
+            for rule in rules:
+                miss(sample_id, rule, case_reason)
+            continue
+        else:
+            observed_policy = (policy_versions or {}).get((sample_id, head), "")
         for rule in rules:
             label = by_key.get((sample_id, head, rule))
             if (
@@ -227,7 +261,15 @@ def score_audit(
                 or label.status != "final"
                 or label.expectation == "pending"
             ):
-                missing.append(f"{sample_id} {rule}")
+                miss(sample_id, rule, "label not final")
+                continue
+            elif observed_policy and label.policy_version != observed_policy:
+                miss(
+                    sample_id,
+                    rule,
+                    f"policy version mismatch: the audit ran {observed_policy}, "
+                    f"the label is judged under {label.policy_version}",
+                )
                 continue
             else:
                 final_count += 1
@@ -244,11 +286,21 @@ def score_audit(
                 fp, tn = (fp + 1, tn) if did_fire else (fp, tn + 1)
     expected = len(label_set.sample) * len(rules)
     complete = not missing
-    if not complete and not allow_partial:
-        blocked = AuditMetric(
-            value="not_computable",
-            reason=f"{len(missing)} of {expected} sampled case-rule labels are not final",
-        )
+    coverage_fields: dict[str, object] = dict(
+        valid_label_count=final_count,
+        missing_label_count=len(missing),
+        coverage=round(final_count / expected, 6) if expected else None,
+        missing_by_reason=dict(sorted(missing_by_reason.items())),
+    )
+    if (not complete and not allow_partial) or (expected and not final_count):
+        if complete or allow_partial:
+            reason = "no valid label: every sampled case-rule label is missing"
+        else:
+            reason = "; ".join(
+                f"{count} of {expected} sampled case-rule labels are missing ({kind})"
+                for kind, count in sorted(missing_by_reason.items())
+            )
+        blocked = AuditMetric(value="not_computable", reason=reason)
         return AuditScore(
             rule_id=rule_id,
             sampling=label_set.sampling,
@@ -256,7 +308,7 @@ def score_audit(
             final_label_count=final_count,
             expected_label_count=expected,
             complete_coverage=False,
-            partial=False,
+            partial=allow_partial,
             true_positive_count=None,
             false_positive_count=None,
             false_negative_count=None,
@@ -267,6 +319,7 @@ def score_audit(
             recall=blocked,
             f1=blocked,
             missing_labels=missing,
+            **coverage_fields,  # type: ignore[arg-type]
         )
     else:
         pass
@@ -299,37 +352,8 @@ def score_audit(
         recall=recall,
         f1=f1,
         missing_labels=missing,
+        **coverage_fields,  # type: ignore[arg-type]
     )
-
-
-def fired_rules_of_run(
-    run_directory: Path,
-    sample: list[tuple[str, str]],
-    audit_findings: dict[str, list[tuple[str, str]]],
-) -> dict[tuple[str, str], set[str]]:
-    """The audit rules that fired on each sampled case with a complete report.
-
-    audit_findings maps a sample id to its findings as (rule_id, finding
-    source); only deterministic_audit findings count.
-    """
-    fired: dict[tuple[str, str], set[str]] = {}
-    for sample_id, head in sample:
-        report_path = run_directory / sample_id / "report.json"
-        if not report_path.exists():
-            continue
-        else:
-            raw: object = json.loads(report_path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or raw.get("execution") != "complete":
-            continue
-        elif raw.get("head_commit_sha") != head:
-            continue
-        else:
-            fired[(sample_id, head)] = {
-                rule
-                for rule, source in audit_findings.get(sample_id, [])
-                if source == "deterministic_audit"
-            }
-    return fired
 
 
 def blank_audit_labels(
