@@ -166,6 +166,10 @@ def is_command(line: str, in_text: bool = False) -> bool:
         if not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
             return True
         return (MACOS or not DESKTOP) and bool(HOLD_LINE.match(arguments))
+    elif kind in ("enter", "ignore", "wait") and in_text:
+        # They take no words, so inside a typed text or a question "enter the code 1234 at the door" is a line of
+        # the text; read as the command, it ended the text and pressed Enter. A reply line of its own is still the command.
+        return not rest
     else:
         return kind in LINE_COMMANDS
 

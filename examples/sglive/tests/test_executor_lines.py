@@ -2259,6 +2259,53 @@ def test_a_text_that_starts_on_the_next_line_does_not_send_the_draft(
     run_script(monkeypatch, [f"click 500 125 Body\n{reply}", "done"], check, page)
 
 
+@pytest.mark.parametrize("word", ["enter", "wait", "ignore"])
+def test_enter_wait_or_ignore_with_words_after_it_is_text_inside_a_text(
+    word: str,
+) -> None:
+    """These commands take no words, so "enter the code 1234 at the door" in a typed text was pressed, not typed."""
+    assert not executor_actions.is_command(
+        f"{word} the code 1234 at the door", in_text=True
+    )
+    assert executor_actions.is_command(word, in_text=True)
+    # A reply line of its own keeps the old reading: the command, with its words dropped.
+    assert executor_actions.is_command(f"{word} the code 1234 at the door")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "enter the code 1234 at the door",
+        "wait for me at the door",
+        "ignore the typo above, it is fine",
+    ],
+)
+def test_a_text_line_that_starts_with_enter_wait_or_ignore_is_typed(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        # The whole text is typed, Enter is never pressed, and ignore does not end the request.
+        assert (values[0], values[3]) == (f"Dear Bob,\n{line}\nThanks", 0)
+        assert answer == "fixed"
+
+    events: list[dict] = []
+    reply = f"click 500 125 Body\ntype Dear Bob,\n{line}\nThanks\n"
+    run_script(monkeypatch, [reply, "done fixed"], check, FIELDS, events=events)
+    assert [e["status"] for e in events if e["type"] == "done"] == ["completed"]
+
+
+def test_a_bare_enter_after_a_text_is_still_pressed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert (values[2], values[3]) == ("hello", 1)
+
+    reply = "click 500 625 Name\ntype hello\nenter\n"
+    run_script(monkeypatch, [reply, "done fixed"], check, FIELDS)
+
+
 def test_an_explanation_after_the_closing_fence_is_not_typed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
