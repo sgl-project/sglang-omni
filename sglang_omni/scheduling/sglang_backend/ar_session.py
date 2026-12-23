@@ -643,6 +643,7 @@ class ARSessionBridge:
         if history_cut is not None:
             self.drop_history(session, native_session, history_cut)
             self.adapter.on_history_cut(unit.session_identity, history_cut)
+            self.history_cut_count += 1
             history_length -= history_cut.length
         else:
             pass
@@ -754,7 +755,6 @@ class ARSessionBridge:
             for span in session.embedding_spans
             if not cut.drops(span.start, span.end)
         ]
-        self.history_cut_count += 1
         logger.info(
             "Session %s: dropped %d history tokens in %d ranges, %d kept",
             native_session.session_id,

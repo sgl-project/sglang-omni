@@ -1131,8 +1131,12 @@ class DotsTtsAcousticTail:
         capacity = max(persistent)
         rows = len(slots)
         start_slot = contiguous_slot_start(slots)
-        graph = self.select_graph(
-            spec.mode, self.dit_graphs, rows, capacity, start_slot
+        graph = (
+            None
+            if preroll_patches
+            else self.select_graph(
+                spec.mode, self.dit_graphs, rows, capacity, start_slot
+            )
         )
         input_slots, starts = self.pad_graph_rows(graph, slots, persistent)
         persistent_index = torch.tensor(starts, device=self.device, dtype=torch.long)
@@ -1171,16 +1175,6 @@ class DotsTtsAcousticTail:
                 pass
             graph.graph.replay()
             latent = graph.output[:rows].clone()
-            # note (wangzihao): The graph promotes the previous patch into KV. Restore prescribed silence in the new window before the next step.
-            if preroll_patches:
-                latent = self.carry_window(
-                    slot_index,
-                    self.branch_hidden(fm_hidden_rows),
-                    latent,
-                    preroll_patches,
-                )
-            else:
-                pass
             self.graph_replays[spec.mode] += 1
             if self.graph_replays[spec.mode] == 1:
                 logger.info(f"dots.tts batched {spec.mode} CUDA graph replay is active")

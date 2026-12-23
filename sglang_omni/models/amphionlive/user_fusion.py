@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from contextlib import nullcontext
-from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
@@ -80,6 +78,7 @@ class BandedWindowLayer(nn.Module):
             pass
         self.attention_head_count: int = attention_head_count
         self.lookback: int = lookback_frames
+        self.avoid_cudnn: bool = False
         self.norm1: nn.LayerNorm = nn.LayerNorm(model_dimension)
         self.qkv: nn.Linear = nn.Linear(model_dimension, 3 * model_dimension)
         self.out_proj: nn.Linear = nn.Linear(model_dimension, model_dimension)
@@ -151,7 +150,7 @@ class BandedWindowLayer(nn.Module):
         # note (wangzihao): cuDNN can build a new attention plan for each history length as the audio window fills.
         attention_backend = (
             sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH])
-            if attention_queries.is_cuda
+            if self.avoid_cudnn
             else nullcontext()
         )
         with attention_backend:
@@ -173,38 +172,6 @@ class BandedWindowLayer(nn.Module):
         return attended + self.linear2(F.gelu(self.linear1(self.norm2(attended))))
 
 
-@dataclass
-class AudioWindowGraph:
-    graph: torch.cuda.CUDAGraph
-    frames: torch.Tensor
-    output: torch.Tensor
-
-    @classmethod
-    @torch.inference_mode()
-    def capture(
-        cls, frames: torch.Tensor, forward: Callable[[torch.Tensor], torch.Tensor]
-    ) -> AudioWindowGraph:
-        graph = torch.cuda.CUDAGraph()
-        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            forward(frames)
-            with torch.cuda.graph(graph):
-                output = forward(frames)
-        return cls(graph, frames, output)
-
-    def matches(self, frames: torch.Tensor) -> bool:
-        return (
-            frames.shape == self.frames.shape
-            and frames.device == self.frames.device
-            and frames.dtype == self.frames.dtype
-            and not torch.cuda.is_current_stream_capturing()
-        )
-
-    def replay(self, frames: torch.Tensor) -> torch.Tensor:
-        self.frames.copy_(frames)
-        self.graph.replay()
-        return self.output.clone()
-
-
 class UserChannelFusion(nn.Module):
     """Causal window fusion mixing assistant carrier embeddings with user audio frames."""
 
@@ -223,7 +190,6 @@ class UserChannelFusion(nn.Module):
         self.hidden_size: int = hidden_size
         self.fusion_hidden_size: int = fusion_hidden_size
         self.window_frames: int = window_frames
-        self.window_graphs: dict[int, AudioWindowGraph] = {}
         self.carrier_proj: nn.Linear = nn.Linear(
             self.hidden_size, self.fusion_hidden_size, bias=False
         )
@@ -266,16 +232,6 @@ class UserChannelFusion(nn.Module):
         output_tokens: int | None = None,
         left_pad_frames: int | None = None,
     ) -> torch.Tensor:
-        captured = self.window_graphs.get(projected_frames.shape[0])
-        if (
-            captured is not None
-            and output_tokens == 1
-            and left_pad_frames == 0
-            and captured.matches(projected_frames)
-        ):
-            return captured.replay(projected_frames)
-        else:
-            pass
         pad_count = (
             self.window_frames - 1 if left_pad_frames is None else left_pad_frames
         )

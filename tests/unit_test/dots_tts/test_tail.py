@@ -745,23 +745,14 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
             acoustic_tail.encode_prompt_patches(slot, prompt)
             acoustic_tail.initialize_slot_rng(slot, 100 + slot)
 
-    def check_step(
-        slots: list[int], scales: list[float], *, preroll: bool = False
-    ) -> None:
+    def check_step(slots: list[int], scales: list[float]) -> None:
         hidden = torch.randn(len(slots), FM_HIDDEN, device=device, dtype=dtype)
         guidance = hidden.new_tensor(scales) if mode == "flow_matching" else None
-        silence = {0: hidden.new_zeros(PATCH_SIZE, LATENT_DIM)} if preroll else None
         eager_latent = eager.sample_patches(
-            slots,
-            fm_hidden_rows=hidden,
-            guidance_scales=guidance,
-            preroll_patches=silence,
+            slots, fm_hidden_rows=hidden, guidance_scales=guidance
         )
         graph_latent = graph.sample_patches(
-            slots,
-            fm_hidden_rows=hidden,
-            guidance_scales=guidance,
-            preroll_patches=silence,
+            slots, fm_hidden_rows=hidden, guidance_scales=guidance
         )
         torch.testing.assert_close(
             graph_latent, eager_latent, rtol=patch_tolerance, atol=patch_tolerance
@@ -781,11 +772,7 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
         ([0, 1], [1.5, 0.5]),
         ([1, 2], [0.0, 2.0]),
         ([2], [2.5]),
-    ):
-        check_step(slots, scales)
-
-    check_step([3, 0, 1], [1.5, 0.5, 3.0], preroll=True)
-    for slots, scales in (
+        ([3, 0, 1], [1.5, 0.5, 3.0]),
         ([3, 1], [1.5, 3.0]),
         ([0, 1], [1.0, 0.5]),
         ([0, 1], [2.0, 1.0]),

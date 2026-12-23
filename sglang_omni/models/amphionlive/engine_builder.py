@@ -40,7 +40,7 @@ from sglang_omni.models.amphionlive.thinker_backbone import (
     register_amphionlive_models,
 )
 from sglang_omni.models.amphionlive.thinker_state import frame_decode_budget
-from sglang_omni.models.amphionlive.user_fusion import AudioWindowGraph
+from sglang_omni.models.amphionlive.user_fusion import BandedWindowLayer
 from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
     get_decode_cuda_graph_max_bs,
@@ -305,6 +305,13 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             pass
         device = model.get_input_embeddings().weight.device
         self.heads = DuplexHeads.from_spec(self.spec, device=device)
+        for layer in self.heads.modules():
+            if isinstance(layer, BandedWindowLayer):
+                layer.avoid_cudnn = (
+                    self.window.sliding_window_mode == "basic" and device.type == "cuda"
+                )
+            else:
+                pass
         self.adapter = AmphionLiveThinkerAdapter(
             model,
             self.heads,
@@ -341,47 +348,8 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         self.adapter.bind_scheduler(scheduler)
         if not resolved_view(scheduler.server_args).disable_cuda_graph:
             self.runner.capture_header_fusion()
-            if (
-                self.window.sliding_window_mode == "basic"
-                and self.max_open_sessions > 1
-            ):
-                self.capture_audio_windows()
-            else:
-                pass
         else:
             pass
-
-    def capture_audio_windows(self) -> None:
-        fusion = self.heads.fusion
-        head = self.heads.audio_yield_head
-        device = fusion.window_pad.device
-        if device.type != "cuda":
-            return
-        else:
-            pass
-        # note (wangzihao): Capture exact batch sizes to preserve BF16 rounding without padding small batches.
-        for size in range(1, min(self.max_open_sessions, 8) + 1):
-            fusion.window_graphs[size] = AudioWindowGraph.capture(
-                torch.zeros(
-                    (size, fusion.window_frames, fusion.fusion_hidden_size),
-                    device=device,
-                    dtype=torch.bfloat16,
-                ),
-                lambda frames: fusion.run_window(
-                    frames, output_tokens=1, left_pad_frames=0
-                ),
-            )
-            if head is not None and head.banded:
-                head.window_graphs[size] = AudioWindowGraph.capture(
-                    torch.zeros(
-                        (size, head.window_frames, head.audio_proj[1].out_features),
-                        device=device,
-                        dtype=torch.bfloat16,
-                    ),
-                    lambda frames: head.run_audio_layers(frames, frame_count=1),
-                )
-            else:
-                pass
 
     def build_runtime(
         self,

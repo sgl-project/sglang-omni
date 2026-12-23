@@ -9,6 +9,7 @@ from copy import copy
 
 import torch
 from pydantic import BaseModel
+from sglang.srt.layers.rotary_embedding.utils import apply_rotary_emb
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.admission import ContextExhaustedError
@@ -44,10 +45,7 @@ from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import SESSION_CONTROL
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
-from sglang_omni.scheduling.sglang_backend.history_cut import (
-    HistoryCut,
-    shift_neox_key_positions,
-)
+from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.utils.json import JsonValue
 
@@ -241,7 +239,15 @@ class AmphionLiveThinkerAdapter(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
         assert self.cos_sin_cache is not None
-        return shift_neox_key_positions(keys, distances, self.cos_sin_cache)
+        rotary_dimension = self.cos_sin_cache.shape[1]
+        cosine, sine = self.cos_sin_cache[distances.abs()].float().chunk(2, dim=-1)
+        rotated = apply_rotary_emb(
+            keys[..., :rotary_dimension].float(),
+            cosine,
+            -sine * distances.sign()[:, None],
+            is_neox_style=True,
+        )
+        return torch.cat((rotated.to(keys.dtype), keys[..., rotary_dimension:]), dim=-1)
 
     def close(self, session_identity: SessionIdentity) -> None:
         self.checkpoints.pop(session_identity, None)

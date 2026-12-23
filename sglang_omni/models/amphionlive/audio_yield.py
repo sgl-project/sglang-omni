@@ -8,7 +8,6 @@ from torch import nn
 
 from sglang_omni.models.amphionlive.spec import YieldAudioSpec
 from sglang_omni.models.amphionlive.user_fusion import (
-    AudioWindowGraph,
     BandedWindowLayer,
     compute_layer_output_lengths,
     distribute_lookback_frames,
@@ -58,7 +57,6 @@ class CausalAudioYieldHead(nn.Module):
             pass
 
         self.window_frames: int = window_frames
-        self.window_graphs: dict[int, AudioWindowGraph] = {}
         self.attention_head_count: int = attention_head_count
         self.banded: bool = banded
         self.null_hidden: nn.Parameter | None
@@ -122,16 +120,6 @@ class CausalAudioYieldHead(nn.Module):
         frame_count: int,
         valid_start: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        captured = self.window_graphs.get(projected_sequence.shape[0])
-        if (
-            captured is not None
-            and frame_count == 1
-            and valid_start is None
-            and captured.matches(projected_sequence)
-        ):
-            return captured.replay(projected_sequence)
-        else:
-            pass
         window_states = projected_sequence
         if self.banded:
             layer_lengths = compute_layer_output_lengths(self.lookbacks, frame_count)
