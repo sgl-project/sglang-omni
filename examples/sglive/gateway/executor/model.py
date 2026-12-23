@@ -17,7 +17,7 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.click_review import ClickReview
-from gateway.executor.options import DESKTOP, NOTES, STYLE
+from gateway.executor.options import DESKTOP, NOTES, STYLE, dump
 from gateway.executor.page_scripts import OFFERS_JS
 from gateway.executor.prefill import DRAFT
 from gateway.executor.prompts import (
@@ -159,7 +159,7 @@ class ModelCalls:
                 "content": [
                     {
                         "type": "text",
-                        "text": f"<observation>\n{await self.tabs.describe()}\n",
+                        "text": f"<observation>\n{await self.tabs.describe_for_executor()}\n",
                     },
                     {"type": "image_url", "image_url": {"url": image}},
                     {"type": "text", "text": "\n</observation>"},
@@ -263,6 +263,13 @@ class ModelCalls:
         elif not yielded:
             raise ValueError(f"no tool call in the reply: {content[:200]!r}")
 
+    def dump_told(self, text: str) -> None:
+        # The warm-up and the drafts of LISTEN_AHEAD ask too, but are not steps.
+        if self.dump_index:
+            dump("  told: " + text.replace("\n", "\n    "))
+        else:
+            pass
+
     async def ask_model(
         self,
         client: httpx.AsyncClient,
@@ -275,6 +282,7 @@ class ModelCalls:
     ):
         image = data_url(shot)
         if STYLE == "tools":
+            self.dump_told(outcome or task)
             async with aclosing(
                 self.ask_tools_model(client, task, outcome, image)
             ) as stream:
@@ -282,6 +290,8 @@ class ModelCalls:
                     yield action, call
             return
         text = await self.step_text(task, history) + note
+        # Before the request, so a step that is interrupted or fails is in the log too.
+        self.dump_told(text)
         pending, yielded, done, leaked = "", 0, None, False
         # A type or append line and the lines of its text after it, until the next command.
         held: list[str] = []
@@ -463,7 +473,7 @@ class ModelCalls:
             )
         self.draw_help, self.hold_help = await self.offers(task)
         return (
-            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor()}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(history[-12:]) or "none")
         )
@@ -485,6 +495,7 @@ class ModelCalls:
     ):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
         system = system or self.line_system_prompt()
+        self.cut_off = False
         if self.model.startswith("claude-"):
             assert isinstance(image, str)
             params = dict(
@@ -523,6 +534,8 @@ class ModelCalls:
                         async for delta in stream.text_stream:
                             started = True
                             yield delta
+                        final = await stream.get_final_message()
+                        self.cut_off = final.stop_reason == "max_tokens"
                     return
                 except (anthropic.APIConnectionError, anthropic.InternalServerError):
                     # A dropped connection mid-reply cannot be resumed; one that dropped before any text is retried.
@@ -552,7 +565,7 @@ class ModelCalls:
     async def drawing_path(
         self, client: httpx.AsyncClient, task: str, what: str
     ) -> str:
-        """Asks for a drawing as an SVG path, on the screen as it is now; empty when the reply has none."""
+        """Asks for a drawing as an SVG path, on the screen as it is now; empty when the reply has no complete one."""
         image = data_url(await self.screenshot())
         text = f"Request: {self.clarified_task(task)}\nDraw: {what}"
         reply = ""
@@ -561,6 +574,8 @@ class ModelCalls:
         ) as deltas:
             async for delta in deltas:
                 reply += delta
+        if self.cut_off:
+            return ""
         # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
         answer = reply.split("</think>")[-1]
         return " ".join(SVG_PATH.findall(answer) or SVG_PATH.findall(reply))
@@ -574,9 +589,10 @@ class ModelCalls:
         if data.get("error"):
             raise ValueError("Model returned an error in the action stream")
         self.usage = data.get("usage") or self.usage
-        return [
-            choice["delta"].get("content") or "" for choice in data.get("choices", [])
-        ]
+        choices = data.get("choices", [])
+        if any(choice.get("finish_reason") == "length" for choice in choices):
+            self.cut_off = True
+        return [choice["delta"].get("content") or "" for choice in choices]
 
     def read_text(self, lines: list[str]) -> tuple[dict, str]:
         while len(lines) > 1 and not lines[-1].strip(" `"):

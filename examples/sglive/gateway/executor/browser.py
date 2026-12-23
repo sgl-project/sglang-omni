@@ -13,6 +13,7 @@ from gateway.executor.options import DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     FOCUSED_FIELD_JS,
     MARK_JS,
+    ON_AREA_JS,
     OWN_NAMES_JS,
     STROKES_JS,
 )
@@ -179,7 +180,9 @@ class BrowserActions:
         strokes = await self.page.evaluate(STROKES_JS, path)
         width, height = self.image_size
         if not strokes:
-            raise PlaywrightError("the path has no line to draw")
+            raise PlaywrightError(
+                "the path has no line to draw or was too long, so nothing was drawn; draw fewer things at a time"
+            )
         if not all(
             0 <= x <= width and 0 <= y <= height
             for stroke in strokes
@@ -187,6 +190,11 @@ class BrowserActions:
         ):
             raise PlaywrightError(
                 f"the path leaves the screenshot, which is {width} wide and {height} high, so nothing was drawn"
+            )
+        # Note (Jiaxin Deng): a small closed stroke on a button is a click on it, so no stroke may start on one.
+        if not await self.page.evaluate(ON_AREA_JS, [stroke[0] for stroke in strokes]):
+            raise PlaywrightError(
+                "a line starts on a button or outside the drawing area, so nothing was drawn"
             )
         for start, *points in strokes:
             await self.page.mouse.move(*start)

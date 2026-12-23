@@ -36,11 +36,15 @@ CHANGED_PIXELS = 20
 SMALL_CHANGE_REPEATS = 10
 
 
+def screen_change(a: ScreenSample, b: ScreenSample) -> float:
+    difference = ImageChops.difference(a.thumbnail, b.thumbnail)
+    return ImageStat.Stat(difference).mean[0]
+
+
 def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     # Note (Jiaxin Deng): games animate their background, so equal bytes never happen; a still game screen
     # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
-    difference = ImageChops.difference(a.thumbnail, b.thumbnail)
-    return ImageStat.Stat(difference).mean[0] < limit
+    return screen_change(a, b) < limit
 
 
 def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> str:

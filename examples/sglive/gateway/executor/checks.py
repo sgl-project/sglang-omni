@@ -7,7 +7,12 @@ import json
 from contextlib import asynccontextmanager
 from typing import Awaitable
 
-from gateway.executor.actions import RISKY, RISKY_KEY, presses_focused
+from gateway.executor.actions import (
+    RISKY,
+    is_line_delete_key,
+    is_risky_key,
+    presses_focused,
+)
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.executor.page_scripts import (
     BUTTONS,
@@ -17,7 +22,6 @@ from gateway.executor.page_scripts import (
     LAYOUT_JS,
     PRESSED_JS,
     SNAP_JS,
-    STROKES_JS,
     SUBMITS,
     TEXT_INPUTS,
 )
@@ -105,19 +109,24 @@ class PageChecks:
                 y=round(centre[1] / self.image_size[1] * 1000),
             )
 
-    async def is_risky(self, action: dict) -> bool:
-        named = bool(
-            RISKY.search(str(action.get("element", "")))
-            or RISKY_KEY.search(str(action.get("key", "")).replace(" ", ""))
-        )
+    async def is_risky(self, action: dict, focus: object | None = None) -> bool:
+        key = str(action.get("key") or "")
+        key_risky = is_risky_key(key)
+        if (
+            MACOS
+            and key_risky
+            and is_line_delete_key(key)
+            and self.page.is_text_field(focus)
+        ):
+            key_risky = False
+        named = bool(RISKY.search(str(action.get("element", ""))) or key_risky)
         activates = presses_focused(action)
         # Note (Jiaxin Deng): the model reaches Send with Tab then Enter, which sent mail unconfirmed in the browser;
         # on Windows the focused control's name is all there is to judge by.
         if DESKTOP and (MACOS or not activates):
             return named
         elif (
-            action["action"]
-            not in ("click", "double_click", "drag", "draw", "long_press")
+            action["action"] not in ("click", "double_click", "drag", "long_press")
             and not activates
         ):
             return named
@@ -182,10 +191,6 @@ class PageChecks:
                         action["to_y"] / 1000 * self.image_size[1],
                     ]
                 )
-            elif action["action"] == "draw":
-                # Note (Jiaxin Deng): a small closed stroke on a button is a click on it, so every stroke is checked.
-                strokes = await self.page.evaluate(STROKES_JS, action["path"])
-                points = [stroke[0] for stroke in strokes] or points
             else:
                 pass
             targets = [
@@ -210,7 +215,7 @@ class PageChecks:
                 "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
-    async def allowed(self, action: dict, target, focus=None) -> bool:
+    async def allowed(self, action: dict, target, focus: object | None = None) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         await self.may_act.wait()
         if self.stopped.is_set():
@@ -220,7 +225,10 @@ class PageChecks:
             (entry for entry in hits if entry and RISKY.search(entry[1])), None
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
-        sensitive = await self.is_risky(action) or risky_hit is not None
+        sensitive = await self.is_risky(action, focus) or risky_hit is not None
+        exempted_line_delete = (
+            MACOS and not sensitive and is_line_delete_key(str(action.get("key") or ""))
+        )
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
             if any(same_target(done, action) for done in self.irreversible):
@@ -248,10 +256,14 @@ class PageChecks:
                 or action["action"]
                 in ("type", "type_text", "key", "press_key", "enter")
             )
-            and self.page.focus(target) != focus
+            and (
+                self.page.focus(target) != focus
+                or (exempted_line_delete and not self.page.is_text_field(focus))
+            )
         ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         self.approved_desktop_hits = hits if MACOS else None
+        self.approved_desktop_text_focus = focus if exempted_line_delete else None
         if sensitive and not action.get("disabled"):
             self.irreversible.append(action)
         return True

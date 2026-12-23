@@ -1,10 +1,13 @@
 """Drawing with the pen and holding the mouse button down, in a real page."""
 
 import asyncio
+import json
 import math
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from gateway.bar.state import describe
 from gateway.executor import actions
@@ -129,17 +132,8 @@ def test_a_path_that_cannot_be_drawn_presses_nothing(
     on_page(check)
 
 
-@pytest.mark.parametrize(
-    "line, replies",
-    [
-        ("draw 500 450 a face", [CIRCLE + " M 50 750 a 5 5 0 1 0 10 0 z"]),
-        ("hold 78 938 900 this", []),
-    ],
-)
-def test_a_press_on_a_risky_button_asks_first(
-    monkeypatch: pytest.MonkeyPatch, line: str, replies: list[str]
-) -> None:
-    script(monkeypatch, line, *replies)
+def test_a_hold_on_a_risky_button_asks_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    script(monkeypatch, "hold 78 938 900 this")
 
     async def check(page, gateway) -> None:
         await gateway.executor.run("request")
@@ -147,6 +141,102 @@ def test_a_press_on_a_risky_button_asks_first(
         assert await page.evaluate("[strokes.length, clicks]") == [0, 0]
 
     on_page(check, allow=False)
+
+
+@pytest.mark.parametrize("over", ["", "top:200px", "top:200px;opacity:0"])
+def test_no_stroke_starts_on_a_button(
+    monkeypatch: pytest.MonkeyPatch, over: str
+) -> None:
+    middle = 230 if over else 750
+    path = f"{CIRCLE} M 50 {middle} a 5 5 0 1 0 10 0 z"
+    requests = script(monkeypatch, "draw 500 450 a face", path, "done")
+
+    async def check(page, gateway) -> None:
+        await page.evaluate("style => { send.style.cssText += ';' + style }", over)
+        await gateway.executor.run("Draw a face")
+        gateway.executor.confirm.assert_not_awaited()
+        assert await page.evaluate("[strokes.length, clicks]") == [0, 0]
+        assert "starts on a button or outside" in requests[2][1]
+
+    on_page(check)
+
+
+@pytest.mark.parametrize(
+    "layer, drawn",
+    [
+        ("<div style='position:absolute;inset:0'></div>", 1),
+        ("<div onclick='clicks++' style='position:absolute;inset:0'>Clear</div>", 0),
+    ],
+)
+def test_a_clear_layer_over_the_area_is_drawn_on(
+    monkeypatch: pytest.MonkeyPatch, layer: str, drawn: int
+) -> None:
+    script(monkeypatch, "draw 500 450 a circle", CIRCLE, "done")
+
+    async def check(page, gateway) -> None:
+        await page.evaluate(
+            "html => document.body.insertAdjacentHTML('beforeend', html)", layer
+        )
+        await gateway.executor.run("Draw a circle")
+        assert await page.evaluate("[strokes.length, clicks]") == [drawn, 0]
+
+    on_page(check)
+
+
+@pytest.mark.parametrize("model", ["local", "claude-opus-5-5"])
+def test_a_reply_cut_off_at_its_limit_is_not_drawn(
+    monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    replies = [
+        ("draw 500 450 a line\n", "stop"),
+        ("M 100 100 L 200 2", "length"),
+        ("done", "stop"),
+    ]
+    sent = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        text, reason = replies[len(sent)]
+        sent.append(json.loads(request.content))
+        choice = {"delta": {"content": text}, "finish_reason": reason}
+        return httpx.Response(200, text=f"data: {json.dumps({'choices': [choice]})}\n")
+
+    class Stream:
+        async def __aenter__(self):
+            text, reason = replies[len(sent)]
+            sent.append(self)
+            self.text_stream = self.words(text)
+            self.reason = {"stop": "end_turn", "length": "max_tokens"}[reason]
+            return self
+
+        async def __aexit__(self, *error) -> None:
+            pass
+
+        async def words(self, text: str):
+            yield text
+
+        async def get_final_message(self):
+            return SimpleNamespace(stop_reason=self.reason)
+
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **options: client(transport=httpx.MockTransport(answer)),
+    )
+
+    async def check(page, gateway) -> None:
+        executor = gateway.executor
+        executor.base_url, executor.model = "http://model", model
+        executor.claude = SimpleNamespace(
+            messages=SimpleNamespace(stream=lambda **params: Stream())
+        )
+        await executor.run("Draw a line")
+        assert len(sent) == 3
+        assert await page.evaluate("strokes") == []
+
+    on_page(check)
 
 
 def test_the_button_is_held_for_the_time(monkeypatch: pytest.MonkeyPatch) -> None:
