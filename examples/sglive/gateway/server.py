@@ -119,20 +119,21 @@ QUESTION_REPLACEMENT = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
+DICTATION_PAUSE = r"[ \t,，]+"
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
 # to stop dictation" stay ordinary text.
 DICTATION_ON = re.compile(
     rf"^\W*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
-    r"|(?:(?:ok(?:ay)?|please|now|can you|could you|let['’]s)\W+)*"
+    r"|(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s)\W+)*"
     r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
-    r"(?:\W+(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
+    rf"(?:{DICTATION_PAUSE}(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
     re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
     rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
-    r"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?:ok(?:ay)?|please|now)\W+)*"
+    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE})*"
     r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|stop\s+dictating)"
-    r"(?:\W+(?:now|please))*[^\w?？]*$",
+    rf"(?:{DICTATION_PAUSE}(?:now|please|thanks|thank you))*[^\w?？]*$",
     re.IGNORECASE,
 )
 FRONT_INSTRUCTIONS = (
