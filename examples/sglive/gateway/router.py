@@ -13,6 +13,7 @@ from gateway.executor import (
     executor_headers,
     parse_tool_call,
     tool,
+    with_reasoning,
 )
 from gateway.tool_calls import ToolCall, tool_parameters
 
@@ -257,6 +258,7 @@ async def route_request(
     log: list[str],
     screen: str,
     vocabulary: str,
+    reasoning: str | None = None,
 ) -> dict:
     if (route := instant(text)) is not None:
         return route
@@ -285,7 +287,9 @@ async def route_request(
         ],
     }
     response = await http.post(
-        f"{base_url}/chat/completions", json=body, headers=executor_headers()
+        f"{base_url}/chat/completions",
+        json=with_reasoning(body, reasoning),
+        headers=executor_headers(),
     )
     reply = response.raise_for_status().json()
     choice = reply["choices"][0]

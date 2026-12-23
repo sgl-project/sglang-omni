@@ -24,6 +24,7 @@ from gateway.executor import (
     executor_headers,
     looks_same,
     released_on_cancel,
+    with_reasoning,
 )
 from playwright.async_api import Error as PlaywrightError
 
@@ -288,7 +289,7 @@ class ListenAhead:
         try:
             reply = await self.gateway.http.post(
                 f"{server.EXECUTOR_URL}/chat/completions",
-                json=body,
+                json=with_reasoning(body, server.EXECUTOR_REASONING),
                 headers=executor_headers(),
             )
             answer = reply.raise_for_status().json()["choices"][0]["message"]
