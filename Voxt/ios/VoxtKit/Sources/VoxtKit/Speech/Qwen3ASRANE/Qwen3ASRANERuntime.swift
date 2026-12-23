@@ -579,7 +579,7 @@ public actor Qwen3ASRANERuntime {
         let loadStart = CFAbsoluteTimeGetCurrent()
         let res = try await ensureLoaded(store: store)
         let loadMs = wasCold ? (CFAbsoluteTimeGetCurrent() - loadStart) * 1000.0 : 0.0
-        let result = try await runChunkInference(
+        var result = try await runChunkInference(
             resources: res,
             samples: samples,
             language: language,
@@ -588,6 +588,10 @@ public actor Qwen3ASRANERuntime {
             loadMs: loadMs,
             wasColdLoad: wasCold
         )
+        if Qwen3ASRANESpeechEngine.isSuspiciouslyShort(tokens: result.telemetry.decodeTokens, seconds: result.telemetry.audioSeconds, prompt: systemPrompt) {
+            let plain = try await runChunkInference(resources: res, samples: samples, language: language, systemPrompt: nil, maxNewTokens: 160)
+            if plain.telemetry.decodeTokens > result.telemetry.decodeTokens { result = plain }
+        }
         lastTelemetryValue = result.telemetry
         scheduleIdleUnload()
         return result
