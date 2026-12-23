@@ -939,6 +939,36 @@ def test_window_decoder_matches_patchwise_requests_and_release(
     assert not decoder.window_history
 
 
+def test_window_decoder_batches_streams_with_equal_windows() -> None:
+    """Every concurrent VoxCPM 1.x stream paid for its own AudioVAE call on each patch."""
+    vae = TinyDecoder()
+    decoder = BatchedStreamingVAEDecoder(vae, CausalConv1d, CausalTransposeConv1d)
+    decoder.decode_policy = "window"
+    vae.decode = Mock(wraps=vae.decode)
+    context = torch.tensor([[[1.0, 10.0]]])
+    patches = torch.tensor([[[100.0, 1000.0, 10000.0]]])
+    all_patches = torch.cat([patches, patches * 2, patches * 3, patches * 4])
+    audio = [
+        decoder.decode_chunks(
+            chunks,
+            ["cloned", "new", "cloned-too", "short"],
+            [context, None, context * 3, None],
+            patch_size=1,
+            prefix_lengths=[3, 4, 3, 1],
+            audio_samples_per_latent=1,
+        )
+        for chunks in all_patches.split([1, 2], dim=-1)
+    ]
+    assert torch.cat(audio, dim=-1).squeeze(1).tolist() == [
+        [111.0, 1110.0, 11100.0],
+        [200.0, 2200.0, 22200.0],
+        [333.0, 3330.0, 33300.0],
+        [400.0, 4000.0, 40000.0],
+    ]
+    # note (abinzzz): The three patches have windows of two, three and two different lengths.
+    assert vae.decode.call_count == 7
+
+
 def test_missing_context_row_does_not_initialize_stream() -> None:
     """An empty context list silently initialized the stream without reference history."""
     decoder = BatchedStreamingVAEDecoder(

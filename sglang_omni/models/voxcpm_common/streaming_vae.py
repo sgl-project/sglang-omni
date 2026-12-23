@@ -116,32 +116,33 @@ class BatchedStreamingVAEDecoder:
             if self.decode_policy == "window":
                 assert patch_size is not None and prefix_lengths is not None
                 assert audio_samples_per_latent is not None
-                outputs: list[torch.Tensor] = []
-                for index, stream_id in enumerate(stream_ids):
-                    retained_length = (prefix_lengths[index] - 1) * patch_size
-                    chunk = chunks[index : index + 1]
-                    history = self.window_history.get(stream_id, chunk[:, :, :0])
-                    audio_patches: list[torch.Tensor] = []
-                    for patch in chunk.split(patch_size, dim=-1):
-                        history = (
-                            history[:, :, -retained_length:]
-                            if retained_length
-                            else history[:, :, :0]
+                assert self.active_stream_ids is None
+                audio_patches: list[torch.Tensor] = []
+                for patches in chunks.split(patch_size, dim=-1):
+                    # note (abinzzz): Padding all windows to one length would let one long prefix slow down every other stream.
+                    windows_by_frame_count: dict[int, dict[Hashable, torch.Tensor]] = {}
+                    for stream_id, patch, prefix_length in zip(
+                        stream_ids, patches.split(1), prefix_lengths
+                    ):
+                        retained_frames = (prefix_length - 1) * patch_size
+                        history = self.window_history.get(stream_id, patch[:, :, :0])
+                        start_frame = max(0, history.size(-1) - retained_frames)
+                        window = torch.cat((history[:, :, start_frame:], patch), dim=-1)
+                        start_frame = max(0, window.size(-1) - retained_frames)
+                        self.window_history[stream_id] = window[:, :, start_frame:]
+                        windows = windows_by_frame_count.setdefault(window.size(-1), {})
+                        windows[stream_id] = window
+                    audio_by_stream_id: dict[Hashable, torch.Tensor] = {}
+                    for windows in windows_by_frame_count.values():
+                        decoded = self.vae.decode(torch.cat(list(windows.values())))
+                        audio = decoded[:, :, -patch_size * audio_samples_per_latent :]
+                        audio_by_stream_id.update(zip(windows, audio.split(1)))
+                    audio_patches.append(
+                        torch.cat(
+                            [audio_by_stream_id[stream_id] for stream_id in stream_ids]
                         )
-                        window = torch.cat((history, patch), dim=-1)
-                        assert self.active_stream_ids is None
-                        decoded = self.vae.decode(window.contiguous())
-                        audio_patches.append(
-                            decoded[:, :, -patch_size * audio_samples_per_latent :]
-                        )
-                        history = (
-                            window[:, :, -retained_length:].detach()
-                            if retained_length
-                            else window[:, :, :0].detach()
-                        )
-                    self.window_history[stream_id] = history.clone()
-                    outputs.append(torch.cat(audio_patches, dim=-1))
-                return torch.cat(outputs, dim=0)
+                    )
+                return torch.cat(audio_patches, dim=-1)
             else:
                 return self.decode_active_streams(chunks, stream_ids)
         except Exception:
