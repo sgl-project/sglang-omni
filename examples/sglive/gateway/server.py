@@ -839,7 +839,9 @@ class Gateway:
         self.record("context_characters", len(session))
         session = session or "(nothing yet)"
         names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
-        heard = [name for name in names if name in f"{session}\n{text}"]
+        # The session also holds what the executor typed, and a name it got wrong must not count as heard.
+        said = [line for line in session.splitlines() if line.startswith("User")]
+        heard = [name for name in names if name in "\n".join([*said, text])]
         examples = VOCABULARY
         if heard:
             # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).

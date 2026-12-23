@@ -39,3 +39,11 @@ def test_a_request_without_such_a_name_keeps_the_plain_list(
     gateway: server.Gateway, text: str
 ) -> None:
     assert PLAIN in gateway.look_task(text)
+
+
+def test_a_name_only_the_executor_typed_is_not_marked(gateway: server.Gateway) -> None:
+    """The user corrected a wrongly typed name, and the prompt called that name already spelled right."""
+    gateway.memory.record(EventKind.INSTRUCTION, "把标题改成 SG Live")
+    gateway.memory.record(EventKind.ACTION, "type_text SGLang")
+    gateway.memory.record(EventKind.RESULT, "Set the title to SGLang.")
+    assert PLAIN in gateway.look_task("不对，是 SG Live")
