@@ -347,7 +347,13 @@ def test_session_logs_go_to_the_folder_that_was_set(
 
 
 @pytest.mark.parametrize(
-    ("text", "typing"), [("开始听写", False), ("开始听写，今天天气不错", True)]
+    ("text", "typing"),
+    [
+        ("开始听写", False),
+        ("开始听写，今天天气不错", True),
+        ("Start dictation.", False),
+        ("Start dictation. The weather is nice", True),
+    ],
 )
 def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -> None:
     async def run() -> None:
@@ -355,5 +361,68 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
             await ask(gateway, text)
             assert client.of("dictation")[0]["typing"] is typing
             assert bool(client.of("done")) is typing
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("text", "rest"),
+    [
+        ("开始听写", ""),
+        ("请开始听写，今天下午三点开会", "今天下午三点开会"),
+        ("start dictation", ""),
+        ("Start dictation, please.", ""),
+        ("Okay, begin dictation mode.", ""),
+        ("Please turn on dictation: buy milk", "buy milk"),
+        ("Start dictating. Meeting at three.", "Meeting at three."),
+        ("Let's start dictation now. Hello", "Hello"),
+        ("Start dictation is the first button.", None),
+        ("Start dictation settings", None),
+        ("Start dictation?", None),
+        ("How do I start dictation?", None),
+        ("Open the page about how to start dictation.", None),
+        ("Restart dictation", None),
+    ],
+)
+def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
+    text: str, rest: str | None
+) -> None:
+    entering = server.DICTATION_ON.match(text)
+    assert (entering.group(1) if entering else None) == rest
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("就到这里。结束听写。", "就到这里。"),
+        ("Stop dictation.", ""),
+        ("Meeting at three. Stop dictation.", "Meeting at three."),
+        ("Meeting at three, please end dictation mode", "Meeting at three,"),
+        ("Is that all? Okay, stop dictating now.", "Is that all?"),
+        ("Press the button to stop dictation.", None),
+        ("Stop dictation is what the button says.", None),
+        ("Did you stop dictation?", None),
+        ("We talked. Stop dictation?", None),
+    ],
+)
+def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
+    text: str, kept: str | None
+) -> None:
+    leaving = server.DICTATION_OFF.search(text)
+    assert (text[: leaving.start()] if leaving else None) == kept
+
+
+def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
+    async def run() -> None:
+        async with session("<input autofocus>") as (gateway, client, page):
+            await ask(gateway, "Start dictation. Press stop dictation to end")
+            assert gateway.dictating
+            await ask(gateway, ", then rest. Stop dictation.")
+            assert not gateway.dictating
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
+            assert (
+                await page.locator("input").input_value()
+                == "Press stop dictation to end, then rest."
+            )
 
     asyncio.run(run())
