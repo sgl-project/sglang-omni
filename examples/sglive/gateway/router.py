@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 import httpx
@@ -9,6 +10,7 @@ from gateway.executor import (
     COMPUTER,
     DESKTOP,
     MACOS,
+    MAX_STEPS,
     SHORTCUTS,
     executor_headers,
     parse_tool_call,
@@ -93,7 +95,30 @@ else:
         ),
     )
 
+EXPLICIT_CLICK_COUNT = os.environ.get("EXPLICIT_CLICK_COUNT") == "1"
+CLICK_COUNT_TOOL = tool(
+    "repeat_click",
+    "Only for an explicit total number of single clicks on the same target. "
+    "Use look for sequences, quantities, positions, conditions or uncertain counts.",
+    {"total": {"type": "string", "description": "Total clicks in decimal digits"}},
+)
+SEQUENCE_TOOL = tool(
+    "repeat_sequence",
+    "Only an explicit total of identical ordered click groups covering the entire request. "
+    "Use look for retries, partial repeats, limits, extra work, goal quantities, coordinates or ambiguity.",
+    {
+        "total": {
+            "type": "string",
+            "description": "Total number of complete groups in decimal digits",
+        },
+        "width": {
+            "type": "string",
+            "description": "Clicks in one group in decimal digits",
+        },
+    },
+)
 ROUTER_PARAMETERS = tool_parameters(ROUTER_TOOLS)
+CLICK_COUNT_PARAMETERS = tool_parameters([CLICK_COUNT_TOOL, SEQUENCE_TOOL])
 
 # Instant commands, after Freefall's grammar: exact phrasings resolved with no model call. Anything longer or
 # vaguer falls through to the model.
@@ -267,7 +292,11 @@ async def route_request(
         "model": model,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
-        "tools": ROUTER_TOOLS,
+        "tools": (
+            ROUTER_TOOLS + [CLICK_COUNT_TOOL, SEQUENCE_TOOL]
+            if EXPLICIT_CLICK_COUNT
+            else ROUTER_TOOLS
+        ),
         "tool_choice": "auto",
         # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
         # 8 sessions from 0.30-0.72 s to 0.18-0.24 s; otherwise ignored unless --abort-on-priority-when-disabled.
@@ -310,7 +339,34 @@ async def route_request(
     elif len(calls) > 1:
         return {"action": "look"}
     else:
-        route = ToolCall.model_validate(calls[0]).action(ROUTER_PARAMETERS)
+        call = ToolCall.model_validate(calls[0])
+        if EXPLICIT_CLICK_COUNT and call.function.name in CLICK_COUNT_PARAMETERS:
+            try:
+                route = call.action(CLICK_COUNT_PARAMETERS)
+            except ValueError:
+                return {"action": "look"}
+        else:
+            route = call.action(ROUTER_PARAMETERS)
+    if route["action"] in CLICK_COUNT_PARAMETERS:
+        fields = CLICK_COUNT_PARAMETERS[route["action"]]
+        if (
+            EXPLICIT_CLICK_COUNT
+            and set(route) == {"action", *fields}
+            and all(
+                isinstance(route[name], str)
+                and len(route[name]) <= len(str(MAX_STEPS))
+                and re.fullmatch(r"[1-9][0-9]*", route[name])
+                and 2 <= int(route[name]) <= MAX_STEPS
+                for name in fields
+            )
+        ):
+            return {
+                "action": "look",
+                "click_count": (int(route["total"]), int(route.get("width", 1))),
+            }
+        else:
+            return {"action": "look"}
+    route.pop("click_count", None)
     if route["action"] == "dictate":
         # Note (Jiaxin Deng): the typed text is cut from the transcript, never regenerated: this model miscopies
         # characters, and decoding a long dictation would cost about 13 ms a token.

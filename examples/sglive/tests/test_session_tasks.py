@@ -5,7 +5,10 @@ The replies of the models are scripted. Every task also has a wrong variant, whi
 
 import asyncio
 import json
+import os
 import re
+import subprocess
+import sys
 from array import array
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -316,5 +319,41 @@ def test_a_page_cannot_approve_what_it_asks_for(
             assert len(client.of("confirm_request")) == 1
             deleted = await page.evaluate("deleted")
             assert (deleted == []) is not is_wrong, deleted
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_set", [True, False])
+def test_session_logs_go_to_the_folder_that_was_set(
+    tmp_path: Path, is_set: bool
+) -> None:
+    environment = {k: v for k, v in os.environ.items() if k != "SESSION_LOG_DIR"}
+    environment["DESKTOP"] = ""
+    folder = server.ROOT / "results" / "sessions"
+    if is_set:
+        folder = tmp_path / "logs"
+        environment["SESSION_LOG_DIR"] = str(folder)
+    code = "from gateway import server; print(server.SESSION_LOG.parent)"
+    shown = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=server.ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert Path(shown.stdout.strip()) == folder
+    assert folder.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("text", "typing"), [("开始听写", False), ("开始听写，今天天气不错", True)]
+)
+def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -> None:
+    async def run() -> None:
+        async with session("<input autofocus>") as (gateway, client, _):
+            await ask(gateway, text)
+            assert client.of("dictation")[0]["typing"] is typing
+            assert bool(client.of("done")) is typing
 
     asyncio.run(run())

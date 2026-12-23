@@ -1,6 +1,7 @@
 """Desktop safety checks. These tests do not capture the screen or post events."""
 
 import asyncio
+import base64
 import io
 import json
 import subprocess
@@ -31,6 +32,7 @@ class Desktop:
     window: int = 1
     editable: int = 2
     actions: list[str] = field(default_factory=list)
+    monitor: Mock = field(default_factory=lambda: Mock(generation=0))
 
     def foreground(self) -> int:
         return self.window
@@ -515,6 +517,98 @@ def test_hold_during_command_then_confirm_once(
         assert desktop.actions == ["press_key"]
         assert events.count("confirm_request") == 1
         assert gateway.pending_confirm is None
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
+@pytest.mark.parametrize(
+    "pid,kind,target,acts",
+    [
+        (77, "LeftMouseDown", 77, True),
+        (77, "LeftMouseDown", 78, False),
+        (77, "ScrollWheel", 78, False),
+        (77, "KeyDown", 77, True),
+        (77, "KeyDown", 78, False),
+        (77, "Escape", 77, False),
+        (None, "LeftMouseDown", 77, False),
+        ("77", "LeftMouseDown", 77, False),
+    ],
+)
+def test_only_input_on_the_client_answers_a_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+    pid: int | str | None,
+    kind: str,
+    target: int,
+    acts: bool,
+) -> None:
+    """Other input during the question stops the task, so a yes cannot act on what the user changed meanwhile."""
+    q = macos_input.Q
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.generation = 0
+    monitor.composing = False
+    monitor.ignored_process_id = monitor.client_process_id = None
+
+    class CountingDesktop(Desktop):
+        def foreground(self) -> tuple[int, int]:
+            return self.window, self.monitor.generation
+
+    page = CountingDesktop(monitor=monitor)
+    escape = kind == "Escape"
+    fields = {
+        q.kCGEventSourceUserData: 0,
+        q.kCGKeyboardEventKeycode: macos_input.KEYS["escape" if escape else "a"],
+        q.kCGEventTargetUnixProcessID: target,
+    }
+    monkeypatch.setattr(q, "CGEventGetIntegerValueField", lambda _, key: fields[key])
+    monkeypatch.setattr(macos_input, "process_at", lambda x, y: target)
+    event_kind = getattr(q, "kCGEvent" + ("KeyDown" if escape else kind))
+    monkeypatch.setattr(q, "CGEventGetLocation", lambda _: Mock(x=1, y=1))
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([page])
+        monitor.callback = gateway.on_input
+        inbox: asyncio.Queue[dict] = asyncio.Queue()
+        asked, finished = asyncio.Event(), asyncio.Event()
+
+        async def record(event: dict) -> None:
+            if event["type"] == "confirm_request":
+                asked.set()
+            elif event["type"] in ("action", "stopped"):
+                finished.set()
+
+        monkeypatch.setattr(gateway, "broadcast", record)
+        monkeypatch.setattr(server, "gateway", gateway)
+        monkeypatch.setattr(server, "MACOS", True)
+        monkeypatch.setattr(server, "FRONT_WS", "")
+        monkeypatch.setattr(server, "own_page", lambda socket: True)
+        monkeypatch.setattr(server, "local_client", lambda socket: True)
+        monkeypatch.setattr(
+            server,
+            "route_request",
+            AsyncMock(return_value={"action": "press_key", "key": "Command+w"}),
+        )
+
+        def send(**event) -> None:
+            inbox.put_nowait({"type": "websocket.receive", "text": json.dumps(event)})
+
+        client = asyncio.create_task(
+            server.client_socket(AsyncMock(receive=AsyncMock(side_effect=inbox.get)))
+        )
+        send(type="hello", pid=pid)
+        send(type="text", text="close the window")
+        await asyncio.wait_for(asked.wait(), 1)
+        monitor.receive(None, event_kind, None, None)
+        await asyncio.sleep(0)
+        send(type="confirm", id=gateway.confirmation_id, ok=True)
+        await asyncio.wait_for(finished.wait(), 1)
+        assert page.actions == (["press_key"] if acts else [])
+        assert monitor.client_process_id is None
+        inbox.put_nowait({"type": "websocket.disconnect"})
+        await client
+        assert gateway.client_process_id is None
         await gateway.http.aclose()
 
     asyncio.run(run())
@@ -1689,3 +1783,236 @@ def test_keys_that_move_the_focus_do_not_cancel_the_typing_after_them(
     monkeypatch.setattr(runner, "deltas", deltas)
     assert asyncio.run(runner.run("type hello")) == "ok"
     assert page.actions == ["key", "type"]
+
+
+@pytest.mark.parametrize("second", ["click #1", "click 500 500 Save"])
+def test_review_compares_control_centres(monkeypatch, desktop, second):
+    page = ButtonDesktop()
+    replies = iter(["click #1", second, "done checked"])
+    reviews = []
+
+    async def deltas(self, client, image, text):
+        reviews.append(isinstance(image, tuple))
+        yield next(replies) + "\n"
+
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("save it")) == "checked"
+    assert page.actions == ["Save"]
+    assert reviews == [False, False, True]
+
+
+@pytest.mark.parametrize(
+    "enabled,change_window", [(True, False), (False, False), (True, True)]
+)
+def test_review_after_checkbox_state_changes(
+    monkeypatch, desktop, enabled, change_window
+):
+    class Checkbox(Desktop):
+        checked = False
+
+        def foreground(self):
+            return LargeDisplay(display_id=self.window)
+
+        async def elements(self, target):
+            return [
+                {
+                    "role": "checkbox",
+                    "name": "Alerts",
+                    "state": " checked" if self.checked else " unchecked",
+                    "rect": (1240, 708, 1320, 732),
+                }
+            ]
+
+        async def screenshot(self, *, target):
+            buffer = io.BytesIO()
+            image = Image.new("RGB", target.image_size, "white")
+            if self.checked:
+                ImageDraw.Draw(image).rectangle((634, 354, 646, 366), fill="black")
+            image.save(buffer, "PNG")
+            return buffer.getvalue()
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(action["action"])
+            self.checked = not self.checked
+            if change_window:
+                self.window += 1
+
+    page = Checkbox()
+    prompts = []
+    reviews = []
+
+    async def deltas(self, client, image, text):
+        prompts.append(text)
+        if isinstance(image, tuple):
+            reviews.append(image)
+        yield "click #1\n" if len(prompts) <= 2 else "done checked"
+
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", enabled)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    asyncio.run(runner.run("enable alerts"))
+    assert "Alerts checked" in prompts[1]
+    assert "NO EFFECT" not in prompts[1]
+    if enabled and not change_window:
+        assert page.actions == ["click"]
+        assert page.checked
+        assert len(reviews) == 1
+        _, before, after = reviews[0]
+        for uri, expected in [(before, 255), (after, 0)]:
+            with Image.open(io.BytesIO(base64.b64decode(uri.split(",")[1]))) as crop:
+                center = crop.getpixel((crop.width // 2, crop.height // 2))[0]
+                assert abs(center - expected) < 10
+    else:
+        assert not reviews
+        assert page.actions == ["click", "click"]
+
+
+@pytest.mark.parametrize("total", [3, 7])
+@pytest.mark.parametrize(
+    "mode", ["counter", "renumber", "no_handle", "resize", "shift"]
+)
+def test_desktop_count_follows_the_control(monkeypatch, desktop, total, mode):
+    class Counter(ButtonDesktop):
+        handle = object()
+
+        async def elements(self, target):
+            control = (await super().elements(target))[0]
+            control["name"] = self.label
+            if mode != "no_handle":
+                control["element"] = self.handle
+            if self.actions and mode in ("resize", "shift"):
+                # Symmetric growth keeps the center fixed. One-sided growth moves it.
+                left = 1220 if mode == "resize" else 1240
+                control["rect"] = (left, 708, 1340, 732)
+            if mode == "renumber" and self.actions:
+                return [
+                    dict(control, name="Other", rect=(0, 0, 40, 40), element=object()),
+                    control,
+                ]
+            return [control]
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(action["element"])
+            self.label = f"Pad {len(self.actions)}" if mode != "renumber" else "Updated"
+
+    page = Counter(label="Pad")
+    reviews = []
+
+    async def deltas(self, client, image, text):
+        reviews.append(isinstance(image, tuple))
+        if page.actions and mode == "shift":
+            assert self.expected_clicks == ((504, 500, page.label),)
+        number = 2 if mode == "renumber" and page.actions else 1
+        yield f"click #{number}\n"
+
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor, "MAX_STEPS", 25)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor(
+        "", "local", Tabs([page]), AsyncMock(), AsyncMock(), click_count=(total, 1)
+    )
+    runner.may_act.set()
+    answer = asyncio.run(runner.run("click the counter"))
+    assert len(page.actions) == total
+    assert page.actions[0] == "Pad"
+    assert page.actions[1] == ("Updated" if mode == "renumber" else "Pad 1")
+    assert answer == f"Dispatched {total} clicks."
+    assert not any(reviews)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["handle", "role", "position", "resize_without_handle", "window", "replaced"],
+)
+def test_desktop_count_drops_on_target_change(monkeypatch, desktop, change):
+    class Replacement(ButtonDesktop):
+        handle = object()
+
+        def foreground(self):
+            return LargeDisplay(
+                display_id=2 if self.actions and change == "window" else 1
+            )
+
+        async def elements(self, target):
+            entry = (await super().elements(target))[0]
+            if change not in ("position", "resize_without_handle"):
+                entry["element"] = self.handle
+            if self.actions:
+                if change == "handle":
+                    entry["element"] = object()
+                elif change == "replaced":
+                    # The original control still exists elsewhere, with the same name.
+                    return [
+                        dict(entry, element=object()),
+                        dict(entry, rect=(0, 0, 80, 24)),
+                    ]
+                elif change == "role":
+                    entry["role"] = "checkbox"
+                elif change == "position":
+                    entry["rect"] = (100, 100, 180, 124)
+                elif change == "resize_without_handle":
+                    entry["rect"] = (1220, 708, 1340, 732)
+            return [entry]
+
+    page = Replacement()
+
+    async def deltas(self, client, image, text):
+        if len(page.actions) == 1:
+            if change == "replaced":
+                # The original handle moved. Its replacement at the old location must not bypass review.
+                assert self.expected_clicks == ((16, 8, "Save"),)
+            else:
+                assert not self.expected_clicks
+        yield "click #1\n" if len(page.actions) < 2 else "done checked"
+
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor(
+        "", "local", Tabs([page]), AsyncMock(), AsyncMock(), click_count=(2, 1)
+    )
+    runner.may_act.set()
+    assert asyncio.run(runner.run("press twice")) == "checked"
+    assert runner.click_count is None
+    assert not runner.expected_clicks
+
+
+def test_desktop_count_matches_a_renamed_group(monkeypatch, desktop):
+    class Pair(ButtonDesktop):
+        async def elements(self, target):
+            return [
+                {
+                    "role": "button",
+                    "name": f"{key} {self.actions.count(key)}",
+                    "rect": (x, 700, x + 80, 740),
+                    "element": key,
+                }
+                for x, key in [(600, "A"), (1880, "B")]
+            ]
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(control["element"])
+
+    async def deltas(self, client, image, text):
+        assert not isinstance(image, tuple)
+        if page.actions:
+            n = len(page.actions) // 2
+            assert self.expected_clicks == ((250, 500, f"A {n}"), (750, 500, f"B {n}"))
+        yield "click #1\nclick #2\n"
+
+    page = Pair()
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor(
+        "", "local", Tabs([page]), AsyncMock(), AsyncMock(), click_count=(3, 2)
+    )
+    runner.may_act.set()
+    assert (
+        asyncio.run(runner.run("repeat the pair three times")) == "Dispatched 6 clicks."
+    )
+    assert page.actions == list("ABABAB")
