@@ -386,3 +386,213 @@ def test_the_users_desktop_is_not_read_before_a_client_connects(
             assert desktop.mock_calls == []
 
     asyncio.run(run())
+
+
+def make_socket(
+    events: list[dict], disconnect: asyncio.Event, *, local: bool = False
+) -> AsyncMock:
+    async def receive() -> dict:
+        await disconnect.wait()
+        return {"type": "websocket.disconnect"}
+
+    def record(text: str) -> None:
+        event = json.loads(text)
+        if event["type"] != "frame":
+            events.append(event)
+
+    socket = AsyncMock(
+        headers={},
+        receive=AsyncMock(side_effect=receive),
+        send_text=AsyncMock(side_effect=record),
+    )
+    if local:
+        socket.client = Mock(host="127.0.0.1")
+        socket.url = Mock(hostname="127.0.0.1")
+    return socket
+
+
+def test_models_ready_is_sent_after_warm_up_and_replayed_on_late_connect(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: AsyncMock,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+    monkeypatch.setattr(server, "FRONT_WS", "")
+    monkeypatch.setattr(server, "DESKTOP", False)
+    release_warmup = asyncio.Event()
+    warmup_started = asyncio.Event()
+
+    class GatedModelServer(ModelServer):
+        async def respond(self, request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and not request.url.path.endswith(
+                "/audio/transcriptions"
+            ):
+                warmup_started.set()
+                await release_warmup.wait()
+            return await super().respond(request)
+
+    async def run() -> None:
+        models = GatedModelServer()
+        gateway = server.Gateway()
+        await gateway.http.aclose()
+        gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(models.respond))
+        monkeypatch.setattr(server, "gateway", gateway)
+        for name in ("EXECUTOR_URL", "VISION_URL", "ASR_URL"):
+            monkeypatch.setattr(server, name, LOCAL)
+
+        early_events: list[dict] = []
+        late_events: list[dict] = []
+        reconnect_events: list[dict] = []
+        early_disconnect = asyncio.Event()
+        late_disconnect = asyncio.Event()
+        reconnect_disconnect = asyncio.Event()
+        early_socket = make_socket(early_events, early_disconnect)
+        late_socket = make_socket(late_events, late_disconnect)
+        reconnect_socket = make_socket(reconnect_events, reconnect_disconnect)
+
+        async with server.lifespan(server.app):
+            await asyncio.wait_for(warmup_started.wait(), timeout=2)
+            early_task = asyncio.create_task(server.client_socket(early_socket))
+            await until(lambda: early_socket in gateway.clients)
+            assert not gateway.models_ready
+            assert early_events == [{"type": "ready", "screen": "browser"}]
+
+            release_warmup.set()
+            await warm_up_line(capsys)
+            await until(
+                lambda: early_events
+                == [
+                    {"type": "ready", "screen": "browser"},
+                    {"type": "models_ready"},
+                ]
+            )
+            assert gateway.models_ready
+
+            late_task = asyncio.create_task(server.client_socket(late_socket))
+            await until(lambda: late_socket in gateway.clients)
+            assert late_events == [
+                {"type": "ready", "screen": "browser"},
+                {"type": "models_ready"},
+            ]
+            assert early_events == [
+                {"type": "ready", "screen": "browser"},
+                {"type": "models_ready"},
+            ]
+
+            late_disconnect.set()
+            await asyncio.wait_for(late_task, timeout=2)
+
+            reconnect_task = asyncio.create_task(server.client_socket(reconnect_socket))
+            await until(lambda: reconnect_socket in gateway.clients)
+            assert reconnect_events == [
+                {"type": "ready", "screen": "browser"},
+                {"type": "models_ready"},
+            ]
+
+            early_disconnect.set()
+            reconnect_disconnect.set()
+            await asyncio.wait_for(
+                asyncio.gather(early_task, reconnect_task), timeout=2
+            )
+
+        assert not gateway.models_ready
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["hosted", "unreachable", "user_request"])
+def test_models_ready_still_fires_when_warm_up_is_skipped_interrupted_or_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: AsyncMock,
+    case: str,
+) -> None:
+    async def run() -> None:
+        models = ModelServer()
+        url = LOCAL
+        if case == "hosted":
+            url = "https://api.example.com/v1"
+        elif case == "unreachable":
+            models.unreachable_host = "127.0.0.1"
+        else:
+            models.is_stuck = True
+        gateway = await make_gateway(monkeypatch, models, url)
+        async with server.lifespan(server.app):
+            if case == "user_request":
+                await until(lambda: models.routes)
+                gateway.start_text("Submit it with the keyboard", 0.0)
+                await until(lambda: page.keyboard.press.await_count)
+            await warm_up_line(capsys)
+            await until(lambda: gateway.models_ready)
+            ready_calls = [
+                call.args[0]
+                for call in gateway.broadcast.await_args_list
+                if call.args and call.args[0] == {"type": "models_ready"}
+            ]
+            assert ready_calls == [{"type": "models_ready"}]
+
+    asyncio.run(run())
+
+
+def test_cancelled_warm_up_on_shutdown_does_not_emit_models_ready(
+    monkeypatch: pytest.MonkeyPatch, page: AsyncMock
+) -> None:
+    async def run() -> None:
+        models = ModelServer()
+        models.is_stuck = True
+        gateway = await make_gateway(monkeypatch, models)
+        async with server.lifespan(server.app):
+            await until(lambda: models.routes)
+            assert not gateway.models_ready
+        assert not gateway.models_ready
+        ready_calls = [
+            call.args[0]
+            for call in gateway.broadcast.await_args_list
+            if call.args and call.args[0] == {"type": "models_ready"}
+        ]
+        assert ready_calls == []
+
+    asyncio.run(run())
+
+
+def test_models_ready_replayed_after_ready_on_desktop_late_connect(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    desktop = MagicMock()
+    for module in (server, executor):
+        monkeypatch.setattr(module, "DESKTOP", True)
+        monkeypatch.setattr(module, "MACOS", False)
+    monkeypatch.setattr(server, "STATUS_BAR", False)
+    monkeypatch.setattr(server, "FRONT_WS", "")
+    monkeypatch.setattr(server, "DesktopPage", lambda: desktop, raising=False)
+    monkeypatch.setattr(server, "on_physical_input", lambda notify: (), raising=False)
+
+    async def run() -> None:
+        models = ModelServer()
+        gateway = server.Gateway()
+        await gateway.http.aclose()
+        gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(models.respond))
+        monkeypatch.setattr(server, "gateway", gateway)
+        for name in ("EXECUTOR_URL", "VISION_URL", "ASR_URL"):
+            monkeypatch.setattr(server, name, LOCAL)
+
+        events: list[dict] = []
+        disconnect = asyncio.Event()
+        socket = make_socket(events, disconnect, local=True)
+        async with server.lifespan(server.app):
+            await warm_up_line(capsys)
+            await until(lambda: gateway.models_ready)
+            client_task = asyncio.create_task(server.client_socket(socket))
+            await until(lambda: any(e["type"] == "mic_state" for e in events))
+            assert events[0] == {"type": "ready", "screen": "desktop"}
+            assert [event["type"] for event in events[:4]] == [
+                "ready",
+                "models_ready",
+                "session_state",
+                "mic_state",
+            ]
+            disconnect.set()
+            await asyncio.wait_for(client_task, timeout=2)
+
+    asyncio.run(run())

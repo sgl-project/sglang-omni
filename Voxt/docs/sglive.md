@@ -89,10 +89,11 @@ The client does not use `ready`, `request`, and `ended` yet. It works out the en
 | `stopped` | `reason` says why. `superseded` means that a new request replaced the task. | Unless `superseded` | `stopped.txt`, `replaced.txt` |
 | `dictation` | Dictation mode went on or off. In this mode a text has no `task` event. `typing` means that the request also has text, which the gateway types next. A stop also turns the mode off, before its `stopped`. | Unless `typing` or a stop | `dictation.txt`, `dictation_text.txt`, `dictation_failed.txt`, `dictation_stopped.txt` |
 | `frame` | A screen preview from an older gateway or already in flight before `hello`. The client keeps its large read limit and discards these frames. | No | The client drops it. |
+| `models_ready` | Startup model warm-up finished. Sent to every connected client once warm-up ends, and right after `ready` on a new connection if warm-up has already finished. | No | None |
 
 A request that is ignored or cannot be routed does not stop the task before it. `ignored` and `error` then come without `"terminal":true`, and the client goes back to that task, with its open confirmation (`TestARequestThatDoesNotStart`). If that task ended in the meantime, `State.Before` is the event that ended it, and its card shows that answer or error (`TestSGLiveTaskEndsBeforeItsRefusedFollowUp`). In the app, a follow-up leaves the card working. If the request was for another card, the app stops the first task, because its card already says that it stopped (`TestSGLiveRequestThatDoesNotStart`).
 
-The client ignores the `speech_started`, `speech_stopped`, and `front_*` events. They belong to audio that it does not send. It also ignores `session_state`, `action_started`, and `action_feedback`, which the page uses to draw the pointer. It ignores `mic_state` and `mic_control`, which are for the microphone of the gateway.
+The client ignores the `speech_started`, `speech_stopped`, and `front_*` events. They belong to audio that it does not send. It also ignores `session_state`, `action_started`, and `action_feedback`, which the page uses to draw the pointer. It ignores `mic_state` and `mic_control`, which are for the microphone of the gateway. It also ignores `models_ready` until the client tracks startup warm-up.
 
 ## Gaps in the protocol
 
@@ -102,7 +103,7 @@ The prototype works around these gaps or cannot handle them. They are input for 
 2. **A new connection learns nothing.** `ready` names only the kind of screen. The gateway sends no protocol version, running task, or open confirmation, so a client cannot recover after it reconnects. On the desktop, the gateway stops the task and drops the open confirmation when the client leaves. **Try again** therefore sends the request again, with the instruction to do only what is left, and the gateway asks for a new approval.
 3. **The client cannot say that the user is speaking.** The gateway pauses its actions for speech that it hears itself. When Voxt recognises the speech, the gateway hears about it only after the sentence ends. The gateway now accepts `composing`. The client does not send it yet.
 4. **An `error` has only a text.** It has no code, so the app cannot translate it or decide whether to retry.
-5. **No event says that the gateway is ready.** On a Mac with a local model, the first request waited 21 seconds for the model to load, and the client could not show why.
+5. **No event says that the gateway is ready.** On a Mac with a local model, the first request waited 21 seconds for the model to load, and the client could not show why. The gateway now sends `models_ready` when startup warm-up finishes (and right after `ready` on a new connection once warm-up has finished). The client does not use it yet.
 
 ## Record the sessions again
 

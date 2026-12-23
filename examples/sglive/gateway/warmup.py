@@ -135,3 +135,5 @@ async def warm_up(gateway, asr_url: str, vocabulary: str) -> None:
             reports.append(task.result())
     elapsed_ms = (time.perf_counter() - started) * 1000
     print(f"Warm-up took {elapsed_ms:.0f} ms: {'; '.join(reports)}", file=sys.stderr)
+    gateway.models_ready = True
+    await gateway.broadcast({"type": "models_ready"})
