@@ -160,3 +160,29 @@ func TestRunsOnWindows(t *testing.T) {
 		}
 	}
 }
+
+// TestServerNoConsoleWindow: a server starts without a console window
+// (CREATE_NO_WINDOW): Voxt has no console, so each server opened one.
+func TestServerNoConsoleWindow(t *testing.T) {
+	f := newFake(t, omnitest.Opts{}, nil)
+	a := f.asr(t, ASRFast)
+	if _, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm", SampleRate: 16000}); err != nil {
+		t.Fatal(err)
+	}
+	f.rt.mu.Lock()
+	defer f.rt.mu.Unlock()
+	if len(f.rt.servers) == 0 {
+		t.Fatal("no server")
+	}
+	for _, s := range f.rt.servers {
+		s.mu.Lock()
+		p := s.proc
+		s.mu.Unlock()
+		if p == nil {
+			t.Fatalf("%s: no process", s.spec.ID)
+		}
+		if a := p.cmd.SysProcAttr; a == nil || a.CreationFlags&createNoWindow == 0 || !a.HideWindow {
+			t.Errorf("%s: SysProcAttr %+v", s.spec.ID, a)
+		}
+	}
+}

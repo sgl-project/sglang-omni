@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -104,4 +105,19 @@ func Runs(id string) bool {
 	default:
 		return false
 	}
+}
+
+// createNoWindow is CREATE_NO_WINDOW: the process gets a console no
+// window shows.
+const createNoWindow = 0x08000000
+
+// noWindow starts cmd without a console window: the servers are console
+// programs, and Voxt (a GUI program, no console of its own) would otherwise
+// open one window per server. Their stdin and stdout are pipes either way.
+func noWindow(cmd *exec.Cmd) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= createNoWindow
+	cmd.SysProcAttr.HideWindow = true
 }

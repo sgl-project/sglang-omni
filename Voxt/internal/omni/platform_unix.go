@@ -2,7 +2,10 @@
 
 package omni
 
-import "time"
+import (
+	"os/exec"
+	"time"
+)
 
 // DefaultStartTimeout is Config.StartTimeout's zero value. Voxt's: a cold
 // first load compiles Metal kernels.
@@ -22,3 +25,6 @@ func shortPath(p string) string { return p }
 // Runs reports whether this platform's runtime serves model id: every
 // model.
 func Runs(id string) bool { return true }
+
+// noWindow leaves cmd as it is: a server has no window to hide here.
+func noWindow(cmd *exec.Cmd) {}

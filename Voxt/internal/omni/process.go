@@ -84,6 +84,7 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 	}
 	cmd := exec.Command(shortPath(bin), args...)
 	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), cfg.Env...)
+	noWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, nil, err
@@ -254,6 +255,7 @@ func knowsCacheLimit(cfg Config) bool {
 	cmd := exec.CommandContext(ctx, shortPath(cfg.Binary), "--model-kind", kindQwen3ASR,
 		"--model-directory", os.DevNull, "--cache-limit-mb", "-2")
 	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), cfg.Env...)
+	noWindow(cmd)
 	out, _ := cmd.CombinedOutput()
 	return strings.Contains(string(out), "--cache-limit-mb must")
 }
