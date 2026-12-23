@@ -246,6 +246,8 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     if reasoning:
         body.pop("chat_template_kwargs", None)
+        # A server without a reasoning parser sends the thinking as text, and the action comes after this tag.
+        body.pop("stop", None)
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
@@ -369,6 +371,8 @@ def line_body(model: str, image: LineImages, text: str) -> dict:
         "model": model,
         "temperature": 0,
         "max_tokens": LINE_MAX_TOKENS,
+        # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for work it has not finished.
+        "stop": ["</think>"],
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -767,6 +771,12 @@ PRESSED_JS = (
     f"if(e.matches('{ROLES},[onclick],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){{"
     "if(shown(e).length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
 )
+# A label around its dropdown contains the text of every option too.
+OWN_NAMES_JS = (
+    "e=>[e.getAttribute('aria-label')||'',...[...e.labels].map(l=>{const c=l.cloneNode(true);"
+    "c.querySelectorAll('select').forEach(s=>s.remove());return c.textContent})]"
+    ".map(s=>s.replace(/\\s+/g,' ').replace(/^ | ?[:：*]* ?$/g,'')).filter(Boolean)"
+)
 FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
     "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
@@ -906,7 +916,9 @@ def parse_action(line: str) -> dict:
 
 # Clicks on a control whose label reads like one of these pause for user confirmation.
 RISKY = re.compile(
-    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|卸载|关机|close window|退出应用",
+    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|\bplace (?:your |the )?order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|转账|卸载|关机|close window|退出应用"
+    # Note (Jiaxin Deng): these only as the whole label, or links such as "Blog posts" and "发布时间" would ask too.
+    r"|^\W*(?:the )?(?:post|publish|tweet)(?: all| now| comment| reply| changes)?(?: button)?\W*$|^\W*(?:立即|确认)?\s*发\s*(?:布|帖|表)\s*(?:文章|评论|动态)?\s*(?:按钮)?\W*$",
     re.IGNORECASE,
 )
 RISKY_KEY = re.compile(
@@ -2089,8 +2101,18 @@ class Executor:
                 # Note (Jiaxin Deng): the transcript "赛道选Training。" made Qwen write "Training.", and it repeated
                 # that failed select until the run timed out.
                 bare = wanted.rstrip(".。")
+                # Note (Jiaxin Deng): Qwen also wrote the dropdown's label before the option ("Track Training") and repeated that failed select nine times.
+                names = await select.evaluate(OWN_NAMES_JS)
+                named = [
+                    bare.removeprefix(name.lower()).lstrip(" :：") for name in names
+                ]
                 match = next(
-                    (label for label in labels if label.lower().rstrip(".。") == bare),
+                    (
+                        label
+                        for option in [bare, *filter(None, named)]
+                        for label in labels
+                        if label.lower().rstrip(".。") == option
+                    ),
                     None,
                 )
             if match is None:
