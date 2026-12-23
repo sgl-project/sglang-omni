@@ -44,7 +44,27 @@ class Desktop:
     def hit(self, target: int, action: dict) -> None:
         return None
 
-    async def act(self, target: int, action: dict, **kwargs) -> None:
+    async def action_hits(self, target: int, action: dict) -> tuple:
+        hits = [self.hit(target, action)]
+        if action["action"] == "drag":
+            hits.append(
+                self.hit(
+                    target,
+                    {"action": "click", "x": action["to_x"], "y": action["to_y"]},
+                )
+            )
+        return tuple(hits)
+
+    async def act(
+        self,
+        target: int,
+        action: dict,
+        control: dict | None = None,
+        *,
+        may_act=None,
+        stopped=None,
+        expected_hits=None,
+    ) -> None:
         self.actions.append(action["action"])
 
     async def title(self) -> str:
@@ -615,8 +635,9 @@ def test_shortcut_is_tagged_and_balanced(monkeypatch: pytest.MonkeyPatch) -> Non
     assert len(sent) == 2
 
 
+@pytest.mark.parametrize("native_enabled", [True, False])
 def test_desktop_lifetime_stops_listener_and_releases_client(
-    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, native_enabled: bool
 ) -> None:
     async def run() -> None:
         gateway = Gateway()
@@ -634,8 +655,11 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             raising=False,
         )
         monkeypatch.setattr(server, "FRONT_WS", "")
+        monkeypatch.setattr(server, "STATUS_BAR", native_enabled)
         bar = MagicMock(pid=4242)
         bar.poll.return_value = None
+        # Note (Jinyan): an empty mock stdout reports EOF, but this fixture represents a live bar.
+        monkeypatch.setattr(server.BarProcess, "read_lines", Mock())
         start_bar = Mock(return_value=bar)
         monkeypatch.setattr(subprocess, "Popen", start_bar)
 
@@ -661,6 +685,7 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             assert json.loads(client.send_text.await_args_list[0].args[0]) == {
                 "type": "session_state",
                 "connected": True,
+                "native_controls": native_enabled,
                 "desktop_point": [20, 50],
                 "px": [32, 80],
             }
@@ -672,16 +697,21 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         listener.stop.assert_called_once()
         assert gateway.http.is_closed
         # The bar is a process of its own; left running, it would stay on the screen after the gateway is gone.
-        start_bar.assert_called_once_with(
-            [sys.executable, "-m", server.BAR_MODULE, "--cursor"],
-            stdin=subprocess.PIPE,
-            cwd=server.ROOT,
-        )
-        bar.wait.assert_called_once()
         assert gateway.bar is None
-        assert desktop.hidden_process_id is None
-        # The capture leaves out the windows of this process, so the model does not see the bar.
-        assert hidden == [4242]
+        if native_enabled:
+            start_bar.assert_called_once_with(
+                [sys.executable, "-m", server.BAR_MODULE, "--controls", "--cursor"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                cwd=server.ROOT,
+            )
+            bar.wait.assert_called_once()
+            assert desktop.pointer_bar is None and desktop.hidden_process_id is None
+            # The capture leaves out the windows of this process, so the model does not see the bar.
+            assert hidden == [4242]
+        else:
+            start_bar.assert_not_called()
+            assert hidden == [None]
 
     asyncio.run(run())
 

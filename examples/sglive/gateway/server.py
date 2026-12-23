@@ -24,7 +24,7 @@ import anthropic
 import httpx
 import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from gateway.bar import BarProcess
 from gateway.executor import (
     DESKTOP,
@@ -39,6 +39,7 @@ from gateway.executor import (
 )
 from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.memory import EventKind, SessionMemory
+from gateway.native_client import NativeDesktopClient
 from gateway.router import KEYS, instant, route_request
 from playwright.async_api import async_playwright
 
@@ -114,8 +115,9 @@ VOCABULARY = os.environ.get("VOCABULARY", "SGLang, SGLive, vLLM")
 MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
 MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
 # Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
-STATUS_BAR = os.environ.get("STATUS_BAR") != "0"
+STATUS_BAR = os.environ.get("STATUS_BAR", "1").casefold() not in ("0", "off")
 HEADED = os.environ.get("HEADED") == "1"
+NATIVE_CLIENT = MACOS and os.environ.get("NATIVE_CLIENT") == "1"
 BAR_MODULE = "gateway.bar_macos" if sys.platform == "darwin" else "gateway.bar_windows"
 # What the bar's window is drawn with, on the platforms that have a bar. Desktop mode requires these; browser mode runs without them, and then without the bar.
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
@@ -159,6 +161,11 @@ class Gateway:
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
         self.desktop_connected = False
+        self.desktop_ending = False
+        self.mic_active = False
+        self.mic_pending = False
+        self.native_controls_active = False
+        self.composing = False
         # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
         self.bar: BarProcess | None = None
         self.bar_cleanup: asyncio.Task | None = None
@@ -172,6 +179,7 @@ class Gateway:
         self.carried_bytes = 0
         self.input_target = self.input_focus = None
         self.confirmation_id = 0
+        self.fast_action_id = 0
         self.executor: Executor | None = None
         self.pending_confirm: asyncio.Future | None = None
         self.front = None
@@ -210,13 +218,18 @@ class Gateway:
         self.partials = AsrPartials(self, self.listen_ahead) if LISTEN_AHEAD else None
 
     async def broadcast(self, event: dict) -> None:
-        if (
-            MACOS
-            and self.bar
-            and (not self.bar.is_open or self.bar.process.poll() is not None)
-        ):
+        if MACOS and self.bar and not self.bar_is_available():
             if self.bar_cleanup is None:
                 self.bar_cleanup = asyncio.create_task(self.close_bar())
+            if self.native_controls_active:
+                self.native_controls_active = False
+                await self.broadcast(
+                    {
+                        "type": "session_state",
+                        "connected": True,
+                        "native_controls": False,
+                    }
+                )
         text = json.dumps(event, ensure_ascii=False, default=str)
         if event["type"] != "frame" and not DESKTOP:
             # Every session leaves a record, so a bad run can be diagnosed afterwards.
@@ -232,25 +245,166 @@ class Gateway:
 
     def start_bar(self) -> None:
         args = [sys.executable, "-m", BAR_MODULE]
-        if MACOS:
+        if DESKTOP and MACOS:
+            process = subprocess.Popen(
+                [*args, "--controls", "--cursor"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                cwd=ROOT,
+            )
             self.bar = BarProcess(
-                subprocess.Popen(
-                    [*args, "--cursor"],
-                    stdin=subprocess.PIPE,
-                    cwd=ROOT,
-                ),
+                process,
+                control_loop=asyncio.get_running_loop(),
+                command=self.schedule_bar_command,
+                text=self.submit_bar_text,
+                closed=lambda: self.schedule_bar_exit(process),
             )
         else:
             self.bar = BarProcess(
                 subprocess.Popen(args, stdin=subprocess.PIPE, cwd=ROOT)
             )
 
+    def bar_is_available(self) -> bool:
+        return bool(self.bar and self.bar.is_open and self.bar.process.poll() is None)
+
+    def schedule_bar_exit(self, process: subprocess.Popen[bytes]) -> None:
+        asyncio.create_task(self.handle_bar_exit(process))
+
+    async def handle_bar_exit(self, process: subprocess.Popen[bytes]) -> None:
+        if (
+            not self.native_controls_active
+            or self.bar is None
+            or self.bar.process is not process
+        ):
+            return
+        await self.close_bar()
+        await self.broadcast(
+            {"type": "session_state", "connected": True, "native_controls": False}
+        )
+
+    def set_composing(self, composing: bool) -> None:
+        self.composing = composing
+        if MACOS and self.tabs and hasattr(self.tabs.page, "monitor"):
+            self.tabs.page.monitor.composing = composing
+        if composing:
+            if self.executor:
+                self.executor.may_act.clear()
+        else:
+            self.release()
+
+    def schedule_bar_command(self, command: str) -> None:
+        if command in ("compose", "cancel_compose"):
+            if self.desktop_connected and not self.desktop_ending and self.clients:
+                self.set_composing(command == "compose")
+            return
+        asyncio.create_task(self.handle_bar_command(command))
+
+    def submit_bar_text(self, text: str) -> None:
+        if self.desktop_connected and not self.desktop_ending and self.clients:
+            self.start_text(text, time.perf_counter())
+            self.set_composing(False)
+
+    def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
+        if is_bar_input and not is_escape:
+            return
+        if (
+            is_escape
+            or self.pending
+            or self.speech
+            or self.dictating
+            or (self.task and not self.task.done())
+        ):
+            asyncio.create_task(
+                self.stop("key" if is_escape else "user input", time.perf_counter())
+            )
+
+    async def handle_bar_command(self, command: str) -> None:
+        if (
+            not DESKTOP
+            or not self.desktop_connected
+            or self.desktop_ending
+            or not self.clients
+        ):
+            return
+        client = next(iter(self.clients))
+        if command == "toggle_mic":
+            if self.mic_pending:
+                return
+            requested = not self.mic_active
+            self.mic_pending = True
+            await self.broadcast(
+                {"type": "mic_state", "active": self.mic_active, "pending": True}
+            )
+            if client in self.clients and not self.desktop_ending:
+                await self.broadcast({"type": "mic_control", "active": requested})
+        elif command == "stop":
+            await self.stop("bar")
+        elif command == "end":
+            self.desktop_ending = True
+            await self.stop("bar")
+            try:
+                await client.close(code=1000)
+            except (RuntimeError, WebSocketDisconnect):
+                # The client may disconnect while the native session is closing.
+                pass
+
+    async def receive_mic_state(self, event: dict[str, object]) -> None:
+        active = event.get("active")
+        pending = event.get("pending", False)
+        message = event.get("message", "")
+        if (
+            not isinstance(active, bool)
+            or not isinstance(pending, bool)
+            or not isinstance(message, str)
+        ):
+            return
+        self.mic_active, self.mic_pending = active, pending
+        if not active and not pending:
+            had_speech = bool(self.speech)
+            self.speech.clear()
+            self.preroll.clear()
+            self.carried = self.pending_audio = b""
+            self.carried_bytes = 0
+            self.silence_s = 0.0
+            if had_speech and self.listen_ahead:
+                self.listen_ahead.reset()
+            if (
+                had_speech
+                and self.pending
+                and self.utterance_final
+                and not self.utterance_final.is_set()
+            ):
+                # Muting discards a partial utterance, but leaves a submitted task running.
+                task, self.pending = self.pending, None
+                self.utterance_final = None
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            self.release()
+            if had_speech:
+                await self.broadcast({"type": "speech_stopped"})
+            if self.dictating:
+                self.dictating = False
+                await self.broadcast({"type": "dictation", "on": False})
+        await self.broadcast(
+            {
+                "type": "mic_state",
+                "active": active,
+                "pending": pending,
+                "message": message[:200],
+            }
+        )
+
     async def close_bar(self) -> None:
+        self.native_controls_active = False
+        self.set_composing(False)
         if self.bar:
             bar, self.bar = self.bar, None
             await asyncio.to_thread(bar.close)
             if MACOS and self.tabs:
+                self.tabs.page.pointer_bar = None
                 self.tabs.page.hidden_process_id = None
+                if hasattr(self.tabs.page, "monitor"):
+                    self.tabs.page.monitor.ignored_process_id = None
         if (
             self.bar_cleanup is not None
             and self.bar_cleanup is not asyncio.current_task()
@@ -298,18 +452,22 @@ class Gateway:
                 self.record("prompt_tokens", event["prompt_tokens"])
             if event.get("cached_tokens") is not None:
                 self.record("cached_tokens", event["cached_tokens"])
-            self.memory.record(
-                EventKind.ACTION,
-                # Note (Jiaxin Deng): positions from earlier screens are stale, and the model copied them into new clicks.
-                " ".join(
-                    str(value)
-                    for name, value in event["action"].items()
-                    if name not in ("x", "y", "to_x", "to_y")
-                )[:200],
+            description = " ".join(
+                str(value)
+                for name, value in event["action"].items()
+                if name not in ("x", "y", "to_x", "to_y")
             )
+            if event.get("status") == "failed":
+                description = f"FAILED: {event.get('message', '')}: {description}"
+            self.memory.record(EventKind.ACTION, description[:200])
             event = {**event, "summary": self.summary()}
         elif event["type"] == "done":
-            self.memory.record(EventKind.RESULT, event["answer"][:200])
+            kind = (
+                EventKind.INTERRUPTION
+                if event.get("status") in ("failed", "stuck")
+                else EventKind.RESULT
+            )
+            self.memory.record(kind, event["answer"][:200])
         if event["type"] != "frame":
             await self.broadcast(event)
 
@@ -413,7 +571,12 @@ class Gateway:
             self.executor.may_act.clear()
 
     def release(self) -> None:
-        if self.executor and not self.speech and not self.pending:
+        if (
+            self.executor
+            and not self.composing
+            and not self.speech
+            and not self.pending
+        ):
             self.executor.may_act.set()
 
     def start_text(self, text: str, received: float) -> None:
@@ -466,7 +629,10 @@ class Gateway:
         self.pending = None
         self.speech_end, self.last_action_t = since, None
         self.executor = executor or self.make_executor(vision, self.on_executor_event)
-        self.executor.may_act.set()
+        if self.composing:
+            self.executor.may_act.clear()
+        else:
+            self.executor.may_act.set()
 
     async def handle_utterance(
         self,
@@ -476,6 +642,8 @@ class Gateway:
         carried_bytes: int = 0,
     ) -> None:
         try:
+            if isinstance(utterance, bytes):
+                await self.broadcast({"type": "phase", "phase": "recognizing"})
             if carried_bytes:
                 text = await self.transcribe_carried(utterance, carried_bytes)
             elif isinstance(utterance, bytes):
@@ -484,24 +652,41 @@ class Gateway:
                 text = utterance
             if text and self.pending is asyncio.current_task():
                 await self.route_utterance(text, since, final)
+            elif self.pending is asyncio.current_task():
+                await final.wait()
+                await self.broadcast(
+                    {"type": "ignored", "text": "", "reason": "no_speech"}
+                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             await self.broadcast(
-                {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
+                {
+                    "type": "error",
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "terminal": (
+                        self.task is asyncio.current_task()
+                        or self.task is None
+                        or self.task.done()
+                    ),
+                }
             )
         finally:
             if self.pending is asyncio.current_task() and final.is_set():
                 self.pending = None
                 self.release()
 
+    async def commit_transcript(self, text: str, partial: bool) -> None:
+        if partial:
+            await self.broadcast({"type": "user_text", "text": text, "partial": False})
+
     async def route_utterance(
         self, text: str, since: float | None, final: asyncio.Event
     ) -> None:
-        await self.broadcast(
-            {"type": "user_text", "text": text, "partial": not final.is_set()}
-        )
-        if is_stop(text):
+        stopping = is_stop(text)
+        partial = not final.is_set() and not stopping
+        await self.broadcast({"type": "user_text", "text": text, "partial": partial})
+        if stopping:
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
             await self.stop("voice", since)
             return
@@ -510,11 +695,15 @@ class Gateway:
             await final.wait()
             if pending.done() or pending is not self.pending_confirm:
                 return
+            await self.commit_transcript(text, partial)
+            if pending.done() or pending is not self.pending_confirm:
+                return
             # Note (Jiaxin Deng): routing an unclear reply such as "不可以" as a new request could submit anyway, so
             # anything but a plain yes only declines.
             pending.set_result(bool(YES_WORDS.fullmatch(text)))
             return
-        if not await self.dictate(text, since, final):
+        if not await self.dictate(text, since, final, partial=partial):
+            await self.broadcast({"type": "phase", "phase": "routing"})
             started = time.perf_counter()
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
@@ -560,6 +749,11 @@ class Gateway:
                 self.record("route_ms", route_ms)
                 # Nothing takes effect on a partial utterance: the user may still be talking.
                 await final.wait()
+                if self.pending is not asyncio.current_task():
+                    return
+                await self.commit_transcript(text, partial)
+                if self.pending is not asyncio.current_task():
+                    return
                 if route["action"] == "ignore":
                     await self.broadcast({"type": "ignored", "text": text})
                     return
@@ -584,6 +778,7 @@ class Gateway:
                     {"type": "task", "text": text, "route": route["action"]}
                 )
                 if look:
+                    await self.broadcast({"type": "phase", "phase": "observing"})
                     if draft is not None:
                         note = await self.listen_ahead.perform(
                             self.executor, draft, settle=not run
@@ -607,7 +802,9 @@ class Gateway:
                         await executor.settle("", [], None, None)
                         outcome = await executor.run(task)
                     if outcome == IGNORED:
-                        await self.broadcast({"type": "ignored", "text": text})
+                        await self.broadcast(
+                            {"type": "ignored", "text": text, "terminal": True}
+                        )
                 else:
                     await self.fast(route, route_ms)
             finally:
@@ -643,13 +840,21 @@ class Gateway:
         )
 
     async def dictate(
-        self, text: str, since: float | None, final: asyncio.Event
+        self,
+        text: str,
+        since: float | None,
+        final: asyncio.Event,
+        *,
+        partial: bool = False,
     ) -> bool:
         """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these."""
         entering = None if self.dictating else DICTATION_ON.match(text)
         if not self.dictating and not entering:
             return False
         await final.wait()
+        await self.commit_transcript(text, partial)
+        if self.pending is not asyncio.current_task():
+            raise asyncio.CancelledError
         if entering:
             await self.begin_task(text, since, vision=False)
             self.dictating = True
@@ -680,40 +885,76 @@ class Gateway:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
         page, kind = self.tabs.page, action["action"]
         target, focus = self.task_target
+        self.fast_action_id += 1
+        action_details = {
+            "action_id": self.fast_action_id,
+            "step": 0,
+            "px": None,
+            "action": action.copy(),
+        }
+        await self.on_executor_event({"type": "action_started", **action_details})
         if not await self.executor.allowed(action, target, focus):
             return
         started = time.perf_counter()
-        if MACOS:
-            if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
-                return
-            await page.act(
-                target,
-                action,
-                may_act=self.executor.may_act,
-                stopped=self.executor.stopped,
+        try:
+            if MACOS:
+                if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
+                    return
+                await page.act(
+                    target,
+                    action,
+                    may_act=self.executor.may_act,
+                    stopped=self.executor.stopped,
+                    expected_hits=self.executor.approved_desktop_hits,
+                )
+            elif kind == "type_text":
+                await page.keyboard.type(action["text"])
+            elif kind == "press_key":
+                async with released_on_cancel(page):
+                    await page.keyboard.press(action["key"])
+            elif kind == "open_app":
+                await page.open_app(action["name"])
+            elif kind == "switch_tab":
+                self.tabs.index = max(1, min(len(self.tabs.pages), action["index"])) - 1
+                await self.tabs.page.bring_to_front()
+            else:
+                raise ValueError(f"unknown route {kind}")
+        except Exception as exc:
+            # Report the attempt without changing the latency sample count or error handling.
+            await self.broadcast(
+                {
+                    "type": "action",
+                    **action_details,
+                    "action": action,
+                    "t": time.time(),
+                    "model_ms": route_ms,
+                    "exec_ms": (time.perf_counter() - started) * 1000,
+                    "prompt_tokens": None,
+                    "status": "failed",
+                    "message": str(exc)[:200],
+                    "summary": self.summary(),
+                }
             )
-        elif kind == "type_text":
-            await page.keyboard.type(action["text"])
-        elif kind == "press_key":
-            async with released_on_cancel(page):
-                await page.keyboard.press(action["key"])
-        elif kind == "open_app":
-            await page.open_app(action["name"])
-        elif kind == "switch_tab":
-            self.tabs.index = max(1, min(len(self.tabs.pages), action["index"])) - 1
-            await self.tabs.page.bring_to_front()
-        else:
-            raise ValueError(f"unknown route {kind}")
+            raise
         await self.on_executor_event(
             {
                 "type": "action",
+                **action_details,
+                "action": action,
                 "t": time.time(),
-                "px": None,
-                "step": 0,
                 "model_ms": route_ms,
                 "exec_ms": (time.perf_counter() - started) * 1000,
                 "prompt_tokens": None,
-                "action": action,
+                "status": "succeeded",
+            }
+        )
+        # Fast actions already record their result in memory as an action.
+        await self.broadcast(
+            {
+                "type": "done",
+                "status": "completed",
+                "answer": "",
+                "dictation": self.dictating,
             }
         )
 
@@ -962,6 +1203,10 @@ gateway = Gateway()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    if NATIVE_CLIENT and FRONT_WS:
+        raise RuntimeError(
+            "Native audio playback is unsupported; use FRONT_WS=off with NATIVE_CLIENT=1."
+        )
     if gateway.http.is_closed:
         gateway.http = httpx.AsyncClient(timeout=60)
     else:
@@ -969,23 +1214,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if DESKTOP:
         loop = asyncio.get_running_loop()
 
-        def on_input(is_escape: bool) -> None:
-            # Esc always stops. Physical input also interrupts buffered speech, pending input and dictation.
-            if (
-                is_escape
-                or gateway.pending
-                or gateway.speech
-                or gateway.dictating
-                or (gateway.task and not gateway.task.done())
-            ):
-                asyncio.create_task(
-                    gateway.stop(
-                        "key" if is_escape else "user input", time.perf_counter()
-                    )
-                )
-
-        def notify(is_escape: bool) -> None:
-            loop.call_soon_threadsafe(on_input, is_escape)
+        def notify(is_escape: bool, is_bar_input: bool = False) -> None:
+            loop.call_soon_threadsafe(gateway.on_input, is_escape, is_bar_input)
 
         if STATUS_BAR:
             try:
@@ -995,6 +1225,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if MACOS:
             try:
                 monitor = InputMonitor(notify)
+                monitor.ignored_process_id = (
+                    gateway.bar.process.pid if gateway.bar else None
+                )
             except RuntimeError:
                 await gateway.close_bar()
                 raise
@@ -1002,6 +1235,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 page = DesktopPage(
                     monitor, gateway.bar.process.pid if gateway.bar else None
                 )
+                page.pointer_bar = gateway.bar
                 gateway.tabs = Tabs([page])
             except RuntimeError:
                 monitor.stop()
@@ -1011,16 +1245,31 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else:
             gateway.tabs = Tabs([DesktopPage()])
             listeners = on_physical_input(notify)
-        frames = asyncio.create_task(gateway.frame_loop())
+        frames = (
+            asyncio.create_task(gateway.frame_loop())
+            if not NATIVE_CLIENT or FRONT_WS
+            else None
+        )
+        native_client = (
+            asyncio.create_task(
+                NativeDesktopClient(os.environ["NATIVE_CLIENT_URL"]).run()
+            )
+            if NATIVE_CLIENT
+            else None
+        )
         try:
             yield
         finally:
             for listener in listeners:
                 listener.stop()
+            if native_client is not None:
+                native_client.cancel()
+                await asyncio.gather(native_client, return_exceptions=True)
             await gateway.stop("shutdown")
             await gateway.close_bar()
-            frames.cancel()
-            await asyncio.gather(frames, return_exceptions=True)
+            if frames is not None:
+                frames.cancel()
+                await asyncio.gather(frames, return_exceptions=True)
             await gateway.close_front()
             await gateway.http.aclose()
         return
@@ -1073,7 +1322,9 @@ app = FastAPI(lifespan=lifespan)
 
 
 @app.get("/")
-async def index() -> FileResponse:
+async def index() -> Response:
+    if NATIVE_CLIENT:
+        return Response(status_code=404)
     return FileResponse(ROOT / "client" / "index.html")
 
 
@@ -1128,26 +1379,40 @@ async def client_socket(socket: WebSocket) -> None:
     try:
         await socket.accept()
         gateway.clients.add(socket)
-        if MACOS:
+        if DESKTOP:
+            gateway.desktop_ending = False
+            gateway.composing = False
+            gateway.mic_active = gateway.mic_pending = False
+            gateway.native_controls_active = bool(MACOS and gateway.bar_is_available())
+            if MACOS and gateway.bar is not None and not gateway.native_controls_active:
+                await gateway.close_bar()
             await gateway.broadcast(
                 {
                     "type": "session_state",
                     "connected": True,
-                    **gateway.tabs.page.initial_pointer(),
+                    "native_controls": gateway.native_controls_active,
+                    **(gateway.tabs.page.initial_pointer() if MACOS else {}),
                 }
+            )
+            await gateway.broadcast(
+                {"type": "mic_state", "active": False, "pending": False}
             )
         if FRONT_WS and gateway.front_task is None:
             gateway.front_task = asyncio.create_task(gateway.front_loop())
         while True:
             message = await socket.receive()
-            if message["type"] == "websocket.disconnect":
+            if message["type"] == "websocket.disconnect" or (
+                DESKTOP and gateway.desktop_ending
+            ):
                 break
             elif message.get("bytes") is not None:
                 await gateway.on_mic(message["bytes"])
             else:
                 event = json.loads(message["text"])
                 received = time.perf_counter()
-                if event["type"] == "stop":
+                if event["type"] == "mic_state":
+                    await gateway.receive_mic_state(event)
+                elif event["type"] == "stop":
                     await gateway.stop("button", received)
                 elif (
                     event["type"] == "confirm"
@@ -1168,9 +1433,14 @@ async def client_socket(socket: WebSocket) -> None:
             await gateway.stop("disconnect")
             gateway.memory.reset()
             await gateway.close_front()
-            if MACOS:
-                await gateway.broadcast({"type": "session_state", "connected": False})
-            gateway.desktop_connected = False
+            gateway.mic_active = gateway.mic_pending = False
+            gateway.native_controls_active = False
+            await gateway.broadcast(
+                {"type": "mic_state", "active": False, "pending": False}
+            )
+            await gateway.broadcast({"type": "session_state", "connected": False})
+            gateway.set_composing(False)
+            gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()

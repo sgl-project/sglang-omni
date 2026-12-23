@@ -165,8 +165,39 @@ def scroll(pixels: int) -> None:
     post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels))
 
 
+def window_frames(
+    pid: int, *, on_screen_only: bool = True
+) -> list[tuple[float, float, float, float]]:
+    """Visible window frames, in the same Quartz coordinates as pointer events."""
+    windows = Q.CGWindowListCopyWindowInfo(
+        (
+            Q.kCGWindowListOptionOnScreenOnly
+            if on_screen_only
+            else Q.kCGWindowListOptionAll
+        ),
+        Q.kCGNullWindowID,
+    )
+    frames = []
+    for window in windows or []:
+        if (
+            window.get("kCGWindowOwnerPID") == pid
+            and window.get("kCGWindowName") != "SGLive Agent Pointer"
+        ):
+            rect = window["kCGWindowBounds"]
+            frames.append(
+                (
+                    rect["X"],
+                    rect["Y"],
+                    rect["X"] + rect["Width"],
+                    rect["Y"] + rect["Height"],
+                )
+            )
+    return frames
+
+
 class OnInput(Protocol):
-    def __call__(self, is_escape: bool, /) -> None: ...
+    def __call__(self, is_escape: bool, is_bar_input: bool = False, /) -> None:
+        pass
 
 
 class InputMonitor:
@@ -175,6 +206,8 @@ class InputMonitor:
     def __init__(self, callback: OnInput) -> None:
         self.callback = callback
         self.generation = 0
+        self.ignored_process_id: int | None = None
+        self.composing = False
         error, current, _ = Q.CGGetEventTapList(256, None, None)
         if error:
             raise RuntimeError("Could not inspect event taps")
@@ -217,12 +250,30 @@ class InputMonitor:
             self.generation += 1
             self.callback(True)
         elif Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) != MARKER:
-            self.generation += 1
-            self.callback(
+            is_escape = (
                 kind == Q.kCGEventKeyDown
                 and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
                 == KEYS["escape"]
             )
+            is_bar_input = False
+            if self.ignored_process_id is not None and not is_escape:
+                target_pid = Q.CGEventGetIntegerValueField(
+                    event, Q.kCGEventTargetUnixProcessID
+                )
+                is_bar_input = target_pid == self.ignored_process_id or (
+                    not target_pid and kind == Q.kCGEventKeyDown and self.composing
+                )
+                if not is_bar_input and kind != Q.kCGEventKeyDown:
+                    point = Q.CGEventGetLocation(event)
+                    is_bar_input = any(
+                        left <= point.x < right and top <= point.y < bottom
+                        for left, top, right, bottom in window_frames(
+                            self.ignored_process_id
+                        )
+                    )
+            if not is_bar_input:
+                self.generation += 1
+            self.callback(is_escape, is_bar_input)
 
     def run(self) -> None:
         self.loop = Q.CFRunLoopGetCurrent()

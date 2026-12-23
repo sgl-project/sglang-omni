@@ -111,6 +111,7 @@ class AgentPointerOverlay:
             AppKit.NSBackingStoreBuffered,
             False,
         )
+        self.panel.setTitle_("SGLive Agent Pointer")
         self.panel.setLevel_(AppKit.NSStatusWindowLevel + 1)
         self.panel.setCollectionBehavior_(collection_behavior)
         self.panel.setIgnoresMouseEvents_(True)
