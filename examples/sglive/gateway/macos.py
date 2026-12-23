@@ -601,11 +601,12 @@ class DesktopPage:
         kind = action["action"]
 
         async def still_ours() -> None:
-            if (
-                kind in ("click", "double_click")
-                and target.generation != self.monitor.generation
-            ):
-                raise PlaywrightError("User took control before click")
+            if target.generation != self.monitor.generation:
+                raise PlaywrightError(
+                    "User took control before click"
+                    if kind in ("click", "double_click")
+                    else "Action interrupted by user input"
+                )
             self.check(target)
             if expected_hits is not None:
                 hit_actions = (
@@ -664,7 +665,7 @@ class DesktopPage:
             elif kind == "drag":
                 start_x, start_y = target.point(action["x"], action["y"])
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
-                drag(start_x, start_y, end_x, end_y)
+                await drag(start_x, start_y, end_x, end_y, still_ours)
                 await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":
