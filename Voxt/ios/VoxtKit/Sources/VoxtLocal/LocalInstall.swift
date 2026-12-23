@@ -186,6 +186,16 @@ public enum LocalInstall {
                 try fm.createDirectory(at: folder.appendingPathComponent(part + "/" + p), withIntermediateDirectories: true)
             }
         }
+        // what the new version no longer has goes (dec_0-6.mlmodelc once the 4B is Core AI): left in, `sizes` refuses the part
+        for (part, files) in todo where files[""] == nil {
+            let dir = folder.appendingPathComponent(part), tops = Set(files.keys.map { String($0.split(separator: "/")[0]) })
+            for p in try fm.contentsOfDirectory(atPath: dir.path) where !p.hasPrefix(".") && !tops.contains(p) { try fm.removeItem(at: dir.appendingPathComponent(p)) }
+            let e = fm.enumerator(atPath: dir.path)
+            while let p = e?.nextObject() as? String {
+                guard e?.fileAttributes?[.type] as? FileAttributeType == .typeRegular, files[p] == nil, !p.split(separator: "/").contains(where: { $0.hasPrefix(".") }) else { continue }
+                try fm.removeItem(at: dir.appendingPathComponent(p))
+            }
+        }
         if let release { for (part, _) in todo { try record(part, release) } }
         try installManifest()
         if keepSource { return [] }
