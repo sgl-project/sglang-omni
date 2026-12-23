@@ -719,6 +719,13 @@ def add_gate_arguments(gate_parser: argparse.ArgumentParser) -> None:
         help="eval-gate-config/1 JSON; without it the gate runs as a dry run with no "
         "fixed thresholds.",
     )
+    gate_parser.add_argument(
+        "--cases",
+        type=Path,
+        help="The replay cases the runs were scored on. Paired coverage is measured "
+        "against their cases in the split; without them it is not computable, and a "
+        "configured minimum_paired_coverage is refused.",
+    )
 
 
 def run_gate_command(parsed: argparse.Namespace) -> int:
@@ -746,6 +753,7 @@ def run_gate_command(parsed: argparse.Namespace) -> int:
         [load_scored_run(directory) for directory in parsed.baseline_run],
         [load_scored_run(directory) for directory in parsed.candidate_run],
         parsed.split,
+        dataset=load_cases(parsed.cases) if parsed.cases is not None else None,
     )
     output_directory: Path = parsed.output_directory
     output_directory.mkdir(parents=True, exist_ok=True)

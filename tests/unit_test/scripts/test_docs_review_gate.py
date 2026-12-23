@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from scripts.docs_review.gate import (
     load_scored_run,
     render_gate,
 )
+from scripts.docs_review.replay import ReplayCase, dataset_fingerprint
 from scripts.review_docs import NEEDS_HUMAN_EXIT_CODE, main
 
 CASE_COUNT = 20
@@ -33,6 +35,7 @@ def write_run(
     version: str = "v1.2",
     pull_request_numbers: dict[int, int] | None = None,
     undecided: set[int] | None = None,
+    count: int = CASE_COUNT,
 ) -> Path:
     """One run over cases with one labeled defect each; caught lists the cases it got."""
     rows = [
@@ -52,7 +55,7 @@ def write_run(
             - int(i in (undecided or set())),
             "findings_sha256": f"{directory.name}-{i}",
         }
-        for i in range(CASE_COUNT)
+        for i in range(count)
     ]
     directory.mkdir()
     (directory / "cases.json").write_text(json.dumps(rows), encoding="utf-8")
@@ -272,6 +275,47 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
     )
 
 
+def dataset_cases(count: int = CASE_COUNT) -> list[ReplayCase]:
+    """The replay cases behind write_run's rows: one held-out case per row."""
+    return [
+        ReplayCase(
+            sample_id=f"case-{i:02d}",
+            pull_request_number=100 + i,
+            base_commit_sha="a" * 40,
+            head_commit_sha=f"{i:040d}",
+            review_cutoff_time=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        )
+        for i in range(count)
+    ]
+
+
+def gate_runs_on(
+    root: Path,
+    cases: list[ReplayCase],
+    candidate_caught: set[int],
+    listed: int = CASE_COUNT,
+    recorded: str | None = None,
+    **candidate: object,
+) -> tuple[list[ScoredRun], list[ScoredRun]]:
+    """gate_runs, scored on these cases; each run's cases.json lists only the first listed rows.
+
+    recorded replaces the dataset fingerprint the runs record, for runs that recorded none.
+    """
+    fingerprint = dataset_fingerprint(cases) if recorded is None else recorded
+    directories = [
+        write_run(root / "a1", {0, 1, 2, 3, 4}, dataset=fingerprint),
+        write_run(root / "a2", {0, 1, 2, 5, 6}, dataset=fingerprint),
+        write_run(root / "c", candidate_caught, prompt="b", dataset=fingerprint, **candidate),  # type: ignore[arg-type]
+    ]
+    for directory in directories:
+        rows = json.loads((directory / "cases.json").read_text(encoding="utf-8"))
+        (directory / "cases.json").write_text(
+            json.dumps(rows[:listed]), encoding="utf-8"
+        )
+    runs = [load_scored_run(directory) for directory in directories]
+    return runs[:2], runs[2:]
+
+
 def gate_runs(
     root: Path, candidate_caught: set[int], **candidate: object
 ) -> tuple[list[ScoredRun], list[ScoredRun]]:
@@ -301,13 +345,18 @@ def test_a_dry_run_is_advisory_and_says_so(tmp_path: Path) -> None:
 
 
 def test_too_few_paired_cases_is_incomplete_never_pass(tmp_path: Path) -> None:
-    baseline, candidate = gate_runs(
-        tmp_path, set(range(10)), incomplete={12, 13, 14, 15, 16, 17}
+    cases = dataset_cases()
+    baseline, candidate = gate_runs_on(
+        tmp_path, cases, set(range(10)), incomplete={12, 13, 14, 15, 16, 17}
     )
 
-    loose = evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+    loose = evaluate_gate(GateConfig(), baseline, candidate, "held_out", cases)
     strict = evaluate_gate(
-        GateConfig(minimum_paired_coverage=0.9), baseline, candidate, "held_out"
+        GateConfig(minimum_paired_coverage=0.9),
+        baseline,
+        candidate,
+        "held_out",
+        cases,
     )
 
     assert loose.paired_coverage == round(14 / 20, 6)
@@ -407,3 +456,221 @@ def test_the_gate_command_takes_the_noise_multiplier_from_one_place(
     assert gate("both", "--config", str(config), "--noise-multiplier", "9") == 1
     assert not (tmp_path / "both").exists()
     assert gate("typo", "--config", str(typo)) == 1
+
+
+def test_coverage_counts_the_datasets_cases_not_only_those_the_runs_list(
+    tmp_path: Path,
+) -> None:
+    # A rescored run leaves cases it could not score out of cases.json: 10 of 20 here.
+    cases = dataset_cases()
+    baseline, candidate = gate_runs_on(tmp_path, cases, set(range(10)), listed=10)
+
+    report = evaluate_gate(
+        GateConfig(minimum_paired_coverage=0.9), baseline, candidate, "held_out", cases
+    )
+
+    assert report.paired_case_count == 10
+    assert report.dataset_split_case_count == 20
+    assert report.paired_coverage == 0.5
+    assert report.verdict == "incomplete"
+    assert "10 of 20 cases of the dataset's held_out split" in " ".join(report.reasons)
+    assert "Paired coverage: 10 of 20" in render_gate(report)
+
+
+@pytest.mark.parametrize(
+    "left_out", ["incomplete in every run", "absent from every run"]
+)
+def test_cases_every_run_leaves_out_cannot_raise_the_coverage(
+    tmp_path: Path, left_out: str
+) -> None:
+    """Rows absent from every run's cases.json once gave coverage 1.0 and a pass, while the same rows marked incomplete gave 0.74 and incomplete."""
+    count, kept = 81, 60
+    cases = dataset_cases(count)
+    incomplete = set(range(kept, count)) if left_out.startswith("incomplete") else None
+    directories = [
+        write_run(
+            tmp_path / name,
+            set(range(caught)),
+            prompt=prompt,
+            dataset=dataset_fingerprint(cases),
+            incomplete=incomplete,
+            count=count,
+        )
+        for name, caught, prompt in (("a1", 4, "a"), ("a2", 4, "a"), ("c", 20, "b"))
+    ]
+    for directory in directories:
+        if incomplete is None:
+            rows = json.loads((directory / "cases.json").read_text(encoding="utf-8"))
+            (directory / "cases.json").write_text(
+                json.dumps(rows[:kept]), encoding="utf-8"
+            )
+        else:
+            pass
+    runs = [load_scored_run(directory) for directory in directories]
+
+    report = evaluate_gate(
+        GateConfig(minimum_paired_coverage=0.95), runs[:2], runs[2:], "held_out", cases
+    )
+
+    assert (report.paired_case_count, report.dataset_split_case_count) == (60, 81)
+    assert report.paired_coverage == 0.740741
+    assert report.verdict == "incomplete"
+
+
+def test_runs_without_a_dataset_fingerprint_cannot_verify_the_coverage(
+    tmp_path: Path,
+) -> None:
+    """Runs that record no fingerprint of their cases had their coverage measured against whatever cases were given."""
+    cases = dataset_cases()
+    baseline, candidate = gate_runs_on(tmp_path, cases, set(range(10)), recorded="")
+
+    report = evaluate_gate(GateConfig(), baseline, candidate, "held_out", cases)
+
+    assert report.paired_coverage == "not_computable"
+    assert any("record no fingerprint" in note for note in report.notes)
+    assert "the runs record no fingerprint" in render_gate(report)
+    with pytest.raises(ValueError, match="record the fingerprint"):
+        evaluate_gate(
+            GateConfig(minimum_paired_coverage=0.9),
+            baseline,
+            candidate,
+            "held_out",
+            cases,
+        )
+
+
+def test_without_the_dataset_coverage_is_not_computable_and_a_minimum_is_refused(
+    tmp_path: Path,
+) -> None:
+    baseline, candidate = gate_runs(tmp_path, set(range(10)))
+
+    report = evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+
+    assert report.paired_coverage == "not_computable"
+    assert report.dataset_split_case_count is None
+    assert any("not computable" in note for note in report.notes)
+    assert "not computable without the dataset" in render_gate(report)
+    with pytest.raises(ValueError, match="--cases"):
+        evaluate_gate(
+            GateConfig(minimum_paired_coverage=0.9), baseline, candidate, "held_out"
+        )
+
+
+def test_coverage_needs_the_cases_the_runs_were_scored_on(tmp_path: Path) -> None:
+    baseline, candidate = gate_runs(tmp_path, set(range(10)))
+
+    with pytest.raises(ValueError, match="was scored on dataset dataset-a"):
+        evaluate_gate(GateConfig(), baseline, candidate, "held_out", dataset_cases())
+
+
+def test_runs_that_list_cases_the_dataset_lacks_are_refused(tmp_path: Path) -> None:
+    # Runs that recorded no dataset fingerprint can only be checked case by case.
+    cases = dataset_cases()
+    baseline, candidate = gate_runs_on(tmp_path, cases, set(range(10)), recorded="")
+
+    with pytest.raises(ValueError, match=r"do not have: \['case-19'\]"):
+        evaluate_gate(
+            GateConfig(), baseline, candidate, "held_out", dataset_cases(CASE_COUNT - 1)
+        )
+
+
+@pytest.mark.parametrize(
+    ("baseline_records", "candidate_records", "minimum", "refusal"),
+    [
+        ("the cases", "the cases", 0.9, None),
+        ("the cases", "nothing", None, "different cases or labels"),
+        ("the cases", "nothing", 0.9, "c record none"),
+        ("the cases", "other", None, "c was scored on dataset other"),
+        ("other", "other", None, "a1 was scored on dataset other"),
+    ],
+)
+def test_coverage_needs_every_run_to_record_the_fingerprint_of_the_cases_given(
+    tmp_path: Path,
+    baseline_records: str,
+    candidate_records: str,
+    minimum: float | None,
+    refusal: str | None,
+) -> None:
+    """A fingerprint must be the same in every run and be that of --cases; being present is not enough."""
+    cases = dataset_cases()
+    fingerprints = {
+        "the cases": dataset_fingerprint(cases),
+        "nothing": "",
+        "other": "other",
+    }
+    runs = [
+        load_scored_run(
+            write_run(
+                tmp_path / name,
+                caught,
+                prompt=prompt,
+                dataset=fingerprints[records],
+            )
+        )
+        for name, caught, prompt, records in (
+            ("a1", {0, 1, 2, 3, 4}, "a", baseline_records),
+            ("a2", {0, 1, 2, 5, 6}, "a", baseline_records),
+            ("c", set(range(10)), "b", candidate_records),
+        )
+    ]
+    config = GateConfig(minimum_paired_coverage=minimum)
+
+    if refusal is None:
+        report = evaluate_gate(config, runs[:2], runs[2:], "held_out", cases)
+        assert report.paired_coverage == 1.0
+    else:
+        with pytest.raises(ValueError, match=refusal):
+            evaluate_gate(config, runs[:2], runs[2:], "held_out", cases)
+
+
+def test_rows_at_another_commit_than_the_cases_given_are_refused(
+    tmp_path: Path,
+) -> None:
+    """With the fingerprint of --cases recorded, every run listing a case at another head was still paired with the cases by sample id."""
+    cases = dataset_cases()
+    gate_runs_on(tmp_path, cases, set(range(10)))
+    for name in ("a1", "a2", "c"):
+        rows = json.loads((tmp_path / name / "cases.json").read_text(encoding="utf-8"))
+        rows[3]["head_commit_sha"] = "f" * 40
+        (tmp_path / name / "cases.json").write_text(json.dumps(rows), encoding="utf-8")
+    runs = [load_scored_run(tmp_path / name) for name in ("a1", "a2", "c")]
+
+    with pytest.raises(ValueError, match=r"a1 lists cases at another .*'case-03'"):
+        evaluate_gate(GateConfig(), runs[:2], runs[2:], "held_out", cases)
+
+
+def test_the_gate_command_measures_coverage_against_cases(tmp_path: Path) -> None:
+    cases = dataset_cases()
+    gate_runs_on(tmp_path, cases, set(range(10)), listed=10)
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(
+        json.dumps([case.model_dump(mode="json") for case in cases]), encoding="utf-8"
+    )
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"minimum_paired_coverage": 0.9}), encoding="utf-8")
+
+    def gate(name: str, *extra: str) -> int:
+        return main(
+            [
+                "gate",
+                "--baseline-run",
+                str(tmp_path / "a1"),
+                "--baseline-run",
+                str(tmp_path / "a2"),
+                "--candidate-run",
+                str(tmp_path / "c"),
+                "--output-directory",
+                str(tmp_path / name),
+                "--config",
+                str(config),
+                *extra,
+            ]
+        )
+
+    # A configured minimum without the dataset is an input error, also in a dry run.
+    assert gate("without") == 1
+    assert not (tmp_path / "without").exists()
+    assert gate("with", "--cases", str(cases_file)) == 0
+    saved = json.loads((tmp_path / "with" / "gate.json").read_text(encoding="utf-8"))
+    assert (saved["verdict"], saved["paired_coverage"]) == ("incomplete", 0.5)
+    assert saved["dataset_split_case_count"] == 20

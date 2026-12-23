@@ -24,7 +24,7 @@ from pydantic import (
     model_validator,
 )
 
-from scripts.docs_review.replay import Split
+from scripts.docs_review.replay import ReplayCase, Split, dataset_fingerprint
 
 # One-sided 5%: how often noise alone would look like a gain if it is normally distributed.
 DEFAULT_NOISE_MULTIPLIER = 1.645
@@ -113,7 +113,8 @@ class GateConfig(BaseModel):
     # Fixed limits on top of the noise test, in rates: recall points and false positives per case.
     minimum_recall_gain: float | None = None
     maximum_false_positive_rise_per_case: float | None = None
-    # The share of the split's cases that every run must complete.
+    # The share of the dataset's cases in the split that every run must complete;
+    # measured against the cases given with --cases, never only those the runs list.
     minimum_paired_coverage: float | None = Field(default=None, ge=0, le=1)
     required_dataset_version: str | None = None
     required_cases_sha256: str | None = None
@@ -159,7 +160,9 @@ class GateReport(BaseModel):
     binding: bool = False
     evaluation_view: str = GATE_VIEW
     scoring_protocol: str | None = None
-    paired_coverage: float | None = None
+    # Paired cases over the dataset's cases in the split; not computable without the dataset.
+    paired_coverage: float | Literal["not_computable"] | None = None
+    dataset_split_case_count: int | None = None
     config: dict[str, object] = Field(default_factory=dict)
 
 
@@ -484,6 +487,20 @@ def render_gate(report: GateReport) -> str:
         + ", ".join(f"`{name}`" for name in report.candidate_runs)
         + ".",
         "",
+        (
+            f"Paired coverage: {report.paired_case_count} of "
+            f"{report.dataset_split_case_count} cases of the dataset's split "
+            f"({report.paired_coverage:.0%})."
+            if isinstance(report.paired_coverage, float)
+            and report.dataset_split_case_count is not None
+            else (
+                "Paired coverage: not computable without the dataset's cases (--cases)."
+                if report.dataset_split_case_count is None
+                else "Paired coverage: not computable: the runs record no fingerprint "
+                "of the cases they were scored on."
+            )
+        ),
+        "",
         "| Metric | Current, per run | Candidate, per run | Current rate "
         "| Candidate rate | Change in count | Noise |",
         "| --- | --- | --- | --- | --- | --- | --- |",
@@ -557,27 +574,119 @@ def check_config(config: GateConfig, runs: list[ScoredRun]) -> None:
         pass
 
 
+def dataset_split_cases(
+    dataset: list[ReplayCase], runs: list[ScoredRun], split: Split
+) -> list[str]:
+    """The dataset's cases in the split, after checking that every run was scored on them."""
+    fingerprint = dataset_fingerprint(dataset)
+    in_split = {case.sample_id for case in dataset if case.split == split}
+    given = {
+        case.sample_id: (
+            case.pull_request_number,
+            case.base_commit_sha,
+            case.head_commit_sha,
+            case.split,
+        )
+        for case in dataset
+    }
+    for run in runs:
+        scored_on = run.configuration.dataset.cases_sha256
+        if scored_on and scored_on != fingerprint:
+            raise ValueError(
+                f"{run.name} was scored on dataset {scored_on}, not the cases given "
+                f"({fingerprint}); give the cases the runs were scored on"
+            )
+        else:
+            pass
+        foreign = sorted(
+            sample_id
+            for sample_id, case in run.cases.items()
+            if case.split == split and sample_id not in in_split
+        )
+        if foreign:
+            raise ValueError(
+                f"{run.name} lists {split} cases the given cases do not have: {foreign}"
+            )
+        else:
+            pass
+        # A matching fingerprint still leaves the rows themselves to agree with the cases.
+        moved = sorted(
+            sample_id
+            for sample_id, case in run.cases.items()
+            if sample_id in given
+            and given[sample_id]
+            != (
+                case.pull_request_number,
+                case.base_commit_sha,
+                case.head_commit_sha,
+                case.split,
+            )
+        )
+        if moved:
+            raise ValueError(
+                f"{run.name} lists cases at another pull request, commit or split "
+                f"than the cases given: {moved}"
+            )
+        else:
+            pass
+    return sorted(in_split)
+
+
 def evaluate_gate(
     config: GateConfig,
     baseline: list[ScoredRun],
     candidate: list[ScoredRun],
     split: Split,
+    dataset: list[ReplayCase] | None = None,
 ) -> GateReport:
-    """decide_gate under a configuration: consistency, coverage and the team's fixed limits on top of the noise test."""
-    check_config(config, [*baseline, *candidate])
+    """decide_gate under a configuration: consistency, coverage and the team's fixed limits on top of the noise test.
+
+    Coverage is the share of the dataset's cases in the split that every run completed. A rescored run leaves cases it could not score out of cases.json, so the runs alone would overstate it. Without the dataset, or with runs that record no fingerprint of the cases they were scored on, it is not computable, and a configured minimum is refused.
+    """
+    runs = [*baseline, *candidate]
+    check_config(config, runs)
+    unfingerprinted = [
+        run.name for run in runs if not run.configuration.dataset.cases_sha256
+    ]
+    fingerprinted = not unfingerprinted
+    if dataset is None and config.minimum_paired_coverage is not None:
+        raise ValueError(
+            "minimum_paired_coverage is measured against the dataset's cases in the "
+            "split; give the cases the runs were scored on (--cases)"
+        )
+    elif not fingerprinted and config.minimum_paired_coverage is not None:
+        raise ValueError(
+            "minimum_paired_coverage needs runs that record the fingerprint of the "
+            f"cases they were scored on; {', '.join(unfingerprinted)} record none, so "
+            "the cases given cannot be shown to be theirs: rescore the runs with "
+            "these cases first"
+        )
+    else:
+        split_cases = (
+            dataset_split_cases(dataset, runs, split) if dataset is not None else None
+        )
     report = decide_gate(baseline, candidate, split, config.noise_multiplier)
     reasons = list(report.reasons)
-    in_split = report.paired_case_count + len(report.excluded_cases)
-    coverage = report.paired_case_count / in_split if in_split else 0.0
-    incomplete = (
-        config.minimum_paired_coverage is not None
-        and coverage < config.minimum_paired_coverage
-    )
+    coverage: float | Literal["not_computable"]
+    if split_cases is None or not fingerprinted:
+        coverage = "not_computable"
+        incomplete = False
+    else:
+        coverage = (
+            round(report.paired_case_count / len(split_cases), 6)
+            if split_cases
+            else 0.0
+        )
+        incomplete = (
+            config.minimum_paired_coverage is not None
+            and coverage < config.minimum_paired_coverage
+        )
     if incomplete:
+        assert split_cases is not None and isinstance(coverage, float)
         reasons.append(
-            f"Only {report.paired_case_count} of {in_split} cases were completed by "
-            f"every run ({coverage:.0%}); the configuration asks for "
-            f"{config.minimum_paired_coverage:.0%}."
+            f"Only {report.paired_case_count} of {len(split_cases)} cases of the "
+            f"dataset's {split} split were completed by every run ({coverage:.0%}); "
+            f"the configuration asks for {config.minimum_paired_coverage:.0%}."
         )
     else:
         pass
@@ -604,6 +713,18 @@ def evaluate_gate(
     else:
         pass
     notes = list(report.notes)
+    if split_cases is None:
+        notes.append(
+            "Paired coverage is not computable: the dataset's cases were not given "
+            "(--cases), and the cases the runs list leave out those they could not score."
+        )
+    elif not fingerprinted:
+        notes.append(
+            "Paired coverage is not computable: the runs record no fingerprint of the "
+            "cases they were scored on, so the cases given cannot be shown to be theirs."
+        )
+    else:
+        pass
     binding = config.mode == "enforce"
     if not binding:
         notes.append(
@@ -629,7 +750,10 @@ def evaluate_gate(
             "scoring_protocol": next(
                 iter({run.configuration.scoring_protocol for run in baseline})
             ),
-            "paired_coverage": round(coverage, 6),
+            "paired_coverage": coverage,
+            "dataset_split_case_count": (
+                len(split_cases) if split_cases is not None else None
+            ),
             "config": config.model_dump(mode="json"),
         }
     )
