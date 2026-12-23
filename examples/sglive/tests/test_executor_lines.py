@@ -1774,6 +1774,10 @@ def test_an_explanation_after_the_closing_fence_is_not_typed(
     [
         ("<textarea autofocus style='opacity:0'></textarea>", "NO EFFECT"),
         ("Nothing to type into", "nothing was typed"),
+        (
+            "<p role=slider aria-valuenow=5 tabindex=0 autofocus>Budget</p>",
+            "its arrow keys do not take it to 1",
+        ),
     ],
 )
 def test_an_indented_text_without_effect_still_counts_as_stuck(

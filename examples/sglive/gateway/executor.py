@@ -793,28 +793,29 @@ FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
     "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
 )
-# Note (Jiaxin Deng): typing picks an entry of these by its first letters, as in a native select. A space
-# presses an entry that is a button, though, and a combobox that opens a dialog, such as a calendar, has no entries.
-TYPE_AHEAD = (
-    "[role=combobox]:not([aria-haspopup=dialog]),[aria-haspopup=listbox],"
-    "[role=option]:not(button),[role=menuitem]:not(button)"
-)
-# Note (Jiaxin Deng): unknown stands for the page itself, a grid or a list, where only the screen tells whether typing
-# did something. A name is given to what the model may take for a field.
+# Note (Jiaxin Deng): typing picks an entry of these by its first letters, as in a native select. A combobox that
+# opens a dialog, such as a calendar, has no entries.
+TYPE_AHEAD = "[role=combobox]:not([aria-haspopup=dialog]),[aria-haspopup=listbox],[role=listbox],[role=option]"
+# Note (Jiaxin Deng): where the kind is list or unknown, only the page shows whether it took the keys; an empty kind
+# cannot be told. The name and what is shown follow, for a slider its number and the ends of its range.
 FOCUS_JS = (
-    f"e=>{{{PRESSED_JS}if(!e)return ['unknown','',0];const at=parseFloat(e.getAttribute('aria-valuenow'));"
+    f"e=>{{{PRESSED_JS}e=e||document.documentElement;const bare=s=>String(s||'').replace(/\\s+/g,' ').trim();"
+    "const range=['now','min','max'].map(n=>parseFloat(e.getAttribute('aria-value'+n)));"
     "const field=e.matches('input,textarea,select,canvas,iframe,frame,embed,object,[role=textbox],[role=searchbox]');"
-    f"const list=!field&&e.matches('{TYPE_AHEAD}');"
-    "const takes=e.isContentEditable?'text':!isNaN(at)&&e.matches('[role=slider]:not(input)')?'number':list?'unknown':"
-    f"e.matches('{BUTTONS},{BOXES},{ROLES},input[type=file]')?'press':"
+    "const takes=e.isContentEditable?'text':!isNaN(range[0])&&e.matches('[role=slider]:not(input)')?'number':"
+    f"!field&&e.matches('{TYPE_AHEAD}')?'list':"
+    f"e.matches('{BUTTONS},{BOXES},{ROLES},[role^=menu],input[type=file]')?'press':e.readOnly?'list':"
     # Note (Jiaxin Deng): a field in a closed shadow root is out of reach, the element around it has the focus.
-    "field&&!e.readOnly||e.localName.includes('-')&&!e.shadowRoot?'text':'unknown';"
-    "if(takes==='text'||takes==='unknown'&&!list&&!e.readOnly)return [takes,'',0];"
+    "field||e.localName.includes('-')&&!e.shadowRoot?'text':"
+    # Note (Jiaxin Deng): a canvas under the mouse gets the keys through the page and may draw them late.
+    "e.querySelector('canvas:hover')?'':'unknown';"
+    "if(!takes||takes==='text'||e.matches('html,body'))return [takes,'',''];"
     f"const names=[...[...(e.labels??[])].map(shown),shown(e),e.matches('{BUTTONS}')&&e.value,...said(e),e.placeholder,"
-    "e.matches('input')?e.type:e.localName].map(s=>String(s||'').replace(/\\s+/g,' ').trim());"
-    "return [takes,names.find(Boolean).slice(0,40),at]}"
+    "e.matches('input')?e.type:e.localName].map(bare);"
+    "return [takes,names.find(Boolean).slice(0,40),takes==='number'?range.join(' '):bare(shown(e)||e.value)]}"
 )
 NOT_TYPED = "nothing was typed, "
+NOT_REACHED = "its arrow keys do not take it to "
 # Note (Jiaxin Deng): a dialog often moves the focus to its field only when it has faded in, 0.3 s after the click.
 REACTION_S = 0.6
 SLIDER_ROUNDS = 5
@@ -2084,14 +2085,19 @@ class Executor:
         else:
             pass
 
+    async def key_target(self) -> list[str]:
+        """What FOCUS_JS reads, or empty texts while the page does not answer."""
+        try:
+            return await self.answered(self.read_pressed(FOCUS_JS))
+        except PlaywrightError:
+            # Note (Jiaxin Deng): a page that is busy or being left still takes keystrokes.
+            return ["", "", ""]
+
     async def type_into_page(self, action: dict) -> None:
         """Types into the focused field; a PlaywrightError says why the text has nowhere to go."""
         while True:
-            try:
-                takes, name, value = await self.answered(self.read_pressed(FOCUS_JS))
-            except PlaywrightError:
-                # Note (Jiaxin Deng): a page that is busy or being left still takes keystrokes.
-                takes, name, value = "", "", 0
+            target = await self.key_target()
+            takes, name, shown = target
             waited = time.perf_counter() > self.acted_at_s + REACTION_S
             if waited or takes in ("text", "number"):
                 break
@@ -2099,7 +2105,7 @@ class Executor:
                 await asyncio.sleep(0.05)
         self.check_uninterrupted()
         if takes == "number":
-            await self.set_slider(name, value, action["text"])
+            await self.set_slider(name, shown, action["text"])
         elif takes in ("text", ""):
             await self.page.keyboard.press("ControlOrMeta+a")
             if action["action"] == "append":
@@ -2108,9 +2114,9 @@ class Executor:
             else:
                 pass
             await self.enter_text(action["text"])
-        elif takes == "unknown" and await self.changes_screen(action["text"]):
+        elif takes != "press" and await self.changes_page(action["text"], target):
             pass
-        elif name:
+        elif takes != "unknown":
             raise PlaywrightError(
                 f"{NOT_TYPED}the focus is on {name!r}, which takes no text; use what the click opened, such as a "
                 "calendar or a list, or click a text field first"
@@ -2120,60 +2126,102 @@ class Executor:
                 f"{NOT_TYPED}no text field has the focus and the screen did not change; click the text field first"
             )
 
-    async def changes_screen(self, text: str) -> bool:
-        """Types where no text field has the focus; False only if the screen was seen to stay the same."""
+    async def changes_page(self, text: str, target: list[str]) -> bool:
+        """Types where no text field has the focus; False only if neither the screen nor the focus was seen to change."""
+        text = text.lstrip()
+        # Note (Jiaxin Deng): a space scrolls the page or presses what has the focus, which would look like a reaction.
+        first = text if "\n" in text.rstrip() else text.split(" ")[0]
         before = await self.glimpse()
         self.check_uninterrupted()
-        # Note (Jiaxin Deng): nothing is selected first, as a selected page would look like a reaction.
-        await self.enter_text(text)
+        # Note (Jiaxin Deng): nothing is selected first, as a selected page would look like a reaction too.
+        await self.enter_text(first)
         deadline = time.perf_counter() + REACTION_S
-        while before is not None and await self.glimpse() == before:
-            if time.perf_counter() > deadline:
-                return False
-            else:
-                await asyncio.sleep(0.05)
-        return True
+        changed = before is None
+        while not changed and time.perf_counter() < deadline:
+            await asyncio.sleep(0.05)
+            changed = (
+                await self.glimpse() != before or await self.key_target() != target
+            )
+        if changed and first == text:
+            return True
+        else:
+            takes, name, shown = await self.key_target()
+        if takes == "list" and shown.lower().startswith(text.lower()):
+            return True
+        elif changed and takes in ("list", "press"):
+            raise PlaywrightError(
+                f"only {first!r} was typed, as a space would press {name!r}, which has the focus; click what you want"
+            )
+        elif changed:
+            self.check_uninterrupted()
+            await self.enter_text(text[len(first) :])
+        else:
+            pass
+        return changed
 
-    async def set_slider(self, name: str, value: float, text: str) -> None:
+    async def set_slider(self, name: str, scale: str, text: str) -> None:
         """Moves the focused slider to the number in text with the arrow keys, whose step the first press shows."""
-        number = re.search(r"-?\d+(?:\.\d+)?", re.sub(r",(?=\d{3}\b)", "", text))
+        value, low, high = map(float, scale.split())
+        # Note (Jiaxin Deng): 10k and 1:30 are other numbers than the 10 and the 1 they begin with.
+        number = re.fullmatch(
+            r"\D*?(-?(?:\d+(?:\.\d+)?|\.\d+))(?![kmb]\b)\D*",
+            re.sub(r",(?=\d{3}\b)", "", text),
+            re.IGNORECASE,
+        )
         if number is None:
             raise PlaywrightError(
-                f"{NOT_TYPED}the focus is on the slider {name!r}, which takes a number"
+                f"{NOT_TYPED}the focus is on the slider {name!r}, which takes a plain number"
             )
         else:
-            wanted, step = float(number[0]), 0.0
+            wanted, step = float(number[1]), 0.0
+        if wanted < low or wanted > high:
+            end = low if wanted < low else high
+            raise PlaywrightError(
+                f"{NOT_TYPED}the slider {name!r} is at {value:.10g} and ends at {end:.10g}"
+            )
+        else:
+            pass
         for _ in range(SLIDER_ROUNDS):
-            if math.isclose(value, wanted, abs_tol=1e-9):
-                break
-            elif step:
+            if step:
                 presses = round((wanted - value) / step)
                 presses = max(-SLIDER_PRESSES, min(SLIDER_PRESSES, presses))
             else:
-                presses = 1 if wanted > value else -1
+                presses = (wanted > value) - (wanted < value)
+            if not presses:
+                break
+            else:
+                pass
             for _ in range(abs(presses)):
                 self.check_uninterrupted()
                 await self.page.keyboard.press(
                     "ArrowRight" if presses > 0 else "ArrowLeft"
                 )
-            # Note (Jiaxin Deng): the page may write the new number only with its next frame.
-            await asyncio.sleep(0.05)
-            takes, _, reached = await self.answered(self.read_pressed(FOCUS_JS))
-            if takes != "number":
-                raise PlaywrightError(f"the slider {name!r} lost the focus")
-            else:
-                moved, value = reached - value, reached
-            if not moved or not presses:
+            reached, last = value, None
+            deadline = time.perf_counter() + REACTION_S
+            # Note (Jiaxin Deng): the page may write the new number late, and others on the way to it.
+            while time.perf_counter() < deadline and not (last == reached != value):
+                await asyncio.sleep(0.05)
+                takes, _, scale = await self.answered(self.read_pressed(FOCUS_JS))
+                if takes != "number":
+                    raise PlaywrightError(f"the slider {name!r} lost the focus")
+                else:
+                    last, reached = reached, float(scale.split()[0])
+            moved = reached - value
+            if not moved:
                 break
             else:
                 # Note (Jiaxin Deng): from a number between two marks, the first press makes a shorter or a longer step.
-                step = moved / presses
-        if not math.isclose(value, wanted, abs_tol=1e-9):
+                step, value = moved / presses, reached
+        if math.isclose(value, wanted, abs_tol=1e-9):
+            pass
+        elif presses and moved:
             raise PlaywrightError(
-                f"{NOT_TYPED}the slider {name!r} is at {value:.10g} and its arrow keys do not take it to {wanted:.10g}"
+                f"the slider {name!r} has got to {value:.10g} so far; write the same line again to go on"
             )
         else:
-            pass
+            raise PlaywrightError(
+                f"the slider {name!r} is at {value:.10g} and {NOT_REACHED}{wanted:.10g}"
+            )
 
     async def mark(self, point: tuple[float, float] | None) -> None:
         try:
@@ -2653,6 +2701,7 @@ class Executor:
                     and (
                         STOPPED_NOTE in recent_screen_actions[-1]
                         or NOT_TYPED in recent_screen_actions[-1]
+                        or NOT_REACHED in recent_screen_actions[-1]
                         or (
                             "NO EFFECT" in recent_screen_actions[-1]
                             and not (
