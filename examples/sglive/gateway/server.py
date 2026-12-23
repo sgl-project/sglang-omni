@@ -129,7 +129,7 @@ QUESTION_REPLACEMENT = re.compile(
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_PAUSE = r"[ \t,，]+"
-DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank you)"
+DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank[ \t]+you)"
 DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
 # to stop dictation" stay ordinary text. Comma-separated courtesies are only stripped at a sentence end so opening
