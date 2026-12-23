@@ -54,7 +54,7 @@ max_steps: 40
 vocabulary: SGLang, SGLive, vLLM
 ```
 
-A launch argument wins over the file. A misspelled name stops the start. API keys (`EXECUTOR_API_KEY`, `VISION_API_KEY`, `ANTHROPIC_API_KEY`) and the experimental switches written as `NAME=1` below are read from the environment; nothing else is.
+A launch argument wins over the file. A misspelled name stops the start. Only API keys (`EXECUTOR_API_KEY`, `VISION_API_KEY`, `ANTHROPIC_API_KEY`) and the experimental switches written as `NAME=1` below take their values from the environment. The gateway warns about old environment variables and ignores their values. If your script sets `DESKTOP=1`, pass `--desktop` instead.
 
 * `--executor-base-url`, `--executor-model`: the router and fast path (default Qwen3.8-27B on :28903).
   For a Claude router, pass `--executor-base-url https://api.anthropic.com/v1`, a `claude-*` model as `--executor-model`, and set

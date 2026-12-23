@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import sys
 from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
 
@@ -16,6 +18,43 @@ from pydantic import (
     model_validator,
 )
 from pydantic.fields import FieldInfo
+
+MIGRATED_VARIABLES = {
+    "ASR_BASE_URL",
+    "ASR_MODEL",
+    "CDP_PORT",
+    "DESKTOP",
+    "DUMP_DIR",
+    "EXECUTOR_BASE_URL",
+    "EXECUTOR_MODEL",
+    "EXECUTOR_REASONING",
+    "EXECUTOR_STYLE",
+    "FRONT_WS",
+    "HEADED",
+    "MAX_STEPS",
+    "NATIVE_CAPTURE_HELPER",
+    "NATIVE_CLIENT",
+    "SESSION_LOG_DIR",
+    "START_URL",
+    "STATUS_BAR",
+    "VAD_RMS",
+    "VAD_TRACE",
+    "VISION_BASE_URL",
+    "VISION_MODEL",
+    "VISION_REASONING",
+    "VOCABULARY",
+}
+RETIRED_VARIABLES = {
+    "CALLS_PER_STEP": "fixed",
+    "EXECUTOR_THINKING": "removed",
+    "FRONT_FRAME_PERIOD_S": "fixed",
+    "KEPT_SCREENSHOTS": "fixed",
+    "MEMORY_BUDGET_CHARACTERS": "fixed",
+    "MEMORY_RECENT_EVENTS": "fixed",
+    "NATIVE_CLIENT_URL": "derived from --host and --port",
+    "PARTIAL_EVERY_S": "fixed",
+    "REASONING_TOKENS": "fixed",
+}
 
 
 def option(
@@ -127,6 +166,7 @@ def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
     parser.add_argument(
         "--config", help="YAML file with the same names, such as max_steps: 40"
     )
+    ignored = []
     groups: dict[str, argparse._ArgumentGroup] = {}
     for name, field in Settings.model_fields.items():
         group = field.json_schema_extra["group"]
@@ -140,15 +180,21 @@ def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
         )
         flag = f"--{name.replace('_', '-')}"
         if field.annotation is bool:
-            groups[group].add_argument(
+            argument = groups[group].add_argument(
                 flag, help=text, action=argparse.BooleanOptionalAction
             )
         elif get_origin(field.annotation) is Literal:
-            groups[group].add_argument(
+            argument = groups[group].add_argument(
                 flag, help=text, choices=get_args(field.annotation)
             )
         else:
-            groups[group].add_argument(flag, help=text)
+            argument = groups[group].add_argument(flag, help=text)
+        variable = name.upper()
+        if variable in MIGRATED_VARIABLES and variable in os.environ:
+            flags = " or ".join(argument.option_strings)
+            ignored.append(f"{variable} (use {flags})")
+        else:
+            pass
     parsed, unknown = parser.parse_known_args(arguments)
     if unknown:
         # Only the names: the value can be a key.
@@ -158,7 +204,7 @@ def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
         chosen = vars(parsed)
     path = chosen.pop("config", None)
     try:
-        return Settings.model_validate((read_file(path) if path else {}) | chosen)
+        loaded = Settings.model_validate((read_file(path) if path else {}) | chosen)
     except ValidationError as error:
         # Without the values: a key put in the wrong place must not be printed.
         parser.error(
@@ -169,6 +215,19 @@ def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
         )
     except (OSError, ValueError, yaml.YAMLError) as error:
         parser.error(f"--config: {error}")
+    ignored.extend(
+        f"{variable} ({reason})"
+        for variable, reason in RETIRED_VARIABLES.items()
+        if variable in os.environ
+    )
+    if ignored:
+        print(
+            f"Warning: SGLive ignores legacy environment variables {', '.join(ignored)}",
+            file=sys.stderr,
+        )
+    else:
+        pass
+    return loaded
 
 
 def read_file(path: str) -> dict[str, object]:
