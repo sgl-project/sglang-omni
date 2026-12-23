@@ -64,13 +64,33 @@ CASES = {
 }
 
 
+def comparable_route(target: str, route: dict[str, str | int]) -> dict[str, str | int]:
+    """Compare desktop shortcuts as the keyboard backends interpret them."""
+    shortcut = route.get("key")
+    if route.get("action") != "press_key" or not isinstance(shortcut, str):
+        return route
+    aliases = {"ctrl": "control", "return": "enter", "esc": "escape"}
+    if target == "macOS":
+        aliases.update(cmd="command", meta="command", alt="option")
+    elif target == "Windows":
+        aliases.update(cmd="win", meta="win", super="win", windows="win")
+    else:
+        return route
+    parts = (part.strip().lower() for part in shortcut.split("+"))
+    return {**route, "key": "+".join(aliases.get(part, part) for part in parts)}
+
+
 def router_for(target: str) -> ModuleType:
     # Note (Sh-Gao): the prompt, tools and shortcuts are built at import time. Keep the host gateway intact.
     with (
         patch.dict(vars(gateway)),
         patch.dict(sys.modules),
         patch.dict(os.environ, DESKTOP="0" if target == "browser" else "1"),
-        patch.object(sys, "platform", "darwin" if target == "macOS" else "win32"),
+        patch.object(
+            sys,
+            "platform",
+            {"macOS": "darwin", "Windows": "win32"}.get(target, sys.platform),
+        ),
     ):
         sys.modules.pop("gateway.executor")
         sys.modules.pop("gateway.router", None)
@@ -98,7 +118,9 @@ async def main() -> int:
                 )
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 latencies_ms.append(elapsed_ms)
-                if actual == expected:
+                if comparable_route(target, actual) == comparable_route(
+                    target, expected
+                ):
                     passed += 1
                     result = "PASS"
                 else:
