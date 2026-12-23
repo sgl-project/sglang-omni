@@ -7,7 +7,6 @@ import logging
 from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from threading import get_ident
 from typing import Literal
 
 from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
@@ -28,7 +27,6 @@ from sglang_omni.models.minimax_music3.sglang_request_builder import (
     cfg_uncond_rid,
     is_cfg_uncond_rid,
 )
-from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import (
     AdminActionResult,
     OmniScheduler,
@@ -442,17 +440,10 @@ class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
             return
         else:
             pass
-        if self.scheduler_thread_id != get_ident() and (
-            self.scheduler_thread_id is not None or self.enable_overlap
-        ):
-            if self.is_entry_rank:
-                self.inbox.put(IncomingMessage(request_id=request_id, type="abort"))
-            else:
-                pass
+        if self.handle_abort_before_row_cleanup(request_id):
             return
         else:
             pass
-
         self.abort_cfg_pair(request_id, defer_running_cleanup=defer_running_cleanup)
 
     def abort_cfg_pair(

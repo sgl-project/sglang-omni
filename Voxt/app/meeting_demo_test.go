@@ -16,7 +16,7 @@ import (
 func newMeetingDemoTester(t *testing.T, host *meetingDemoHost) *ui.Tester {
 	t.Helper()
 	fixture := host.current()
-	width, height := 1000, 700
+	width, height := 1000, 700+60*strings.Count(fixture.name, "/detail-") // a meeting's page: its transcript's second line, under Linux fonts
 	if fixture.state.Kind == "remote-dialog" {
 		height = 1600
 	}
@@ -697,6 +697,7 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "reprocess", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More actions"}, {label: "Reprocess transcript", menu: true}}, want: []string{"meetingReprocess detail-1"}},
 		{name: "correct", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More actions"}, {label: "Correct with the language model", menu: true}}, want: []string{"meetingCorrect detail-1"}},
 		{name: "finder", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More actions"}, {label: "Show in Finder", menu: true}}, want: []string{"showMeetingInFinder detail-1"}},
+		{name: "dictionary", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More actions"}, {label: "Dictionary…", menu: true}}, want: []string{"openMeetingDictionary"}},
 		{name: "regenerate", fixture: "en/detail-normal", steps: steps("Regenerate summary"), want: []string{"regenerateMeetingSummary detail-1"}},
 		{name: "follow up", fixture: "en/detail-normal", prepare: func(host *meetingDemoHost) { host.pageUI.detail = &meetingDetailLocalUI{question: "What happened?"} }, steps: steps("Send question"), want: []string{`askMeetingFollowUp detail-1 "What happened?"`}},
 		{name: "language models", fixture: "en/detail-empty-no-llm", steps: steps("Open Language models"), want: []string{"openMeetingLanguageModels"}},

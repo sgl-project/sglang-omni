@@ -180,6 +180,9 @@ func (a *app) navigate(path string) {
 	if path == "/settings" || path == "/settings/" {
 		path = "/settings/" + a.lastSettings
 	}
+	if !a.prefs.Features.TasksOn && (path == tasksPath || path == tasksSettingsPath) {
+		path = "/settings/experimental"
+	}
 	if rest, ok := strings.CutPrefix(path, "/settings/"); ok && rest != "" {
 		a.lastSettings, _, _ = strings.Cut(rest, "/")
 		a.openSettings("/" + rest)

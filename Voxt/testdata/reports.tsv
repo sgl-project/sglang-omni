@@ -92,11 +92,45 @@ report	fix	symptom	level	check
 #4573	#4573	The detected-meeting card has no direct action to persistently stop detection	L	TestMeetingDetectOff
 #4926	#4926	Rewrite card says "Recognising…" while the spoken instruction is polished, and nothing when the polish fails	L	TestRewriteCardSaysThePolish
 #4930	#4930	A long translation on the answer card shows no scroll bar, so it looks cut off	L	TestAnswerCardShowsScrollThumb
+#4939	#5449	On macOS 15 a meeting cannot record system audio: the tap has no format ("Stream out of range for tap")	M	TestMacHelperIdleSystemLevels
 #4953	#4955	Settings → Permissions never says System audio recording is allowed: "Asked: check System Settings" after Allow, "Unknown" again after a restart	L	TestPermissionsMeetingSystemAudio
 #4911	#4912	Qwen3-ASR echoes of dictionary terms separated by full stops escape the echo filter	L	TestFinalEcho
 #5158	#5158	An English word or number put right into the head-start answer loses the space the answer keeps between Chinese and English	L	TestHeadMatch
 #5187	#5220	Transcribe pastes a streamed cleanup error instead of the recognized speech and logs a successful request	L	TestCleanupErrorEnvelope
+#5224	#5247	A pause in a long Qwen3-ASR dictation writes the speech context, or invented words, into the text	L	TestSpeechFreeParts
 #5239	#5240	A delayed editor read can paste the previous clipboard after a caret-only change or no readable field	L	testLatePasteboardRead
+#5226	#5231	Voxt discards recognized speech when the cleanup model reaches its token limit before returning visible text	L	TestCleanupProtocolFallback
+#5275	#5449	On macOS 15 a meeting cannot record system audio although System Settings allows Voxt to	M	TestMacHelperIdleSystemLevels
+#5289	#5289	Clearing spoken text blocks switching tasks or leaves an empty draft	L	TestTaskClearedSpeechSwitch
+#5289	#5289	Switching tabs leaves the microphone on the previous task	L	TestTaskTabsKeepDraft
+#5289	#5289	Late speech for a new task overwrites a follow-up	L	TestTaskLateNewSpeech
+#5289	#5289	Speech for a deleted task disappears silently	L	TestTaskSpeechAfterRemoval
+#5289	#5289	The task card cannot be resized from the edges	L	TestTaskPanelKeepsBothSizes
+#5289	#5289	Hover or an older result reopens a different task	L	TestTaskPanelPrioritizesUnreadResult
+#5289	#5289	A long answer cannot be scrolled within the task card	L	TestTaskPanelScroll
+#5289	#5289	An answer hides the follow-up editor or leaves Copy detached from the reply	L	TestTaskPanelInlineFollowUp
+#5289	#5289	Details shows raw commands or opens with no steps	L	TestTaskProgress
+#5289	#5289	A denied write still looks active and repeated failures look like separate writes	L	TestTaskDeniedWrite
+#5289	#5289	Stop and resume add generated instructions to the conversation	L	TestTasksPageStops
+#5289	#5289	After the default folder changes, a follow-up hides the folder the task still uses	L	TestTaskPanelFolderAfterDirectorySwitch
+#5289	#5289	Recording a new task leaves an oversized gap between the session row and Send	L	TestTaskPanelCompactDraft
 #5302	#5303	The pre-upgrade backup omits a committed write while another connection keeps the WAL open	L	TestBackupBeforeMigrating
 #5363	#5363	Returning to a saved translation after deleting its neighbour hides the session controls when the translation card preference is off	L	TestDeleteSessionReturnsToSavedTranslation
 #5363	#5363	Consecutive temporary translations displace the original session card when switching away and returning	L	TestCardlessTranslateCardDoesNotPark
+#5289	#5289	Expanding Details below a long reply leaves the steps out of sight	L	TestTaskPanelRevealsDetails
+#5289	#5289	Open in Voxt repeats a finished conversation instead of locating its row	L	TestTaskPanelOpensList
+#5289	#5289	Search reports no match for the pinned follow-up	L	TestTaskSearchKeepsMatches
+#5289	#5289	An active search hides a newly completed task	L	TestTaskResultDuringSearch
+#5289	#5289	Searching expands a second copy of the task conversation	L	TestTaskSearchOpensPanel
+#5289	#5289	Sending from an open task card hides Stop	L	TestTaskPanelManualSend
+#5289	#5289	An earlier follow-up moves to the reply side after resume	L	TestTaskPanelPreviousUserMessage
+#5289	#5289	Approval overlaps Send and shows an unresolved parent folder	L	TestTaskApprovalSeparateFromSend
+#5289	#5289	Sending a new draft reopened from the capsule hides Stop	L	TestNewDraftReopenedByCapsule
+#5289	#5289	Closing a panel or choosing Show less leaves a follow-up expanded	L	TestTaskListDraft
+#5289	#5289	A filtered list loses results started from the panel	L	TestTaskListPanelResult
+#5289	#5289	Direct sends duplicate the conversation on the Tasks page	L	TestTaskListDirectSend
+#5289	#5289	Sending a voice follow-up after refusing an automatically opened approval hides Stop	L	TestTaskCardVoiceAfterRefusal
+#4695	#4696	A streaming recording without speech past the silence hold inserts the dictionary's speech context	L	TestNoSpeechNotSent
+#5474	#5476	Ending a meeting while its pause is still stopping the tracks fails with "meeting: not found" and leaves it paused	L	TestPauseAndFinishEndTheMergedStreamOnce
+#5473	#5478	Diff misses a link pointed at another target of the same length within one clock tick	L	TestDiff
+#5339	#5340	A meeting summary cut short at the model's output limit shows as raw JSON titled "Transcript Summary"	L	TestParseSummaryCutShort

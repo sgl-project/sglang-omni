@@ -210,18 +210,24 @@ select = [
     "B006",     # Mutable argument defaults
     "B009",     # Constant-name getattr without a default
     "B010",     # Constant-name setattr
+    "E402",     # Module-level imports at top of file
     "E722",     # No bare except
     "F403",     # No wildcard imports
+    "F841",     # Unused local variable
     "N801",     # Class names
     "N815",     # Class-scope variable names
     "N816",     # Module-scope variable names
     "PGH004",   # No blanket noqa
     "RUF008",   # Mutable dataclass defaults
+    "RUF013",   # PEP 484 prohibits implicit Optional (use T | None)
     "SIM115",   # Context managers for files (not sockets/CUDA streams)
+    "UP006",    # Use PEP 585 built-in generic types (list[int], dict[str, int])
+    "UP007",    # Use PEP 604 union syntax (X | Y, X | None)
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"!sglang_omni/**" = ["ANN401"]
+"!sglang_omni/**" = ["ANN401", "E402", "F841", "RUF013", "UP006", "UP007"]
+"sglang_omni/vendor/**" = ["E402", "F841", "RUF013", "UP006", "UP007"]
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -236,11 +242,13 @@ version = {attr = "sglang_omni.__version__"}
 
 # Non-Python data files that must ship with the wheel.
 [tool.setuptools.package-data]
+"sglang_omni.models.amphionlive" = ["assets/*.json"]
 "sglang_omni.models.auk" = ["LICENSE"]
 "sglang_omni.models.ellsa2" = ["normalization.json"]
 "sglang_omni.models.fishaudio_s2_pro" = ["fish_speech/configs/*.yaml"]
 "sglang_omni.models.higgs_tts" = ["configs/*.json"]
 "sglang_omni.models.llada2_uni.components" = ["moe_tuning/configs/*/*.json"]
+"sglang_omni.models.ming_omni" = ["voices/LICENSE", "voices/*.json", "voices/*.wav"]
 "sglang_omni.models.minicpm_o.components.token2wav" = ["THIRD_PARTY_NOTICES.md", "licenses/*.txt"]
 "sglang_omni.models.qwen3_tts.cutedsl" = ["LICENSE"]
 "sglang_omni.models.zonos2" = ["moe_configs/*/*.json"]

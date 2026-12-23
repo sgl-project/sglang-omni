@@ -18,6 +18,7 @@ class EventKind(Enum):
     ACTION = "  you: {}"
     RESULT = "  you: done {}"
     INTERRUPTION = "  (interrupted: {})"
+    DIALOGUE = "  conversation: {}"
 
 
 @dataclass(kw_only=True)
@@ -160,6 +161,8 @@ class SessionMemory:
             or newest.kind is EventKind.DICTATION
         ):
             # Note (Yanchuan Tang): the typed text of a dictation repeats the dictation, and an event whose request was given up has nothing to join.
+            pass
+        elif event.kind is EventKind.DIALOGUE:
             pass
         elif event.kind is EventKind.ACTION:
             newest.actions += 1

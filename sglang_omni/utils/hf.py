@@ -10,7 +10,17 @@ from functools import lru_cache
 from pathlib import Path
 
 import torch.nn as nn
-from huggingface_hub import hf_hub_download
+from huggingface_hub import (
+    get_safetensors_metadata,
+    hf_hub_download,
+    try_to_load_from_cache,
+)
+from huggingface_hub.errors import (
+    HfHubHTTPError,
+    NotASafetensorsRepoError,
+    SafetensorsParsingError,
+)
+from safetensors import safe_open
 from transformers import AutoConfig, PretrainedConfig
 from transformers.initialization import no_init_weights
 from transformers.utils.hub import cached_file
@@ -26,6 +36,8 @@ _CONFIG_MODEL_TYPE_TO_ARCH = {
     "dots_tts": "DotsTTSForConditionalGeneration",
     "qwen3_tts": "Qwen3TTSForConditionalGeneration",
     "voxtral_tts": "VoxtralTTSForConditionalGeneration",
+    "voxcpm": "voxcpm",
+    "voxcpm2": "voxcpm2",
     "zonos2": "Zonos2ForCausalLM",
     "personaplex": "PersonaPlexForCausalLM",
 }
@@ -46,9 +58,16 @@ _MIBURI_LAYOUT_MARKER = (
 _MING3_DENSE_TTS_ARCHITECTURE = "Ming3DenseTTSForConditionalGeneration"
 _MING_OMNI_TTS_ARCHITECTURE = "BailingMMNativeForConditionalGeneration"
 ZONOS3_ARCHITECTURE = "Zonos3ForCausalLM"
-ZONOS3_LAYOUT_MARKER = "lm/zonos3_mini/params.json"
 MAGENTA_RT3_ARCHITECTURE = "MagentaRT3"
 MAGENTA_RT3_LAYOUT_MARKER = "resources/musiccoca/spm.model"
+# The language model directory of each released Zonos3 layout.
+ZONOS3_LAYOUT_MARKERS = ("lm/zonos3_mini/params.json", "lm/zonos3/params.json")
+IRODORI_TTS_V5_ARCHITECTURE = "IrodoriTTSV5"
+IRODORI_MODEL_FILE = "model.safetensors"
+IRODORI_CONFIG_METADATA_KEY = "config_json"
+IRODORI_TEXT_ENCODER_METADATA_KEY = "text_encoder_config_json"
+# note (XXXXRT666): v4.1 and older headers have no prefix encoder; this port serves v5 only, as the original code does
+IRODORI_V5_CONFIG_KEYS = ("prefix_dim", "prefix_layers", "prefix_patch_size")
 
 
 def architecture_from_hf_config(hf_config: PretrainedConfig) -> str | None:
@@ -334,19 +353,22 @@ def try_resolve_arch_from_zonos3_layout(
     model_path: str, revision: str | None = None
 ) -> str | None:
     """Resolve Zonos3 from its released layout; its params.json names no architecture."""
-    if os.path.isfile(os.path.join(model_path, ZONOS3_LAYOUT_MARKER)):
+    if any(
+        os.path.isfile(os.path.join(model_path, marker))
+        for marker in ZONOS3_LAYOUT_MARKERS
+    ):
         return ZONOS3_ARCHITECTURE
     elif os.path.isdir(model_path):
         return None
     else:
         pass
-    try:
-        hf_hub_download(
-            repo_id=model_path, filename=ZONOS3_LAYOUT_MARKER, revision=revision
-        )
-    except (OSError, ValueError):
-        return None
-    return ZONOS3_ARCHITECTURE
+    for marker in ZONOS3_LAYOUT_MARKERS:
+        try:
+            hf_hub_download(repo_id=model_path, filename=marker, revision=revision)
+        except (OSError, ValueError):
+            continue
+        return ZONOS3_ARCHITECTURE
+    return None
 
 
 def try_resolve_arch_from_miburi_layout(
@@ -389,6 +411,59 @@ def try_resolve_arch_from_magenta_rt3_layout(
     except (OSError, ValueError):
         return None
     return MAGENTA_RT3_ARCHITECTURE
+
+
+def is_irodori_v5_header(metadata: Mapping[str, str]) -> bool:
+    raw_config = metadata.get(IRODORI_CONFIG_METADATA_KEY)
+    if raw_config is None or IRODORI_TEXT_ENCODER_METADATA_KEY not in metadata:
+        return False
+    else:
+        config = json.loads(raw_config)
+    return isinstance(config, dict) and all(
+        name in config for name in IRODORI_V5_CONFIG_KEYS
+    )
+
+
+def try_resolve_arch_from_irodori_layout(
+    model_path: str, revision: str | None = None
+) -> str | None:
+    """Resolve Irodori-TTS v5 from its safetensors header; its releases carry no config.json.
+
+    The header comes from a local directory, the Hugging Face cache, or a ranged read of the hub file, never a full download.
+    """
+    if os.path.isdir(model_path):
+        model_file: str | None = os.path.join(model_path, IRODORI_MODEL_FILE)
+    else:
+        try:
+            cached = try_to_load_from_cache(
+                model_path, IRODORI_MODEL_FILE, revision=revision
+            )
+        except ValueError:
+            # note (XXXXRT666): a missing local path is not a valid repository id either
+            return None
+        model_file = cached if isinstance(cached, str) else None
+    if model_file is not None and os.path.isfile(model_file):
+        with safe_open(model_file, framework="pt", device="cpu") as handle:
+            metadata = handle.metadata() or {}
+    elif os.path.isdir(model_path):
+        return None
+    else:
+        try:
+            repository = get_safetensors_metadata(model_path, revision=revision)
+        except (
+            HfHubHTTPError,
+            NotASafetensorsRepoError,
+            SafetensorsParsingError,
+            OSError,
+            ValueError,
+        ):
+            return None
+        file_metadata = repository.files_metadata.get(IRODORI_MODEL_FILE)
+        if file_metadata is None:
+            return None
+        else:
+            metadata = file_metadata.metadata
+    return IRODORI_TTS_V5_ARCHITECTURE if is_irodori_v5_header(metadata) else None
 
 
 def auk_architecture_from_config(path: str) -> str | None:
