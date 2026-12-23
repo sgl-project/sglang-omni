@@ -2605,25 +2605,52 @@ def test_the_note_about_a_changed_window_leaves_out_the_old_place(
     assert line not in texts[1]
 
 
-@pytest.mark.parametrize("typed", [True, False])
+@pytest.mark.parametrize("macos", [True, False])
+@pytest.mark.parametrize(
+    "lines,typed",
+    [
+        ("type milk\nkey Control+s", True),
+        ("type milk\nkey Tab\nkey Control+s", True),
+        ("key Enter\nkey Control+s", False),
+    ],
+)
 def test_the_note_about_a_changed_window_says_what_was_typed_before_it(
-    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, typed: bool
+    monkeypatch: pytest.MonkeyPatch,
+    desktop: Desktop,
+    lines: str,
+    typed: bool,
+    macos: bool,
 ) -> None:
     class Editor(ButtonDesktop):
         def foreground(self) -> LargeDisplay:
             return LargeDisplay(display_id=self.window)
 
+        async def elements(self, target=None) -> list[dict]:
+            return []
+
+        async def focused_label(self) -> str:
+            return "Text"
+
         async def act(self, target, action, control=None, **kwargs) -> None:
-            await super().act(target, action, control, **kwargs)
-            self.window += 1  # another application comes to the front
+            # Another application comes to the front after the line before the last.
+            if action["action"] != "type" or lines.count("\n") == 1:
+                self.window += 1
 
     page, texts = Editor(), []
 
+    async def capture(self) -> bytes:
+        return await page.screenshot()
+
+    async def execute(self, action: dict) -> None:
+        await page.act(None, action)
+
     async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
         texts.append(text)
-        first = "type milk" if typed else "click #1"
-        yield f"{first}\nkey Command+s\n" if len(texts) == 1 else "done looked again"
+        yield f"{lines}\n" if len(texts) == 1 else "done looked again"
 
+    patch_all(monkeypatch, "executor", "MACOS", macos)
+    monkeypatch.setattr(Executor, "screenshot", capture)
+    monkeypatch.setattr(Executor, "execute", execute)
     monkeypatch.setattr(browser, "SETTLE_S", 0)
     monkeypatch.setattr(Executor, "deltas", deltas)
     runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
@@ -2631,6 +2658,7 @@ def test_the_note_about_a_changed_window_says_what_was_typed_before_it(
     asyncio.run(runner.run("write milk and save"))
     assert "the active window changed before key" in texts[1]
     assert ("'milk' was typed before that" in texts[1]) == typed
+    assert ("was typed before that" in texts[1]) == typed
 
 
 @pytest.mark.parametrize("line", ["type hello", "enter"])
@@ -3810,6 +3838,51 @@ def test_small_change_is_noted_when_the_switch_renames_itself(
     assert "button On" in prompts[1]
     assert ("SMALL CHANGE" in prompts[1]) is noted
     assert "NO EFFECT" not in prompts[1]
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_count_in_the_name_of_another_control_is_not_stuck(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, listed: bool
+) -> None:
+    class Stepper(ButtonDesktop):
+        count = 0
+
+        async def elements(self, target) -> list[dict]:
+            value = self.count if listed else ""
+            return [
+                {"role": "button", "name": "+", "rect": (1240, 708, 1320, 732)},
+                {"role": "text", "name": f"Quantity {value}", "rect": (0, 0, 90, 30)},
+            ]
+
+        async def screenshot(self, *, target=None) -> bytes:
+            buffer = io.BytesIO()
+            image = Image.new("RGB", target.image_size, "white")
+            ImageDraw.Draw(image).text(
+                (20, 20), str(self.count), "black", ImageFont.load_default(24)
+            )
+            image.save(buffer, "PNG")
+            return buffer.getvalue()
+
+        async def act(self, target, action, control=None, **kwargs) -> None:
+            self.count += 1
+
+    page, texts, events = Stepper(), [], []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        texts.append(text)
+        yield "click #1\n" if page.count < 14 else "done It is 14."
+
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock())
+    runner.may_act.set()
+    asyncio.run(runner.run("set the quantity to 14"))
+    assert "SMALL CHANGE" in texts[1]
+    assert page.count == (14 if listed else executor.SMALL_CHANGE_REPEATS)
+    assert (events[-1].get("status") == "stuck") is not listed
 
 
 @pytest.mark.parametrize("total", [3, 7])

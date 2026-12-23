@@ -174,6 +174,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         self.expected_clicks = ()
         history: list[str] = []
         screen_action_history_indices: list[int] = []
+        # Actions after which the control list changed.
+        relisted: set[int | None] = set()
         communication_history_count = 0
         previous_shot = None
         review = None
@@ -272,13 +274,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else:
                         pass
                     # A small change stays comparable: told nothing after a switch renamed itself, the model clicked it back.
-                    if controls != self.table and not (
-                        previous_shot is not None
-                        and fence == last_fence
-                        and shot != previous_shot.data
-                        and small_change(ScreenSample(shot), previous_shot)
-                    ):
-                        previous_shot = None
+                    if controls != self.table:
+                        if (
+                            previous_shot is not None
+                            and fence == last_fence
+                            and shot != previous_shot.data
+                            and small_change(ScreenSample(shot), previous_shot)
+                        ):
+                            relisted.add(last_screen_history_index)
+                        else:
+                            previous_shot = None
                     else:
                         pass
                     self.table = controls
@@ -435,6 +440,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         "   SMALL CHANGE:" in line or "   NO EFFECT:" in line
                         for line in repeats
                     )
+                    # A count can show in another control's name, so such a click may still be working.
+                    and relisted.isdisjoint(
+                        screen_action_history_indices[-SMALL_CHANGE_REPEATS:]
+                    )
                 )
                 if only_small or (
                     len(recent_screen_actions) == 3
@@ -514,7 +523,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                 )
                 calls, results = [], []
-                typed = ""
+                typed_text = ""
                 batch: list[tuple[int, int]] = []
                 communication_results = 0
                 last_screen_result = ""
@@ -739,8 +748,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if DESKTOP and self.page.foreground() != fence:
                             # Small text is hard to read in the screenshot, and without this the model typed it again.
                             retype = (
-                                f". {typed!r} was typed before that; if it is there, do not type it again"
-                                if typed
+                                f". {typed_text!r} was typed before that; if it is there, do not type it again"
+                                if typed_text
                                 else ""
                             )
                             history.append(
@@ -1077,8 +1086,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         started = time.perf_counter()
-                        if action["action"] == "type" and status == "succeeded":
-                            typed = action["text"]
+                        if (
+                            action["action"] in ("type", "append")
+                            and status == "succeeded"
+                        ):
+                            typed_text = action["text"]
                         # A failed call ends the step too: the calls after it were planned on its success.
                         if action["action"] in ENDS_STEP or any(
                             word in history[-1] for word in ("FAILED", "UNSURE")
