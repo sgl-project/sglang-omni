@@ -1257,6 +1257,14 @@ defaults in <a class="reference internal" href="../cookbook/qwen3_tts.html"><spa
 </div>
 <p>AuK uses 32 sampling steps by default; AuK-Flash uses its fixed four-step recipe. See the <a class="reference internal" href="../cookbook/auk.html"><span class="std std-doc">AuK cookbook</span></a> for voice cloning and speech editing through <code class="docutils literal notranslate"><span class="pre">/generate</span></code>.</p>
 <p><strong>Expected result:</strong> Play <code class="docutils literal notranslate"><span class="pre">out.wav</span></code> to hear a 24 kHz recording of the input text.</p>
+<p><strong>Serial offload</strong></p>
+<p><code class="docutils literal notranslate"><span class="pre">--stage-offload-components</span> <span class="pre">conditioning,dit,vae</span></code> keeps one AuK component on the card at a time. It needs <code class="docutils literal notranslate"><span class="pre">torch_memory_saver</span></code> built for XPU, as described for MiniMax Music 3 below:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">ZE_AFFINITY_MASK</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>tencent/AuK<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--stage-offload-components<span class="w"> </span>conditioning,dit,vae<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--conditioning.factory.serial_offload_cache_dir<span class="w"> </span>/path/on/local/disk
+</pre></div>
+</div>
+<p>On an Arc Pro B60, peak device memory falls from about 21 GiB to 16 GiB, and the DiT and VAE phases use under 5 GiB. Each request spends about 2.2 s bringing components back (1.4 s for the 13.9 GiB text encoder), so a 3-second clip takes about 3.4 s instead of 1.1 s. The audio is byte-identical to the resident server. The DiT step graph stays off under offload on XPU, for the same driver reason as MiniMax Music 3’s AR graph.</p>
 </section>
 <section id="fun-cosyvoice3-text-to-speech-single-xpu">
 <h3>Fun-CosyVoice3 (text-to-speech, single XPU)<a class="headerlink" href="#fun-cosyvoice3-text-to-speech-single-xpu" title="Link to this heading">#</a></h3>
@@ -2011,6 +2019,23 @@ audio input, and voice cloning.</p>
 </pre></div>
 </div>
 <p><strong>Expected result:</strong> Play <code class="docutils literal notranslate"><span class="pre">rock_1.wav</span></code> to hear the generated music.</p>
+<p><strong>One XPU with serial offload</strong></p>
+<p>The AR backbone (17.2 GiB) and DIT/DAV (9.4 GiB) do not fit on one 24 GB card together. <code class="docutils literal notranslate"><span class="pre">--stage-offload-components</span> <span class="pre">ar,dit</span></code> keeps one of them on the card and swaps the other through host memory. It needs <code class="docutils literal notranslate"><span class="pre">torch_memory_saver</span></code> built for XPU; the Docker image ships it, and an existing environment builds it with <code class="docutils literal notranslate"><span class="pre">icpx</span></code> on <code class="docutils literal notranslate"><span class="pre">PATH</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">TMS_PLATFORM</span><span class="o">=</span>xpu<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-build-isolation<span class="w"> </span>--no-deps<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>git+https://github.com/fzyzcjy/torch_memory_saver.git@v0.0.10
+<span class="nv">ZE_AFFINITY_MASK</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>MiniMaxAI/MiniMax-Music3<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--stage-offload-components<span class="w"> </span>ar,dit<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--minimax_music3_ar.engine.kv_cache_bytes<span class="w"> </span><span class="m">1073741824</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--minimax_music3_ar.factory.serial_offload_cache_dir<span class="w"> </span>/path/on/local/disk
+</pre></div>
+</div>
+<ul class="simple">
+<li><p>Keep the KV budget at 1 GiB. A 750-frame request needs about 200 MB, and a 4 GiB budget leaves no device memory for the driver once AR is back, so requests fail with <code class="docutils literal notranslate"><span class="pre">UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY</span></code>.</p></li>
+<li><p>The first launch writes a 27 GB runtime weight cache to the cache directory; later launches reuse it.</p></li>
+<li><p>AR decodes eagerly under offload on XPU: the Level Zero driver faults replaying a graph whose weights were swapped out and back.</p></li>
+<li><p>Each request brings DIT/DAV back in about 1.5 s and AR in about 2.7 s on an Arc Pro B60.</p></li>
+<li><p>With deterministic inference on (the default), DIT/DAV shares the AR’s process and SGLang’s batch-invariant matmuls, which run about 7x slower on XPU. A 100-frame request takes about 128 s on one card against about 90 s on two. With <code class="docutils literal notranslate"><span class="pre">--minimax_music3_ar.engine.enable_deterministic_inference</span> <span class="pre">false</span></code> it takes about 20 s on one card against about 17 s on two, at the cost of batch invariance.</p></li>
+</ul>
 </section>
 <section id="yue2-text-to-music-single-xpu">
 <h3>YuE2 (text-to-music, single XPU)<a class="headerlink" href="#yue2-text-to-music-single-xpu" title="Link to this heading">#</a></h3>
