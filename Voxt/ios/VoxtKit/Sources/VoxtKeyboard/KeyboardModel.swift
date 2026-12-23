@@ -220,6 +220,7 @@ public final class KeyboardModel: ObservableObject {
     /// immediately reflect `insertText(_:)` (some web/custom hosts update asynchronously).
     var insertionVerifyDelay: Duration = .milliseconds(120)
     private var verifyInsertionTask: Task<Void, Never>?
+    private var warmQuietTask: Task<Void, Never>?
     /// Between appear and disappear: a notification that comes later
     /// types nothing.
     private var onScreen = false
@@ -310,6 +311,7 @@ public final class KeyboardModel: ObservableObject {
         polling?.cancel()
         disappearTimeout?.cancel()
         verifyInsertionTask?.cancel()
+        warmQuietTask?.cancel()
     }
 
     /// The keyboard is on screen: follows the app's state, re-attaches to any
@@ -398,6 +400,8 @@ public final class KeyboardModel: ObservableObject {
         polling = nil
         verifyInsertionTask?.cancel()
         verifyInsertionTask = nil
+        warmQuietTask?.cancel()
+        warmQuietTask = nil
         insertion = nil
         if waking != nil { endWaking("leave") }  // the keyboard left before the app recorded: the press is given up
         if stage == .choosing {
@@ -471,9 +475,22 @@ public final class KeyboardModel: ObservableObject {
             waking = (deadline, false, warm ? now.addingTimeInterval(Self.warmQuiet) : now)
             show(warm ? .ready : .waking)
             if warm {  // no notification may come at the window's end: look again then
-                Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(Self.warmQuiet))
-                    self?.follow()
+                warmQuietTask?.cancel()
+                let delay = Self.warmQuiet
+                warmQuietTask = Task { [weak self] in
+                    var remaining = delay
+                    for _ in 0..<2 {
+                        try? await Task.sleep(for: .seconds(remaining))
+                        guard !Task.isCancelled, let next = self?.remainingWarmQuiet() else { return }
+                        if next <= 0 {
+                            self?.follow()
+                            return
+                        }
+                        remaining = min(next, delay)
+                    }
+                    if !Task.isCancelled {
+                        self?.follow()
+                    }
                 }
             }
         }
@@ -641,10 +658,16 @@ public final class KeyboardModel: ObservableObject {
         openApp(DictationChannel.startURL)
     }
 
+    private func remainingWarmQuiet() -> TimeInterval? {
+        waking?.quietUntil.timeIntervalSince(clock())
+    }
+
     /// Gives up the press an idle or late app has not recorded yet; reason says who gave it up.
     private func endWaking(_ reason: String) {
         eventStream?.append("wake_end", id: started, ["request": working ?? NSNull(), "reason": reason])
         waking = nil
+        warmQuietTask?.cancel()
+        warmQuietTask = nil
         recordingDocumentID = nil
         send(.cancel, feature: choice)
         show(.ready)

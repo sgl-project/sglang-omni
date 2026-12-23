@@ -23,6 +23,8 @@ type meetingsLocalUI struct {
 	setOpen bool
 	delID   string
 	detail  *meetingDetailLocalUI
+	// next is the Context for the next meeting field.
+	next speechContextState
 }
 
 func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActions, local *meetingsLocalUI, pageWidth float32) {
@@ -86,7 +88,12 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 				} else {
 					column = column.Grow(1)
 				}
-				column.Children(func() { meetingsList(c, state, actions, local, query, current, currentAt) })
+				column.Children(func() {
+					if !state.Active { // the meeting that records has taken it
+						meetingNextContext(c, state.NextContext, actions, &local.next)
+					}
+					meetingsList(c, state, actions, local, query, current, currentAt)
+				})
 			}
 			if state.Detail != nil {
 				if split {
@@ -95,6 +102,16 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 				meetingDetailSection(c, *state.Detail, actions, local)
 			}
 		})
+	})
+}
+
+// meetingNextContext is the context the next meeting starts with.
+func meetingNextContext(c *ui.Context, saved string, actions meetingsActions, field *speechContextState) {
+	t := c.Theme()
+	title := i18n.T("Context for the next meeting")
+	ui.Column(c).Padding(0, px(t, sp6), px(t, sp3)).Gap(px(t, sp1)).Shrink(0).Children(func() {
+		ui.Text(c, title).FontSize(px(t, fsCaption)).FontWeight(600).TextColor(tok(t).Text3)
+		actions.autosaveNextMeetingContext(meetingContextField(c, "mt-next-context", title, saved, field))
 	})
 }
 

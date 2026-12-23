@@ -12,6 +12,7 @@ import AppKit
 import ApplicationServices as AX
 import objc
 from ApplicationServices import AXUIElementRef
+from gateway.executor import Unanswered
 from playwright.async_api import Error as PlaywrightError
 
 ROLES = {
@@ -28,6 +29,23 @@ ROLES = {
     "AXTabGroup": "tabs",
     "AXRow": "row",
 }
+UNNAMED = {
+    "AXTextArea": "Text area",
+    "AXTextField": "Text field",
+    "AXComboBox": "Dropdown",
+    "AXPopUpButton": "Dropdown",
+}
+# What is around every control of a page.
+PAGE_ROLES = ("AXWebArea", "AXScrollArea", "AXWindow")
+# A press on anything inside one of these presses it.
+PRESSED_ROLES = (
+    "AXButton",
+    "AXLink",
+    "AXMenuItem",
+    "AXMenuBarItem",
+    "AXMenuButton",
+    "AXPopUpButton",
+)
 MAX_CONTROLS = 60
 CONTAINERS = {
     "AXWebArea",
@@ -77,7 +95,22 @@ def label(element: AXUIElementRef) -> str:
         "AXCloseButton": "Close window",
         "AXFullScreenButton": "Full screen",
         "AXMinimizeButton": "Minimize window",
-    }.get(subrole, "Text area" if attribute(element, "AXRole") == "AXTextArea" else "")
+    }.get(subrole) or UNNAMED.get(attribute(element, "AXRole"), "")
+
+
+def pressed_labels(element: AXUIElementRef) -> list[str]:
+    """The labels of an element and of the control around it. A page can answer a hit test with the text or the icon in a
+    button, which has no label of its own."""
+    labels = [label(element)]
+    for _ in range(MAX_DEPTH):
+        role = attribute(element, "AXRole")
+        if role in PRESSED_ROLES:
+            labels.append(label(element))
+            break
+        element = attribute(element, "AXParent")
+        if element is None or role in PAGE_ROLES:
+            break
+    return [text for text in labels if text]
 
 
 def bounds(element: AXUIElementRef) -> Rectangle | None:
@@ -92,10 +125,30 @@ def bounds(element: AXUIElementRef) -> Rectangle | None:
     return point.x, point.y, point.x + extent.width, point.y + extent.height
 
 
+def ask_for_page(pid: int) -> None:
+    """Chromium lists a page, and its focused field, only for a client that sets this. It answers -25208 and does it anyway."""
+    AX.AXUIElementSetAttributeValue(
+        AX.AXUIElementCreateApplication(pid), "AXEnhancedUserInterface", True
+    )
+
+
+def has_page(pid: int) -> bool:
+    queue = deque([attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")])
+    for _ in range(MAX_VISITS):
+        if not queue:
+            break
+        element = queue.popleft()
+        children = attribute(element, "AXChildren") if element is not None else None
+        if children and attribute(element, "AXRole") == "AXWebArea":
+            return True
+        queue.extend(children or ())
+    return False
+
+
 def controls(pid: int, display: Rectangle) -> list[Control]:
     with objc.autorelease_pool():
         app = AX.AXUIElementCreateApplication(pid)
-        # Note (Jiaxin Deng): Chromium builds the tree of a web page only for a client that asks for it; without this the
+        # Note (Jiaxin Deng): Electron builds the tree of a web page only for a client that asks for it; without this the
         # list held the toolbar, extensions and tabs, and a click on a page option had to guess its position.
         AX.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
         window = attribute(app, "AXFocusedWindow")
@@ -161,7 +214,21 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                         rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                     )
                 )
-        return found + outside[: MAX_CONTROLS - len(found)]
+        outside = outside[: MAX_CONTROLS - len(found)]
+        # The prompt shows only #N, role and name; controls that share a name keep the screen's top-to-bottom order.
+        # The page and the browser are ordered apart, so a page's Back stays before the toolbar's.
+        for group in (found, outside):
+            slots: dict[str, list[int]] = {}
+            for index, control in enumerate(group):
+                slots.setdefault(control["name"], []).append(index)
+            for indices in slots.values():
+                ordered = sorted(
+                    (group[i] for i in indices),
+                    key=lambda c: (c["rect"][1], c["rect"][0]),
+                )
+                for i, control in zip(indices, ordered):
+                    group[i] = control
+        return found + outside
 
 
 def hit(x: float, y: float) -> AXUIElementRef | None:
@@ -169,6 +236,19 @@ def hit(x: float, y: float) -> AXUIElementRef | None:
         AX.AXUIElementCreateSystemWide(), x, y, None
     )
     return element if error == AX.kAXErrorSuccess else None
+
+
+def in_place(control: Control, x: float, y: float) -> bool:
+    """Whether a listed control is still the one at a point; if it is gone, the next row may have taken its place."""
+    rect = bounds(control["element"])
+    if rect is None:
+        return False
+    left, top, right, bottom = rect
+    return (
+        left <= x < right
+        and top <= y < bottom
+        and label(control["element"]) == control["name"]
+    )
 
 
 def contains(ancestor: AXUIElementRef, element: AXUIElementRef) -> bool:
@@ -230,7 +310,11 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         or (not error and "AXPress" not in (actions or ()))
     ):
         return False
-    if error or AX.AXUIElementPerformAction(element, "AXPress") != AX.kAXErrorSuccess:
+    if not error:
+        error = AX.AXUIElementPerformAction(element, "AXPress")
+        if error == AX.kAXErrorCannotComplete:
+            raise Unanswered("The app did not answer AXPress; look again before acting")
+    if error:
         raise PlaywrightError("Could not verify AXPress; look again before acting")
     return True
 
@@ -255,6 +339,8 @@ def insert(element: AXUIElementRef, text: str) -> bool:
         return True
     if error in (AX.kAXErrorAttributeUnsupported, AX.kAXErrorNotImplemented):
         return False
+    if error == AX.kAXErrorCannotComplete:
+        raise Unanswered("The app did not answer the text insertion; not repeating it")
     raise PlaywrightError(f"Text insertion failed ({error}); not repeating it")
 
 
@@ -264,6 +350,26 @@ def selection(element: AXUIElementRef) -> tuple[int, int] | None:
         return None
     valid, span = AX.AXValueGetValue(value, AX.kAXValueCFRangeType, None)
     return (span[0], span[1]) if valid else None
+
+
+async def wait_for_insert(
+    element: AXUIElementRef, before: tuple[int | None, tuple[int, int] | None]
+) -> None:
+    """An app can answer that it inserted the text and drop it."""
+    if before == (None, None):
+        return
+    for _ in range(40):
+        if text_state(element) != before:
+            return
+        await asyncio.sleep(0.025)
+    # A slow app may still enter it.
+    raise Unanswered("The app accepted the text but did not enter it within 1 s")
+
+
+def text_state(
+    element: AXUIElementRef,
+) -> tuple[int | None, tuple[int, int] | None]:
+    return attribute(element, "AXNumberOfCharacters"), selection(element)
 
 
 class Paste:

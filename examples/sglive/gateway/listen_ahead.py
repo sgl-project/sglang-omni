@@ -23,6 +23,8 @@ from gateway.executor import (
     ScreenSample,
     executor_headers,
     looks_same,
+    released_on_cancel,
+    with_reasoning,
 )
 from playwright.async_api import Error as PlaywrightError
 
@@ -139,7 +141,7 @@ class ListenAhead:
         from gateway import server
 
         gateway = self.gateway
-        if server.STOP_WORDS.search(text):
+        if server.is_stop(text):
             self.reset()
             # Note (Jiaxin Deng): "等等" opens corrections too ("等等，改搜 vLLM"), so a partial only holds the task;
             # the final transcript decides between stop and correction, as without listen ahead.
@@ -150,6 +152,7 @@ class ListenAhead:
             gateway.dictating
             or server.DICTATION_ON.match(text)
             or (gateway.pending_confirm and not gateway.pending_confirm.done())
+            or (gateway.pending_question and not gateway.pending_question.done())
             or len(norm(text)) < MIN_PARTIAL_CHARS
             or (self.job and not self.job.done())
             or (self.drafts and norm(self.drafts[-1].text) == norm(text))
@@ -180,12 +183,8 @@ class ListenAhead:
 
     async def plan(self, draft: Draft) -> None:
         """The executor's first step for the words so far, with the same prompt as the real request; nothing runs."""
-        from gateway import server
-
         gateway = self.gateway
-        planner = Executor(
-            server.EXECUTOR_URL, server.VISION_MODEL, gateway.tabs, no_events, never
-        )
+        planner = gateway.make_executor(True, no_events, never)
         started = time.perf_counter()
         try:
             draft.shot = await planner.screenshot()
@@ -194,6 +193,8 @@ class ListenAhead:
                 planner.ask_model(gateway.http, prompt, [], "", draft.shot)
             ) as stream:
                 async for action, call in stream:
+                    if action["action"] in ("progress", "question"):
+                        break
                     draft.action = action
                     draft.line = (
                         " ".join(str(value) for value in action.values())
@@ -237,15 +238,7 @@ class ListenAhead:
             return None
         ok, why = await self.verify(draft, text)
         if ok:
-            from gateway import server
-
-            checker = Executor(
-                server.EXECUTOR_URL,
-                server.VISION_MODEL,
-                self.gateway.tabs,
-                no_events,
-                never,
-            )
+            checker = self.gateway.make_executor(True, no_events, never)
             why = await self.recheck(checker, draft)
             ok = not why
         await self.gateway.broadcast(
@@ -299,7 +292,7 @@ class ListenAhead:
         try:
             reply = await self.gateway.http.post(
                 f"{server.EXECUTOR_URL}/chat/completions",
-                json=body,
+                json=with_reasoning(body, server.EXECUTOR_REASONING),
                 headers=executor_headers(),
             )
             answer = reply.raise_for_status().json()["choices"][0]["message"]
@@ -373,7 +366,8 @@ class ListenAhead:
             return ""
         started = time.perf_counter()
         try:
-            await executor.execute(action)
+            async with released_on_cancel(executor.page):
+                await executor.execute(action)
         except PlaywrightError:
             # A failed draft changed nothing; the executor's own first step goes ahead as if there were no draft.
             return ""
