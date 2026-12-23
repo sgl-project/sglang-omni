@@ -381,6 +381,7 @@ class ListenAhead:
                 "exec_ms": (time.perf_counter() - started) * 1000,
                 "prompt_tokens": None,
                 "action": action,
+                "status": "succeeded",
                 "from_draft": True,
             }
         )
