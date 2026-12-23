@@ -247,3 +247,35 @@ func TestLeavingCaptionsForgetsTheLastMeetingsLanguage(t *testing.T) {
 		t.Fatalf("meeting B left Subtitles translating to %q", got)
 	}
 }
+
+func TestTranslationOffDuringSegmentInsert(t *testing.T) {
+	m, repo, _ := correctFixture(t)
+	mt, _, err := repo.Meeting(t.Context(), "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := &heldSpeakerInsert{Meetings: repo, started: make(chan struct{}), resume: make(chan struct{})}
+	m.cfg.Store = held
+	m.id, m.seq = "m", mt.Seq
+	gate := make(chan struct{})
+	defer close(gate)
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return lineChat{gate: gate}, nil }
+	m.initTranslator()
+	if err := m.SetTranslate("m", "ja", ""); err != nil {
+		t.Fatal(err)
+	}
+	m.commitSegment(Segment{Source: SourceSystem, Text: "Test the delayed insert."}, nil)
+	<-held.started
+	err = m.SetTranslate("m", "", "")
+	close(held.resume)
+	m.segWrites.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := m.translator
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if tr.busy {
+		t.Fatal("late insert started a translation after switch-off")
+	}
+}
