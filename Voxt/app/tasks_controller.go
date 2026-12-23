@@ -123,6 +123,7 @@ type tasksState struct {
 	covers               map[string]taskCover
 	computerSetup        taskComputerSetup
 	clearingMailProfiles bool
+	savedTaskSites       map[string]bool
 	tasks                tasksModel
 	tasksUI              tasksLocalUI
 	panel                taskPanel // tasks_panel.go

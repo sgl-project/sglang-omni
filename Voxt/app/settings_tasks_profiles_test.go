@@ -52,3 +52,28 @@ func TestTaskMailProfile(t *testing.T) {
 		t.Fatal("profile survived")
 	}
 }
+
+func TestTaskSiteRemoval(t *testing.T) {
+	root := t.TempDir()
+	for _, host := range taskSites {
+		for _, engine := range []string{"chrome-", "edge-"} {
+			if err := os.Mkdir(filepath.Join(root, engine+host), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(savedTaskSitesAt(root)) != 4 {
+		t.Fatal("missing saved sites")
+	}
+	if err := manageSiteProfile(root, "github.com", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range taskSites {
+		for _, engine := range []string{"chrome-", "edge-"} {
+			_, err := os.Stat(filepath.Join(root, engine+host))
+			if os.IsNotExist(err) != (host == "github.com") {
+				t.Fatal(engine, host, err)
+			}
+		}
+	}
+}

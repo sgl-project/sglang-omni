@@ -131,6 +131,12 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 			return view
 		}
 		view.describeBrowser(translator, step, args)
+		if ask.SavedSite != "" {
+			view.Sentence = translator.T("Use your saved %s sign-in?", ask.SavedSite)
+			view.Impact = translator.T("Open this link in the background with your Voxt profile. Reading the page and taking actions require separate approval.")
+			view.Confirm = translator.T("Use saved sign-in")
+			return view
+		}
 		if ask.PersonalOpen {
 			view.Sentence = translator.T("Open this page in your Chrome profile?")
 			view.Impact = translator.T("Chrome may use your signed-in account and select the new tab. Voxt requests a background launch without reading the page.")

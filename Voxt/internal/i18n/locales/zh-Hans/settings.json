@@ -1,4 +1,9 @@
 {
+  "Local profile saved. The site may ask you to sign in again.": "本机已有配置。网站可能要求重新登录。",
+  "Sign in to each site in its own Voxt browser window, then quit that browser. Tasks ask before using saved data in the background.": "在 Voxt 的独立窗口中分别登录各网站，完成后退出该浏览器。任务在后台使用登录状态前会询问你。",
+  "Remove cookies and site data for %s from Voxt on this Mac?": "从本机 Voxt 移除 %s 的 Cookie 和网站数据？",
+  "Couldn’t update the %s profile. Check that Chrome or Edge is installed and close any Voxt window for this site.": "无法更新 %s 登录配置。请确认已安装 Chrome 或 Edge，并退出该网站的 Voxt 专用浏览器。",
+  "Removed local Voxt data for %s.": "已移除 Voxt 在本机保存的 %s 数据。",
   "Keep mailbox sign-ins": "保留邮箱登录状态",
   "Gmail and Outlook can keep cookies and site data on this Mac in separate Voxt browser profiles. Each task still asks before using a mailbox. Turn off to use temporary windows again.": "Voxt 在本机为 Gmail 和 Outlook 分别保存 Cookie 和网站数据。每次使用邮箱前仍会询问。关闭后恢复使用临时窗口。",
   "Saved mailbox data": "已保存的邮箱数据",

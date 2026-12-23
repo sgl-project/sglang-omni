@@ -21,6 +21,13 @@ func (a *Ask) browserReason(reason string) bool {
 		return false
 	}
 	switch reason {
+	case "voxt-browser-site":
+		u, err := url.Parse(op.URL)
+		if err != nil || op.Action != "open" || u.Scheme != "https" || u.User != nil || strings.ContainsAny(op.URL, " \t\r\n\\") {
+			return false
+		}
+		a.SavedSite = map[string]string{"www.youtube.com": "YouTube", "youtube.com": "YouTube", "github.com": "GitHub", "x.com": "X", "www.linkedin.com": "LinkedIn", "linkedin.com": "LinkedIn"}[u.Host]
+		return a.SavedSite != ""
 	case "voxt-browser-personal":
 		u, err := url.Parse(op.URL)
 		a.PersonalOpen = op.Action == "open_personal" && err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(op.URL, " \t\r\n\\")

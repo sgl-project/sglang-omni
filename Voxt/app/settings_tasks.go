@@ -14,6 +14,7 @@ type settingsTasksLocalUI struct {
 	taskAsk      bool
 	taskBackup   bool
 	confirmClear bool
+	removeSite   string
 }
 
 func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settingsTasksActions, local *settingsTasksLocalUI) {
@@ -82,6 +83,40 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	})
 	if state.Computer {
 		taskPermissionRows(c, state.Setup, actions)
+		for _, name := range []string{"YouTube", "GitHub", "X", "LinkedIn"} {
+			note := ""
+			if name == "YouTube" {
+				note = i18n.T("Sign in to each site in its own Voxt browser window, then quit that browser. Tasks ask before using saved data in the background.")
+			}
+			saved := state.SavedSites[name]
+			if saved {
+				if note != "" {
+					note += " "
+				}
+				note += i18n.T("Local profile saved. The site may ask you to sign in again.")
+			}
+			if local.removeSite == name {
+				note = i18n.T("Remove cookies and site data for %s from Voxt on this Mac?", name)
+			}
+			settingRowNote(c, "task-site-"+name, name, note, func() {
+				if local.removeSite == name {
+					if ghostButton(c.Key("cancel-"+name), i18n.T("Cancel")).Clicked() {
+						local.removeSite = ""
+					}
+					if ghostButton(c.Key("remove-"+name), i18n.T("Confirm removal")).Disabled(state.Busy).Clicked() {
+						local.removeSite = ""
+						actions.manageTaskSite(name, true)
+					}
+				} else {
+					if ghostButton(c.Key("login-"+name), i18n.T("Sign in")).Disabled(state.Busy).Clicked() {
+						actions.manageTaskSite(name, false)
+					}
+					if saved && ghostButton(c.Key("forget-"+name), i18n.T("Remove")).Disabled(state.Busy).Clicked() {
+						local.removeSite = name
+					}
+				}
+			})
+		}
 		title := i18n.T("Keep mailbox sign-ins")
 		settingRowNote(c, "task-mail-profile", title, i18n.T("Gmail and Outlook can keep cookies and site data on this Mac in separate Voxt browser profiles. Each task still asks before using a mailbox. Turn off to use temporary windows again."), func() {
 			if ui.Switch(c.Key("remember-mail"), &state.MailProfile).Label(title).Disabled(state.Busy).Changed() && !state.Busy {

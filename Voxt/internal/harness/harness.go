@@ -47,6 +47,7 @@ type Config struct {
 	// Without it dsh may do whatever the user's account can, and asks for
 	// nothing.
 	Approve  bool
+	SiteRoot string // Per-site user-created browser profiles.
 	MailRoot string // Private browser profiles for explicitly approved mailbox handoffs.
 	Computer bool   // Offer the optional macOS accessibility tool.
 	// BaseURL and Model select a Chat Completions endpoint together.
@@ -170,6 +171,7 @@ type Ask struct {
 	// Step is what it wants to do: show Step.Input whole, Detail is
 	// shortened.
 	Mail            *MailReview `json:"-"`
+	SavedSite       string      `json:"-"`
 	PersonalOpen    bool        `json:"-"`
 	SafariOpen      bool        `json:"-"`
 	BrowserMissing  bool        `json:"-"`

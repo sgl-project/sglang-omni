@@ -127,7 +127,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 	to, selection := a.tasks.to, a.tasks.selection
 	run, id, ask := item.run, item.snap.ID, a.prefs.Features.TaskAsk
 	computer := a.prefs.Features.TaskComputer
-	mailRoot := a.taskMailRoot()
+	mailRoot, siteRoot := a.taskMailRoot(), a.taskSiteRoot()
 	rests := !item.snap.State.Busy()
 	keyVersion := a.tasks.keyVersion
 	fresh := run == nil || item.snap.State == harness.Failed || rests && (item.asks != ask || item.keyVersion != keyVersion)
@@ -161,7 +161,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			err = errTaskBlocked
 		} else if fresh {
 			cfg, err = a.taskConfig(item.dir, ask, item.model)
-			cfg.Computer, cfg.MailRoot = computer, mailRoot
+			cfg.Computer, cfg.MailRoot, cfg.SiteRoot = computer, mailRoot, siteRoot
 		}
 		var before *taskFolderScan
 		if err == nil && rests {
@@ -337,11 +337,11 @@ func (a *app) warmTask() {
 		return
 	}
 	computer := a.prefs.Features.TaskComputer
-	mailRoot := a.taskMailRoot()
+	mailRoot, siteRoot := a.taskMailRoot(), a.taskSiteRoot()
 	dir, ask, model := a.tasksDir(), a.prefs.Features.TaskAsk, a.prefs.Features.TaskModel
 	a.async(func() {
 		cfg, err := a.taskConfig(dir, ask, model)
-		cfg.Computer, cfg.MailRoot = computer, mailRoot
+		cfg.Computer, cfg.MailRoot, cfg.SiteRoot = computer, mailRoot, siteRoot
 		a.post(func() {
 			if err != nil || computer != a.prefs.Features.TaskComputer || mailRoot != a.taskMailRoot() || model != a.prefs.Features.TaskModel || a.taskModelProblem(nil) != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {
 				return

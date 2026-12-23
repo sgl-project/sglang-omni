@@ -28,6 +28,7 @@ type settingsTasksViewState struct {
 	Problems    []string                    `json:"problems"` // of the shortcut
 	Folder      string                      `json:"folder"`
 	Ask         bool                        `json:"ask"`
+	SavedSites  map[string]bool             `json:"saved_sites,omitempty"`
 	MailProfile bool                        `json:"mail_profile,omitempty"`
 	Computer    bool                        `json:"computer,omitempty"`
 	Backup      bool                        `json:"backup,omitempty"`

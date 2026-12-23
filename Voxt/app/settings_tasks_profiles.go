@@ -44,6 +44,10 @@ func (a *app) clearMailProfiles() {
 }
 
 func removeMailProfiles(root string) error {
+	return removeBrowserProfiles(root, []string{"chrome-gmail", "chrome-outlook", "edge-gmail", "edge-outlook"})
+}
+
+func removeBrowserProfiles(root string, names []string) error {
 	st, err := os.Lstat(root)
 	if os.IsNotExist(err) {
 		return nil
@@ -55,7 +59,7 @@ func removeMailProfiles(root string) error {
 		return os.ErrInvalid
 	}
 	var dirs []string
-	for _, name := range []string{"chrome-gmail", "chrome-outlook", "edge-gmail", "edge-outlook"} {
+	for _, name := range names {
 		dir := filepath.Join(root, name)
 		st, err := os.Lstat(dir)
 		if os.IsNotExist(err) {

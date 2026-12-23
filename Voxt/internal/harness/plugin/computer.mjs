@@ -68,7 +68,7 @@ export function program({ app, action, element, value }, lastRead) {
     return begin + 'inspect(await (' + act.toString() + ')(target,' + controlPath.toString() + ',' + args.join(',') + '))';
 }
 
-export async function connect(ctx, command, mailRoot) {
+export async function connect(ctx, command, mailRoot, siteRoot) {
     const load = (name) =>
         import(
             pathToFileURL(
@@ -79,7 +79,7 @@ export async function connect(ctx, command, mailRoot) {
     const { scopeTarget } = await load('scope');
     let endBrowser;
     try {
-        endBrowser = (await import('./browser.mjs')).registerBrowser(ctx, defineTool, scopeTarget, undefined, undefined, undefined, mailRoot);
+        endBrowser = (await import('./browser.mjs')).registerBrowser(ctx, defineTool, scopeTarget, undefined, undefined, undefined, mailRoot, siteRoot);
     } catch {
         console.error('Optional task browser unavailable');
     }

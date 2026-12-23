@@ -51,11 +51,11 @@ export function guard(ctx, backup, enabled) {
   }
 }
 
-export function apply(ctx, { socket: path, computer, mailRoot }) {
+export function apply(ctx, { socket: path, computer, mailRoot, siteRoot }) {
   let endBrowser;
   if (computer) ctx.inject(['tools'], async scope => {
     try {
-      endBrowser = await (await import('./computer.mjs')).connect(scope, computer, mailRoot);
+      endBrowser = await (await import('./computer.mjs')).connect(scope, computer, mailRoot, siteRoot);
     } catch {
       console.error('Optional computer tool unavailable');
     }

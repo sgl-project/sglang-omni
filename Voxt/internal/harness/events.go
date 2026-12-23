@@ -358,7 +358,7 @@ func (s *Session) askPermission(p *process, m incoming) {
 	ask := Ask{Step: step}
 	if step.Tool == "voxt_browser" {
 		var reason string
-		if !s.cfg.Computer || want.SessionID == "" || want.ToolName != step.Tool || json.Unmarshal(want.Reason, &reason) != nil || !ask.browserReason(reason) {
+		if !s.cfg.Computer || want.SessionID == "" || want.ToolName != step.Tool || json.Unmarshal(want.Reason, &reason) != nil || !ask.browserReason(reason) || ask.SavedSite != "" && s.cfg.SiteRoot == "" {
 			p.reply(m.ID, allowed(false))
 			return
 		}

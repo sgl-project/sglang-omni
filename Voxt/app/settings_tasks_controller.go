@@ -61,6 +61,7 @@ func (a *app) tasksSettingsModel() settingsTasksViewState {
 	if state.Computer {
 		setup := a.computerSetup
 		state.Setup = &setup
+		state.SavedSites = a.savedTaskSites
 	}
 	state.Model = taskModelLabel(a.prefs.Features.TaskModel)
 	state.Address = a.prefs.Features.TaskModel.BaseURL
@@ -158,6 +159,15 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 	a.computerSetup.serial++
 	serial := a.computerSetup.serial
 	a.computerSetup.Checking = true
+	root := a.taskSiteRoot()
+	a.async(func() {
+		sites := savedTaskSitesAt(root)
+		a.post(func() {
+			if a.computerSetup.serial == serial && !a.clearingMailProfiles {
+				a.savedTaskSites = sites
+			}
+		})
+	})
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()

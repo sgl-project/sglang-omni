@@ -1,4 +1,7 @@
 {
+  "Use your saved %s sign-in?": "使用已保存的 %s 登录状态？",
+  "Open this link in the background with your Voxt profile. Reading the page and taking actions require separate approval.": "使用 Voxt 保存的登录状态在后台打开此链接。读取网页和执行操作仍需单独确认。",
+  "Use saved sign-in": "使用已保存的登录状态",
   "Open this page in your Chrome profile?": "用个人 Chrome 打开此网页？",
   "Chrome may use your signed-in account and select the new tab. Voxt requests a background launch without reading the page.": "Voxt 会请求在后台打开，不会读取网页。Chrome 可能使用已登录的账号并选中新标签页。",
   "Open in Chrome": "用 Chrome 打开",

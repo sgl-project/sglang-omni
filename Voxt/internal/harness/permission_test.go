@@ -177,3 +177,23 @@ func TestPersonalBrowserAlwaysAsks(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedSiteApproval(t *testing.T) {
+	for _, host := range []string{"github.com", "www.youtube.com", "x.com", "www.linkedin.com", "github.com.evil.invalid", "x.com:8443"} {
+		var out bytes.Buffer
+		p := &process{conn: newConn(&out)}
+		s := New(Config{Computer: true, SiteRoot: "/fixture", ID: "main"})
+		url := "https://" + host + "/"
+		s.snap.State = Working
+		s.snap.Words = []string{"Open " + url}
+		s.used("main", "browser", "voxt_browser", `{"action":"open","url":"`+url+`"}`, true)
+		s.askPermission(p, incoming{ID: json.RawMessage("1"), Params: json.RawMessage(`{"sessionId":"main","callId":"browser","toolName":"voxt_browser","reason":"voxt-browser-site"}`)})
+		if host == "github.com.evil.invalid" || host == "x.com:8443" {
+			if len(s.snap.Asks) != 0 || out.Len() == 0 {
+				t.Fatal("untrusted host", host)
+			}
+		} else if len(s.snap.Asks) != 1 || s.snap.Asks[0].SavedSite == "" || out.Len() != 0 {
+			t.Fatal("saved site must require approval", host)
+		}
+	}
+}
