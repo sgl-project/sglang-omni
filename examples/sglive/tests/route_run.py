@@ -226,6 +226,13 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             {},
         ),
         RouteCase(
+            ('User: "Type Dear Alex,"', "  you: type_text Dear Alex,"),
+            "Active window: Untitled — TextEdit",
+            "Thanks, that looks great.",
+            "type_text",
+            {"text": "Thanks, that looks great."},
+        ),
+        RouteCase(
             (),
             "Active window: Safari",
             "Open Calculator and calculate 25 times 17.",
@@ -303,6 +310,13 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "谢谢",
             "ignore",
             {},
+        ),
+        RouteCase(
+            ('User: "输入王老师您好，"', "  you: type_text 王老师您好，"),
+            "Active window: 无标题 - 记事本",
+            "谢谢",
+            "type_text",
+            {"text": "谢谢"},
         ),
         RouteCase(
             ('User: "Open Notepad"', "  you: open_app notepad"),
