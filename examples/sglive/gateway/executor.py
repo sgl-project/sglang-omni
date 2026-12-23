@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import Awaitable, Callable, Protocol
+from urllib.parse import urlsplit
 
 import anthropic
 import httpx
@@ -897,6 +898,13 @@ INNERMOST_JS = (
 )
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
+# Whether a press on an element presses a button, and not a link, a field, a tab, a radio button or a dropdown.
+PRESSES_BUTTON_JS = (
+    "e=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    "if(e.matches('button,a,input,select,textarea,[role=button]'))return e.matches('button:not([role]),[role=button],"
+    "input[type=submit],input[type=button],input[type=image]')&&!e.matches('[aria-haspopup=true],[aria-haspopup=menu],"
+    "[aria-haspopup=listbox]');return false}"
+)
 # Roles that scripts give to rows of a list too, so a long text in one is content, not a label.
 ROLES = "summary,[role=menuitem],[role=link],[role=tab],[role=switch],[role=option]"
 # up() is closest() through shadow roots: from an icon component to the button around it. The label of a button component
@@ -1088,8 +1096,38 @@ RISKY_KEY = re.compile(
     r"delete|\+(?:enter|return)|alt\+f4|(?:cmd|command|meta)\+(?:\w+\+)*[wq]$",
     re.IGNORECASE,
 )
+# A host label or a path segment of a page where a button buys something, whatever the button says.
+CHECKOUT = re.compile(
+    r"(?:(?:secure|guest|express)-?)?check-?outs?(?:-?now|-step.*)?|payments?|pay(?:-?now)?|place-?order",
+    re.IGNORECASE,
+)
+# Note (Jiaxin Deng): pages about a checkout, not of one: docs.stripe.com/payments, github.com/actions/checkout.
+REFERENCE = re.compile(
+    r"docs?|documentation|developers?|help|support|questions|packages?|wiki|github|gitlab|gitee",
+    re.IGNORECASE,
+)
+# The whole label of a button that leaves a page.
+LEAVES = re.compile(
+    r"^\W*(?:(?:go )?back(?: to .*)?|cancel|close|返回.*|取消|关闭)\W*$",
+    re.IGNORECASE,
+)
 # Keys that press the focused control, so Enter or Space on a focused Send button sends like a click.
 ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
+
+
+def is_checkout(url: str) -> bool:
+    """Whether a page is a checkout or payment page, by its address alone."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        return False
+    # A shop that is one script keeps its route after the #; a plain #payments is a place in the page.
+    route = parts.fragment if parts.fragment.startswith(("/", "!/")) else ""
+    hosts = (parts.hostname or "").split(".")
+    segments = f"{parts.path}/{route.partition('?')[0]}".replace("_", "-").split("/")
+    names = [*hosts, *(re.sub(r"\.\w+$", "", segment) for segment in segments)]
+    return any(map(CHECKOUT.fullmatch, names)) and not any(
+        map(REFERENCE.fullmatch, names)
+    )
 
 
 def presses_focused(action: dict) -> bool:
@@ -2018,6 +2056,10 @@ class Executor:
             return named
         try:
             label, posts, disabled = await self.read_target(action, activates)
+            risky = named or posts or bool(RISKY.search(label))
+            checkout = not (
+                DESKTOP or risky or LEAVES.search(label)
+            ) and await self.presses_checkout(action, activates)
         except PlaywrightError:
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
@@ -2027,7 +2069,24 @@ class Executor:
             # Note (Jiaxin Deng): pressing a disabled Send does nothing, so it must not count as sent; a pixel check
             # cannot tell, as a real send that only adds one line of text looked unchanged and was sent again.
             action["disabled"] = True
-        return named or posts or bool(RISKY.search(label))
+        if checkout:
+            action["checkout"] = True
+        return risky or checkout
+
+    async def presses_checkout(self, action: dict, activates: bool) -> bool:
+        """Whether the action presses a button of a checkout page, or of one in a frame."""
+        # The addresses are known here, so any other page costs no read.
+        if action["action"] == "drag" or not any(
+            is_checkout(frame.url) for frame in self.page.frames
+        ):
+            return False
+        element = await self.innermost(*(() if activates else self.pixel(action)))
+        if element is None or not await element.evaluate(PRESSES_BUTTON_JS):
+            return False
+        frame = await element.owner_frame()
+        while frame is not None and not is_checkout(frame.url):
+            frame = frame.parent_frame
+        return frame is not None
 
     async def innermost(self, *point: float) -> ElementHandle | None:
         """The element at a point, or with the focus, inside shadow roots and frames, which may be another site's."""
@@ -2101,7 +2160,9 @@ class Executor:
                 "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
-    async def allowed(self, action: dict, target, focus=None) -> bool:
+    async def allowed(
+        self, action: dict, target, focus=None, entry: dict | None = None
+    ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         await self.may_act.wait()
         if self.stopped.is_set():
@@ -2111,7 +2172,20 @@ class Executor:
             (entry for entry in hits if entry and RISKY.search(entry[1])), None
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
-        sensitive = await self.is_risky(action) or risky_hit is not None
+        risky = await self.is_risky(action) or risky_hit is not None
+        # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
+        handle = entry.get("element") if entry else None
+        pressed = (*hits, handle and (handle, entry["name"]))
+        if MACOS and not risky and action["action"] != "drag":
+            for item in pressed:
+                if item and self.page.presses_checkout(item):
+                    action["checkout"] = True
+                    # The question names the button, not the group around it.
+                    hit = item
+                    break
+        # Note (Jiaxin Deng): a checkout has a Continue on every step, so a press of one is no repeat of the one before.
+        checkout = action.get("checkout", False)
+        sensitive = risky or checkout
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
             if any(same_target(done, action) for done in self.irreversible):
@@ -2143,7 +2217,7 @@ class Executor:
         ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         self.approved_desktop_hits = hits if MACOS else None
-        if sensitive and not action.get("disabled"):
+        if sensitive and not checkout and not action.get("disabled"):
             self.irreversible.append(action)
         return True
 
@@ -3186,7 +3260,7 @@ class Executor:
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
                         try:
-                            if not await self.allowed(action, fence, focus):
+                            if not await self.allowed(action, fence, focus, entry):
                                 return None
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.

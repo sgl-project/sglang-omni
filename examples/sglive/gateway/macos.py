@@ -17,7 +17,7 @@ import Quartz as Q
 import ScreenCaptureKit as SC
 from gateway import accessibility as ax
 from gateway.bar import BarProcess
-from gateway.executor import RISKY
+from gateway.executor import LEAVES, RISKY, is_checkout
 from gateway.macos_input import (
     InputMonitor,
     click,
@@ -404,6 +404,16 @@ class DesktopPage:
         risky = (text for text in labels if RISKY.search(text))
         return element, next(risky, labels[0] if labels else "")
 
+    @staticmethod
+    def presses_checkout(hit: tuple[AX.AXUIElementRef, str]) -> bool:
+        """Whether a hit presses a button of a checkout page, other than one that leaves it."""
+        button = ax.pressed_button(hit[0])
+        return (
+            button is not None
+            and not LEAVES.search(ax.label(button))
+            and any(map(is_checkout, ax.page_urls(button)))
+        )
+
     def check(self, target: Target) -> None:
         if (
             not Q.CGEventTapIsEnabled(self.monitor.tap)
@@ -560,7 +570,7 @@ class DesktopPage:
 
     def same_hits(self, target: Target, before: tuple, after: tuple) -> bool:
         """In Chromium, a button and the text in it are the same target. A page and a control in it are not, and
-        neither is a risky control that the check before did not see.
+        neither is a risky control, or a button of a checkout page, that the check before did not see.
         """
 
         def is_same(a, b) -> bool:
@@ -569,6 +579,8 @@ class DesktopPage:
             if not (a and b) or self.is_page(a) or self.is_page(b):
                 return False
             if RISKY.search(b[1]) and not RISKY.search(a[1]):
+                return False
+            if self.presses_checkout(b) and not self.presses_checkout(a):
                 return False
             return ax.contains(a[0], b[0]) or ax.contains(b[0], a[0])
 
