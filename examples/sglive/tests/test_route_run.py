@@ -97,8 +97,8 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
             reply[field] = value[0] if isinstance(value, tuple) else value
         return reply
 
-    expected_by_mode_and_text = {
-        (mode, case.text): expected_reply(case)
+    expected_by_request = {
+        (mode, case.log, case.screen, case.text): expected_reply(case)
         for mode, cases in route_run.CASE_SETS.items()
         for case in cases
     }
@@ -119,7 +119,7 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
         mode = "macos" if router.MACOS else ("windows" if router.DESKTOP else "browser")
         tool_names = {entry["function"]["name"] for entry in router.ROUTER_TOOLS}
         seen_requests.append((mode, text, tool_names))
-        return expected_by_mode_and_text[(mode, text)]
+        return expected_by_request[(mode, tuple(log), screen, text)]
 
     ok, lines = asyncio.run(route_run.run_all(route_fn=fake_route))
     assert ok is True
