@@ -54,6 +54,9 @@ kernel32.GlobalAlloc.restype, kernel32.GlobalAlloc.argtypes = wintypes.HGLOBAL, 
     wintypes.UINT,
     ctypes.c_size_t,
 ]
+kernel32.GlobalFree.restype, kernel32.GlobalFree.argtypes = wintypes.HGLOBAL, [
+    wintypes.HGLOBAL
+]
 kernel32.GlobalLock.restype, kernel32.GlobalLock.argtypes = ctypes.c_void_p, [
     wintypes.HGLOBAL
 ]
@@ -80,15 +83,30 @@ def swap_clipboard(text: str | None) -> str | None:
     try:
         previous = None
         if handle := user32.GetClipboardData(UNICODE_TEXT):
-            previous = ctypes.wstring_at(kernel32.GlobalLock(handle))
-            kernel32.GlobalUnlock(handle)
-        user32.EmptyClipboard()
+            locked = kernel32.GlobalLock(handle)
+            if locked:
+                try:
+                    previous = ctypes.wstring_at(locked)
+                finally:
+                    kernel32.GlobalUnlock(handle)
+        if not user32.EmptyClipboard():
+            raise PlaywrightError("could not clear the clipboard")
         if text is not None:
             data = ctypes.create_unicode_buffer(text)
             handle = kernel32.GlobalAlloc(0x0002, ctypes.sizeof(data))
-            ctypes.memmove(kernel32.GlobalLock(handle), data, ctypes.sizeof(data))
-            kernel32.GlobalUnlock(handle)
-            user32.SetClipboardData(UNICODE_TEXT, handle)
+            if not handle:
+                raise PlaywrightError("could not allocate clipboard memory")
+            locked = kernel32.GlobalLock(handle)
+            if not locked:
+                kernel32.GlobalFree(handle)
+                raise PlaywrightError("could not lock clipboard memory")
+            try:
+                ctypes.memmove(locked, data, ctypes.sizeof(data))
+            finally:
+                kernel32.GlobalUnlock(handle)
+            if not user32.SetClipboardData(UNICODE_TEXT, handle):
+                kernel32.GlobalFree(handle)
+                raise PlaywrightError("could not write to the clipboard")
         return previous
     finally:
         user32.CloseClipboard()
