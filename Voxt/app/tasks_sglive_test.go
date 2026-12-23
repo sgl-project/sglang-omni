@@ -92,6 +92,24 @@ func TestSGLiveStop(t *testing.T) {
 	a.pump("the stop", func() bool { return item.snap.State == harness.Stopped })
 }
 
+// The gateway turns dictation off before it says stopped.
+func TestSGLiveStopWhileItTypesDictation(t *testing.T) {
+	lines := sglivetest.Lines(t, filepath.Join("internal", "sglive", "testdata", "dictation_stopped.txt"))
+	stopped := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, `"type": "stopped"`) })
+	a, item := speakToSGLive(t, sglivetest.Serve(t, lines[:stopped+1]), "开始听写，今天天气不错")
+	link := item.run.(*sgliveRun).link
+	a.pump("the typing", func() bool {
+		link.mu.Lock()
+		defer link.mu.Unlock()
+		return link.client != nil && link.client.State().Phase == sglive.Running
+	})
+	a.stopTask(item.id)
+	a.pump("the end", func() bool { return !item.snap.State.Busy() })
+	if item.snap.State != harness.Stopped {
+		t.Fatalf("state %s, want %s", item.snap.State, harness.Stopped)
+	}
+}
+
 // Another task's words replace the running request. The first card says it
 // stopped, and none of its late events reach the second.
 func TestSGLiveSecondTask(t *testing.T) {

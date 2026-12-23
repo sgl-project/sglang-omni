@@ -80,7 +80,7 @@ The client refuses a request while a confirmation is open. The gateway would rea
 | `ignored` | The text was not a request. | Yes, see below | `ignored.txt`, `ignored_follow_up.txt` |
 | `error` | Routing or the task failed. | Yes, see below | `error.txt`, `routed_failed.txt` |
 | `stopped` | `reason` says why. `superseded` means that a new request replaced the task. | Unless `superseded` | `stopped.txt`, `replaced.txt` |
-| `dictation` | Dictation mode went on or off. In this mode a text has no `task` event. `typing` means that the request also has text, which the gateway types next. | Unless `typing` | `dictation.txt`, `dictation_text.txt`, `dictation_failed.txt` |
+| `dictation` | Dictation mode went on or off. In this mode a text has no `task` event. `typing` means that the request also has text, which the gateway types next. A stop also turns the mode off, before its `stopped`. | Unless `typing` or a stop | `dictation.txt`, `dictation_text.txt`, `dictation_failed.txt`, `dictation_stopped.txt` |
 | `frame` | A picture of the screen, five times a second. | No | The client drops it. |
 
 A request that is ignored or cannot be routed does not stop the task before it. `ignored` and `error` then come without `"terminal":true`, and the client goes back to that task, with its open confirmation (`TestARequestThatDoesNotStart`). If that task ended in the meantime, `State.Before` is the event that ended it, and its card shows that answer or error (`TestSGLiveTaskEndsBeforeItsRefusedFollowUp`). In the app, a follow-up leaves the card working. If the request was for another card, the app stops the first task, because its card already says that it stopped (`TestSGLiveRequestThatDoesNotStart`).
