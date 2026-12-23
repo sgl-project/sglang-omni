@@ -98,6 +98,25 @@ def line_executor(
     return agent, prompts, closed
 
 
+def test_browser_dialogue_rules_stay_on_their_command_lines() -> None:
+    # Next to the typing rules, they made Qwen submit a form with its dropdown still on the placeholder.
+    for word in ("question", "progress", "clarification"):
+        assert word not in executor.LINE_RULES.lower()
+    commands = dict(
+        line.split(" ", 1)
+        for line in executor.BROWSER_LINES.splitlines()
+        if " " in line
+    )
+    assert "then continue" in commands["progress"]
+    assert "stop until the reply" in commands["question"]
+    assert "never replaces the confirmation" in commands["question"]
+
+
+def test_desktop_rules_say_to_ask_instead_of_guessing() -> None:
+    assert executor.COMMUNICATION_RULES in executor.DESKTOP_RULES
+    assert "instead of guessing" in executor.COMMUNICATION_RULES
+
+
 def test_progress_is_not_a_screen_action_or_an_unverified_done(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -734,8 +753,14 @@ def test_encoded_text_preserves_literal_command_lines_and_unicode(
         agent.execute.assert_awaited_once_with({"action": kind, "text": literal})
         history_line = next(
             line for line in prompts[1].splitlines() if line.startswith(f"{kind}_json ")
-        ).split("   ", 1)[0]
-        assert executor.parse_action(history_line) == {"action": kind, "text": literal}
+        )
+        _, _, history_payload = history_line.partition(" ")
+        _, end = json.JSONDecoder().raw_decode(history_payload)
+        assert executor.parse_action(f"{kind}_json {history_payload[:end]}") == {
+            "action": kind,
+            "text": literal,
+        }
+        assert "Quiz   heading" in history_line and "\\u0020" not in history_line
         ask.assert_not_awaited()
         assert not [
             call
@@ -835,7 +860,7 @@ def test_invalid_encoded_text_never_types_or_executes_its_suffix(
         assert await agent.run("Enter a document") == "Recovered"
         agent.execute.assert_not_awaited()
         ask.assert_not_awaited()
-        assert "not a valid command" in prompts[1]
+        assert "FAILED:" in prompts[1]
 
     asyncio.run(run())
 

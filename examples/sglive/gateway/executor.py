@@ -24,10 +24,12 @@ from typing import Awaitable, Callable, Protocol
 import anthropic
 import httpx
 from gateway.click_review import ClickReview, HasExpectedClicks, basic_round
+from gateway.config import settings
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
     ToolDefinition,
+    parse_tool_integer,
     tool_action,
     tool_parameters,
 )
@@ -36,16 +38,22 @@ from playwright.async_api import BrowserContext, ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page, Request, async_playwright
 
-DESKTOP = os.environ.get("DESKTOP") == "1"
+DESKTOP = settings.desktop
 MACOS = DESKTOP and sys.platform == "darwin"
 COMPUTER = "Mac" if MACOS else "Windows computer"
 SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
+BROWSER_ARROWS: dict[str, str] = {
+    "left": "ArrowLeft",
+    "right": "ArrowRight",
+    "up": "ArrowUp",
+    "down": "ArrowDown",
+}
 VIEWPORT = {"width": 1280, "height": 800}
-MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
+MAX_STEPS = settings.max_steps
 # How many steps in a row may be skipped because the screen changed under them, before the request is given up.
 SKIPS_IN_A_ROW = 3
 # Debugging aid: every screenshot and the actions taken on it are written here.
-DUMP_DIR = os.environ.get("DUMP_DIR")
+DUMP_DIR = settings.dump_dir
 if DUMP_DIR:
     Path(DUMP_DIR).mkdir(parents=True, exist_ok=True)
 DUMP_COUNTER = itertools.count(1)
@@ -67,8 +75,9 @@ COMMUNICATION_RULES = (
     "A question ends the turn. Do not plan more actions until the user replies. "
     "Clarification answers do not authorize sensitive actions; those still need the normal confirmation. "
 )
-LINE_RULES = (
-    """Each turn you get the request, your previous actions and a screenshot.
+# Note (Jiaxin Deng): the browser prompt has no dialogue rules in here. Next to the typing rules they made Qwen choose a
+# dropdown's placeholder and submit the form, or type a name with the sentence's period.
+LINE_RULES = """Each turn you get the request, your previous actions and a screenshot.
 Reply with action lines only, one action per line, nothing else. When an action moves what you would click next (a card leaves a hand and the others slide, a list reorders, a
 dialog opens), stop after it and look again; a card is played with two clicks, the card and then its target.
 Write done only when the screenshot shows the request finished; never claim what you cannot see. Never repeat a click or typed text that
@@ -76,29 +85,25 @@ already did what was asked: when those cover the request, write done. Keys in a 
 Write up to {calls} lines when the later ones do not need to see the result of the earlier ones (click a field, type
 into it, click the next field, type into it); stop after anything that changes the screen a lot. You get a fresh
 screenshot afterwards. {coords} NAME is the control's label in a
-few words. """
-    + COMMUNICATION_RULES
-    + "Plain text actions take single-line text. For multiline text, use the corresponding JSON-string form "
-    'listed below, with one complete JSON string on one physical line; encode newlines as \\n and quotes as \\". '
-    'For example: type_json "Quiz\\nquestion 1 of 5\\nprogress report". '
-    "A progress or question command ends the preceding plain type/append text. "
-)
+few words."""
+# Note (Jiaxin Deng): the desktop prompt keeps them. Without them, Qwen and DeepSeek guess a missing fact more often.
+DESKTOP_RULES = f"{LINE_RULES} {COMMUNICATION_RULES}A progress or question command ends the preceding type/append text. "
 BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
 {rules}
 goto URL
 click X Y NAME
 drag X1 Y1 X2 Y2 NAME
-type TEXT            replaces the content of the focused field; click the field first
-append TEXT          adds TEXT at the end of the focused field, keeping what is there
-type_json JSON_STRING    replaces the focused field with the decoded JSON string, preserving all whitespace
-append_json JSON_STRING  adds the decoded JSON string at the end of the focused field
+type TEXT            replaces the focused field with literal single-line TEXT; no JSON quotes or escapes
+append TEXT          adds literal single-line TEXT at the end; for a line break, use append_json "\\neggs\\nbread"
+type_json JSON_STRING    replaces the focused field with one complete JSON string; escape newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short type_json then append_json chunks
+append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
 scroll DY
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
-progress TEXT        give the user an important update, then continue
-question TEXT        ask for missing information, then wait for the reply
+progress TEXT        a short, important update for the user, not routine clicks; then continue
+question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
 A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
@@ -109,8 +114,8 @@ click #N             click control N of the Controls list; use it whenever the t
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
 drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
-type TEXT            types at the cursor of the focused window
-type_json JSON_STRING    types the decoded JSON string at the cursor, preserving all whitespace
+type TEXT            types literal single-line TEXT at the cursor; no JSON quotes or escapes
+type_json JSON_STRING    types one complete decoded JSON string at the cursor, preserving whitespace; encode newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short complete type_json chunks
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
@@ -131,20 +136,41 @@ IGNORED = "ignored"
 NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
 
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
-STYLE = os.environ.get("EXECUTOR_STYLE", "line")
-THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
+STYLE = settings.executor_style
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
+# Let the model write down what it reads on a page, or in a window on the desktop, before it leaves it; line style.
+NOTES = settings.executor_notes and STYLE == "line"
+NOTE_PLACE, NOTE_LEAVING = (
+    ("window", "an open, or a click or key")
+    if DESKTOP
+    else ("page", "a tab, goto or any other action")
+)
+NOTE_LINES = f"""
+note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
+                     screenshot: once you leave a {NOTE_PLACE}, what it said is gone. So before {NOTE_LEAVING}
+                     that leaves a {NOTE_PLACE}, in the same reply, note the exact facts on it (names, numbers, rules) that the
+                     request needs later. Do not note what is already under Notes. A note is one line: put all its facts
+                     on that line, or write several note lines. Write notes above any type or append
+                     line: right after one, a note line is part of its text."""
+# On the desktop, with only the line above, the model often left a window and noted nothing.
+NOTE_RULE = (
+    "A window you leave without a note is lost: note its facts first. "
+    if DESKTOP and NOTES
+    else ""
+)
+# The notes on a dense page and the switch after them do not fit in 300.
+LINE_MAX_TOKENS = 600 if NOTES else 300
 SETTLE_S = 0.4
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 REPEATED_BATCHES = 3
-REASONING_TOKENS = int(os.environ.get("REASONING_TOKENS", "2000"))
+REASONING_TOKENS = 2000
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
-KEPT_SCREENSHOTS = int(os.environ.get("KEPT_SCREENSHOTS", "1"))
+KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
-CALLS_PER_STEP = int(os.environ.get("CALLS_PER_STEP", "4"))
+CALLS_PER_STEP = 4
 # Prefill a screenshot taken while a step settles, so the next step only decodes when its screenshot is the same.
 PREFILL = os.environ.get("EXECUTOR_PREFILL", "0") == "1"
 # Note (Jiaxin Deng): one early frame a settle. A second one is still prefilling when the step starts and slows it
@@ -171,13 +197,17 @@ BATCH_RULE = (
 SYSTEM_PROMPT = (
     (DESKTOP_LINES if DESKTOP else BROWSER_LINES)
     .format(
-        rules=LINE_RULES.replace("{coords}", GRID_COORDS),
+        rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
+            "{coords}", GRID_COORDS
+        )
+        + NOTE_RULE,
         calls=CALLS_PER_STEP,
         computer=COMPUTER,
         editor="TextEdit" if MACOS else "notepad",
         shortcuts=SHORTCUTS,
     )
     .format(calls=CALLS_PER_STEP)
+    .replace("\ndone ANSWER", (NOTE_LINES if NOTES else "") + "\ndone ANSWER", 1)
 )
 # After these the screenshot the remaining calls were planned on no longer shows the screen.
 ENDS_STEP = (
@@ -240,6 +270,8 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     if reasoning:
         body.pop("chat_template_kwargs", None)
+        # A server without a reasoning parser sends the thinking as text, and the action comes after this tag.
+        body.pop("stop", None)
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
@@ -349,7 +381,7 @@ def parse_tool_call(content: str) -> dict:
         arguments["x"], arguments["y"] = numbers
     for key in ("x", "y", "to_x", "to_y", "dy", "index"):
         if key in arguments:
-            arguments[key] = int(float(arguments[key]))
+            arguments[key] = parse_tool_integer(name, key, arguments[key])
     return tool_action(name, arguments)
 
 
@@ -362,7 +394,9 @@ def line_body(model: str, image: LineImages, text: str) -> dict:
     return {
         "model": model,
         "temperature": 0,
-        "max_tokens": 300,
+        "max_tokens": LINE_MAX_TOKENS,
+        # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for work it has not finished.
+        "stop": ["</think>"],
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -390,10 +424,21 @@ def request_key(body: dict) -> bytes:
     return hashlib.sha1(json.dumps(body["messages"]).encode()).digest()
 
 
+def sse_payload(line: str) -> str:
+    return line[5:].strip() if line.startswith("data:") else ""
+
+
 def finished(lines: list[str]) -> bool:
-    if "data: [DONE]" not in lines:
+    payloads = [sse_payload(line) for line in lines]
+    if "[DONE]" not in payloads:
         return False
-    chunks = [json.loads(raw[6:]) for raw in lines if raw.startswith("data: {")]
+    else:
+        try:
+            chunks = [
+                json.loads(payload) for payload in payloads if payload.startswith("{")
+            ]
+        except json.JSONDecodeError:
+            return False
     reasons = [
         choice.get("finish_reason")
         for data in chunks
@@ -585,6 +630,22 @@ def sequence_feedback(
     return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
 
 
+def history_parts(line: str) -> tuple[str, str]:
+    """Separate feedback from an action without treating spaces inside JSON text as feedback."""
+    kind, _, payload = line.partition(" ")
+    if kind in ("type_json", "append_json"):
+        try:
+            _, end = json.JSONDecoder().raw_decode(payload)
+        except ValueError:
+            pass
+        else:
+            return f"{kind} {payload[:end]}", payload[end:].removeprefix("   ")
+    else:
+        pass
+    action, _, feedback = line.partition("   ")
+    return action, feedback
+
+
 def no_effect(
     sample: ScreenSample, previous: ScreenSample | None, history: list[str]
 ) -> str:
@@ -593,7 +654,7 @@ def no_effect(
         previous is not None
         and previous.data
         and history
-        and "   " not in history[-1]
+        and not history_parts(history[-1])[1]
         and not history[-1].startswith("SKIPPED")
         and looks_same(sample, previous)
     ):
@@ -612,11 +673,14 @@ def no_effect(
         return "NO EFFECT: the screen did not change"
 
 
-def is_command(line: str) -> bool:
+def is_command(line: str, in_text: bool = False) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
     cleaned = line.strip().strip("`").strip()
     kind, _, rest = cleaned.partition(" ")
-    if kind == "drag":
+    if kind == "note":
+        # "note that ..." is ordinary prose, so inside a typed text or a question it stays text.
+        return NOTES and not in_text
+    elif kind == "drag":
         arguments = rest.strip()
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
@@ -760,6 +824,12 @@ PRESSED_JS = (
     f"if(e.matches('{ROLES},[onclick],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){{"
     "if(shown(e).length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
 )
+# A label around its dropdown contains the text of every option too.
+OWN_NAMES_JS = (
+    "e=>[e.getAttribute('aria-label')||'',...[...e.labels].map(l=>{const c=l.cloneNode(true);"
+    "c.querySelectorAll('select').forEach(s=>s.remove());return c.textContent})]"
+    ".map(s=>s.replace(/\\s+/g,' ').replace(/^ | ?[:：*]* ?$/g,'')).filter(Boolean)"
+)
 FOCUSED_FIELD_JS = (
     "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
     "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
@@ -774,6 +844,11 @@ OPENING_NOTE = ": a new tab is still opening. Do not open it again: write wait"
 STOPPED_NOTE = (
     "LOADING STOPPED: the site took too long to answer, so its page did not open. It may have received the request: "
     "do not submit again before you have checked"
+)
+
+# With notes on, the model repeated a click that missed an icon in the Dock until the request ended as stuck.
+OPEN_NOTE = (
+    "; to switch to another application, write open NAME instead of clicking its icon"
 )
 
 
@@ -891,13 +966,14 @@ def parse_action(line: str) -> dict:
             raise ValueError(f"Missing text for {kind}")
         else:
             return {"action": kind, "text": rest}
-    elif kind in ("goto", "type", "append", "done"):
+    elif kind in ("goto", "type", "append", "note", "done"):
         return {
             "action": kind,
             {
                 "goto": "url",
                 "type": "text",
                 "append": "text",
+                "note": "text",
                 "done": "answer",
             }[kind]: rest,
         }
@@ -909,7 +985,9 @@ def parse_action(line: str) -> dict:
 
 # Clicks on a control whose label reads like one of these pause for user confirmation.
 RISKY = re.compile(
-    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|卸载|关机|close window|退出应用",
+    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|\bplace (?:your |the )?order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|转账|卸载|关机|close window|退出应用"
+    # Note (Jiaxin Deng): these only as the whole label, or links such as "Blog posts" and "发布时间" would ask too.
+    r"|^\W*(?:the )?(?:post|publish|tweet)(?: all| now| comment| reply| changes)?(?: button)?\W*$|^\W*(?:立即|确认)?\s*发\s*(?:布|帖|表)\s*(?:文章|评论|动态)?\s*(?:按钮)?\W*$",
     re.IGNORECASE,
 )
 RISKY_KEY = re.compile(
@@ -1099,6 +1177,14 @@ class StepMetric:
     drafted: bool | None = None
 
 
+def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
+    if desktop:
+        return shortcut
+    else:
+        modifiers, separator, key_name = shortcut.rpartition("+")
+        return modifiers + separator + BROWSER_ARROWS.get(key_name.lower(), key_name)
+
+
 @asynccontextmanager
 async def released_on_cancel(page: Page) -> AsyncIterator[None]:
     """Playwright drops a cancelled press("Control+a") between its key events, so Control stays down for the next input."""
@@ -1151,6 +1237,13 @@ class Executor:
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     prefill: FramePrefill | None = None
+    # What the model wrote down, each with its page's label; the history shows only its newest lines, every step all of these.
+    notes: list[tuple[str, str]] = field(default_factory=list)
+    # The tab and URL of each page, or the window and its title on the desktop, that has a note or that the model was told
+    # it is leaving without one.
+    noted: set[tuple[Page | int, str]] = field(default_factory=set)
+    # The titles of the desktop windows that were left without a note, by the same key; a later note removes its window.
+    unnoted: dict[tuple[int, str], str] = field(default_factory=dict)
     # The last screenshot was possible only after the page's loading was stopped.
     load_stopped: bool = False
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
@@ -1311,9 +1404,9 @@ class Executor:
                         chunk.update({"type": "text", "text": "[screenshot evicted]"})
         body = {
             "model": self.model,
-            "temperature": 0.8 if THINKING else 0,
-            "max_tokens": 1500 if THINKING else 400,
-            "chat_template_kwargs": {"enable_thinking": THINKING},
+            "temperature": 0,
+            "max_tokens": 400,
+            "chat_template_kwargs": {"enable_thinking": False},
             "tools": TOOLS,
             "tool_choice": "auto",
             "messages": self.messages,
@@ -1330,12 +1423,13 @@ class Executor:
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
-                if not raw.startswith("data:") or not raw[5:].strip():
+                payload = sse_payload(raw)
+                if not payload:
                     continue
-                elif raw[5:].strip() == "[DONE]":
+                elif payload == "[DONE]":
                     break
                 else:
-                    data = json.loads(raw[5:])
+                    data = json.loads(payload)
                     self.usage = data.get("usage") or self.usage
                     choices = data.get("choices", [])
                 if not choices or choices[0].get("index", 0) != 0:
@@ -1432,14 +1526,18 @@ class Executor:
                         line, _, pending = pending.partition("\n")
                         fence = line.strip().startswith("```")
                         if question:
-                            if is_command(line) or fence:
+                            if is_command(line, in_text=True) or fence:
                                 message = "\n".join(question).rstrip()
                                 yield self.read_action(message), message.strip()
                                 return
                             else:
                                 question.append(line.rstrip())
                                 continue
-                        if held and not is_command(line) and not (fenced and fence):
+                        if (
+                            held
+                            and not is_command(line, in_text=True)
+                            and not (fenced and fence)
+                        ):
                             held.append(line.rstrip())
                             continue
                         elif held:
@@ -1481,7 +1579,9 @@ class Executor:
             if done is None:
                 raise
         if question:
-            if not is_command(pending) and not pending.strip().startswith("```"):
+            if not is_command(pending, in_text=True) and not pending.strip().startswith(
+                "```"
+            ):
                 question.append(pending)
             else:
                 pass
@@ -1489,7 +1589,7 @@ class Executor:
             yield self.read_action(message), message.strip()
             return
         if held:
-            if not is_command(pending):
+            if not is_command(pending, in_text=True):
                 held.append(pending)
                 pending = ""
             yield self.read_text(held)
@@ -1533,8 +1633,19 @@ class Executor:
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
             for number, entry in enumerate(self.table, 1)
         )
+        notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
+        if self.unnoted:
+            # Not in the history: a title that changes after every click would fill it.
+            titles = ", ".join(
+                f"[{title}]" for title in list(self.unnoted.values())[-3:]
+            )
+            notes += (
+                f"NOT NOTED: you left {titles} without a note. If the request needs facts from there, go back and note them "
+                "in the same reply as the action that leaves it again\n"
+            )
         return (
-            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}Previous actions:\n"
+            f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(history[-12:]) or "none")
         )
 
@@ -1559,7 +1670,7 @@ class Executor:
             )
             params = dict(
                 model=self.model,
-                max_tokens=300,
+                max_tokens=LINE_MAX_TOKENS,
                 system=system,
                 messages=[
                     {
@@ -1620,9 +1731,11 @@ class Executor:
                     yield content
 
     def read_chunk(self, raw: str) -> list[str]:
-        if not raw.startswith("data: {"):
+        payload = sse_payload(raw)
+        if not payload.startswith("{"):
             return []
-        data = json.loads(raw[6:])
+        else:
+            data = json.loads(payload)
         self.usage = data.get("usage") or self.usage
         return [
             choice["delta"].get("content") or "" for choice in data.get("choices", [])
@@ -1634,6 +1747,24 @@ class Executor:
         action = self.read_action(lines[0])
         text = "\n".join([action["text"], *lines[1:]])
         action["text"] = text.lstrip("\n") if action["action"] == "type" else text
+        try:
+            decoded = json.loads(action["text"])
+        except ValueError:
+            pass
+        else:
+            if isinstance(decoded, str) and any(
+                char in decoded for char in ("\n", "\r", "\t")
+            ):
+                return {
+                    "action": "unreadable",
+                    "message": (
+                        f"Plain {action['action']} takes literal text, not a JSON string. No text was entered. "
+                        f"Use {action['action']}_json followed by the complete JSON string. "
+                        "To enter literal quotes or backslashes, encode those characters in that JSON string."
+                    ),
+                }, " ".join(lines)
+            else:
+                pass
         # no_effect takes three spaces in the history for the start of a note.
         return action, "\n".join(" ".join(line.split()) for line in lines).strip()
 
@@ -1642,9 +1773,10 @@ class Executor:
         kind = line.strip().strip("`").strip().partition(" ")[0]
         if kind in ("type_json", "append_json"):
             if action["action"] != "unreadable":
-                # Note (Jinyan): preserve the text while keeping three spaces reserved for feedback in history.
-                payload = json.dumps(action["text"], ensure_ascii=True).replace(
-                    "   ", "\\u0020\\u0020\\u0020"
+                payload = (
+                    json.dumps(action["text"], ensure_ascii=False)
+                    .replace("\u2028", "\\u2028")
+                    .replace("\u2029", "\\u2029")
                 )
                 return action, f"{kind} {payload}"
             else:
@@ -1655,6 +1787,16 @@ class Executor:
     def read_action(self, line: str) -> dict:
         try:
             return self.from_pixels(parse_action(line))
+        except json.JSONDecodeError:
+            return {
+                "action": "unreadable",
+                "message": (
+                    "The JSON string is incomplete or invalid and may have been cut off by the token limit. "
+                    "No text was entered. Split long text into short complete JSON strings: "
+                    "type_json for the first chunk, then append_json for later chunks in the browser; "
+                    "on the desktop use successive type_json chunks at the cursor."
+                ),
+            }
         except (ValueError, IndexError, AttributeError):
             # Note (Jiaxin Deng): a malformed line ("scroll DY", "click the Send button") used to raise and end the whole
             # task; as a failed step the model sees it and rewrites the line.
@@ -2009,7 +2151,7 @@ class Executor:
         )
 
     async def enter_text(self, text: str) -> None:
-        if DESKTOP or "\n" not in text.rstrip():
+        if DESKTOP or not any(char in text for char in ("\n", "\r")):
             await self.page.keyboard.type(text)
         else:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
@@ -2105,8 +2247,18 @@ class Executor:
                 # Note (Jiaxin Deng): the transcript "赛道选Training。" made Qwen write "Training.", and it repeated
                 # that failed select until the run timed out.
                 bare = wanted.rstrip(".。")
+                # Note (Jiaxin Deng): Qwen also wrote the dropdown's label before the option ("Track Training") and repeated that failed select nine times.
+                names = await select.evaluate(OWN_NAMES_JS)
+                named = [
+                    bare.removeprefix(name.lower()).lstrip(" :：") for name in names
+                ]
                 match = next(
-                    (label for label in labels if label.lower().rstrip(".。") == bare),
+                    (
+                        label
+                        for option in [bare, *filter(None, named)]
+                        for label in labels
+                        if label.lower().rstrip(".。") == option
+                    ),
                     None,
                 )
             if match is None:
@@ -2117,7 +2269,9 @@ class Executor:
         elif kind == "scroll":
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
-            await self.page.keyboard.press(action["key"])
+            await self.page.keyboard.press(
+                normalize_shortcut(action["key"], desktop=DESKTOP)
+            )
         elif kind == "wait":
             await self.wait_still()
         elif kind == "open_app":
@@ -2178,6 +2332,14 @@ class Executor:
             and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
         ):
             note += FIELD_NOTE
+        elif (
+            note
+            and DESKTOP
+            and NOTES
+            and self.metrics
+            and self.metrics[-1].action["action"] == "click"
+        ):
+            note += OPEN_NOTE
         if history and repetitions >= REPEATED_BATCHES:
             count = sequence_feedback(previous, sample, last_batch, repetitions)
             return f"{note} {count}" if note else count
@@ -2228,6 +2390,7 @@ class Executor:
         clicked_at = None
         outcome = ""
         guessed = ""
+        noted_page, label, looked_at_metric = None, "", 0
         last_batch: list[tuple[int, int]] = []
         repetitions = 0
         last_fence = None
@@ -2381,7 +2544,8 @@ class Executor:
                     screen_history,
                     clicked_at,
                     last_batch,
-                    repetitions,
+                    # A held proposal adds no action. The last round already has its count.
+                    0 if review and review.proposal else repetitions,
                 ):
                     assert last_screen_history_index is not None
                     screen_action = history[last_screen_history_index]
@@ -2440,7 +2604,9 @@ class Executor:
                             for action in previous
                         )
                         and all(
-                            "   FAILED:" not in line and "   UNSURE:" not in line
+                            not history_parts(line)[1].startswith(
+                                ("FAILED:", "UNSURE:")
+                            )
                             for line in history
                         )
                     ):
@@ -2465,9 +2631,11 @@ class Executor:
                 recent_screen_actions = repeats[-3:]
                 only_small = (
                     len(repeats) == SMALL_CHANGE_REPEATS
-                    and len({line.split("   ")[0] for line in repeats}) == 1
+                    and len({history_parts(line)[0] for line in repeats}) == 1
                     and all(
-                        "   SMALL CHANGE:" in line or "   NO EFFECT:" in line
+                        history_parts(line)[1].startswith(
+                            ("SMALL CHANGE:", "NO EFFECT:")
+                        )
                         for line in repeats
                     )
                 )
@@ -2475,9 +2643,11 @@ class Executor:
                     len(recent_screen_actions) == 3
                     and len(set(recent_screen_actions)) == 1
                     and (
-                        STOPPED_NOTE in recent_screen_actions[-1]
+                        STOPPED_NOTE in history_parts(recent_screen_actions[-1])[1]
                         or (
-                            "NO EFFECT" in recent_screen_actions[-1]
+                            history_parts(recent_screen_actions[-1])[1].startswith(
+                                "NO EFFECT:"
+                            )
                             and not (
                                 len(self.expected_clicks) == 1
                                 and self.metrics[-1].action["action"] == "click"
@@ -2490,10 +2660,11 @@ class Executor:
                         {
                             "type": "done",
                             "status": "stuck",
-                            "answer": f"Stuck: '{recent_screen_actions[-1].split('   ')[0]}' "
+                            "answer": f"Stuck: '{history_parts(recent_screen_actions[-1])[0]}' "
                             + (
                                 "opens a page that does not answer."
-                                if STOPPED_NOTE in recent_screen_actions[-1]
+                                if STOPPED_NOTE
+                                in history_parts(recent_screen_actions[-1])[1]
                                 else (
                                     f"was done {SMALL_CHANGE_REPEATS} times and changed little on the screen."
                                     if only_small
@@ -2503,6 +2674,39 @@ class Executor:
                         }
                     )
                     return None
+                # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
+                if NOTES:
+                    left_page, left_label = noted_page, label
+                    title = await self.page.title() or self.page.url
+                    # Two pages or windows often share a title, so it only labels the note.
+                    if DESKTOP:
+                        window = fence.window if MACOS else fence
+                        clicked_since = any(
+                            metric.action["action"] in ("click", "double_click")
+                            for metric in self.metrics[looked_at_metric:]
+                        )
+                        looked_at_metric = len(self.metrics)
+                        # Typing, a timer or a spinner also changes the title, so a new one means another document only
+                        # after a click.
+                        if (
+                            left_page is None
+                            or left_page[0] != window
+                            or (clicked_since and title != left_label)
+                        ):
+                            noted_page = (window, title)
+                        label = title
+                    else:
+                        # A link to a section only changes the fragment.
+                        noted_page = (self.page, self.page.url.partition("#")[0])
+                        label = f"tab {self.tabs.index + 1}: {title}"
+                    if (
+                        DESKTOP
+                        and left_page not in (None, noted_page)
+                        and left_page not in self.noted
+                    ):
+                        # A click or a shortcut that switches windows is only seen afterwards, too late to hold it.
+                        self.noted.add(left_page)
+                        self.unnoted[left_page] = left_label
                 started = time.perf_counter()
                 prefilled = (
                     await self.prefill.claim(
@@ -2640,9 +2844,11 @@ class Executor:
                             # window changes, and the model then clicked "Add New Tab" a second time.
                             line = f'{entry["role"]} "{entry["name"]}" ({action["action"]})'
                         if action["action"] == "unreadable":
-                            history.append(
-                                f"{line}   FAILED: not a valid command, write it exactly in one of the forms above"
+                            explanation = action.get(
+                                "message",
+                                "not a valid command, write it exactly in one of the forms above",
                             )
+                            history.append(f"{line}   FAILED: {explanation}")
                             results.append(history[-1])
                             action_id += 1
                             await self.emit(
@@ -2655,6 +2861,37 @@ class Executor:
                                     "message": "The model produced an invalid action.",
                                 }
                             )
+                            break
+                        if action["action"] == "note":
+                            self.noted.add(noted_page)
+                            self.unnoted.pop(noted_page, None)
+                            if (label, action["text"]) not in self.notes:
+                                self.notes.append((label, action["text"]))
+                            else:
+                                # Without this line the next prompt could be the same, and so could the reply.
+                                history.append("note   already under Notes")
+                                communication_history_count += 1
+                            results.append("note   saved under Notes")
+                            communication_results += 1
+                            continue
+                        # A goto or an open that starts the request leaves nothing worth a note.
+                        if (
+                            NOTES
+                            and (
+                                action["action"] == "tab"
+                                or (
+                                    action["action"] in ("goto", "open_app")
+                                    and step > 0
+                                )
+                            )
+                            and noted_page not in self.noted
+                        ):
+                            self.noted.add(noted_page)
+                            history.append(
+                                f"{line}   HELD ONCE: you have no note from this {NOTE_PLACE}. Note what the request needs from it, "
+                                "then repeat the action; if it has nothing you need, just repeat the action"
+                            )
+                            results.append(history[-1])
                             break
                         if (
                             step == 0
@@ -2970,7 +3207,7 @@ class Executor:
                                 "action_id": action_id,
                                 "status": status,
                                 "message": message,
-                                "failed": "FAILED" in history[-1],
+                                "failed": status == "failed",
                                 **{
                                     key: value
                                     for key, value in metric.__dict__.items()
@@ -3039,7 +3276,8 @@ class Executor:
                         started = time.perf_counter()
                         # A failed call ends the step too: the calls after it were planned on its success.
                         if action["action"] in ENDS_STEP or any(
-                            word in history[-1] for word in ("FAILED", "UNSURE")
+                            history_parts(history[-1])[1].startswith(word)
+                            for word in ("FAILED:", "UNSURE:")
                         ):
                             break
                 if pending_question is not None:
@@ -3168,9 +3406,9 @@ async def main() -> None:
     parser.add_argument("task")
     parser.add_argument(
         "--base-url",
-        default=os.environ.get("EXECUTOR_BASE_URL", "http://localhost:30000/v1"),
+        default="http://localhost:30000/v1",
     )
-    parser.add_argument("--model", default=os.environ.get("EXECUTOR_MODEL", "default"))
+    parser.add_argument("--model", default="default")
     parser.add_argument(
         "--start-url",
         default=(Path(__file__).parent.parent / "testpage" / "form.html").as_uri(),

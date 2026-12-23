@@ -337,9 +337,7 @@ def test_snap_matches_whole_words() -> None:
     words = executor.name_words("Save draft")
     target = {"tag": "button", "control": True, "text": "delete-unsaved-draft"}
     assert not executor.hits_named(words, target)
-    assert executor.hits_named(
-        executor.name_words("发送"), {**target, "text": "发送邮件"}
-    )
+    assert executor.hits_named(executor.name_words("发送"), {**target, "text": "发送邮件"})
 
 
 def test_done_survives_a_dropped_stream(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1794,27 +1792,37 @@ def test_click_mark_stays_until_the_next_action(
     run_script(monkeypatch, ["click 80 30 Pricing link\n", after, "done"], check)
 
 
+@pytest.mark.parametrize("rounds,changed", [(2, False), (3, False), (3, True)])
 @pytest.mark.parametrize("repeat", [False, True])
-def test_review_counts_only_dispatched_rounds(monkeypatch, repeat):
-    """The proposed third round is held. Only the review reply can add it to the count."""
+def test_review_counts_only_dispatched_rounds(monkeypatch, repeat, rounds, changed):
+    """Holding a proposal must not duplicate feedback or reset the dispatched count."""
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
     monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
     pair = "click 250 500 A\nclick 750 500 B\n"
     html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
 
+    if changed:
+        html += "<script>document.addEventListener('click', () => document.body.style.background='blue')</script>"
+
     async def check(page, runner, answer, texts):
-        clicks = 6 if repeat else 4
+        clicks = 2 * (rounds + int(repeat))
         assert await page.title() == str(clicks)
         assert len(runner.metrics) == clicks
         assert "NOT been executed" in texts[2]
-        assert all("BATCH COUNT" not in t for t in texts[:3])
+        assert "BATCH COUNT" not in texts[0]
+        for text in texts[1:3]:
+            assert text.count("NO EFFECT") == int(not changed)
+            assert text.count("BATCH COUNT") == int(rounds >= 3)
         if repeat:
-            assert "BATCH COUNT: 3 rounds of 2 clicks" in texts[3]
+            assert f"BATCH COUNT: {rounds + 1} rounds of 2 clicks" in texts[3]
+            assert all(line.count("BATCH COUNT") <= 1 for line in texts[3].splitlines())
         else:
             assert len(texts) == 3
 
     replacement = pair if repeat else "done checked"
-    run_script(monkeypatch, [pair * 2, pair, replacement, "done checked"], check, html)
+    run_script(
+        monkeypatch, [pair * rounds, pair, replacement, "done checked"], check, html
+    )
 
 
 @pytest.mark.parametrize(
@@ -2151,4 +2159,169 @@ def test_encoded_document_preserves_command_lines_before_real_progress_and_quest
         FIELDS,
         events=events,
         on_request=connect_reply,
+    )
+
+
+TRACK = (
+    '<label for=t>Track</label><select id=t aria-label="Course track" style="position:absolute;left:100px;top:100px;width:200px">'
+    "<option>Choose a track<option>Training<option>Agents<option value=none></option></select>"
+    "<label style='position:absolute;left:100px;top:300px'>Meal: <select id=m><option>None<option>Vegan</select></label>"
+)
+
+
+@pytest.mark.parametrize(
+    "option", ["Track Training", "track: Training.", "Course track Training"]
+)
+def test_select_drops_the_dropdowns_own_name_before_the_option(
+    monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("document.querySelector('#t').value") == "Training"
+        assert len(texts) == 2
+
+    line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}\n"
+    run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+def test_select_drops_the_text_of_a_label_around_the_dropdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("document.querySelector('#m').value") == "Vegan"
+
+    x, y = 170, 310
+    line = f"select {round(x / 1.28)} {round(y / 0.8)} Meal: Vegan\n"
+    run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+@pytest.mark.parametrize(
+    "option", ["Training Pro", "Advanced Training", "Meal Training", "Track"]
+)
+def test_select_does_not_guess_an_option_that_only_looks_alike(
+    monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert (
+            await page.evaluate("document.querySelector('#t').value")
+            == "Choose a track"
+        )
+        assert "the options are" in texts[1]
+
+    line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}\n"
+    run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+@pytest.mark.parametrize("kind", ["type_json", "append_json"])
+@pytest.mark.parametrize("ending", ["\n", "\r", "\r\n"])
+def test_encoded_trailing_line_break_never_sends_a_chat_message(
+    monkeypatch: pytest.MonkeyPatch, kind: str, ending: str
+) -> None:
+    content = """<body style="margin:0"><form method=post onsubmit="return false">
+<textarea aria-label=Message style="width:100%;height:200px">draft</textarea><button>Send</button></form>
+<script>window.sent=[];document.querySelector('textarea').onkeydown=e=>{
+if(e.key==='Enter'){e.preventDefault();window.sent.push(e.target.value);}};</script>"""
+    confirmations: list[dict] = []
+    value = "new draft" + ending
+
+    def observe_confirmation(runner: Executor, request: int) -> None:
+        async def confirm(action: dict) -> bool:
+            confirmations.append(action)
+            assert await runner.page.evaluate("window.sent") == []
+            return False
+
+        runner.confirm = confirm
+
+    async def check(page, runner, answer, texts) -> None:
+        expected = ("draft" if kind == "append_json" else "") + value
+        assert await page.locator("textarea").input_value() == expected.replace(
+            "\r\n", "\n"
+        ).replace("\r", "\n")
+        assert await page.evaluate("window.sent") == []
+        assert len(confirmations) == 1 and confirmations[0]["action"] == "enter"
+
+    reply = "click 500 125 Message\n" + kind + " " + json.dumps(value) + "\n"
+    run_script(
+        monkeypatch,
+        [reply, "key Tab\nenter\n", "done Draft remains unsent"],
+        check,
+        content,
+        on_request=observe_confirmation,
+    )
+
+
+def test_mixed_plain_append_json_gets_corrected_before_writing_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.locator("textarea").input_value() == "old draft\neggs\nbread"
+        assert "append_json" in texts[1] and "literal" in texts[1].lower()
+        assert [metric.action["action"] for metric in runner.metrics] == [
+            "click",
+            "append",
+        ]
+
+    content = FIELDS.replace("></textarea>", ">old draft</textarea>")
+    run_script(
+        monkeypatch,
+        [
+            'click 500 125 Body\nappend "\\neggs\\nbread"\n',
+            'append_json "\\neggs\\nbread"\n',
+            "done Updated",
+        ],
+        check,
+        content,
+    )
+
+
+@pytest.mark.parametrize("text", ['"quoted" C:\\notes', '"\\\\neggs\\\\nbread"'])
+def test_plain_text_quotes_and_literal_backslashes_remain_literal(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.locator("textarea").input_value() == text
+
+    run_script(
+        monkeypatch, ["click 500 125 Body\ntype " + text + "\n", "done"], check, FIELDS
+    )
+
+
+def test_truncated_json_feedback_recovers_with_complete_short_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.locator("textarea").input_value() == "eggs\nbread\nmilk"
+        assert "cut off" in texts[1].lower() and "append_json" in texts[1]
+        assert [metric.action["action"] for metric in runner.metrics] == [
+            "click",
+            "type",
+            "append",
+        ]
+
+    run_script(
+        monkeypatch,
+        [
+            'click 500 125 Body\ntype_json "eggs\\nbread',
+            'type_json "eggs\\nbread"\nappend_json "\\nmilk"\n',
+            "done Updated",
+        ],
+        check,
+        FIELDS,
+    )
+
+
+def test_readable_json_history_still_stops_ineffective_repeated_typing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    literal = "  Quiz   heading   NO EFFECT: is literal text"
+    reply = "type_json " + json.dumps(literal) + "\n"
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert len(texts) <= 4
+        assert any("Quiz   heading" in text for text in texts[1:])
+        assert not any("\\u0020" in text for text in texts)
+        assert events[-1]["status"] == "stuck"
+
+    run_script(
+        monkeypatch, [reply] * 8, check, "<body>No input here</body>", events=events
     )

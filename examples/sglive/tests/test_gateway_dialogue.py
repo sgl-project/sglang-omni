@@ -65,7 +65,26 @@ async def submit_reply(gateway: server.Gateway, source: str, text: str) -> None:
 @pytest.mark.parametrize("source", ["voice", "text", "browser", "native"])
 @pytest.mark.parametrize(
     "text",
-    ["算了，就用第二个吧", "Never mind the draft, use the final one"],
+    [
+        "算了，就用第二个吧",
+        "Never mind the draft, use the final one",
+        "算了，打开YouTube",
+        "never mind, open YouTube",
+        "算了，搜索天气",
+        "never mind, search for weather",
+        "算了，打开第二个吧",
+        "never mind, open the second one",
+        "算了，搜索结果第一个就行",
+        "换个任务名，叫 demo",
+        "换一个任务名称，叫 demo",
+        "换个任务 demo",
+        "new task name is demo",
+        "new task demo",
+        "算了，搜索框里填 demo",
+        "算了，打开的那个就好",
+        "never mind, open source",
+        "never mind, search results are fine",
+    ],
 )
 def test_cancellation_words_in_an_answer_preserve_the_complete_reply(
     monkeypatch: pytest.MonkeyPatch, source: str, text: str
@@ -336,12 +355,12 @@ def test_clarification_reply_never_approves_a_safety_confirmation(
             confirmation = asyncio.get_running_loop().create_future()
             gateway.pending_confirm = confirmation
             await gateway.answer_question(question_id, "confirm")
-            await gateway.answer_question(question_id, "算了，打开YouTube")
+            await gateway.answer_question(question_id, "换个任务，打开YouTube")
             final = asyncio.Event()
             final.set()
             await gateway.route_utterance("confirm", 0, final, question_id=question_id)
             await gateway.route_utterance(
-                "算了，打开YouTube", 0, final, question_id=question_id
+                "换个任务，打开YouTube", 0, final, question_id=question_id
             )
             assert not confirmation.done() and not question.done()
             gateway.pending_confirm = None
@@ -661,13 +680,13 @@ def test_freeform_reply_keeps_original_task_without_extra_router_call(
 @pytest.mark.parametrize(
     "text, replacement",
     [
-        ("算了，打开YouTube", "打开YouTube"),
-        ("never mind, open YouTube", "open YouTube"),
-        ("算了，搜索天气", "搜索天气"),
-        ("算了，查找报告", "查找报告"),
-        ("never mind, search for weather", "search for weather"),
-        ("never mind, search weather", "search weather"),
-        ("never mind, go to YouTube", "go to YouTube"),
+        ("换个任务，打开YouTube", "打开YouTube"),
+        ("new task: open YouTube", "open YouTube"),
+        ("换一个任务：搜索天气", "搜索天气"),
+        ("换个任务，查找报告", "查找报告"),
+        ("new task: search for weather", "search for weather"),
+        ("new task: search weather", "search weather"),
+        ("new task: go to YouTube", "go to YouTube"),
         ("换个任务，写封邮件", "写封邮件"),
     ],
 )
@@ -731,18 +750,18 @@ def test_explicit_replacement_waits_for_final_then_uses_normal_router(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("source", ["browser", "native"])
+@pytest.mark.parametrize("source", ["voice", "text", "browser", "native"])
 @pytest.mark.parametrize(
     "text,replacement",
     [
-        ("算了，打开YouTube", "打开YouTube"),
-        ("never mind, open YouTube", "open YouTube"),
+        ("换个任务，打开YouTube", "打开YouTube"),
+        ("new task: open YouTube", "open YouTube"),
     ],
 )
 def test_id_bound_replacement_cancels_question_and_routes_the_new_task(
     monkeypatch: pytest.MonkeyPatch, source: str, text: str, replacement: str
 ) -> None:
-    """Browser and native replacement replies must behave like the same spoken command."""
+    """Every reply entry switches tasks only for an explicit task marker."""
 
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
@@ -819,9 +838,9 @@ def test_replacement_and_answer_cannot_both_claim_the_same_question(
 
             gateway.broadcast = broadcast
             first_text, second_text = (
-                ("算了，打开YouTube", "personal")
+                ("换个任务，打开YouTube", "personal")
                 if replacement_first
-                else ("personal", "算了，打开YouTube")
+                else ("personal", "换个任务，打开YouTube")
             )
             first = asyncio.create_task(
                 gateway.answer_question(question_id, first_text)
@@ -850,7 +869,9 @@ def test_replacement_and_answer_cannot_both_claim_the_same_question(
 
 
 @pytest.mark.parametrize("source", ["voice", "browser", "native"])
-@pytest.mark.parametrize("text", ["算了", "算了吧。", "never mind"])
+@pytest.mark.parametrize(
+    "text", ["算了", "算了吧。", "never mind", "换个任务", "new task:"]
+)
 def test_bare_clarification_cancellation_stops_without_routing(
     monkeypatch: pytest.MonkeyPatch, text: str, source: str
 ) -> None:
@@ -892,10 +913,10 @@ def test_stale_id_bound_replacement_cannot_cancel_a_new_question(
             monkeypatch.setattr(server, "route_request", router)
             if source == "native":
                 gateway.desktop_connected = True
-                gateway.submit_bar_reply(old_id, "算了，打开YouTube")
+                gateway.submit_bar_reply(old_id, "换个任务，打开YouTube")
                 await asyncio.sleep(0)
             else:
-                await gateway.answer_question(old_id, "算了，打开YouTube")
+                await gateway.answer_question(old_id, "换个任务，打开YouTube")
             assert gateway.pending_question is pending and not pending.done()
             assert not owner.stopped.is_set()
             router.assert_not_awaited()
@@ -936,13 +957,13 @@ def test_replacement_cannot_overwrite_a_task_adopted_during_its_broadcast(
                 final.set()
                 replying = asyncio.create_task(
                     gateway.route_utterance(
-                        "算了，打开YouTube", 0, final, question_id=old_id
+                        "换个任务，打开YouTube", 0, final, question_id=old_id
                     )
                 )
                 gateway.pending = replying
             else:
                 replying = asyncio.create_task(
-                    gateway.answer_question(old_id, "算了，打开YouTube")
+                    gateway.answer_question(old_id, "换个任务，打开YouTube")
                 )
             await asyncio.wait_for(entered.wait(), 1)
             replacement = Mock(stopped=asyncio.Event(), may_act=asyncio.Event())
@@ -987,7 +1008,7 @@ def test_old_partial_replacement_cannot_cancel_the_next_question(
             old_id = gateway.question_id
             reply = asyncio.create_task(
                 gateway.route_utterance(
-                    "算了，打开YouTube", 0, final, question_id=old_id
+                    "换个任务，打开YouTube", 0, final, question_id=old_id
                 )
             )
             await asyncio.sleep(0)

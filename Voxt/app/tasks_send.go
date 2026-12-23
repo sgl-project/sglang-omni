@@ -161,7 +161,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			cfg, err = a.taskConfig(item.dir, ask, item.model)
 		}
 		var before *taskFolderScan
-		if err == nil && rests {
+		if err == nil && rests && !item.sglive { // SGLive works on the screen, not in the folder
 			before = scanTaskFolder(item.dir)
 		}
 		if err == nil && fresh && run != nil {

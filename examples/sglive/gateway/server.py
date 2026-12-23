@@ -26,6 +26,7 @@ import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from gateway.bar import BarProcess
+from gateway.config import settings
 from gateway.executor import (
     DESKTOP,
     IGNORED,
@@ -35,12 +36,22 @@ from gateway.executor import (
     Emit,
     Executor,
     Tabs,
+    normalize_shortcut,
     released_on_cancel,
 )
 from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.memory import EventKind, SessionMemory
 from gateway.native_client import NativeDesktopClient
-from gateway.router import KEYS, instant, route_request
+from gateway.router import (
+    ENGLISH_NEWLINE,
+    ENGLISH_SELECT_ALL,
+    ENGLISH_UNDO,
+    KEYS,
+    instant,
+    route_request,
+    shortcut_key,
+)
+from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
 if MACOS:
@@ -49,43 +60,41 @@ if MACOS:
 elif DESKTOP and sys.platform == "win32":
     from gateway.desktop import DesktopPage, on_physical_input
 elif DESKTOP:
-    raise RuntimeError("DESKTOP=1 requires macOS or Windows")
+    raise RuntimeError("--desktop requires macOS or Windows")
 
 ROOT = Path(__file__).parent.parent
-EXECUTOR_URL = os.environ.get("EXECUTOR_BASE_URL", "http://127.0.0.1:28903/v1")
-EXECUTOR_MODEL = os.environ.get("EXECUTOR_MODEL", "Qwen/Qwen3.8-27B")
-EXECUTOR_REASONING = os.environ.get("EXECUTOR_REASONING") or None
+EXECUTOR_URL = settings.executor_base_url
+EXECUTOR_MODEL = settings.executor_model
+EXECUTOR_REASONING = settings.executor_reasoning or None
 # The screenshot executor can be a different model (for example claude-sonnet-5-5); the text router stays local.
-VISION_MODEL = os.environ.get("VISION_MODEL", EXECUTOR_MODEL)
-VISION_URL = os.environ.get("VISION_BASE_URL", EXECUTOR_URL)
-VISION_REASONING = os.environ.get("VISION_REASONING") or None
-ASR_URL = os.environ.get("ASR_BASE_URL", "http://127.0.0.1:28902/v1")
-ASR_MODEL = os.environ.get("ASR_MODEL", "Qwen/Qwen3-ASR-1.7B")
-FRONT_WS = os.environ.get("FRONT_WS", "off").removeprefix(
-    "off"
-)  # "off" or empty disables the front
+VISION_MODEL = settings.vision_model
+VISION_URL = settings.vision_base_url
+VISION_REASONING = settings.vision_reasoning or None
+ASR_URL = settings.asr_base_url
+ASR_MODEL = settings.asr_model
+FRONT_WS = settings.front_ws  # empty when the front is off
 # Comma-separated: one browser tab per URL.
-START_URL = os.environ.get("START_URL", (ROOT / "testpage" / "form.html").as_uri())
+START_URL = settings.start_url or (ROOT / "testpage" / "form.html").as_uri()
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
-FRONT_FRAME_PERIOD_S = float(os.environ.get("FRONT_FRAME_PERIOD_S", "4"))
+FRONT_FRAME_PERIOD_S = 4
 MAX_CANCELLED_RESPONSES = 32
 MIC_RATE = 16000
 # A gateway inside a signed app must write outside the app: a new file in there breaks the signature.
 SESSION_LOG = (
-    Path(os.environ.get("SESSION_LOG_DIR") or ROOT / "results" / "sessions")
+    Path(settings.session_log_dir or ROOT / "results" / "sessions")
     / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 )
 if not DESKTOP:
     SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
-VAD_RMS = float(os.environ.get("VAD_RMS", "500"))
+VAD_RMS = settings.vad_rms
 # note (Haoling Pu): people talking nearby stay above VAD_RMS, so an utterance among them never ended. The window is 12 s of the page's 128 ms chunks, and its 6th quietest chunk falls between the user's own words. Both ratios were measured on recordings with 8 to 20 background talkers.
 NOISE_WINDOW_CHUNKS = 94
 NOISE_QUIETEST_CHUNKS = 6
 SPEECH_START_TO_NOISE_RATIO = 8
 SPEECH_CONTINUE_TO_NOISE_RATIO = 3
 VAD_SILENCE_S = 0.6
-VAD_TRACE = os.environ.get("VAD_TRACE")
+VAD_TRACE = settings.vad_trace
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
@@ -115,36 +124,49 @@ QUESTION_FILLER = re.compile(
     re.IGNORECASE,
 )
 QUESTION_REPLACEMENT = re.compile(
-    r"^\s*(?:(?P<task_switch>换(?:个|一个)任务)|算了(?:吧)?|never\s*mind\b)"
-    r"[\s，,。.!！:：;；]*(?P<request>.*)$",
+    r"^\s*(?:(?P<task_switch>换(?:个|一个)任务|new\s+task)(?=\s*(?:[，,。.!！:：;；]|$))"
+    r"|算了(?:吧)?|never\s*mind\b)[\s，,。.!！:：;；]*(?P<request>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
-QUESTION_NEW_TASK = re.compile(
-    r"(?:打开|搜索|查找)\s*\w|(?:open|go\s+to)\s+\w"
-    r"|search\s+for\s+\w|search\s+(?!for(?:\s|$))\w",
-    re.IGNORECASE,
-)
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
+DICTATION_PAUSE = r"[ \t,，]+"
+DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank[ \t]+you)"
+DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
+# An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
+# to stop dictation" stay ordinary text. Comma-separated courtesies are only stripped at a sentence end so opening
+# dictated words like "please, don't forget." stay intact.
 DICTATION_ON = re.compile(
-    rf"^\W*(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}[\s，,。.!！:：]*(.*)$",
-    re.DOTALL,
+    rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}[\s，,。.!！:：;；]*"
+    rf"|(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){DICTATION_SEPARATOR}+)*"
+    r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
+    rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
+    rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
+    rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
+    rf"|(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[，,。!！:：;；\r\n]|$)))"
+    rf"(?:[ \t，,。.!！:：;；]+{DICTATION_TAIL_WORDS}(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{0,2}}[ \t.。!！]*$"
+    rf"|[\s，,。.!！:：;；]*))(.*)$",
+    re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
-    rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
+    rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕)){DICTATION_SEPARATOR}*$"
+    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.)(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE}){{0,3}}"
+    r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:stop|end|finish)\s+dictating)"
+    rf"""(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？"'“”‘’「」『』]*$""",
+    re.IGNORECASE,
 )
 FRONT_INSTRUCTIONS = (
     "You are the voice of a browser assistant. A separate executor clicks and types for the user; you see the screen. "
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 # Rare names that speech recognition tends to mangle; the executor restores them.
-VOCABULARY = os.environ.get("VOCABULARY", "SGLang, SGLive, vLLM")
+VOCABULARY = settings.vocabulary
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
-MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
-MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
+MEMORY_RECENT_EVENTS = 16
+MEMORY_BUDGET_CHARACTERS = 2000
 # Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
-STATUS_BAR = os.environ.get("STATUS_BAR", "1").casefold() not in ("0", "off")
-HEADED = os.environ.get("HEADED") == "1"
-NATIVE_CLIENT = MACOS and os.environ.get("NATIVE_CLIENT") == "1"
+STATUS_BAR = settings.status_bar
+HEADED = settings.headed
+NATIVE_CLIENT = MACOS and settings.native_client
 BAR_MODULE = "gateway.bar_macos" if sys.platform == "darwin" else "gateway.bar_windows"
 # What the bar's window is drawn with, on the platforms that have a bar. Desktop mode requires these; browser mode runs without them, and then without the bar.
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
@@ -182,11 +204,7 @@ def question_replacement(text: str) -> str | None:
         return None
     else:
         request = replacement["request"].strip()
-        if (
-            not request
-            or replacement["task_switch"]
-            or QUESTION_NEW_TASK.match(request)
-        ):
+        if not request or replacement["task_switch"]:
             return request
         else:
             return None
@@ -204,6 +222,7 @@ def trace(line: str) -> None:
 class Gateway:
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
+        self.without_frames: set[WebSocket] = set()
         self.desktop_connected = False
         self.desktop_ending = False
         self.mic_active = False
@@ -217,6 +236,7 @@ class Gateway:
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
         self.pending: asyncio.Task | None = None
+        self.pending_text: str | None = None
         # The audio of the utterance self.pending handles, and that of one cut off before it started a task.
         self.pending_audio = b""
         self.carried = b""
@@ -293,10 +313,13 @@ class Gateway:
         if self.bar and event["type"] not in ("frame", "front_audio"):
             self.bar.send(event)
         for client in list(self.clients):
+            if event["type"] == "frame" and client in self.without_frames:
+                continue
             try:
                 await client.send_text(text)
             except Exception:
                 self.clients.discard(client)
+                self.without_frames.discard(client)
 
     def start_bar(self) -> None:
         args = [sys.executable, "-m", BAR_MODULE]
@@ -699,10 +722,13 @@ class Gateway:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         started = time.perf_counter()
         self.cancel_question()
+        stopped_dictation = self.dictating and reason != "superseded"
         if reason == "superseded":
             pending = None
         else:
+            self.dictating = False
             pending, self.pending = self.pending, None
+            self.pending_text = None
             self.utterance_final = None
             self.carried = self.pending_audio = b""
             self.drop_speech()
@@ -735,8 +761,7 @@ class Gateway:
                 (time.perf_counter() - (since or started)) * 1000,
             )
             self.memory.record(EventKind.INTERRUPTION, reason)
-        if self.dictating and reason != "superseded":
-            self.dictating = False
+        if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:
             if self.front_response_id is None:
@@ -772,6 +797,7 @@ class Gateway:
             self.carried = self.pending_audio if keep else b""
             self.pending.cancel()
             self.pending = None
+            self.pending_text = None
         if DESKTOP:
             self.input_target = self.tabs.page.foreground()
             self.input_focus = (
@@ -800,6 +826,7 @@ class Gateway:
             self.listen_ahead.reset()
         final = asyncio.Event()
         final.set()
+        self.pending_text = text
         self.pending = asyncio.create_task(
             self.handle_utterance(
                 text, received, final, question_id=self.current_question_id()
@@ -864,6 +891,7 @@ class Gateway:
         self.task, self.task_text = asyncio.current_task(), text
         self.task_target = self.input_target, self.input_focus
         self.pending = None
+        self.pending_text = None
         self.speech_end, self.last_action_t = since, None
         self.executor = executor or self.make_executor(vision, self.on_executor_event)
         self.executor.click_count = click_count
@@ -900,6 +928,16 @@ class Gateway:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if isinstance(utterance, str) and asyncio.current_task() not in (
+                self.pending,
+                self.task,
+            ):
+                return
+            # Note (Sh-Gao): a discarded partial will never get a final signal, even if its transport raises during cancellation.
+            if not final.is_set():
+                if self.pending is not asyncio.current_task():
+                    return
+                await final.wait()
             await self.broadcast(
                 {
                     "type": "error",
@@ -914,6 +952,7 @@ class Gateway:
         finally:
             if self.pending is asyncio.current_task() and final.is_set():
                 self.pending = None
+                self.pending_text = None
                 self.release()
 
     async def commit_transcript(self, text: str, partial: bool) -> None:
@@ -1041,6 +1080,7 @@ class Gateway:
                 if self.pending is not asyncio.current_task():
                     return
                 if route["action"] == "ignore":
+                    self.pending_text = None
                     await self.broadcast({"type": "ignored", "text": text})
                     return
                 look = route["action"] == "look"
@@ -1105,7 +1145,16 @@ class Gateway:
         session = "\n".join(self.memory.lines())
         self.record("context_characters", len(session))
         session = session or "(nothing yet)"
-        return f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {VOCABULARY}. {self.revision_note(session)})'
+        names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
+        # The session also holds what the executor typed, and a name it got wrong must not count as heard.
+        said = [line for line in session.splitlines() if line.startswith("User")]
+        heard = [name for name in names if name in "\n".join([*said, text])]
+        examples = VOCABULARY
+        if heard:
+            # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
+            others = [name for name in names if name not in heard]
+            examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
+        return f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(session)})'
 
     @staticmethod
     def revision_note(session: str) -> str:
@@ -1152,23 +1201,39 @@ class Gateway:
             await self.broadcast(
                 {"type": "dictation", "on": True, "typing": bool(text)}
             )
-        if text:
-            # The few editing words that stay commands inside the mode; everything else is text.
-            key = KEYS.get(text.rstrip("。.!！ "))
-            if not entering:
+        try:
+            if not text:
+                return True
+            elif not entering:
                 await self.begin_task(text, since, vision=False)
+            else:
+                pass
+            # The few editing words that stay commands inside the mode; everything else is text.
+            phrase = text.strip().rstrip("。.!！ ")
+            editing_key: str | None
+            if ENGLISH_UNDO.match(phrase):
+                editing_key = shortcut_key("z")
+            elif ENGLISH_SELECT_ALL.match(phrase):
+                editing_key = shortcut_key("a")
+            elif ENGLISH_NEWLINE.match(phrase):
+                editing_key = "Enter"
+            else:
+                editing_key = KEYS.get(phrase)
             self.memory.record(EventKind.DICTATION, text)
             await self.fast(
                 (
-                    {"action": "press_key", "key": key}
-                    if key
+                    {"action": "press_key", "key": editing_key}
+                    if editing_key
                     else {"action": "type_text", "text": text}
                 ),
                 0.0,
             )
-        if leaving:
-            self.dictating = False
-            await self.broadcast({"type": "dictation", "on": False})
+        finally:
+            if leaving and self.dictating:
+                self.dictating = False
+                await self.broadcast({"type": "dictation", "on": False})
+            else:
+                pass
         return True
 
     async def fast(self, action: dict, route_ms: float) -> None:
@@ -1204,11 +1269,17 @@ class Gateway:
                 await page.keyboard.type(action["text"])
             elif kind == "press_key":
                 async with released_on_cancel(page):
-                    await page.keyboard.press(action["key"])
+                    await page.keyboard.press(
+                        normalize_shortcut(action["key"], desktop=DESKTOP)
+                    )
             elif kind == "open_app":
                 await page.open_app(action["name"])
             elif kind == "switch_tab":
-                self.tabs.index = max(1, min(len(self.tabs.pages), action["index"])) - 1
+                if not 1 <= action["index"] <= len(self.tabs.pages):
+                    raise ValueError(
+                        f"no tab {action['index']}; {await self.tabs.describe()}"
+                    )
+                self.tabs.index = action["index"] - 1
                 await self.tabs.page.bring_to_front()
             else:
                 raise ValueError(f"unknown route {kind}")
@@ -1327,6 +1398,7 @@ class Gateway:
         if is_speech:
             starting = not self.speech
             if starting:
+                interrupted_text = self.pending_text
                 self.hold()
                 question_id = self.current_question_id()
                 if self.carried and self.speech_question_id != question_id:
@@ -1352,6 +1424,17 @@ class Gateway:
                     self.listen_ahead.reset()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
             if starting:
+                # Note (Sh-Gao): close only the unstarted text request, before the client starts tracking the new speech.
+                if interrupted_text is not None:
+                    await self.broadcast(
+                        {
+                            "type": "ignored",
+                            "text": interrupted_text,
+                            "reason": "interrupted_by_speech",
+                        }
+                    )
+                    if not self.speech:
+                        return
                 await self.broadcast({"type": "speech_started"})
         elif not self.speech:
             self.preroll.append(pcm)
@@ -1454,7 +1537,9 @@ class Gateway:
                             await self.broadcast(
                                 {"type": "front_audio", "pcm": event["delta"]}
                             )
-                        elif kind == "response.output_audio_transcript.delta":
+                        elif kind == "response.output_audio_transcript.delta" and (
+                            event.get("response_id") not in self.cancelled_response_ids
+                        ):
                             await self.broadcast(
                                 {"type": "front_text", "text": event["delta"]}
                             )
@@ -1482,23 +1567,30 @@ class Gateway:
                 self.tabs.follow()
             else:
                 pass
+            preview = not self.clients.issubset(self.without_frames)
+            if not preview and (
+                not self.front or time.monotonic() - last_front < FRONT_FRAME_PERIOD_S
+            ):
+                continue
             try:
                 shot = await self.tabs.page.screenshot(
                     type="jpeg", quality=55, timeout=2000
                 )
-                titles = await self.tabs.titles()
+                if preview:
+                    titles = await self.tabs.titles()
             except Exception:
                 continue
             encoded = base64.b64encode(shot).decode()
-            await self.broadcast(
-                {
-                    "type": "frame",
-                    "jpeg": encoded,
-                    "url": self.tabs.page.url,
-                    "tabs": titles,
-                    "active": self.tabs.index,
-                }
-            )
+            if preview:
+                await self.broadcast(
+                    {
+                        "type": "frame",
+                        "jpeg": encoded,
+                        "url": self.tabs.page.url,
+                        "tabs": titles,
+                        "active": self.tabs.index,
+                    }
+                )
             if self.front and time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S:
                 last_front = time.monotonic()
                 await self.front_send(
@@ -1517,12 +1609,13 @@ gateway = Gateway()
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if NATIVE_CLIENT and FRONT_WS:
         raise RuntimeError(
-            "Native audio playback is unsupported; use FRONT_WS=off with NATIVE_CLIENT=1."
+            "Native audio playback is unsupported; use --front-ws off with --native-client."
         )
     if gateway.http.is_closed:
         gateway.http = httpx.AsyncClient(timeout=60)
     else:
         pass
+    warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
     if DESKTOP:
         loop = asyncio.get_running_loop()
 
@@ -1563,9 +1656,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             else None
         )
         native_client = (
-            asyncio.create_task(
-                NativeDesktopClient(os.environ["NATIVE_CLIENT_URL"]).run()
-            )
+            asyncio.create_task(NativeDesktopClient(settings.native_client_url).run())
             if NATIVE_CLIENT
             else None
         )
@@ -1574,6 +1665,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             for listener in listeners:
                 listener.stop()
+            warming.cancel()
+            await asyncio.gather(warming, return_exceptions=True)
             if native_client is not None:
                 native_client.cancel()
                 await asyncio.gather(native_client, return_exceptions=True)
@@ -1587,11 +1680,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         return
     playwright = await async_playwright().start()
     # A fresh Chromium with an empty profile: nothing of the user's own browser or desktop is reachable.
-    # Note (Jiaxin Deng): CDP_PORT lets a demo recorder attach to this same page to capture it; off by default.
+    # Note (Jiaxin Deng): --cdp-port lets a demo recorder attach to this same page to capture it; off by default.
     debug = (
-        [f"--remote-debugging-port={os.environ['CDP_PORT']}"]
-        if os.environ.get("CDP_PORT")
-        else []
+        [f"--remote-debugging-port={settings.cdp_port}"] if settings.cdp_port else []
     )
     browser = await playwright.chromium.launch(headless=not HEADED, args=debug)
     context = await browser.new_context(viewport=VIEWPORT)
@@ -1620,6 +1711,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         try:
+            warming.cancel()
+            await asyncio.gather(warming, return_exceptions=True)
             await gateway.stop("shutdown")
             await gateway.close_bar()
             frames.cancel()
@@ -1738,14 +1831,20 @@ async def client_socket(socket: WebSocket) -> None:
                 elif event["type"] == "text":
                     gateway.start_text(event["text"], received)
                 elif event["type"] == "hello":
-                    pid = event.get("pid")
-                    gateway.client_process_id = pid if type(pid) is int else None
+                    if "pid" in event:
+                        pid = event["pid"]
+                        gateway.client_process_id = pid if type(pid) is int else None
+                    if event.get("frames") is False:
+                        gateway.without_frames.add(socket)
+                    elif event.get("frames") is True:
+                        gateway.without_frames.discard(socket)
                 elif event["type"] == "goto" and not DESKTOP:
                     await gateway.tabs.page.goto(event["url"])
     except WebSocketDisconnect:
         pass
     finally:
         gateway.clients.discard(socket)
+        gateway.without_frames.discard(socket)
         if not gateway.clients:
             gateway.client_process_id = None
         else:
@@ -1763,7 +1862,7 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.set_composing(False)
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
-            if gateway.pending_question is not None:
+            if gateway.dictating or gateway.pending_question is not None:
                 await gateway.stop("disconnect")
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()
