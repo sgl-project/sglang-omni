@@ -133,7 +133,8 @@ NOTE_LINES = """
 note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
                      screenshot: once you leave a page, what it said is gone. So before a tab, goto or any other action
                      that leaves a page, in the same reply, note the exact facts on it (names, numbers, rules) that the
-                     request needs later. Do not note what is already under Notes. Write notes above any type or append
+                     request needs later. Do not note what is already under Notes. A note is one line: put all its facts
+                     on that line, or write several note lines. Write notes above any type or append
                      line: right after one, a note line is part of its text."""
 # The notes on a dense page and the switch after them do not fit in 300.
 LINE_MAX_TOKENS = 600 if NOTES else 300
@@ -2489,7 +2490,8 @@ class Executor:
                 # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
                 if NOTES:
                     # Two pages of one site often share a title, so it only labels the note.
-                    noted_page = (self.page, self.page.url)
+                    # A link to a section only changes the fragment.
+                    noted_page = (self.page, self.page.url.partition("#")[0])
                     label = f"tab {self.tabs.index + 1}: {await self.page.title() or self.page.url}"
                 started = time.perf_counter()
                 prefilled = (
@@ -2648,10 +2650,11 @@ class Executor:
                             self.noted.add(noted_page)
                             if (label, action["text"]) not in self.notes:
                                 self.notes.append((label, action["text"]))
-                            # Counted like a progress line, so the feedback on screen actions passes over it.
-                            history.append("note   saved under Notes")
-                            communication_history_count += 1
-                            results.append(history[-1])
+                            else:
+                                # Without this line the next prompt could be the same, and so could the reply.
+                                history.append("note   already under Notes")
+                                communication_history_count += 1
+                            results.append("note   saved under Notes")
                             communication_results += 1
                             continue
                         # A goto that opens the request leaves nothing worth a note.
