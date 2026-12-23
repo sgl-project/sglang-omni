@@ -28,6 +28,7 @@ if sys.platform == "darwin":
     from gateway import accessibility as ax
     from gateway import macos, macos_input
 elif sys.platform == "win32":
+    from gateway import desktop as windows_desktop
     from gateway.desktop import on_physical_input
 
 
@@ -691,6 +692,83 @@ def test_windows_physical_input(
     assert interruptions == []
     assert event_filter(message, Mock(flags=0, vkCode=virtual_key))
     assert interruptions == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_click_releases_button_when_cancelled_during_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        controller = Mock()
+        monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+        monkeypatch.setattr(
+            windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1280, 720))
+        )
+        desktop_mouse = windows_desktop.DesktopMouse()
+
+        # Cancel during hover: the button was never pressed, so it must not be released.
+        hovering = asyncio.Event()
+
+        async def block_on_hover(_: float) -> None:
+            hovering.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(windows_desktop.asyncio, "sleep", block_on_hover)
+        task = asyncio.create_task(desktop_mouse.click(100, 100))
+        await asyncio.wait_for(hovering.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        controller.press.assert_not_called()
+        controller.release.assert_not_called()
+
+        # Cancel during hold: the pressed left button must be released.
+        holding = asyncio.Event()
+
+        async def block_on_hold(_: float) -> None:
+            if controller.press.called:
+                holding.set()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(windows_desktop.asyncio, "sleep", block_on_hold)
+        task = asyncio.create_task(desktop_mouse.click(100, 100))
+        await asyncio.wait_for(holding.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        controller.press.assert_called_once_with(windows_desktop.mouse.Button.left)
+        controller.release.assert_called_once_with(windows_desktop.mouse.Button.left)
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_keyboard_press_releases_modifiers_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, object]] = []
+
+    class FailingController:
+        def press(self, key: object) -> None:
+            if key == "a":
+                raise RuntimeError("injected key failure")
+            events.append(("press", key))
+
+        def release(self, key: object) -> None:
+            events.append(("release", key))
+
+    monkeypatch.setattr(
+        windows_desktop.keyboard, "Controller", lambda: FailingController()
+    )
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    with pytest.raises(RuntimeError, match="injected key failure"):
+        asyncio.run(desktop_keyboard.press("control+shift+a"))
+    assert events == [
+        ("press", windows_desktop.keyboard.Key.ctrl),
+        ("press", windows_desktop.keyboard.Key.shift),
+        ("release", windows_desktop.keyboard.Key.shift),
+        ("release", windows_desktop.keyboard.Key.ctrl),
+    ]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
