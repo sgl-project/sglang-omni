@@ -177,7 +177,7 @@ def test_desktop_changing_title_does_not_fill_the_history():
     with patch.object(Windows, "title", AsyncMock(side_effect=titles)):
         _, prompts = run_desktop(["key Escape\n"] * 2 + ["key Tab\n"] * 2 + ["done\n"])
     assert prompts[-1].count("NOT NOTED") == 1
-    assert "NOT NOTED" not in prompts[-1].split("Previous actions:")[1]
+    assert "NOT NOTED" not in prompts[-1].split("Actions already done")[1]
 
 
 def test_desktop_only_a_click_without_effect_suggests_open():

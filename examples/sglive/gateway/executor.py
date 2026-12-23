@@ -126,7 +126,6 @@ NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Rep
 
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
-THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 # Let the model write down what it reads on a page, or in a window on the desktop, before it leaves it; line style.
 NOTES = os.environ.get("EXECUTOR_NOTES", "0") == "1" and STYLE == "line"
@@ -152,14 +151,14 @@ LINE_MAX_TOKENS = 600 if NOTES else 300
 SETTLE_S = 0.4
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 REPEATED_BATCHES = 3
-REASONING_TOKENS = int(os.environ.get("REASONING_TOKENS", "2000"))
+REASONING_TOKENS = 2000
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
-KEPT_SCREENSHOTS = int(os.environ.get("KEPT_SCREENSHOTS", "1"))
+KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
-CALLS_PER_STEP = int(os.environ.get("CALLS_PER_STEP", "4"))
+CALLS_PER_STEP = 4
 # Prefill a screenshot taken while a step settles, so the next step only decodes when its screenshot is the same.
 PREFILL = os.environ.get("EXECUTOR_PREFILL", "0") == "1"
 # Note (Jiaxin Deng): one early frame a settle. A second one is still prefilling when the step starts and slows it
@@ -1330,9 +1329,9 @@ class Executor:
                         chunk.update({"type": "text", "text": "[screenshot evicted]"})
         body = {
             "model": self.model,
-            "temperature": 0.8 if THINKING else 0,
-            "max_tokens": 1500 if THINKING else 400,
-            "chat_template_kwargs": {"enable_thinking": THINKING},
+            "temperature": 0,
+            "max_tokens": 400,
+            "chat_template_kwargs": {"enable_thinking": False},
             "tools": TOOLS,
             "tool_choice": "auto",
             "messages": self.messages,
@@ -1560,7 +1559,7 @@ class Executor:
             )
         return (
             f"Request: {self.clarified_task(task)}\n{await self.tabs.describe()}\n{controls and 'Controls:' + chr(10) + controls}"
-            f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Previous actions:\n"
+            f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(history[-12:]) or "none")
         )
 

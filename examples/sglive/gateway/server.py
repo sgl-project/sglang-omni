@@ -68,7 +68,7 @@ FRONT_WS = os.environ.get("FRONT_WS", "off").removeprefix(
 START_URL = os.environ.get("START_URL", (ROOT / "testpage" / "form.html").as_uri())
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
-FRONT_FRAME_PERIOD_S = float(os.environ.get("FRONT_FRAME_PERIOD_S", "4"))
+FRONT_FRAME_PERIOD_S = 4
 MAX_CANCELLED_RESPONSES = 32
 MIC_RATE = 16000
 # A gateway inside a signed app must write outside the app: a new file in there breaks the signature.
@@ -119,12 +119,21 @@ QUESTION_REPLACEMENT = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
+# An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
+# to stop dictation" stay ordinary text.
 DICTATION_ON = re.compile(
-    rf"^\W*(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}[\s，,。.!！:：]*(.*)$",
-    re.DOTALL,
+    rf"^\W*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
+    r"|(?:(?:ok(?:ay)?|please|now|can you|could you|let['’]s)\W+)*"
+    r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
+    r"(?:\W+(?:now|please))*(?=\s*(?:[，,。.!！:：;；\n]|$)))[\s，,。.!！:：;；]*(.*)$",
+    re.DOTALL | re.IGNORECASE,
 )
 DICTATION_OFF = re.compile(
     rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
+    r"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?:ok(?:ay)?|please|now)\W+)*"
+    r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|stop\s+dictating)"
+    r"(?:\W+(?:now|please))*[^\w?？]*$",
+    re.IGNORECASE,
 )
 FRONT_INSTRUCTIONS = (
     "You are the voice of a browser assistant. A separate executor clicks and types for the user; you see the screen. "
@@ -133,8 +142,8 @@ FRONT_INSTRUCTIONS = (
 # Rare names that speech recognition tends to mangle; the executor restores them.
 VOCABULARY = os.environ.get("VOCABULARY", "SGLang, SGLive, vLLM")
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
-MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
-MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
+MEMORY_RECENT_EVENTS = 16
+MEMORY_BUDGET_CHARACTERS = 2000
 # Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
 STATUS_BAR = os.environ.get("STATUS_BAR", "1").casefold() not in ("0", "off")
 HEADED = os.environ.get("HEADED") == "1"

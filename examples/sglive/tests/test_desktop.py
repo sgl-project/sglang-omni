@@ -819,18 +819,43 @@ def test_shortcut_is_tagged_and_balanced(monkeypatch: pytest.MonkeyPatch) -> Non
         quartz.kCGEventKeyDown,
         quartz.kCGEventKeyUp,
     ]
+    # The key-up must not carry the modifiers: macOS would keep them held for the clicks that follow.
+    assert [quartz.CGEventGetFlags(event) for event in sent] == [
+        quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+        0,
+    ]
     for event in sent:
-        assert (
-            quartz.CGEventGetFlags(event)
-            == quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift
-        )
         assert (
             quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
             == macos_input.MARKER
         )
-    with pytest.raises(PlaywrightError):
-        macos_input.keypress("not-a-modifier+q")
-    assert len(sent) == 2
+    for alias, full_name in (
+        ("Left", "arrowleft"),
+        ("Right", "arrowright"),
+        ("Down", "arrowdown"),
+        ("Up", "arrowup"),
+    ):
+        before = len(sent)
+        macos_input.keypress(alias)
+        pair = sent[before:]
+        assert [quartz.CGEventGetType(event) for event in pair] == [
+            quartz.kCGEventKeyDown,
+            quartz.kCGEventKeyUp,
+        ]
+        assert [
+            quartz.CGEventGetIntegerValueField(event, quartz.kCGKeyboardEventKeycode)
+            for event in pair
+        ] == [macos_input.KEYS[full_name]] * 2
+        assert all(
+            quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
+            == macos_input.MARKER
+            for event in pair
+        )
+    expected_count = len(sent)
+    for unknown in ("not-a-modifier+q", "not-a-key", "Command+not-a-key"):
+        with pytest.raises(PlaywrightError):
+            macos_input.keypress(unknown)
+    assert len(sent) == expected_count
 
 
 @pytest.mark.parametrize("native_enabled", [True, False])
