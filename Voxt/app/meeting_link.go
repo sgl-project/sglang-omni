@@ -28,6 +28,7 @@ import (
 const meetingLogSource = "meeting"
 
 type meetingState struct {
+	micTee                  *session.MicTee // mic()
 	voiceModel              atomic.Pointer[meeting.VoiceModel]
 	voiceSetup              int
 	enableSpeakersOnInstall bool
@@ -58,7 +59,7 @@ func (a *app) openMeetings() {
 		modelHold = h
 	}
 	a.meetMgr = meeting.NewManager(meeting.Config{
-		Mic:      session.HelperAudio{H: a.host.sup},
+		Mic:      a.mic(),
 		System:   session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem},
 		Store:    a.lib.store.Meetings(),
 		Dir:      dir,
@@ -146,6 +147,15 @@ func (a *app) languageModelIsLocal(id string) bool {
 	}
 	u, err := url.Parse(preset.BaseURL)
 	return err == nil && core.IsLoopback(u.Hostname())
+}
+
+// mic is the microphone a meeting records, which sessions hear while it
+// does: the helper records one capture.start at a time.
+func (a *app) mic() *session.MicTee {
+	if a.micTee == nil {
+		a.micTee = &session.MicTee{Audio: session.HelperAudio{H: a.host.sup}}
+	}
+	return a.micTee
 }
 
 func (a *app) meetingActive() bool {

@@ -200,8 +200,8 @@ func (a *app) openSessions() {
 	}
 	resolve, resolveASR, resolveLLM := sessionResolvers(lm)
 	a.mgr = session.New(session.Config{
-		Audio:  session.HelperAudio{H: sup},
-		Text:   a.textIO(), // family_runtime.go: the family's paste rule
+		Audio:  a.mic().Listener(), // a dictation during a meeting hears the meeting's microphone
+		Text:   a.textIO(),         // family_runtime.go: the family's paste rule
 		Select: session.HelperText{H: sup},
 		Window: func(ctx context.Context, pid int) ([]byte, error) {
 			var r proto.ScreenWindowResult
