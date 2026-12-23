@@ -14,7 +14,7 @@
   .box { background: #1c1c1c; border-radius: 6px; padding: 8px; }
   #log { flex: 1; overflow: auto; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
   #confirm { display: none; background: #5d4037; padding: 12px; border-radius: 8px; }
-  #silent { background: #5d4037; padding: 12px; border-radius: 8px; }
+  #silentMicrophone { background: #5d4037; padding: 12px; border-radius: 8px; }
   #devices label { display: flex; gap: 8px; align-items: center; margin-top: 4px; white-space: nowrap; }
   #devices label[hidden] { display: none; }
   #devices select { font: inherit; flex: 1; min-width: 0; }
@@ -29,7 +29,7 @@
 <div id="side">
   <button id="stop">■ 急停 STOP (Esc)</button>
   <div><button id="mic" disabled>🎤 开始对话</button> <span id="status">未连接</span> <span id="micError" class="err"></span></div>
-  <div id="silent" hidden></div>
+  <div id="silentMicrophone" hidden></div>
   <div id="devices" hidden><label>麦克风 <select id="microphone"></select></label><label id="speakerRow">扬声器 <select id="speaker"></select></label></div>
   <form id="textform"><input id="text" placeholder="或者输入文字指令后回车"></form>
   <div id="confirm"><div id="confirmText"></div><button id="yes">确认</button> <button id="no">取消</button></div>
@@ -99,7 +99,7 @@ function closeMic() {
   micCtx?.close();
   micStream = micCtx = null;
   mic.disabled = $("microphone").disabled = ws.readyState !== WebSocket.OPEN;
-  $("silent").hidden = true;
+  $("silentMicrophone").hidden = true;
   mic.textContent = "🎤 开始对话";
 }
 // In desktop mode the gateway takes one page at a time and closes the others with code 4001.
@@ -166,11 +166,11 @@ async function listDevices() {
 async function listen(wantedDeviceId) {
   $("micError").textContent = "";
   mic.disabled = $("microphone").disabled = true;
-  const open = (deviceId) => navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  const openMicrophone = (deviceId) => navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
   let stream;
   try {
     // note (Haoling Pu): OverconstrainedError means the wanted microphone is unplugged, so the browser picks one.
-    stream = await open(wantedDeviceId).catch((error) => error.name === "OverconstrainedError" ? open() : Promise.reject(error));
+    stream = await openMicrophone(wantedDeviceId).catch((error) => error.name === "OverconstrainedError" ? openMicrophone() : Promise.reject(error));
     navigator.mediaDevices.ondevicechange = listDevices;
     closeMic();
     mic.disabled = $("microphone").disabled = true;
@@ -194,18 +194,19 @@ async function listen(wantedDeviceId) {
     await micCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], { type: "text/javascript" })));
     if (ws.readyState !== WebSocket.OPEN) return closeMic();
     const node = new AudioWorkletNode(micCtx, "mic");
-    $("silent").textContent = `「${stream.getAudioTracks()[0].label}」没有声音，现在说话是听不到的。请在下面换一个麦克风，或检查它是不是被静音了。`;
+    $("silentMicrophone").textContent = `「${stream.getAudioTracks()[0].label}」没有声音，现在说话是听不到的。请在下面换一个麦克风，或检查它是不是被静音了。`;
     node.port.onmessage = (e) => {
-      if (ws.readyState !== WebSocket.OPEN) return;
+      // note (Haoling Pu): the last chunk of a microphone just switched away from arrives late, and must not bring its warning back.
+      if (ws.readyState !== WebSocket.OPEN || micStream !== stream) return;
       ws.send(e.data.pcm);
-      $("silent").hidden = e.data.silentSeconds < SILENT_AFTER_SECONDS;
+      $("silentMicrophone").hidden = e.data.silentSeconds < SILENT_AFTER_SECONDS;
     };
     micCtx.createMediaStreamSource(stream).connect(node);
     mic.textContent = "🎤 正在听";
   } catch (error) {
     // note (Haoling Pu): if another microphone does not open, the one in use keeps running.
     if (stream || !micCtx) closeMic();
-    $("micError").textContent = `麦克风打不开：${error.name} ${error.message}`;
+    if (ws.readyState === WebSocket.OPEN) $("micError").textContent = `麦克风打不开：${error.name} ${error.message}`;
   }
   $("microphone").disabled = ws.readyState !== WebSocket.OPEN;
   await listDevices();

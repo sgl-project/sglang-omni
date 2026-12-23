@@ -274,10 +274,11 @@ sandbox.navigator = { mediaDevices: {
   },
 } };
 
+const latestProcessor = () => contexts.filter((context) => context.processor).at(-1).processor;
 const hear = (sample, seconds) => {
-  const { processor } = contexts.filter((context) => context.processor).at(-1);
+  const processor = latestProcessor();
   for (let heard = 0; heard < seconds; heard += 0.128) processor.process([[new Float32Array(2048).fill(sample)]]);
-  return getElement("silent").hidden ? null : getElement("silent").textContent;
+  return getElement("silentMicrophone").hidden ? null : getElement("silentMicrophone").textContent;
 };
 sandbox.WebSocket.prototype.send = () => {};
 
@@ -298,8 +299,11 @@ sandbox.WebSocket.prototype.send = () => {};
   out.briefSilence = hear(0, 2);
   out.dead = hear(0, 4);
 
+  const deadProcessor = latestProcessor();
   getElement("microphone").value = "usb";
   await getElement("microphone").onchange();
+  deadProcessor.process([[new Float32Array(2048)]]);
+  out.lateChunk = getElement("silentMicrophone").hidden;
   out.afterSwitch = [hear(0.1, 1), getElement("microphone").value, tracks.map((track) => track.stopped)];
 
   getElement("microphone").value = "busy";
@@ -324,9 +328,16 @@ sandbox.WebSocket.prototype.send = () => {};
 
   await getElement("mic").onclick();
   hear(0, 4);
-  activeWs.readyState = 3;
-  activeWs.onclose({ code: 1006 });
-  out.afterDisconnect = [tracks.at(-1).stopped, getElement("microphone").disabled, getElement("silent").hidden];
+  const disconnect = () => { activeWs.readyState = 3; activeWs.onclose({ code: 1006 }); };
+  disconnect();
+  out.afterDisconnect = [tracks.at(-1).stopped, getElement("microphone").disabled, getElement("silentMicrophone").hidden];
+
+  activeWs.readyState = 1;
+  allowed = false;
+  const denial = getElement("mic").onclick();
+  disconnect();
+  await denial;
+  out.deniedAfterDisconnect = getElement("micError").textContent;
   console.log(JSON.stringify(out));
 })();
 """
@@ -355,6 +366,7 @@ class ClientPlaybackClockTest(unittest.TestCase):
         self.assertIsNone(result["quietRoom"])
         self.assertIsNone(result["briefSilence"])
         self.assertIn("「default」", result["dead"])
+        self.assertTrue(result["lateChunk"])
         self.assertEqual(result["afterSwitch"], [None, "usb", [True, False]])
         self.assertIn("NotReadableError", result["busy"][0])
         self.assertEqual(result["busy"][1:], ["usb", "usb", False])
@@ -366,6 +378,7 @@ class ClientPlaybackClockTest(unittest.TestCase):
         self.assertIn("no source", result["halfOpened"][0])
         self.assertEqual(result["halfOpened"][1:], [True, False])
         self.assertEqual(result["afterDisconnect"], [True, True, True])
+        self.assertEqual(result["deniedAfterDisconnect"], "")
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
         result = self.run_client_harness(LOCAL_STOP_JS)
