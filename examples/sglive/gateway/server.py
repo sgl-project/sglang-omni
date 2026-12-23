@@ -1161,7 +1161,11 @@ class Gateway:
             elif kind == "open_app":
                 await page.open_app(action["name"])
             elif kind == "switch_tab":
-                self.tabs.index = max(1, min(len(self.tabs.pages), action["index"])) - 1
+                if not 1 <= action["index"] <= len(self.tabs.pages):
+                    raise ValueError(
+                        f"no tab {action['index']}; {await self.tabs.describe()}"
+                    )
+                self.tabs.index = action["index"] - 1
                 await self.tabs.page.bring_to_front()
             else:
                 raise ValueError(f"unknown route {kind}")

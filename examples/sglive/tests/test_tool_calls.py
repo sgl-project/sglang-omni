@@ -684,6 +684,35 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.keyboard.insert_text.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
 
+    async def test_fast_tab_switch_rejects_out_of_range_indices(self) -> None:
+        gateway = server.Gateway()
+        pages = [AsyncMock(), AsyncMock()]
+        gateway.tabs = Tabs(pages)
+        gateway.task_target = (None, None)
+        gateway.executor = MagicMock()
+        gateway.executor.allowed = AsyncMock(return_value=True)
+        gateway.on_executor_event = AsyncMock()
+        gateway.broadcast = AsyncMock()
+        try:
+            with patch.object(server, "MACOS", False):
+                for index in (0, 3, -1):
+                    with self.subTest(index=index):
+                        with self.assertRaisesRegex(ValueError, "no tab"):
+                            await gateway.fast(
+                                {"action": "switch_tab", "index": index}, 0
+                            )
+                        self.assertEqual(gateway.tabs.index, 0)
+                        self.assertEqual(
+                            gateway.broadcast.await_args.args[0]["status"], "failed"
+                        )
+                        for page in pages:
+                            page.bring_to_front.assert_not_awaited()
+                await gateway.fast({"action": "switch_tab", "index": 2}, 0)
+                self.assertEqual(gateway.tabs.index, 1)
+                pages[1].bring_to_front.assert_awaited_once()
+        finally:
+            await gateway.http.aclose()
+
     async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
         self,
     ) -> None:
