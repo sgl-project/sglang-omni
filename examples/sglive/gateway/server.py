@@ -141,7 +141,7 @@ DICTATION_ON = re.compile(
     rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
     rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
     rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
-    rf"|(?=[ \t]*(?:[，,。.!！:：;；\r\n]|$)))"
+    rf"|(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[，,。!！:：;；\r\n]|$)))"
     rf"(?:[ \t，,。.!！:：;；]+{DICTATION_TAIL_WORDS}(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{0,2}}[ \t.。!！]*$"
     rf"|[\s，,。.!！:：;；]*))(.*)$",
     re.DOTALL | re.IGNORECASE,
