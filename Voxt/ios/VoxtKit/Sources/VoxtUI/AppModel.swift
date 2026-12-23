@@ -8,10 +8,11 @@ import VoxtDesign
 import VoxtKit
 
 @MainActor
-private final class ScreenAwakeCoordinator {
+final class ScreenAwakeCoordinator {
     private var sessionAwake = false
     private var aneBusy = false
     private var preparingModels = false
+    private var downloading = false
     private(set) var isAwake = false
 
     func setSessionAwake(_ awake: Bool) {
@@ -29,8 +30,13 @@ private final class ScreenAwakeCoordinator {
         apply()
     }
 
+    func setDownloading(_ on: Bool) {
+        downloading = on
+        apply()
+    }
+
     private func apply() {
-        isAwake = sessionAwake || aneBusy || preparingModels
+        isAwake = sessionAwake || aneBusy || preparingModels || downloading
         #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = isAwake
         #endif
@@ -331,7 +337,7 @@ public final class AppModel: ObservableObject {
     private var liveActivityCancellables: Set<AnyCancellable> = []
     private var didCleanupLiveActivityOrphans = false
     private var backgroundANEUnloadTask: Task<Void, Never>?
-    private let screenAwakeCoordinator = ScreenAwakeCoordinator()
+    let screenAwakeCoordinator = ScreenAwakeCoordinator()
     var keepsScreenAwake: Bool { screenAwakeCoordinator.isAwake }
     private let codexRotationBridge = CodexRotationBridge()
     private var isApplyingCloudUpdate = false

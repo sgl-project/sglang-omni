@@ -82,6 +82,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     private let after: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
     let queue = DispatchQueue(label: "voxt.model-download")
     private(set) var session: URLSession!
+    /// Used while the app is in front: iOS held a background session to 5-10 MB/s on an iPhone where this one reached
+    /// 33-43 (12-23). nil: `session` does everything.
+    private var foregroundSession: URLSession?
+    private var inForeground = false
     /// Lists the session's tasks for adoption; tests hold it to put a network change before adoption ends.
     var listTasks: (URLSession, @escaping @Sendable ([URLSessionTask]) -> Void) -> Void = { $0.getAllTasks(completionHandler: $1) }
     private var monitor: NWPathMonitor?
@@ -108,7 +112,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The parts manifest.json lists; nil until this run first writes it.
     private var manifestParts: Set<String>?
     private var network = Network.unknown
-    /// Task identifier -> chunk hash; a cancelled task's late completion finds nothing here and is ignored.
+    /// Task identifier (negative in the foreground session: each session counts from 1) -> chunk hash; a cancelled task's late completion finds nothing here and is ignored.
     private(set) var inflight: [Int: String] = [:]
     private var tasks: [Int: URLSessionDownloadTask] = [:]
     private var rejected: [Int: DownloadFailure] = [:]
@@ -123,9 +127,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
 
     /// - Parameters:
     ///   - asksForCleanup: a first download leaves the 4B out until addCleanup.
+    ///   - foreground: for the transfers started while the app is in front (`setForeground`).
     ///   - reuseFolders: folders with a manifest.json (the installed Models) whose matching files are cloned instead of fetched.
     public init(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], root: URL, configuration: URLSessionConfiguration,
-                maximumConcurrentChunks: Int = 3, reserveBytes: Int64? = nil,
+                foreground: URLSessionConfiguration? = nil, maximumConcurrentChunks: Int = 3, reserveBytes: Int64? = nil,
                 asksForCleanup: Bool = false, reuseFolders: [URL] = [],
                 freeBytes: @escaping @Sendable (URL) -> Int64 = { ModelDownloader.volumeFreeBytes($0) },
                 after: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, work in
@@ -158,6 +163,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         delegateQueue.maxConcurrentOperationCount = 1
         configuration.httpMaximumConnectionsPerHost = maximumConcurrentChunks
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
+        foreground?.httpMaximumConnectionsPerHost = maximumConcurrentChunks
+        foregroundSession = foreground.map { URLSession(configuration: $0, delegate: self, delegateQueue: delegateQueue) }
     }
 
     /// The app's one downloader: a background session that iOS keeps running after the app is suspended or ended.
@@ -171,7 +178,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let downloader = ModelDownloader(catalog: catalog, baseURL: baseURL, mirrors: mirrors,
                                          root: root ?? support.appendingPathComponent("ModelDownload", isDirectory: true),
-                                         configuration: configuration, asksForCleanup: asksForCleanup, reuseFolders: reuseFolders)
+                                         configuration: configuration, foreground: .ephemeral, asksForCleanup: asksForCleanup, reuseFolders: reuseFolders)
         downloader.monitorNetwork()
         downloader.watchForStalls()
         return downloader
@@ -377,6 +384,27 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         }
     }
 
+    /// The app came to the front or is leaving it. Leaving, the chunks on their way start again in the background
+    /// session, which goes on while the app is suspended; coming back, the background's chunks finish where they are.
+    public func setForeground(_ active: Bool) {
+        queue.async {
+            guard active != self.inForeground else { return }
+            self.inForeground = active
+            if !active {
+                for (id, task) in self.tasks where id < 0 {
+                    task.cancel()
+                    self.tasks[id] = nil
+                    self.inflight[id] = nil
+                }
+            }
+            self.schedule()
+        }
+    }
+
+    private func key(_ task: URLSessionTask, in session: URLSession) -> Int {
+        session === foregroundSession ? -task.taskIdentifier : task.taskIdentifier
+    }
+
     /// From NWPathMonitor (monitorNetwork) or a test.
     func networkChanged(_ network: Network) {
         queue.async {
@@ -450,6 +478,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         monitor?.cancel()
         stallTimer?.cancel()
         session.invalidateAndCancel()
+        foregroundSession?.invalidateAndCancel()
     }
 
     /// The state as of now, read off the main thread; for tests.
@@ -665,14 +694,15 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
                     wanted.append(chunk)
                 }
             }
+            let session = inForeground ? foregroundSession ?? self.session! : self.session!
             for chunk in wanted.prefix(max(0, maximumConcurrentChunks - inflight.count)) {
                 var request = URLRequest(url: base.appendingPathComponent(chunk))
                 request.allowsCellularAccess = settings.allowCellular
                 request.allowsExpensiveNetworkAccess = settings.allowCellular
                 let task = session.downloadTask(with: request)
                 task.taskDescription = chunk
-                inflight[task.taskIdentifier] = chunk
-                tasks[task.taskIdentifier] = task
+                inflight[key(task, in: session)] = chunk
+                tasks[key(task, in: session)] = task
                 task.resume()
             }
             current.phase = .downloading
@@ -802,9 +832,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The file at `location` is deleted when this returns: check it and keep it as a verified chunk, or drop it.
     public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let chunk = downloadTask.taskDescription else { return }
+        let id = key(downloadTask, in: session)
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
         guard (200..<300).contains(status) else {
-            rejected[downloadTask.taskIdentifier] = .server(statusCode: status)
+            rejected[id] = .server(statusCode: status)
             return
         }
         let incoming = incomingFolder.appendingPathComponent(UUID().uuidString)
@@ -818,17 +849,17 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
                 corruptArrivals[chunk] = nil
             } else {
                 try FileManager.default.removeItem(at: incoming)
-                rejected[downloadTask.taskIdentifier] = .corruptChunk(chunk)
+                rejected[id] = .corruptChunk(chunk)
             }
         } catch {
-            rejected[downloadTask.taskIdentifier] = .storage(error.localizedDescription)
+            rejected[id] = .storage(error.localizedDescription)
         }
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let rejection = rejected.removeValue(forKey: task.taskIdentifier)
-        tasks[task.taskIdentifier] = nil
-        guard inflight.removeValue(forKey: task.taskIdentifier) != nil else { return }
+        let id = key(task, in: session), rejection = rejected.removeValue(forKey: id)
+        tasks[id] = nil
+        guard inflight.removeValue(forKey: id) != nil else { return }
         switch (error, rejection) {
         case (.some, _), (nil, .server(statusCode: 429)), (nil, .server(statusCode: 500..<600)):
             networkFailures += 1
