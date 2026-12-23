@@ -1,5 +1,7 @@
 """Desktop safety checks. These tests do not capture the screen or post events."""
 
+from __future__ import annotations
+
 import asyncio
 import base64
 import io
@@ -26,6 +28,8 @@ from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import Error as PlaywrightError
 
 if sys.platform == "darwin":
+    import AppKit
+    import Quartz as Q
     from gateway import accessibility as ax
     from gateway import macos, macos_input
 elif sys.platform == "win32":
@@ -1897,7 +1901,16 @@ def test_only_chromium_is_asked_for_its_page_and_waited_for_once(
         "NSRunningApplication",
         Mock(runningApplicationWithProcessIdentifier_=lambda pid: app),
     )
-    monkeypatch.setattr(macos, "front_window", lambda *args: (2, (0, 0, 100, 100)))
+    monkeypatch.setattr(Q, "CGWindowListCopyWindowInfo", Mock(return_value=[]))
+    monkeypatch.setattr(
+        macos, "front_window", Mock(return_value=(target.window, target.bounds))
+    )
+    monkeypatch.setattr(
+        Q, "CGGetActiveDisplayList", Mock(return_value=(0, [target.display_id], 1))
+    )
+    monkeypatch.setattr(
+        Q, "CGDisplayBounds", Mock(return_value=Q.CGRectMake(0, 0, *target.size))
+    )
     asked, looks = [], iter([False, False, True])
     monkeypatch.setattr(ax, "attribute", lambda element, name: None)
     monkeypatch.setattr(ax, "ask_for_page", asked.append)
@@ -2195,6 +2208,49 @@ def quartz_page(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ax, "focus", lambda pid: None)
     monkeypatch.setattr(ax, "check_input", lambda element: None)
     return page, target, log
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or Q.CGSessionCopyCurrentDictionary() is None,
+    reason="AppKit text editing requires a macOS GUI session",
+)
+@pytest.mark.parametrize(
+    "shortcut,selection",
+    [
+        ("Left", (5, 0)),
+        ("Right", (7, 0)),
+        ("Up", (2, 0)),
+        ("Down", (10, 0)),
+        ("Shift+Left", (5, 1)),
+    ],
+)
+def test_short_arrow_names_move_the_macos_caret(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    shortcut: str,
+    selection: tuple[int, int],
+) -> None:
+    """Commands such as key Left used to fail before reaching the text view."""
+    page, target, _ = quartz_page
+    view = AppKit.NSTextView.alloc().initWithFrame_(((0, 0), (400, 200)))
+    view.setString_("abc\nabc\nabc")
+    view.setSelectedRange_((6, 0))
+
+    def deliver(tap: int, event: Q.CGEventRef) -> None:
+        key_event = AppKit.NSEvent.eventWithCGEvent_(event)
+        if key_event.type() == AppKit.NSEventTypeKeyDown:
+            view.keyDown_(key_event)
+        else:
+            view.keyUp_(key_event)
+
+    monkeypatch.setattr(Q, "CGEventPost", deliver)
+    input_context = view.inputContext()
+    input_context.activate()
+    try:
+        asyncio.run(page.act(target, executor.parse_action(f"key {shortcut}")))
+        assert view.selectedRange() == selection
+    finally:
+        input_context.deactivate()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
