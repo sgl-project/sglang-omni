@@ -1432,27 +1432,37 @@ def test_click_mark_stays_until_the_next_action(
     run_script(monkeypatch, ["click 80 30 Pricing link\n", after, "done"], check)
 
 
+@pytest.mark.parametrize("rounds,changed", [(2, False), (3, False), (3, True)])
 @pytest.mark.parametrize("repeat", [False, True])
-def test_review_counts_only_dispatched_rounds(monkeypatch, repeat):
-    """The proposed third round is held. Only the review reply can add it to the count."""
+def test_review_counts_only_dispatched_rounds(monkeypatch, repeat, rounds, changed):
+    """Holding a proposal must not duplicate feedback or reset the dispatched count."""
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
     monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
     pair = "click 250 500 A\nclick 750 500 B\n"
     html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
 
+    if changed:
+        html += "<script>document.addEventListener('click', () => document.body.style.background='blue')</script>"
+
     async def check(page, runner, answer, texts):
-        clicks = 6 if repeat else 4
+        clicks = 2 * (rounds + int(repeat))
         assert await page.title() == str(clicks)
         assert len(runner.metrics) == clicks
         assert "NOT been executed" in texts[2]
-        assert all("BATCH COUNT" not in t for t in texts[:3])
+        assert "BATCH COUNT" not in texts[0]
+        for text in texts[1:3]:
+            assert text.count("NO EFFECT") == int(not changed)
+            assert text.count("BATCH COUNT") == int(rounds >= 3)
         if repeat:
-            assert "BATCH COUNT: 3 rounds of 2 clicks" in texts[3]
+            assert f"BATCH COUNT: {rounds + 1} rounds of 2 clicks" in texts[3]
+            assert all(line.count("BATCH COUNT") <= 1 for line in texts[3].splitlines())
         else:
             assert len(texts) == 3
 
     replacement = pair if repeat else "done checked"
-    run_script(monkeypatch, [pair * 2, pair, replacement, "done checked"], check, html)
+    run_script(
+        monkeypatch, [pair * rounds, pair, replacement, "done checked"], check, html
+    )
 
 
 @pytest.mark.parametrize(

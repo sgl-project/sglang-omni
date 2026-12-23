@@ -2141,7 +2141,13 @@ class Executor:
                     repetitions = 0
                 last_fence = fence
                 if note := await self.screen_note(
-                    sample, previous_shot, history, clicked_at, last_batch, repetitions
+                    sample,
+                    previous_shot,
+                    history,
+                    clicked_at,
+                    last_batch,
+                    # A held proposal adds no action. The last round already has its count.
+                    0 if review and review.proposal else repetitions,
                 ):
                     history[-1] += "   " + note
                     if self.messages and self.messages[-1]["role"] == "tool":
