@@ -57,6 +57,7 @@ CONTAINERS = {
 }
 MAX_VISITS = 400
 MAX_DEPTH = 40
+MAX_ROW_VISITS = 20
 TREE_BUDGET_SECONDS = 0.25
 secure_input = ctypes.CDLL(
     "/System/Library/Frameworks/Carbon.framework/Carbon"
@@ -85,17 +86,66 @@ def attribute(
     return value if error == AX.kAXErrorSuccess else None
 
 
-def label(element: AXUIElementRef) -> str:
+def is_disabled(element: AXUIElementRef) -> bool:
+    # Note (Jiaxin Deng): the rows of System Settings and the tabs of Safari do not say whether they are enabled.
+    enabled = attribute(element, "AXEnabled")
+    return enabled is not None and not enabled
+
+
+def visible_children(element: AXUIElementRef) -> list[AXUIElementRef]:
+    children = attribute(element, "AXVisibleChildren")
+    if children is None:
+        children = attribute(element, "AXChildren")
+    return children or []
+
+
+def title(element: AXUIElementRef) -> str:
     for name in ("AXTitle", "AXDescription", "AXPlaceholderValue"):
         text = attribute(element, name)
         if text:
             return " ".join(str(text).split())[:100]
-    subrole = attribute(element, "AXSubrole")
+    return ""
+
+
+def row_text(row: AXUIElementRef) -> str:
+    """The first text in a row, which is what names it on the screen."""
+    stack = [row]
+    for _ in range(MAX_ROW_VISITS):
+        if not stack:
+            break
+        element = stack.pop()
+        if (
+            attribute(element, "AXRole") in ("AXStaticText", "AXTextField")
+            and attribute(element, "AXSubrole") != "AXSecureTextField"
+        ):
+            text = title(element) or attribute(element, "AXValue")
+            if isinstance(text, str) and text.strip():
+                return " ".join(text.split())[:100]
+        stack.extend(reversed(visible_children(element)[:MAX_ROW_VISITS]))
+    return ""
+
+
+def label(element: AXUIElementRef) -> str:
+    name = title(element)
+    if name:
+        return name
+    role = attribute(element, "AXRole")
+    if role == "AXRow":
+        return row_text(element)
+    if role == "AXCheckBox":
+        # Note (Jiaxin Deng): a switch in a list has no title; the text beside it in the row says what it switches.
+        for _ in range(3):
+            element = attribute(element, "AXParent")
+            if element is None:
+                break
+            if attribute(element, "AXRole") == "AXRow":
+                return title(element) or row_text(element)
+        return ""
     return {
         "AXCloseButton": "Close window",
         "AXFullScreenButton": "Full screen",
         "AXMinimizeButton": "Minimize window",
-    }.get(subrole) or UNNAMED.get(attribute(element, "AXRole"), "")
+    }.get(attribute(element, "AXSubrole")) or UNNAMED.get(role, "")
 
 
 def pressed_labels(element: AXUIElementRef) -> list[str]:
@@ -162,6 +212,7 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
         queue = deque([window])
         found: list[Control] = []
         outside: list[Control] = []
+        rows: list[Control] = []
         seen = set()
         deadline = time.monotonic() + TREE_BUDGET_SECONDS
         for _ in range(MAX_VISITS):
@@ -175,21 +226,28 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             element = (page or queue).popleft()
             if attribute(element, "AXHidden"):
                 continue
-            children = attribute(element, "AXVisibleChildren")
-            if children is None:
-                children = attribute(element, "AXChildren")
+            children = visible_children(element)
             raw_role = attribute(element, "AXRole")
+            if not in_page and raw_role in ("AXOutline", "AXTable"):
+                # Note (Jiaxin Deng): a list also gives the rows that are scrolled away, which would use up the visits.
+                on_screen = attribute(element, "AXVisibleRows")
+                if on_screen:
+                    header = attribute(element, "AXHeader")
+                    children = [*on_screen, *([] if header is None else [header])]
             if children:
                 target = page if in_page or raw_role == "AXWebArea" else queue
                 target.extend(children[: MAX_VISITS - len(target)])
             role = ROLES.get(raw_role)
             if (
                 not role
-                or not attribute(element, "AXEnabled")
+                or is_disabled(element)
                 or attribute(element, "AXSubrole") == "AXSecureTextField"
             ):
                 continue
-            name = label(element)
+            # Note (Jiaxin Deng): every row of a plain table in a page is an AXRow, and a click on it does nothing. A
+            # page can also have a checkbox in every row, and naming them all would use up the places of its buttons.
+            is_row_part = raw_role in ("AXRow", "AXCheckBox")
+            name = title(element) if in_page and is_row_part else label(element)
             rect = bounds(element) if name else None
             if rect is None:
                 continue
@@ -205,7 +263,12 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                     state = {1: " [checked]", 0: " [unchecked]"}.get(
                         attribute(element, "AXValue"), ""
                     )
-                (found if in_page or raw_role == "AXWebArea" else outside).append(
+                group = (
+                    found
+                    if in_page or raw_role == "AXWebArea"
+                    else rows if raw_role == "AXRow" else outside
+                )
+                group.append(
                     Control(
                         role=role,
                         name=name,
@@ -214,7 +277,8 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                         rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                     )
                 )
-        outside = outside[: MAX_CONTROLS - len(found)]
+        # Note (Jiaxin Deng): rows are cut first, so a long list cannot use up the places of the buttons.
+        outside = (outside + rows)[: MAX_CONTROLS - len(found)]
         # The prompt shows only #N, role and name; controls that share a name keep the screen's top-to-bottom order.
         # The page and the browser are ordered apart, so a page's Back stays before the toolbar's.
         for group in (found, outside):
@@ -306,7 +370,7 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         and attribute(parent, "AXRole") not in CONTAINERS
         and any(label(item) == control["name"] for item in chain[: chain.index(parent)])
     )
-    if label(element) != control["name"] or not attribute(element, "AXEnabled"):
+    if label(element) != control["name"] or is_disabled(element):
         raise ControlMoved("Control changed; look again")
     # Note (Jiaxin Deng): an app can answer a hit test with the group or toolbar around the control instead of the control.
     # That container does not cover it; a popup or another control at the point is not an ancestor.
