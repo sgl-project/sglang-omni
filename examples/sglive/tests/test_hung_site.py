@@ -179,6 +179,26 @@ def test_a_stop_that_is_confirmed_late_still_counts(
     asyncio.run(run())
 
 
+def test_a_scroll_does_not_wait_for_a_site_that_hangs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page cannot be asked what scrolls, but the wheel still works on it."""
+
+    async def run() -> None:
+        async with browsing(monkeypatch) as (_, page, gateway, start):
+            await start("done ok")
+            await page.evaluate(
+                "()=>{document.body.style.height='3000px';setTimeout(()=>location.href='/hung',0)}"
+            )
+            await asyncio.sleep(0.2)
+            scroll = gateway.executor.execute({"action": "scroll", "dy": 300})
+            await asyncio.wait_for(scroll, timeout=5)
+            assert await gateway.executor.stop_loading()
+            await page.wait_for_function("scrollY===300", timeout=5000)
+
+    asyncio.run(run())
+
+
 def test_a_page_that_opened_is_not_said_to_have_stopped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
