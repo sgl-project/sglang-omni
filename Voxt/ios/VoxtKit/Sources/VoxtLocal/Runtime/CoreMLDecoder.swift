@@ -12,8 +12,6 @@ protocol CleanDecoder: AnyObject {
     func decode(_ row: [Float16], pos: Int) throws -> Int
     func verify(_ rows: ArraySlice<[Float16]>, start: Int) throws -> [Int]
     func reset()
-    /// The most rows a `verify` at this position takes in one model call.
-    func room(at start: Int) -> Int
     /// The last call's logits of these tokens after its last row; nil when its head does not output them.
     func lastLogits(_ ids: [Int]) -> [Float]?
     /// Hands `body` the KV of positions 0..<n piece by piece, always in the same order, to be read or, when `filling`,
@@ -21,7 +19,6 @@ protocol CleanDecoder: AnyObject {
     func history(_ n: Int, filling: Bool, _ body: (UnsafeMutableRawBufferPointer) throws -> Void) throws -> Bool
 }
 extension CleanDecoder {
-    func room(at start: Int) -> Int { q }
     func lastLogits(_ ids: [Int]) -> [Float]? { nil }
     func history(_ n: Int, filling: Bool, _ body: (UnsafeMutableRawBufferPointer) throws -> Void) throws -> Bool { false }
 }
