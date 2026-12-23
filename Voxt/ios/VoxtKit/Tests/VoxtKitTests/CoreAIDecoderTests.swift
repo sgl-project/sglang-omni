@@ -8,7 +8,7 @@ import Testing
 @testable import VoxtLocal
 
 /// Fixtures/tiny-coreai: a two-layer model with random weights in the format CoreAIDecoder reads (sizes 8, 24 and 40,
-/// tokens from the first two, 64 positions), and PyTorch's greedy token after each of 45 rows. `margin` is how far each
+/// tokens from the first two, 64 positions, or the first 32 of them), and PyTorch's greedy token after each of 45 rows. `margin` is how far each
 /// token leads the second: rows closer than the int8 rounding are not compared.
 @Suite struct CoreAIDecoderTests {
     static let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/tiny-coreai")
@@ -43,6 +43,14 @@ import Testing
         _ = try d.verify((rows[0..<20] + rows[0..<4])[...], start: 0)
         got = Array(got[..<20])
         for i in 20..<45 { got.append(try d.decode(rows[i], pos: i)) }
+        #expect(sure.allSatisfy { got[$0] == want.next[$0] })
+        // Other rows in the long history, then the right ones in the short one, up to its last position and over it.
+        _ = try d.prefill((rows[5..<45] + rows[0..<5])[...], start: 0)
+        #expect(d.positions == 64)
+        got = Array(try d.verify(rows[0..<24], start: 0)) + (try d.verify(rows[24..<32], start: 24))
+        #expect(d.positions == 32)
+        got += try d.verify(rows[32..<45], start: 32)
+        #expect(d.positions == 64)
         #expect(sure.allSatisfy { got[$0] == want.next[$0] })
         #expect(throws: (any Error).self) { try d.verify(rows[0..<25], start: 0) }
         #expect(throws: (any Error).self) { try d.prefill(rows[...], start: 20) }
