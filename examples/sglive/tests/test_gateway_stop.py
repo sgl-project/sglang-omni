@@ -560,8 +560,37 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(request.done())
             self.page.keyboard.press.assert_not_awaited()
 
+    async def test_only_the_last_browser_disconnect_declines_confirmation(self) -> None:
+        gateway = self.gateway
+        browser = AsyncMock(headers={})
+        browser.receive.return_value = {"type": "websocket.disconnect"}
+        gateway.clients.add(browser)
+        with (
+            patch.object(server, "gateway", gateway),
+            patch.object(server, "DESKTOP", False),
+            patch.object(server, "FRONT_WS", ""),
+        ):
+            answer = asyncio.create_task(gateway.ask_confirm({"action": "click"}))
+            await asyncio.sleep(0)
+            await self.send({"type": "hello"})
+            self.assertFalse(answer.done())
+            await server.client_socket(browser)
+            await asyncio.sleep(0)
+            self.assertTrue(answer.done())
+            self.assertFalse(await answer)
+            self.assertIsNone(gateway.pending_confirm)
+
+    async def test_late_confirmation_without_a_browser_is_declined(self) -> None:
+        with patch.object(server, "DESKTOP", False):
+            answer = asyncio.create_task(self.gateway.ask_confirm({"action": "click"}))
+            await asyncio.sleep(0)
+            self.assertIsNone(self.gateway.pending_confirm)
+            self.assertFalse(await answer)
+            self.gateway.broadcast.assert_not_awaited()
+
     async def test_click_on_a_stopped_confirmation(self) -> None:
         """In browser mode a click on a confirmation that a stop had declined approved the next one."""
+        self.gateway.clients.add(AsyncMock())
         first = asyncio.create_task(self.gateway.ask_confirm({"action": "click"}))
         await asyncio.sleep(0)
         await self.gateway.stop("button")

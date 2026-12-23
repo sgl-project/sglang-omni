@@ -601,6 +601,8 @@ class Gateway:
     async def ask_confirm(self, action: dict) -> bool:
         if self.pending_question is not None:
             raise RuntimeError("A clarification reply is already pending")
+        if not DESKTOP and not self.clients:
+            return False
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
         if MACOS:
@@ -1990,6 +1992,7 @@ async def client_socket(socket: WebSocket) -> None:
             if (
                 gateway.dictating
                 or gateway.pending_question is not None
+                or (gateway.pending_confirm and not gateway.pending_confirm.done())
                 or (unresolved_speech and gateway.task and not gateway.task.done())
             ):
                 await gateway.stop("disconnect")
