@@ -27,6 +27,8 @@ from playwright.async_api import Error as PlaywrightError
 if sys.platform == "darwin":
     from gateway import accessibility as ax
     from gateway import macos, macos_input
+elif sys.platform == "win32":
+    from gateway.desktop import on_physical_input
 
 
 @dataclass
@@ -623,6 +625,42 @@ def test_hold_during_command_then_confirm_once(
         await gateway.http.aclose()
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+@pytest.mark.parametrize(
+    "message, virtual_key, expected",
+    [
+        pytest.param(0x100, 0x1B, [True], id="escape"),
+        pytest.param(0x104, 0x09, [False], id="alt-tab"),
+        pytest.param(0x105, 0x09, [], id="system-key-up"),
+        pytest.param(0x201, None, [False], id="left"),
+        pytest.param(0x204, None, [False], id="right"),
+        pytest.param(0x207, None, [False], id="middle"),
+        pytest.param(0x20B, None, [False], id="side"),
+        pytest.param(0x20A, None, [False], id="wheel"),
+        pytest.param(0x20E, None, [False], id="horizontal-wheel"),
+        pytest.param(0x200, None, [], id="move"),
+        pytest.param(0x208, None, [], id="middle-up"),
+    ],
+)
+def test_windows_physical_input(
+    message: int, virtual_key: int | None, expected: list[bool]
+) -> None:
+    interruptions: list[bool] = []
+    with (
+        patch("gateway.desktop.keyboard.Listener") as keyboard,
+        patch("gateway.desktop.mouse.Listener") as mouse,
+    ):
+        on_physical_input(interruptions.append)
+
+    listener = mouse if virtual_key is None else keyboard
+    injected = 0x01 if virtual_key is None else 0x10
+    event_filter = listener.call_args.kwargs["win32_event_filter"]
+    assert event_filter(message, Mock(flags=injected, vkCode=virtual_key))
+    assert interruptions == []
+    assert event_filter(message, Mock(flags=0, vkCode=virtual_key))
+    assert interruptions == expected
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
