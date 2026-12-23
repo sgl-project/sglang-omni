@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"errors"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +14,8 @@ import (
 // teeMic is a helper that records one capture.start at a time: Record
 // answers "busy" while another runs.
 type teeMic struct {
+	hold    chan struct{} // non-nil: the recording starts when it closes
+	fail    error         // what the recording ends with
 	mu      sync.Mutex
 	fn      func(AudioEvent)
 	stop    chan struct{}
@@ -29,11 +33,17 @@ func (m *teeMic) Record(ctx context.Context, id string, p proto.CaptureParams, f
 	m.fn, m.stop, m.started = fn, stop, append(m.started, id)
 	m.mu.Unlock()
 	m.began <- id
+	if m.hold != nil {
+		<-m.hold
+	}
 	fn(AudioEvent{Started: &proto.CaptureStartedParams{Job: id, Device: "mic", SampleRate: 16000, StartMS: 300}})
 	<-stop
 	m.mu.Lock()
 	m.fn = nil
 	m.mu.Unlock()
+	if m.fail != nil {
+		return proto.CaptureResult{}, m.fail
+	}
 	return proto.CaptureResult{Reason: proto.CaptureStopped}, nil
 }
 
@@ -111,8 +121,12 @@ func TestMicTeeListener(t *testing.T) {
 	if err := tee.Listener().Stop(ctx, "dictation"); err != nil {
 		t.Fatal(err)
 	}
+	mic.emit(AudioEvent{PCM: &proto.PCMParams{Job: "meeting", Seq: 3, Offset: 4800, Data: frame}}) // the frame being filled at the stop
+	if ev := next(); ev.PCM == nil || ev.PCM.Seq != 2 {
+		t.Fatalf("the audio after the stop: %+v", ev.PCM)
+	}
 	e := <-ended
-	if e.err != nil || e.res.Frames != 2 || e.res.Samples != 3200 || e.res.Seconds != 0.2 || e.res.Reason != proto.CaptureStopped || e.res.Peak != -6 || e.res.Device != "mic" {
+	if e.err != nil || e.res.Frames != 3 || e.res.Samples != 4800 || e.res.Seconds != 0.3 || e.res.Reason != proto.CaptureStopped || e.res.Peak != -6 || e.res.Device != "mic" {
 		t.Fatalf("the dictation's recording: %+v, %v", e.res, e.err)
 	}
 	select {
@@ -156,5 +170,62 @@ func TestMicTeeListener(t *testing.T) {
 	tee.Listener().Stop(ctx, "alone")
 	if e := <-ended; e.err != nil {
 		t.Fatal(e.err)
+	}
+}
+
+// A Stop while the meeting's microphone still starts ends the listener;
+// a meeting whose recording fails ends it with that error; and a listener
+// asked for another input says that it fell back.
+func TestMicTeeListenerEdges(t *testing.T) {
+	ctx := context.Background()
+	type end struct {
+		res proto.CaptureResult
+		err error
+	}
+	mic := &teeMic{began: make(chan string, 4), hold: make(chan struct{})}
+	tee := &MicTee{Audio: mic}
+	meetingDone := make(chan struct{})
+	go func() {
+		defer close(meetingDone)
+		tee.Record(ctx, "meeting", proto.CaptureParams{}, func(AudioEvent) {})
+	}()
+	<-mic.began // the meeting's capture.start is out; nothing started yet
+	ended := make(chan end, 1)
+	listening := make(chan struct{})
+	go func() {
+		close(listening)
+		res, err := tee.Listener().Record(ctx, "early", proto.CaptureParams{}, func(AudioEvent) { t.Error("an event for a listener stopped before the start") })
+		ended <- end{res, err}
+	}()
+	<-listening
+	for stopped := false; !stopped; { // until the listener's tap is there to stop
+		tee.mu.Lock()
+		_, stopped = tee.taps["early"]
+		tee.mu.Unlock()
+		runtime.Gosched()
+	}
+	tee.Listener().Stop(ctx, "early")
+	if e := <-ended; e.err != nil || e.res.Frames != 0 || e.res.Reason != proto.CaptureStopped {
+		t.Fatalf("stopped while the meeting started: %+v, %v", e.res, e.err)
+	}
+	if len(mic.started) != 1 {
+		t.Fatalf("the helper was asked for %v", mic.started)
+	}
+
+	close(mic.hold)
+	heard := make(chan AudioEvent, 4)
+	go func() {
+		res, err := tee.Listener().Record(ctx, "late", proto.CaptureParams{Devices: []string{"headset"}}, func(ev AudioEvent) { heard <- ev })
+		ended <- end{res, err}
+	}()
+	if ev := <-heard; ev.Started == nil || !ev.Started.FellBack || ev.Started.FallbackReason == "" || ev.Started.Device != "mic" {
+		t.Fatalf("the start of a listener that asked for another input: %+v", ev.Started)
+	}
+	mic.fail = proto.Errorf(proto.CodeDeviceUnavailable, "No input gave audio")
+	tee.Stop(ctx, "meeting")
+	<-meetingDone
+	var pe *proto.Error
+	if e := <-ended; !errors.As(e.err, &pe) || pe.Code != proto.CodeDeviceUnavailable {
+		t.Fatalf("the meeting's recording failed, the listener's ended with %+v, %v", e.res, e.err)
 	}
 }

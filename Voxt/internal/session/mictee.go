@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -30,6 +31,8 @@ type micTap struct {
 	wake   chan struct{} // 1 deep: the queue has events
 	stop   chan struct{} // closed by Stop
 	ended  chan struct{} // closed when the recording it heard ended
+	reason string        // set before ended closes: how that recording ended,
+	err    error         // and the error that ended it
 	stopMu sync.Once
 }
 
@@ -57,6 +60,10 @@ func (t *MicTee) Record(ctx context.Context, id string, p proto.CaptureParams, f
 	t.started, t.ready = nil, nil
 	once.Do(func() { close(ready) })
 	for _, tap := range t.taps {
+		tap.reason = res.Reason
+		if !errors.Is(err, context.Canceled) { // a meeting discarded is no failure of the listener's
+			tap.err = err
+		}
 		close(tap.ended)
 	}
 	t.taps = nil
@@ -75,38 +82,56 @@ type micListener struct{ t *MicTee }
 func (l micListener) Record(ctx context.Context, id string, p proto.CaptureParams, fn func(AudioEvent)) (proto.CaptureResult, error) {
 	t := l.t
 	t.mu.Lock()
-	if ready := t.ready; ready != nil && t.started == nil { // it is starting: 200-400 ms
-		t.mu.Unlock()
-		select {
-		case <-ready:
-		case <-ctx.Done():
-			return proto.CaptureResult{}, ctx.Err()
-		}
-		t.mu.Lock()
-	}
-	if t.started == nil || p.SampleRate != 0 && p.SampleRate != t.started.SampleRate {
+	ready := t.ready
+	if ready == nil {
 		t.mu.Unlock()
 		return t.Audio.Record(ctx, id, p, fn)
 	}
-	started := *t.started
+	// The tap before the wait: a Stop while the recording starts must find it.
 	tap := &micTap{wake: make(chan struct{}, 1), stop: make(chan struct{}), ended: make(chan struct{})}
 	if t.taps == nil {
 		t.taps = map[string]*micTap{}
 	}
 	t.taps[id] = tap
 	t.mu.Unlock()
-	defer func() {
+	drop := func() {
 		t.mu.Lock()
 		if t.taps[id] == tap {
 			delete(t.taps, id)
 		}
 		t.mu.Unlock()
-	}()
+	}
+	defer drop()
+
+	res := proto.CaptureResult{Reason: proto.CaptureStopped, Peak: -120}
+	select { // it is starting: 200-400 ms
+	case <-ready:
+	case <-tap.stop:
+		return res, nil
+	case <-ctx.Done():
+		return proto.CaptureResult{}, ctx.Err()
+	}
+	t.mu.Lock()
+	if t.started == nil || p.SampleRate != 0 && p.SampleRate != t.started.SampleRate {
+		t.mu.Unlock()
+		drop() // it did not start, or not at this rate: Stop goes to the microphone
+		select {
+		case <-tap.stop:
+			return res, nil
+		default:
+		}
+		return t.Audio.Record(ctx, id, p, fn)
+	}
+	started := *t.started
+	t.mu.Unlock()
 
 	begin := time.Now()
 	started.Job, started.StartMS = id, 0
+	if len(p.Devices) > 0 && p.Devices[0] != started.Device {
+		started.FellBack, started.FallbackReason = true, "a meeting records, so the dictation hears its input"
+	}
 	fn(AudioEvent{Started: &started})
-	res := proto.CaptureResult{Device: started.Device, Reason: proto.CaptureStopped, Peak: -120}
+	res.Device = started.Device
 	limit := int(p.MaxSeconds * float64(started.SampleRate))
 	hand := func() bool { // false: MaxSeconds of audio went by
 		for _, ev := range tap.take() {
@@ -139,6 +164,7 @@ func (l micListener) Record(ctx context.Context, id string, p proto.CaptureParam
 		}
 		return true
 	}
+	var err error
 	for more := true; more; {
 		select {
 		case <-ctx.Done():
@@ -146,16 +172,39 @@ func (l micListener) Record(ctx context.Context, id string, p proto.CaptureParam
 		case <-tap.wake:
 			more = hand()
 		case <-tap.stop:
+			// capture.stop sends the frame it was filling; here that frame is
+			// the recording's next one, which holds the last words.
 			hand()
+			for frames, tail := res.Frames, time.After(micTapTail); res.Frames == frames && more; {
+				select {
+				case <-tap.wake:
+					hand()
+				case <-tap.ended:
+					hand()
+					more = false
+				case <-ctx.Done():
+					return proto.CaptureResult{}, ctx.Err()
+				case <-tail:
+					more = false
+				}
+			}
 			more = false
 		case <-tap.ended: // the meeting ended first: what was heard is the recording
 			hand()
 			more = false
+			if tap.reason != "" {
+				res.Reason = tap.reason
+			}
+			err = tap.err
 		}
 	}
 	res.Seconds = float64(res.Samples) / float64(started.SampleRate)
-	return res, nil
+	return res, err
 }
+
+// micTapTail is how long a stopped listener waits for the frame that was
+// being filled: frames are 100 ms.
+const micTapTail = 250 * time.Millisecond
 
 func (l micListener) Stop(ctx context.Context, id string) error {
 	l.t.mu.Lock()
