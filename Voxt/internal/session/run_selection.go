@@ -67,7 +67,7 @@ func (r *run) readSelection(listened <-chan struct{}) string {
 	cfg := r.m.cfg
 	source := r.selectionSource()
 	timeout, params := cfg.ReadTimeout, proto.SelectionParams{
-		AllowCopy:      AllowCopy(source.BundleID),
+		AllowCopy:      !r.req.SelectionWithoutCopy && AllowCopy(source.BundleID),
 		CopyTimeoutMS:  selectionCopyMS,
 		CaretSettleMS:  intp(selectionSettleMS),
 		CaretPollMS:    intp(selectionPollMS),

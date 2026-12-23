@@ -10,8 +10,8 @@ package main
 // lists the inputs (capture.devices) when the section opens, when the
 // helper becomes ready, after each session and with Refresh; the menu
 // bar's Microphone submenu shows the last list (tray.go). The system's
-// output is muted while recording (Audio.MuteOutput, mute_link.go),
-// unless turned off.
+// output can be muted while recording (Audio.MuteOutput, mute_link.go)
+// outside Voxt meetings.
 
 import (
 	"strconv"
@@ -131,7 +131,7 @@ func audioSettings(c *ui.Context, state settingsAudioViewState, actions settings
 
 	sectionTitle(c, i18n.T("Sounds"))
 	soundsRow(c, state.Sounds, actions)
-	settingRow(c, "audio-mute", i18n.T("Mute system audio while recording"), i18n.T("Keeps videos, music and calls out of the recording. A device you muted yourself stays muted."), func() {
+	settingRow(c, "audio-mute", i18n.T("Mute system audio while recording"), i18n.T("Mute playback during voice input, except while a Voxt meeting is active. A device you muted yourself stays muted."), func() {
 		if ui.Switch(c.Key("audio-mute-switch"), &local.muteOutput).Label(i18n.T("Mute system audio while recording")).Changed() {
 			actions.setMuteOutput(local.muteOutput)
 		}

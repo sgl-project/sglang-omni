@@ -44,11 +44,12 @@ type taskPanel struct {
 	hover    bool   // the pointer is over it
 	// ids are the tasks of the panel, the oldest first: those spoken to
 	// since Voxt started, until the user is done with them.
-	ids        []string
-	opened     map[string]bool // requests that opened their card once
-	question   int             // the question the number keys answer
-	micSession string          // A click in the card keeps the original insertion target.
-	win        taskPanelWindow
+	ids            []string
+	opened         map[string]bool // requests that opened their card once
+	question       int             // the question the number keys answer
+	blurredSession string          // The user left this voice draft before recognition finished.
+	micSession     string          // A click in the card keeps the original insertion target.
+	win            taskPanelWindow
 }
 
 func (p *taskPanel) overList() bool {
@@ -308,11 +309,23 @@ func (a *app) panelTaskKey() bool {
 // panelFocused: a click on the panel gave it the keyboard (rule 1), or
 // one elsewhere took it.
 func (a *app) panelFocused(on bool) {
+	// Native focus has already changed. Do not focus again or hide and
+	// re-show the window in response to the user's own switch.
+	a.panel.win.key = on
 	if on == a.panel.keyed {
 		return
 	}
 	a.panel.keyed = on
+	if a.sess.Task && a.sess.State.Live() {
+		if on {
+			a.panel.blurredSession = ""
+		} else {
+			a.panel.blurredSession = a.sess.ID
+			a.tasksUI.focusDraft = false
+		}
+	}
 	a.syncTaskPanel()
+	a.syncHotkeys()
 }
 
 // Keep the capsule target and its shortcuts together until the pointer leaves.
@@ -401,3 +414,18 @@ func (a *app) taskMicrophone() {
 }
 
 func (a *app) panelRecording() bool { return a.hotkeyPhase() != hotkey.Idle }
+
+func (a *app) panelSpokenDraft() {
+	if a.leaveTaskKeyboardOutside() {
+		a.syncTaskPanel()
+		return
+	}
+	a.panelDraft()
+}
+
+// A shortcut can open a listening draft without ever taking focus.
+// During a meeting the user may still be typing in the call's chat.
+func (a *app) leaveTaskKeyboardOutside() bool {
+	return !a.panel.keyed && (a.sess.ID != "" && a.panel.blurredSession == a.sess.ID ||
+		(a.protectChat() || zoomApp(a.sess.Target.BundleID)) && a.panel.open && a.panel.draft && !a.tasksWatched())
+}

@@ -18,7 +18,7 @@ func settingsDemoAudioCases() []settingsDemoCase {
 		{name: "recognise again", fixture: "en/settings-audio-normal", scroll: "Recognise the whole recording again", steps: historySteps("Recognise the whole recording again"), want: []string{"setLiveResult false"}},
 		{name: "upload limit", fixture: "en/settings-audio-normal", scroll: "Upload size limit in MB", steps: []historyDemoStep{{label: "Upload size limit in MB", click: true}, {key: ui.KeyUp}}, want: []string{"setUploadMB 13"}},
 		{name: "recording length limit", fixture: "en/settings-audio-normal", scroll: "Recording length limit in minutes", steps: []historyDemoStep{{label: "Recording length limit in minutes", click: true}, {key: ui.KeyUp}}, want: []string{"setMaxMinutes 35"}},
-		{name: "mute output", fixture: "en/settings-audio-normal", scroll: "Mute system audio while recording", steps: historySteps("Mute system audio while recording"), want: []string{"setMuteOutput false"}},
+		{name: "mute output", fixture: "en/settings-audio-normal", scroll: "Mute system audio while recording", steps: historySteps("Mute system audio while recording"), want: []string{"setMuteOutput true"}},
 		{name: "system sound source", fixture: "en/settings-audio-normal", scroll: "Sound", steps: historySteps("macOS"), want: []string{"chooseSoundSource system"}},
 		{name: "no sound source", fixture: "en/settings-audio-normal", scroll: "Sound", steps: historySteps("None"), want: []string{"chooseSoundSource none"}},
 		{name: "built in sound source", fixture: "en/settings-audio-source-system", scroll: "Sound", steps: historySteps("Built-in"), want: []string{"chooseSoundSource built-in"}},

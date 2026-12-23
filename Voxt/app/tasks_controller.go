@@ -225,7 +225,7 @@ func (a *app) taskSpoken(text, selection string, target proto.App, field, to str
 	if !a.prefs.Features.TaskTold && !a.tasks.setup.busy {
 		a.tasksShown() // First use via shortcut skips warmup and the Tasks page.
 	}
-	a.panelDraft()
+	a.panelSpokenDraft()
 }
 
 // talkToTask makes the draft the next words of task id; "": a new task's.

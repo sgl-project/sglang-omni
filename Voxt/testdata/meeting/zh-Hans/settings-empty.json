@@ -74,7 +74,7 @@
       "live_result": true,
       "upload_mb": 12,
       "max_minutes": 30,
-      "mute_output": true,
+      "mute_output": false,
       "sounds": {
         "source_options": [
           "自带",

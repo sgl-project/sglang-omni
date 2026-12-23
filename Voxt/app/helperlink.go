@@ -169,7 +169,11 @@ func (a *app) helperNotified(m proto.Message) {
 	case proto.MethodAppActivated:
 		var front proto.App
 		if m.DecodeParams(&front) == nil {
+			wasZoom := zoomApp(a.front.BundleID)
 			a.front = front
+			if wasZoom != zoomApp(front.BundleID) {
+				a.syncHotkeys()
+			}
 			a.frontChanged(front) // appenhance.go
 			a.closeLangMenu()     // overlay_lang.go: the user went elsewhere
 			a.syncTaskPanel()     // tasks_panel.go: none while the Tasks page is in front

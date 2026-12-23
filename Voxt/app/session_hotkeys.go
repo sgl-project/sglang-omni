@@ -65,6 +65,11 @@ func (a *app) strictFeature() string {
 // cardHotkeyGeneration numbers each visible answer-card incarnation. An
 // event acts only on the card that was visible when the helper read its id.
 func (a *app) cardHotkeyGeneration() uint64 {
+	// Hover alone must not intercept letters typed in the meeting chat.
+	if a.protectChat() {
+		a.hotkeyCardIdentity = ""
+		return 0
+	}
 	identity := ""
 	// A title being typed takes c and r, a session's empty card has
 	// nothing for them to act on, and the Rewrite card's input takes them.
@@ -149,7 +154,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		}
 	}
 	if action, generation, ok := hotkey.CardAction(e.Binding); ok {
-		if generation != a.cardHotkeyGeneration() {
+		if generation == 0 || generation != a.cardHotkeyGeneration() {
 			return
 		}
 		if a.panelLetterKeys() && !(a.overlayModeNow() == ovAnswer && a.ov.cardHover) {
@@ -298,6 +303,9 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 // switch on. The plan binds Finish then, and routing reads it for a
 // paste-last tap on the same key.
 func (a *app) returnFinishes() bool {
+	if a.sess.Task && a.leaveTaskKeyboardOutside() {
+		return false
+	}
 	return a.sess.State == session.Recording && !a.sess.Note && a.prefs.Features.ReturnFinishes
 }
 
@@ -418,3 +426,8 @@ func (a *app) syncCarbon(plan hotkey.Plan) {
 func (a *app) inCardApp(app proto.App) bool {
 	return app.BundleID == "" || isSelf(app) || strings.EqualFold(app.BundleID, a.answer.target.BundleID)
 }
+
+// Zoom chat can have the keyboard even when Voxt is not recording a meeting.
+func zoomApp(bundle string) bool { return bundle == "us.zoom.xos" || bundle == "zoom.us" }
+
+func (a *app) protectChat() bool { return a.meetingActive() || zoomApp(a.front.BundleID) }

@@ -93,6 +93,7 @@ const (
 	ProblemSpeechWait = "speechWait"
 	// ProblemMicrophone: macOS refused the microphone.
 	ProblemMicrophone = "microphone"
+	ProblemMicBusy    = "mic-busy"
 	// ProblemDevice: no input gave audio.
 	ProblemDevice = "device"
 	// ProblemHelper: the helper is not running (or died).
@@ -411,6 +412,8 @@ type StartRequest struct {
 	// (Snapshot.Result), not inserted. Its history entry stays, so that
 	// text not sent yet survives a quit.
 	Task bool
+	// SelectionWithoutCopy restricts a task to accessibility reads while a chat may have focus.
+	SelectionWithoutCopy bool
 	// At is when the shortcut fired (zero: now).
 	At time.Time
 	// Text starts Translate or Rewrite with its input, without recording
@@ -497,7 +500,7 @@ func ProblemOf(err error) *Problem {
 		case proto.CodeDeviceUnavailable:
 			p.Code = ProblemDevice
 		case proto.CodeBusy:
-			p.Code = ProblemDevice
+			p.Code = ProblemMicBusy
 		}
 	case errors.As(err, &ae):
 		p.Code = ProblemASR

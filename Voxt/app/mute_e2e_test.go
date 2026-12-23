@@ -19,6 +19,14 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
+func withOutputMute(set func(*settings.Settings)) func(*settings.Settings) {
+	return func(s *settings.Settings) {
+		set(s)
+		on := true
+		s.Audio.MuteOutput = &on
+	}
+}
+
 // TestSessionMutesOutput: each feature records with the output muted,
 // and it comes back as the recording stops, while the local models work on
 // it: by the language model's request, or within releaseBound of it (the
@@ -80,7 +88,7 @@ func TestSessionMutesOutput(t *testing.T) {
 			if tc.opts != "" {
 				opts = tc.opts + "," + opts
 			}
-			a := newSessionApp(t, opts, set, svc)
+			a := newSessionApp(t, opts, withOutputMute(set), svc)
 			seen := false
 			a.pump("the output muted while recording", func() bool {
 				seen = seen || a.sess.State == session.Recording && muted()
@@ -132,7 +140,7 @@ func TestSessionMuteHelperCrash(t *testing.T) {
 	muted := func() bool { return helpertest.LoadOutputSystem(state).Muted(testSpeakers) }
 	set, svc, _ := fileSetup(t, "hello", &fakeChat{text: "x"})
 	ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger))
-	a := newSessionApp(t, "crash-mute,"+helpertest.Opt("out", state)+","+ev, set, svc)
+	a := newSessionApp(t, "crash-mute,"+helpertest.Opt("out", state)+","+ev, withOutputMute(set), svc)
 	a.pump("the session's end", func() bool { return a.sess.State.Ended() })
 	if a.sess.State != session.Failed {
 		t.Fatalf("end %s", a.sess.State)

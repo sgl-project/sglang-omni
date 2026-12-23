@@ -30,6 +30,8 @@ func sessionProblemTextFor(translator *i18n.Translator, p *session.Problem) (tex
 		return p.Err.Error(), "", actionModels
 	case session.ProblemMicrophone:
 		return translator.T("Voxt does not have microphone access."), errText(p.Err), actionPermissions
+	case session.ProblemMicBusy:
+		return translator.T("The microphone is busy. Try again in a moment."), errText(p.Err), actionNone
 	case session.ProblemDevice:
 		return translator.T("No sound came from any microphone."), errText(p.Err), actionNone
 	case session.ProblemHelper:

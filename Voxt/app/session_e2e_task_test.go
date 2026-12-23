@@ -238,3 +238,39 @@ func TestTaskCardVoiceAfterRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskVoiceBlurKeepsKeyboardOutside(t *testing.T) {
+	a, tt, _ := newVoiceTaskCard(t)
+	click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
+	click(t, tt, "Record")
+	a.pump("voice draft", func() bool { return a.sess.State == session.Recording })
+	a.prefs.Features.ReturnFinishes = true
+	a.panelFocused(true)
+	a.speak()
+	a.panelFocused(false)
+	if a.returnFinishes() {
+		t.Fatal("Return in the chat would stop task recording")
+	}
+	a.stopSession()
+	a.pump("late draft", func() bool { return a.sess.State.Ended() })
+	if a.panel.keyed || a.tasksUI.focusDraft || a.tasksUI.draft != "More detail." || !a.panelVisible() {
+		t.Fatalf("draft %q, keyed %v, focus %v", a.tasksUI.draft, a.panel.keyed, a.tasksUI.focusDraft)
+	}
+}
+
+func TestTaskFromZoomWithoutVoxtMeeting(t *testing.T) {
+	a, _, _ := newVoiceTaskCard(t)
+	zoom := proto.App{PID: 591, BundleID: "us.zoom.xos", Name: "Zoom"}
+	a.front = zoom
+	tap(a, hotkey.Task, zoom)
+	a.pump("task", func() bool { return a.sess.State == session.Recording })
+	a.speak()
+	if a.returnFinishes() || a.meetingActive() {
+		t.Fatalf("Return in Zoom: keyed=%v open=%v draft=%v front=%s target=%s", a.panel.keyed, a.panel.open, a.panel.draft, a.front.BundleID, a.sess.Target.BundleID)
+	}
+	a.stopSession()
+	a.pump("draft", func() bool { return a.sess.State.Ended() })
+	if a.panel.keyed || a.tasksUI.draft == "" {
+		t.Fatalf("keyboard %v, draft %q", a.panel.keyed, a.tasksUI.draft)
+	}
+}

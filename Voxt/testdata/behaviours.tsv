@@ -1,5 +1,7 @@
 feature	level	check	gap
 Transcribe	L	TestSessionEndToEnd	Pasting into a real app is checked by hand only
+Voice input while playing audio	L	TestRecordingKeepsPlaybackByDefault	Real output routes require a manual check
+Voice input during a meeting	L	TestMicTeeMeetingEcho	Room echoes and double talk over real speakers need a hardware check
 Transcribe	M	TestMacE2ESessionLocal	none
 Transcribe	M	TestMacHelperCaptureFile	none
 Transcript clean-up by the language model	L	TestStopAnswerEndToEnd	No check of a real model's answer format
@@ -84,6 +86,7 @@ Dictionary profiles	L	TestDictionaryProfileExternalSwitch	none
 Dictionary suggestions, history scan, learning from edits	L	TestLearnFromCorrection	Reading a real text field is checked by hand only
 Dictionary suggestions, history scan, learning from edits	L	TestScanButtonNeedsTheTranscribeLanguageModel	none
 Notes	L	TestSessionNote	none
+Tasks: voice input leaves meeting chat focused	L	TestTaskDuringMeetingLeavesChatFocused	Real Zoom and microphone routing need a Mac call
 Tasks: a spoken task waits for the user	L	TestSessionTask	none
 Tasks: what is said later goes to the same conversation	L	TestTasksPageIsOneConversation	the real runtime is not driven
 Tasks: Stop, and Continue	L	TestTasksPageStops	the real runtime is not driven

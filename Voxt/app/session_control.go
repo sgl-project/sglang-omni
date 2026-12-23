@@ -126,6 +126,10 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 		a.setAside(req.Try)
 	}
 	a.notice = nil
+	if req.Task {
+		// A delayed synthetic Copy can land in chat as the user changes windows.
+		req.SelectionWithoutCopy = a.protectChat() || zoomApp(req.Target.BundleID)
+	}
 	id, err := a.mgr.Start(req)
 	if err != nil {
 		a.resurface()  // no session took the card's place

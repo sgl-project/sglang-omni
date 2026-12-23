@@ -27,6 +27,7 @@
   "The language model failed, so the recognised text was saved to Notes.": "语言模型出错了，已把识别原文存到笔记。",
   "the language model returned an empty answer": "语言模型没有返回内容",
   "The length limit stops the recording in %s": "%s 后到达时长上限，录音会停止",
+  "The microphone is busy. Try again in a moment.": "麦克风正忙，请稍后重试。",
   "Thinking level: %s": "思考强度：%s",
   "Thinking level: %s (default)": "思考强度：%s（默认）",
   "Thinking: %s": "思考：%s",

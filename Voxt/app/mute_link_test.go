@@ -13,6 +13,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -35,6 +36,7 @@ type muteRig struct {
 
 func newMuteRig(t *testing.T) *muteRig {
 	a, fs, _ := newTestApp(t)
+	a.setMuteOutput(true) // Exercise the opt-in path, even during meeting tests.
 	r := &muteRig{app: a, fs: fs}
 	r.ft = new(fakeTimers).install(a)
 	a.postQueue = func(fn func()) { r.mu.Lock(); r.queue = append(r.queue, fn); r.mu.Unlock() }
@@ -82,13 +84,30 @@ func (r *muteRig) takeCues() []string {
 	return c
 }
 
+func TestRecordingKeepsPlaybackByDefault(t *testing.T) {
+	a, fs, _ := newTestApp(t)
+	a.prefs.Audio.Sounds = false
+	for _, task := range []bool{false, true} {
+		s := session.Snapshot{ID: "voice", State: session.Recording, Kind: store.KindTranscribe, Task: task}
+		a.recordingAudio(session.Snapshot{}, s)
+		if a.muting != "" {
+			t.Fatalf("recording claimed the output, task=%v", task)
+		}
+		a.recordingAudio(s, session.Snapshot{State: session.Done})
+	}
+	a.mute.Wait()
+	if writes := fs.out.Sys.WriteLog(); len(writes) != 0 {
+		t.Fatalf("changed playback: %v", writes)
+	}
+}
+
 // TestRecordingMutesOutput: the output is muted once the start cue
 // played and back before the stop cue; a cancel, a failure and a new
 // session give it back too; off in Settings → Audio, nothing is touched.
 func TestRecordingMutesOutput(t *testing.T) {
 	r := newMuteRig(t)
 	if !r.prefs.Audio.MuteOn() {
-		t.Fatal("off by default")
+		t.Fatal("explicit mute did not take effect")
 	}
 	r.feed("s1", session.Recording)
 	if !r.muted() {
@@ -139,7 +158,7 @@ func TestRecordingMutesOutput(t *testing.T) {
 		t.Fatal("muted while off")
 	}
 	r.feed("s6", session.Done)
-	r.updateSettings(func(s *settings.Settings) { s.Audio.MuteOutput = nil })
+	r.setMuteOutput(true)
 	r.feed("s7", session.Recording)
 	if !r.muted() {
 		t.Fatal("not muted once on again")
@@ -341,4 +360,21 @@ func TestMeetingsHintWithPendingCard(t *testing.T) {
 	if a.pillNote.text != meetingsHintText() {
 		t.Fatal("the hint did not return once the card was gone")
 	}
+}
+
+func TestMeetingKeepsOutputAudible(t *testing.T) {
+	r := newMuteRig(t)
+	r.meetMgr = meeting.NewManager(meeting.Config{})
+	r.meetSnap = meeting.Snapshot{ID: "meeting", State: meeting.StateRecording}
+	r.feed("dictation", session.Recording)
+	if r.muted() || r.muting != "" {
+		t.Fatal("dictation muted the meeting")
+	}
+	r.feed("dictation", session.Done)
+	r.meetSnap = meeting.Snapshot{}
+	r.feed("after", session.Recording)
+	if !r.muted() {
+		t.Fatal("lost the user's mute preference after the meeting")
+	}
+	r.feed("after", session.Cancelled)
 }

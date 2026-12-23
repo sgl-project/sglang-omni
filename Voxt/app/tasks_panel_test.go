@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -393,6 +394,16 @@ func TestTaskPanelAnswer(t *testing.T) {
 	frames(r.tt)
 	if !a.panelLetterKeys() {
 		t.Fatalf("r and c do not bind on the card: %+v visible %v", a.panel, a.panelVisible())
+	}
+	generation := a.cardHotkeyGeneration()
+	a.meetMgr = meeting.NewManager(meeting.Config{})
+	a.meetSnap = meeting.Snapshot{ID: "call", State: meeting.StateRecording}
+	if generation == 0 || a.cardHotkeyGeneration() != 0 {
+		t.Fatal("hovering over a task must leave the meeting chat its letters")
+	}
+	a.meetSnap = meeting.Snapshot{}
+	if next := a.cardHotkeyGeneration(); next == 0 || next == generation {
+		t.Fatal("expected fresh letter bindings after the meeting")
 	}
 	other := helperPastes(a, panelNotes.PID+1, true)
 	a.panelLetter("card.insert")

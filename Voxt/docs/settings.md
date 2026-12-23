@@ -174,7 +174,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 |---|---|---|---|---|
 | `audio.devices` | array of strings | `[]` | capture device ids, preferred first; `[]` = the system's input | Microphone list (also the menu bar) |
 | `audio.deviceNames` | object, string → string | `{}` | device id → name, for `audio.devices` only | (kept by Voxt) |
-| `audio.muteOutput` | bool or absent | absent (= on) | | Mute system audio while recording |
+| `audio.muteOutput` | bool or absent | absent (= off) | | Mute system audio while recording outside Voxt meetings |
 | `audio.sounds` | bool | `true` | | Sounds |
 | `audio.startSound`, `audio.stopSound` | string | `""` | `""` (default), `none`, `system:<macOS sound name>`, a built-in sound's id | Sounds |
 | `audio.soundVolume` | integer | `0` (= 70) | 1–100 percent; negative = muted | Sounds |

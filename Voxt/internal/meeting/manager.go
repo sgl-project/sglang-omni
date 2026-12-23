@@ -24,6 +24,8 @@ type Manager struct {
 	// there).
 	modeStarted func()
 
+	micDevices []string // input priority at meeting start
+
 	voice    *voiceRun
 	acoustic acousticSpeakers
 	speakers speakerTracker
@@ -128,6 +130,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	id := core.NewID(started)
 	m.id = id
 	m.mode = req.Mode
+	m.micDevices = req.MicDevices
 	m.state = StateStarting
 	m.jobGen = 0
 	m.timeline = newTimeline(m.cfg.Now, started)
@@ -587,14 +590,4 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 	endMerged(merged, end)
 	m.segWrites.Wait() // the last words are in the store before the meeting ends
 	m.mu.Lock()
-}
-
-// noteSpeech is a track's Silero hearing someone now (Snapshot.Quiet).
-func (m *Manager) noteSpeech(src Source) {
-	m.mu.Lock()
-	m.diag.track(src).speech = m.cfg.Now()
-	if m.timeline != nil {
-		m.heard = m.timeline.Elapsed()
-	}
-	m.mu.Unlock()
 }
