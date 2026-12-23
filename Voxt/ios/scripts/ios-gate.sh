@@ -161,7 +161,7 @@ if [[ -n "$SONIOX_KEY" ]]; then
     VOXT_EVAL_ASR_MODEL=stt-rt-v6 \
     VOXT_EVAL_QUICK="$QUICK_FLAG" \
     SONIOX_API_KEY="$SONIOX_KEY" \
-    go test -count=1 -timeout 10m -run "TestEvalRemoteASR" .
+    go test -count=1 -timeout 10m -run "TestEvalRemoteASR" ./app
   )
 elif [[ "$ALLOW_NO_REMOTE" -eq 1 ]]; then
   REMOTE_MODE="skipped"

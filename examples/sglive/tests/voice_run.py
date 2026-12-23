@@ -2,8 +2,8 @@
 
 Usage: voice_run.py WS_URL WAV_DIR SCENARIO   with SCENARIO one of form_confirm, form_interrupt_stop, wiki, wiki_interrupt
 
-With FRONT_WS set as for the gateway, the first utterance waits for the full-duplex front to be ready.
-With CDP_PORT set to the gateway's, these scenarios end with RESULT PASS or FAIL, judged from the gateway's own page.
+With FRONT_WS set to the gateway's --front-ws, the first utterance waits for the full-duplex front to be ready.
+With CDP_PORT set to the gateway's --cdp-port, these scenarios end with RESULT PASS or FAIL, judged from the gateway's own page.
 """
 
 import asyncio

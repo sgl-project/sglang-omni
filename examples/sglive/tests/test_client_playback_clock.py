@@ -297,6 +297,27 @@ function makeStream(track = makeTrack()) { return { getTracks() { return [track]
 
 async function run() {
   activeWs.onopen();
+  const preview = getElement("preview");
+  const frame = { type: "frame", jpeg: "first", tabs: ["Mail"], active: 0 };
+  const screen = getElement("screen");
+  screen.naturalWidth = 1280;
+  screen.naturalHeight = 800;
+  emit(frame);
+  screen.onload();
+  assert.equal(screen.hidden, false);
+  assert.equal(getElement("tabs").children.length, 1);
+  preview.onclick();
+  assert.deepEqual(sent.pop(), { type: "hello", frames: false });
+  emit(frame);
+  screen.onload();
+  assert.equal(screen.hidden, true);
+  assert.equal(getElement("tabs").children.length, 0);
+  preview.onclick();
+  assert.deepEqual(sent.pop(), { type: "hello", frames: true });
+  emit({ ...frame, jpeg: "fresh" });
+  screen.onload();
+  assert.equal(screen.hidden, false);
+  assert.equal(screen.src, "data:image/jpeg;base64,fresh");
   emit({ type: "speech_started" });
   emit({ type: "user_text", text: "打开文档", partial: true });
   assert.equal(getElement("heard").textContent, "打开文档");
@@ -314,6 +335,11 @@ async function run() {
   assert.equal(status(1), "no_effect");
   assert.equal(row(0).children[0].textContent, "点击「Open」");
   emit({ type: "ignored", text: "呃" });
+  assert.equal(taskState(), "working");
+  emit({ type: "ignored", text: "打开日历", reason: "interrupted_by_speech" });
+  emit({ type: "speech_started" });
+  emit({ type: "ignored", text: "", reason: "no_speech" });
+  assert.match(getElement("captions").children.at(-1).textContent, /麦克风.*打开日历/);
   assert.equal(taskState(), "working");
   emit({ type: "done", status: "stuck", answer: "Stuck: no effect" });
   assert.equal(taskState(), "stuck");
@@ -519,6 +545,44 @@ async function run() {
   console.log(JSON.stringify({ passed: true }));
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+TASK_TIME_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const emitAt = (seconds, event) => {
+  frameTime = seconds * 1000;
+  activeWs.onmessage({ data: JSON.stringify(event) });
+};
+const click = { action: "click", element: "Open" };
+const shown = () => getElement("taskState").textContent;
+activeWs.onopen();
+emitAt(0.5, { type: "done", status: "completed", answer: "" });
+assert.equal(shown(), "任务完成");
+emitAt(1, { type: "user_text", text: "打开", partial: true });
+emitAt(2, { type: "user_text", text: "打开文档", partial: false });
+emitAt(2.5, { type: "task", text: "打开文档", route: "look" });
+for (const id of [1, 2]) {
+  emitAt(3 + id, { type: "action_started", action_id: id, action: click });
+  emitAt(3.5 + id, { type: "action", action_id: id, action: click, status: "succeeded" });
+}
+// Words that are not a request do not restart the clock.
+emitAt(9, { type: "user_text", text: "嗯", partial: false });
+emitAt(9.1, { type: "ignored", text: "嗯" });
+emitAt(10.64, { type: "done", status: "completed", answer: "" });
+assert.equal(shown(), "任务完成 · 2 步 · 8.6 秒");
+
+// The next task counts from its own words, and an answer without an action has no steps to show.
+emitAt(60, { type: "user_text", text: "几点了", partial: false });
+emitAt(60.2, { type: "task", text: "几点了", route: "look" });
+emitAt(61, { type: "done", status: "completed", answer: "三点" });
+assert.equal(shown(), "任务完成 · 1.0 秒");
+
+emitAt(70, { type: "user_text", text: "关闭", partial: false });
+emitAt(70.2, { type: "task", text: "关闭", route: "look" });
+emitAt(75, { type: "done", status: "stuck", answer: "Stuck: no effect" });
+assert.equal(shown(), "遇到阻碍");
+console.log(JSON.stringify({ passed: true }));
 """
 
 
@@ -868,6 +932,11 @@ console.log(JSON.stringify({passed: true}));
 
     def test_task_status_and_microphone_cleanup(self) -> None:
         self.assertEqual(self.run_client_harness(UX_SCENARIO_JS), {"passed": True})
+
+    def test_a_finished_task_shows_its_steps_and_time(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(TASK_TIME_SCENARIO_JS), {"passed": True}
+        )
 
     def test_native_microphone_state_and_pending_cleanup(self) -> None:
         self.assertEqual(
