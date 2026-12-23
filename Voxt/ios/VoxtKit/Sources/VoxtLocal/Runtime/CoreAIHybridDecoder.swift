@@ -11,7 +11,7 @@ import Foundation
 @available(iOS 27.0, macOS 27.0, *)
 final class CoreAIHybridDecoder: CleanDecoder {
     let maxLen: Int, hidden: Int
-    let q = 8  // a longer chain in one t<T> call loses float16 precision
+    let q: Int
     let canVerify = true
     private typealias Buffer = CoreAIDecoder.Buffer
     private let theta = 10_000_000.0
@@ -43,8 +43,8 @@ final class CoreAIHybridDecoder: CleanDecoder {
         let head = try CoreAIDecoder.load(models.appendingPathComponent("head.aimodel"))
         loaded(1)
         func sizes(_ p: String) -> [Int] { chunks[0].keys.compactMap { $0.hasPrefix(p) ? Int($0.dropFirst()) : nil }.sorted() }
-        let small = sizes("t").filter { $0 <= 8 }
-        guard small.last == 8, let least = small.first, let big = sizes("p").last else {
+        let small = sizes("t").filter { $0 <= 12 }  // 24 rows in one call lose float16 precision
+        guard let most = small.last, most >= 8, let least = small.first, let big = sizes("p").last else {
             throw CoreMLDecoder.fail("no usable call size in \(models.lastPathComponent)")
         }
         func function(_ c: [String: InferenceFunction], _ n: String) throws -> InferenceFunction {
@@ -102,6 +102,7 @@ final class CoreAIHybridDecoder: CleanDecoder {
         }
         bulk = try entry("p\(big)", ["x", "cos", "sin", "valid", "sel_out"], conv: "conv_new", bulk: true)
         bulkRows = big
+        q = most
         let f = try function(head, "t\(least)"), x = try Buffer(f, "x"), l = try Buffer(f, "logits", output: true)
         last = (x, l, try Self.headStep(f, x, l))
         (self.mask, self.kv, self.rec, self.conv) = (mask, kv, rec, conv)
