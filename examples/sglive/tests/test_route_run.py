@@ -349,10 +349,23 @@ def test_fallback_look_fails_look_cases_and_reports_count(
         assert "fallback look" in joined
 
 
+@pytest.mark.parametrize(
+    ("invalid_index", "use_xml"),
+    [
+        pytest.param("invalid", False, id="malformed"),
+        pytest.param(2.9, False, id="fraction"),
+        pytest.param("2.9", False, id="fraction-string"),
+        pytest.param("2.9", True, id="xml-fraction"),
+        pytest.param("1e400", True, id="xml-overflow"),
+    ],
+)
 def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    invalid_index: str | float,
+    use_xml: bool,
 ) -> None:
-    """A bad tab index must not prevent the next case from running."""
+    """A bad index such as 2.9 must fail the tab 2 case and let the next case run."""
     case = route_run.RouteCase(
         (),
         "Tabs: [1] Mail  [2] Calendar",
@@ -361,15 +374,18 @@ def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
         {"index": 2},
     )
     monkeypatch.setattr(route_run, "CASE_SETS", {"browser": [case, case]})
-    indices = iter(["invalid", 2])
+    indices = iter([invalid_index, 2])
 
     def respond(request: httpx.Request) -> httpx.Response:
-        call = {
-            "function": {"name": "switch_tab", "arguments": {"index": next(indices)}}
-        }
-        return httpx.Response(
-            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
-        )
+        index = next(indices)
+        if use_xml:
+            message = {
+                "content": f"<function=switch_tab><parameter=index>{index}</parameter></function>"
+            }
+        else:
+            call = {"function": {"name": "switch_tab", "arguments": {"index": index}}}
+            message = {"tool_calls": [call]}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)

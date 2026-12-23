@@ -29,6 +29,7 @@ from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
     ToolDefinition,
+    parse_tool_integer,
     tool_action,
     tool_parameters,
 )
@@ -374,7 +375,7 @@ def parse_tool_call(content: str) -> dict:
         arguments["x"], arguments["y"] = numbers
     for key in ("x", "y", "to_x", "to_y", "dy", "index"):
         if key in arguments:
-            arguments[key] = int(float(arguments[key]))
+            arguments[key] = parse_tool_integer(name, key, arguments[key])
     return tool_action(name, arguments)
 
 
