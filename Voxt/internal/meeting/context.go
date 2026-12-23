@@ -19,6 +19,9 @@ func (cfg Config) ownContext(ctx context.Context, id string) string {
 	return mt.Context
 }
 
+// ownContext is the request's context as the meeting's row keeps it.
+func (req StartRequest) ownContext() string { return strings.TrimSpace(req.Context) }
+
 // withContext adds the meeting's own context to the prompt of a speech
 // model that takes one, after the global speech context.
 func (ta TrackASR) withContext(own string) TrackASR {
