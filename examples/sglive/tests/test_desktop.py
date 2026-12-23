@@ -1,6 +1,7 @@
 """Desktop safety checks. These tests do not capture the screen or post events."""
 
 import asyncio
+import base64
 import io
 import json
 import subprocess
@@ -1709,3 +1710,71 @@ def test_review_compares_control_centres(monkeypatch, desktop, second):
     assert asyncio.run(runner.run("save it")) == "checked"
     assert page.actions == ["Save"]
     assert reviews == [False, False, True]
+
+
+@pytest.mark.parametrize(
+    "enabled,change_window", [(True, False), (False, False), (True, True)]
+)
+def test_review_after_checkbox_state_changes(
+    monkeypatch, desktop, enabled, change_window
+):
+    class Checkbox(Desktop):
+        checked = False
+
+        def foreground(self):
+            return LargeDisplay(display_id=self.window)
+
+        async def elements(self, target):
+            return [
+                {
+                    "role": "checkbox",
+                    "name": "Alerts",
+                    "state": " checked" if self.checked else " unchecked",
+                    "rect": (1240, 708, 1320, 732),
+                }
+            ]
+
+        async def screenshot(self, *, target):
+            buffer = io.BytesIO()
+            image = Image.new("RGB", target.image_size, "white")
+            if self.checked:
+                ImageDraw.Draw(image).rectangle((634, 354, 646, 366), fill="black")
+            image.save(buffer, "PNG")
+            return buffer.getvalue()
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(action["action"])
+            self.checked = not self.checked
+            if change_window:
+                self.window += 1
+
+    page = Checkbox()
+    prompts = []
+    reviews = []
+
+    async def deltas(self, client, image, text):
+        prompts.append(text)
+        if isinstance(image, tuple):
+            reviews.append(image)
+        yield "click #1\n" if len(prompts) <= 2 else "done checked"
+
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", enabled)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    asyncio.run(runner.run("enable alerts"))
+    assert "Alerts checked" in prompts[1]
+    assert "NO EFFECT" not in prompts[1]
+    if enabled and not change_window:
+        assert page.actions == ["click"]
+        assert page.checked
+        assert len(reviews) == 1
+        _, before, after = reviews[0]
+        for uri, expected in [(before, 255), (after, 0)]:
+            with Image.open(io.BytesIO(base64.b64decode(uri.split(",")[1]))) as crop:
+                center = crop.getpixel((crop.width // 2, crop.height // 2))[0]
+                assert abs(center - expected) < 10
+    else:
+        assert not reviews
+        assert page.actions == ["click", "click"]

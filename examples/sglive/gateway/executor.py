@@ -2011,6 +2011,12 @@ class Executor:
                         "The front window is on no display; action cancelled"
                     )
                 focus = self.page.focus(fence) if MACOS else None
+                # A changed control table invalidates NO EFFECT, but review still needs the before image.
+                review_before = (
+                    previous_shot.data
+                    if review_enabled and step == 1 and previous_shot is not None
+                    else None
+                )
                 if MACOS:
                     self.image_size = fence.image_size
                     screenshot_task = asyncio.create_task(
@@ -2106,8 +2112,7 @@ class Executor:
                 self.load_stopped = False
                 if (
                     review_enabled
-                    and step == 1
-                    and previous_shot is not None
+                    and review_before is not None
                     and not self.irreversible
                     # A same-turn done adds a confirmation note, not an action.
                     and len(self.metrics) + int(unconfirmed_done) == len(history)
@@ -2132,7 +2137,7 @@ class Executor:
                         )
                     ):
                         review = ClickReview(
-                            previous_shot.data,
+                            review_before,
                             [(action["x"], action["y"]) for action in previous],
                             expected=(
                                 self.expected_clicks
