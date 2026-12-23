@@ -328,3 +328,14 @@ def test_fallback_look_fails_look_cases_and_reports_count(
     else:
         assert "[FAIL]" in joined
         assert "fallback look" in joined
+
+
+def test_switch_tab_is_offered_only_for_a_plain_switch() -> None:
+    """The router took "Play 2048 for a while" as a tab switch, and nobody played."""
+    switch_tab = next(
+        entry["function"]
+        for entry in router.router_tools(desktop=False, macos=False)
+        if entry["function"]["name"] == "switch_tab"
+    )
+    assert "the whole request" in switch_tab["description"]
+    assert "look when" in switch_tab["description"]

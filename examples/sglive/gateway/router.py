@@ -95,7 +95,7 @@ def router_tools(desktop: bool, macos: bool) -> list[dict]:
             0,
             tool(
                 "switch_tab",
-                "Switch to another browser tab",
+                "Only when switching to another browser tab is the whole request; use look when something has to be done or read in that tab",
                 {"index": {"type": "integer", "description": "Tab number"}},
             ),
         )
