@@ -289,17 +289,35 @@ class DesktopPage:
         )
 
 
+WM_KEYDOWN = 0x0100
+WM_SYSKEYDOWN = 0x0104
+LLKHF_INJECTED = 0x10
+LLMHF_INJECTED = 0x01
+MOUSE_INTERRUPTS = (
+    mouse.Listener.WM_LBUTTONDOWN,
+    mouse.Listener.WM_RBUTTONDOWN,
+    mouse.Listener.WM_MBUTTONDOWN,
+    mouse.Listener.WM_XBUTTONDOWN,
+    mouse.Listener.WM_MOUSEWHEEL,
+    mouse.Listener.WM_MOUSEHWHEEL,
+)
+
+
 def on_physical_input(callback) -> tuple:
-    """Calls callback(is_escape) when the user (not this program) presses a key or a mouse button."""
+    """Call callback(is_escape) for physical key presses, mouse clicks and scrolling."""
 
     def key_filter(message: int, data) -> bool:
-        if message == 0x100 and not data.flags & 0x10:
+        if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
             callback(data.vkCode == 0x1B)
+        else:
+            pass
         return True
 
     def mouse_filter(message: int, data) -> bool:
-        if message in (0x201, 0x204) and not data.flags & 0x01:
+        if message in MOUSE_INTERRUPTS and not data.flags & LLMHF_INJECTED:
             callback(False)
+        else:
+            pass
         return True
 
     listeners = keyboard.Listener(win32_event_filter=key_filter), mouse.Listener(
