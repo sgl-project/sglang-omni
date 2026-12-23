@@ -2164,3 +2164,28 @@ def test_select_does_not_guess_an_option_that_only_looks_alike(
 
     line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}\n"
     run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+@pytest.mark.parametrize(
+    "line,expected_dy",
+    [
+        ("scroll 500", 500),
+        ("scroll -1000", -1000),
+        ("scroll DY 500", 500),
+        ("scroll DY -1000", -1000),
+        ("scroll dy=-250", -250),
+    ],
+)
+def test_parse_action_scroll_offset(line: str, expected_dy: int) -> None:
+    assert executor.parse_action(line) == {"action": "scroll", "dy": expected_dy}
+
+
+@pytest.mark.parametrize("line", ["scroll", "scroll DY", "scroll down"])
+def test_parse_action_scroll_rejects_invalid(line: str) -> None:
+    with pytest.raises(ValueError):
+        executor.parse_action(line)
+
+
+def test_scroll_prompts_document_direction() -> None:
+    assert "positive down, negative up" in executor.BROWSER_LINES
+    assert "positive down, negative up" in executor.DESKTOP_LINES

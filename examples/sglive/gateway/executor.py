@@ -97,7 +97,7 @@ type TEXT            replaces the content of the focused field; click the field 
 append TEXT          adds TEXT at the end of the focused field, keeping what is there
 enter
 select X Y OPTION    for a dropdown; never click its options
-scroll DY
+scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        give the user an important update, then continue
@@ -115,7 +115,7 @@ drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
 type TEXT            types at the cursor of the focused window. TEXT may take several lines
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
-scroll DY
+scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
@@ -308,7 +308,9 @@ TOOLS = [
         {**XY, "option": {"type": "string"}},
     ),
     tool(
-        "scroll", "Scroll the page vertically by dy pixels", {"dy": {"type": "integer"}}
+        "scroll",
+        "Scroll the page vertically by dy pixels (positive down, negative up)",
+        {"dy": {"type": "integer"}},
     ),
     tool("goto", "Open a URL", {"url": {"type": "string"}}),
     tool(
@@ -547,6 +549,8 @@ LINE_COMMANDS = (
 )
 # The model sometimes copies the word NAME out of the action forms, alone or in front of the real label.
 COPIED_NAME = re.compile(r"^((?:click|double|drag)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)")
+# The model sometimes copies the placeholder DY in front of the scroll offset ("scroll DY -1000" or "scroll dy=500").
+SCROLL_DY_PREFIX = re.compile(r"^dy(?:\s*=\s*|\s+)(?=[+-]?\d)", re.IGNORECASE)
 DRAG_CONTROL_LINE = re.compile(
     r"^#(\d+)\s+(?:to\s+)?(-?\d+)\s+(-?\d+)(?:\s+.*)?$", re.IGNORECASE
 )
@@ -916,7 +920,7 @@ def parse_action(line: str) -> dict:
         else:
             return {"action": "select", "x": int(x), "y": int(y), "option": option}
     elif kind == "scroll":
-        return {"action": "scroll", "dy": int(rest)}
+        return {"action": "scroll", "dy": int(SCROLL_DY_PREFIX.sub("", rest))}
     elif kind == "tab":
         return {"action": "tab", "index": int(rest)}
     elif kind == "key":
