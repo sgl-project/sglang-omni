@@ -162,16 +162,21 @@ public enum ScreenRules {
         guard let kind = roles[role], (tree.number(element, "AXEnabled") ?? 1) != 0 else { return nil }
         let subrole = tree.string(element, "AXSubrole") ?? ""
         guard subrole != "AXSecureTextField" else { return nil }
-        var name = ""
-        for attribute in ["AXTitle", "AXDescription", "AXPlaceholderValue"] where name.isEmpty {
-            name = oneLine(tree.string(element, attribute) ?? "", limit: maxName)
-        }
-        if name.isEmpty { name = subroleNames[subrole] ?? unnamed[role] ?? "" }
+        let name = label(element, role: role, subrole: subrole, in: tree)
         // size.width, not width: CGRect hides a negative size.
         guard !name.isEmpty, let place = tree.rect(element), place.size.width > 0, place.size.height > 0 else { return nil }
         let r = place.offsetBy(dx: -display.minX, dy: -display.minY)
         guard r.midX >= 0, r.midX < display.width, r.midY >= 0, r.midY < display.height else { return nil }
         return ScreenControl(role: kind, name: name, rect: [Double(r.minX), Double(r.minY), Double(r.maxX), Double(r.maxY)])
+    }
+
+    /// The name an element shows, "" for none.
+    static func label<T: ScreenTree>(_ element: T.Element, role: String, subrole: String, in tree: T) -> String {
+        for attribute in ["AXTitle", "AXDescription", "AXPlaceholderValue"] {
+            let name = oneLine(tree.string(element, attribute) ?? "", limit: maxName)
+            if !name.isEmpty { return name }
+        }
+        return subroleNames[subrole] ?? unnamed[role] ?? ""
     }
 
     /// Controls that share a name trade places so that they read top to

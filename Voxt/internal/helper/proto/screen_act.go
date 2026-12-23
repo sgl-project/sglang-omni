@@ -30,3 +30,61 @@ type ScreenControl struct {
 	State string     `json:"state"` // "checked" or "unchecked" for a checkbox or a radio button, else empty
 	Rect  [4]float64 `json:"rect"`  // left, top, right, bottom in points on the display
 }
+
+// ---- screen.watch, screen.target, screen.act ----
+
+// ScreenWatchParams turns the watch for the user's own input on or off. While
+// it is off, screen.act does nothing: an agent must not act over the user.
+type ScreenWatchParams struct {
+	On     bool `json:"on"`               // on again starts a new watch, which forgets the input seen before
+	Ignore int  `json:"ignore,omitempty"` // Voxt's process: input on its windows does not count
+}
+
+// ScreenTargetParams asks what an action would press. Nothing is pressed.
+type ScreenTargetParams struct {
+	View    string `json:"view"`    // the newest screen.look's
+	Action  string `json:"action"`  // ScreenClick
+	Control int    `json:"control"` // its number in that look, from 1
+}
+
+// ScreenTargetResult is what the action would press, for the app to judge
+// before it asks for screen.act. Without Target, Result says why not.
+type ScreenTargetResult struct {
+	Target  string   `json:"target,omitempty"`  // for one screen.act; the next screen.look or screen.target drops it
+	Labels  []string `json:"labels,omitempty"`  // the control's and what is around it, at most 100 characters each
+	Result  string   `json:"result,omitempty"`  // ScreenViewChanged or ScreenFailed
+	Message string   `json:"message,omitempty"` // an English sentence, without a control's name
+}
+
+// ScreenActParams does what screen.target found, once. A job: job.cancel stops
+// it, and it still answers with a ScreenActResult.
+type ScreenActParams struct {
+	Target string `json:"target"`
+}
+
+// ScreenActResult is what an act came to. Only ScreenDone and ScreenUnsure can
+// have changed the screen.
+type ScreenActResult struct {
+	Result  string `json:"result"`
+	Reason  string `json:"reason,omitempty"` // of ScreenRefused: ScreenCancelled or ScreenUserInput
+	Message string `json:"message,omitempty"`
+	Via     string `json:"via,omitempty"` // of ScreenDone and ScreenUnsure: "ax" (the control's press action) or "mouse"
+}
+
+// ScreenClick is the only action so far.
+const ScreenClick = "click"
+
+// What an act came to.
+const (
+	ScreenDone        = "done"         // delivered; whether the screen changed is not checked yet
+	ScreenRefused     = "refused"      // not done, for the user: see Reason
+	ScreenViewChanged = "view_changed" // not done: another window, or the control moved away or is covered
+	ScreenFailed      = "failed"       // not done, for another reason
+	ScreenUnsure      = "unsure"       // it may have been done
+)
+
+// Why an act was refused.
+const (
+	ScreenCancelled = "cancelled"  // job.cancel came first
+	ScreenUserInput = "user_input" // the user clicked, typed or scrolled since screen.watch
+)

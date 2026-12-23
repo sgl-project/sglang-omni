@@ -101,8 +101,8 @@ func onMainSync(_ body: @MainActor @Sendable () -> Void) {
 
 /// The session: answers requests from stdin. Control requests each run in
 /// a task of their own, so an app slow to answer Accessibility does not
-/// hold up capture.stop; capture.start and speech.recognize are jobs that
-/// answer when they end.
+/// hold up capture.stop; capture.start, speech.recognize and screen.act
+/// are jobs that answer when they end.
 final class Server: @unchecked Sendable {
     let out: Writer
     let front: FrontApps
@@ -110,6 +110,7 @@ final class Server: @unchecked Sendable {
     let hotkeys: HotkeyTap
     let keyRecorder: HotkeyRecorder
     let textio: TextIO
+    let acts: ScreenAct
     let screen: ScreenLook
     let output: Output
     let mic: Mic
@@ -127,7 +128,8 @@ final class Server: @unchecked Sendable {
         hotkeys = HotkeyTap(out: out, front: front)
         keyRecorder = HotkeyRecorder()
         textio = TextIO(front: front)
-        screen = ScreenLook(front: front)
+        acts = ScreenAct(front: front)
+        screen = ScreenLook(front: front, acts: acts)
         output = Output(out: out)
         mic = Mic(out: out)
         speech = SpeechJobs(out: out)
@@ -162,9 +164,11 @@ final class Server: @unchecked Sendable {
         thread.start()
     }
 
-    /// Before any exit: a paste's clipboard restore still to come (at most
-    /// 500 ms), the output's mutes, the recordings.
+    /// Before any exit: the mouse button that a press holds, a paste's
+    /// clipboard restore still to come (at most 500 ms), the output's
+    /// mutes, the recordings.
     func exiting(_ why: String) {
+        acts.gate.close()
         beforeExit(textio.restores, cancelCaptures: { capture.cancelAll(); speech.cancelAll() }, undoOutput: { output.undo(why) })
     }
 
@@ -220,6 +224,28 @@ final class Server: @unchecked Sendable {
                 out.fail(id, rpcError(error))
             }
             return
+        case Method.screenWatch:
+            // Here, so that on and off keep their order.
+            do {
+                acts.watch.set(try msg.decodeParams(ScreenWatchParams.self)) { [out] error in
+                    if let error { out.fail(id, error) } else { out.result(id, Empty()) }
+                }
+            } catch {
+                out.fail(id, rpcError(error))
+            }
+            return
+        case Method.screenAct:
+            // Here, so that a job.cancel on the next line finds the job.
+            do {
+                try acts.start(job: id, try msg.decodeParams(ScreenActParams.self))
+            } catch {
+                out.fail(id, rpcError(error))
+            }
+            return
+        case Method.jobCancel:
+            if let p = try? msg.decodeParams(CancelParams.self), acts.gate.cancel(p.job) {
+                return out.result(id, CancelResult(cancelled: true))
+            }
         default:
             break
         }
@@ -287,6 +313,8 @@ final class Server: @unchecked Sendable {
             return try await ScreenWindow.capture(try msg.decodeParams(ScreenWindowParams.self))
         case Method.screenLook:
             return try await screen.look(try msg.decodeParams(ScreenLookParams.self))
+        case Method.screenTarget:
+            return try await acts.target(try msg.decodeParams(ScreenTargetParams.self))
         case Method.clipboardImage:
             return await ClipboardImage.read(try msg.decodeParams(ClipboardImageParams.self), from: textio.clipboard)
         case Method.appConfigure:

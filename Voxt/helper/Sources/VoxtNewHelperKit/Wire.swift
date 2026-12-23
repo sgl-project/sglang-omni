@@ -45,6 +45,9 @@ public enum Method {
     public static let browserURL = "browser.url"
     public static let screenWindow = "screen.window"
     public static let screenLook = "screen.look"
+    public static let screenWatch = "screen.watch"
+    public static let screenTarget = "screen.target"
+    public static let screenAct = "screen.act"
     public static let clipboardImage = "clipboard.image"
     public static let outputWatch = "output.watch"
     public static let outputMute = "output.mute"
@@ -66,6 +69,7 @@ public enum Method {
     public static let outputReleased = "output.released"
     public static let speechStarted = "speech.started"
     public static let speechPartial = "speech.partial"
+    public static let screenUserInput = "screen.userInput"
     public static let micChanged = "mic.changed"
     public static let log = "log"
 
@@ -74,12 +78,12 @@ public enum Method {
         hello, shutdown, jobCancel, permissionsStatus, permissionsRequest,
         captureDevices, captureStart, captureStop, captureSystem, hotkeyConfigure, hotkeyStatus, hotkeyRecord, hotkeyCancelRecord,
         appFrontmost, appList, appConfigure, appIcons, textFocus, textSelection, textPaste, textWaitForRestore, textRead,
-        browserURL, screenWindow, screenLook, clipboardImage, outputWatch, outputMute, outputRelease, outputRecover, outputPlaying,
+        browserURL, screenWindow, screenLook, screenWatch, screenTarget, screenAct, clipboardImage, outputWatch, outputMute, outputRelease, outputRecover, outputPlaying,
         speechRecognize, speechAudio, micWatch,
     ]
     public static let notifications = [
         captureStarted, captureLevel, capturePCM, captureRestarted, hotkeyEvent, hotkeyState, appActivated,
-        outputChanged, outputReleased, speechStarted, speechPartial, micChanged, log,
+        outputChanged, outputReleased, speechStarted, speechPartial, screenUserInput, micChanged, log,
     ]
 }
 

@@ -99,6 +99,8 @@ package helpertest
 //	no-screen        no Screen Recording until permissions.request asks for it:
 //	                 screen.window fails with permission_denied (else it answers
 //	                 Shot(pid) for any pid but 0); screen.look too (screen.go)
+//	screen-act=R     screen.act comes to R (default done): user_input (the user's input
+//	                 comes first, with screen.userInput) or hang (until job.cancel)
 //	clipboard-image  clipboard.image answers ClipImage (else no picture)
 //	clipboard-too-large  clipboard.image rejects the source as too large
 //	clipboard-error  clipboard.image fails
@@ -235,6 +237,7 @@ type fake struct {
 	moved      *proto.App            // the app in front since a script's app.activated
 	reads      int                   // textio.read calls so far (read=)
 	looks      int                   // screen.look calls so far
+	press      fakePress             // screen.watch, screen.target and screen.act (screen.go)
 }
 
 // Run serves the protocol on stdin and stdout with opts (see the top of
@@ -395,7 +398,7 @@ func (f *fake) serve(m proto.Message) {
 	case proto.MethodJobCancel:
 		var p proto.CancelParams
 		m.DecodeParams(&p)
-		if f.cancelSpeech(p.Job) {
+		if f.cancelSpeech(p.Job) || f.cancelAct(p.Job) {
 			f.result(m.ID, proto.CancelResult{Cancelled: true})
 			return
 		}
@@ -501,6 +504,8 @@ func (f *fake) serve(m proto.Message) {
 		}
 	case proto.MethodScreenLook:
 		f.screenLook(m)
+	case proto.MethodScreenWatch, proto.MethodScreenTarget, proto.MethodScreenAct:
+		f.screenPress(m)
 	case proto.MethodClipboardImage:
 		if f.has("clipboard-error") {
 			f.fail(m.ID, proto.CodeInternal, "clipboard.image failed")
