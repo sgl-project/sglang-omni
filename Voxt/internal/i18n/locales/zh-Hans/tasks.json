@@ -72,6 +72,8 @@
   "Subject": "主题",
   "Copy subject": "复制主题",
   "Copy body": "复制正文",
+  "From": "发件人",
+  "Copy sender": "复制发件人",
   "Copy recipients": "复制收件人",
   "Copy Cc": "复制抄送",
   "Copy Bcc": "复制密送",

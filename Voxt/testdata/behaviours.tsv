@@ -269,3 +269,4 @@ Tasks: share a completed answer to Apple Notes	L	TestTaskShareNote	Saving in the
 Tasks: drop files alongside selected text	L	TestTaskDropFilesWithSelection	Finder drag and drop on both native windows
 Tasks: review a possible submission before retrying	L	TestTaskRecoveryRequiresReviewAfterSubmission	none
 Tasks: recover local email edits after failure	L	TestTaskMailRecoveryAfterFailedFollowUp	none
+Tasks: review the browser sender and reject changed mail	L	TestTaskMailPanelApprovals	Sender changes need the isolated Chrome outbox in internal/harness/plugin/mail.test.mjs

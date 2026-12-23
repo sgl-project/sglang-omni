@@ -3,14 +3,18 @@ package harness
 import (
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
 // MailReview is a transient observation from the browser, never a model
 // argument. It is only attached to a pending approval, not to saved steps.
 type MailReview struct {
-	To, CC, BCC, Subject, Body string
+	From, To, CC, BCC, Subject, Body string
 }
+
+// Match the single bare sender address accepted by compose in browser.mjs.
+var reviewSender = regexp.MustCompile(`^[a-zA-Z0-9_+%-]+(?:\.[a-zA-Z0-9_+%-]+)*@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+$`)
 
 func (a *Ask) browserReason(reason string) bool {
 	if reason == "voxt-browser-action" {
@@ -58,7 +62,8 @@ func (a *Ask) browserReason(reason string) bool {
 		return false
 	}
 	var mail MailReview
-	if json.Unmarshal([]byte(reason[len(prefix):]), &mail) != nil || strings.TrimSpace(mail.To) == "" || strings.TrimSpace(mail.Body) == "" || strings.ContainsAny(mail.To+mail.CC+mail.BCC+mail.Subject, "\r\n") {
+	if json.Unmarshal([]byte(reason[len(prefix):]), &mail) != nil || len(mail.From) > 254 || !reviewSender.MatchString(mail.From) ||
+		strings.TrimSpace(mail.To) == "" || strings.TrimSpace(mail.Body) == "" || strings.ContainsAny(mail.To+mail.CC+mail.BCC+mail.Subject, "\r\n") {
 		return false
 	}
 	a.Mail = &mail
