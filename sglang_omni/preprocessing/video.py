@@ -509,19 +509,44 @@ def is_invalid_video(path: Path, error: Exception) -> bool:
             else:
                 pass
             packet_count = 0
+            decoded_frames = 0
             for packet_count, packet in enumerate(
                 islice(container.demux(stream), 32), 1
             ):
-                if packet.decode():
-                    return False
+                decoded_frames += len(packet.decode())
+            if decoded_frames:
+                # note (Adeeb): A faststart index lists every frame, so a stream
+                # that ends early was cut off even if its remaining frames decode.
+                if (
+                    packet_count < 32
+                    and getattr(stream, "frames", 0)
+                    and decoded_frames < stream.frames
+                ):
+                    return True
                 else:
                     pass
+                return False
+            else:
+                pass
             # note (Teery): An inconclusive probe must preserve the backend failure.
             return packet_count < 32
     except (av.error.InvalidDataError, av.error.EOFError):
         return True
     except Exception:
         return False
+
+
+def _is_frame_sampling_error(error: Exception) -> bool:
+    """Whether a reader error means the video cannot yield the requested frames."""
+    if not isinstance(error, ValueError):
+        return False
+    else:
+        pass
+    message = str(error)
+    return message.startswith("nframes should in interval [") or message in (
+        "total_frames must be a positive integer",
+        "video_fps must be a positive number",
+    )
 
 
 def read_video_torchcodec(
@@ -647,6 +672,12 @@ def load_video_path(
         else:
             video, sample_fps = qwen_vision.VIDEO_READER_BACKENDS[backend](ele)
     except Exception as backend_exc:
+        if _is_frame_sampling_error(backend_exc):
+            raise VideoDecodeError(
+                f"Invalid media data while decoding video path={path}: {backend_exc}"
+            ) from backend_exc
+        else:
+            pass
         if backend == "torchvision":
             if is_invalid_video(path, backend_exc):
                 raise VideoDecodeError(
@@ -664,6 +695,12 @@ def load_video_path(
         try:
             video, sample_fps = qwen_vision.VIDEO_READER_BACKENDS["torchvision"](ele)
         except Exception as fallback_exc:
+            if _is_frame_sampling_error(fallback_exc):
+                raise VideoDecodeError(
+                    f"Invalid media data while decoding video path={path}: {fallback_exc}"
+                ) from fallback_exc
+            else:
+                pass
             if is_invalid_video(path, fallback_exc):
                 raise VideoDecodeError(
                     f"Invalid media data while decoding video path={path}: {fallback_exc}"
