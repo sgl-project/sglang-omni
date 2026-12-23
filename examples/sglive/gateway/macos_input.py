@@ -70,6 +70,8 @@ MARKER = int.from_bytes(b"SGLive", "big")
 # The same pace as the Windows backend.
 HOVER_S = 0.15
 HOLD_S = 0.08
+DRAG_STEP_COUNT = 16
+DRAG_STEP_S = 0.01
 
 
 def post(event: Q.CGEventRef) -> None:
@@ -130,18 +132,22 @@ async def click(
             button(Q.kCGEventLeftMouseUp, count)
 
 
-def drag(
+async def drag(
     start_x: float,
     start_y: float,
     end_x: float,
     end_y: float,
-    step_count: int = 16,
+    before_press: Callable[[], Awaitable[None]],
+    step_count: int = DRAG_STEP_COUNT,
 ) -> None:
+    """Move, hover, drag and release. before_press runs after the hover and may raise to leave the button alone."""
     post(
         Q.CGEventCreateMouseEvent(
             None, Q.kCGEventMouseMoved, (start_x, start_y), Q.kCGMouseButtonLeft
         )
     )
+    await asyncio.sleep(HOVER_S)
+    await before_press()
     down_event = Q.CGEventCreateMouseEvent(
         None, Q.kCGEventLeftMouseDown, (start_x, start_y), Q.kCGMouseButtonLeft
     )
@@ -149,18 +155,22 @@ def drag(
     post(down_event)
     last_point = (start_x, start_y)
     try:
+        await asyncio.sleep(HOLD_S)
         for step_index in range(1, step_count + 1):
             progress = step_index / step_count
-            last_point = (
+            point = (
                 start_x + (end_x - start_x) * progress,
                 start_y + (end_y - start_y) * progress,
             )
             post(
                 Q.CGEventCreateMouseEvent(
-                    None, Q.kCGEventLeftMouseDragged, last_point, Q.kCGMouseButtonLeft
+                    None, Q.kCGEventLeftMouseDragged, point, Q.kCGMouseButtonLeft
                 )
             )
+            last_point = point
+            await asyncio.sleep(DRAG_STEP_S)
     finally:
+        # A task cancelled during the hold or drag must not leave the button down.
         up_event = Q.CGEventCreateMouseEvent(
             None, Q.kCGEventLeftMouseUp, last_point, Q.kCGMouseButtonLeft
         )
