@@ -360,7 +360,7 @@ func disclosure(c *ui.Context, label string, local *tasksLocalUI, key string) bo
 
 // taskPermissionBlock is a request for a permission: what it would do,
 // where, and the command or what it writes a click away (open at once
-// when it has a warning).
+// when it has a warning or only the command says what it would do).
 func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocalUI) {
 	k := tok(c.Theme())
 	line := k.Accent
@@ -377,7 +377,7 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 		if ask.Writes != "" {
 			show = i18n.T("Show what it writes")
 		}
-		if ask.Warning != "" || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
+		if ask.Warning != "" || ask.ShowCommand || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
 			what := ui.Text(c.Key("what"), ask.Writes+ask.Command).FontSize(12).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).MaxLines(12).Ellipsis("…").Selectable()
 			if ask.Writes == "" {
 				what.Font("monospace").FontSize(11.5)
