@@ -14,7 +14,6 @@ import torch
 from tokenizers import Tokenizer
 
 from sglang_omni.models.zonos3.components.codec import (
-    CODEBOOK_COUNT,
     EXTERNAL_SAMPLES_PER_FRAME,
     SAMPLE_RATE_HZ,
 )
@@ -46,7 +45,6 @@ DEFAULT_REPETITION_PENALTY = 2.4
 MIN_REFERENCE_SECONDS = 0.5
 REFERENCE_AUDIO_FIELDS = ("audio_path", "ref_audio", "audio")
 REFERENCE_CODE_CACHE_MAX_ITEMS = 256
-INITIAL_PINNED_REFERENCE_FRAMES = 1024
 
 
 def build_prompt_rows(
@@ -218,6 +216,13 @@ class Zonos3ReferenceHook(TensorReferenceEncodeHook[ReferenceAudio, ReferenceAud
                     yield
 
 
+class WorkerLaneStream(threading.local):
+    """The CUDA stream on which one preprocessing worker prepares its clips' lanes; None until its first clip."""
+
+    def __init__(self) -> None:
+        self.stream: torch.cuda.Stream | None = None
+
+
 class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
     """Encode codec lanes for audio spans and legacy voice references."""
 
@@ -229,8 +234,7 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
     def __init__(self, encoder: Zonos3CodecEncoder) -> None:
         super().__init__()
         self.encoder = encoder
-        # Each preprocessing worker prepares its clips' lanes on its own stream, outside the lock.
-        self.worker_streams = threading.local()
+        self.worker_lane_stream = WorkerLaneStream()
 
     def reference_lanes(
         self, reference: ReferenceAudio, device: torch.device
@@ -243,7 +247,7 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
         )
 
     def encode_one(self, reference: ReferenceAudio) -> torch.Tensor:
-        """Host codes. On CUDA the clip goes to the GPU as decoded and is resampled, scaled and cut into lanes on the worker's stream, then encoded under the lock on the encoder's own stream; neither is the engine's stream, which is never synchronized. Other devices prepare the lanes on the host."""
+        """Host codes. On CUDA the lanes are prepared on the worker's stream outside the lock and encoded on the encoder's own; neither is the engine's stream, which is never synchronized. Other devices prepare them on the host."""
         device = self.encoder.input_conv.weight.device
         if device.type != "cuda":
             lanes = self.reference_lanes(reference, torch.device("cpu"))
@@ -251,54 +255,19 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
         else:
             pass
         # note (XXXXRT666): the CPU resampling (to 44.1 kHz, then each 20 s lane to the teacher's 16 kHz) took about a fifth of the four preprocessing workers' time at concurrency 64 on one H200; on the GPU it is a few float32 matmuls, kept out of the lock: inside it they took SeedTTS EN concurrency 64 from 87 to 73 requests/s.
-        worker_stream = getattr(self.worker_streams, "stream", None)
+        worker_stream = self.worker_lane_stream.stream
         if worker_stream is None:
             worker_stream = torch.cuda.Stream(device=device)
             worker_stream.wait_stream(torch.cuda.current_stream(device))
-            self.worker_streams.stream = worker_stream
+            self.worker_lane_stream.stream = worker_stream
         else:
             pass
         with torch.cuda.stream(worker_stream):
             lanes = self.reference_lanes(reference, device)
-        frame_count = lanes[-1].output_end_frame
-        host_buffer: torch.Tensor | None = getattr(
-            self.worker_streams, "host_codes", None
-        )
-        if host_buffer is None or host_buffer.shape[1] < frame_count:
-            host_buffer = torch.empty(
-                (CODEBOOK_COUNT, max(frame_count, INITIAL_PINNED_REFERENCE_FRAMES)),
-                dtype=torch.int64,
-                pin_memory=True,
-            )
-            self.worker_streams.host_codes = host_buffer
-        else:
-            pass
-        done_event: torch.cuda.Event | None = getattr(
-            self.worker_streams, "done_event", None
-        )
-        if done_event is None:
-            done_event = torch.cuda.Event()
-            self.worker_streams.done_event = done_event
-        else:
-            pass
-        staged_codes = host_buffer[:, :frame_count]
-        with self.encode_lock:
-            if self.encode_stream is None:
-                self.encode_stream = torch.cuda.Stream(device=device)
-                self.encode_stream.wait_stream(torch.cuda.current_stream(device))
-            else:
-                pass
-            self.encode_stream.wait_stream(worker_stream)
-            for lane in lanes:
-                lane.internal_waveform.record_stream(self.encode_stream)
-                lane.teacher_waveform.record_stream(self.encode_stream)
-            with torch.cuda.stream(self.encode_stream):
-                device_codes = self.encoder.encode_lanes(lanes)
-                staged_codes.copy_(device_codes, non_blocking=True)
-                done_event.record(self.encode_stream)
-        # Wait for the D2H copy outside encode_lock so the next worker can queue its graph launch while this replay runs.
-        done_event.synchronize()
-        return staged_codes.clone()
+        with self.encoding_stream(device):
+            torch.cuda.current_stream(device).wait_stream(worker_stream)
+            # The host copy waits for the encode, so the lanes outlive every read of them.
+            return self.encoder.encode_lanes(lanes).cpu()
 
 
 class Zonos3ReferenceLatentHook(Zonos3ReferenceHook):
