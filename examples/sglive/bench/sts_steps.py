@@ -13,11 +13,13 @@ import os
 import sys
 import time
 
-os.environ["DESKTOP"] = "1"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import anthropic  # noqa: E402
 import httpx  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
+from gateway import config  # noqa: E402
+
+config.settings = config.Settings(desktop=True)
 from gateway.executor import (  # noqa: E402
     GRID_COORDS,
     SYSTEM_PROMPT,
