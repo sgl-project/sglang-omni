@@ -415,12 +415,18 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("Meeting at three. Stop dictation.", "Meeting at three."),
         ("Meeting at three, please end dictation mode", "Meeting at three,"),
         ("Is that all? Okay, stop dictating now.", "Is that all?"),
+        ("Finish dictating.", ""),
+        ("Meeting at three. Please end dictating now.", "Meeting at three."),
         ("Press the button to stop dictation.", None),
         ("Press the button to stop dictation, thanks.", None),
         ("Stop dictation? Thanks.", None),
         ("Stop dictation is what the button says.", None),
         ("Did you stop dictation?", None),
         ("We talked. Stop dictation?", None),
+        ("When you finish dictating, save.", None),
+        ("Did you finish dictating?", None),
+        ("Press the button to end dictating.", None),
+        ("Finish dictating is the last step.", None),
     ],
 )
 def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
