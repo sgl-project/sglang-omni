@@ -35,7 +35,7 @@
   "Sort": "排序",
   "organize thoughts prompt": "整理想法提示词",
   "my personal meeting link": "我的个人会议链接",
-  "Words you won’t say by accident, like “organize thoughts prompt”: Voxt replaces them wherever they come up.": "选不会顺口说出的词，例如“整理想法提示词”：说到哪里就换到哪里。",
+  "Words you won’t say by accident, like “organize thoughts prompt”: Voxt replaces them wherever they come up.": "用平时不常说的短语作触发词，避免误触发。例如，转录时说“插入办公地址”，Voxt 就会填入你保存的地址。",
   "Could not read the snippets: %v": "无法读取片段：%v",
   "Could not save the snippets: %v": "无法保存片段：%v",
   "Could not read the snippets, so nothing was saved.": "片段读取失败，没有保存。",
