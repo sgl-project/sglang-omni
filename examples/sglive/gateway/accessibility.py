@@ -29,6 +29,14 @@ ROLES = {
     "AXTabGroup": "tabs",
     "AXRow": "row",
 }
+UNNAMED = {
+    "AXTextArea": "Text area",
+    "AXTextField": "Text field",
+    "AXComboBox": "Dropdown",
+    "AXPopUpButton": "Dropdown",
+}
+# What is around every control of a page.
+PAGE_ROLES = ("AXWebArea", "AXScrollArea", "AXWindow")
 MAX_CONTROLS = 60
 CONTAINERS = {
     "AXWebArea",
@@ -78,7 +86,7 @@ def label(element: AXUIElementRef) -> str:
         "AXCloseButton": "Close window",
         "AXFullScreenButton": "Full screen",
         "AXMinimizeButton": "Minimize window",
-    }.get(subrole, "Text area" if attribute(element, "AXRole") == "AXTextArea" else "")
+    }.get(subrole) or UNNAMED.get(attribute(element, "AXRole"), "")
 
 
 def bounds(element: AXUIElementRef) -> Rectangle | None:
@@ -93,10 +101,30 @@ def bounds(element: AXUIElementRef) -> Rectangle | None:
     return point.x, point.y, point.x + extent.width, point.y + extent.height
 
 
+def ask_for_page(pid: int) -> None:
+    """Chromium lists a page, and its focused field, only for a client that sets this. It answers -25208 and does it anyway."""
+    AX.AXUIElementSetAttributeValue(
+        AX.AXUIElementCreateApplication(pid), "AXEnhancedUserInterface", True
+    )
+
+
+def has_page(pid: int) -> bool:
+    queue = deque([attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")])
+    for _ in range(MAX_VISITS):
+        if not queue:
+            break
+        element = queue.popleft()
+        children = attribute(element, "AXChildren") if element is not None else None
+        if children and attribute(element, "AXRole") == "AXWebArea":
+            return True
+        queue.extend(children or ())
+    return False
+
+
 def controls(pid: int, display: Rectangle) -> list[Control]:
     with objc.autorelease_pool():
         app = AX.AXUIElementCreateApplication(pid)
-        # Note (Jiaxin Deng): Chromium builds the tree of a web page only for a client that asks for it; without this the
+        # Note (Jiaxin Deng): Electron builds the tree of a web page only for a client that asks for it; without this the
         # list held the toolbar, extensions and tabs, and a click on a page option had to guess its position.
         AX.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
         window = attribute(app, "AXFocusedWindow")
@@ -298,6 +326,26 @@ def selection(element: AXUIElementRef) -> tuple[int, int] | None:
         return None
     valid, span = AX.AXValueGetValue(value, AX.kAXValueCFRangeType, None)
     return (span[0], span[1]) if valid else None
+
+
+async def wait_for_insert(
+    element: AXUIElementRef, before: tuple[int | None, tuple[int, int] | None]
+) -> None:
+    """An app can answer that it inserted the text and drop it."""
+    if before == (None, None):
+        return
+    for _ in range(40):
+        if text_state(element) != before:
+            return
+        await asyncio.sleep(0.025)
+    # A slow app may still enter it.
+    raise Unanswered("The app accepted the text but did not enter it within 1 s")
+
+
+def text_state(
+    element: AXUIElementRef,
+) -> tuple[int | None, tuple[int, int] | None]:
+    return attribute(element, "AXNumberOfCharacters"), selection(element)
 
 
 class Paste:

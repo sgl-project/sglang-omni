@@ -498,11 +498,38 @@ class ScreenSample:
         return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))
 
 
+# On real 1280 px screenshots a counter's digit changed 22 pixels or more by this much, a fading menu bar dot at most 18.
+CHANGED_LEVELS = 20
+CHANGED_PIXELS = 20
+# A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
+SMALL_CHANGE_REPEATS = 10
+
+
 def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     # Note (Jiaxin Deng): games animate their background, so equal bytes never happen; a still game screen
     # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
     difference = ImageChops.difference(a.thumbnail, b.thumbnail)
     return ImageStat.Stat(difference).mean[0] < limit
+
+
+def small_change(a: ScreenSample, b: ScreenSample) -> str:
+    """Where a few pixels changed, in the model's 0-1000 grid. A counter's digit moves the thumbnails' mean by only 0.003."""
+    first, second = (
+        Image.open(io.BytesIO(sample.data)).convert("L") for sample in (a, b)
+    )
+    if first.size != second.size:
+        return ""
+    changed = ImageChops.difference(first, second).point(
+        lambda level: 255 if level >= CHANGED_LEVELS else 0
+    )
+    if changed.histogram()[255] < CHANGED_PIXELS:
+        return ""
+    left, top, right, bottom = changed.getbbox()
+    width, height = changed.size
+    return (
+        f"{left * 1000 // width} {top * 1000 // height} to "
+        f"{right * 1000 // width} {bottom * 1000 // height}"
+    )
 
 
 def sequence_feedback(
@@ -539,6 +566,14 @@ def no_effect(
         return ""
     elif history[-1] == "wait":
         return "NOTHING HAPPENED: it is your move"
+    elif sample is not previous and (area := small_change(sample, previous)):
+        # Worded for the DeepSeek vision model: told only to look there, it clicked a counter button up to 15 times.
+        # Told that the change may not be from its action, it clicked 9 to 23 times.
+        return (
+            f"SMALL CHANGE: this changed only the area from {area}. "
+            "Look there: if the request is finished, write done. "
+            "If that area has nothing to do with your action, the action had no effect"
+        )
     else:
         return "NO EFFECT: the screen did not change"
 
@@ -1669,7 +1704,13 @@ class Executor:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
-        if MACOS and sensitive and await self.page.action_hits(target, action) != hits:
+        if (
+            MACOS
+            and sensitive
+            and not self.page.same_hits(
+                target, hits, await self.page.action_hits(target, action)
+            )
+        ):
             raise PlaywrightError("The confirmation target changed")
         if DESKTOP and self.page.foreground() != target:
             raise PlaywrightError("Foreground window changed; action cancelled")
@@ -2090,6 +2131,8 @@ class Executor:
                     raise PlaywrightError(
                         "The front window is on no display; action cancelled"
                     )
+                if MACOS:
+                    await self.page.page_ready(fence)
                 focus = self.page.focus(fence) if MACOS else None
                 # A changed control table invalidates NO EFFECT, but review still needs the before image.
                 review_before = (
@@ -2245,7 +2288,16 @@ class Executor:
                 else:
                     pass
                 previous_shot = sample
-                if (
+                repeats = history[-SMALL_CHANGE_REPEATS:]
+                only_small = (
+                    len(repeats) == SMALL_CHANGE_REPEATS
+                    and len({line.split("   ")[0] for line in repeats}) == 1
+                    and all(
+                        "   SMALL CHANGE:" in line or "   NO EFFECT:" in line
+                        for line in repeats
+                    )
+                )
+                if only_small or (
                     len(history) >= 3
                     and len(set(history[-3:])) == 1
                     and (
@@ -2268,7 +2320,11 @@ class Executor:
                             + (
                                 "opens a page that does not answer."
                                 if STOPPED_NOTE in history[-1]
-                                else "has no effect."
+                                else (
+                                    f"was done {SMALL_CHANGE_REPEATS} times and changed little on the screen."
+                                    if only_small
+                                    else "has no effect."
+                                )
                             ),
                         }
                     )
