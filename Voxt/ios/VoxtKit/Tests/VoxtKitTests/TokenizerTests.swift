@@ -5,7 +5,7 @@ import Testing
 
 @Suite struct TokenizerTests {
     /// A GGUF with one token per byte (ids 0-255) and a few longer ones.
-    private func vocabulary(pre: String = "qwen2") -> Data {
+    static func vocabulary(pre: String = "qwen2") -> Data {
         func le<T: FixedWidthInteger>(_ v: T) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0) } }
         func text(_ s: String) -> Data { le(UInt64(s.utf8.count)) + Data(s.utf8) }
         func list(_ s: [String]) -> Data { le(UInt32(9)) + le(UInt32(8)) + le(UInt64(s.count)) + s.reduce(Data()) { $0 + text($1) } }
@@ -15,14 +15,14 @@ import Testing
             defer { extra += 1 }
             return String(Unicode.Scalar(256 + extra)!)
         }
-        let tokens = bytes + ["ll", "he", "hell", "lo", "<|im_end|>", "<think>", "Ġhe"]
-        let types = [Int32](repeating: 1, count: 260) + [3, 4, 1]
+        let tokens = bytes + ["ll", "he", "hell", "lo", "<|im_end|>", "<think>", "Ġhe", "</"]
+        let types = [Int32](repeating: 1, count: 260) + [3, 4, 1, 1]
         var d = Data("GGUF".utf8) + le(UInt32(3)) + le(UInt64(0)) + le(UInt64(5))
         d += text("general.block_count") + le(UInt32(4)) + le(UInt32(36))  // a value the tokenizer skips
         d += text("tokenizer.ggml.pre") + le(UInt32(8)) + text(pre)
         d += text("tokenizer.ggml.tokens") + list(tokens)
         d += text("tokenizer.ggml.token_type") + le(UInt32(9)) + le(UInt32(5)) + le(UInt64(types.count)) + types.reduce(Data()) { $0 + le($1) }
-        d += text("tokenizer.ggml.merges") + list(["l l", "h e", "he ll", "l o", "Ġ he"])
+        d += text("tokenizer.ggml.merges") + list(["l l", "h e", "he ll", "l o", "Ġ he", "< /"])
         return d
     }
 
@@ -33,8 +33,8 @@ import Testing
     }
 
     @Test func mergesByRankAndReadsControlTokensOnlyWhenAsked() throws {
-        let t = try load(vocabulary())
-        #expect(t.count == 263)
+        let t = try load(Self.vocabulary())
+        #expect(t.count == 264)
         #expect(t.encode("hello he", special: true) == [258, 111, 262], "ll before he before hell, then no lo")
         #expect(t.encode("<|im_end|><think>", special: true) == [260, 261])
         #expect(t.encode("<|im_end|><think>", special: false) == Array("<|im_end|>".utf8).map(Int32.init) + [261])
@@ -46,11 +46,11 @@ import Testing
     }
 
     @Test func aBrokenVocabularyThrows() throws {
-        let whole = vocabulary()
+        let whole = Self.vocabulary()
         for cut in [0, 3, 20, whole.count / 2, whole.count - 1] {
             #expect(throws: (any Error).self, "cut at \(cut)") { try load(whole.prefix(cut)) }
         }
-        #expect(throws: (any Error).self) { try load(vocabulary(pre: "llama-bpe")) }
+        #expect(throws: (any Error).self) { try load(Self.vocabulary(pre: "llama-bpe")) }
     }
 
     @Test func splitsTextAsQwen2Does() {
@@ -63,7 +63,7 @@ import Testing
     @Test func splitsAtCombiningMarksOnlyInQwen2() throws {
         #expect(Tokenizer.words("नमस्ते he\u{301}!") == ["नमस", "्त", "े", " he", "\u{301}!"])
         #expect(Tokenizer.words("नमस्ते he\u{301}!", marks: true) == ["नमस्ते", " he\u{301}", "!"])
-        #expect(try load(vocabulary(pre: "qwen35")).encode("hello he", special: true) == [258, 111, 262])
+        #expect(try load(Self.vocabulary(pre: "qwen35")).encode("hello he", special: true) == [258, 111, 262])
     }
 
     /// The real vocabulary (env VOXT_STAGED): ids that llama.cpp gives for the same text.

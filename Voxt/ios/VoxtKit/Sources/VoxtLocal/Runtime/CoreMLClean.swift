@@ -28,10 +28,12 @@ final class CoreMLClean {
     /// Fills the empty rows of the last prefill call with drafts, checked in that same call: 1 the answer's opening
     /// tag, 2 the tag and then the start of the transcript. 0 is off. The output does not change.
     var tailDraft = 0
+    /// The answer ends at its closing tag, whose last tokens are known: asking the model for them takes 1 to 3 more calls.
+    var closesTag = true
 
     init(models: URL, gguf: String, reusePrefix: Bool = false, mode: CoreMLDecoder.Load = .both, draftK: Int = 0,
-         loaded: @escaping (Double) -> Void = { _ in }) throws {
-        decoder = try Self.decoder(models, mode: mode, loaded: loaded)
+         decoder given: (any CleanDecoder)? = nil, loaded: @escaping (Double) -> Void = { _ in }) throws {
+        decoder = try given ?? Self.decoder(models, mode: mode, loaded: loaded)
         line = Self.isSmall(models)
         let draftK = line ? min(draftK, decoder.q - 1) : draftK
         guard draftK == 0 || (draftK < decoder.q && decoder.canVerify) else {
@@ -53,9 +55,11 @@ final class CoreMLClean {
         ((try? FileManager.default.contentsOfDirectory(atPath: models.path)) ?? []).contains { $0.hasPrefix("chunk_L") }
     }
 
+    static func isCoreAI(_ models: URL) -> Bool { FileManager.default.fileExists(atPath: models.appendingPathComponent("head.aimodel").path) }
+
     /// Core AI (iOS 27) when the folder holds its packages, else Core ML.
     private static func decoder(_ models: URL, mode: CoreMLDecoder.Load, loaded: @escaping (Double) -> Void) throws -> any CleanDecoder {
-        if FileManager.default.fileExists(atPath: models.appendingPathComponent("head.aimodel").path) {
+        if isCoreAI(models) {
             #if canImport(CoreAI)
             if #available(iOS 27.0, macOS 27.0, *), isSmall(models) { return try CoreAIHybridDecoder(models: models, loaded: loaded) }
             if #available(iOS 27.0, macOS 27.0, *) { return try CoreAIDecoder(models: models, theta: 5_000_000, loaded: loaded) }
@@ -176,13 +180,14 @@ final class CoreMLClean {
         let t0 = Date()
         let src = draftK > 0 ? tokenizer.encode(own.map { " " + $0.transcript } ?? user, special: false) : []
         let rest = toks[p...], lastRows = (rest.count - 1) % decoder.q + 1  // rows in the last prefill call
-        var cand: [Int32] = []
+        var cand: [Int32] = [], begins = -1  // begins: where in `src` the head's drafts come from, less the opening tag
         if tailDraft > 0 && draftK > 0 && !line {
             let tag = tokenizer.encode("<output>\n", special: false)
             cand = tag
-            if tailDraft > 1, let i = src.firstIndex(of: tag.last!) { cand += src[(i + 1)...] }  // transcript after "<input>\n"
+            if tailDraft > 1, let i = src.firstIndex(of: tag.last!) { cand += src[(i + 1)...]; begins = i + 1 - tag.count }  // transcript after "<input>\n"
             cand = Array(cand.prefix(decoder.q - lastRows))
         }
+        let closes = line || !closesTag || LocalCleanupModel.input(user).contains("</") ? [] : tokenizer.encode("output>", special: false)
         var next: Int32, head: [Int32] = []
         if cand.isEmpty {
             next = Int32(try decoder.prefill(rest.map(row)[...], start: p))
@@ -195,9 +200,15 @@ final class CoreMLClean {
             cached = toks + head  // the KV of rejected candidates is overwritten later
         }
         let t1 = Date()
-        var out: [Int32] = head, steps = 0, drafted = 0, accepted = 0, cursor = -1, fromEarly = false, earlyOK = true
+        func closing(_ t: Int32?) -> Bool { !closes.isEmpty && t.map { tokenizer.piece($0).suffix(2) == Array("</".utf8)[...] } ?? false }
+        var out: [Int32] = head, steps = 0, drafted = 0, accepted = 0, cursor = begins >= 0 && head.count > 3 ? begins + head.count - 1 : -1, fromEarly = false, earlyOK = true, closed = false
         while !ends(next) && out.count < maxTokens {
-            out.append(next)
+            if !closing(out.last) { out.append(next) }  // else `next` already belongs to the tag
+            if closing(out.last), out.count + closes.count <= maxTokens {
+                out += closes
+                closed = true
+                break
+            }
             if cancelled() { throw LlamaClean.Cancelled() }
             let pos = cached.count
             steps += 1
@@ -230,7 +241,7 @@ final class CoreMLClean {
         let tail = line && ends(next) ? tokenizer.piece(next).prefix { $0 != 10 } : []
         var r = LlamaClean.Result(text: String(decoding: out.flatMap { tokenizer.piece($0) } + tail, as: UTF8.self), promptTokens: n,
                                   reusedTokens: p, outTokens: out.count, prefillS: t1.timeIntervalSince(t0), decodeS: Date().timeIntervalSince(t1))
-        r.stop = ends(next) ? .eos : .maxTokens
+        r.stop = closed || ends(next) ? .eos : .maxTokens
         r.ids = out
         r.steps = steps; r.drafted = drafted; r.accepted = accepted
         return r
