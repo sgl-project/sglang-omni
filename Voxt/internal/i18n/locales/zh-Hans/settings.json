@@ -366,7 +366,7 @@
   "Summaries, live translation and follow-up questions send the full meeting text to this model.": "摘要、实时翻译和后续提问会把会议全文发给这个模型。",
   "No language model is set up, so summaries and translation are off.": "还没设置语言模型，摘要和翻译不可用。",
   "If you let programs on this Mac read the history (below), where that text goes next is up to them.": "如果你允许这台 Mac 上的程序读取历史（见下方），这些文字之后去哪里就由它们决定。",
-  "With ChatGPT (Codex), that text goes to OpenAI under your account and its terms.": "使用 ChatGPT (Codex) 时，这些文字会通过你的账号发给 OpenAI，适用 OpenAI 的条款。",
+  "With ChatGPT (OpenAI), that text goes to OpenAI under your account and its terms.": "使用 ChatGPT (OpenAI) 时，这些文字会通过你的账号发给 OpenAI，适用 OpenAI 的条款。",
   "Send a screenshot": "发送截图",
   "When you start speaking, Voxt sends a screenshot of the window with the text, so the language model can spell names and terms as they appear on screen. Needs Screen Recording permission and a model that reads images.": "开始说话时，Voxt 截取当前窗口一起发给语言模型，参照屏幕上的内容写对人名和术语。需要“屏幕录制”权限和支持图片输入的模型。",
   "Send the window to the language model": "把窗口截图发给语言模型",
