@@ -3,7 +3,7 @@
 import sys
 
 import pytest
-from gateway.bar import Bar, Phase
+from gateway.bar import LINE_CHARACTERS, Bar, Phase
 
 if sys.platform == "darwin":
     from gateway import bar_macos
@@ -27,17 +27,88 @@ def test_confirmation_names_the_action_before_reply_instructions(
         }
     )
     assert view.status == f"{action} · {prompt}"
+    assert view.confirmation_action == action
     assert view.confirming
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "发送这封邮件给所有审批人，包含附件和本月完整财务报表。" * 12 + "最终收件人",
+        "https://example.org/" + "long-target-without-spaces" * 20 + "/final-target",
+    ],
+)
+def test_long_confirmation_keeps_the_complete_action_beyond_short_status(
+    target: str,
+) -> None:
+    """The pending action's tail was lost when its shared status was shortened."""
+    view = Bar(chinese=True).apply(
+        {"type": "confirm_request", "action": {"action": "click", "target": target}}
+    )
+    assert view.confirmation_action == f"点击 {target}"
+    assert len(view.confirmation_action) > LINE_CHARACTERS
+    assert len(view.status) == LINE_CHARACTERS
+    assert target[-12:] not in view.status
+
+
+def test_confirmation_keeps_unicode_and_removes_incomplete_surrogates() -> None:
+    """Native text receives complete Unicode without losing the action's contents."""
+    target = "提交 👨‍👩‍👧‍👦 的 cafe\u0301 文件\n完整目标\ud800末尾"
+    view = Bar(chinese=True).apply(
+        {
+            "type": "confirm_request",
+            "action": {"action": "click", "target": target, "again": True},
+        }
+    )
+    assert (
+        view.confirmation_action
+        == "再次：点击 提交 👨‍👩‍👧‍👦 的 cafe\u0301 文件\n完整目标末尾"
+    )
+    assert view.confirmation_action.encode("utf-8").decode() == view.confirmation_action
+
+
+def test_replacement_confirmation_has_only_the_new_action() -> None:
+    """A second confirmation must replace the old full action while hearing."""
+    bar = Bar()
+    first_target = "old action " * 30 + "old-only-tail"
+    first = bar.apply(
+        {
+            "type": "confirm_request",
+            "action": {"action": "click", "target": first_target},
+        }
+    )
+    bar.apply({"type": "speech_started"})
+    replacement = bar.apply(
+        {
+            "type": "confirm_request",
+            "action": {"action": "click", "target": "new action"},
+        }
+    )
+    assert first.confirmation_action.endswith("old-only-tail")
+    assert replacement.phase is Phase.HEARING and replacement.confirming
+    assert replacement.confirmation_action == "click new action"
+    assert (
+        bar.apply({"type": "speech_stopped"}).confirmation_action == "click new action"
+    )
 
 
 @pytest.mark.parametrize(
     "resolution",
     [
         {"type": "action_started", "action": {"action": "click", "target": "Send"}},
+        {
+            "type": "action",
+            "action": {"action": "click", "target": "Send"},
+            "step": 0,
+        },
         {"type": "declined", "action": {"action": "click", "target": "Send"}},
         {"type": "done", "answer": "Sent"},
         {"type": "stopped", "reason": "key"},
         {"type": "session_state", "connected": False},
+        {"type": "task", "route": "look"},
+        {"type": "action_feedback", "status": "failed", "message": "Blocked"},
+        {"type": "dictation", "on": True},
+        {"type": "error", "message": "Task failed", "terminal": True},
     ],
 )
 def test_confirmation_remains_pending_through_speech_until_resolved(
@@ -52,12 +123,16 @@ def test_confirmation_remains_pending_through_speech_until_resolved(
         {"type": "phase", "phase": "recognizing"},
         {"type": "user_text", "text": "confirm"},
         {"type": "error", "message": "No clear speech"},
+        {"type": "ignored", "text": "", "reason": "no_speech"},
     ):
         view = bar.apply(event)
         assert view.phase is Phase.HEARING and view.confirming
         assert view.status == prompt.status
+        assert view.confirmation_action == prompt.confirmation_action == "click Send"
     assert bar.apply({"type": "speech_stopped"}).confirming
-    assert not bar.apply(resolution).confirming
+    resolved = bar.apply(resolution)
+    assert not resolved.confirming and resolved.confirmation_action == ""
+    assert bar.apply({"type": "speech_started"}).confirmation_action == ""
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS layout")

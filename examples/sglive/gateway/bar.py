@@ -58,6 +58,7 @@ class BarView:
     status: str
     phase: Phase
     confirming: bool = False
+    confirmation_action: str = ""
     interactive: bool = True
     connected: bool = False
     mic_active: bool = False
@@ -228,6 +229,7 @@ class Bar:
         self.is_hearing = False
         self.status = "等待指令" if chinese else READY
         self.phase = Phase.IDLE
+        self.confirmation_action = ""
         # A screen task ends with an event of its own; any other request is over once its one action is shown.
         self.is_looking = False
         self.is_dictating = False
@@ -349,8 +351,10 @@ class Bar:
             )
         elif kind == "confirm_request":
             self.phase = Phase.CONFIRMING
+            description = describe(event["action"], chinese)
+            self.confirmation_action = description.encode("utf-8", "ignore").decode()
             prompt = "请说“确认”或“取消”" if chinese else 'Say "confirm" or "cancel"'
-            self.status = f"{describe(event['action'], chinese)} · {prompt}"
+            self.status = f"{description} · {prompt}"
         elif kind == "declined":
             self.is_looking, self.phase = False, Phase.IDLE
             self.status = f"{'已取消：' if chinese else 'Cancelled:'} {describe(event['action'], chinese)}"
@@ -402,6 +406,9 @@ class Bar:
         ):
             # Note (Yanchuan Tang): an error does not always end the screen task, for example when words said meanwhile fail to transcribe, and no event tells the two apart. The next step or the next request settles it.
             self.phase, self.status = Phase.FAILED, event["message"]
+        # Note (Jinyan): Speech can mask a pending confirmation without resolving it.
+        if self.phase is not Phase.CONFIRMING:
+            self.confirmation_action = ""
         return self.view(pointer_press_count=press_count)
 
     def view(
@@ -419,6 +426,7 @@ class Bar:
             status=one_line(self.status),
             phase=phase,
             confirming=self.phase is Phase.CONFIRMING,
+            confirmation_action=self.confirmation_action,
             interactive=self.connected and self.pointer_lock_id is None,
             connected=self.connected,
             mic_active=self.mic_active,
