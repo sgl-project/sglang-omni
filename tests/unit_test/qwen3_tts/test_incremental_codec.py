@@ -1196,7 +1196,7 @@ def codec_graph_device(request: pytest.FixtureRequest) -> torch.device:
         else:
             pass
     else:
-        if not current_platform.is_cuda():
+        if current_platform.device_type != "cuda":
             pytest.skip("CUDA platform is required")
         else:
             pass
