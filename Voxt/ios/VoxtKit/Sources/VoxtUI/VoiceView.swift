@@ -36,6 +36,10 @@ struct VoiceView: View {
         ZStack(alignment: .bottom) {
             ScrollView {
                 VStack(spacing: VoxtSpacing.sp4) {
+                    if !session.isBusy, model.voiceSetup != nil {
+                        LocalSetupCard(model: model)
+                    }
+
                     if session.feature != .transcribe {
                         composerSection
                     }
@@ -114,7 +118,7 @@ struct VoiceView: View {
                     if shouldShowLatestCard {
                         if let latest = model.recentHistory.first {
                             latestNoteCard(latest)
-                        } else {
+                        } else if model.voiceSetup == nil || model.localReadiness.asr == .ready {
                             minimalIdleCanvas
                         }
                     }

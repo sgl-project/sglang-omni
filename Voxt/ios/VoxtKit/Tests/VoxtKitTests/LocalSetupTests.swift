@@ -1194,4 +1194,31 @@ extension LocalEnginesTests {
     #expect(app.pipelineLanguageName(.transcribe) == L("Raw"))
 }
 
+extension LocalEnginesTests {
+    @MainActor @Test func theVoiceScreenOffersTheDownloadOnlyToThoseWhoChoseIt() async throws {
+        let dir = scratchDirectory(), models = dir.appendingPathComponent("Models")
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
+        defer {
+            LocalEngines.factory = nil
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
+                           saveDelay: .zero, channel: nil, microphoneAllowed: { true })
+        app.settings.speech.engine = .onDevice
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        defer { downloader.invalidate() }
+        app.attach(downloader, models: models)
+        #expect(app.voiceSetup == nil && app.localSetup?.actions == [.prepare], "Settings has the offer")
+        app.settings.speech.engine = .local
+        #expect(app.voiceSetup?.actions == [.prepare])
+        app.settings.speech.engine = .onDevice
+        fixture.site.lock.withLock { fixture.site.held = Set(fixture.catalog.files.flatMap(\.chunks)) }
+        app.perform(.prepare)
+        await waitUntil(seconds: 5) { app.voiceSetup?.actions == [.pause] }
+        #expect(app.voiceSetup?.actions == [.pause], "the download the user began")
+    }
+}
+
 @Test func anEmptyDownloadIsShownAsANumber() { #expect(LocalSetup.bytes(0).hasPrefix("0")) }
