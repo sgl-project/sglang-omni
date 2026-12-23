@@ -402,7 +402,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
         /// Whether recognition and clean-up stay in memory together; nil: not chosen, so Voxt's recommendation.
         public var localMemory: LocalMemoryMode?
         /// The mode in use.
-        public var memoryMode: LocalMemoryMode { localMemory ?? LocalEngines.recommendedMemory }
+        public var memoryMode: LocalMemoryMode { localMemory ?? recommendedMemory }
+        /// The 1.7B with the 4B takes turns even where both fit: loaded together they brought a memory warning on a 12 GB
+        /// iPhone, and changing over takes 0.4 s.
+        public var recommendedMemory: LocalMemoryMode {
+            localCleanup && uses17B && localCleanupModel == .qwen3_4B ? .turns : LocalEngines.recommendedMemory
+        }
+        /// Both stay loaded because the user said so, not because Voxt recommends it.
+        public var keepsBothModels: Bool { engine == .local && localMemory == .together }
 
         /// The on-device model that cleans up this feature's text, nil when the chosen language model does (LocalSwitchCore).
         func localCleanupName(for feature: Feature) -> String? {

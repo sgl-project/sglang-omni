@@ -446,6 +446,7 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         )
         self.memoryPressureSource = source
         source.setEventHandler { [weak self] in
+            if LocalEngines.keepsBoth { return }
             Task { [weak self] in
                 await self?.unloadMemory()
             }

@@ -128,6 +128,7 @@ public final class AppModel: ObservableObject {
                 || (oldValue.speech.engine == .onDevice && oldValue.speech.effectiveLocalModel == .qwen3ASR17BANE)
             let isANE = settings.speech.engine == .localANE
                 || (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
+            LocalEngines.keepsBoth = settings.speech.keepsBothModels
             if wasANE && !settings.speech.uses17B {
                 aneModelManager.unloadWeightsNow()
             } else if !wasANE && isANE {
@@ -443,6 +444,7 @@ public final class AppModel: ObservableObject {
             _ = try? settingsStore.save(loaded)
         }
         settings = loaded
+        LocalEngines.keepsBoth = loaded.speech.keepsBothModels
         let snapshot = SettingsSnapshot(loaded)
         self.snapshot = snapshot
         // Dictation runs on the local models only while the settings choose them (engine .local).
@@ -588,7 +590,7 @@ public final class AppModel: ObservableObject {
         ) { [weak self] _ in
             DiagnosticsLog.shared.record(.app, "app.memory_warning")
             Task { @MainActor [weak self] in
-                self?.aneModelManager.unloadWeightsNow()
+                if !LocalEngines.keepsBoth { self?.aneModelManager.unloadWeightsNow() }
                 self?.memoryWarning()
             }
         }

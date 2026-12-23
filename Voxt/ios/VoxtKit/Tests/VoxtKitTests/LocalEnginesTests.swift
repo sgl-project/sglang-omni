@@ -358,6 +358,28 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
         LocalEngines.memoryWarning(busy: false)
         for _ in 0..<100 where relieved.value < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(relieved.value == 2)
+        // the user chose to keep both loaded: loading the second one brings a warning by itself
+        LocalEngines.keepsBoth = true
+        defer { LocalEngines.keepsBoth = false }
+        LocalEngines.memoryWarning(busy: false)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(relieved.value == 2)
+    }
+
+    /// The 1.7B with the 4B takes turns unless the user says otherwise, also where the 0.6B stays loaded with it.
+    @Test func theLargestPairIsRecommendedToTakeTurns() {
+        var s = AppSettings.Speech()
+        s.engine = .local
+        s.localCleanup = true
+        s.localCleanupModel = .qwen3_4B
+        #expect(s.memoryMode == .together && !s.keepsBothModels)
+        s.localRecognition = .qwen3_17B
+        #expect(s.memoryMode == .turns)
+        s.localMemory = .together
+        #expect(s.memoryMode == .together && s.keepsBothModels)
+        s.localMemory = nil
+        s.localCleanupModel = .qwen35_08B
+        #expect(s.memoryMode == .together)
     }
 
     /// M2: a memory warning held back during a take lets go of the models when the take ends without a local

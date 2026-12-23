@@ -71,7 +71,7 @@ struct LocalModelsSection: View {
                     Text(L("Qwen3-4B cleans up better. Qwen3.5-0.8B is faster and uses less memory."))
                     if model.settings.speech.localCleanup {
                         Text(LocalModelStatus.effect(model.settings.speech.memoryMode))
-                        Text(LocalModelStatus.recommendation())
+                        Text(LocalModelStatus.recommendation(model.settings.speech.recommendedMemory))
                     }
                     // the card above says what to do while it is shown
                     if model.cleanupOffer == nil, model.localSetup == nil, let advice = LocalModelStatus.advice(readiness) { Text(advice) }
@@ -126,9 +126,10 @@ enum LocalModelStatus {
                           : L("In turns: uses less memory, but cleanup starts later.")
     }
     /// What Voxt would choose and why; the choice stays the user's. `memory` 0: the system sets no limit.
-    static func recommendation(memory: Int = LocalEngines.launchMemory) -> String {
-        let name = name(LocalEngines.recommendedMemory)
-        return memory == 0 ? L("Recommended: %@.", name)
+    static func recommendation(_ mode: LocalMemoryMode = LocalEngines.recommendedMemory, memory: Int = LocalEngines.launchMemory) -> String {
+        let name = name(mode)
+        // turns although 5 GB are there (the 1.7B with the 4B): the amounts would argue against it
+        return memory == 0 || (mode == .turns && !LocalEngines.littleMemory) ? L("Recommended: %@.", name)
             : L("Recommended: %@. iOS gives Voxt %@ of memory here; both models together need about %@.", name,
                 LocalSetup.bytes(Int64(memory)), LocalSetup.bytes(Int64(LocalEngines.bothNeed)))
     }
