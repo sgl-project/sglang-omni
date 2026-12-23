@@ -1425,4 +1425,21 @@ extension LocalEnginesTests {
         }
         #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: Data(#"{"localMemory": "later"}"#.utf8)).localMemory == nil)
     }
+
+    /// Models compiled before the one-copy mode go once; an entry compiled in it stays.
+    @Test func aNewCompileModeDropsTheOldCompiledModels() throws {
+        let fm = FileManager.default, dir = scratchDirectory(), name = "coreai-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name)), cache = dir.appendingPathComponent("coreai-cache")
+        unsetenv(CoreAICompile.variable)
+        defer { unsetenv(CoreAICompile.variable); defaults.removePersistentDomain(forName: name); try? fm.removeItem(at: dir) }
+        for (kept, why) in [(false, "compiled before"), (true, "compiled in this mode")] {
+            try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+            CoreAICompile.useOneCopy(defaults: defaults, caches: [cache])
+            #expect(fm.fileExists(atPath: cache.path) == kept, "\(why)")
+        }
+        #expect(String(cString: getenv(CoreAICompile.variable)) == "2")
+        setenv(CoreAICompile.variable, "0", 1)  // a test launch in another mode
+        CoreAICompile.useOneCopy(defaults: defaults, caches: [cache])
+        #expect(!fm.fileExists(atPath: cache.path) && String(cString: getenv(CoreAICompile.variable)) == "0")
+    }
 }

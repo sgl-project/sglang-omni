@@ -20,6 +20,7 @@ struct VoxtApp: App {
     #endif
 
     init() {
+        CoreAICompile.useOneCopy()
         #if canImport(VoxtLocal)
         // Experimental (project.local.yml): the local models, downloaded in the app, copied into Documents/Models with
         // the Files app, or into Documents/Import; they install checked, file by file.
