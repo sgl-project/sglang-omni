@@ -61,11 +61,17 @@ class Desktop:
     async def screenshot(self, **kwargs) -> bytes:
         return jpeg()
 
+    async def page_ready(self, target) -> bool:
+        return False
+
     async def elements(self, target: Target | None = None) -> list:
         return []
 
     def hit(self, target: Target, action: dict) -> None:
         return None
+
+    def same_hits(self, target, before: tuple, after: tuple) -> bool:
+        return before == after
 
     async def action_hits(self, target: Target, action: dict) -> tuple:
         return (self.hit(target, action),)
@@ -113,7 +119,8 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         async def deltas(agent: Executor, client: object, image: str, text: str):
             test.calls.append((agent, client, test.route_returned))
             test.model_called.set()
-            yield test.reply if len(test.calls) == 1 else "done ok"
+            asked_again = text.endswith(executor.NO_ACTION_NOTE)
+            yield test.reply if len(test.calls) == 1 or asked_again else "done ok"
 
         return deltas
 

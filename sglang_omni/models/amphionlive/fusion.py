@@ -19,6 +19,7 @@ from sglang_omni.models.amphionlive.user_fusion import AudioProjector, UserChann
 
 CONTROL_SLOTS = 5
 YIELD_CONTROL_SLOT = 0
+BFLOAT16_AUTOCAST_DEVICE_TYPES = frozenset({"cuda", "xpu"})
 
 
 @dataclass(frozen=True, kw_only=True)

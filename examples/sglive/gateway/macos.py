@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -17,6 +17,7 @@ import Quartz as Q
 import ScreenCaptureKit as SC
 from gateway import accessibility as ax
 from gateway.bar import BarProcess
+from gateway.executor import RISKY
 from gateway.macos_input import (
     InputMonitor,
     click,
@@ -49,13 +50,17 @@ SLOW_KEYS = ("enter", "return", "tab", "escape", "esc")
 PASTE_GRACE_S = 0.5
 # Letters stay out: outside a text field an app takes them as shortcuts. A space would press the focused button.
 ARITHMETIC = re.compile(r"[0-9+\-*/.=()]+")
-PASTE_ONLY_PREFIXES = (
-    "com.google.Chrome",
+CHROMIUM_PREFIXES = (
+    "com.google.chrome",
     "com.microsoft.edgemac",
-    "com.brave.Browser",
-    "company.thebrowser.Browser",
-    "org.chromium.Chromium",
+    "com.brave.browser",
+    "company.thebrowser.browser",
+    "org.chromium.chromium",
 )
+# Chromium builds a page's accessibility tree about 2 s after it is asked.
+PAGE_WAIT_S = 3
+# Long enough for the gateway to read a stop that is already in its socket.
+READ_STOP_S = 0.001
 
 
 @dataclass(frozen=True)
@@ -186,10 +191,10 @@ def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -
         return bytes(output)
 
 
-def pastes_only(pid: int) -> bool:
+def is_chromium(pid: int) -> bool:
     app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
     bundle = (app.bundleIdentifier() if app else None) or ""
-    return bundle.startswith(PASTE_ONLY_PREFIXES)
+    return bundle.lower().startswith(CHROMIUM_PREFIXES)
 
 
 def front_app() -> AppKit.NSRunningApplication:
@@ -238,6 +243,8 @@ class DesktopPage:
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
         self.hidden_process_id = hidden_process_id
+        self.asked: set[int] = set()
+        self.building: set[int] = set()
         if not AX.AXIsProcessTrusted():
             raise RuntimeError("Allow Accessibility for the launching app and restart")
         if not Q.CGPreflightScreenCaptureAccess():
@@ -252,6 +259,11 @@ class DesktopPage:
         generation = self.monitor.generation
         app = front_app()
         pid = app.processIdentifier()
+        if pid not in self.asked:
+            self.asked.add(pid)
+            if is_chromium(pid):
+                ax.ask_for_page(pid)
+                self.building.add(pid)
         focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
         window_id, bounds = front_window(
             Q.CGWindowListCopyWindowInfo(
@@ -281,6 +293,18 @@ class DesktopPage:
         return Target(
             pid, window_id, bounds, display_id, displays[selected], generation
         )
+
+    async def page_ready(self, target: Target) -> bool:
+        """Waits once per browser for the page that foreground() asked for; until then it has no controls and no focus."""
+        if target.pid not in self.building:
+            return False
+        deadline = time.monotonic() + PAGE_WAIT_S
+        while not await asyncio.to_thread(ax.has_page, target.pid):
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.05)
+        self.building.discard(target.pid)
+        return True
 
     async def title(self) -> str:
         app = front_app()
@@ -360,7 +384,9 @@ class DesktopPage:
             return None
         if element is None:
             return None
-        return element, ax.label(element)
+        labels = ax.pressed_labels(element)
+        risky = (text for text in labels if RISKY.search(text))
+        return element, next(risky, labels[0] if labels else "")
 
     def check(self, target: Target) -> None:
         if (
@@ -381,8 +407,11 @@ class DesktopPage:
         ax.check_input(element)
         if element is None or not target.window:
             raise PlaywrightError("No focused text target")
-        if not pastes_only(target.pid) and ax.insert(element, text):
-            return
+        if not is_chromium(target.pid):
+            state = ax.text_state(element)
+            if ax.insert(element, text):
+                await ax.wait_for_insert(element, state)
+                return
         before = ax.selection(element)
         if before is None and ARITHMETIC.fullmatch(text):
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
@@ -409,7 +438,7 @@ class DesktopPage:
         action: dict,
         control: ax.Control,
         double: bool,
-        still_ours: Callable[[], None],
+        still_ours: Callable[[], Awaitable[None]],
     ) -> bool:
         """Press a listed control, reading its place once more when it moved since the screenshot."""
         try:
@@ -428,7 +457,7 @@ class DesktopPage:
             ]
             if not same:
                 raise
-        still_ours()
+        await still_ours()
         left, top, right, bottom = same[0]["rect"]
         width, height = target.size
         action.update(
@@ -494,6 +523,44 @@ class DesktopPage:
         finally:
             bar.unlock_pointer(pointer_id)
 
+    async def settled_hits(
+        self, target: Target, entries: tuple[dict, ...]
+    ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
+        """Chromium first guesses what is at a point of a page, often the button around a text or the whole page, and
+        answers with the text itself 5-35 ms later. The whole page says nothing about the target, so wait for more.
+        """
+        hits = tuple(self.hit(target, entry) for entry in entries)
+        if is_chromium(target.pid):
+            for _ in range(5):
+                if not any(hit and self.is_page(hit) for hit in hits):
+                    break
+                await asyncio.sleep(0.01)
+                hits = tuple(self.hit(target, entry) for entry in entries)
+        return hits
+
+    @staticmethod
+    def is_page(hit: tuple[AX.AXUIElementRef, str]) -> bool:
+        return ax.attribute(hit[0], "AXRole") in ax.PAGE_ROLES
+
+    def same_hits(self, target: Target, before: tuple, after: tuple) -> bool:
+        """In Chromium, a button and the text in it are the same target. A page and a control in it are not, and
+        neither is a risky control that the check before did not see.
+        """
+
+        def is_same(a, b) -> bool:
+            if a == b:
+                return True
+            if not (a and b) or self.is_page(a) or self.is_page(b):
+                return False
+            if RISKY.search(b[1]) and not RISKY.search(a[1]):
+                return False
+            return ax.contains(a[0], b[0]) or ax.contains(b[0], a[0])
+
+        return before == after or (
+            is_chromium(target.pid)
+            and all(is_same(a, b) for a, b in zip(before, after, strict=True))
+        )
+
     async def action_hits(
         self, target: Target, action: dict
     ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
@@ -503,7 +570,7 @@ class DesktopPage:
             else (action,)
         )
         async with self.pointer_guard(target, action):
-            return tuple(self.hit(target, entry) for entry in hit_actions)
+            return await self.settled_hits(target, hit_actions)
 
     async def act(
         self,
@@ -517,7 +584,7 @@ class DesktopPage:
     ) -> dict[str, str | tuple[float, float] | None] | None:
         kind = action["action"]
 
-        def still_ours() -> None:
+        async def still_ours() -> None:
             if (
                 kind in ("click", "double_click")
                 and target.generation != self.monitor.generation
@@ -533,18 +600,20 @@ class DesktopPage:
                     if kind == "drag"
                     else (action,)
                 )
-                if (
-                    tuple(self.hit(target, entry) for entry in hit_actions)
-                    != expected_hits
-                ):
+                hits = await self.settled_hits(target, hit_actions)
+                if not self.same_hits(target, expected_hits, hits):
                     raise PlaywrightError("Action target changed before dispatch")
-            if (stopped is not None and stopped.is_set()) or (
-                may_act is not None and not may_act.is_set()
+            # The checks above block the event loop. A stop that came in meanwhile is unread until the loop runs.
+            await asyncio.sleep(READ_STOP_S)
+            if (
+                target.generation != self.monitor.generation
+                or (stopped is not None and stopped.is_set())
+                or (may_act is not None and not may_act.is_set())
             ):
                 raise PlaywrightError("Action interrupted by user input")
 
         async with self.pointer_guard(target, action):
-            still_ours()
+            await still_ours()
             if kind == "open_app":
                 await open_app(action["name"])
                 await asyncio.sleep(SETTLE_S)
@@ -565,7 +634,7 @@ class DesktopPage:
                 ):
                     if target.generation != self.monitor.generation:
                         raise PlaywrightError("User took control before click")
-                    still_ours()
+                    await still_ours()
                     await click(
                         *target.point(action["x"], action["y"]), double, still_ours
                     )
@@ -579,10 +648,7 @@ class DesktopPage:
             elif kind == "drag":
                 start_x, start_y = target.point(action["x"], action["y"])
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
-                if target.generation != self.monitor.generation:
-                    raise PlaywrightError("User took control before drag")
-                else:
-                    drag(start_x, start_y, end_x, end_y)
+                drag(start_x, start_y, end_x, end_y)
                 await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":

@@ -24,6 +24,8 @@ All sizes share the [`AmphionLive/AmphionLive-1.0-Talker`](https://huggingface.c
 
 Follow the [CUDA installation guide](../get_started/installation.md) on Linux with NVIDIA CUDA GPUs. Run the commands below from the repository root.
 
+For Intel GPUs, follow the [AmphionLive XPU recipe](../other_platforms/installation_xpu.md#amphionlive-10-native-full-duplex-speech-to-speech-two-xpus): the 1.7B checkpoint runs on two 24 GB cards.
+
 Assemble and verify a serving bundle directly from the published Hugging Face repositories (`AmphionLive/AmphionLive-1.0-{9B,9B-FP8,4B,1.7B}`, `AmphionLive/AmphionLive-1.0-Talker`, and `nvidia/nemotron-3.5-asr-streaming-0.6b`). The script accepts either Hugging Face repo IDs (downloaded automatically via `huggingface_hub`) or local directories, bundles the default v5.1 frontend contract, merges `heads.safetensors` + `audio_proj.safetensors` into `duplex_heads.safetensors`, writes the standard dots.tts layout under `talker/`, and verifies the bundle:
 
 ```bash

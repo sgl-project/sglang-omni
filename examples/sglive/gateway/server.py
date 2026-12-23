@@ -101,6 +101,9 @@ STOP_SENTENCE = re.compile(
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下))",
     re.IGNORECASE,
 )
+# Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
+# "打开第一首歌。听一下。" ends in a real request.
+MISHEARD_STOP = re.compile(r"\W*(?:听(?:一下)?\W*)+")
 # An utterance carried into the next is kept to this much audio, so steady noise cannot grow it without end.
 MAX_CARRIED_BYTES = 12 * 16000 * 2
 YES_WORDS = re.compile(
@@ -159,7 +162,7 @@ def is_stop(text: str) -> bool:
     sentences = [
         part.strip() for part in re.split(r"(?<=[.!?。！？])\s*", text) if part.strip()
     ]
-    return any(
+    return bool(MISHEARD_STOP.fullmatch(text)) or any(
         STOP_WORDS.search(sentence)
         or STOP_SENTENCE.fullmatch(sentence.rstrip(".!?。！？ "))
         for sentence in [text, *sentences[-1:]]
@@ -1124,6 +1127,9 @@ class Gateway:
             "action": action.copy(),
         }
         await self.on_executor_event({"type": "action_started", **action_details})
+        if MACOS and focus is None and await page.page_ready(target):
+            # The browser had no focus to read when the user began to speak. Input since then changes the target.
+            focus = page.focus(target)
         if not await self.executor.allowed(action, target, focus):
             return
         started = time.perf_counter()
