@@ -55,15 +55,24 @@ class Zonos3Attention(nn.Module):
         )
 
     def prepare_for_inference(self) -> None:
-        """Pack the query, key-value and gate projections into one matrix and cache abs(temp) in model dtype."""
+        """Pack the query, key-value and gate projections into one matrix, which their weights then view, and cache abs(temp) in model dtype."""
         # note (XXXXRT666): ZONOS3-Mini's full-attention q/kv/gate projections (512, 256, 16) pack into one 784-row aligned GEMM, cutting two launches and ~14 us per step on H200; caching abs(temp) removes two AbsFunctor launches per step.
         packed_rows = (
             self.query_dimension + 2 * self.key_value_dimension + self.query_head_count
         )
         if self.wq.weight.is_cuda and packed_rows % 8 == 0:
+            projections = (self.wq, self.wkv, self.gater)
             self.packed_qkv_gate_weight = torch.cat(
-                [self.wq.weight, self.wkv.weight, self.gater.weight], dim=0
-            ).contiguous()
+                [projection.weight.data for projection in projections]
+            )
+            for projection, weight in zip(
+                projections,
+                self.packed_qkv_gate_weight.split(
+                    [projection.out_features for projection in projections]
+                ),
+                strict=True,
+            ):
+                projection.weight.data = weight
         else:
             self.packed_qkv_gate_weight = None
         self.cached_abs_temp = self.temp.abs().to(self.wq.weight.dtype).contiguous()

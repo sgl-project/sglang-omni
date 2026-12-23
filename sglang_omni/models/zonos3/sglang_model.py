@@ -392,7 +392,9 @@ class Zonos3LatentMoE(nn.Module):
             else SMALL_BATCH_EXPERT_KERNEL_CONFIG
         )
         # Tiles by token count, each for counts up to its bound (None: any).
-        self.expert_kernel_configs: tuple[tuple[int | None, dict | None], ...] = (
+        self.expert_kernel_configs: tuple[
+            tuple[int | None, dict[str, int] | None], ...
+        ] = (
             H200_EXPERT_KERNEL_CONFIGS
             if self.small_batch_config is SMALL_BATCH_EXPERT_KERNEL_CONFIG
             and current_platform.is_cuda()
@@ -1083,7 +1085,7 @@ class Zonos3SGLangModel(nn.Module):
         self.prepare_for_inference()
 
     def prepare_for_inference(self) -> None:
-        """Build inference-only packed/aligned weight views after weights finish loading."""
+        """Build the packed and aligned weights once loading finishes; the original parameters become views of them."""
         for layer in self.model.layers:
             if isinstance(layer.attention, Zonos3Attention):
                 layer.attention.prepare_for_inference()
@@ -1094,8 +1096,11 @@ class Zonos3SGLangModel(nn.Module):
         if self.multi_output.weight.is_cuda and remainder != 0:
             pad_rows = MULTI_OUTPUT_ALIGNMENT - remainder
             self.padded_multi_output_weight = F.pad(
-                self.multi_output.weight, (0, 0, 0, pad_rows)
-            ).contiguous()
+                self.multi_output.weight.data, (0, 0, 0, pad_rows)
+            )
+            self.multi_output.weight.data = self.padded_multi_output_weight[
+                : self.multi_output.out_features
+            ]
         else:
             self.padded_multi_output_weight = None
 
