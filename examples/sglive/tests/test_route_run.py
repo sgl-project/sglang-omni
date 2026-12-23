@@ -178,6 +178,8 @@ def test_windows_shortcut_scoring_normalizes_modifier_order_and_duplicates(
 @pytest.mark.parametrize(
     ("malformed_reply", "expected_error"),
     [
+        pytest.param(b"null", "Expected a routing choice", id="null"),
+        pytest.param(b"<html>Bad gateway</html>", "Expecting value", id="html"),
         ({}, "Expected a routing choice"),
         ({"choices": []}, "Expected a routing choice"),
         ({"choices": [None]}, "Expected a routing choice"),
@@ -188,10 +190,14 @@ def test_windows_shortcut_scoring_normalizes_modifier_order_and_duplicates(
     ],
 )
 def test_malformed_reply_fails_one_case_and_keeps_summary(
-    malformed_reply: dict, expected_error: str
+    malformed_reply: dict | bytes, expected_error: str
 ) -> None:
-    """Malformed choice or message payloads fail that case without aborting the run."""
-    assert route_run.is_fallback_look(malformed_reply) is False
+    """An invalid HTTP 200 body fails one case without losing earlier or later results."""
+    if isinstance(malformed_reply, bytes):
+        malformed_response = httpx.Response(200, content=malformed_reply)
+    else:
+        assert route_run.is_fallback_look(malformed_reply) is False
+        malformed_response = httpx.Response(200, json=malformed_reply)
     case = route_run.RouteCase(
         (),
         "Tabs: [1] Mail (active)  [2] Docs",
@@ -215,23 +221,28 @@ def test_malformed_reply_fails_one_case_and_keeps_summary(
             }
         ]
     }
-    replies = iter([malformed_reply, valid_reply])
+    responses = iter(
+        [
+            httpx.Response(200, json=valid_reply),
+            malformed_response,
+            httpx.Response(200, json=valid_reply),
+        ]
+    )
 
     async def run() -> tuple[int, int, list[str]]:
-        transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, json=next(replies))
-        )
+        transport = httpx.MockTransport(lambda request: next(responses))
         async with httpx.AsyncClient(transport=transport) as client:
             passed, count, _, _, lines = await route_run.run_set(
-                "browser", [case, case], http=client
+                "browser", [case, case, case], http=client
             )
             return passed, count, lines
 
     passed, count, lines = asyncio.run(run())
-    assert (passed, count) == (1, 2)
-    assert "[FAIL]" in lines[1] and expected_error in lines[1]
-    assert "[PASS]" in lines[2]
-    assert "Summary [browser]: 1/2 passed" in lines[-1]
+    assert (passed, count) == (2, 3)
+    assert "[PASS]" in lines[1]
+    assert "[FAIL]" in lines[2] and expected_error in lines[2]
+    assert "[PASS]" in lines[3]
+    assert "Summary [browser]: 2/3 passed" in lines[-1]
     assert "fallbacks 0" in lines[-1]
 
 
