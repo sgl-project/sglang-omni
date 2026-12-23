@@ -531,7 +531,7 @@ export async function launch(visible = false, selected, profile) {
                             ['button', 'submit', 'checkbox', 'radio'].includes(node.type)) &&
                         node.tagName !== 'A'
                     ) {
-                        if (review && globalThis.voxtControls.compose(node) !== review) return false;
+                        if ((globalThis.voxtControls.compose(node) ?? null) !== review) return false;
                         node.click();
                         return 'Clicked. Verify the result before reporting success.';
                     }
@@ -557,7 +557,12 @@ export async function launch(visible = false, selected, profile) {
                 if (location.href !== expected || document.querySelector(globalThis.voxtControls.sensitive))
                     throw Error();
                 const { nodes, compose } = globalThis.voxtControls;
-                return compose(nodes[Number(id) - 1]);
+                const node = nodes[Number(id) - 1];
+                const draft = compose(node);
+                // A localized or incomplete composer may not expose all the fields.
+                if (!draft && node.closest('[role=dialog],form')?.querySelector('textarea,[contenteditable=true],input[type=email]'))
+                    throw Error('Cannot verify this draft');
+                return draft;
             },
             new URL(args.url).href,
             control.id,
@@ -680,14 +685,11 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             await approve('voxt-browser-missing');
                         }
                     }
-                    const sending = args.action === 'click' &&
-                        /^(?:send(?: mail| email| message)?|发送(?:邮件)?|寄出)(?:\s*[(（].*)?$/i.test(
-                            args.label.trim(),
-                        );
-                    if (sending && sendAttempted) throw Error(uncertainSend);
                     if (!browser && args.action !== 'open') throw Error('Open the task browser first');
                     let review;
-                    if (sending) {
+                    const mailbox = ['mail.google.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com'].includes(url.hostname);
+                    const send = /^(?:send(?: mail| email| message| now| and archive)?|schedule send|发送(?:邮件)?|寄出|傳送|送信|enviar)(?:\s*[(（].*)?$/i.test(args.label?.trim());
+                    if (args.action === 'click' && (mailbox || send)) {
                         const timer = setTimeout(close, 25000);
                         signal.addEventListener('abort', close, { once: true });
                         try {
@@ -696,7 +698,8 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             clearTimeout(timer);
                             signal.removeEventListener('abort', close);
                         }
-                        if (!review || Buffer.byteLength(review) > 65000)
+                        if ((review || send) && sendAttempted) throw Error(uncertainSend);
+                        if ((!review && send) || (review && Buffer.byteLength(review) > 65000))
                             throw Error(
                                 'Could not verify the sender, recipients and message. Do not send. Return a draft for manual review.',
                             );
@@ -720,6 +723,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         if (review) sendAttempted = true;
                         const result = await browser.run(args, signal, review);
                         signal.throwIfAborted();
+                        if (!review && result === false) throw Error('Page changed. Read again.');
                         if (review) {
                             // Only a definite pre-click mismatch permits a fresh review.
                             if (result === false) {

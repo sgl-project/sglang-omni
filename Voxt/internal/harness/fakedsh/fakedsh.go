@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package fakedsh stands in for the dsh runtime in tests: it speaks the
 // SDK protocol and the plugin's socket, and does what the
 // first word of a request names (Run). A test program runs it in TestMain

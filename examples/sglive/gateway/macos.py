@@ -1,10 +1,13 @@
-"""The foreground macOS display and its controls, behind DESKTOP=1."""
+"""The foreground macOS display and its controls, behind --desktop."""
 
 from __future__ import annotations
 
 import asyncio
+import re
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import Future
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 import AppKit
@@ -13,7 +16,17 @@ import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
 from gateway import accessibility as ax
-from gateway.macos_input import InputMonitor, click, drag, keypress, scroll
+from gateway.bar import BarProcess
+from gateway.executor import RISKY
+from gateway.macos_input import (
+    InputMonitor,
+    click,
+    drag,
+    keypress,
+    scroll,
+    type_characters,
+    window_frames,
+)
 from playwright.async_api import Error as PlaywrightError
 
 APP_IDS = {
@@ -26,6 +39,28 @@ APP_IDS = {
     "chrome": "com.google.Chrome",
 }
 IMAGE_WIDTH = 1280
+# The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
+SETTLE_S = 0.4
+KEY_SETTLE_S = 0.12
+# Keys that can open or close something; any other single key (a game's number or arrow) settles fast.
+SLOW_KEYS = ("enter", "return", "tab", "escape", "esc")
+# Note (Jiaxin Deng): Chromium shows text set through accessibility in its address bar but does not take it as
+# input, so Return opens nothing; a paste goes through its own editing path.
+# How long a cancelled paste keeps its text on the clipboard for a Command+V still in flight.
+PASTE_GRACE_S = 0.5
+# Letters stay out: outside a text field an app takes them as shortcuts. A space would press the focused button.
+ARITHMETIC = re.compile(r"[0-9+\-*/.=()]+")
+CHROMIUM_PREFIXES = (
+    "com.google.chrome",
+    "com.microsoft.edgemac",
+    "com.brave.browser",
+    "company.thebrowser.browser",
+    "org.chromium.chromium",
+)
+# Chromium builds a page's accessibility tree about 2 s after it is asked.
+PAGE_WAIT_S = 3
+# Long enough for the gateway to read a stop that is already in its socket.
+READ_STOP_S = 0.001
 
 
 @dataclass(frozen=True)
@@ -54,6 +89,21 @@ class Target:
         width, height = self.size
         return min(right - 1, left + x * width / 1000), min(
             bottom - 1, top + y * height / 1000
+        )
+
+    def contains(self, point: tuple[float, float]) -> bool:
+        left, top, right, bottom = self.display
+        x, y = point
+        return left <= x < right and top <= y < bottom
+
+    def image_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        """Map a global desktop point to the corresponding screenshot pixel."""
+        left, top, _, _ = self.display
+        width, height = self.size
+        image_width, image_height = self.image_size
+        return (
+            (point[0] - left) / width * image_width,
+            (point[1] - top) / height * image_height,
         )
 
 
@@ -89,7 +139,22 @@ def front_window(
     )
 
 
-def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -> bytes:
+def screenshot(
+    target: Target, quality: int, *, hidden_process_id: int | None, timeout: float = 0
+) -> bytes:
+    deadline_seconds = time.monotonic() + timeout / 1000 if timeout > 0 else None
+
+    def wait(result: Future) -> tuple:
+        remaining_seconds = (
+            2
+            if deadline_seconds is None
+            else max(0, deadline_seconds - time.monotonic())
+        )
+        try:
+            return result.result(timeout=remaining_seconds)
+        except TimeoutError as exc:
+            raise PlaywrightError("Screen capture timed out") from exc
+
     with objc.autorelease_pool():
         content_result = Future()
         SC.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
@@ -97,7 +162,7 @@ def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -
             True,
             lambda content, error: content_result.set_result((content, error)),
         )
-        content, error = content_result.result(timeout=2)
+        content, error = wait(content_result)
         if error:
             raise PlaywrightError(str(error))
         display = next(
@@ -126,7 +191,7 @@ def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -
             config,
             lambda image, error: image_result.set_result((image, error)),
         )
-        image, error = image_result.result(timeout=2)
+        image, error = wait(image_result)
         if error or image is None:
             raise PlaywrightError(f"Screen capture failed: {error}")
         output = AppKit.NSMutableData.data()
@@ -139,6 +204,12 @@ def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -
         if not Q.CGImageDestinationFinalize(encoder):
             raise PlaywrightError("JPEG encoding failed")
         return bytes(output)
+
+
+def is_chromium(pid: int) -> bool:
+    app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    bundle = (app.bundleIdentifier() if app else None) or ""
+    return bundle.lower().startswith(CHROMIUM_PREFIXES)
 
 
 def front_app() -> AppKit.NSRunningApplication:
@@ -154,8 +225,11 @@ async def open_app(name: str) -> None:
     workspace = AppKit.NSWorkspace.sharedWorkspace()
     bundle = APP_IDS.get(name.casefold())
     url = workspace.URLForApplicationWithBundleIdentifier_(bundle) if bundle else None
-    if not url and name and "/" not in name:
-        path = workspace.fullPathForApplication_(name)
+    # Note (Jiaxin Deng): game bundles such as SlayTheSpire2.app drop the spaces of the name the user says.
+    for candidate in dict.fromkeys((name, name.replace(" ", ""))):
+        if url or not candidate or "/" in candidate:
+            break
+        path = workspace.fullPathForApplication_(candidate)
         if path:
             url = AppKit.NSURL.fileURLWithPath_(path)
     if not url or url.pathExtension() != "app":
@@ -179,10 +253,13 @@ async def open_app(name: str) -> None:
 
 class DesktopPage:
     url = "desktop://macos"
+    pointer_bar: BarProcess | None = None
 
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
         self.hidden_process_id = hidden_process_id
+        self.asked: set[int] = set()
+        self.building: set[int] = set()
         if not AX.AXIsProcessTrusted():
             raise RuntimeError("Allow Accessibility for the launching app and restart")
         if not Q.CGPreflightScreenCaptureAccess():
@@ -197,6 +274,11 @@ class DesktopPage:
         generation = self.monitor.generation
         app = front_app()
         pid = app.processIdentifier()
+        if pid not in self.asked:
+            self.asked.add(pid)
+            if is_chromium(pid):
+                ax.ask_for_page(pid)
+                self.building.add(pid)
         focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
         window_id, bounds = front_window(
             Q.CGWindowListCopyWindowInfo(
@@ -216,7 +298,28 @@ class DesktopPage:
             x, y = rect.origin
             displays[display_id] = x, y, x + rect.size.width, y + rect.size.height
         selected = display_for_window(bounds, displays)
-        return Target(pid, window_id, bounds, selected, displays[selected], generation)
+        left, top, right, bottom = displays[selected]
+        x1, y1, x2, y2 = bounds
+        display_id = selected
+        if window_id and not (x1 < right and left < x2 and y1 < bottom and top < y2):
+            # Note (Shuo Huang): a new window on the second display slides in for ~400 ms, and a window keeps its bounds
+            # after its display is unplugged; display 0 marks it so nothing captures or clicks the first display instead.
+            display_id = 0
+        return Target(
+            pid, window_id, bounds, display_id, displays[selected], generation
+        )
+
+    async def page_ready(self, target: Target) -> bool:
+        """Waits once per browser for the page that foreground() asked for; until then it has no controls and no focus."""
+        if target.pid not in self.building:
+            return False
+        deadline = time.monotonic() + PAGE_WAIT_S
+        while not await asyncio.to_thread(ax.has_page, target.pid):
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.05)
+        self.building.discard(target.pid)
+        return True
 
     async def title(self) -> str:
         app = front_app()
@@ -239,16 +342,53 @@ class DesktopPage:
             target or self.foreground(),
             quality,
             hidden_process_id=self.hidden_process_id,
+            timeout=timeout,
         )
 
     async def elements(self, target: Target) -> list[ax.Control]:
         return await asyncio.to_thread(ax.controls, target.pid, target.display)
 
+    def in_place(self, target: Target, control: ax.Control, action: dict) -> bool:
+        return ax.in_place(control, *target.point(action["x"], action["y"]))
+
     def focus(self, target: Target) -> AX.AXUIElementRef | None:
         return ax.focus(target.pid)
 
+    @staticmethod
+    def pointer_location() -> tuple[float, float] | None:
+        event = Q.CGEventCreate(None)
+        if event is None:
+            return None
+        x, y = Q.CGEventGetLocation(event)
+        return float(x), float(y)
+
+    def pointer_position(self, target: Target) -> tuple[float, float] | None:
+        """Return the actual pointer location only when the captured display contains it."""
+        point = self.pointer_location()
+        return point if point is not None and target.contains(point) else None
+
+    def initial_pointer(self) -> dict[str, tuple[float, float]]:
+        """Seed the agent's independent cursor once, without capturing a screenshot."""
+        point = self.pointer_location()
+        if point is None:
+            return {}
+        location = {"desktop_point": point}
+        try:
+            target = self.foreground()
+        except (PlaywrightError, RuntimeError, OSError):
+            return location
+        if target.contains(point):
+            location["px"] = target.image_point(point)
+        return location
+
     def hit(self, target: Target, action: dict) -> tuple[AX.AXUIElementRef, str] | None:
         if action["action"] in ("click", "double_click", "drag"):
+            # Note (Jiaxin Deng): a point off the grid fails in act, where the model sees the error and corrects it.
+            ends = (
+                action[name] for name in ("x", "y", "to_x", "to_y") if name in action
+            )
+            if not all(0 <= end <= 1000 for end in ends):
+                return None
             element = ax.hit(*target.point(action["x"], action["y"]))
         elif action["action"] == "enter" or action.get("key", "").lower() in (
             "enter",
@@ -260,7 +400,9 @@ class DesktopPage:
             return None
         if element is None:
             return None
-        return element, ax.label(element)
+        labels = ax.pressed_labels(element)
+        risky = (text for text in labels if RISKY.search(text))
+        return element, next(risky, labels[0] if labels else "")
 
     def check(self, target: Target) -> None:
         if (
@@ -269,6 +411,8 @@ class DesktopPage:
             or not Q.CGPreflightScreenCaptureAccess()
         ):
             raise PlaywrightError("Lost desktop control permission or input monitoring")
+        if not target.display_id:
+            raise PlaywrightError("The front window is on no display; action cancelled")
         if self.foreground() != target:
             raise PlaywrightError(
                 "Foreground window or display changed; action cancelled"
@@ -279,44 +423,255 @@ class DesktopPage:
         ax.check_input(element)
         if element is None or not target.window:
             raise PlaywrightError("No focused text target")
-        if ax.insert(element, text):
-            return
+        if not is_chromium(target.pid):
+            state = ax.text_state(element)
+            if ax.insert(element, text):
+                await ax.wait_for_insert(element, state)
+                return
         before = ax.selection(element)
+        if before is None and ARITHMETIC.fullmatch(text):
+            # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
+            self.check(target)
+            type_characters(text)
+            return
         with ax.Paste(text):
             self.check(target)
             ax.check_input(element)
             if ax.focus(target.pid) != element:
                 raise PlaywrightError("Text focus changed before paste")
             keypress("Command+v")
-            await ax.wait_for_paste(element, before)
+            try:
+                await ax.wait_for_paste(element, before)
+            except asyncio.CancelledError:
+                # Note (Jiaxin Deng): the posted Command+V can still be queued in a busy app; restoring the clipboard at
+                # once would have it paste the user's own clipboard into the page.
+                await asyncio.sleep(PASTE_GRACE_S)
+                raise
+
+    async def press_listed(
+        self,
+        target: Target,
+        action: dict,
+        control: ax.Control,
+        double: bool,
+        still_ours: Callable[[], Awaitable[None]],
+    ) -> bool:
+        """Press a listed control, reading its place once more when it moved since the screenshot."""
+        try:
+            return ax.press_control(
+                control, *target.point(action["x"], action["y"]), double
+            )
+        except ax.ControlMoved:
+            found = await asyncio.to_thread(ax.controls, target.pid, target.display)
+            # Note (Jiaxin Deng): only the same element counts. Another one of that role and name can be the Delete of the
+            # next row, or a button of a page the model has not seen.
+            same = [
+                item
+                for item in found
+                if (item["element"], item["role"], item["name"])
+                == (control["element"], control["role"], control["name"])
+            ]
+            if not same:
+                raise
+        await still_ours()
+        left, top, right, bottom = same[0]["rect"]
+        width, height = target.size
+        action.update(
+            x=round((left + right) / 2 / width * 1000),
+            y=round((top + bottom) / 2 / height * 1000),
+        )
+        return ax.press_control(
+            same[0], *target.point(action["x"], action["y"]), double
+        )
+
+    def panel_overlaps(
+        self, target: Target, action: dict, *, on_screen_only: bool = False
+    ) -> bool:
+        bar = self.pointer_bar
+        if bar is None:
+            return False
+        if action["action"] == "scroll":
+            point = Q.CGEventGetLocation(Q.CGEventCreate(None))
+            start = end = (point.x, point.y)
+        else:
+            start = target.point(action["x"], action["y"])
+            end = (
+                target.point(action["to_x"], action["to_y"])
+                if action["action"] == "drag"
+                else start
+            )
+        # A drag may cross the panel even when both endpoints are outside.
+        return any(
+            min(start[0], end[0]) < right
+            and max(start[0], end[0]) >= left
+            and min(start[1], end[1]) < bottom
+            and max(start[1], end[1]) >= top
+            for left, top, right, bottom in window_frames(
+                bar.process.pid, on_screen_only=on_screen_only
+            )
+        )
+
+    @asynccontextmanager
+    async def pointer_guard(self, target: Target, action: dict) -> AsyncIterator[None]:
+        bar = self.pointer_bar
+        if (
+            bar is None
+            or action["action"] not in ("click", "double_click", "drag", "scroll")
+            or not self.panel_overlaps(target, action)
+        ):
+            yield
+            return
+        self.check(target)
+        focus_before_lock = self.focus(target)
+        try:
+            pointer_id = await bar.lock_pointer()
+        except TimeoutError as exc:
+            raise PlaywrightError(
+                "Desktop panel did not release pointer control"
+            ) from exc
+        try:
+            self.check(target)
+            if self.focus(target) != focus_before_lock:
+                raise PlaywrightError("Focused control or action target changed")
+            if self.panel_overlaps(target, action, on_screen_only=True):
+                raise PlaywrightError("Desktop panel is still visible")
+            yield
+        finally:
+            bar.unlock_pointer(pointer_id)
+
+    async def settled_hits(
+        self, target: Target, entries: tuple[dict, ...]
+    ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
+        """Chromium first guesses what is at a point of a page, often the button around a text or the whole page, and
+        answers with the text itself 5-35 ms later. The whole page says nothing about the target, so wait for more.
+        """
+        hits = tuple(self.hit(target, entry) for entry in entries)
+        if is_chromium(target.pid):
+            for _ in range(5):
+                if not any(hit and self.is_page(hit) for hit in hits):
+                    break
+                await asyncio.sleep(0.01)
+                hits = tuple(self.hit(target, entry) for entry in entries)
+        return hits
+
+    @staticmethod
+    def is_page(hit: tuple[AX.AXUIElementRef, str]) -> bool:
+        return ax.attribute(hit[0], "AXRole") in ax.PAGE_ROLES
+
+    def same_hits(self, target: Target, before: tuple, after: tuple) -> bool:
+        """In Chromium, a button and the text in it are the same target. A page and a control in it are not, and
+        neither is a risky control that the check before did not see.
+        """
+
+        def is_same(a, b) -> bool:
+            if a == b:
+                return True
+            if not (a and b) or self.is_page(a) or self.is_page(b):
+                return False
+            if RISKY.search(b[1]) and not RISKY.search(a[1]):
+                return False
+            return ax.contains(a[0], b[0]) or ax.contains(b[0], a[0])
+
+        return before == after or (
+            is_chromium(target.pid)
+            and all(is_same(a, b) for a, b in zip(before, after, strict=True))
+        )
+
+    async def action_hits(
+        self, target: Target, action: dict
+    ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
+        hit_actions = (
+            (action, {"action": "click", "x": action["to_x"], "y": action["to_y"]})
+            if action["action"] == "drag"
+            else (action,)
+        )
+        async with self.pointer_guard(target, action):
+            return await self.settled_hits(target, hit_actions)
 
     async def act(
-        self, target: Target, action: dict, control: ax.Control | None = None
-    ) -> None:
-        self.check(target)
+        self,
+        target: Target,
+        action: dict,
+        control: ax.Control | None = None,
+        *,
+        may_act: asyncio.Event | None = None,
+        stopped: asyncio.Event | None = None,
+        expected_hits: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
+    ) -> dict[str, str | tuple[float, float] | None] | None:
         kind = action["action"]
-        if kind == "open_app":
-            await open_app(action["name"])
-        elif kind in ("type", "type_text"):
-            await self.type_text(target, action["text"])
-        elif kind in ("key", "press_key", "enter"):
-            ax.check_input(ax.focus(target.pid))
-            keypress("Enter" if kind == "enter" else action["key"])
-        elif kind in ("click", "double_click"):
-            x, y = target.point(action["x"], action["y"])
-            double = kind == "double_click"
-            if control is None or not ax.press_control(control, x, y, double):
-                if target.generation != self.monitor.generation:
-                    raise PlaywrightError("User took control before click")
-                click(x, y, double)
-        elif kind == "drag":
-            start_x, start_y = target.point(action["x"], action["y"])
-            end_x, end_y = target.point(action["to_x"], action["to_y"])
+
+        async def still_ours() -> None:
             if target.generation != self.monitor.generation:
-                raise PlaywrightError("User took control before drag")
+                raise PlaywrightError(
+                    "User took control before click"
+                    if kind in ("click", "double_click")
+                    else "Action interrupted by user input"
+                )
+            self.check(target)
+            if expected_hits is not None:
+                hit_actions = (
+                    (
+                        action,
+                        {"action": "click", "x": action["to_x"], "y": action["to_y"]},
+                    )
+                    if kind == "drag"
+                    else (action,)
+                )
+                hits = await self.settled_hits(target, hit_actions)
+                if not self.same_hits(target, expected_hits, hits):
+                    raise PlaywrightError("Action target changed before dispatch")
+            # The checks above block the event loop. A stop that came in meanwhile is unread until the loop runs.
+            await asyncio.sleep(READ_STOP_S)
+            if (
+                target.generation != self.monitor.generation
+                or (stopped is not None and stopped.is_set())
+                or (may_act is not None and not may_act.is_set())
+            ):
+                raise PlaywrightError("Action interrupted by user input")
+
+        async with self.pointer_guard(target, action):
+            await still_ours()
+            if kind == "open_app":
+                await open_app(action["name"])
+                await asyncio.sleep(SETTLE_S)
+            elif kind in ("type", "type_text"):
+                await self.type_text(target, action["text"])
+                await asyncio.sleep(KEY_SETTLE_S)
+            elif kind in ("key", "press_key", "enter"):
+                ax.check_input(ax.focus(target.pid))
+                key = "Enter" if kind == "enter" else action["key"]
+                keypress(key)
+                name = key.strip().lower()
+                fast = "+" not in name and name not in SLOW_KEYS
+                await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
+            elif kind in ("click", "double_click"):
+                double = kind == "double_click"
+                if control is None or not await self.press_listed(
+                    target, action, control, double, still_ours
+                ):
+                    if target.generation != self.monitor.generation:
+                        raise PlaywrightError("User took control before click")
+                    await still_ours()
+                    await click(
+                        *target.point(action["x"], action["y"]), double, still_ours
+                    )
+                    execution_method = "pointer"
+                else:
+                    execution_method = "accessibility"
+                return {
+                    "execution_method": execution_method,
+                    "desktop_point": target.point(action["x"], action["y"]),
+                }
+            elif kind == "drag":
+                start_x, start_y = target.point(action["x"], action["y"])
+                end_x, end_y = target.point(action["to_x"], action["to_y"])
+                await drag(start_x, start_y, end_x, end_y, still_ours)
+                await asyncio.sleep(SETTLE_S)
+                return {"execution_method": "pointer"}
+            elif kind == "scroll":
+                point = self.pointer_position(target)
+                scroll(action["dy"])
+                await asyncio.sleep(SETTLE_S)
+                return {"execution_method": "pointer", "desktop_point": point}
             else:
-                drag(start_x, start_y, end_x, end_y)
-        elif kind == "scroll":
-            scroll(action["dy"])
-        else:
-            raise PlaywrightError(f"Unsupported macOS action {kind!r}")
+                raise PlaywrightError(f"Unsupported macOS action {kind!r}")

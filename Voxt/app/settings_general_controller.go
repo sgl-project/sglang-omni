@@ -9,16 +9,18 @@ import (
 )
 
 type generalSettingsCacheKey struct {
-	revision uint64
-	locale   string
+	revision  uint64
+	locale    string
+	tasksBusy bool
 }
 
 func (a *app) generalSettingsModel() settingsGeneralViewState {
-	key := generalSettingsCacheKey{revision: a.settingsRevision, locale: i18n.Locale()}
+	key := generalSettingsCacheKey{revision: a.settingsRevision, locale: i18n.Locale(), tasksBusy: a.prefs.Features.TasksOn && a.tasksBusy()}
 	if a.generalCache.valid && a.generalCache.key == key {
 		return a.generalCache.state
 	}
 	state := buildSettingsGeneralViewState(i18n.CurrentTranslator(), a.prefs)
+	state.TasksBusy = key.tasksBusy
 	a.generalCache.key, a.generalCache.state, a.generalCache.valid = key, state, true
 	return state
 }
@@ -81,6 +83,10 @@ func (a *app) setOpenAtLogin(on bool) {
 }
 
 func (a *app) setFeatureShown(featureID string, shown bool) {
+	if featureID == "tasks" {
+		a.setTasksOn(shown)
+		return
+	}
 	a.updateSettings(func(current *settings.Settings) {
 		current.Features.Hidden = slices.DeleteFunc(current.Features.Hidden, func(hidden string) bool { return hidden == featureID })
 		if !shown {

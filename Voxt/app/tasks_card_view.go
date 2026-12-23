@@ -120,10 +120,20 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 // between the words around it.
 func taskAnswerBlock(c *ui.Context, actions tasksActions, answer *taskAnswerViewState, color ui.Color, tools func()) {
 	if answer.Lead != "" {
-		ui.Text(c, answer.Lead).TextColor(color).Selectable()
+		taskReplyText(c, answer.Lead, actions).TextColor(color)
 	}
 	if answer.dev != nil {
 		developerBlock(c, answer.dev, actions, tools)
+	} else if answer.inline != nil {
+		ui.Row(c.Key("inline-reply")).AlignItems(ui.Start).Gap(6).Children(func() {
+			taskInlineView(c, answer.inline.parts, color, actions)
+			if answer.Result != nil && len(answer.Result.Previews) == 1 {
+				taskCopyLink(c, answer.Result.Previews[0].URL, actions)
+			}
+			if tools != nil {
+				tools()
+			}
+		})
 	} else if answer.Result != nil {
 		ui.Row(c.Key("result-row")).AlignItems(ui.Start).Gap(6).Children(func() {
 			taskResultView(c, answer.Result, color, actions)
@@ -137,7 +147,13 @@ func taskAnswerBlock(c *ui.Context, actions tasksActions, answer *taskAnswerView
 			reply.Padding(10, 12).Radius(8).Background(tok(c.Theme()).Text3.Alpha(0.12))
 		}
 		reply.Children(func() {
-			give := ui.Text(c.Key("give"), answer.Give).Grow(1).MinWidth(0).Selectable()
+			var give ui.Element
+			if answer.Code {
+				give = ui.Text(c.Key("give"), answer.Give).Selectable()
+			} else {
+				give = taskReplyText(c.Key("give"), answer.Give, actions)
+			}
+			give.Grow(1).MinWidth(0)
 			if tools != nil {
 				give.FontSize(15).TextColor(color)
 			}
@@ -150,7 +166,7 @@ func taskAnswerBlock(c *ui.Context, actions tasksActions, answer *taskAnswerView
 		})
 	}
 	if answer.Rest != "" {
-		ui.Text(c, answer.Rest).TextColor(color).Selectable()
+		taskReplyText(c, answer.Rest, actions).TextColor(color)
 	}
 }
 
@@ -161,9 +177,6 @@ func taskEarlier(c *ui.Context, turn *taskTurnViewState, actions tasksActions) {
 	ui.Column(c).Gap(6).Opacity(0.75).Children(func() {
 		for _, said := range turn.Words {
 			panelRequest(c, said, k)
-		}
-		if turn.Note != "" {
-			ui.Text(c, turn.Note).FontSize(12.5).TextColor(k.Text2).Selectable()
 		}
 		taskAnswerBlock(c, actions, &turn.taskAnswerViewState, k.Text2, nil)
 	})
@@ -440,7 +453,7 @@ func taskPermissionBlock(c *ui.Context, task string, ask *taskAskViewState, loca
 		if ask.ToolDetails {
 			show = i18n.T("Show request details")
 		}
-		if (ask.Warning != "" && !ask.ToolDetails) || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
+		if ask.ShowCommand || (ask.Warning != "" && !ask.ToolDetails) || disclosure(c.Key("show-command"), show, local, "command/"+ask.ID) {
 			ui.Text(c.Key("what"), ask.Command).Font("monospace").FontSize(11.5).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).Selectable()
 			// Harness's reason speaks of sandboxes and workspaces: last in
 			// what opens, for whoever wants it.

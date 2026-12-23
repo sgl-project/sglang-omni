@@ -39,6 +39,7 @@ type taskAskViewState struct {
 	File        bool               `json:"file,omitempty"`
 	ToolDetails bool               `json:"toolDetails,omitempty"`
 	Checking    bool               `json:"checking,omitempty"`
+	ShowCommand bool               `json:"showCommand,omitempty"`
 }
 
 type taskQuestionViewState struct {
@@ -122,6 +123,12 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	step, args := ask.Step, stepArgs(ask.Step)
 	file := step.Tool == "write" || step.Tool == "edit"
 	view.Reason = plainText(oneLine(args.Justification))
+	if step.Tool == screenTool {
+		view.Sentence = translator.T("It wants to do this on the screen")
+		view.Where = translator.T("SGLive asks before it sends, submits, deletes or pays.")
+		view.Command, view.ShowCommand = plainText(step.Detail), true
+		return view
+	}
 	switch {
 	case step.Tool == "voxt_browser":
 		if ask.BrowserMissing {

@@ -112,6 +112,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		a.keepSessions()   // history off: the saved sessions go at once
 		a.overlaySync()
 		if !new.Privacy.KeepHistory {
+			a.clearTaskResults()
 			a.forgetTasks() // tasks_forget.go
 			a.saveTasks()
 		}

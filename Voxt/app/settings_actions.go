@@ -90,7 +90,9 @@ type settingsShortcutsActions interface {
 }
 
 type settingsTasksActions interface {
+	keyRecorderActions
 	setTaskKeys(keys string)
+	setTaskTrigger(trigger int)
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskComputer(on bool)
@@ -101,6 +103,7 @@ type settingsTasksActions interface {
 	checkTaskComputer(bool)
 	openPrivacy(services permissionServices, url string)
 	setTaskAsk(on bool)
+	setTaskCapsule(on bool)
 	setTaskBackup(on bool)
 	showTaskBackups(versions bool)
 }

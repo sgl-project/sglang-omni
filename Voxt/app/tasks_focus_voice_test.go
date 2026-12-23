@@ -11,7 +11,7 @@ import (
 )
 
 func TestTaskFocusedSpeech(t *testing.T) {
-	a, tt, runs := newVoiceTaskCard(t)
+	a, tt, runs := voiceTaskCardWithText(t, "more detail", "More detail.")
 	item := a.tasks.items[0]
 	a.panelShowTask(item.id)
 	self := proto.App{BundleID: selfBundleID}

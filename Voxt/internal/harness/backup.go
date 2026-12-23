@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -44,7 +43,7 @@ func openVersions(home, id string, create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0022 != 0 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+	if !info.IsDir() || info.Mode().Perm()&0022 != 0 || !ownedByMe(info) {
 		return nil, os.ErrPermission
 	}
 	base, err := os.OpenRoot(home)
@@ -69,7 +68,7 @@ func openVersions(home, id string, create bool) (*os.Root, error) {
 	return base.OpenRoot("Versions")
 }
 
-const readOriginal = os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+const readOriginal = readNoFollow
 
 func approvalPath(step Step) (string, error) {
 	var arg struct {

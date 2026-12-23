@@ -94,6 +94,7 @@ type app struct {
 	updateState
 	notesState
 	tasksState
+	answerVoice // tasks_sglive_speak.go
 	announcementsState
 	learnState
 	historyAccessState
@@ -162,9 +163,11 @@ func (a *app) quit() {
 	}
 	a.closeSessions() // session_link.go
 	a.closeTasks()    // tasks_controller.go
+	a.silenceAnswer() // tasks_sglive_speak.go
 	a.closeOverlay()  // overlay.go
 	a.closeBoxWindow()
 	a.closeTaskPanel()
+	a.destroyTaskResults()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.destroyMeetingOverlay()
 	a.destroyMeetingAsk()

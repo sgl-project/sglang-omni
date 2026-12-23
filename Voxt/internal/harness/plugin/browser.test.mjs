@@ -61,6 +61,40 @@ test('ending a task closes its private browser exactly once and invalidates the 
     await assert.rejects(tool.execute({ ...args, action: 'read' }, exec), /Open the task browser first/);
 });
 
+test('mailbox clicks review live drafts independently of button language', async () => {
+    let tool, draft, reason;
+    const browser = {
+        preview: async () => draft,
+        run: async (_, signal, review) => review || 'ok',
+        close() {},
+    };
+    const end = registerBrowser({
+        effect() {},
+        tools: { register(t) { tool = t; } },
+        async waterfall(scope, method, request) {
+            reason = request.reason;
+            return 'allowed-once';
+        },
+    }, x => x, x => x, async () => browser, async () => ({path:'mock'}));
+    const exec = { agent: { session: { header: {} } }, callId: 'offline', signal: new AbortController().signal };
+    for (const url of ['https://mail.google.com/', 'https://outlook.office.com/mail/']) {
+        await tool.execute({ action: 'open', url }, exec);
+        const click = label => tool.execute({ action: 'click', url, element: '1', label }, exec);
+        draft = JSON.stringify({ from: 'a@example.invalid', to: 'test@example.invalid', body: 'test' });
+        for (const label of ['傳送', '送信', 'Enviar', 'Send now', 'Send and archive', 'Schedule send', 'Envoyer']) {
+            assert.match(await click(label), /Delivery unconfirmed/);
+            await assert.rejects(click(label), /Do not send again/);
+            assert.equal(reason, 'voxt-mail-send:' + draft);
+            end();
+            await tool.execute({ action: 'open', url }, exec);
+        }
+        draft = undefined;
+        await assert.rejects(click('送信'), /verify the sender/);
+        assert.equal(await click('Inbox'), 'ok');
+        assert.equal(reason, 'voxt-browser-action');
+    }
+});
+
 test('select the first available installed browser and its private mode', async () => {
     const paths = [
         '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
