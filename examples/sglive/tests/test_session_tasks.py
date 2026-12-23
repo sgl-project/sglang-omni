@@ -323,6 +323,45 @@ def test_a_page_cannot_approve_what_it_asks_for(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "selection"),
+    [
+        ("Left", [5, 5]),
+        ("Shift+Left", [5, 6]),
+        ("ArrowLeft", [5, 5]),
+        ("Shift+ArrowLeft", [5, 6]),
+        ("right", [7, 7]),
+        ("Up", [2, 2]),
+        ("Down", [10, 10]),
+    ],
+)
+def test_browser_arrow_keys(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, selection: list[int]
+) -> None:
+    """Short direction names used to leave the caret and selection unchanged."""
+
+    async def reply(prompt: str, step: int) -> str:
+        return f"key {shortcut}" if step == 1 else "done"
+
+    if fast:
+        route = AsyncMock(return_value={"action": "press_key", "key": shortcut})
+        monkeypatch.setattr(server, "route_request", route)
+    else:
+        script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session("<textarea>abc\ndef\nghi</textarea>") as (gateway, _, page):
+            field = page.locator("textarea")
+            await field.focus()
+            await field.evaluate("e => e.setSelectionRange(6, 6)")
+            await ask(gateway, f"Press {shortcut}")
+            bounds = await field.evaluate("e => [e.selectionStart, e.selectionEnd]")
+            assert bounds == selection
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("is_set", [True, False])
 def test_session_logs_go_to_the_folder_that_was_set(
     tmp_path: Path, is_set: bool
