@@ -13,6 +13,7 @@ import AppKit
 import objc
 import Quartz
 from gateway.bar import BarView, Phase, panel_anchor, panel_origin, start_reading
+from gateway.bar_confirmation import ConfirmationContent
 from gateway.bar_pointer import POLL_SECONDS as POINTER_POLL_SECONDS
 from gateway.bar_pointer import AgentPointerOverlay
 
@@ -46,6 +47,30 @@ Frame = tuple[tuple[float, float], tuple[float, float]]
 
 def capsule_width(view: BarView, editing: bool) -> int:
     return EDITING_WIDTH if editing or view.confirming else WIDTH
+
+
+def confirmation_panel_frame(
+    anchor: tuple[float, float],
+    width: float,
+    card_height: float,
+    screen_frame: tuple[float, float, float, float],
+) -> Frame:
+    base_size = width + CLOSE_OVERHANG, BAR_HEIGHT + CLOSE_OVERHANG
+    size = (
+        base_size[0],
+        (
+            max(base_size[1], BAR_HEIGHT + GAP + card_height)
+            if card_height
+            else base_size[1]
+        ),
+    )
+    preferred = panel_origin(anchor, base_size, screen_frame)
+    left, bottom, screen_width, screen_height = screen_frame
+    origin = (
+        max(left, min(preferred[0], left + max(0, screen_width - size[0]))),
+        max(bottom, min(preferred[1], bottom + max(0, screen_height - size[1]))),
+    )
+    return origin, size
 
 
 class PanelCallback(Protocol):
@@ -314,6 +339,9 @@ def main() -> None:
         AppKit.NSBackingStoreBuffered,
         False,
     )
+    actual_origin = panel.frame().origin
+    placed = actual_origin.x, actual_origin.y
+    last_layout = width, 0.0, tracked_screen
     panel.setLevel_(AppKit.NSStatusWindowLevel)
     panel.setCollectionBehavior_(
         AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
@@ -346,6 +374,14 @@ def main() -> None:
     voice.setTextColor_(text_color(FOREGROUND))
     for part in (card_outline, dot, title, voice):
         card.addSubview_(part)
+    confirmation = (
+        ConfirmationContent(card, body, text_color(FOREGROUND), text_color(SECONDARY))
+        if has_controls
+        else None
+    )
+    if has_controls:
+        for part in (dot, title, voice):
+            part.setHidden_(True)
 
     bar = glass(((0, 0), (width, BAR_HEIGHT)), BAR_HEIGHT / 2)
     bar_outline = shape(((0, 0), (width, BAR_HEIGHT)), BAR_HEIGHT / 2, 1.0)
@@ -425,22 +461,53 @@ def main() -> None:
         placed = frame.origin.x, frame.origin.y
         anchor = panel_anchor(
             placed,
-            (frame.size.width, frame.size.height),
+            (
+                (width + CLOSE_OVERHANG, BAR_HEIGHT + CLOSE_OVERHANG)
+                if has_controls
+                else (frame.size.width, frame.size.height)
+            ),
             visible_frame(screen),
         )
 
-    def resize_capsule(capsule_width: float) -> None:
-        nonlocal width, placed
-        if width == capsule_width:
-            return
+    def resize_capsule(
+        capsule_width: float, target_screen: AppKit.NSScreen | None = None
+    ) -> None:
+        nonlocal width, placed, last_layout
         actual_origin = panel.frame().origin
         if (actual_origin.x, actual_origin.y) != placed:
             remember_position()
         width = capsule_width
-        screen = panel.screen() or AppKit.NSScreen.mainScreen()
-        size = (width + CLOSE_OVERHANG, BAR_HEIGHT + CLOSE_OVERHANG)
-        placed = panel_origin(anchor, size, visible_frame(screen))
-        panel.setFrame_display_((placed, size), True)
+        screen = target_screen or panel.screen() or AppKit.NSScreen.mainScreen()
+        screen_frame = visible_frame(screen)
+        card_height = 0.0
+        if confirmation is not None and current_view.confirming:
+            card_height = confirmation.layout(
+                current_view.confirmation_action,
+                width,
+                max(1, screen_frame[3] - BAR_HEIGHT - GAP),
+            )
+            card.setFrameOrigin_((0, BAR_HEIGHT + GAP))
+            card_outline.setFrameSize_((width, card_height))
+            card.setHidden_(False)
+        else:
+            card.setHidden_(True)
+        layout = width, card_height, screen_key(screen)
+        # State updates must leave a manually parked capsule where the user put it.
+        if layout == last_layout:
+            return
+        last_layout = layout
+        placed, size = confirmation_panel_frame(
+            anchor, width, card_height, screen_frame
+        )
+        frame = panel.frame()
+        if (frame.origin.x, frame.origin.y) != placed or (
+            frame.size.width,
+            frame.size.height,
+        ) != size:
+            panel.setFrame_display_((placed, size), True)
+        # AppKit may align fractional coordinates to whole points; this is not a drag.
+        actual_origin = panel.frame().origin
+        placed = actual_origin.x, actual_origin.y
         bar.setFrameSize_((width, BAR_HEIGHT))
         bar_outline.setFrameSize_((width, BAR_HEIGHT))
         status_button.setFrame_(((12, 8), (width - ACTION_SIZE - 34, 28)))
@@ -554,11 +621,16 @@ def main() -> None:
             screen = screen_in_use()
             if screen is not None and screen_key(screen) != tracked_screen:
                 tracked_screen = screen_key(screen)
-                size = panel.frame().size
-                placed = panel_origin(
-                    anchor, (size.width, size.height), visible_frame(screen)
-                )
-                panel.setFrameOrigin_(placed)
+                if has_controls:
+                    resize_capsule(capsule_width(current_view, panel.editing), screen)
+                else:
+                    size = panel.frame().size
+                    placed = panel_origin(
+                        anchor, (size.width, size.height), visible_frame(screen)
+                    )
+                    panel.setFrameOrigin_(placed)
+                    actual_origin = panel.frame().origin
+                    placed = actual_origin.x, actual_origin.y
             if pointer is not None:
                 pointer.refresh_display()
         while True:
@@ -593,7 +665,7 @@ def main() -> None:
             if view.pointer_ack_id is not None:
                 send_message({"type": "bar_ack", "id": view.pointer_ack_id})
             end_button.setEnabled_(view.connected)
-            task_status = view.status
+            task_status = "等待确认" if view.confirming else view.status
             if view.phase is Phase.HEARING and not view.confirming:
                 task_status = "正在听取指令…"
             elif view.phase is Phase.IDLE and view.mic_message and not view.mic_active:
@@ -605,7 +677,9 @@ def main() -> None:
             ):
                 task_status = "正在监听"
             style_button(status_button, task_status, PANEL_GLASS)
-            status_button.setToolTip_(f"{task_status} · 点击输入指令，拖动背景移动")
+            status_button.setToolTip_(
+                f"{view.confirmation_action or task_status} · 点击输入指令，拖动背景移动"
+            )
             status_button.setAccessibilityLabel_(task_status + "，点击输入指令")
             bar_outline.layer().setBorderColor_(
                 layer_color(
