@@ -4,8 +4,66 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
+	"unicode/utf8"
 )
+
+// The hotword contract of docs/asr-protocol-proposal.md, for
+// MOSS-Transcribe-Diarize on a hosted or self-hosted server: the terms go
+// in "keyterms", at most keytermsMax of at most keytermMaxRunes characters,
+// and the server appends them to the model's instruction.
+const (
+	keytermsMax     = 20
+	keytermMaxRunes = 30
+	hostedMoss      = "api.mosi.cn" // takes keyterms, reports no applied_keyterms
+	// mossInstruction is the model's own instruction (omni's
+	// mossDiarizePrompt): a prompt replaces it, so one with hotwords repeats it.
+	mossInstruction = "Transcribe the audio into text. Start each segment with the start timestamp and speaker label ([S01], [S02], [S03], ...), write the corresponding spoken content, and end each segment with the ending timestamp to clearly mark the segment range."
+)
+
+// noKeyterms holds the endpoints whose answer to a request with keyterms
+// carried no applied_keyterms: a self-hosted server older than the
+// contract, which ignores the field. Until the app quits they get the
+// hotwords in the prompt.
+var noKeyterms sync.Map
+
+// Keyterms are the hints a MOSS server takes: the first keytermsMax, a
+// repeated or longer term or one with the model's markup ("<|") left out
+// (the server answers 400 for more or longer terms).
+func Keyterms(hints []string) []string {
+	var out []string
+	for _, h := range hints {
+		h = strings.TrimSpace(h)
+		if h == "" || utf8.RuneCountInString(h) > keytermMaxRunes || strings.Contains(h, "<|") || strings.ContainsAny(h, "\r\n") || slices.Contains(out, h) {
+			continue
+		}
+		if out = append(out, h); len(out) == keytermsMax {
+			break
+		}
+	}
+	return out
+}
+
+// MOSSKeytermsJSON is the "keyterms" field for hints, "" without any.
+func MOSSKeytermsJSON(hints []string) string {
+	terms := Keyterms(hints)
+	if len(terms) == 0 {
+		return ""
+	}
+	list, _ := json.Marshal(terms)
+	return string(list)
+}
+
+// MOSSPrompt is the prompt a self-hosted MOSS server may get: one that
+// repeats the model's instruction, since a prompt replaces it.
+func MOSSPrompt(prompt string) string {
+	if prompt = strings.TrimSpace(prompt); strings.HasPrefix(prompt, mossInstruction) {
+		return prompt
+	}
+	return ""
+}
 
 // IsMOSSDiarizeModel reports whether model emits inline MOSS speaker/timestamp tags.
 func IsMOSSDiarizeModel(model string) bool {
@@ -30,70 +88,6 @@ func IsMOSSHostedTarget(endpoint, model string) bool {
 	return strings.HasPrefix(m, "moss-transcribe-diarize-pro") ||
 		strings.HasPrefix(m, "moss-transcribe-diarize-flash") ||
 		m == "moss-transcribe-diarize"
-}
-
-const (
-	mossMaxKeyterms       = 20
-	mossMaxKeytermLen     = 30
-	selfHostedMaxKeyterms = 200
-)
-
-// KeytermsJSON formats dictionary hints into a bounded JSON array string
-// (deduplicated in input priority order). maxItems <= 0 means unbounded;
-// maxRunes <= 0 skips per-term rune truncation. Returns "" when empty.
-func KeytermsJSON(hints []string, maxItems, maxRunes int) string {
-	if len(hints) == 0 {
-		return ""
-	}
-	capHint := len(hints)
-	if maxItems > 0 && capHint > maxItems {
-		capHint = maxItems
-	}
-	seen := make(map[string]struct{}, capHint)
-	terms := make([]string, 0, capHint)
-	for _, raw := range hints {
-		t := strings.TrimSpace(raw)
-		if t == "" {
-			continue
-		}
-		if maxRunes > 0 {
-			runes := []rune(t)
-			if len(runes) > maxRunes {
-				t = strings.TrimSpace(string(runes[:maxRunes]))
-				if t == "" {
-					continue
-				}
-			}
-		}
-		if _, dup := seen[t]; dup {
-			continue
-		}
-		seen[t] = struct{}{}
-		terms = append(terms, t)
-		if maxItems > 0 && len(terms) >= maxItems {
-			break
-		}
-	}
-	if len(terms) == 0 {
-		return ""
-	}
-	b, err := json.Marshal(terms)
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
-
-// MOSSKeytermsJSON formats dictionary hints into hosted MOSS's bounded JSON
-// array string (at most 20 unique non-empty terms, each <= 30 runes).
-func MOSSKeytermsJSON(hints []string) string {
-	return KeytermsJSON(hints, mossMaxKeyterms, mossMaxKeytermLen)
-}
-
-// SelfHostedKeytermsJSON formats dictionary hints for self-hosted sglang-omni
-// servers (at most 200 unique non-empty terms).
-func SelfHostedKeytermsJSON(hints []string) string {
-	return KeytermsJSON(hints, selfHostedMaxKeyterms, 0)
 }
 
 // MOSSInlineTagPattern matches inline MOSS speaker/timestamp tags such as

@@ -6,7 +6,6 @@ with the original BaseModelArgs interface.
 """
 
 import logging
-from typing import Optional
 
 from transformers import AutoConfig, PretrainedConfig
 
@@ -128,9 +127,9 @@ class FishQwen3Config(PretrainedConfig):
         n_layer: int = 32,
         n_head: int = 32,
         dim: int = 4096,
-        intermediate_size: Optional[int] = None,
+        intermediate_size: int | None = None,
         n_local_heads: int = -1,
-        head_dim: Optional[int] = None,
+        head_dim: int | None = None,
         rope_base: float = 10000,
         norm_eps: float = 1e-5,
         max_seq_len: int = 2048,
@@ -148,12 +147,12 @@ class FishQwen3Config(PretrainedConfig):
         use_aux_loss_free: bool = False,
         router_gamma: float = 1e-3,
         # Audio configs
-        audio_embed_dim: Optional[int] = None,
-        audio_hidden_dim: Optional[int] = None,
+        audio_embed_dim: int | None = None,
+        audio_hidden_dim: int | None = None,
         # Gradient checkpointing
         use_gradient_checkpointing: bool = True,
         # Initialize the model
-        initializer_range: Optional[float] = None,
+        initializer_range: float | None = None,
         **kwargs,
     ):
         super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)
@@ -387,14 +386,14 @@ class FishQwen3OmniConfig(PretrainedConfig):
 
     def __init__(
         self,
-        text_config: Optional[FishQwen3Config | dict] = None,
-        audio_encoder_config: Optional[FishQwen3AudioEncoderConfig | dict] = None,
-        audio_decoder_config: Optional[FishQwen3AudioDecoderConfig | dict] = None,
-        eos_token_id: Optional[int] = None,
-        pad_token_id: Optional[int] = None,
-        audio_pad_token_id: Optional[int] = None,
-        semantic_start_token_id: Optional[int] = None,
-        semantic_end_token_id: Optional[int] = None,
+        text_config: FishQwen3Config | dict | None = None,
+        audio_encoder_config: FishQwen3AudioEncoderConfig | dict | None = None,
+        audio_decoder_config: FishQwen3AudioDecoderConfig | dict | None = None,
+        eos_token_id: int | None = None,
+        pad_token_id: int | None = None,
+        audio_pad_token_id: int | None = None,
+        semantic_start_token_id: int | None = None,
+        semantic_end_token_id: int | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)

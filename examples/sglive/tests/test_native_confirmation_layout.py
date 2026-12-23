@@ -1,0 +1,117 @@
+"""Measure complete native confirmation text and its bounded scroll viewport."""
+
+from __future__ import annotations
+
+import sys
+
+import pytest
+from gateway.bar import Bar, Phase
+
+if sys.platform == "darwin":
+    import AppKit
+    from gateway.bar_confirmation import ConfirmationContent
+    from gateway.bar_macos import confirmation_panel_frame
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit layout")
+LONG_TARGET = "Permanently delete this repository and all of its data"
+
+
+@pytest.fixture
+def content() -> ConfirmationContent:
+    return ConfirmationContent(
+        AppKit.NSView.alloc().initWithFrame_(((0, 0), (340, 1))),
+        AppKit.NSFont.systemFontOfSize_(13.5),
+        AppKit.NSColor.whiteColor(),
+        AppKit.NSColor.grayColor(),
+    )
+
+
+@pytest.mark.parametrize(
+    "action", [LONG_TARGET, "永久删除这个仓库及其全部数据" * 20, "W" * 500]
+)
+def test_complete_action_wraps_below_separate_reply_guidance(
+    content: ConfirmationContent, action: str
+) -> None:
+    height = content.layout(action, 340, 900)
+    text = content.action_view
+    manager = text.layoutManager()
+    container = text.textContainer()
+    manager.ensureLayoutForTextContainer_(container)
+    assert text.string() == action
+    assert (
+        manager.glyphRangeForTextContainer_(container).length
+        == manager.numberOfGlyphs()
+    )
+    required_height = manager.usedRectForTextContainer_(container).size.height
+    assert required_height > text.font().pointSize() * 1.5
+    assert text.frame().size.height >= required_height
+    assert content.scroll_view.frame().size.height >= required_height
+    assert not content.scroll_view.hasVerticalScroller()
+    assert content.guidance.stringValue() == "请说“确认”或“取消”"
+    guidance = content.guidance.frame()
+    viewport = content.scroll_view.frame()
+    assert guidance.origin.y > viewport.origin.y + viewport.size.height
+    assert guidance.origin.y + guidance.size.height <= height
+
+
+def test_oversized_action_scrolls_while_reply_guidance_stays_pinned(
+    content: ConfirmationContent,
+) -> None:
+    action = "Permanently delete this repository and all of its data. " * 200
+    assert content.layout(action, 340, 180) == 180
+    assert content.scroll_view.hasVerticalScroller()
+    assert content.action_view.string() == action
+    assert (
+        content.action_view.frame().size.height
+        > content.scroll_view.frame().size.height
+    )
+    guidance_frame = content.guidance.frame()
+    clip = content.scroll_view.contentView()
+    clip.scrollToPoint_((0, 50))
+    assert clip.bounds().origin.y == 50
+    content.layout(action, 340, 180)
+    assert clip.bounds().origin.y == 50
+    assert content.guidance.frame() == guidance_frame
+
+
+def test_changed_action_remeasures_height_even_when_width_stays_the_same(
+    content: ConfirmationContent,
+) -> None:
+    short_height = content.layout("Click Send", 340, 900)
+    long_height = content.layout(LONG_TARGET, 340, 900)
+    assert long_height > short_height
+    assert content.view.frame().size.height == long_height
+    assert content.layout("Click Send", 340, 900) == short_height
+    assert content.view.frame().size.width == 340
+
+
+def test_hearing_keeps_the_full_confirmation_in_the_native_card(
+    content: ConfirmationContent,
+) -> None:
+    bar = Bar()
+    initial = bar.apply(
+        {
+            "type": "confirm_request",
+            "action": {"action": "click", "target": LONG_TARGET},
+        }
+    )
+    height = content.layout(initial.confirmation_action, 340, 900)
+    hearing = bar.apply({"type": "speech_started"})
+    assert hearing.confirming and hearing.phase is Phase.HEARING
+    assert content.layout(hearing.confirmation_action, 340, 900) == height
+    assert LONG_TARGET in content.action_view.string()
+
+
+@pytest.mark.parametrize("anchor", [(0, 0), (0.5, 0.5), (1, 1)])
+def test_confirmation_panel_expands_with_base_capsule_anchor_and_restores_it(
+    anchor: tuple[float, float],
+) -> None:
+    screen = (-1920, -180, 1920, 1080)
+    original = confirmation_panel_frame(anchor, 340, 0, screen)
+    expanded = confirmation_panel_frame(anchor, 340, 400, screen)
+    assert confirmation_panel_frame(anchor, 340, 0, screen) == original
+    origin, size = expanded
+    assert screen[0] <= origin[0] <= screen[0] + screen[2] - size[0]
+    assert screen[1] <= origin[1] <= screen[1] + screen[3] - size[1]
+    if anchor[1] != 1:
+        assert origin == original[0]

@@ -56,8 +56,8 @@ def _cache_matches(model_path: Path, marker_path: Path) -> bool:
 def ensure_utmos_assets(cache_dir: str | Path | None = None) -> Path:
     """Download the UTMOS model weights to the cache directory if not present.
 
-    Resolution order: explicit arg → ``UTMOS_CACHE_DIR`` env →
-    ``~/.cache/sglang-omni/utmos``.
+    Resolution order: explicit arg → UTMOS_CACHE_DIR env →
+    ~/.cache/sglang-omni/utmos.
 
     The local checkpoint is SHA-256 verified before publishing its cache marker.
     Later calls in the same directory reuse the verified copy.
@@ -110,8 +110,8 @@ class UTMOSScorer:
     Args:
         device: CUDA device string (e.g. "cuda:0") or "cpu".
         cache_dir: Optional directory for the model cache.
-            Defaults to ``UTMOS_CACHE_DIR`` env var or
-            ``~/.cache/sglang-omni/utmos``.
+            Defaults to UTMOS_CACHE_DIR env var or
+            ~/.cache/sglang-omni/utmos.
     """
 
     def __init__(self, device: str, cache_dir: str | Path | None = None):

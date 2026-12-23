@@ -8,8 +8,14 @@ from collections.abc import Callable
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
+from sglang.srt import platforms as srt_platforms
+from sglang.srt.arg_groups.model_override_base import (
+    attention_backends_of,
+    resolved_view,
+)
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
+from sglang.srt.runtime_context import get_platform
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -39,6 +45,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_default_prefill_cuda_graph_bs,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 
 if TYPE_CHECKING:
@@ -124,6 +131,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         self.speculative_reserve_tokens = 0
         self.engine_context_padding = 0
         self.context_length = 0
+        self.cpu_kv_pool_page_size: int | None = None
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         self.tokenizer = AutoTokenizer.from_pretrained(
@@ -148,6 +156,46 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if self.uses_torch_mps():
             overrides["enable_torch_compile"] = False
+        elif self.uses_cpu() and not (
+            current_platform.is_cpu() and srt_platforms.current_platform.is_cpu()
+        ):
+            # SGLang picks its fused kernels by its own platform, which SGLANG_OMNI_PLATFORM_SPEC does not change.
+            raise ValueError(
+                f"{self.model_name} requires both SGLang-Omni and SGLang to select CPU. "
+                "Set SGLANG_USE_CPU_ENGINE=1 before launching, unset SGLANG_PLATFORM "
+                "and SGLANG_OMNI_PLATFORM_SPEC if they select a non-CPU platform, and "
+                "set SGLANG_PLUGINS to exclude any non-CPU platform plugin."
+            )
+        elif self.uses_cpu():
+            page_size = overrides.get("page_size")
+            if page_size is None:
+                page_size = 1
+            elif (
+                isinstance(page_size, bool)
+                or not isinstance(page_size, int)
+                or page_size < 1
+            ):
+                raise ValueError(
+                    f"page_size must be a positive integer, got {page_size!r}"
+                )
+            else:
+                pass
+            if (
+                overrides.get("max_total_tokens") is None
+                and peek_stage_kv_cache_bytes() is None
+            ):
+                # The CPU KV pool would otherwise be sized from free host RAM.
+                # Pin the page size so the resolved size can be checked before allocation.
+                overrides["page_size"] = page_size
+                self.cpu_kv_pool_page_size = page_size
+                pages_per_request = -(-self.context_length // page_size)
+                # Two extra pages cover the admission page and reserve for each request.
+                tokens_per_request = (pages_per_request + 2) * page_size
+                overrides["max_total_tokens"] = (
+                    overrides["max_running_requests"] * tokens_per_request
+                )
+            else:
+                pass
         else:
             pass
 
@@ -220,6 +268,44 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             if server_args.quantization is not None:
                 raise ValueError(
                     "Fun-ASR Apple currently requires unquantized HF weights"
+                )
+            else:
+                pass
+        elif self.uses_cpu():
+            view = resolved_view(server_args)
+            backends = attention_backends_of(view)
+            if any(
+                backend not in ("intel_amx", "torch_native") for backend in backends
+            ):
+                raise ValueError(
+                    f"{self.model_name} on CPU supports intel_amx or torch_native for "
+                    f"both prefill and decode attention; got prefill {backends[0]} "
+                    f"and decode {backends[1]}"
+                )
+            elif view.attention_backend == "ascend":
+                raise ValueError(
+                    f"{self.model_name} on CPU cannot use attention_backend ascend, "
+                    "which selects the Ascend KV cache"
+                )
+            elif "intel_amx" in backends and not get_platform().has_amx:
+                raise ValueError(
+                    f"{self.model_name} on a CPU without AMX needs torch_native "
+                    f"attention; got prefill {backends[0]} and decode {backends[1]}"
+                )
+            elif view.dtype in ("float", "float32"):
+                raise ValueError(
+                    f"{self.model_name} on CPU needs dtype bfloat16, since SGLang's CPU "
+                    f"attention and RMSNorm kernels reject float32; got {view.dtype}"
+                )
+            elif (
+                self.cpu_kv_pool_page_size is not None
+                and view.page_size != self.cpu_kv_pool_page_size
+            ):
+                raise ValueError(
+                    f"{self.model_name} capped the CPU KV pool for page_size "
+                    f"{self.cpu_kv_pool_page_size}, but SGLang resolved page_size "
+                    f"{view.page_size}; set page_size to {view.page_size} or set "
+                    "max_total_tokens"
                 )
             else:
                 pass
@@ -467,7 +553,9 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                 min_emit_interval_s=self.stream_emit_interval_s,
             ),
             "enable_async_decode": (
-                False if self.uses_torch_mps() else self.enable_async_decode
+                False
+                if self.uses_torch_mps() or self.uses_cpu()
+                else self.enable_async_decode
             ),
             "async_decode_min_batch_size": self.async_decode_min_batch_size,
             "prefill_coalesce_requests": (

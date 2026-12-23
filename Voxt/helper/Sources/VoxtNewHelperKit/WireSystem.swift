@@ -40,6 +40,13 @@ public func systemTapPlan(ownPIDs: [Int32]) -> SystemTapPlan {
     return SystemTapPlan(pids: ownPIDs.filter { $0 > 1 && seen.insert($0).inserted })
 }
 
+/// Whether a tap names the output, by macOS's major version, or hears every
+/// output. macOS 15 cannot tap one output in mono: without a stream the tap
+/// has no format ("Stream out of range for tap", after 1.3 s; #4939), and on
+/// the output's stream 0 its sound is garbled with no error (a 997 Hz tone
+/// came back at 480 Hz, as stereo read as mono would).
+public func systemTapNamesOutput(macOS major: Int) -> Bool { major != 15 }
+
 /// The tap of the System Audio Recording self-test: the helper's sound
 /// alone, muted, so the tone it plays reaches the tap and not the speakers.
 public func systemAudioTestPlan(helperPID: Int32) -> SystemTapPlan {

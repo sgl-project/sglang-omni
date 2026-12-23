@@ -29,12 +29,41 @@ const (
 // pointers, so an explicit 0 reaches the helper (nil is its default).
 func intp(v int) *int { return &v }
 
+// taskSelection reads a task's selection while the user speaks, as
+// Rewrite's is read: the task takes it along as its context, and no
+// picture is taken. listened is to close when the recording ends.
+func (r *run) taskSelection() (done chan string, listened chan struct{}) {
+	done, listened = make(chan string, 1), make(chan struct{})
+	go func() { done <- r.readSelection(listened) }()
+	return done, listened
+}
+
+// awaitSelection is the selection a read that runs beside the recording
+// found ("" for none, and for a nil done: nothing was read); false when
+// the session was cancelled meanwhile, which then has ended.
+func (r *run) awaitSelection(done <-chan string) (string, bool) {
+	if done == nil {
+		return "", true
+	}
+	select {
+	case sel := <-done:
+		return sel, true
+	case <-r.ctx.Done():
+		r.endCancelled(nil)
+		return "", false
+	}
+}
+
 // readSelection reads the selected text of the app in front (Translate,
-// Rewrite) and puts it in the snapshot; "" for none, or when it could
-// not be read (the session goes on without one). listened, Rewrite's,
-// closes when the recording ends; nil reads once.
+// Rewrite, a task) and puts it in the snapshot; "" for none, or when it could
+// not be read (the session goes on without one). listened, Rewrite's and
+// a task's, closes when the recording ends; nil reads once.
 func (r *run) readSelection(listened <-chan struct{}) string {
-	defer r.m.update(r, func(s *Snapshot) { s.ReadingSelection = false })
+	var field string
+	defer r.m.update(r, func(s *Snapshot) {
+		s.ReadingSelection = false
+		s.TaskField = field
+	})
 	cfg := r.m.cfg
 	source := r.selectionSource()
 	timeout, params := cfg.ReadTimeout, proto.SelectionParams{
@@ -45,7 +74,9 @@ func (r *run) readSelection(listened <-chan struct{}) string {
 		ModifierWaitMS: intp(selectionModifierWaitMS),
 		PID:            source.PID,
 	}
-	if r.req.Kind == store.KindRewrite {
+	if r.req.Kind == store.KindRewrite || r.req.Task {
+		// A Rewrite answer can also be handed to a task.
+		params.BindTaskField = r.req.Task || r.settings.Features.TasksOn
 		timeout, params.CopyTimeoutMS = cfg.RewriteReadTimeout, rewriteCopyMS
 	}
 	read := func() (proto.SelectionResult, error) {
@@ -72,6 +103,7 @@ func (r *run) readSelection(listened <-chan struct{}) string {
 		}
 		return ""
 	}
+	field = res.TaskField
 	text := res.Text
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {

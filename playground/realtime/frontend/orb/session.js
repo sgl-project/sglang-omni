@@ -16,8 +16,7 @@ export const IMAGE = {
   TIME_FIELD: "t_ms",
   ACK_EVENT: "sglang.input_image.accepted",
 };
-// The model rescales frames to about 448x448, so a smaller short side would only be upscaled.
-export const IMAGE_DEFAULTS = { types: ["image/jpeg"], max_bytes: 512 * 1024, max_frames_per_unit: 1, max_short_side: 448 };
+export const IMAGE_DEFAULTS = { types: ["image/jpeg"], max_bytes: 512 * 1024, max_frames_per_unit: 1 };
 
 export function bytesToBase64(bytes) {
   let binary = "";
@@ -57,6 +56,7 @@ export class DuplexSession {
     this.state = "connecting";
     this.sessionId = null;
     this.granted = null;
+    this.updateEventId = null;
     this.eventSequence = 0;
     this.trace = [];
     this.packets = [];
@@ -79,17 +79,14 @@ export class DuplexSession {
     this.errors = [];
     this.drained = null;
     this.closeReason = null;
-    // Camera frames: one per native unit, stamped on the audio media clock.
+    // Camera frames: framesPerUnit per native unit, stamped on the audio media clock.
     this.image = null;
-    this.frameSource = null;
-    this.frameBusy = false;
-    this.frameGeneration = 0;
-    this.lastFrameUnit = -1;
+    this.frameFeed = null;
     this.frames = [];
     this.framesSkipped = 0;
   }
 
-  // Granted image parameters ({format, maxBytes, maxShortSide}) or null.
+  // Granted image parameters ({format, maxBytes, framesPerUnit}) or null.
   get imageGranted() {
     return this.image !== null;
   }
@@ -182,43 +179,9 @@ export class DuplexSession {
     return sent;
   }
 
-  // source() resolves to {base64, bytes} or null (no frame ready); null turns frames off.
-  setFrameSource(source) {
-    this.frameSource = source;
-    this.stopFrames();
-  }
-
-  // Drops any capture in flight; called when the microphone stops.
-  stopFrames() {
-    this.frameGeneration += 1;
-    this.frameBusy = false;
-  }
-
-  // One frame per native unit: capture on the first input push at or past
-  // k x unit on the media clock. A capture still running when the next
-  // boundary passes makes that unit skip its frame; nothing is queued.
   maybeCaptureFrame() {
-    if (!this.image || !this.frameSource || this.frameBusy || this.inputPaused || this.state !== "ready") return;
-    const clockMs = this.inputClockMs;
-    const unit = Math.floor(clockMs / this.unitMs);
-    if (unit <= this.lastFrameUnit) return;
-    this.lastFrameUnit = unit;
-    this.frameBusy = true;
-    const generation = this.frameGeneration;
-    const tMs = Math.round(clockMs);
-    Promise.resolve()
-      .then(() => this.frameSource())
-      .then((frame) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        if (frame) this.sendFrame(frame, tMs);
-        else this.skipFrame(unit);
-      })
-      .catch((error) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        this.emit("warning", `camera frame: ${error.message}`);
-      });
+    if (!this.image || !this.frameFeed || this.inputPaused || this.state !== "ready") return;
+    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs, unit) => (frame ? this.sendFrame(frame, tMs) : this.skipFrame(unit)), (error) => this.emit("warning", `camera frame: ${error.message}`), this.image.framesPerUnit);
   }
 
   // The server binds a frame to unit floor(t_ms / unit) and rejects it once the
@@ -321,7 +284,7 @@ export class DuplexSession {
         if (this.instructions) session.instructions = this.instructions;
         if (this.turnDetection) session.audio = { input: { turn_detection: this.turnDetection } };
         if (this.extension && Object.keys(this.extension).length) session.sglang = this.extension;
-        this.send("session.update", { session });
+        this.updateEventId = this.send("session.update", { session }).event_id;
         break;
       }
       case "session.updated": {
@@ -339,10 +302,12 @@ export class DuplexSession {
         if (Array.isArray(modalities) && modalities.includes(IMAGE.MODALITY)) {
           const format = { ...IMAGE_DEFAULTS, ...(this.granted[IMAGE.FORMAT_FIELD] || {}) };
           const types = Array.isArray(format.types) && format.types.length ? format.types : IMAGE_DEFAULTS.types;
-          this.image = { format: types[0], maxBytes: format.max_bytes, maxShortSide: IMAGE_DEFAULTS.max_short_side };
+          // A high-refresh session (sglang.stack_frames N) sends N frames per unit; the server stacks all but the first.
+          const framesPerUnit = event.session.sglang.stack_frames || 1;
+          this.image = { format: types[0], maxBytes: format.max_bytes, framesPerUnit };
         } else {
           this.image = null;
-          this.stopFrames();
+          if (this.frameFeed) this.frameFeed.stop();
         }
         await this.emit("granted", this.granted);
         this.emit("image", this.image);
@@ -392,12 +357,13 @@ export class DuplexSession {
         break;
       case "response.done": {
         const status = event.response && event.response.status;
+        const reason = event.response && event.response.status_details && event.response.status_details.reason;
         const stopConfirmed = this.stopPending && status === "cancelled";
         this.stopPending = false;
         this.responseOpen = false;
         this.responseId = null;
         if (this.transcript && !this.transcript.endsWith("\n")) this.transcript += "\n";
-        this.emit("response", { open: false, id: event.response && event.response.id, status, stopConfirmed });
+        this.emit("response", { open: false, id: event.response && event.response.id, status, reason, stopConfirmed });
         break;
       }
       case "sglang.output_chunk": {
@@ -473,6 +439,11 @@ export class DuplexSession {
     const error = event.error || {};
     const extension = event.sglang || {};
     if (!extension.fatal && error.event_id && this.abandoned.has(error.event_id)) return;
+    if (!extension.fatal && this.state === "negotiating" && error.event_id === this.updateEventId) {
+      // The server keeps waiting for a session.update it can accept, but this page sends only one, so the call cannot start.
+      this.fail(`The server rejected these settings: ${error.message || error.code || "unknown error"}${error.param ? ` (${error.param})` : ""}`);
+      return;
+    }
     const frame = this.frameFor(error.event_id);
     if (!extension.fatal && frame) {
       // invalid_state (late, second frame, after input end), buffer_overflow (too far
@@ -510,7 +481,7 @@ export class DuplexSession {
 
   fail(message) {
     this.errors.push({ code: "client", message });
-    this.emit("warning", message);
+    this.emit("failed", message);
     this.close();
   }
 

@@ -46,6 +46,10 @@ const (
 	KindTimeout Kind = "timeout"
 )
 
+// CodeTokenLimit is the Code of an answer the model's token budget cut
+// short: less audio in the request may fit.
+const CodeTokenLimit = "token_limit"
+
 // Error is every error this package and the speech models return.
 type Error struct {
 	Kind     Kind

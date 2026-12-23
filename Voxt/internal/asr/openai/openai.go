@@ -7,6 +7,7 @@ package openai
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -181,14 +182,14 @@ func (c *Client) transcribeWithFormat(ctx context.Context, req asr.FileRequest, 
 	if len(audio) > MaxBytes {
 		return asr.Result{}, asr.Errorf(ID, asr.KindAudio, "the recording is %d MB, over the 25 MB limit", len(audio)>>20)
 	}
-	body, ctype, err := c.buildBodyWithFormat(audio, name, req, responseFormat)
+	body, ctype, keyterms, err := c.buildBody(audio, name, req, responseFormat)
 	if err != nil {
 		return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: "request body", Err: err}
 	}
 	start := time.Now()
 	var res asr.Result
 	for attempt := 1; ; attempt++ {
-		res, err = c.postWithMode(ctx, body, ctype, req, keepDiarize)
+		res, err = c.post(ctx, body, ctype, req, keyterms, keepDiarize)
 		e, _ := err.(*asr.Error)
 		if err == nil || attempt >= 2 || e == nil || !e.Retryable || ctx.Err() != nil {
 			break
@@ -205,15 +206,12 @@ func (c *Client) transcribeWithFormat(ctx context.Context, req asr.FileRequest, 
 	return res, nil
 }
 
-func (c *Client) buildBody(audio []byte, name string, req asr.FileRequest) ([]byte, string, error) {
-	return c.buildBodyWithFormat(audio, name, req, "json")
-}
-
-func (c *Client) buildBodyWithFormat(audio []byte, name string, req asr.FileRequest, responseFormat string) ([]byte, string, error) {
+func (c *Client) buildBody(audio []byte, name string, req asr.FileRequest, responseFormat string) ([]byte, string, bool, error) {
 	if IsChatCompletionsEndpoint(c.endpoint) {
-		return c.chatAudioBody(audio, name, req)
+		body, ctype, err := c.chatAudioBody(audio, name, req)
+		return body, ctype, false, err
 	}
-	return c.formWithFormat(audio, name, req, responseFormat)
+	return c.form(audio, name, req, responseFormat)
 }
 
 func (c *Client) chatAudioBody(audio []byte, name string, req asr.FileRequest) ([]byte, string, error) {
@@ -239,12 +237,11 @@ func (c *Client) chatAudioBody(audio []byte, name string, req asr.FileRequest) (
 }
 
 // form builds the multipart body: file, model, response_format, then
-// language and prompt when there are any.
-func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, string, error) {
-	return c.formWithFormat(audio, name, req, "json")
-}
-
-func (c *Client) formWithFormat(audio []byte, name string, req asr.FileRequest, responseFormat string) ([]byte, string, error) {
+// language and prompt when there are any. A diarizing model takes no
+// prompt that would replace its instruction. MOSS takes the hints as
+// keyterms (true: the body has them), or, from a server that ignores
+// them, in a prompt after its instruction.
+func (c *Client) form(audio []byte, name string, req asr.FileRequest, responseFormat string) ([]byte, string, bool, error) {
 	var b bytes.Buffer
 	b.Grow(len(audio) + 1024)
 	w := multipart.NewWriter(&b)
@@ -253,7 +250,7 @@ func (c *Client) formWithFormat(audio []byte, name string, req asr.FileRequest, 
 	h.Set("Content-Type", mimeType(name))
 	fw, err := w.CreatePart(h)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	fw.Write(audio)
 	fields := [][2]string{{"model", c.model}}
@@ -268,42 +265,41 @@ func (c *Client) formWithFormat(audio []byte, name string, req asr.FileRequest, 
 	if lang := isoLanguage(req.Lang); lang != "" && !c.Basic && !miniMax {
 		fields = append(fields, [2]string{"language", lang})
 	}
-	lowerModel := strings.ToLower(c.model)
-	mossHosted := IsMOSSHostedTarget(c.endpoint, c.model)
-	mossSelfHosted := !mossHosted && IsMOSSDiarizeModel(c.model)
-	skipPrompt := miniMax || mossHosted || (strings.Contains(lowerModel, "gpt-4o") && strings.Contains(lowerModel, "diarize"))
-	if mossHosted {
-		if kt := MOSSKeytermsJSON(req.Hints); kt != "" {
-			fields = append(fields, [2]string{"keyterms", kt})
+	keyterms := false
+	switch model := strings.ToLower(c.model); { // "OpenMOSS-Team/MOSS-Transcribe-Diarize" on a self-hosted server
+	case miniMax:
+	case IsMOSSHostedTarget(c.endpoint, c.model) || IsMOSSDiarizeModel(c.model):
+		prompt, list := "", MOSSKeytermsJSON(req.Hints)
+		if !IsMOSSHostedTarget(c.endpoint, c.model) {
+			prompt = MOSSPrompt(req.Prompt)
 		}
-	} else if mossSelfHosted {
-		// Self-hosted sglang-omni MTD: pass structured keyterms (up to 200) and
-		// never overwrite `prompt` with bare dictionary hints.
-		if kt := SelfHostedKeytermsJSON(req.Hints); kt != "" {
-			fields = append(fields, [2]string{"keyterms", kt})
+		if _, old := noKeyterms.Load(c.endpoint); old && list != "" {
+			prompt = cmp.Or(prompt, mossInstruction) + " Hotwords: " + strings.Join(Keyterms(req.Hints), ", ")
+		} else if list != "" {
+			fields = append(fields, [2]string{"keyterms", list})
+			keyterms = true
 		}
-		if p := strings.TrimSpace(req.Prompt); p != "" {
+		if prompt != "" {
+			fields = append(fields, [2]string{"prompt", prompt})
+		}
+	case !strings.Contains(model, "diarize"):
+		if p := Prompt(req.Prompt, req.Hints); p != "" {
 			fields = append(fields, [2]string{"prompt", p})
 		}
-	} else if p := Prompt(req.Prompt, req.Hints); p != "" && !skipPrompt {
-		fields = append(fields, [2]string{"prompt", p})
 	}
 	for _, f := range fields {
 		if err := w.WriteField(f[0], f[1]); err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 	}
 	if err := w.Close(); err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
-	return b.Bytes(), w.FormDataContentType(), nil
+	return b.Bytes(), w.FormDataContentType(), keyterms, nil
 }
 
-func (c *Client) post(ctx context.Context, body []byte, ctype string, req asr.FileRequest) (asr.Result, error) {
-	return c.postWithMode(ctx, body, ctype, req, false)
-}
-
-func (c *Client) postWithMode(ctx context.Context, body []byte, ctype string, req asr.FileRequest, keepDiarize bool) (asr.Result, error) {
+// post sends the request; keyterms says the body carries them.
+func (c *Client) post(ctx context.Context, body []byte, ctype string, req asr.FileRequest, keyterms, keepDiarize bool) (asr.Result, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 120*time.Second)
@@ -342,6 +338,11 @@ func (c *Client) postWithMode(ctx context.Context, body []byte, ctype string, re
 			return asr.Result{}, nil // silence: StepFun 400 "no speech found"
 		}
 		return asr.Result{}, asr.HTTPError(ID, resp.StatusCode, code, msg)
+	}
+	// shortcut: this request went without hotwords; resend it with the
+	// prompt if one lost request per endpoint and run turns out to matter.
+	if u, err := url.Parse(c.endpoint); keyterms && !bytes.Contains(raw, []byte(`"applied_keyterms"`)) && err == nil && u.Hostname() != hostedMoss {
+		noKeyterms.Store(c.endpoint, true)
 	}
 	if IsChatCompletionsEndpoint(c.endpoint) {
 		return parseChatCompletions(raw)

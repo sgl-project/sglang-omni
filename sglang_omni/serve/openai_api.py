@@ -80,9 +80,16 @@ from sglang_omni.http.admin_auth import (
     resolve_admin_api_key,
 )
 from sglang_omni.http.favicon import register_favicon
-from sglang_omni.proto.admin import AdminResponse
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_FLUSH_CACHE,
+    AdminErrorResponse,
+    AdminResponse,
+    AdminTimeoutError,
+)
 from sglang_omni.proto.session import SessionLimits
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
+from sglang_omni.serve.audio_metrics import AudioMetrics
 from sglang_omni.serve.diarizations import register_diarizations
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.protocol import (
@@ -133,6 +140,7 @@ from sglang_omni.serve.speech_limits import (
     MAX_VOICE_UPLOAD_BODY_BYTES,
     MAX_VOICE_UPLOAD_BYTES,
 )
+from sglang_omni.serve.speech_metrics import SpeechMetricsMiddleware
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.serve.speech_stream_outcomes import SpeechStreamOutcomes
 from sglang_omni.serve.speech_streaming import (
@@ -250,6 +258,7 @@ def create_app(
     architectures: list[str] | None = None,
     audio_chunking: ResolvedAudioChunking | None = None,
     interleaved_output: bool = False,
+    audio_metrics: AudioMetrics | None = None,
 ) -> FastAPI:
     """Create a FastAPI application with OpenAI-compatible endpoints.
 
@@ -266,7 +275,7 @@ def create_app(
         custom_voice_config: Checkpoint speaker names and task type for CustomVoice.
             When present, reference inputs and uploaded-voice resolution are disabled.
         supports_audio_translation: Whether the configured pipeline supports
-            ``/v1/audio/translations``.
+            /v1/audio/translations.
         required_speech_reference_count: Exact reference count required before
             dispatching a speech request to the backend.
         speaker_embedding_size: Number of values a precomputed speaker
@@ -278,32 +287,32 @@ def create_app(
             transcript and style instructions are mutually exclusive.
         speech_request_validator_cls: Model-specific speech validation and encoding policy.
         additional_speech_languages: Pipeline-specific accepted languages.
-        max_speech_input_chars: Maximum accepted input characters, or ``None``
+        max_speech_input_chars: Maximum accepted input characters, or None
             to defer length validation to model-specific context checks.
         supported_speech_fields: Speech request fields the pipeline accepts;
             other and unknown fields are refused before parsing. None accepts
             every protocol field and ignores unknown ones.
-        enable_realtime: If True, mount the WebSocket ``/v1/realtime``
+        enable_realtime: If True, mount the WebSocket /v1/realtime
             endpoint (OpenAI Realtime API) and the Session protocol on
-            ``/v1/session``.
+            /v1/session.
         supports_realtime_audio_output: Whether the mounted realtime endpoint
             can request streamed audio from the configured pipeline.
         realtime_transcription: Pipeline-owned live-ASR strategy declaration.
         allowed_local_media_path: Directory that local media references in TTS
-            requests must resolve inside. ``file://`` references are disabled
+            requests must resolve inside. file:// references are disabled
             when omitted; bare local paths remain allowed by default but are
             also restricted to this directory once it is configured.
         allowed_media_domains: Domains allowed for remote TTS reference audio.
         admin_api_key: Optional API key for admin-control endpoints.
         tts_batch_max_items: Maximum items accepted by
-            ``/v1/audio/speech/batch``.
+            /v1/audio/speech/batch.
         enable_speech_sse_named_events: Add event names to speech SSE frames
             and report stream failures as speech.audio.error.
-        audio_chunking: Long-audio chunking policy for ``/v1/audio/transcriptions``,
+        audio_chunking: Long-audio chunking policy for /v1/audio/transcriptions,
             declared by the pipeline config. None keeps chunking off.
         interleaved_output: Whether results are ordered interleaved (UMM)
-            segments, which ``/generate`` streams. Other pipelines refuse
-            ``stream=true`` on ``/generate``.
+            segments, which /generate streams. Other pipelines refuse
+            stream=true on /generate.
 
     Returns:
         Configured FastAPI application.
@@ -321,6 +330,10 @@ def create_app(
         VoiceUploadBodyLimitMiddleware,
         max_bytes=MAX_VOICE_UPLOAD_BODY_BYTES,
     )
+    if audio_metrics is not None:
+        app.add_middleware(SpeechMetricsMiddleware, metrics=audio_metrics)
+    else:
+        pass
 
     # Store references in app state for access from route handlers
     app.state.client = client
@@ -807,6 +820,44 @@ def register_models(app: FastAPI) -> None:
 def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
     _auth = make_admin_auth_dependency(admin_api_key)
 
+    @app.exception_handler(AdminTimeoutError)
+    async def handle_admin_timeout(
+        request: Request, exc: AdminTimeoutError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=504, content={"detail": exc.response})
+
+    @app.post(
+        "/flush_cache",
+        dependencies=[Depends(_auth)],
+        response_model=AdminResponse,
+        responses={
+            400: {"model": AdminErrorResponse},
+            504: {"model": AdminErrorResponse},
+        },
+    )
+    async def flush_cache() -> JSONResponse:
+        """Flush the reusable caches of every stage and the API server process."""
+        client: Client = app.state.client
+        return admin_response(
+            await client.admin(ADMIN_FLUSH_CACHE, include_api_process_caches=True)
+        )
+
+    @app.get(
+        "/cache_stats",
+        dependencies=[Depends(_auth)],
+        response_model=AdminResponse,
+        responses={
+            400: {"model": AdminErrorResponse},
+            504: {"model": AdminErrorResponse},
+        },
+    )
+    async def cache_stats() -> JSONResponse:
+        """Snapshot cache counters and sizes. Stages without a prefix cache report null."""
+        client: Client = app.state.client
+        return admin_response(
+            await client.admin(ADMIN_CACHE_STATS, include_api_process_caches=True)
+        )
+
     @app.get("/model_info", dependencies=[Depends(_auth)])
     async def model_info_get() -> JSONResponse:
         client: Client = app.state.client
@@ -1171,6 +1222,11 @@ async def chat_non_stream(
                 index=0,
                 message=message,
                 finish_reason=result.finish_reason,
+                logprobs=(
+                    None
+                    if result.text_logprobs is None
+                    else {"content": result.text_logprobs}
+                ),
             )
         ],
         usage=usage,
@@ -1962,6 +2018,7 @@ def register_speech(app: FastAPI) -> None:
         except SpeechAPIError as exc:
             return speech_error_response(exc)
 
+        request.state.audio_streaming = req.stream
         if req.stream:
             try:
                 return await speech_audio_response(
@@ -2014,6 +2071,7 @@ def register_speech(app: FastAPI) -> None:
             # travels in the same X- header channel as usage.
             "X-Finish-Reason": result.finish_reason,
         }
+        request.state.audio_duration_s = result.duration_seconds
         if result.sample_rate is not None:
             headers["X-Sample-Rate"] = str(result.sample_rate)
         else:
@@ -2195,6 +2253,13 @@ async def speech_audio_response(
     output_sample_rate: int | None = None,
 ) -> StreamingResponse:
     """Stream PCM/WAV bytes or SSE after the first audio sets the headers."""
+    gen_req = replace(
+        gen_req,
+        metadata={
+            **gen_req.metadata,
+            "accept_pcm16": output_sample_rate is None and speed == 1.0,
+        },
+    )
     audio_stream = SpeechAudioStream(output_sample_rate=output_sample_rate, speed=speed)
     stream_outcome = SpeechStreamOutcome(
         request_id=request_id, finish_reason=UNKNOWN_FINISH_REASON

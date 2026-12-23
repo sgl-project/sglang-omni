@@ -1134,17 +1134,9 @@ def test_worker_restages_every_step_a_captured_graph_can_hold(
     assert staged_states == [7, 14, 0]
 
 
-@pytest.mark.accelerator
-@REQUIRES_CUDA
-@pytest.mark.parametrize("graph_rows", [1, 4])
-@pytest.mark.parametrize("seeded", [False, True])
-def test_exact_draft_graph_refreshes_history_and_noise(
+def exact_draft_sampler(
     graph_rows: int,
-    seeded: bool,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Graph replay must use current histories after shrink, growth, and slot reuse."""
-    torch.manual_seed(817)
+) -> tuple[dspark_draft.FunCosyVoice3DSparkDraftModel, ExactDraftGraphSampler]:
     model = dspark_draft.FunCosyVoice3DSparkDraftModel.__new__(
         dspark_draft.FunCosyVoice3DSparkDraftModel
     )
@@ -1171,6 +1163,35 @@ def test_exact_draft_graph_refreshes_history_and_noise(
         tp_sync=SpecTpSync(SimpleNamespace(world_size=1)),
     )
     model.markov_head.block_sampler = sampler.compiled_sampler
+    return model, sampler
+
+
+@pytest.mark.accelerator
+@REQUIRES_CUDA
+def test_a_draft_step_with_gradients_on_stages_logits_without_the_grad_flag() -> None:
+    """Staged draft logits that require grad make the compiled exact verify recompile at the first served batch."""
+    _, sampler = exact_draft_sampler(graph_rows=2)
+
+    sampler(
+        torch.randn(2 * 8, 32, device="cuda", dtype=torch.bfloat16),
+        torch.randint(0, VOCAB_SIZE, (2 * 8,), device="cuda"),
+    )
+
+    assert not sampler.step_logits.requires_grad
+
+
+@pytest.mark.accelerator
+@REQUIRES_CUDA
+@pytest.mark.parametrize("graph_rows", [1, 4])
+@pytest.mark.parametrize("seeded", [False, True])
+def test_exact_draft_graph_refreshes_history_and_noise(
+    graph_rows: int,
+    seeded: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Graph replay must use current histories after shrink, growth, and slot reuse."""
+    torch.manual_seed(817)
+    model, sampler = exact_draft_sampler(graph_rows)
     worker, batch = decode_step_worker(model, sampler, torch.device("cuda"))
     state_builder = Mock()
     monkeypatch.setattr(dspark_worker, "build_step_sampling_state", state_builder)

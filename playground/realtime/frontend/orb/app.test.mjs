@@ -3,14 +3,17 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
+import { CameraControl, FrameFeed } from "./camera.js";
 import { DuplexSession, registerPluginRenderer } from "./session.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
 const workletSource = readFileSync(new URL("./worklet.js", import.meta.url), "utf8");
 
-// elements receives the page's elements by id, so a test can read a control's state or label; microphone grants a fake microphone whose capture node a test feeds frames; the clock is performance.now, advanced by advance(ms); pageConfig adds the window.DEMO_* settings a deployment's config.js sets.
+// elements receives the page's elements by id, so a test can read a control's state or label; microphone grants a fake microphone whose capture node a test feeds frames; the clock is performance.now, advanced by advance(ms), and runTimers() fires the timeouts still pending; pageConfig adds the window.DEMO_* settings a deployment's config.js sets.
 function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptions = {}, elements = new Map(), microphone = false, pageConfig = {} } = {}) {
   const nodes = [];
+  const timers = new Map();
+  let timerCount = 0;
   const sockets = [];
   const clock = { now: 12345 };
   let microphoneRequests = 0;
@@ -33,17 +36,21 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
       addEventListener() {},
       createElement: () => ({}),
       getElementById: (id) => {
-        if (!elements.has(id)) elements.set(id, { dataset: {}, attributes: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute(name, value) { this.attributes[name] = value; }, replaceChildren() {} });
+        if (!elements.has(id)) elements.set(id, { dataset: {}, attributes: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute(name, value) { this.attributes[name] = value; }, toggleAttribute(name, force) { if (force) this.attributes[name] = ""; else delete this.attributes[name]; }, replaceChildren() {} });
         return elements.get(id);
       },
     },
     matchMedia: () => ({ matches: false }),
     localStorage: { getItem() { return null; } },
-    setTimeout() {},
-    clearTimeout() {},
+    setTimeout: (callback) => {
+      timers.set(++timerCount, callback);
+      return timerCount;
+    },
+    clearTimeout: (timer) => timers.delete(timer),
     setInterval() {},
     requestAnimationFrame() {},
     Camera: class { stop() {} },
+    CameraControl,
     Orb: class {},
     Settings: class {
       async init() {}
@@ -125,6 +132,12 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
     connect: () => vm.runInContext("connect()", context),
     settled: () => vm.runInContext("eventChain", context),
     interrupt: () => vm.runInContext("interrupt()", context),
+    runTimers: () => {
+      for (const [timer, callback] of [...timers]) {
+        timers.delete(timer);
+        callback();
+      }
+    },
   };
 }
 
@@ -297,6 +310,36 @@ test("a turn-based reply plays untrimmed at 1.0x and its unplayed tail is droppe
   assert.ok(statuses.length > 0 && statuses.every((status) => status.rate === 1 && status.droppedMs === 0));
 });
 
+test("speech still queued when a native reply ends on a pause plays on in the next reply", async () => {
+  const speechSample = 0x2020 / 32768;
+  for (const reason of ["pause", "stop"]) {
+    const app = createApp();
+    await app.connect();
+    const socket = app.sockets[0];
+    socket.open();
+    grant(socket, 400);
+    await app.settled();
+    const node = app.nodes[0];
+    node.render(240);
+    // note (Haoling Pu): Haru ends a reply after 2 s of quiet output, so 0.3 s of speech is still queued at the rollover when playback is 2.3 s behind, under the catch-up skip.
+    socket.receive({ type: "response.created", response: { id: "spoken" } });
+    socket.receive({ type: "response.output_audio.delta", response_id: "spoken", delta: Buffer.alloc(14400, 32).toString("base64") });
+    socket.receive({ type: "response.output_audio.delta", response_id: "spoken", delta: Buffer.alloc(96000).toString("base64") });
+    socket.receive({ type: "response.done", response: { id: "spoken", status: "completed", status_details: { reason } } });
+    socket.receive({ type: "response.created", response: { id: "next" } });
+    await app.settled();
+    const speechPlayed = node.render(24000).filter((sample) => sample > speechSample / 2).length;
+    const droppedMs = app.session.trace.findLast((row) => row.event.type === "playback.status").event.droppedMs;
+    if (reason === "pause") {
+      assert.ok(speechPlayed > 6000, `${speechPlayed} samples of speech played`);
+      assert.equal(droppedMs, 0);
+    } else {
+      assert.equal(speechPlayed, 0);
+      assert.ok(droppedMs > 1500);
+    }
+  }
+});
+
 test("audio waits for a replacement node to be configured and old node status is ignored", async () => {
   const moduleReady = Promise.withResolvers();
   const moduleLoading = Promise.withResolvers();
@@ -360,6 +403,15 @@ test("a grant finishing during reconnect cannot configure or start the next sess
   const node = app.nodes.at(-1);
   assert.equal(node.context.sampleRate, 24000);
   assert.equal(node.messages.find((message) => message.type === "config").nativeUnitSamples, 24000);
+});
+
+test("the mute button shows the slashed microphone only while muted", () => {
+  const app = createApp();
+  const micIcons = () => [...app.run('["micOn", "micOff"].map((id) => "hidden" in ui[id].attributes)')];
+  app.run("ui.muteBtn.listeners.click()");
+  assert.deepEqual(micIcons(), [true, false]);
+  app.run("ui.muteBtn.listeners.click()");
+  assert.deepEqual(micIcons(), [false, true]);
 });
 
 test("the first session.update carries what the settings panel chose, turn detection included", async () => {
@@ -526,6 +578,44 @@ test("a stop's mute does not carry into the next session", async () => {
   const playback = app.nodes[0];
   assert.equal(playback.messages.filter((message) => message.type === "push").length, 2);
   assert.notEqual(app.run("mood(0, 0, performance.now()).line"), "Muted until you speak");
+});
+
+test("a high-refresh session stamps one camera frame per slot of each unit; a default session one per unit", async () => {
+  for (const [stackFrames, stamps] of [[null, [80, 1040, 2000]], [5, [80, 240, 400, 640, 800, 1040, 1200, 1440, 1600, 1840, 2000]]]) {
+    const sent = [];
+    const extension = stackFrames ? { stack_frames: stackFrames } : null;
+    const session = new DuplexSession({ transport: (event) => sent.push(event), now: () => 0, extension });
+    await session.handle({ type: "session.created", session: { id: "s" } });
+    const granted = { input_audio_format: { type: "audio/pcm", rate: 16000 }, native_unit_ms: 1000, input_modalities: ["audio", "image"], input_image_format: { types: ["image/jpeg"], max_bytes: 1024, max_frames_per_unit: stackFrames || 4 } };
+    await session.handle({ type: "session.updated", session: { sglang: { ...extension, granted } } });
+    session.frameFeed = new FrameFeed(async () => ({ base64: "AA==", bytes: 1 }));
+    for (let packet = 0; packet < 25; packet += 1) {
+      session.pushInput(new Int16Array(1280));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.deepEqual(sent.filter((event) => event.type === "sglang.input_image.append").map((event) => event.sglang.t_ms), stamps);
+  }
+});
+
+test("settings the server rejects end the call with its reason instead of leaving the page at Connecting", async () => {
+  const elements = new Map();
+  const app = createApp({ elements, sessionOptions: { outputModalities: ["audio"], extension: { max_slice_nums: 5, stack_frames: 5 } } });
+  await app.connect();
+  const socket = app.sockets[0];
+  socket.open();
+  await app.settled();
+  const update = socket.sent.find((event) => event.type === "session.update");
+  socket.receive({ type: "error", sglang: { fatal: false }, error: { type: "invalid_request_error", code: "invalid_request", message: "stacked frames need max_slice_nums 4 or lower", event_id: update.event_id, param: "session.sglang.stack_frames" } });
+  await app.settled();
+  assert.equal(socket.sent.at(-1).type, "session.close");
+
+  socket.receive({ type: "session.closed", reason: "client_closed" });
+  await app.settled();
+  await socket.close();
+  app.runTimers();
+  assert.equal(elements.get("startBtn").hidden, false);
+  assert.equal(elements.get("warning").hidden, false);
+  assert.equal(elements.get("warning").textContent, "The server rejected these settings: stacked frames need max_slice_nums 4 or lower (session.sglang.stack_frames)");
 });
 
 test("the skeleton follows the voice the playback has reached, and holds while it stalls", async () => {

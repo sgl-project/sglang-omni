@@ -27,7 +27,7 @@ def published_bags(monkeypatch):
 
 
 class FakeTensor:
-    """Minimal stand-in for a torch tensor exposing only ``.shape``."""
+    """Minimal stand-in for a torch tensor exposing only .shape."""
 
     def __init__(self, first_dim: int):
         self.shape = (first_dim, 8)
@@ -190,7 +190,7 @@ def test_read_captured_bs_empty_list_is_none():
 
 
 def as_named(_unused, clsname, **attrs):
-    """Build an object whose ``type().__name__ == clsname`` carrying attrs."""
+    """Build an object whose type().__name__ == clsname carrying attrs."""
     obj = type(clsname, (), {})()
     for k, v in attrs.items():
         setattr(obj, k, v)

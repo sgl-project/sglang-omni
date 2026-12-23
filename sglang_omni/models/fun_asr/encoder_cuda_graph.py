@@ -10,21 +10,20 @@ varies), Fun-ASR varies in two dims: batch size (1..pre_lm_max_batch_size)
 and LFR frame count (up to ~500 for the 30 s clip limit). We bucket both and
 pad up on replay:
 
-* batch rows are padded with ``ilens=1`` silence rows (a fully-masked row
+* batch rows are padded with ilens=1 silence rows (a fully-masked row
   would produce NaN through SDPA; one valid zero frame keeps the row finite
   and its output is discarded),
 * time is padded with masked frames — the same masking the eager batched
   path already applies to every non-longest item in a batch.
 
 The SANM mask is derived from a static lengths tensor *inside* the capture,
-so a replay only needs ``copy_`` of the input features and lengths.
+so a replay only needs copy_ of the input features and lengths.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from typing import List, Optional, Tuple
 
 import torch
 from sglang.srt.utils import get_available_gpu_memory
@@ -90,8 +89,8 @@ class FunASREncoderCudaGraphRunner:
         self.min_free_gb = float(min_free_gb)
         self.warmup_iters = int(warmup_iters)
         # (batch_bucket, t_bucket) -> (graph, static_xs, static_ilens, static_out)
-        self.graphs: dict[Tuple[int, int], tuple] = {}
-        self.failed: set[Tuple[int, int]] = set()
+        self.graphs: dict[tuple[int, int], tuple] = {}
+        self.failed: set[tuple[int, int]] = set()
         self.pool = None
         # note (wilsonzheng0327): serializes capture and replay -- replay
         # mutates the bucket's static buffers, and both the pre-LM worker and
@@ -100,7 +99,7 @@ class FunASREncoderCudaGraphRunner:
         self.done_event = self.device_module.Event()
         self.event_recorded = False
 
-    def forward(self, xs: torch.Tensor, mask: Optional[torch.Tensor]) -> torch.Tensor:
+    def forward(self, xs: torch.Tensor, mask: torch.Tensor | None) -> torch.Tensor:
         enc_out = self.audio_tower(xs, mask)
         return self.projector(enc_out, mask)
 
@@ -161,10 +160,10 @@ class FunASREncoderCudaGraphRunner:
         return graph, static_xs, static_ilens, static_out
 
     @torch.no_grad()
-    def run(self, xs: torch.Tensor, lengths: List[int]) -> Optional[torch.Tensor]:
-        """Replay for ``xs`` [B, T, feat] with per-item valid ``lengths``.
+    def run(self, xs: torch.Tensor, lengths: list[int]) -> torch.Tensor | None:
+        """Replay for xs [B, T, feat] with per-item valid lengths.
 
-        Returns adaptor output ``[B, T', llm_dim]`` for the real batch rows,
+        Returns adaptor output [B, T', llm_dim] for the real batch rows,
         or None when no bucket fits / capture failed (caller falls back to
         the eager path).
         """

@@ -1,0 +1,462 @@
+"""Desktop panel command messages and click-through safety."""
+
+import asyncio
+import io
+import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from gateway import bar, server
+from gateway.bar import BarProcess
+from gateway.server import Gateway
+from playwright.async_api import Error as PlaywrightError
+
+if sys.platform == "darwin":
+    from gateway import bar_macos, macos, macos_input
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS controls")
+@pytest.mark.parametrize(
+    "movement, expected_clicks, expected_drags",
+    [([], 1, 0), ([(1, 1)], 1, 0), ([(12, 8)], 0, 1)],
+)
+def test_status_click_opens_input_but_drag_only_moves_window(
+    movement: list[tuple[int, int]], expected_clicks: int, expected_drags: int
+) -> None:
+    """The status previously consumed every mouse drag as an edit click."""
+
+    def event(kind: int, point: tuple[int, int]) -> Mock:
+        result = Mock()
+        result.type.return_value = kind
+        result.locationInWindow.return_value = SimpleNamespace(x=point[0], y=point[1])
+        return result
+
+    down = event(bar_macos.AppKit.NSEventTypeLeftMouseDown, (0, 0))
+    events = [
+        event(bar_macos.AppKit.NSEventTypeLeftMouseDragged, point) for point in movement
+    ]
+    events.append(
+        event(
+            bar_macos.AppKit.NSEventTypeLeftMouseUp,
+            movement[-1] if movement else (0, 0),
+        )
+    )
+    window = Mock()
+    window.nextEventMatchingMask_.side_effect = events
+    control = Mock()
+    control.isEnabled.return_value = True
+    control.window.return_value = window
+    bar_macos.StatusButton.mouseDown_.callable(control, down)
+    assert control.sendAction_to_.call_count == expected_clicks
+    assert window.performWindowDragWithEvent_.call_count == expected_drags
+    if expected_drags:
+        window.performWindowDragWithEvent_.assert_called_once_with(down)
+
+
+def controller(command: Mock) -> BarProcess:
+    process = Mock(stdin=io.BytesIO(), stdout=io.BytesIO())
+    result = BarProcess(
+        process, control_loop=asyncio.get_running_loop(), command=command
+    )
+    result.send = Mock()
+    return result
+
+
+def test_bar_control_commands_and_matching_pointer_ack() -> None:
+    async def run() -> None:
+        command = Mock()
+        panel = controller(command)
+        try:
+            panel.receive(b'{"type":"bar_command","command":"toggle_mic"}')
+            panel.receive(b'{"type":"bar_command","command":"something_else"}')
+            panel.receive(b"not json")
+            await asyncio.sleep(0)
+            command.assert_called_once_with("toggle_mic")
+            panel.text = Mock()
+            panel.receive(b'{"type":"bar_text","text":"  open notes  "}')
+            panel.receive(b'{"type":"bar_text","text":42}')
+            panel.receive(b'{"type":"bar_text","text":" "}')
+            await asyncio.sleep(0)
+            panel.text.assert_called_once_with("open notes")
+            request = asyncio.create_task(panel.lock_pointer())
+            await asyncio.sleep(0)
+            lock = panel.send.call_args.args[0]
+            assert lock["type"] == "pointer_lock"
+            panel.receive(
+                json.dumps({"type": "bar_ack", "id": lock["id"] + 1}).encode()
+            )
+            await asyncio.sleep(0)
+            assert not request.done()
+            panel.receive(json.dumps({"type": "bar_ack", "id": lock["id"]}).encode())
+            assert await request == lock["id"]
+            panel.unlock_pointer(lock["id"])
+            panel.send.assert_called_with({"type": "pointer_unlock", "id": lock["id"]})
+        finally:
+            panel.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_unfinished_lock_releases_matching_id(
+    monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    monkeypatch.setattr(bar, "POINTER_ACK_SECONDS", 0.01 if not cancel else 1.5)
+
+    async def run() -> None:
+        panel = controller(Mock())
+        try:
+            request = asyncio.create_task(panel.lock_pointer())
+            await asyncio.sleep(0)
+            if cancel:
+                request.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await request
+            else:
+                with pytest.raises(TimeoutError):
+                    await request
+            assert [call.args[0] for call in panel.send.call_args_list] == [
+                {"type": "pointer_lock", "id": 1},
+                {"type": "pointer_unlock", "id": 1},
+            ]
+            assert not panel.pending_acks
+        finally:
+            panel.close()
+
+    asyncio.run(run())
+
+
+def test_native_mic_reports_browser_state_and_end_closes_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server, "DESKTOP", True)
+
+    async def run() -> None:
+        gateway = Gateway()
+        socket = AsyncMock()
+        gateway.clients.add(socket)
+        gateway.desktop_connected = True
+        gateway.stop = AsyncMock()
+        try:
+            await gateway.handle_bar_command("toggle_mic")
+            assert gateway.mic_pending and not gateway.mic_active
+            assert [
+                json.loads(call.args[0]) for call in socket.send_text.await_args_list
+            ] == [
+                {"type": "mic_state", "active": False, "pending": True},
+                {"type": "mic_control", "active": True},
+            ]
+            await gateway.receive_mic_state({"active": True, "pending": False})
+            assert gateway.mic_active and not gateway.mic_pending
+            await gateway.handle_bar_command("toggle_mic")
+            assert json.loads(socket.send_text.await_args.args[0]) == {
+                "type": "mic_control",
+                "active": False,
+            }
+            await gateway.receive_mic_state({"active": False})
+            assert not gateway.mic_active and not gateway.mic_pending
+            await gateway.handle_bar_command("stop")
+            gateway.stop.assert_awaited_once_with("bar")
+            await gateway.handle_bar_command("end")
+            socket.close.assert_awaited_once_with(code=1000)
+            assert gateway.desktop_ending
+        finally:
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_muting_discards_partial_voice_without_canceling_active_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server, "DESKTOP", True)
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.broadcast = AsyncMock()
+        final = asyncio.Event()
+        pending = asyncio.create_task(final.wait())
+        active = asyncio.create_task(asyncio.Event().wait())
+        gateway.speech = [b"partial"]
+        gateway.carried = b"previous utterance"
+        gateway.pending_audio = b"still transcribing"
+        gateway.carried_bytes = len(gateway.carried)
+        gateway.preroll.append(b"earlier")
+        gateway.pending = pending
+        gateway.utterance_final = final
+        gateway.task = active
+        gateway.executor = Mock(may_act=asyncio.Event())
+        try:
+            await gateway.receive_mic_state({"active": False, "pending": False})
+            assert pending.cancelled()
+            assert not active.done()
+            assert (
+                gateway.pending is None and not gateway.speech and not gateway.preroll
+            )
+            assert gateway.carried == gateway.pending_audio == b""
+            assert gateway.carried_bytes == 0
+            assert gateway.executor.may_act.is_set()
+            assert {"type": "speech_stopped"} in [
+                call.args[0] for call in gateway.broadcast.await_args_list
+            ]
+        finally:
+            active.cancel()
+            await asyncio.gather(active, return_exceptions=True)
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer gate")
+def test_pointer_waits_for_ack_and_rechecks_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        order = []
+        page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.monitor = Mock(generation=1)
+        page.pointer_bar = Mock(lock_pointer=AsyncMock(return_value=7))
+        page.panel_overlaps = Mock(
+            side_effect=lambda *args, **kwargs: not kwargs.get("on_screen_only", False)
+        )
+        monkeypatch.setattr(macos, "window_frames", lambda *args, **kwargs: [])
+        page.pointer_bar.lock_pointer.side_effect = lambda: order.append("locked") or 7
+        page.pointer_bar.unlock_pointer.side_effect = lambda _: order.append("unlocked")
+        page.check = Mock(side_effect=lambda _: order.append("checked"))
+        page.focus = Mock(return_value=9)
+        page.hit = Mock(return_value=(10, "Search"))
+        target = Mock(generation=1, point=Mock(return_value=(50, 60)))
+        click = AsyncMock(side_effect=lambda *args: order.append("clicked"))
+        monkeypatch.setattr(macos, "click", click)
+        action = {"action": "click", "x": 500, "y": 600}
+        await page.act(target, action)
+        assert order == [
+            "checked",
+            "locked",
+            "checked",
+            "checked",
+            "checked",
+            "clicked",
+            "unlocked",
+        ]
+        page.pointer_bar.lock_pointer.assert_awaited_once_with()
+        order.clear()
+        page.pointer_bar.lock_pointer.side_effect = TimeoutError()
+        with pytest.raises(PlaywrightError, match="pointer control"):
+            await page.act(target, action)
+        assert order == ["checked"]
+        assert click.call_count == 1
+        order.clear()
+        page.pointer_bar.lock_pointer.side_effect = None
+        page.check.side_effect = [None, PlaywrightError("Window changed")]
+        with pytest.raises(PlaywrightError, match="Window changed"):
+            await page.act(target, action)
+        assert order == ["unlocked"]
+        assert click.call_count == 1
+        order.clear()
+        page.check.side_effect = None
+        page.focus.side_effect = [9, 11]
+        with pytest.raises(PlaywrightError, match="Focused control"):
+            await page.act(target, action)
+        assert order == ["unlocked"]
+        assert click.call_count == 1
+
+    asyncio.run(run())
+
+
+def test_child_exit_restores_web_controls(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "DESKTOP", True)
+    monkeypatch.setattr(server, "MACOS", True)
+
+    async def run() -> None:
+        gateway = Gateway()
+        socket = AsyncMock()
+        gateway.clients.add(socket)
+        gateway.desktop_connected = True
+        gateway.native_controls_active = True
+        failed_bar = Mock(is_open=True, process=Mock(poll=Mock(return_value=1)))
+        gateway.bar = failed_bar
+        gateway.tabs = Mock(page=Mock(pointer_bar=failed_bar))
+        try:
+            await gateway.broadcast({"type": "frame"})
+            await gateway.broadcast({"type": "frame"})
+            assert gateway.bar_cleanup is not None
+            await gateway.bar_cleanup
+            events = [
+                json.loads(call.args[0]) for call in socket.send_text.await_args_list
+            ]
+            assert events == [
+                {"type": "session_state", "connected": True, "native_controls": False},
+                {"type": "frame"},
+                {"type": "frame"},
+            ]
+            assert not gateway.native_controls_active
+            assert gateway.bar is None and gateway.tabs.page.pointer_bar is None
+            failed_bar.close.assert_called_once()
+        finally:
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_native_typed_commands_and_control_clicks_preserve_pending_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server, "DESKTOP", True)
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.desktop_connected = True
+        gateway.clients.add(AsyncMock())
+        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor.may_act.set()
+        gateway.task = asyncio.create_task(asyncio.Event().wait())
+        gateway.pending_confirm = asyncio.get_running_loop().create_future()
+        gateway.stop = AsyncMock()
+        gateway.start_text = Mock()
+        try:
+            gateway.on_input(False, True)
+            await asyncio.sleep(0)
+            gateway.stop.assert_not_called()
+            assert not gateway.pending_confirm.done()
+            gateway.schedule_bar_command("compose")
+            assert not gateway.executor.may_act.is_set()
+            gateway.schedule_bar_command("cancel_compose")
+            assert gateway.executor.may_act.is_set()
+            gateway.schedule_bar_command("compose")
+            gateway.submit_bar_text("confirm")
+            gateway.start_text.assert_called_once()
+            assert gateway.start_text.call_args.args[0] == "confirm"
+            gateway.on_input(False)
+            await asyncio.sleep(0)
+            gateway.stop.assert_awaited_once()
+            gateway.stop.reset_mock()
+            gateway.on_input(True, True)
+            await asyncio.sleep(0)
+            assert gateway.stop.await_args.args[0] == "key"
+        finally:
+            gateway.task.cancel()
+            await asyncio.gather(gateway.task, return_exceptions=True)
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input and panel")
+def test_panel_mouse_events_do_not_invalidate_actions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.task = asyncio.create_task(asyncio.Event().wait())
+        gateway.stop = AsyncMock()
+        monitor = macos.InputMonitor.__new__(macos.InputMonitor)
+        monitor.callback = gateway.on_input
+        monitor.ignored_process_id = 42
+        monitor.client_process_id = None
+        monitor.generation = 1
+        monitor.composing = False
+        field = Mock(return_value=0)
+        monkeypatch.setattr(macos_input.Q, "CGEventGetIntegerValueField", field)
+        windows = [
+            {
+                "kCGWindowOwnerPID": 42,
+                "kCGWindowName": "Controls",
+                "kCGWindowBounds": {"X": 10, "Y": 10, "Width": 100, "Height": 40},
+            },
+            {
+                "kCGWindowOwnerPID": 42,
+                "kCGWindowName": "SGLive Agent Pointer",
+                "kCGWindowBounds": {"X": 500, "Y": 10, "Width": 44, "Height": 44},
+            },
+            {
+                "kCGWindowOwnerPID": 42,
+                "kCGWindowName": "SGLive Agent Subtitle",
+                "kCGWindowBounds": {"X": 150, "Y": 10, "Width": 200, "Height": 80},
+            },
+        ]
+        monkeypatch.setattr(
+            macos_input.Q, "CGWindowListCopyWindowInfo", lambda *args: windows
+        )
+        for on_screen_only in (True, False):
+            assert macos_input.window_frames(42, on_screen_only=on_screen_only) == [
+                (10, 10, 110, 50)
+            ]
+        location = Mock(return_value=Mock(x=20, y=30))
+        monkeypatch.setattr(macos_input.Q, "CGEventGetLocation", location)
+        try:
+            monitor.receive(None, macos_input.Q.kCGEventLeftMouseDown, None, None)
+            await asyncio.sleep(0)
+            gateway.stop.assert_not_awaited()
+            assert monitor.generation == 1
+            location.return_value = Mock(x=200, y=30)
+            monitor.receive(None, macos_input.Q.kCGEventLeftMouseDown, None, None)
+            await asyncio.sleep(0)
+            assert monitor.generation == 2
+            assert gateway.stop.await_args.args[0] == "user input"
+        finally:
+            gateway.task.cancel()
+            await asyncio.gather(gateway.task, return_exceptions=True)
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer gate")
+def test_hit_inspection_waits_only_for_overlapping_panel_and_rechecks_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.monitor = Mock(generation=1)
+        panel = Mock(lock_pointer=AsyncMock(return_value=7), process=Mock(pid=42))
+        page.pointer_bar = panel
+        page.check = Mock()
+        page.focus = Mock(return_value=9)
+        target = Mock(generation=1, point=Mock(return_value=(50, 60)))
+        action = {"action": "click", "x": 500, "y": 600}
+        hidden = False
+
+        def frames(
+            pid: int, *, on_screen_only: bool = True
+        ) -> list[tuple[int, int, int, int]]:
+            return [] if on_screen_only and hidden else [(10, 10, 100, 100)]
+
+        def hit(*args) -> tuple[int, str]:
+            return (1, "Delete") if hidden else (2, "Mute")
+
+        async def lock() -> int:
+            nonlocal hidden
+            hidden = True
+            return 7
+
+        def unlock(pointer_id: int) -> None:
+            nonlocal hidden
+            hidden = False
+
+        panel.lock_pointer.side_effect = lock
+        panel.unlock_pointer.side_effect = unlock
+        page.hit = Mock(side_effect=hit)
+        monkeypatch.setattr(macos, "window_frames", frames)
+        monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+        assert await page.action_hits(target, action) == ((1, "Delete"),)
+        assert not hidden
+        click = AsyncMock()
+        monkeypatch.setattr(macos, "click", click)
+        may_act = asyncio.Event()
+        with pytest.raises(PlaywrightError, match="interrupted"):
+            await page.act(
+                target, action, may_act=may_act, expected_hits=((1, "Delete"),)
+            )
+        click.assert_not_called()
+        target.point.return_value = (500, 600)
+        panel.lock_pointer.reset_mock()
+        may_act.set()
+        await page.act(target, action, may_act=may_act)
+        panel.lock_pointer.assert_not_awaited()
+        assert click.await_count == 1
+        assert click.call_args.args[:3] == (500, 600, False)
+
+    asyncio.run(run())

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -15,6 +16,7 @@ from sglang_omni.models.minimax_music3.serial_offload import (
     get_coordinator,
     torch_memory_saver,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
@@ -22,9 +24,11 @@ from sglang_omni.scheduling.engine_factory import (
     TtsEngineBuilder,
 )
 from sglang_omni.scheduling.generation_batch_policy import build_default_cuda_graph_bs
+from sglang_omni.scheduling.stage_residency import require_offload_memory_saver
 from sglang_omni.scheduling.types import DeferredAdmission
 from sglang_omni.scheduling.weight_cache import checkpoint_identity
 
+logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from sglang.srt.configs.model_config import ModelConfig
     from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
@@ -139,6 +143,18 @@ class MiniMaxMusic3EngineBuilder(TtsEngineBuilder["MiniMaxMusic3SGLangRequestDat
             overrides["enable_weights_cpu_backup"] = False
             overrides["enable_torch_compile"] = False
             overrides["disable_overlap_schedule"] = True
+            if not current_platform.supports_graph_replay_after_memory_remap():
+                logger.warning(
+                    "MiniMax Music 3 serial offload runs AR decode eagerly on "
+                    f"{current_platform.device_type}: its graphs cannot replay after "
+                    "the weights they read are swapped back"
+                )
+                overrides["disable_cuda_graph"] = True
+                overrides.pop("cuda_graph_backend_decode", None)
+                overrides.pop("cuda_graph_backend_prefill", None)
+                overrides.pop("cuda_graph_config", None)
+            else:
+                pass
         else:
             pass
         self.max_running_requests = requested
@@ -174,12 +190,7 @@ class MiniMaxMusic3EngineBuilder(TtsEngineBuilder["MiniMaxMusic3SGLangRequestDat
         assert self.checkpoint_root is not None
         model = model_worker.model_runner.model
         if self.enable_serial_offload:
-            if torch_memory_saver is None:
-                raise RuntimeError(
-                    "Music3 CUDA offload requires torch_memory_saver==0.0.10"
-                )
-            else:
-                pass
+            require_offload_memory_saver(next(model.parameters()).device, "Music3")
             with torch_memory_saver.region(tag="music3_audio", enable_cpu_backup=False):
                 attach_minimax_modules(model, self.checkpoint_root)
         else:

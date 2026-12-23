@@ -362,7 +362,7 @@ func FollowUpMeeting(ctx context.Context, req MeetingFollowUpRequest, client *ht
 	}
 	capturing := &modelCapturingChat{inner: chat}
 	start := time.Now()
-	answer, err := meeting.AnswerFollowUp(ctx, capturing, req.MainLanguage, record, sum, history, question)
+	answer, err := meeting.AnswerFollowUp(ctx, capturing, req.MainLanguage, record, sum, history, question, nil)
 	var rk string
 	if rotated != nil {
 		rk = rotated()

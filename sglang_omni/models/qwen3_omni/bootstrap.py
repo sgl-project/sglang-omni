@@ -79,12 +79,10 @@ def create_thinker_scheduler(
     # note (ratish): a batch capturing hidden states cannot replay graphs captured at NULL, so a
     # capturing thinker captures its graphs at FULL with the talker's layer, as MiniCPM-o's does.
     resolved_server_args = resolved_view(server_args)
-    is_cuda_dflash = (
-        SpeculativeAlgorithm.from_string(
-            resolved_server_args.speculative_algorithm
-        ).is_dflash()
-        and current_platform.is_cuda()
-    )
+    is_dflash = SpeculativeAlgorithm.from_string(
+        resolved_server_args.speculative_algorithm
+    ).is_dflash()
+    is_cuda_dflash = is_dflash and current_platform.is_cuda()
     defer_cuda_graph_capture = (
         capture_prompt_hidden_states and not resolved_server_args.disable_cuda_graph
     )
@@ -167,12 +165,16 @@ def create_thinker_scheduler(
             output_proc,
             capture_prompt_hidden_states=capture_prompt_hidden_states,
         )
-    if is_cuda_dflash or (
-        current_platform.is_cuda()
-        and SpeculativeAlgorithm.from_string(
-            resolved_server_args.speculative_algorithm
-        ).is_eagle3()
-        and resolved_server_args.speculative_eagle_topk == 1
+    if (
+        is_cuda_dflash
+        or (is_dflash and current_platform.is_xpu())
+        or (
+            current_platform.is_cuda()
+            and SpeculativeAlgorithm.from_string(
+                resolved_server_args.speculative_algorithm
+            ).is_eagle3()
+            and resolved_server_args.speculative_eagle_topk == 1
+        )
     ):
         # note (wilsonzheng0327): SGLang's DFlash verify never applies repetition_penalty, and its EAGLE3 verify applies it once per block; each request verifies one linear block, a DFlash block or a topk-1 EAGLE3 chain, so the shared verify rows apply it exactly. A wider EAGLE3 tree keeps refusing it.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"

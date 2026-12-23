@@ -62,7 +62,7 @@ private:
 struct PrefilledSequence {
   std::vector<omni_common::KVCache> caches;
   int prompt_length = 0;
-  // The greedy token after the prompt, [1].
+  // The greedy token after the prompt, a single id of any shape.
   mlx::core::array first_token;
 };
 
@@ -86,11 +86,24 @@ public:
                            const std::vector<int> &capture_layers = {},
                            std::vector<mlx::core::array> *captured = nullptr,
                            const std::atomic<bool> *cancel = nullptr) const;
-  // Appends every layer's keys and values of hidden_states [1, length,
-  // hidden] to the caches, for later queries to attend to. The hidden states
-  // are projected as given, without the layers' input norms.
-  void AppendKeysValues(const mlx::core::array &hidden_states,
-                        std::vector<omni_common::KVCache> &caches) const;
+  // Forward for several sequences at once: embeddings [1, total, hidden] hold
+  // each row's row_lengths tokens in turn, and each row attends over its own
+  // caches at its own positions. The projections take every row's tokens in
+  // one product, so each pass reads the weights once for all the rows. The
+  // result and the captured hidden states are laid out as the embeddings.
+  mlx::core::array ForwardRows(
+      const mlx::core::array &embeddings, const std::vector<int> &row_lengths,
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches,
+      const std::vector<int> &capture_layers = {},
+      std::vector<mlx::core::array> *captured = nullptr) const;
+  // Appends every layer's keys and values of hidden_states [1, total,
+  // hidden], laid out as ForwardRows takes them, to each row's caches, for
+  // later queries to attend to. The hidden states are projected as given,
+  // without the layers' input norms.
+  void AppendKeysValuesRows(
+      const mlx::core::array &hidden_states,
+      const std::vector<int> &row_lengths,
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
   // Logits of the last position of the hidden states, [vocab].
   mlx::core::array LastLogits(const mlx::core::array &hidden_states) const;
   // Logits of every position of the hidden states, [length, vocab].
@@ -128,8 +141,22 @@ private:
                            const std::string &prefix) const;
   // Logits of normalized hidden states x.
   mlx::core::array OutputProjection(const mlx::core::array &x) const;
-  mlx::core::array Layer(const mlx::core::array &x, int layer,
-                         omni_common::KVCache &cache) const;
+  // One layer over x laid out as ForwardRows takes its embeddings; a single
+  // row is a plain sequence of any batch.
+  mlx::core::array Layer(
+      const mlx::core::array &x, int layer, const std::vector<int> &row_lengths,
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
+  // Queries of the normed input, [batch, heads, length, head_dim], before
+  // rotation.
+  mlx::core::array Queries(const mlx::core::array &normed,
+                           const std::string &prefix) const;
+  // The softmax scale of every layer's attention, 1 / sqrt(head_dim).
+  float AttentionScale() const;
+  // x plus the output projection of attended [batch, heads, length,
+  // head_dim], then plus the MLP of that.
+  mlx::core::array AttentionOutputAndMlp(const mlx::core::array &x,
+                                         const mlx::core::array &attended,
+                                         const std::string &prefix) const;
   mlx::core::array BatchLayer(const mlx::core::array &x, int layer,
                               BatchedKVCache &cache,
                               const mlx::core::array &offsets,
@@ -138,11 +165,18 @@ private:
   // positions.
   mlx::core::array Rotated(const mlx::core::array &heads,
                            const omni_common::KVCache &cache) const;
-  // One layer's keys, rotated at the cache's next positions, and values of x,
-  // each [batch, kv_heads, length, head_dim].
+  // One layer's keys, before rotation, and values of x, each [batch,
+  // kv_heads, length, head_dim].
   std::pair<mlx::core::array, mlx::core::array>
-  KeysValues(const mlx::core::array &x, const std::string &prefix,
-             const omni_common::KVCache &cache) const;
+  UnrotatedKeysValues(const mlx::core::array &x,
+                      const std::string &prefix) const;
+  // Appends each row's slice of unrotated keys and values, [batch, kv_heads,
+  // total, head_dim], to that row's cache at layer, the keys rotated at the
+  // row's positions; returns each row's filled keys and values.
+  std::vector<std::pair<mlx::core::array, mlx::core::array>> AppendRows(
+      const mlx::core::array &keys, const mlx::core::array &values, int layer,
+      const std::vector<int> &row_lengths,
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
 
   const omni_common::Checkpoint &checkpoint_;
   std::string prefix_;

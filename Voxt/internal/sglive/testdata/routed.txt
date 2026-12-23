@@ -1,0 +1,8 @@
+> {"pid":1,"type":"hello"}
+> {"text":"move on with the tab key","type":"text"}
+< {"type": "user_text", "text": "move on with the tab key", "partial": false}
+< {"type": "phase", "phase": "routing"}
+< {"type": "task", "text": "move on with the tab key", "route": "press_key"}
+< {"type": "action_started", "action_id": 1, "step": 0, "px": null, "action": {"action": "press_key", "key": "Tab"}}
+< {"type": "action", "action_id": 1, "step": 0, "px": null, "action": {"action": "press_key", "key": "Tab"}, "t": 1797993185.7576802, "model_ms": 0.8735410083318129, "exec_ms": 0.8337090112036094, "prompt_tokens": null, "status": "succeeded", "summary": {"speech_end_to_first_action_ms": {"n": 3, "p50": 272.7, "p90": 299.4}, "action_interval_ms": {"n": 1, "p50": 3.4, "p90": 3.4}, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": {"n": 4, "p50": 1.7, "p90": 16.8}, "model_ms": {"n": 4, "p50": 106.1, "p90": 212.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 4, "p50": 0.0, "p90": 0}}}
+< {"type": "done", "status": "completed", "answer": "", "dictation": false}

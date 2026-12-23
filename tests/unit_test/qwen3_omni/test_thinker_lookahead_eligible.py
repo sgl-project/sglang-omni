@@ -2,7 +2,7 @@
 """Unit tests for ThinkerModelRunner.lookahead_eligible and the lookahead sampling.
 
 lookahead_eligible reads only per-request flags (never other instance state), so it
-is exercised on a bare instance built with ``object.__new__`` and stand-in requests.
+is exercised on a bare instance built with object.__new__ and stand-in requests.
 Audio-output detection (should_generate_audio_output) is stubbed on the stand-in
 stage_payload.
 """

@@ -43,6 +43,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     nested_prefill_overrides,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.checkpoint import resolve_checkpoint as _resolve_checkpoint
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
@@ -227,7 +228,10 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         # Note (Jiaxin Deng): the fraction alone sized a 62 GB pool on an
         # H100 that the running requests can never fill; the vocoder shares
         # the GPU and was left about 10 GB of dynamic-shape headroom.
-        if overrides.get("max_total_tokens") is None:
+        if (
+            overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
             overrides["max_total_tokens"] = overrides["max_running_requests"] * (
                 self.context_length + speculative_reserve_tokens
             )
@@ -254,11 +258,15 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         model_worker.model_runner.model_config.vocab_size = TOTAL_VOCAB_SIZE
 
         model = model_worker.model_runner.model
-        llm_pt_path = os.path.join(root, "llm.pt")
-        logger.info("Loading CosyVoice3 fine-tuned weights from %s", llm_pt_path)
-        state_dict = torch.load(llm_pt_path, map_location="cpu", weights_only=True)
-        model.load_weights(list(state_dict.items()))
-        logger.info("CosyVoice3 weights loaded")
+        if current_platform.is_cpu():
+            # FunCosyVoice3SGLangModel.load_weights reads llm.pt with the backbone.
+            pass
+        else:
+            llm_pt_path = os.path.join(root, "llm.pt")
+            logger.info("Loading CosyVoice3 fine-tuned weights from %s", llm_pt_path)
+            state_dict = torch.load(llm_pt_path, map_location="cpu", weights_only=True)
+            model.load_weights(list(state_dict.items()))
+            logger.info("CosyVoice3 weights loaded")
 
         tokenizer_path = os.path.join(root, "CosyVoice-BlankEN")
         speech_tokenizer_path = os.path.join(root, "speech_tokenizer_v3.onnx")

@@ -13,7 +13,7 @@ from sglang_omni.config.schema import EngineStageConfig, PipelineConfig, StageCo
 class FakePipelineConfig(PipelineConfig):
     """A minimal two-stage pipeline that needs no model weights.
 
-    ``thinker`` is declared an engine stage so the ``engine.*`` group exists
+    thinker is declared an engine stage so the engine.* group exists
     on it and path compilation can be exercised against a per-stage type.
     The factory-kwargs hook seeds one author-owned constructor kwarg so the
     code-channel/config-channel overlay is part of the fixture too.

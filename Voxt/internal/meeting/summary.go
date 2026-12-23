@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -150,23 +149,24 @@ func ParseStoredSummary(raw string) (Summary, bool) {
 
 // SpeakerLabel is how a segment speaker appears in transcripts and exports.
 func SpeakerLabel(speaker string, names map[string]string) string {
-	if speaker == "me" {
-		return "Me"
-	}
 	if n := strings.TrimSpace(names[speaker]); n != "" {
 		return n
 	}
 	switch speaker {
+	case "me":
+		return "Me"
 	case "":
 		return "Them"
-	default:
-		if n, ok := strings.CutPrefix(speaker, "s"); ok {
-			if _, err := strconv.Atoi(n); err == nil {
-				return "Speaker " + n
-			}
-		}
-		return speaker
 	}
+	// Preview numbers look like confirmed ones but cannot be renamed.
+	id := speaker
+	if n, ok := strings.CutPrefix(speaker, "~"); ok {
+		id = "s" + n
+	}
+	if IsNumberedSpeaker(id) {
+		return "Speaker " + id[1:]
+	}
+	return speaker
 }
 
 // TranscriptRecord formats segments for summary prompts (Voxt 1.x llmInputText).
@@ -177,7 +177,11 @@ func TranscriptRecord(segs []Segment, names map[string]string) string {
 		if text == "" {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("%s：%s", SpeakerLabel(seg.Speaker, names), text))
+		label := SpeakerLabel(seg.Speaker, names)
+		if seg.Speaker == "me" && label != "Me" {
+			label = "Me (" + label + ")"
+		}
+		lines = append(lines, fmt.Sprintf("%s：%s", label, text))
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
@@ -218,159 +222,6 @@ func SummaryWindows(text string, maxWords int) []string {
 		out = append(out, p.Text)
 	}
 	return out
-}
-
-// ParseSummary decodes model output (JSON, fenced JSON, or plain text body).
-func ParseSummary(raw string) (Summary, error) {
-	raw = normalizeSummaryPayload(raw)
-	if raw == "" {
-		return Summary{}, fmt.Errorf("meeting: empty summary")
-	}
-	var payload summaryPayload
-	if json.Unmarshal([]byte(raw), &payload) == nil {
-		if s := summaryFromPayload(payload); s.Body != "" || len(s.Takeaways) > 0 || len(s.Todos) > 0 {
-			if s.Title == "" {
-				s.Title = "Transcript Summary"
-			}
-			if s.GeneratedAt.IsZero() {
-				s.GeneratedAt = time.Now()
-			}
-			return s, nil
-		}
-	}
-	body := strings.TrimSpace(raw)
-	if body == "" {
-		return Summary{}, fmt.Errorf("meeting: summary not parseable")
-	}
-	return Summary{Title: "Transcript Summary", Body: body, GeneratedAt: time.Now()}, nil
-}
-
-// summaryBlock is the summary a model nests under "transcript_summary";
-// some put the to-dos in there too.
-type summaryBlock struct {
-	Title     string   `json:"title"`
-	Summary   string   `json:"summary"`
-	Body      string   `json:"body"`
-	Content   string   `json:"content"`
-	Takeaways []string `json:"takeaways"`
-	TodoList  []string `json:"todo_list"`
-	TodoItems []string `json:"todoItems"`
-	Todos     []string `json:"todos"`
-}
-
-type summaryPayload struct {
-	TranscriptSummary *summaryBlock `json:"transcript_summary"`
-	summaryBlock
-}
-
-func summaryFromPayload(p summaryPayload) Summary {
-	block := p.TranscriptSummary
-	if block == nil {
-		block = &summaryBlock{}
-	}
-	title := pickText(block.Title, p.Title)
-	body := pickText(block.Summary, block.Content, block.Body, p.Summary, p.Body, p.Content)
-	var takeaways []string
-	for _, list := range [][]string{block.Takeaways, p.Takeaways} {
-		if takeaways = cleanTodos(list); len(takeaways) > 0 {
-			break
-		}
-	}
-	var todos []string
-	for _, list := range [][]string{p.TodoList, p.TodoItems, p.Todos, block.TodoList, block.TodoItems, block.Todos} {
-		if todos = cleanTodos(list); len(todos) > 0 {
-			break
-		}
-	}
-	return Summary{Title: title, Body: body, Takeaways: takeaways, Todos: todos}
-}
-
-func pickText(parts ...string) string {
-	for _, p := range parts {
-		if s := strings.TrimSpace(p); s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-// cleanTodos drops empty and repeated to-dos: a model caught in a loop
-// wrote one to-do 115 times in a 60-minute summary.
-func cleanTodos(in []string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, t := range in {
-		if s := strings.TrimSpace(t); s != "" && !seen[s] {
-			seen[s] = true
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-func normalizeSummaryPayload(text string) string {
-	t := strings.TrimSpace(text)
-	if strings.HasPrefix(t, "```") {
-		lines := strings.Split(t, "\n")
-		if len(lines) >= 2 {
-			lines = lines[1:]
-			if strings.TrimSpace(lines[len(lines)-1]) == "```" {
-				lines = lines[:len(lines)-1]
-			}
-			t = strings.TrimSpace(strings.Join(lines, "\n"))
-		}
-	}
-	// Only JSON replaces the text: prose that mentions {braces} stays whole.
-	if j := extractJSONObject(t); j != "" && json.Valid([]byte(j)) {
-		return j
-	}
-	return t
-}
-
-// extractJSONObject returns the first {…} object in text. A model may
-// leave the last braces out ("flash" models do): an object still open at
-// the end of the text, outside a string, is closed.
-func extractJSONObject(text string) string {
-	start := strings.IndexByte(text, '{')
-	if start < 0 {
-		return ""
-	}
-	depth := 0
-	inString := false
-	escaped := false
-	for i := start; i < len(text); i++ {
-		c := text[i]
-		if inString {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if c == '\\' {
-				escaped = true
-				continue
-			}
-			if c == '"' {
-				inString = false
-			}
-			continue
-		}
-		if c == '"' {
-			inString = true
-			continue
-		}
-		if c == '{' {
-			depth++
-		} else if c == '}' {
-			depth--
-			if depth == 0 {
-				return text[start : i+1]
-			}
-		}
-	}
-	if depth > 0 && !inString {
-		return strings.TrimRight(text[start:], " \t\r\n,") + strings.Repeat("}", depth)
-	}
-	return ""
 }
 
 // SummaryChat is the minimal LLM surface summary generation needs.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,16 +71,20 @@ type Config struct {
 const beforeLoadTimeout = 5 * time.Second
 
 // Locate finds the runtime: $VOXTNEW_OMNI_RUNTIME (a directory with
-// bin/qwen3_asr_server, or the binary itself), else the app bundle's
-// Contents/Resources/omni beside exe (the running executable,
-// Contents/MacOS/Voxt). It returns the server binary's path.
+// bin/qwen3_asr_server, or the binary itself), else an omni directory
+// beside the running executable (the app bundle's Contents/Resources/omni
+// on macOS, <install dir>/omni elsewhere). It returns the server binary's
+// path.
 func Locate(exe string) (string, error) {
 	var tried []string
 	try := func(p string) (string, bool) {
 		tried = append(tried, p)
 		fi, err := os.Stat(p)
 		if err == nil && fi.IsDir() {
-			p = filepath.Join(p, ServerBinary)
+			p, err = runtimeBinary(p)
+			if err != nil {
+				return p, false
+			}
 			fi, err = os.Stat(p)
 		}
 		return p, err == nil && fi.Mode().IsRegular()
@@ -91,11 +96,27 @@ func Locate(exe string) (string, error) {
 		return "", fmt.Errorf("omni: %s=%s has no %s", EnvRuntime, env, ServerBinary)
 	}
 	if exe != "" {
-		if p, ok := try(filepath.Join(filepath.Dir(exe), "..", "Resources", "omni")); ok {
+		dir := filepath.Dir(exe)
+		if p, ok := try(filepath.Join(dir, "omni")); ok {
+			return filepath.Clean(p), nil
+		}
+		if p, ok := try(filepath.Join(dir, "..", "Resources", "omni")); ok {
 			return filepath.Clean(p), nil
 		}
 	}
 	return "", fmt.Errorf("omni: no runtime (looked in %s; set %s)", strings.Join(tried, ", "), EnvRuntime)
+}
+
+// runtimeBinary is the server binary in a runtime directory: with the
+// .exe Windows gives it, without it for the bundles and unpacked trees
+// that keep the plain name.
+func runtimeBinary(dir string) (string, error) {
+	plain := filepath.Join(dir, ServerBinary)
+	fi, err := os.Stat(plain)
+	if runtime.GOOS != "windows" || (err == nil && fi.Mode().IsRegular()) {
+		return plain, err
+	}
+	return filepath.Join(dir, ServerBinary+".exe"), nil
 }
 
 // Runtime supervises the servers: one per model, one speech model at a
@@ -194,6 +215,19 @@ var errClosed = errors.New("omni: the runtime is closed")
 // speech model retires the other speech models' servers, the same model
 // with another draft among them (they stop once their uses end).
 func (rt *Runtime) acquire(ctx context.Context, spec Spec, dir, draft string) (*lease, error) {
+	for {
+		s, err := rt.serverFor(spec, dir, draft)
+		if err != nil {
+			return nil, err
+		}
+		l, err := s.acquire(ctx)
+		if !errors.Is(err, errRetired) || ctx.Err() != nil {
+			return l, err
+		}
+	}
+}
+
+func (rt *Runtime) serverFor(spec Spec, dir, draft string) (*server, error) {
 	key := spec.ID + "\x00" + dir + "\x00" + draft
 	rt.mu.Lock()
 	if rt.closed {
@@ -219,12 +253,7 @@ func (rt *Runtime) acquire(ctx context.Context, spec Spec, dir, draft string) (*
 	for _, o := range retire {
 		o.retire("another speech model is in use")
 	}
-	l, err := s.acquire(ctx)
-	if errors.Is(err, errRetired) && ctx.Err() == nil {
-		// Another switch retired s meanwhile: once more, with the map's.
-		return rt.acquire(ctx, spec, dir, draft)
-	}
-	return l, err
+	return s, nil
 }
 
 // Close stops every server and waits for them (VoxtNew's quit). Later
@@ -335,10 +364,21 @@ func (rt *Runtime) forget(s *server) {
 // the background, so that a first use does not wait for the model's load
 // (a session starting). It is stopped again when idle.
 func (rt *Runtime) Warm(spec Spec, dir, draft string) {
+	// Bind before returning so Unload can retire even a queued warm-up.
+	// Only an actual request may restart a retired server.
+	s, err := rt.serverFor(spec, dir, draft)
+	if err != nil {
+		rt.logf("warning", "warming %s: %v", spec.ID, err)
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), rt.cfg.StartTimeout+time.Second)
 		defer cancel()
-		l, err := rt.acquire(ctx, spec, dir, draft)
+		l, err := s.acquire(ctx)
+		if errors.Is(err, errRetired) {
+			rt.logf("info", "stopped warming %s: %v", spec.ID, err)
+			return
+		}
 		if err != nil {
 			rt.logf("warning", "warming %s: %v", spec.ID, err)
 			return

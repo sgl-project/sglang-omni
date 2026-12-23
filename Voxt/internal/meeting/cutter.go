@@ -19,6 +19,7 @@ const (
 
 // Cutter splits a PCM16 mono stream into utterances for file-mode ASR (Voxt 1.x quality tier).
 type Cutter struct {
+	captionLimit  time.Duration
 	model         vad.ModelStream
 	modelSpeaking bool
 	modelBroken   bool
@@ -83,7 +84,7 @@ func (c *Cutter) pushFrame(frame []byte) []Utterance {
 			out = append(out, u)
 		}
 		c.resetUtter()
-	} else if end-c.utterStart >= cutterMaxSegment {
+	} else if end-c.utterStart >= cutterMaxSegment || c.captionLimit > 0 && end-c.utterStart >= c.captionLimit {
 		if u, ok := c.cutAtQuietest(end); ok {
 			out = append(out, u)
 		}

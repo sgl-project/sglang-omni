@@ -53,6 +53,7 @@ class PrefixCudaGraphRunner:
         hop_frames: int,
         min_hop_frames: int,
         max_frames: int,
+        extra_tier_frames: tuple[int, ...] = (),
     ) -> None:
         self.estimator = estimator
         self.pool = pool
@@ -76,6 +77,7 @@ class PrefixCudaGraphRunner:
                 if frames >= min_hop_frames
             ),
             top_frames,
+            *(size for size in sorted(set(extra_tier_frames)) if size > top_frames),
         ]
         self.layouts: list[PrefixStepLayout] = []
         for frames in self.tier_frames:

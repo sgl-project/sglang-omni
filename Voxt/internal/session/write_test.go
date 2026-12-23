@@ -601,7 +601,7 @@ func TestUsedUpPlanIsNotFallenBackFrom(t *testing.T) {
 
 func TestAllowCopy(t *testing.T) {
 	for id, want := range map[string]bool{
-		"com.apple.TextEdit": true, "com.tinyspeck.slackmacgap": true, "": true,
+		"com.apple.TextEdit": true, "com.tinyspeck.slackmacgap": true, "com.openai.codex": true, "": true,
 		"com.microsoft.VSCode": false, "com.todesktop.230313mzl4w4u92": false, "com.jetbrains.goland": false,
 		"md.obsidian": false, "dev.zed.Zed": false, "com.example.MyVSCodeFork": false,
 	} {
@@ -776,5 +776,23 @@ func TestSelectionBudgetsFitTimeouts(t *testing.T) {
 	rewriteWorst := time.Duration(selectionSettleMS+selectionModifierWaitMS+rewriteCopyMS+selectionOverheadMS) * time.Millisecond
 	if DefaultRewriteReadTimeout < rewriteWorst {
 		t.Errorf("Rewrite's read timeout %v < worst read %v", DefaultRewriteReadTimeout, rewriteWorst)
+	}
+}
+
+func TestHistoryKeepsLLMWithFrozenClock(t *testing.T) {
+	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	h := newHarness(t, &fakeFile{text: "x"}, &fakeLLM{text: "早上好"}, func(c *Config, _ *settings.Settings) {
+		c.Select = &fakeSelector{text: "Good morning"}
+		c.Now = func() time.Time { return now }
+	})
+	if _, err := h.m.Start(StartRequest{Kind: store.KindTranslate, Target: slack}); err != nil {
+		t.Fatal(err)
+	}
+	end := h.rec.wait(t)
+	if end.Timings.LLM != 0 {
+		t.Fatalf("the frozen clock advanced: %v", end.Timings.LLM)
+	}
+	if entries := h.hist.all(); len(entries) != 1 || entries[0].LLMProvider != "deepseek" || entries[0].LLMModel != "deepseek-chat" {
+		t.Errorf("entries %+v", entries)
 	}
 }

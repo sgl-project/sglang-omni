@@ -42,6 +42,11 @@
         "title": "Notes"
       },
       {
+        "id": "go/tasks",
+        "group": "Go to",
+        "title": "Tasks"
+      },
+      {
         "id": "go/meetings",
         "group": "Go to",
         "title": "Meetings"
@@ -102,6 +107,11 @@
         "id": "go/settings/shortcuts",
         "group": "Settings",
         "title": "Shortcuts"
+      },
+      {
+        "id": "go/settings/tasks",
+        "group": "Settings",
+        "title": "Tasks"
       },
       {
         "id": "go/settings/appearance",
