@@ -265,3 +265,6 @@ Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotk
 Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host
 Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
 Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSpokenRequest	The real desktop and a real model are not checked
+Context for one meeting, written before or after it	L	TestMeetingSendsOwnContext	none
+Context for one meeting, written before or after it	L	TestNextMeetingContextMovesIntoTheMeeting	none
+Context for one meeting, written before or after it	L	TestMeetingContextFields	none

@@ -139,6 +139,9 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 	if fixture.state.Page != nil {
 		host.pageUI.query = fixture.state.Page.Query
 		host.pageUI.page = fixture.state.Page.Page
+		if detail := fixture.state.Page.Detail; detail != nil && detail.Context != "" {
+			host.pageUI.detail = &meetingDetailLocalUI{contextOpen: true} // the fixture shows the field
+		}
 	}
 	host.overlayUI = meetingOverlayLocalUI{}
 	host.askUI = meetingAskDemoUI{}

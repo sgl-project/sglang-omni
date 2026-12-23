@@ -259,6 +259,7 @@ jobs:
         run: |
           mkdir -p npu-ci-results
           printf '%s\n' "$NPU_CI_IMAGE" > npu-ci-results/image.txt
+          git config --global --add safe.directory "$PWD"
           git rev-parse HEAD > npu-ci-results/source-sha.txt
           git status --short > npu-ci-results/source-status.txt
           source "${ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit}/set_env.sh"
