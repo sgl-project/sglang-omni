@@ -80,35 +80,41 @@ def swap_clipboard(text: str | None) -> str | None:
         time.sleep(0.01)
     else:
         raise PlaywrightError("the clipboard is busy")
+    replacement = None
     try:
         previous = None
         if handle := user32.GetClipboardData(UNICODE_TEXT):
             locked = kernel32.GlobalLock(handle)
-            if locked:
-                try:
-                    previous = ctypes.wstring_at(locked)
-                finally:
-                    kernel32.GlobalUnlock(handle)
-        if not user32.EmptyClipboard():
-            raise PlaywrightError("could not clear the clipboard")
+            if not locked:
+                raise PlaywrightError("could not read the clipboard")
+            try:
+                previous = ctypes.wstring_at(locked)
+            finally:
+                kernel32.GlobalUnlock(handle)
+
         if text is not None:
             data = ctypes.create_unicode_buffer(text)
-            handle = kernel32.GlobalAlloc(0x0002, ctypes.sizeof(data))
-            if not handle:
+            replacement = kernel32.GlobalAlloc(0x0002, ctypes.sizeof(data))
+            if not replacement:
                 raise PlaywrightError("could not allocate clipboard memory")
-            locked = kernel32.GlobalLock(handle)
+            locked = kernel32.GlobalLock(replacement)
             if not locked:
-                kernel32.GlobalFree(handle)
                 raise PlaywrightError("could not lock clipboard memory")
             try:
                 ctypes.memmove(locked, data, ctypes.sizeof(data))
             finally:
-                kernel32.GlobalUnlock(handle)
-            if not user32.SetClipboardData(UNICODE_TEXT, handle):
-                kernel32.GlobalFree(handle)
+                kernel32.GlobalUnlock(replacement)
+
+        if not user32.EmptyClipboard():
+            raise PlaywrightError("could not clear the clipboard")
+        if replacement:
+            if not user32.SetClipboardData(UNICODE_TEXT, replacement):
                 raise PlaywrightError("could not write to the clipboard")
+            replacement = None  # Windows now owns the buffer.
         return previous
     finally:
+        if replacement:
+            kernel32.GlobalFree(replacement)
         user32.CloseClipboard()
 
 

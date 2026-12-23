@@ -10,7 +10,7 @@ import sys
 from array import array
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch, sentinel
 
 import httpx
 
@@ -771,65 +771,109 @@ def test_windows_keyboard_press_releases_modifiers_on_failure(
     ]
 
 
+@pytest.fixture
+def windows_clipboard(monkeypatch: pytest.MonkeyPatch) -> tuple[Mock, Mock]:
+    user32 = Mock()
+    kernel32 = Mock()
+    user32.GetClipboardData.return_value = sentinel.previous
+    kernel32.GlobalAlloc.return_value = sentinel.replacement
+    kernel32.GlobalLock.return_value = sentinel.pointer
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    memory = Mock(wraps=windows_desktop.ctypes)
+    memory.wstring_at = Mock(return_value="old")
+    memory.memmove = Mock()
+    monkeypatch.setattr(windows_desktop, "ctypes", memory)
+    return user32, kernel32
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
 @pytest.mark.parametrize(
     "failure, expect_free",
     [
-        pytest.param("empty", False, id="empty-clipboard-fails"),
-        pytest.param("alloc", False, id="global-alloc-fails"),
-        pytest.param("lock-write", True, id="global-lock-write-fails"),
-        pytest.param("set-data", True, id="set-clipboard-data-fails"),
+        ("lock-read", False),
+        ("alloc", False),
+        ("lock-write", True),
+        ("empty", True),
+        ("set-data", True),
     ],
 )
 def test_windows_swap_clipboard_raises_and_frees_on_win32_failure(
-    monkeypatch: pytest.MonkeyPatch, failure: str, expect_free: bool
+    windows_clipboard: tuple[Mock, Mock], failure: str, expect_free: bool
 ) -> None:
-    user32 = Mock()
-    user32.OpenClipboard.return_value = 1
-    user32.GetClipboardData.return_value = 0
-    user32.EmptyClipboard.return_value = 0 if failure == "empty" else 1
-    user32.SetClipboardData.return_value = 0 if failure == "set-data" else 42
-
-    kernel32 = Mock()
-    kernel32.GlobalAlloc.return_value = 0 if failure == "alloc" else 101
-    kernel32.GlobalLock.return_value = 0 if failure == "lock-write" else 202
-
-    monkeypatch.setattr(windows_desktop, "user32", user32)
-    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
-    monkeypatch.setattr(windows_desktop.ctypes, "memmove", Mock())
+    """Failures must not discard old text during preparation or leak new buffers."""
+    user32, kernel32 = windows_clipboard
+    if failure == "lock-read":
+        kernel32.GlobalLock.side_effect = [None, sentinel.pointer]
+    elif failure == "alloc":
+        kernel32.GlobalAlloc.return_value = None
+    elif failure == "lock-write":
+        kernel32.GlobalLock.side_effect = [sentinel.pointer, None]
+    elif failure == "empty":
+        user32.EmptyClipboard.return_value = 0
+    else:
+        user32.SetClipboardData.return_value = None
 
     with pytest.raises(PlaywrightError):
         windows_desktop.swap_clipboard("hello")
 
-    user32.CloseClipboard.assert_called_once_with()
+    if failure in ("lock-read", "alloc", "lock-write"):
+        user32.EmptyClipboard.assert_not_called()
+    if failure != "set-data":
+        user32.SetClipboardData.assert_not_called()
+    if failure == "lock-read":
+        kernel32.GlobalUnlock.assert_not_called()
+        windows_desktop.ctypes.wstring_at.assert_not_called()
+    if failure == "lock-write":
+        windows_desktop.ctypes.memmove.assert_not_called()
     if expect_free:
-        kernel32.GlobalFree.assert_called_once_with(101)
+        kernel32.GlobalFree.assert_called_once_with(sentinel.replacement)
     else:
         kernel32.GlobalFree.assert_not_called()
+    user32.CloseClipboard.assert_called_once_with()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
-def test_windows_swap_clipboard_skips_unreadable_previous_handle(
-    monkeypatch: pytest.MonkeyPatch,
+def test_windows_clipboard_copy_failure_preserves_text(
+    windows_clipboard: tuple[Mock, Mock],
 ) -> None:
-    user32 = Mock()
-    user32.OpenClipboard.return_value = 1
-    user32.GetClipboardData.return_value = 99
-    user32.EmptyClipboard.return_value = 1
-    user32.SetClipboardData.return_value = 42
+    """A failed copy must release the new buffer without erasing the old text."""
+    user32, kernel32 = windows_clipboard
+    windows_desktop.ctypes.memmove.side_effect = OSError("copy failed")
+    with pytest.raises(OSError, match="copy failed"):
+        windows_desktop.swap_clipboard("hello")
+    user32.EmptyClipboard.assert_not_called()
+    user32.SetClipboardData.assert_not_called()
+    kernel32.GlobalUnlock.assert_any_call(sentinel.replacement)
+    kernel32.GlobalFree.assert_called_once_with(sentinel.replacement)
+    user32.CloseClipboard.assert_called_once_with()
 
-    kernel32 = Mock()
-    kernel32.GlobalAlloc.return_value = 101
-    # First lock (reading previous) fails; second lock (writing new text) succeeds.
-    kernel32.GlobalLock.side_effect = [0, 202]
 
-    monkeypatch.setattr(windows_desktop, "user32", user32)
-    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
-    monkeypatch.setattr(windows_desktop.ctypes, "memmove", Mock())
-
-    assert windows_desktop.swap_clipboard("hello") is None
-    kernel32.GlobalUnlock.assert_called_once_with(101)
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+def test_windows_clipboard_transfers_buffer_ownership(
+    windows_clipboard: tuple[Mock, Mock],
+) -> None:
+    """Only Windows may free the buffer after a successful transfer."""
+    user32, kernel32 = windows_clipboard
+    assert windows_desktop.swap_clipboard("hello") == "old"
+    kernel32.GlobalUnlock.assert_any_call(sentinel.previous)
+    kernel32.GlobalUnlock.assert_any_call(sentinel.replacement)
+    user32.EmptyClipboard.assert_called_once_with()
+    user32.SetClipboardData.assert_called_once_with(
+        windows_desktop.UNICODE_TEXT, sentinel.replacement
+    )
     kernel32.GlobalFree.assert_not_called()
+    user32.CloseClipboard.assert_called_once_with()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+def test_windows_clipboard_restore_empty(windows_clipboard: tuple[Mock, Mock]) -> None:
+    """Restoring an empty clipboard needs no replacement buffer."""
+    user32, kernel32 = windows_clipboard
+    assert windows_desktop.swap_clipboard(None) == "old"
+    user32.EmptyClipboard.assert_called_once_with()
+    kernel32.GlobalAlloc.assert_not_called()
+    user32.SetClipboardData.assert_not_called()
     user32.CloseClipboard.assert_called_once_with()
 
 
