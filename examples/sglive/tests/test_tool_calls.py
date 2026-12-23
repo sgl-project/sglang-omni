@@ -156,6 +156,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(server, "VISION_URL", "https://vision.example.org/v1"),
             patch.object(server, "VISION_REASONING", "low"),
+            patch.object(server, "EXECUTOR_REASONING", "none"),
             patch.object(server, "EXECUTOR_MODEL", "test"),
             patch.object(server, "VISION_MODEL", "test"),
         ):
@@ -165,7 +166,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 )
                 await gateway.pending
                 agent = gateway.executor
-                self.assertEqual(agent.reasoning, "low" if vision else None)
+                self.assertEqual(agent.reasoning, "low" if vision else "none")
                 transport = httpx.MockTransport(respond)
                 async with httpx.AsyncClient(transport=transport) as client:
                     _ = [part async for part in agent.deltas(client, "image", "test")]
@@ -225,6 +226,35 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 max_tokens=before["max_tokens"] + executor.REASONING_TOKENS,
             )
             self.assertEqual(after, expected)
+
+    async def test_router_reasoning_effort(self) -> None:
+        """EXECUTOR_REASONING reaches the routing request; unset, that request is unchanged."""
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            message = {"content": None, "tool_calls": []}
+            return httpx.Response(200, json={"choices": [{"message": message}]})
+
+        for reasoning in (None, "none", "low"):
+            gateway = server.Gateway()
+            await gateway.http.aclose()
+            gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            gateway.tabs = Tabs([AsyncMock()])
+            final = asyncio.Event()
+            final.set()
+            with (
+                patch.object(server, "EXECUTOR_REASONING", reasoning),
+                patch.object(gateway, "begin_task", AsyncMock()),
+            ):
+                await gateway.route_utterance("compare these", None, final)
+            await gateway.http.aclose()
+        plain, off, low = bodies
+        self.assertNotIn("reasoning_effort", plain)
+        self.assertEqual(plain.pop("chat_template_kwargs"), {"enable_thinking": False})
+        self.assertEqual(off, plain | {"reasoning_effort": "none"})
+        limit = plain["max_tokens"] + executor.REASONING_TOKENS
+        self.assertEqual(low, plain | {"reasoning_effort": "low", "max_tokens": limit})
 
     async def test_thinking_is_sent_back_with_its_tool_call(self) -> None:
         """DeepSeek's API rejects the second step when the thinking behind the first call is missing."""

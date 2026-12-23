@@ -14,7 +14,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -23,7 +23,7 @@ from typing import Awaitable, Callable
 
 import anthropic
 import httpx
-from gateway.click_review import ClickReview, HasExpectedClicks
+from gateway.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.tool_calls import (
     ToolCall,
     ToolCallDelta,
@@ -114,6 +114,8 @@ STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 SETTLE_S = 0.4
+CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
+REPEATED_BATCHES = 3
 REASONING_TOKENS = int(os.environ.get("REASONING_TOKENS", "2000"))
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
@@ -209,6 +211,16 @@ def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     """Attach credentials per request because the router also uses its client for ASR."""
     key = os.environ.get(key_variable, "").strip()
     return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def with_reasoning(body: dict, reasoning: str | None) -> dict:
+    """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
+    if reasoning:
+        body.pop("chat_template_kwargs", None)
+        body["reasoning_effort"] = reasoning
+        if reasoning != "none":
+            body["max_tokens"] += REASONING_TOKENS
+    return body
 
 
 def tool(
@@ -491,6 +503,25 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
     difference = ImageChops.difference(a.thumbnail, b.thumbnail)
     return ImageStat.Stat(difference).mean[0] < limit
+
+
+def sequence_feedback(
+    previous: ScreenSample | None,
+    current: ScreenSample,
+    batch: Sequence[tuple[int, int]],
+    repetitions: int,
+) -> str:
+    """Report observed repetitions without deciding whether the user requested them."""
+    finish = "the answer tool" if STYLE == "tools" else "done"
+    if current is previous:
+        return (
+            f"REPEATED CLICKS. BATCH COUNT: {repetitions} rounds of {len(batch)} clicks already executed. "
+            "The screen is identical. Only repeat for an explicit input count that has not been reached. "
+            "A target value is not an input count. If the requested state is still missing, "
+            f"use {finish} now, without more clicks, to report the actual state and the blocker."
+        )
+    # A counter or page number can advance far from the clicks.
+    return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
 
 
 def no_effect(
@@ -1036,13 +1067,7 @@ class Executor:
             self.claude = anthropic.AsyncAnthropic()
 
     def request(self, body: dict) -> dict:
-        if self.reasoning:
-            body.pop("chat_template_kwargs", None)
-            body.update(
-                reasoning_effort=self.reasoning,
-                max_tokens=body["max_tokens"] + REASONING_TOKENS,
-            )
-        return body
+        return with_reasoning(body, self.reasoning)
 
     @property
     def page(self) -> Page:
@@ -1924,6 +1949,8 @@ class Executor:
         previous: ScreenSample | None,
         history: list[str],
         clicked_at: tuple[int, int] | None,
+        last_batch: Sequence[tuple[int, int]],
+        repetitions: int,
     ) -> str:
         """no_effect's note, naming the focused text field when the no-effect click landed on it."""
         if self.load_stopped and history:
@@ -1937,6 +1964,9 @@ class Executor:
             and await self.page.evaluate(FOCUSED_FIELD_JS, list(clicked_at))
         ):
             note += FIELD_NOTE
+        if history and repetitions >= REPEATED_BATCHES:
+            count = sequence_feedback(previous, sample, last_batch, repetitions)
+            return f"{note} {count}" if note else count
         return note
 
     async def settle(
@@ -1945,6 +1975,8 @@ class Executor:
         history: list[str],
         previous_shot: ScreenSample | None,
         clicked_at: tuple[int, int] | None,
+        last_batch: Sequence[tuple[int, int]] = (),
+        repetitions: int = 0,
     ) -> None:
         """Waits SETTLE_S after a pointer action or browser submission, prefilling an early frame meanwhile."""
         deadline = time.perf_counter() + SETTLE_S
@@ -1956,7 +1988,9 @@ class Executor:
                 if previous_shot is not None
                 else ScreenSample(shot)
             )
-            note = await self.screen_note(sample, previous_shot, history, clicked_at)
+            note = await self.screen_note(
+                sample, previous_shot, history, clicked_at, last_batch, repetitions
+            )
             seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
             self.prefill.warm(await self.step_request(task, seen, shot))
         await asyncio.sleep(max(0, deadline - time.perf_counter()))
@@ -1974,6 +2008,9 @@ class Executor:
         clicked_at = None
         outcome = ""
         guessed = ""
+        last_batch: list[tuple[int, int]] = []
+        repetitions = 0
+        last_fence = None
         action_id = 0
         last_screen_action_id = None
         if self.http is not None:
@@ -1994,7 +2031,14 @@ class Executor:
                 else:
                     pass
                 if needs_settle:
-                    await self.settle(task, history, previous_shot, clicked_at)
+                    await self.settle(
+                        task,
+                        history,
+                        previous_shot,
+                        clicked_at,
+                        last_batch,
+                        repetitions,
+                    )
                 if not DESKTOP:
                     self.tabs.follow()
                 else:
@@ -2036,6 +2080,7 @@ class Executor:
                             screenshot_task, elements_task, return_exceptions=True
                         )
                     if self.page.foreground() != fence:
+                        repetitions = 0
                         continue
                     else:
                         pass
@@ -2060,6 +2105,7 @@ class Executor:
                             screenshot_task, elements_task, return_exceptions=True
                         )
                     if self.page.foreground() != fence:
+                        repetitions = 0
                         continue
                     else:
                         self.table = controls
@@ -2087,8 +2133,12 @@ class Executor:
                     if previous_shot is not None
                     else ScreenSample(shot)
                 )
+                # A refreshed accessibility table invalidates the screenshot, not the clicks already issued.
+                if fence != last_fence:
+                    repetitions = 0
+                last_fence = fence
                 if note := await self.screen_note(
-                    sample, previous_shot, history, clicked_at
+                    sample, previous_shot, history, clicked_at, last_batch, repetitions
                 ):
                     history[-1] += "   " + note
                     if self.messages and self.messages[-1]["role"] == "tool":
@@ -2178,6 +2228,7 @@ class Executor:
                     else None
                 )
                 calls, results = [], []
+                batch: list[tuple[int, int]] = []
                 self.usage = {}
                 if review is not None and review.proposal:
                     response = self.ask_model(
@@ -2528,6 +2579,8 @@ class Executor:
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.
                                 line += SENT_NOTE
+                            if CLICK_SEQUENCE_HINT and action["action"] == "click":
+                                batch.append((action["x"], action["y"]))
                             if clicked and not DESKTOP:
                                 clicked_at = self.pixel(action)
                             elif not DESKTOP and action["action"] == "enter":
@@ -2648,6 +2701,23 @@ class Executor:
                             ),
                         }
                     )
+                if CLICK_SEQUENCE_HINT:
+                    count = len(results)
+                    if (
+                        results
+                        and action["action"] == "wait"
+                        and results[-1].endswith("   ok")
+                    ):
+                        count -= 1
+                    if len(batch) == count and len(set(batch)) >= 2:
+                        batch = basic_round(batch)
+                        rounds = count // len(batch)
+                        repetitions = (
+                            repetitions + rounds if batch == last_batch else rounds
+                        )
+                    else:
+                        repetitions = 0
+                    last_batch = batch
                 outcome = "\n".join(results)
         await self.emit(
             {
