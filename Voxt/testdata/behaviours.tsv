@@ -264,3 +264,6 @@ Reconnected folder changes and one-way sync	L	TestReceiveOnlyFollowsAcceptedSour
 Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotkeys depend on the OS
 Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host
 Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
+Context for one meeting, written before or after it	L	TestMeetingSendsOwnContext	none
+Context for one meeting, written before or after it	L	TestNextMeetingContextMovesIntoTheMeeting	none
+Context for one meeting, written before or after it	L	TestMeetingContextFields	none

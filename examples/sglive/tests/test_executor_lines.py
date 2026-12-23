@@ -3,7 +3,7 @@
 import asyncio
 import html
 import io
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -1550,7 +1550,7 @@ def test_enter_settles_before_the_next_screenshot(
     async def check(page, runner, answer, texts) -> None:
         # The later lines of a reply take a screenshot of their own before they act.
         assert [frame for frame in frames if frame[0]] == [(1, 1)]
-        assert settle.await_args.args[-1] is None
+        assert settle.await_args.args[3] is None  # clicked_at
 
     monkeypatch.setattr(Executor, "settle", settle)
     monkeypatch.setattr(Executor, "screenshot", capture)
@@ -1623,3 +1623,203 @@ def test_click_mark_stays_until_the_next_action(
         )
 
     run_script(monkeypatch, ["click 80 30 Pricing link\n", after, "done"], check)
+
+
+@pytest.mark.parametrize(
+    "enabled,progress",
+    [(False, ""), (True, ""), (True, "Source"), (True, "Destination")],
+)
+def test_repeated_click_sequence_feedback(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, progress: str
+) -> None:
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", enabled)
+    # Note (EddieTzy): move a distant panel while keeping both click targets in place.
+    html = """<style>body{margin:0}button{position:absolute;width:120px;height:80px;background:white;top:360px}</style>
+    <div id="panel" style="width:200px;height:180px"></div>
+    <button style="left:260px">Source</button><button style="left:900px">Destination</button>
+    <script>let n=0; document.onclick = event => {
+      document.title=String(++n);
+      if (event.target.innerText === 'Destination') {
+        panel.style.background = n % 4 ? 'black' : 'white';
+      }
+      if (event.target.innerText === 'PROGRESS') {
+        event.target.style.background = Math.ceil(n/2) % 2 ? 'black' : 'white';
+      }
+    }</script>"""
+    html = html.replace("PROGRESS", progress)
+    batch = "click 250 500 Source\nclick 750 500 Destination\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "8"
+        assert answer == "finished"
+        assert all("BATCH COUNT" not in text for text in texts[:3])
+        assert all("REPEATED CLICKS" not in text for text in texts)
+        for rounds in (3, 4):
+            expected = f"BATCH COUNT: {rounds} consecutive rounds of 2 clicks already executed."
+            assert (expected in texts[rounds]) == enabled
+            assert "If complete" not in texts[rounds]
+
+    run_script(monkeypatch, [batch] * 4 + ["done finished"], check, html)
+
+
+def test_click_sequence_resets_on_another_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    batch = "click 250 500 Source\nclick 750 500 Destination\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert len(texts) == 6
+        assert all("BATCH COUNT" not in text for text in texts)
+
+    run_script(
+        monkeypatch, [batch, batch, "key ArrowDown", batch, batch, "done"], check
+    )
+
+
+def test_small_distant_change_does_not_suggest_a_stall():
+    before = executor.ScreenSample(b"score 3")
+    current = before.next_sample(b"score 4")
+    batch = [(250, 500), (750, 500)]
+    assert executor.sequence_feedback(before, current, batch, 4) == (
+        "BATCH COUNT: 4 consecutive rounds of 2 clicks already executed."
+    )
+    assert "REPEATED CLICKS" in executor.sequence_feedback(
+        current, current.next_sample(current.data), batch, 4
+    )
+
+
+def test_counter_advances_away_from_clicks(monkeypatch):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    html = """<output>0</output><script>
+    document.onclick = () => document.querySelector("output").textContent++;
+    </script>"""
+
+    async def check(page, runner, answer, texts):
+        assert await page.locator("output").text_content() == "8"
+        assert "BATCH COUNT: 4 consecutive rounds" in texts[-1]
+        for text in texts:
+            assert "REPEATED CLICKS" not in text
+
+    run_script(
+        monkeypatch, ["click 250 500 A\nclick 750 500 B"] * 4 + ["done"], check, html
+    )
+
+
+def test_batched_rounds_and_new_request(monkeypatch):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    pair = "click 250 500 A\nclick 750 500 B\n"
+    html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
+
+    async def check(page, runner, answer, texts):
+        assert await page.title() == "8"
+        assert "BATCH COUNT: 3 rounds of 2 clicks" in texts[1]
+        assert "screen is identical" in texts[1]
+        assert "NOT CONFIRMED" in texts[2]
+        assert "BATCH COUNT: 4" in texts[2]
+        await runner.run("request")
+        assert "BATCH COUNT" not in texts[-1]
+
+    run_script(
+        monkeypatch,
+        [pair * 3, pair + "done four", "done confirmed", "done"],
+        check,
+        html,
+    )
+
+
+@pytest.mark.parametrize(
+    "different",
+    ["click 750 500 B\nclick 250 500 A", "click 250 500 A\nclick 750 600 C"],
+)
+def test_order_or_position_change_breaks_streak(monkeypatch, different):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    pair = "click 250 500 A\nclick 750 500 B\n"
+
+    async def check(page, runner, answer, texts):
+        assert len(texts) == 5
+        assert all("BATCH COUNT" not in t for t in texts)
+
+    run_script(
+        monkeypatch, [pair, pair, different, pair, "done"], check, "<p>Empty</p>"
+    )
+
+
+def test_count_reports_executed_rounds_without_truncating_reply(monkeypatch):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    pair = "click 250 500 A\nclick 750 500 B\n"
+    html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
+
+    async def check(page, runner, answer, texts):
+        assert await page.title() == "20"
+        assert "BATCH COUNT" not in texts[1]
+        assert "BATCH COUNT: 4 rounds of 2 clicks" in texts[2]
+        assert "BATCH COUNT: 10 rounds of 2 clicks" in texts[3]
+
+    run_script(monkeypatch, [pair * 2, pair * 2, pair * 6, "done"], check, html)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_blink_preserves_no_effect(monkeypatch, enabled):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", enabled)
+    batch = "click 250 500 A\nclick 750 500 B\n"
+    html = """<div style="width:12px;height:12px"></div><script>
+    let n = 0
+    document.onclick = () => {
+      document.querySelector('div').style.background = ++n % 4 ? 'black' : 'white'
+    }
+    </script>"""
+
+    async def check(page, runner, answer, texts):
+        for i, text in enumerate(texts[1:], 1):
+            assert text.count("NO EFFECT") == i
+            assert ("BATCH COUNT" in text) == (enabled and i >= 3)
+
+    run_script(monkeypatch, [batch] * 4 + ["done"], check, html)
+
+
+@pytest.mark.parametrize("switch_window", [False, True])
+def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    monkeypatch.setattr(executor, "DESKTOP", True)
+    monkeypatch.setattr(executor, "MACOS", True)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    page = Mock()
+    original = Mock(size=(1280, 800), image_size=(1280, 800))
+    other = Mock(size=(1280, 800), image_size=(1280, 800))
+    page.foreground.return_value = original
+    page.title = AsyncMock(return_value="Test")
+    page.act = AsyncMock()
+    page.screenshot = AsyncMock(return_value=b"same")
+    control = {"role": "button", "name": "Other", "rect": (0, 0, 50, 50)}
+    page.elements = AsyncMock(
+        side_effect=[[], [], [control], [control], [control], [control]]
+    )
+    prompts = []
+
+    async def deltas(self, *args):
+        prompts.append(args[-1])
+        if len(prompts) == 6:
+            yield "done"
+        else:
+            yield "click 250 500 A\nclick 750 500 B\n"
+            if switch_window and len(prompts) == 2:
+                page.foreground.return_value = other
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "looks_same", lambda *args: True)
+    actor = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    actor.may_act.set()
+    actor.allowed = AsyncMock(return_value=True)
+    actor.moved_on = AsyncMock(return_value=False)
+    asyncio.run(actor.run("repeat"))
+    assert page.act.await_count == 10
+    assert ("BATCH COUNT: 3" in prompts[3]) == (not switch_window)
+    assert f"BATCH COUNT: {3 if switch_window else 5} rounds" in prompts[-1]
+
+
+def test_settle_without_click_history(monkeypatch):
+    """The listen-ahead path settles a click before the executor starts its own run."""
+    actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    asyncio.run(actor.settle("", [], None, None))
