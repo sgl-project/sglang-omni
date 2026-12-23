@@ -20,6 +20,11 @@ class BrowserSender:
         self.closed = False
         self.writable = asyncio.Event()
 
+    @property
+    def can_preview(self) -> bool:
+        """Return whether a fresh preview can start without waiting for a write."""
+        return not self.closed and (self.writer is None or self.writer.done())
+
     def enqueue(self, kind: str, text: str) -> asyncio.Event | None:
         if self.closed:
             return None
