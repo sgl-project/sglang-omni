@@ -36,6 +36,9 @@ from torch import nn
 from sglang_omni.models.minicpm_o import stages
 from sglang_omni.models.minicpm_o.components import npu_talker_attention
 from sglang_omni.models.minicpm_o.components.npu_talker_attention import (
+    FUSED_VARIANT,
+    STANDARD_VARIANT,
+    TalkerAttentionVariants,
     TalkerPagedAttention,
     paged_mtp_attention_decode,
 )
@@ -694,6 +697,31 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
     ], "31-token units pass 200 tokens at units 6 and 10, each rollover keeps two units, and the next turn starts empty"
 
 
+@pytest.mark.parametrize(
+    "lengths, captured_rows, expected",
+    [
+        ([1024], 1, FUSED_VARIANT),
+        ([1025], 1, STANDARD_VARIANT),
+        ([256, 128], 2, FUSED_VARIANT),
+        ([257, 128], 2, STANDARD_VARIANT),
+        ([128, 64, 0], 4, FUSED_VARIANT),
+        ([129, 64, 0], 4, STANDARD_VARIANT),
+        ([256], 4, STANDARD_VARIANT),
+        ([1], 5, STANDARD_VARIANT),
+        (None, 1, STANDARD_VARIANT),
+    ],
+)
+def test_talker_graph_variant_uses_host_lengths_and_captured_width(
+    lengths: list[int] | None, captured_rows: int, expected: str
+) -> None:
+    batch = SimpleNamespace(
+        forward_mode=ForwardMode.DECODE,
+        batch_size=len(lengths) if lengths is not None else 1,
+        seq_lens_cpu=torch.tensor(lengths) if lengths is not None else None,
+    )
+    assert TalkerAttentionVariants().select_for_width(batch, captured_rows) == expected
+
+
 @pytest.mark.accelerator
 @pytest.mark.parametrize("rows", [1, 2, 4])
 def test_npu_talker_graph_fused_paged_attention(
@@ -734,7 +762,10 @@ def test_npu_talker_graph_fused_paged_attention(
     monkeypatch.delenv("SGLANG_OMNI_NPU_TALKER_FUSED_ATTENTION", raising=False)
     assert not TalkerPagedAttention(backend, rows).use_fused_attention
     monkeypatch.setenv("SGLANG_OMNI_NPU_TALKER_FUSED_ATTENTION", "1")
-    assert TalkerPagedAttention(backend, rows).use_fused_attention == (rows == 1)
+    monkeypatch.setattr(
+        npu_talker_attention, "get_capture_attention_variant", lambda: FUSED_VARIANT
+    )
+    assert TalkerPagedAttention(backend, rows).use_fused_attention
     fused = Mock(wraps=npu_talker_attention.fused_attention)
     monkeypatch.setattr(npu_talker_attention, "fused_attention", fused)
 
@@ -742,20 +773,36 @@ def test_npu_talker_graph_fused_paged_attention(
         attention = TalkerPagedAttention(backend, rows)
         return attention.forward(query, None, None, layer, None, False).view_as(query)
 
-    stream = torch.npu.Stream()
-    stream.wait_stream(torch.npu.current_stream())
-    with torch.npu.stream(stream):
-        decode()
-    stream.synchronize()
-    graph = torch.npu.NPUGraph()
-    with torch.npu.graph(graph, stream=stream):
-        captured = decode()
-    assert fused.call_count == (2 if rows == 1 else 0)
-    for length in [0, 1, 127, 128, 129, 256, 258, 2048, 4097, 0]:
+    graphs = {}
+    for variant in TalkerAttentionVariants.capture_labels:
+        monkeypatch.setattr(
+            npu_talker_attention,
+            "get_capture_attention_variant",
+            lambda variant=variant: variant,
+        )
+        stream = torch.npu.Stream()
+        stream.wait_stream(torch.npu.current_stream())
+        with torch.npu.stream(stream):
+            decode()
+        stream.synchronize()
+        graph = torch.npu.NPUGraph()
+        with torch.npu.graph(graph, stream=stream):
+            captured = decode()
+        graphs[variant] = (graph, captured)
+    assert fused.call_count == 2
+    variants = TalkerAttentionVariants()
+    for length in [0, 1, 127, 128, 129, 256, 257, 1024, 1025, 2048, 4097, 0]:
         page_order = torch.randperm(33, generator=generator, dtype=torch.int32)
         sizes = [max(0, length - row * 43) for row in range(rows)]
         tables.copy_(page_order.repeat(rows, 1))
         lengths.copy_(torch.tensor(sizes))
+        batch = SimpleNamespace(
+            forward_mode=ForwardMode.DECODE,
+            batch_size=rows,
+            seq_lens_cpu=torch.tensor(sizes),
+        )
+        selected = variants.select_for_width(batch, rows)
+        graph, captured = graphs[selected]
         graph.replay()
         actual = captured.cpu().float()
         reference_output = paged_mtp_attention_decode(
@@ -776,6 +823,12 @@ def test_npu_talker_graph_fused_paged_attention(
         torch.testing.assert_close(
             actual, reference_output.cpu().float(), rtol=0, atol=0
         )
+        # note (GitWJW): A stale short-graph selection must still read the live device length correctly.
+        fused_graph, fused_output = graphs[FUSED_VARIANT]
+        fused_graph.replay()
+        torch.testing.assert_close(
+            fused_output.cpu().float(), reference_output.cpu().float(), rtol=0, atol=0
+        )
         for row, size in enumerate(sizes):
             if size == 0:
                 assert torch.count_nonzero(actual[row]) == 0
@@ -787,6 +840,11 @@ def test_npu_talker_graph_fused_paged_attention(
             scores = (query[row].cpu().float() * key).sum(-1) * layer.scaling
             reference = (scores.softmax(0).unsqueeze(-1) * value).sum(0)
             torch.testing.assert_close(actual[row], reference, rtol=0.01, atol=0.002)
+    batch.seq_lens_cpu = lengths
+    assert variants.select_for_width(batch, rows) == STANDARD_VARIANT
+    monkeypatch.setattr(
+        npu_talker_attention, "get_capture_attention_variant", lambda: FUSED_VARIANT
+    )
     backend.forward_metadata.block_tables = tables.long()
     assert not TalkerPagedAttention(backend, rows).use_fused_attention
     backend.forward_metadata.block_tables = tables[:, :-1]

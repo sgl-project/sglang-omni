@@ -363,6 +363,7 @@ class SGLModelRunner(ModelRunner):
     """Thin wrapper to bootstrap SGLang ModelRunner from backend args."""
 
     plain_decode_runner: SGLModelRunner | None = None
+    decode_graph_runner_class: type[DecodeCudaGraphRunner] | None = None
 
     def init_plain_decode_graphs(self) -> None:
         """Capture ordinary decode with shared weights and separate attention state."""
@@ -616,6 +617,8 @@ class SGLModelRunner(ModelRunner):
     ) -> type[DecodeCudaGraphRunner]:
         if self.server_args.dllm_algorithm == "LowConfidenceCFG":
             return CFGCudaGraphRunner
+        elif self.decode_graph_runner_class is not None:
+            return self.decode_graph_runner_class
         else:
             return (
                 super()._decode_cuda_graph_runner_cls()

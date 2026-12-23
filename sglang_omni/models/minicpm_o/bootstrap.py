@@ -15,6 +15,10 @@ from sglang.srt.speculative.ragged_verify import (
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.models.minicpm_o.components.npu_talker_attention import (
+    TalkerDecodeGraphRunner,
+    install_talker_attention_variants,
+)
 from sglang_omni.models.minicpm_o.components.sglang_thinker import (
     SPECULATIVE_HIDDEN_ROWS,
 )
@@ -141,6 +145,12 @@ def create_talker_scheduler(
         device_length_graph_requested
         and not model_worker.model_runner.attn_backend.needs_cpu_seq_lens
     )
+    if model.use_device_lengths and install_talker_attention_variants(
+        model_worker.model_runner.attn_backend, get_decode_cuda_graph_bs(server_args)
+    ):
+        model_worker.model_runner.decode_graph_runner_class = TalkerDecodeGraphRunner
+    else:
+        pass
     if want_cuda_graph:
         init_sglang_cuda_graphs(model_worker)
         if prefill_graph_backend == CudaGraphBackend.BREAKABLE:
