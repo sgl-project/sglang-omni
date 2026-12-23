@@ -724,12 +724,9 @@ def test_windows_click_releases_button_when_cancelled_during_hold(
 
         # Cancel during hold: the pressed left button must be released.
         holding = asyncio.Event()
-        sleeps = 0
 
         async def block_on_hold(_: float) -> None:
-            nonlocal sleeps
-            sleeps += 1
-            if sleeps == 2:
+            if controller.press.called:
                 holding.set()
                 await asyncio.Event().wait()
 
