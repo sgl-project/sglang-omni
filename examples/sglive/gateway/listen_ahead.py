@@ -196,9 +196,7 @@ class ListenAhead:
                         break
                     draft.action = action
                     draft.line = (
-                        " ".join(str(value) for value in action.values())
-                        if STYLE == "tools"
-                        else call
+                        planner.tool_line(action, call) if STYLE == "tools" else call
                     )
                     break
             if draft.action and draft.action["action"] == "click":
@@ -381,6 +379,7 @@ class ListenAhead:
                 "exec_ms": (time.perf_counter() - started) * 1000,
                 "prompt_tokens": None,
                 "action": action,
+                "status": "succeeded",
                 "from_draft": True,
             }
         )

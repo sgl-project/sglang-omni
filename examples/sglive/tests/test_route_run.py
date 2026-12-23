@@ -1,8 +1,9 @@
-"""Unit tests for the router check script (tests/route_run.py)."""
+"""Check how the router and dictation scripts send requests and score replies without a live model."""
 
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import subprocess
 import sys
@@ -16,6 +17,7 @@ for path in (TESTS_DIR.parent, TESTS_DIR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+import dictation_route_run
 import route_run
 from gateway import router
 
@@ -52,6 +54,60 @@ def test_case_sets_are_split_have_english_cases_and_bypass_instant() -> None:
     )
     with pytest.raises(AssertionError, match="hits router.instant"):
         route_run.validate_no_instant_cases({"windows": [instant_case]})
+
+
+def test_dictation_check_sends_every_case_to_the_router(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Instant commands used to count as correct without ever reaching the model."""
+    monkeypatch.delenv("EXECUTOR_BASE_URL", raising=False)
+    monkeypatch.delenv("EXECUTOR_MODEL", raising=False)
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        call = {"function": {"name": "ignore"}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+
+    assert asyncio.run(dictation_route_run.main()) == 1
+    assert len(requests) == len(dictation_route_run.CASES)
+    assert str(requests[0].url) == f"{route_run.DEFAULT_EXECUTOR_URL}/chat/completions"
+    assert json.loads(requests[0].content)["model"] == route_run.DEFAULT_EXECUTOR_MODEL
+
+
+def test_dictation_check_uses_windows_tools_at_the_configured_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Notepad check sent browser tools to a fixed server and rejected open_app."""
+    monkeypatch.setenv("EXECUTOR_BASE_URL", "https://router.example/v1/")
+    monkeypatch.setenv("EXECUTOR_MODEL", "dictation-router")
+    monkeypatch.setenv("EXECUTOR_REASONING", "none")
+    monkeypatch.setenv("VOCABULARY", "Test vocabulary")
+    case = (dictation_route_run.TYPING, "切换到 Chrome", "open_app")
+    monkeypatch.setattr(dictation_route_run, "CASES", [case])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert str(request.url) == "https://router.example/v1/chat/completions"
+        assert payload["model"] == "dictation-router"
+        assert payload["reasoning_effort"] == "none"
+        prompt = payload["messages"][0]["content"]
+        assert "Windows computer" in prompt and "Test vocabulary" in prompt
+        tools = {tool["function"]["name"] for tool in payload["tools"]}
+        assert "open_app" in tools and "switch_tab" not in tools
+        call = {"function": {"name": "open_app", "arguments": {"name": "chrome"}}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    assert asyncio.run(dictation_route_run.main()) == 0
 
 
 def test_matches_expected_checks_action_and_key_arguments() -> None:
@@ -233,6 +289,148 @@ def test_malformed_reply_fails_one_case_and_keeps_summary(
     assert "[PASS]" in lines[2]
     assert "Summary [browser]: 1/2 passed" in lines[-1]
     assert "fallbacks 0" in lines[-1]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_error"),
+    [
+        pytest.param(b"<html>proxy login</html>", "JSONDecodeError", id="not-json"),
+        pytest.param(b"null", "Expected a routing choice", id="null"),
+        pytest.param(
+            json.dumps(
+                {"choices": [{"message": {"content": "<function=key></function>"}}]}
+            ).encode(),
+            "KeyError: 'key'",
+            id="key-call-without-its-argument",
+        ),
+    ],
+)
+def test_a_reply_the_router_cannot_read_fails_one_case_and_keeps_the_summary(
+    body: bytes, expected_error: str
+) -> None:
+    """A 200 reply the router cannot read is a failed case, not a traceback that loses the other results."""
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    valid_reply = json.dumps(
+        {"choices": [{"message": {"tool_calls": [{"function": {"name": "look"}}]}}]}
+    ).encode()
+    replies = iter([valid_reply, body, valid_reply])
+
+    async def run() -> tuple[int, int, list[str]]:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, content=next(replies), headers={"content-type": "text/plain"}
+            )
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            passed, count, _, _, lines = await route_run.run_set(
+                "browser", [case, case, case], http=client
+            )
+            return passed, count, lines
+
+    passed, count, lines = asyncio.run(run())
+    assert (passed, count) == (2, 3)
+    assert "[PASS]" in lines[1]
+    assert "[FAIL]" in lines[2] and expected_error in lines[2]
+    assert "[PASS]" in lines[3]
+    assert "Summary [browser]: 2/3 passed" in lines[-1]
+
+
+def test_the_report_is_utf8_when_stdout_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Redirected to a file on Windows, stdout uses the locale encoding; the Chinese cases must still print."""
+    case = route_run.RouteCase(
+        (), "Active window: 无标题 - 记事本", "点一下右上角的关闭按钮", "look", {}
+    )
+    monkeypatch.setattr(route_run, "CASE_SETS", {"windows": [case]})
+    reply = {"choices": [{"message": {"tool_calls": [{"function": {"name": "look"}}]}}]}
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+    )
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+    stdout = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    assert route_run.main(["windows"]) == 0
+
+    stdout.flush()
+    output = stdout.buffer.getvalue().decode("utf-8")
+    assert "[PASS]" in output and "点一下右上角的关闭按钮" in output
+    assert "Summary [windows]: 1/1 passed" in output
+
+
+@pytest.mark.parametrize(
+    ("url", "model", "expected_url", "expected_model"),
+    [
+        pytest.param(
+            "http://router.example/v1/",
+            "demo-router-model",
+            "http://router.example/v1",
+            "demo-router-model",
+            id="trailing-slash",
+        ),
+        pytest.param(
+            "",
+            "",
+            route_run.DEFAULT_EXECUTOR_URL,
+            route_run.DEFAULT_EXECUTOR_MODEL,
+            id="empty-means-default",
+        ),
+    ],
+)
+def test_a_trailing_slash_is_dropped_and_an_empty_variable_means_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+    model: str,
+    expected_url: str,
+    expected_model: str,
+) -> None:
+    """A trailing slash went on as //chat/completions, which some servers reject; an empty variable is no endpoint."""
+    monkeypatch.setenv("EXECUTOR_BASE_URL", url)
+    monkeypatch.setenv("EXECUTOR_MODEL", model)
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    monkeypatch.setattr(route_run, "CASE_SETS", {"browser": [case]})
+    seen: list[tuple[str, str]] = []
+
+    async def fake_route(
+        http: httpx.AsyncClient, base_url: str, model: str, *rest: object
+    ) -> dict:
+        seen.append((base_url, model))
+        return {"action": "look"}
+
+    ok, lines = asyncio.run(route_run.run_all(route_fn=fake_route))
+
+    assert ok and seen == [(expected_url, expected_model)]
+    assert lines[:2] == [f"Model: {expected_model}", f"Endpoint: {expected_url}"]
+
+
+def test_an_error_before_any_reply_still_surfaces() -> None:
+    """Only a reply the router cannot read is a failed case; a bad setting or a broken fake must not look like one."""
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+
+    async def broken_route(*arguments: object) -> dict:
+        raise ValueError("no reply was involved")
+
+    with pytest.raises(ValueError, match="no reply was involved"):
+        asyncio.run(route_run.run_set("browser", [case], route_fn=broken_route))
 
 
 def test_length_finish_reason_without_message_counts_as_fallback_look() -> None:

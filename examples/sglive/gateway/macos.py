@@ -107,6 +107,11 @@ class Target:
         )
 
 
+def on_grid(action: dict) -> bool:
+    axes = ("x", "y", "to_x", "to_y") if action["action"] == "drag" else ("x", "y")
+    return all(0 <= action[name] <= 1000 for name in axes if name in action)
+
+
 def display_for_window(window: ax.Rectangle, displays: dict[int, ax.Rectangle]) -> int:
     x1, y1, x2, y2 = window
 
@@ -384,10 +389,7 @@ class DesktopPage:
     def hit(self, target: Target, action: dict) -> tuple[AX.AXUIElementRef, str] | None:
         if action["action"] in ("click", "double_click", "drag"):
             # Note (Jiaxin Deng): a point off the grid fails in act, where the model sees the error and corrects it.
-            ends = (
-                action[name] for name in ("x", "y", "to_x", "to_y") if name in action
-            )
-            if not all(0 <= end <= 1000 for end in ends):
+            if not on_grid(action):
                 return None
             element = ax.hit(*target.point(action["x"], action["y"]))
         elif action["action"] == "enter" or action.get("key", "").lower() in (
@@ -491,9 +493,13 @@ class DesktopPage:
         if bar is None:
             return False
         if action["action"] == "scroll":
-            point = Q.CGEventGetLocation(Q.CGEventCreate(None))
-            start = end = (point.x, point.y)
+            point = self.pointer_location()
+            if point is None:
+                return False
+            start = end = point
         else:
+            if not on_grid(action):
+                return False
             start = target.point(action["x"], action["y"])
             end = (
                 target.point(action["to_x"], action["to_y"])
@@ -577,16 +583,25 @@ class DesktopPage:
             and all(is_same(a, b) for a, b in zip(before, after, strict=True))
         )
 
-    async def action_hits(
+    async def settled_action_hits(
         self, target: Target, action: dict
     ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
+        if action["action"] in ("click", "double_click", "drag") and not on_grid(
+            action
+        ):
+            return (None, None) if action["action"] == "drag" else (None,)
         hit_actions = (
             (action, {"action": "click", "x": action["to_x"], "y": action["to_y"]})
             if action["action"] == "drag"
             else (action,)
         )
+        return await self.settled_hits(target, hit_actions)
+
+    async def action_hits(
+        self, target: Target, action: dict
+    ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
         async with self.pointer_guard(target, action):
-            return await self.settled_hits(target, hit_actions)
+            return await self.settled_action_hits(target, action)
 
     async def act(
         self,
@@ -609,15 +624,7 @@ class DesktopPage:
                 )
             self.check(target)
             if expected_hits is not None:
-                hit_actions = (
-                    (
-                        action,
-                        {"action": "click", "x": action["to_x"], "y": action["to_y"]},
-                    )
-                    if kind == "drag"
-                    else (action,)
-                )
-                hits = await self.settled_hits(target, hit_actions)
+                hits = await self.settled_action_hits(target, action)
                 if not self.same_hits(target, expected_hits, hits):
                     raise PlaywrightError("Action target changed before dispatch")
             # The checks above block the event loop. A stop that came in meanwhile is unread until the loop runs.
