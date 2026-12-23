@@ -160,7 +160,7 @@ ENGLISH_TYPE_THEN_ACT = re.compile(
 )
 # Words that make a dictation's leading skip an instruction rather than part of the text
 INSTRUCTION_WORDS = re.compile(
-    r"打字|输入|写|记|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
+    r"打字|输入|写|记(?!得|录显示)|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
     re.IGNORECASE,
 )
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
