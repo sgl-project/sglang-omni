@@ -33,6 +33,7 @@ type tasksActions interface {
 	declineTask(id, ask string)
 	insertTaskAnswer(id string)
 	copyTaskAnswer(id string)
+	copyFeatureText(text string)
 	removeTask(id string)
 	collapseTaskDraft()
 	panelShowTask(id string)
@@ -46,7 +47,9 @@ type tasksActions interface {
 
 // tasksLocalUI is the drawing's own state, the page's and the panel's.
 type tasksLocalUI struct {
-	draft string
+	renameTaskID, taskName, renamePress string
+	taskNameFocused                     bool
+	draft                               string
 	// focusDraft: the draft takes the focus and comes into sight, once;
 	// draftSel is what of it to select then (an example's words to
 	// change), in runes.
@@ -69,11 +72,12 @@ type tasksLocalUI struct {
 	copied string // the task whose answer was just copied
 	// panelScroll is the panel's card's, and panelAt what it was last
 	// brought to the turn of now for.
-	sessions    answerCardUI
-	reveal      string
-	resizing    bool
-	panelScroll ui.ScrollState
-	panelAt     taskPanelAt
+	sessions                             answerCardUI
+	reveal                               string
+	resizing                             bool
+	panelDraftHeight, panelDraftMeasured float32
+	panelScroll                          ui.ScrollState
+	panelAt                              taskPanelAt
 }
 
 // typedFor is the text typed as the answer of key, to bind a field to.
@@ -163,7 +167,7 @@ func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions
 				actions.collapseTaskDraft()
 			}
 		})
-		taskTurns(c, task)
+		taskTurns(c, task, actions)
 		for _, said := range task.Words {
 			panelRequest(c, said, tok(t))
 		}
@@ -184,7 +188,7 @@ func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *ta
 	t := c.Theme()
 	k := tok(t)
 	ui.Row(c.Key("entry-" + task.ID)).AlignItems(ui.Center).Gap(4).Children(func() {
-		row := ghostBase(c.Key("row-"+task.ID)).Padding(px(t, 6), px(t, sp2)).Label(task.Title).Grow(1).MinWidth(0)
+		row := ghostBase(c.Key("row-"+task.ID)).Padding(px(t, 6), px(t, sp2)).Label(task.displayTitle()).Grow(1).MinWidth(0)
 		local.revealTask(row, task.ID)
 		row.Children(func() {
 			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
@@ -194,7 +198,7 @@ func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *ta
 				if task.HasDraft {
 					caption(c, i18n.T("Draft")).TextColor(k.Accent).Shrink(0)
 				}
-				ui.Text(c, task.Title).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+				ui.Text(c, task.displayTitle()).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
 				line := task.Line
 				if task.Running {
 					line = task.Status + " · " + task.Time

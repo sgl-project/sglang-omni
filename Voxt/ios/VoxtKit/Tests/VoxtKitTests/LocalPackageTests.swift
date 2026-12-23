@@ -649,11 +649,14 @@ extension LocalEnginesTests {
         #expect(launch("/a/Documents/Models", "Build 1"), "no launch recorded: a delete would make the same path compile again")
         #expect(launch("/a/Documents/Models", "Build 1"), "same path and build: the entries still match")
         #expect(!launch("/a/Documents/Models", "Build 2"), "OS updated")
+        // A new launch treats any cache still being removed as a leftover from a killed process.
+        // Finish this normal cleanup before simulating the next launch.
+        try await require { ((try? String(contentsOf: events.url, encoding: .utf8)) ?? "").split(separator: "\n").count == 1 }
         try fill()
         #expect(!launch("/b/Documents/Models", "Build 2"), "the container moved")
         try await require { ((try? String(contentsOf: events.url, encoding: .utf8)) ?? "").split(separator: "\n").count == 2 }
         let lines = try String(contentsOf: events.url, encoding: .utf8).split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
-        #expect(Set(lines.compactMap { $0["why"] as? String }) == ["os_updated", "models_moved"], "each delete logs in the background, in any order")
+        #expect(Set(lines.compactMap { $0["why"] as? String }) == ["os_updated", "models_moved"], "each delete logs in the background")
         #expect(lines.allSatisfy { $0["e"] as? String == "compile_cache_cleared" && $0["freed_mb"] as? Int == 3 })
     }
 

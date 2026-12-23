@@ -96,13 +96,7 @@ func featureKeyRowView(c *ui.Context, prefix, feature string, index int, state *
 						return
 					}
 				}
-				tips := []string{
-					i18n.T("Press to start, press again to stop."),
-					i18n.T("Press twice quickly to start; once more to stop."),
-					i18n.T("Record while you hold the keys; release to stop."),
-				}
-				segment := segmentedSome(c.Key("trig"), &local.trig, []string{i18n.T("Tap"), i18n.T("Double tap"), i18n.T("Long press")}, nil, tips).
-					Label(i18n.T("Trigger of shortcut %d", number))
+				segment := shortcutTrigger(c.Key("trig"), &local.trig).Label(i18n.T("Trigger of shortcut %d", number))
 				if segment.Changed() {
 					actions.setFeatureShortcutTrigger(feature, index, local.trig)
 				}
@@ -311,4 +305,13 @@ func warnLine(c *ui.Context, text string) {
 		ui.Icon(c, icons.DangerTriangle.Linear).Size(px(t, 14), px(t, 14)).TextColor(colors.Warning).Shrink(0).Margin(px(t, 1), 0, 0, 0)
 		ui.Text(c, text).FontSize(px(t, fsCaption)).TextColor(colors.Warning).Grow(1).MinWidth(0)
 	})
+}
+
+func shortcutTrigger(c *ui.Context, selected *int) ui.Element {
+	tips := []string{
+		i18n.T("Press to start, press again to stop."),
+		i18n.T("Press twice quickly to start; once more to stop."),
+		i18n.T("Record while you hold the keys; release to stop."),
+	}
+	return segmentedSome(c, selected, []string{i18n.T("Tap"), i18n.T("Double tap"), i18n.T("Long press")}, nil, tips)
 }

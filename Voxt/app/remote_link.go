@@ -98,6 +98,11 @@ func setupModel(kind local.Kind, p settings.Provider) string {
 	if kind == local.ASR {
 		return providers.SpeechModel(p)
 	}
+	if p.ID == taskKeyProvider && p.Model == "deepseek-v4-flash" {
+		if m, ok := taskModelOf(p); ok && officialTaskFlash(m) {
+			return "deepseek-flash"
+		}
+	}
 	return providers.Model(p)
 }
 
