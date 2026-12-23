@@ -111,7 +111,11 @@ def run(check, script, listen_ahead: bool = True, deltas=None) -> None:
     """script(request text) is the executor's reply to a first step; later steps answer done."""
 
     async def reply(self, client, image: str, text: str):
-        yield (script(text) if text.endswith("Previous actions:\nnone") else "done ok")
+        yield (
+            script(text)
+            if text.endswith("Actions already done for what the user now says:\nnone")
+            else "done ok"
+        )
 
     async def main() -> None:
         async with async_playwright() as playwright:
@@ -229,7 +233,12 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
         assert await session.page.input_value("#name") == ("Ada" if same else "")
         # The next request sees the draft's action as done, and there is no other first step.
         assert len(state["requests"]) == 2
-        assert "click" in state["requests"][1].split("Previous actions:")[1]
+        assert (
+            "click"
+            in state["requests"][1].split(
+                "Actions already done for what the user now says:"
+            )[1]
+        )
 
     def script(text: str) -> str:
         state["requests"].append(text)
@@ -238,7 +247,7 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
         return state["draft"]
 
     async def deltas(self, client, image: str, text: str):
-        if text.endswith("Previous actions:\nnone"):
+        if text.endswith("Actions already done for what the user now says:\nnone"):
             yield script(text)
         else:
             state["requests"].append(text)
@@ -251,7 +260,7 @@ def run_with_ada(check, state: dict) -> None:
     """The draft and the step both start by clicking the name field, and the step then types Ada."""
 
     async def deltas(self, client, image: str, text: str):
-        first = "Previous actions:\nnone" in text
+        first = "Actions already done for what the user now says:\nnone" in text
         if "with Ada" in text:
             state["requests"].append(text)
             if error := state.pop("fail", None):
