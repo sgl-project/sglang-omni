@@ -20,7 +20,7 @@ import pytest
 import websockets
 from gateway import executor, router, server
 from gateway.executor import Executor, Tabs
-from gateway.memory import SessionMemory
+from gateway.memory import EventKind, SessionMemory
 from gateway.server import Gateway
 from playwright.async_api import Page, async_playwright
 
@@ -792,11 +792,44 @@ def test_dictation_editing_keys_record_instructions_and_follow_platform_shortcut
                 f"  you: press_key {select_all_key}",
                 'User: "Select all."',
                 f"  you: press_key {select_all_key}",
-                'User: "New line."',
+                'User dictated: "New line."',
                 "  you: press_key Enter",
-                'User: "换行"',
+                'User dictated: "换行"',
                 "  you: press_key Enter",
             ]
+        finally:
+            await gateway.stop("shutdown")
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("newline_phrase", ["New line.", "换行"])
+def test_dictation_newlines_fold_without_evicting_initial_request(
+    newline_phrase: str,
+) -> None:
+    request = "Open my mail and write to Bob about the July budget"
+
+    async def run() -> None:
+        gateway = Gateway()
+        page = SimpleNamespace(
+            keyboard=SimpleNamespace(
+                type=AsyncMock(),
+                press=AsyncMock(),
+                up=AsyncMock(),
+            ),
+            evaluate=AsyncMock(return_value=["", False, False]),
+        )
+        gateway.tabs = Tabs([page])
+        try:
+            gateway.memory.record(EventKind.INSTRUCTION, request)
+            await ask(gateway, "Start dictation.")
+            for index in range(80):
+                await ask(gateway, f"Sentence {index + 1} about the July budget.")
+                await ask(gateway, newline_phrase)
+            await ask(gateway, "Stop dictation.")
+
+            assert f'User: "{request}"' in gateway.memory.lines()
         finally:
             await gateway.stop("shutdown")
             await gateway.http.aclose()

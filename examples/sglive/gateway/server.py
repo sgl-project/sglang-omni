@@ -1173,7 +1173,12 @@ class Gateway:
             else:
                 editing_key = KEYS.get(phrase)
             self.memory.record(
-                EventKind.INSTRUCTION if editing_key else EventKind.DICTATION, text
+                (
+                    EventKind.INSTRUCTION
+                    if editing_key and editing_key != "Enter"
+                    else EventKind.DICTATION
+                ),
+                text,
             )
             await self.fast(
                 (
