@@ -90,13 +90,27 @@ test(
             }
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
             res.end(
-                `<form><input name=to aria-label=To><input name=cc aria-label=Cc><input name=bcc aria-label=Bcc><input name=subject aria-label=Subject><textarea name=body aria-label=Body></textarea><button type=button onclick="fetch('/outbox',{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(this.form)))})">发送</button></form>`,
+                `<form>
+                    <input name=from aria-label=From>
+                    <input name=to aria-label=To><input name=cc aria-label=Cc><input name=bcc aria-label=Bcc>
+                    <input name=subject aria-label=Subject><textarea name=body aria-label=Body></textarea>
+                    <button type=button onclick="fetch('/outbox',{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(this.form)))})">发送</button>
+                </form>
+                <script>
+                    const from = document.querySelector('[name=from]');
+                    from.oninput = () => {
+                        from.form.querySelector('input[type=hidden]')?.remove();
+                        if (from.value === 'duplicate@example.invalid')
+                            from.insertAdjacentHTML('afterend', '<input type=hidden name=from value=other@example.invalid>');
+                    };
+                </script>`,
             );
         });
         await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
         t.after(() => server.close());
         const url = 'http://127.0.0.1:' + server.address().port + '/';
         const draft = {
+            from: 'sender@example.invalid',
             to: 'team@example.invalid',
             cc: 'design@example.invalid',
             bcc: 'qa@example.invalid',
@@ -114,9 +128,12 @@ test(
                 const review = JSON.parse(reason.split('voxt-mail-send:')[1]);
                 assert.deepEqual(review, draft);
                 reviews++;
-                if (decision === 'change')
+                if (decision === 'change' || decision === 'sender')
                     await browser.run(
-                        { action: 'fill', url, element: '1', label: 'To', value: 'other@example.invalid' },
+                        {
+                            action: 'fill', url, element: decision === 'sender' ? '1' : '2',
+                            label: decision === 'sender' ? 'From' : 'To', value: 'other@example.invalid',
+                        },
                         new AbortController().signal,
                     );
                 return decision !== 'deny';
@@ -129,28 +146,39 @@ test(
         for (let i = 0; i < 25; i++) {
             try {
                 fields = await read();
-                if (fields.length === 6) break;
+                if (fields.length === 7) break;
             } catch {}
             await new Promise((r) => setTimeout(r, 50));
         }
-        assert.equal(fields.length, 6);
+        assert.equal(fields.length, 7);
         const fill = async (field, value) =>
             f.run({ action: 'fill', url, element: field.id, label: field.label, value });
-        for (const field of fields.slice(0, 5)) await fill(field, draft[field.label.toLowerCase()]);
+        for (const field of fields.slice(1, 6)) await fill(field, draft[field.label.toLowerCase()]);
         const send = async () => {
             await read();
-            return f.run({ action: 'click', url, element: '6', label: '发送' });
+            return f.run({ action: 'click', url, element: '7', label: '发送' });
         };
+        await assert.rejects(send(), /verify the sender/);
+        await fill(fields[0], 'A@example.invalid, B@example.invalid');
+        await assert.rejects(send(), /verify the sender/);
+        await fill(fields[0], 'duplicate@example.invalid');
+        await assert.rejects(send(), /verify the sender/);
+        assert.equal(reviews, 0);
+        await fill(fields[0], draft.from);
         await assert.rejects(send(), /declined/);
         decision = 'change';
         await assert.rejects(send(), /changed/);
         assert.equal(outbox.length, 0);
-        await fill(fields[0], draft.to);
+        await fill(fields[1], draft.to);
+        decision = 'sender';
+        await assert.rejects(send(), /changed/);
+        assert.equal(outbox.length, 0);
+        await fill(fields[0], draft.from);
         decision = 'allow';
         assert.match(await send(), /Delivery unconfirmed/);
         await assert.rejects(send(), /Do not send again/);
         for (let i = 0; i < 40 && !outbox.length; i++) await new Promise((r) => setTimeout(r, 25));
-        assert.equal(reviews, 3);
+        assert.equal(reviews, 4);
         assert.deepEqual(outbox, [draft]);
     },
 );

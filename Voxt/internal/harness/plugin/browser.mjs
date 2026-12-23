@@ -44,9 +44,14 @@ function compose(node) {
     )
         return;
     if ([...root.querySelectorAll('input[type=file]')].some((e) => e.files.length)) return;
-    const draft = { to: '', cc: '', bcc: '', subject: '', body: '' };
+    // A form can submit controls located outside its DOM subtree.
+    if (node.form && [...node.form.elements].some((e) => !root.contains(e))) return;
+    const draft = { from: '', to: '', cc: '', bcc: '', subject: '', body: '' };
     const seen = new Set();
     const fields = {
+        from: 'from',
+        sender: 'from',
+        发件人: 'from',
         to: 'to',
         recipients: 'to',
         收件人: 'to',
@@ -63,15 +68,17 @@ function compose(node) {
         'message body': 'body',
         邮件正文: 'body',
     };
-    for (const e of root.querySelectorAll('input,textarea,[contenteditable=true]')) {
-        const key = [e.name, e.getAttribute('aria-label'), e.labels?.[0]?.innerText, e.placeholder]
+    for (const e of root.querySelectorAll('input,select,textarea,[contenteditable=true]')) {
+        const keys = [e.name, e.getAttribute('aria-label'), e.labels?.[0]?.innerText, e.placeholder]
             .map((s) =>
                 s
                     ?.trim()
                     .toLowerCase()
                     .replace(/[:：]$/, ''),
             )
-            .find((s) => Object.hasOwn(fields, s));
+            .filter((s) => Object.hasOwn(fields, s));
+        const key = keys[0];
+        if (keys.some((k) => fields[k] !== fields[key])) return;
         if (e.type === 'file') continue;
         if (e.type === 'password' || /(password|one-time-code|cc-)/i.test(e.autocomplete || '')) return;
         const value = e.isContentEditable ? e.innerText : e.value;
@@ -82,6 +89,16 @@ function compose(node) {
         }
         const field = fields[key];
         if (seen.has(field) || e.disabled || !e.getClientRects().length || e.type === 'hidden') return;
+        if (field === 'from') {
+            // Require one visible, unambiguous address in this composer. Do
+            // not infer a sender from a login, page header or model argument.
+            if (!globalThis.voxtControls.visible(e) || e.matches(':disabled') || e.multiple || e.form !== node.form) return;
+            if (!e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return;
+            if (e.tagName === 'SELECT' && e.selectedOptions[0]?.label.trim() !== value) return;
+            if (e.tagName !== 'SELECT' && !['email', 'text'].includes(e.type)) return;
+            const address = /^[a-zA-Z0-9_+%-]+(?:\.[a-zA-Z0-9_+%-]+)*@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/;
+            if (value.length > 254 || !address.test(value)) return;
+        }
         seen.add(field);
         draft[field] = value;
     }
@@ -93,10 +110,10 @@ function compose(node) {
             '[data-name=to],[data-name=cc],[data-name=bcc],[aria-label="To"],[aria-label="Cc"],[aria-label="Bcc"],[aria-label="收件人"],[aria-label="抄送"],[aria-label="密送"]',
         );
         const key = fields[(group?.getAttribute('data-name') || group?.getAttribute('aria-label') || '').toLowerCase()];
-        if (!address || !key || !/^[^\s@,<>]+@[^\s@,<>]+$/.test(address) || !chip.getClientRects().length) return;
+        if (!address || !['to', 'cc', 'bcc'].includes(key) || !/^[^\s@,<>]+@[^\s@,<>]+$/.test(address) || !chip.getClientRects().length) return;
         draft[key] = [draft[key], address].filter(Boolean).join(', ');
     }
-    if (!draft.to.trim() || !draft.body.trim() || /[\r\n]/.test(draft.to + draft.cc + draft.bcc + draft.subject))
+    if (!draft.from || !draft.to.trim() || !draft.body.trim() || /[\r\n]/.test(draft.to + draft.cc + draft.bcc + draft.subject))
         return;
     return JSON.stringify(draft);
 }
@@ -681,7 +698,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         }
                         if (!review || Buffer.byteLength(review) > 65000)
                             throw Error(
-                                'Could not verify the recipients and message. Do not send. Return a draft for manual review.',
+                                'Could not verify the sender, recipients and message. Do not send. Return a draft for manual review.',
                             );
                     }
                     // Never auto-open even an explicitly requested link with account cookies.
