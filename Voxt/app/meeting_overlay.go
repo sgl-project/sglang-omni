@@ -429,7 +429,7 @@ func meetingOverlayMenu(c *ui.Context, state meetingOverlayViewState, actions me
 			if state.TranslationOn {
 				label, action = i18n.T("Turn off live translation"), "off"
 			}
-			if menuRow(c.Key("mt-toggle-translation"), label, "", false, false) {
+			if meetingTranslationSwitch(c.Key("mt-toggle-translation"), label, state.TranslationOn) {
 				actions.meetingSetTargetID(action)
 			}
 			ui.Box(c).Height(1).Shrink(0).Background(ovCardRule(c))
@@ -553,4 +553,28 @@ func meetingAbandonDialog(c *ui.Context, actions meetingOverlayActions, local *m
 
 func (local *meetingOverlayLocalUI) resetTargetScroll() {
 	local.targetScroll = ui.ScrollState{}
+}
+
+// The whole row is one button, including the switch at the trailing edge.
+func meetingTranslationSwitch(c *ui.Context, label string, on bool) bool {
+	b := ui.ButtonBase(c).Height(ovLangRowH).Padding(0, 10).Radius(8).Shrink(0).Label(label).Checked(on).Cursor(ui.CursorPointer)
+	fill := float32(0.045)
+	switch {
+	case b.Pressed():
+		fill = 0.19
+	case b.Hovered():
+		fill = 0.105
+	}
+	track, left := ovInk(c, 0.25), float32(2)
+	if on {
+		track, left = tok(c.Theme()).Accent, 16
+	}
+	return b.Background(ovInk(c, fill)).Children(func() {
+		ui.Row(c).Fill().AlignItems(ui.Center).Gap(8).Children(func() {
+			cardRow(c, label).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").FontWeight(600)
+			ui.Box(c).Size(32, 18).Shrink(0).Radius(9).Background(track).PassThrough().Children(func() {
+				ui.Box(c).Absolute().Top(2).Left(left).Size(14, 14).Radius(7).Background(ui.RGB(255, 255, 255)).PassThrough()
+			})
+		})
+	}).Clicked()
 }
