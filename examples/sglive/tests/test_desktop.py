@@ -19,6 +19,7 @@ REAL_SLEEP = asyncio.sleep
 import pytest
 from fastapi import WebSocket
 from gateway import executor, server
+from gateway.click_review import ClickReview
 from gateway.executor import Executor, Tabs
 from gateway.server import Gateway, local_client, own_page
 from PIL import Image, ImageDraw, ImageFont
@@ -53,6 +54,11 @@ class Desktop:
 
     def hit(self, target: int, action: dict) -> None:
         return None
+
+    def hit_control(
+        self, hit: tuple[int | str, str] | None, controls: list[dict]
+    ) -> bool:
+        return False
 
     def same_hits(self, target, before: tuple, after: tuple) -> bool:
         return before == after
@@ -2867,3 +2873,592 @@ def test_desktop_count_matches_a_renamed_group(monkeypatch, desktop):
         asyncio.run(runner.run("repeat the pair three times")) == "Dispatched 6 clicks."
     )
     assert page.actions == list("ABABAB")
+
+
+DEFAULT_COUNTER_CONTROLS: tuple[dict, ...] = (
+    {
+        "role": "button",
+        "name": "Blue",
+        "state": "",
+        "rect": (600, 708, 680, 732),
+        "element": "blue_element",
+    },
+    {
+        "role": "button",
+        "name": "Green",
+        "state": "",
+        "rect": (1240, 708, 1320, 732),
+        "element": "green_element",
+    },
+    {
+        "role": "text",
+        "name": "Note",
+        "state": "",
+        "rect": (600, 820, 1400, 960),
+        "element": "note_element",
+    },
+    {
+        "role": "button",
+        "name": "保存",
+        "state": "",
+        "rect": (1400, 708, 1480, 732),
+        "element": "save_cn_element",
+    },
+)
+
+
+@dataclass
+class CounterDesktop(Desktop):
+    """A macOS desktop page with Blue, Green, Note and a small click counter beside Green."""
+
+    controls: list[dict] = field(
+        default_factory=lambda: [dict(control) for control in DEFAULT_COUNTER_CONTROLS]
+    )
+    clicks: int = 0
+    page_hit: tuple[str, str] | None = None
+    live_hit_matches: bool = False
+    hit_calls: int = 0
+    display_id: int = 1
+
+    def foreground(self) -> LargeDisplay:
+        return LargeDisplay(display_id=self.display_id)
+
+    def in_place(self, target: LargeDisplay, control: dict, action: dict) -> bool:
+        return True
+
+    def hit(self, target: LargeDisplay, action: dict) -> tuple[str, str] | None:
+        self.hit_calls += 1
+        return self.page_hit
+
+    def hit_control(self, hit: tuple[str, str] | None, controls: list[dict]) -> bool:
+        return self.live_hit_matches
+
+    async def elements(self, target: LargeDisplay) -> list[dict]:
+        return self.controls
+
+    async def screenshot(self, *, target: LargeDisplay | None = None) -> bytes:
+        image = Image.new("RGB", (1280, 720), "white")
+        draw = ImageDraw.Draw(image)
+        if self.clicks:
+            draw.rectangle((700, 354, 712, 366), fill="black")
+        else:
+            pass
+        buffer = io.BytesIO()
+        image.save(buffer, "PNG")
+        return buffer.getvalue()
+
+    async def act(
+        self,
+        target: LargeDisplay,
+        action: dict,
+        control: dict | None = None,
+        *,
+        may_act: asyncio.Event | None = None,
+        stopped: asyncio.Event | None = None,
+        expected_hits: tuple[tuple[str, str] | None, ...] | None = None,
+    ) -> None:
+        self.actions.append(action["action"])
+        if control is not None and control["name"] == "Green":
+            self.clicks += 1
+        elif action["action"] == "click" and "x" in action:
+            x, y = (
+                min(size - 1, action[axis] / 1000 * size)
+                for axis, size in zip("xy", target.size)
+            )
+            green = next(
+                (entry for entry in self.controls if entry["name"] == "Green"), None
+            )
+            if green is not None:
+                left, top, right, bottom = green["rect"]
+                if left <= x < right and top <= y < bottom:
+                    self.clicks += 1
+                else:
+                    pass
+            else:
+                pass
+        else:
+            pass
+
+
+def run_desktop_replies(
+    monkeypatch: pytest.MonkeyPatch,
+    page: CounterDesktop,
+    replies: list[str],
+    *,
+    task: str = "click target",
+    confirm: AsyncMock | None = None,
+) -> tuple[str | None, list[str], list[dict]]:
+    """Run Executor in line mode against a desktop page with scripted replies."""
+    prompts: list[str] = []
+    events: list[dict] = []
+    remaining = iter(replies)
+
+    async def deltas(
+        self: Executor, client: httpx.AsyncClient, image: str, text: str
+    ) -> AsyncIterator[str]:
+        prompts.append(text)
+        yield next(remaining)
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "STYLE", "line")
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    runner = Executor(
+        "",
+        "local",
+        Tabs([page]),
+        emit,
+        confirm if confirm is not None else AsyncMock(return_value=True),
+    )
+    runner.may_act.set()
+    answer = asyncio.run(runner.run(task))
+    return answer, prompts, events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "hit_element,expected_role,expected_name,matched",
+    [
+        (None, "button", "Green", False),
+        ("web_area", "button", "Green", False),
+        ("green_button", "button", "Green", True),
+        ("green_text_child", "button", "Green", True),
+        ("recreated_green_button", "button", "Green", True),
+        ("recreated_green_text", "button", "Green", True),
+        ("static_green_label", "button", "Green", False),
+        ("green_group", "button", "Green", False),
+        ("blue_button", "button", "Green", False),
+        ("call_mom_link", "checkbox", "Call mom", False),
+    ],
+)
+def test_macos_hit_control_distinguishes_controls_children_and_backgrounds(
+    monkeypatch: pytest.MonkeyPatch,
+    hit_element: str | None,
+    expected_role: str,
+    expected_name: str,
+    matched: bool,
+) -> None:
+    """Only the listed control, its descendants, or a live interactive control with the same role and name count as a hit."""
+    tree = {
+        "web_area": {"AXRole": "AXWebArea", "label": "Green"},
+        "green_group": {"AXRole": "AXGroup", "AXParent": "web_area", "label": "Green"},
+        "static_green_label": {
+            "AXRole": "AXStaticText",
+            "AXParent": "green_group",
+            "label": "Green",
+        },
+        "green_button": {
+            "AXRole": "AXButton",
+            "AXParent": "web_area",
+            "label": "Green",
+        },
+        "green_text_child": {
+            "AXRole": "AXStaticText",
+            "AXParent": "green_button",
+            "label": "icon",
+        },
+        "recreated_green_button": {
+            "AXRole": "AXButton",
+            "AXParent": "web_area",
+            "label": "Green",
+        },
+        "recreated_green_text": {
+            "AXRole": "AXStaticText",
+            "AXParent": "recreated_green_button",
+            "label": "",
+        },
+        "blue_button": {"AXRole": "AXButton", "AXParent": "web_area", "label": "Blue"},
+        "call_mom_link": {
+            "AXRole": "AXLink",
+            "AXParent": "web_area",
+            "label": "Call mom",
+        },
+    }
+    monkeypatch.setattr(
+        ax, "attribute", lambda element, key: tree.get(element, {}).get(key)
+    )
+    monkeypatch.setattr(
+        ax, "label", lambda element: tree.get(element, {}).get("label", "")
+    )
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    controls = [
+        ax.Control(
+            role=expected_role,
+            name=expected_name,
+            rect=(0, 0, 10, 10),
+            element="green_button" if expected_name == "Green" else "call_mom_checkbox",
+            state="",
+        )
+    ]
+    hit = (hit_element, tree[hit_element]["label"]) if hit_element is not None else None
+    assert page.hit_control(hit, controls) is matched
+
+
+@pytest.mark.parametrize(
+    "line,page_hit,expected_message",
+    [
+        ("click 600 500 Green", None, "use click #2"),
+        ("click 600 500 the Green button", None, "use click #2"),
+        ("double 600 500 Green", None, "use double #2"),
+        ("click 250 500 Green", ("blue_element", "Blue"), "use click #2"),
+        ("click 600 500 保存按钮。", None, "use click #4"),
+    ],
+)
+def test_missed_click_beside_listed_control_fails_instead_of_succeeding(
+    monkeypatch: pytest.MonkeyPatch,
+    desktop: Desktop,
+    line: str,
+    page_hit: tuple[str, str] | None,
+    expected_message: str,
+) -> None:
+    """Clicking empty space or another control while naming a listed button must fail, not succeed."""
+    page = CounterDesktop(page_hit=page_hit)
+    answer, prompts, events = run_desktop_replies(
+        monkeypatch,
+        page,
+        [f"{line}\ntype ignored\n", "click #2\n", "done clicked"],
+        task="click Green",
+    )
+    assert answer == "clicked"
+    action_events = [event for event in events if event["type"] == "action"]
+    assert [event["status"] for event in action_events] == ["failed", "succeeded"]
+    assert action_events[0]["failed"] is True
+    assert expected_message in action_events[0]["message"]
+    assert "FAILED:" in prompts[1] and expected_message in prompts[1]
+    assert page.actions == ["click"]
+    assert page.clicks == 1
+
+
+def test_missed_click_in_tools_mode_fails_and_unnamed_none_is_not_blocked(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop
+) -> None:
+    """Tools mode reports a missed click without control numbers and never turns element=None into 'None'."""
+    page = CounterDesktop(
+        controls=[
+            {"role": "button", "name": "Green", "rect": (1240, 708, 1320, 732)},
+            {"role": "radio", "name": "None", "rect": (100, 100, 180, 140)},
+        ]
+    )
+    events: list[dict] = []
+    outcomes: list[str] = []
+    actions = iter(
+        [
+            {"action": "click", "x": 600, "y": 500, "element": "Green"},
+            {"action": "click", "x": 900, "y": 900, "element": None},
+            {"action": "done", "answer": "stopped"},
+        ]
+    )
+
+    async def ask_model(
+        client: httpx.AsyncClient,
+        task: str,
+        history: list[str],
+        outcome: str,
+        shot: bytes,
+        review: ClickReview | None = None,
+        note: str = "",
+    ) -> AsyncIterator[tuple[dict, str]]:
+        outcomes.append(outcome)
+        action = next(actions)
+        yield action, action["action"]
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    monkeypatch.setattr(executor, "STYLE", "tools")
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock(return_value=True))
+    monkeypatch.setattr(runner, "ask_model", ask_model)
+    runner.may_act.set()
+    assert asyncio.run(runner.run("click Green")) == "stopped"
+    action_events = [event for event in events if event["type"] == "action"]
+    assert [event["status"] for event in action_events] == ["failed", "succeeded"]
+    assert "aim inside the control" in action_events[0]["message"]
+    assert "#1" not in action_events[0]["message"]
+    assert "FAILED:" in outcomes[1] and "aim inside the control" in outcomes[1]
+    assert page.actions == ["click"]
+
+
+@pytest.mark.parametrize(
+    "controls,line,live_hit_matches,should_fail,expected_message,expected_clicks",
+    [
+        # Coordinate click inside a listed control's box succeeds without extra hit checks.
+        (
+            list(DEFAULT_COUNTER_CONTROLS),
+            "click 500 500 Green",
+            False,
+            False,
+            "",
+            1,
+        ),
+        # Grid coordinate 1000 clamps inside a button reaching the display's right edge.
+        (
+            [{"role": "button", "name": "Green", "rect": (2500, 708, 2560, 732)}],
+            "click 1000 500 Green",
+            False,
+            False,
+            "",
+            1,
+        ),
+        # Multiple controls sharing a name list every matching reference.
+        (
+            [
+                {"role": "button", "name": "Green", "rect": (100, 100, 200, 140)},
+                {"role": "button", "name": "Green", "rect": (300, 100, 400, 140)},
+            ],
+            "click 800 500 Green",
+            False,
+            True,
+            "#1, #2",
+            0,
+        ),
+        # Role word disambiguates checkbox from link with the same label.
+        (
+            [
+                {"role": "checkbox", "name": "Call mom", "rect": (100, 100, 140, 140)},
+                {"role": "link", "name": "Call mom", "rect": (200, 100, 320, 140)},
+            ],
+            "click 100 80 Call mom checkbox",
+            False,
+            True,
+            "use click #1",
+            0,
+        ),
+        # Multi-word "radio button" narrows to radio rather than button.
+        (
+            [
+                {"role": "radio", "name": "Call mom", "rect": (100, 100, 140, 140)},
+                {"role": "button", "name": "Call mom", "rect": (200, 100, 320, 140)},
+            ],
+            "click 100 80 Call mom radio button",
+            False,
+            True,
+            "use click #1",
+            0,
+        ),
+        # Exact control names containing a role word (such as Chrome's "New Tab" button) still match.
+        (
+            [{"role": "button", "name": "New Tab", "rect": (100, 100, 180, 140)}],
+            "click 600 500 New Tab",
+            False,
+            True,
+            "use click #1",
+            0,
+        ),
+        (
+            [{"role": "button", "name": "New Tab", "rect": (100, 100, 180, 140)}],
+            "click 600 500 the New Tab button",
+            False,
+            True,
+            "use click #1",
+            0,
+        ),
+        # Role words inside a listed control's own label are never stripped ("Close" must not match "Close Tab").
+        (
+            [{"role": "button", "name": "Close Tab", "rect": (100, 100, 180, 140)}],
+            "click 600 500 Close",
+            False,
+            False,
+            "",
+            0,
+        ),
+        # Explicit role mismatch never falls back to an unrelated control type (e.g. a Search field).
+        (
+            [{"role": "field", "name": "Search", "rect": (100, 100, 400, 140)}],
+            "click 600 500 Search button",
+            False,
+            False,
+            "",
+            0,
+        ),
+        # Non-role modifiers ("box", "first") and shorter prefixes never collide with other controls.
+        (
+            [{"role": "button", "name": "Green", "rect": (100, 100, 200, 140)}],
+            "click 600 500 Green box",
+            False,
+            False,
+            "",
+            0,
+        ),
+        (
+            [{"role": "field", "name": "Name", "rect": (100, 100, 260, 140)}],
+            "click 600 500 First Name",
+            False,
+            False,
+            "",
+            0,
+        ),
+        (
+            [
+                {
+                    "role": "button",
+                    "name": "Save as template",
+                    "rect": (100, 100, 260, 140),
+                }
+            ],
+            "click 600 500 Save",
+            False,
+            False,
+            "",
+            0,
+        ),
+        # Unlisted canvas/game targets are never blocked.
+        (
+            [{"role": "button", "name": "Back", "rect": (10, 10, 60, 40)}],
+            "click 600 500 DIALOG",
+            False,
+            False,
+            "",
+            0,
+        ),
+        # A live AX hit on a moved control rescues the click and reuses action_hits once.
+        (
+            [
+                {
+                    "role": "button",
+                    "name": "Green",
+                    "rect": (100, 100, 200, 140),
+                    "element": "green_element",
+                }
+            ],
+            "click 600 500 Green",
+            True,
+            False,
+            "",
+            0,
+        ),
+    ],
+)
+def test_missed_listed_control_matching_edge_cases(
+    monkeypatch: pytest.MonkeyPatch,
+    desktop: Desktop,
+    controls: list[dict],
+    line: str,
+    live_hit_matches: bool,
+    should_fail: bool,
+    expected_message: str,
+    expected_clicks: int,
+) -> None:
+    page = CounterDesktop(controls=controls, live_hit_matches=live_hit_matches)
+    answer, _, events = run_desktop_replies(monkeypatch, page, [f"{line}\n", "done ok"])
+    assert answer == "ok"
+    action_events = [event for event in events if event["type"] == "action"]
+    assert len(action_events) == 1
+    if should_fail:
+        assert action_events[0]["status"] == "failed"
+        assert expected_message in action_events[0]["message"]
+        assert page.actions == []
+    else:
+        assert action_events[0]["status"] == "succeeded"
+        assert page.actions == ["click"]
+        assert page.hit_calls == 1
+    assert page.clicks == expected_clicks
+
+
+def test_missed_click_on_risky_control_fails_without_confirmation(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop
+) -> None:
+    """Missing a risky listed button fails before asking the user to confirm."""
+    page = CounterDesktop(
+        controls=[{"role": "button", "name": "Delete", "rect": (1240, 708, 1320, 732)}]
+    )
+    confirm = AsyncMock(return_value=True)
+    answer, _, events = run_desktop_replies(
+        monkeypatch,
+        page,
+        ["click 200 200 Delete\n", "done ok"],
+        task="delete item",
+        confirm=confirm,
+    )
+    assert answer == "ok"
+    confirm.assert_not_awaited()
+    assert [event["status"] for event in events if event["type"] == "action"] == [
+        "failed"
+    ]
+    assert page.actions == []
+
+
+def test_window_change_during_pause_skips_instead_of_failing_missed_click(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop
+) -> None:
+    """If the front window changes while speech pauses execution, the action is skipped rather than failed."""
+    page = CounterDesktop()
+    events: list[dict] = []
+    prompts: list[str] = []
+    replies = iter(["click 600 500 Green\n", "done ok"])
+
+    async def run() -> str | None:
+        async def deltas(
+            self: Executor, client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1:
+                self.may_act.clear()
+
+                def switch_and_resume() -> None:
+                    page.display_id = 2
+                    self.may_act.set()
+
+                asyncio.get_running_loop().call_soon(switch_and_resume)
+            else:
+                pass
+            yield next(replies)
+
+        async def emit(event: dict) -> None:
+            events.append(event)
+
+        monkeypatch.setattr(Executor, "deltas", deltas)
+        monkeypatch.setattr(executor, "STYLE", "line")
+        monkeypatch.setattr(executor, "SETTLE_S", 0)
+        runner = Executor("", "local", Tabs([page]), emit, AsyncMock(return_value=True))
+        runner.may_act.set()
+        return await runner.run("click Green")
+
+    assert asyncio.run(run()) == "ok"
+    assert [event for event in events if event["type"] == "action"] == []
+    assert [
+        event["status"] for event in events if event["type"] == "action_feedback"
+    ] == ["skipped"]
+    assert "SKIPPED:" in prompts[1]
+    assert page.actions == []
+
+
+@pytest.mark.parametrize(
+    "line,expect_no_effect",
+    [
+        ("click 900 900", True),
+        ("click 900 900 empty space", True),
+        ("click #2", False),
+    ],
+)
+def test_empty_desktop_click_reports_no_effect_while_small_change_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+    desktop: Desktop,
+    line: str,
+    expect_no_effect: bool,
+) -> None:
+    """Clicking empty desktop space reports no effect, while a small counter update does not."""
+    page = CounterDesktop()
+    answer, prompts, events = run_desktop_replies(
+        monkeypatch, page, [f"{line}\n", "done checked"], task="check click"
+    )
+    assert answer == "checked"
+    assert page.actions == ["click"]
+    action_events = [event for event in events if event["type"] == "action"]
+    assert len(action_events) == 1
+    assert action_events[0]["status"] == "succeeded"
+    feedback = [
+        event
+        for event in events
+        if event["type"] == "action_feedback" and event.get("status") == "no_effect"
+    ]
+    assert ("NO EFFECT: the screen did not change" in prompts[1]) is expect_no_effect
+    assert bool(feedback) is expect_no_effect
+    if expect_no_effect:
+        assert page.clicks == 0
+        assert feedback[0]["action_id"] == action_events[0]["action_id"]
+    else:
+        assert page.clicks == 1
+        assert "SMALL CHANGE:" in prompts[1]

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -557,6 +557,41 @@ class DesktopPage:
     @staticmethod
     def is_page(hit: tuple[AX.AXUIElementRef, str]) -> bool:
         return ax.attribute(hit[0], "AXRole") in ax.PAGE_ROLES
+
+    def hit_control(
+        self,
+        hit: tuple[AX.AXUIElementRef, str] | None,
+        controls: Sequence[ax.Control],
+    ) -> bool:
+        """Whether hit landed on one of controls or a live interactive control with the same role and name."""
+        if hit is None or self.is_page(hit):
+            return False
+        else:
+            element, _ = hit
+        if any(
+            element == control["element"] or ax.contains(control["element"], element)
+            for control in controls
+            if control.get("element") is not None
+        ):
+            return True
+        else:
+            expected = {
+                (control["role"], control["name"].casefold()) for control in controls
+            }
+            current = element
+            for _ in range(ax.MAX_DEPTH):
+                role = ax.attribute(current, "AXRole")
+                if role in ax.ROLES:
+                    return (ax.ROLES[role], ax.label(current).casefold()) in expected
+                elif role in ax.PAGE_ROLES:
+                    return False
+                else:
+                    current = ax.attribute(current, "AXParent")
+                    if current is None:
+                        return False
+                    else:
+                        pass
+            return False
 
     def same_hits(self, target: Target, before: tuple, after: tuple) -> bool:
         """In Chromium, a button and the text in it are the same target. A page and a control in it are not, and

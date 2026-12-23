@@ -810,6 +810,60 @@ OPEN_NOTE = (
 )
 
 
+TARGET_ROLE_MAP = {
+    "button": {"button", "link", "menu", "tab", "item"},
+    "link": {"link"},
+    "checkbox": {"checkbox"},
+    "radio": {"radio"},
+    "dropdown": {"dropdown"},
+    "field": {"field", "text"},
+    "input": {"field", "text"},
+    "textbox": {"field", "text"},
+    "textarea": {"text", "field"},
+    "menu": {"menu"},
+    "tab": {"tab", "tabs"},
+    "按钮": {"button", "link", "menu", "tab", "item"},
+    "链接": {"link"},
+    "复选框": {"checkbox"},
+    "单选框": {"radio"},
+    "下拉框": {"dropdown"},
+    "输入框": {"field", "text"},
+    "文本框": {"text", "field"},
+    "菜单": {"menu"},
+    "标签页": {"tab", "tabs"},
+}
+CHINESE_ROLE_SUFFIX = re.compile(
+    r"(按钮|链接|复选框|单选框|下拉框|输入框|文本框|菜单|标签页)(?=\W*$)"
+)
+CONTROL_WORD = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
+
+
+def parse_target_name(name: str) -> tuple[list[str], list[str] | None, set[str] | None]:
+    """Return literal tokens plus optional (name tokens, compatible roles) for a trailing role word."""
+    literal = CONTROL_WORD.findall(name.lower())
+    if literal and literal[0] == "the":
+        literal = literal[1:]
+    else:
+        pass
+    normalized = (
+        name.strip()
+        .lower()
+        .replace("radio button", "radio")
+        .replace("text box", "textbox")
+        .replace("text area", "textarea")
+    )
+    normalized = CHINESE_ROLE_SUFFIX.sub(r" \1", normalized)
+    tokens = CONTROL_WORD.findall(normalized)
+    if tokens and tokens[0] == "the":
+        tokens = tokens[1:]
+    else:
+        pass
+    if len(tokens) >= 2 and tokens[-1] in TARGET_ROLE_MAP:
+        return literal, tokens[:-1], TARGET_ROLE_MAP[tokens[-1]]
+    else:
+        return literal, None, None
+
+
 def name_words(name: str) -> list[str]:
     return [word for word in NAME_WORD.findall(name.lower()) if word not in GENERIC]
 
@@ -1848,12 +1902,19 @@ class Executor:
                 "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
-    async def allowed(self, action: dict, target, focus=None) -> bool:
+    async def allowed(
+        self, action: dict, target, focus=None, hits: tuple | None = None
+    ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
-        hits = await self.page.action_hits(target, action) if MACOS else ()
+        else:
+            pass
+        if hits is None:
+            hits = await self.page.action_hits(target, action) if MACOS else ()
+        else:
+            pass
         risky_hit = next(
             (entry for entry in hits if entry and RISKY.search(entry[1])), None
         )
@@ -1992,6 +2053,74 @@ class Executor:
             key=lambda c: (c["rect"][2] - c["rect"][0]) * (c["rect"][3] - c["rect"][1]),
         )
         return bool(self.page.in_place(target, control, action))
+
+    async def missed_listed_control(
+        self, action: dict, fence
+    ) -> tuple[str | None, tuple | None]:
+        """Refuse a macOS coordinate click that misses the listed control it names."""
+        target_name = str(action.get("element") or "").strip()
+        literal_tokens, role_name_tokens, compatible_roles = parse_target_name(
+            target_name
+        )
+        if not (
+            self.table
+            and literal_tokens
+            and 0 <= action["x"] <= 1000
+            and 0 <= action["y"] <= 1000
+        ):
+            return None, None
+        else:
+            matches = [
+                (number, entry)
+                for number, entry in enumerate(self.table, 1)
+                for entry_tokens in [CONTROL_WORD.findall(entry["name"].lower())]
+                if entry_tokens == literal_tokens
+                or (
+                    role_name_tokens is not None
+                    and compatible_roles is not None
+                    and entry_tokens == role_name_tokens
+                    and entry["role"] in compatible_roles
+                )
+            ]
+        if not matches:
+            return None, None
+        else:
+            x, y = (
+                min(size - 1, action[axis] / 1000 * size)
+                for axis, size in zip("xy", fence.size)
+            )
+            if any(
+                left <= x < right and top <= y < bottom
+                for _, entry in matches
+                for left, top, right, bottom in [entry["rect"]]
+            ):
+                return None, None
+            else:
+                hits = await self.page.action_hits(fence, action)
+                hit = hits[0] if hits else None
+                if self.page.hit_control(hit, [entry for _, entry in matches]):
+                    return None, hits
+                else:
+                    command = (
+                        "double" if action["action"] == "double_click" else "click"
+                    )
+                    if STYLE == "tools":
+                        return (
+                            f"no {target_name!r} at ({action['x']}, {action['y']}); aim inside the control",
+                            hits,
+                        )
+                    elif len(matches) == 1:
+                        number, entry = matches[0]
+                        return (
+                            f"no {entry['name']!r} at ({action['x']}, {action['y']}); use {command} #{number}",
+                            hits,
+                        )
+                    else:
+                        references = ", ".join(f"#{number}" for number, _ in matches)
+                        return (
+                            f"no {target_name!r} at ({action['x']}, {action['y']}); use {command} with {references}",
+                            hits,
+                        )
 
     async def moved_on(
         self, shot: bytes, action: dict, target, focused, layout, aim, again, acted
@@ -2908,9 +3037,54 @@ class Executor:
                         if recheck and aimed and len(results) > communication_results:
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
+                        missed = None
+                        desktop_hits = None
                         try:
-                            if not await self.allowed(action, fence, focus):
-                                return None
+                            if (
+                                MACOS
+                                and entry is None
+                                and action["action"] in ("click", "double_click")
+                                and "x" in action
+                            ):
+                                await self.may_act.wait()
+                                if self.stopped.is_set():
+                                    return None
+                                elif self.page.foreground() != fence:
+                                    raise PlaywrightError(
+                                        "Foreground window changed; action cancelled"
+                                    )
+                                else:
+                                    missed, desktop_hits = (
+                                        await self.missed_listed_control(action, fence)
+                                    )
+                                    if missed is not None:
+                                        await self.may_act.wait()
+                                        if self.stopped.is_set():
+                                            return None
+                                        elif self.page.foreground() != fence:
+                                            raise PlaywrightError(
+                                                "Foreground window changed; action cancelled"
+                                            )
+                                        else:
+                                            pass
+                                    else:
+                                        pass
+                            else:
+                                pass
+                            if missed is None:
+                                allowed = (
+                                    await self.allowed(
+                                        action, fence, focus, hits=desktop_hits
+                                    )
+                                    if desktop_hits is not None
+                                    else await self.allowed(action, fence, focus)
+                                )
+                                if not allowed:
+                                    return None
+                                else:
+                                    pass
+                            else:
+                                pass
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.
                             if skipped_step == step - 1:
@@ -2930,20 +3104,23 @@ class Executor:
                                 }
                             )
                             break
-                        moved = recheck and await self.moved_on(
-                            shot,
-                            action,
-                            fence,
-                            focused,
-                            layout,
-                            aim,
-                            fresh_look,
-                            len(results) > communication_results,
-                        )
-                        if MACOS and aimed and not pressed and not recheck:
-                            moved = self.listed_place(action, fence) is False
+                        if missed is not None:
+                            moved = False
                         else:
-                            pass
+                            moved = recheck and await self.moved_on(
+                                shot,
+                                action,
+                                fence,
+                                focused,
+                                layout,
+                                aim,
+                                fresh_look,
+                                len(results) > communication_results,
+                            )
+                            if MACOS and aimed and not pressed and not recheck:
+                                moved = self.listed_place(action, fence) is False
+                            else:
+                                pass
                         if self.stopped.is_set():
                             return None
                         if moved:
@@ -2976,6 +3153,14 @@ class Executor:
                         message = ""
                         execution_method = None
                         try:
+                            if missed is not None:
+                                if len(results) == communication_results:
+                                    needs_settle = False
+                                else:
+                                    pass
+                                raise PlaywrightError(missed)
+                            else:
+                                pass
                             clicked = action["action"] in (
                                 "click",
                                 "double_click",
