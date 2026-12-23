@@ -119,9 +119,7 @@ class GateConfig(BaseModel):
     required_dataset_version: str | None = None
     required_cases_sha256: str | None = None
     required_scoring_protocol: str | None = None
-    required_view: (
-        Literal["legacy", "model_only", "audit_only", "e2e_technical"] | None
-    ) = None
+    required_view: Literal["legacy", "model_only", "audit_only"] | None = None
 
     @model_validator(mode="after")
     def check_enforcement(self) -> GateConfig:

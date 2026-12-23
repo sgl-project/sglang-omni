@@ -2,15 +2,17 @@
 """Score one saved run from several points of view, each with its own scope and denominators.
 
 - legacy: every finding of the report, as the published v1 to v1.2 figures
-  counted them. It must equal rescore on the same labels and protocol.
-- model_only: the findings of the model reviewer, on the technical labels.
+  counted them, kept to reproduce them. It must equal rescore on the same
+  labels and protocol.
+- model_only: the findings of the model reviewer, on the technical labels:
+  the reviewer itself, and the view of an ablation.
 - audit_only: the findings of the deterministic audit (audit.py), on labels
   of the audit's own rules. Without such labels it reports counts only and
   marks every metric not computable.
-- e2e_technical: the whole reviewer on the technical labels. Audit findings
-  are process checks and are out of this scope; findings of unknown source
-  are scored and named in a coverage warning. This is not the whole
-  system's figure: process compliance is not in it.
+
+There is no end-to-end view yet: one that merges the model's and the
+audit's findings across sources and judges the whole report waits for final
+audit labels.
 
 A view never fills a metric it cannot support: a precision without any
 scored finding, a recall without any labeled defect, or any audit metric
@@ -74,15 +76,15 @@ from scripts.docs_review.sources import (
     sources_for_report,
 )
 
-ViewName = Literal["legacy", "model_only", "audit_only", "e2e_technical"]
-VIEWS: tuple[ViewName, ...] = ("legacy", "model_only", "audit_only", "e2e_technical")
+ViewName = Literal["legacy", "model_only", "audit_only"]
+VIEWS: tuple[ViewName, ...] = ("legacy", "model_only", "audit_only")
 VIEWS_SCHEMA = "evaluation-views/1"
 # Findings of these rules from the model are kept out of the technical views
 # exactly as the case's ignored_rule_ids keeps them out of legacy, and are
 # listed as pending scope: some may describe a documentation defect.
 PROCESS_RULE_IDS = frozenset({"CONTRIBUTOR_CHECKLIST"})
 NotComputable = Literal["not_computable"]
-TECHNICAL_VIEWS: tuple[ViewName, ...] = ("legacy", "model_only", "e2e_technical")
+TECHNICAL_VIEWS: tuple[ViewName, ...] = ("legacy", "model_only")
 # Execution evidence is independent of the model review.
 AuditExecution = Literal[
     "executed_with_findings",
@@ -292,7 +294,7 @@ def keep_in_view(
         return "scored" if source == "deterministic_audit" else "excluded"
     elif source == "deterministic_audit":
         return "out_of_scope"
-    elif source == "unknown" and view == "model_only":
+    elif source == "unknown":
         return "excluded"
     elif rule_id in PROCESS_RULE_IDS:
         return "pending_scope"
@@ -497,11 +499,7 @@ def figures_of(
     )
     warnings: list[str] = []
     unknown_count = sum(len(c.unknown) for c in cases)
-    if unknown_count and view == "e2e_technical":
-        warnings.append(
-            f"{unknown_count} findings of unknown source are scored in this view"
-        )
-    elif unknown_count and view in ("model_only", "audit_only"):
+    if unknown_count and view in ("model_only", "audit_only"):
         warnings.append(
             f"{unknown_count} findings of unknown source are left out of this view"
         )
@@ -1266,9 +1264,9 @@ def render_views(result: ViewsResult) -> str:
     lines.append("")
     lines.append(
         "n/c: not computable; `views.json` gives the reason. legacy repeats the "
-        "published scoring; model_only and e2e_technical use the technical labels; "
-        "audit_only needs labels of the audit's rules. e2e_technical is not the "
-        "whole system: process compliance is outside it."
+        "published scoring; model_only scores the model reviewer on the technical "
+        "labels; audit_only needs labels of the audit's rules. There is no "
+        "end-to-end view yet: it waits for final audit labels."
     )
     warnings = sorted(
         {w for f in result.figures for w in f.warnings}

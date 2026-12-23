@@ -486,7 +486,8 @@ def test_a_case_missing_from_the_source_records_is_unknown_not_guessed(
         == 1
     )
     assert counts(figure(result.figures, "model_only", "held_out")) == (0, 0, 1)
-    assert counts(figure(result.figures, "e2e_technical", "held_out")) == (1, 0, 0)
+    # legacy scores every finding whatever its source, as the published figures did.
+    assert counts(figure(result.figures, "legacy", "held_out")) == (1, 0, 0)
 
 
 # Views
@@ -531,7 +532,6 @@ def test_legacy_equals_rescore_and_the_views_split_the_sources(tmp_path: Path) -
     # The model's own PERFORMANCE_EVIDENCE stays a false positive; the audit's two leave.
     assert counts(figure(views.figures, "model_only", "total")) == (1, 1, 0)
     assert figure(views.figures, "model_only", "total").out_of_scope_finding_count == 3
-    assert counts(figure(views.figures, "e2e_technical", "total")) == (1, 1, 0)
 
 
 def test_audit_only_reports_counts_and_no_metric_without_audit_labels(
@@ -571,10 +571,9 @@ def test_checklist_findings_are_out_of_scope_or_pending_never_false_positives(
 
     views = score_views([case], run, THRESHOLDS, LINES_V1)
 
-    for view in ("model_only", "e2e_technical"):
-        f = figure(views.figures, view, "held_out")
-        assert counts(f) == (0, 0, 1)
-        assert (f.out_of_scope_finding_count, f.pending_scope_finding_count) == (1, 1)
+    f = figure(views.figures, "model_only", "held_out")
+    assert counts(f) == (0, 0, 1)
+    assert (f.out_of_scope_finding_count, f.pending_scope_finding_count) == (1, 1)
     # legacy ignores both by the case's ignored_rule_ids, as before.
     assert counts(figure(views.figures, "legacy", "held_out")) == (0, 0, 1)
 
@@ -602,7 +601,7 @@ def test_two_sources_on_one_defect_count_once(tmp_path: Path) -> None:
 
     views = score_views([case], run, THRESHOLDS, LINES_V1)
 
-    assert counts(figure(views.figures, "e2e_technical", "held_out")) == (1, 0, 0)
+    assert counts(figure(views.figures, "model_only", "held_out")) == (1, 0, 0)
 
 
 def duplicate_fixture(tmp_path: Path) -> tuple[ReplayCase, Path, list[str]]:
@@ -630,7 +629,7 @@ def test_a_confirmed_group_counts_one_false_positive_and_legacy_merges_nothing(
 
     assert counts(figure(views.figures, "legacy", "held_out")) == (0, 2, 0)
     # The audit finding is out of the technical scope, so nothing is left to merge there.
-    assert counts(figure(views.figures, "e2e_technical", "held_out")) == (0, 1, 0)
+    assert counts(figure(views.figures, "model_only", "held_out")) == (0, 1, 0)
 
 
 def test_two_model_findings_in_a_confirmed_group_count_once(tmp_path: Path) -> None:
@@ -706,7 +705,7 @@ def test_denominators_are_the_same_in_every_view_and_metrics_say_when_they_canno
 
     views = score_views([hit, failed, clean], run, THRESHOLDS, LINES_V1)
 
-    for view in ("legacy", "model_only", "audit_only", "e2e_technical"):
+    for view in ("legacy", "model_only", "audit_only"):
         f = figure(views.figures, view, "held_out")
         assert (f.case_count, f.complete_case_count) == (3, 2)
         assert f.completion_rate.value == round(2 / 3, 6)
@@ -1169,7 +1168,7 @@ def test_views_may_differ_in_effective_cases_but_never_in_the_cases_they_saw(
         allow_partial_audit=True,
     )
 
-    for view in ("legacy", "model_only", "audit_only", "e2e_technical"):
+    for view in ("legacy", "model_only", "audit_only"):
         f = figure(result.figures, view, "held_out")
         assert (f.case_count, f.complete_case_count) == (2, 2)
     assert figure(result.figures, "legacy", "held_out").effective_case_count == 2
@@ -1214,7 +1213,7 @@ def test_no_common_effective_case_leaves_the_comparison_not_computable(
     [held_out] = [c for c in result.common_sample if c.split == "held_out"]
     assert (held_out.declared_case_count, held_out.common_case_count) == (1, 0)
     assert held_out.coverage.value == 0.0
-    for view in ("legacy", "model_only", "e2e_technical"):
+    for view in ("legacy", "model_only"):
         assert held_out.figures[view]["precision"]["value"] == "not_computable"
         assert held_out.figures[view]["true_positive_count"] is None
     assert any("cannot be compared" in w for w in held_out.warnings)
@@ -1233,7 +1232,7 @@ def test_the_common_sample_repeats_the_views_when_they_scored_the_same_cases(
 
     [total] = [c for c in result.common_sample if c.split == "total"]
     assert total.common_case_count == 1 and total.coverage.value == 1.0
-    for view in ("legacy", "model_only", "e2e_technical"):
+    for view in ("legacy", "model_only"):
         f = figure(result.figures, view, "total")
         common = total.figures[view]
         assert (
