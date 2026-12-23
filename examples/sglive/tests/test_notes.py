@@ -221,3 +221,16 @@ def test_desktop_windows_with_one_title_are_reported_separately():
     with patch.object(Windows, "title", AsyncMock(return_value="Portal")):
         _, prompts = run_desktop(["click 500 950 Dock\n"] * 2 + ["done ok\n"])
     assert "you left [Portal], [Portal] without" in prompts[2]
+
+
+def test_desktop_names_the_applications_on_another_screen():
+    line = (
+        "Active window: Rules\nOn another screen, not in the screenshot: Chrome, Mail\n"
+    )
+    with patch.object(
+        Windows, "apps_on_other_screens", lambda desktop: ["Chrome", "Mail"]
+    ):
+        _, prompts = run_desktop(["done ok\n"])
+    assert line in prompts[0]
+    _, prompts = run_desktop(["done ok\n"])
+    assert "Active window: Rules\n" in prompts[0] and "screen" not in prompts[0]
