@@ -143,7 +143,7 @@ DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
 DICTATION_ON = re.compile(
     rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}(?:\s|{DICTATION_START_PUNCTUATION})*"
     rf"|(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){DICTATION_SEPARATOR}+)*"
-    r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:start|begin)\s+dictating)"
+    r"(?:(?:start|begin|enter|turn on)\s+(?:the\s+)?dictation(?:\s+mode)?|turn\s+(?:the\s+)?dictation(?:\s+mode)?\s+on|(?:start|begin)\s+dictating)"
     rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
     rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
     rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
@@ -156,7 +156,7 @@ DICTATION_ON = re.compile(
 DICTATION_OFF = re.compile(
     rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕)){DICTATION_SEPARATOR}*$"
     rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.)(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE}){{0,3}}"
-    r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|(?:stop|end|finish)\s+dictating)"
+    r"(?:(?:stop|end|finish|exit|leave|turn off)\s+(?:the\s+)?dictation(?:\s+mode)?|turn\s+(?:the\s+)?dictation(?:\s+mode)?\s+off|(?:stop|end|finish)\s+dictating)"
     rf"""(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？"'“”‘’「」『』]*$""",
     re.IGNORECASE,
 )
