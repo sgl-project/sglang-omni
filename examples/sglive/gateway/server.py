@@ -1585,11 +1585,13 @@ class Gateway:
             ):
                 continue
             try:
-                shot = await self.tabs.page.screenshot(
-                    type="jpeg", quality=55, timeout=2000
-                )
+                page = self.tabs.page
+                url = page.url
+                shot = await page.screenshot(type="jpeg", quality=55, timeout=2000)
                 if preview:
                     titles = await self.tabs.titles()
+                if self.tabs.page is not page or page.url != url:
+                    continue
             except Exception:
                 continue
             encoded = base64.b64encode(shot).decode()
@@ -1598,7 +1600,7 @@ class Gateway:
                     {
                         "type": "frame",
                         "jpeg": encoded,
-                        "url": self.tabs.page.url,
+                        "url": url,
                         "tabs": titles,
                         "active": self.tabs.index,
                     }
