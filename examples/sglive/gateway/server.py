@@ -26,6 +26,7 @@ import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from gateway.bar import BarProcess
+from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor import (
     DESKTOP,
@@ -209,6 +210,7 @@ class Gateway:
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
         self.without_frames: set[WebSocket] = set()
+        self.browser_senders: dict[WebSocket, BrowserSender] = {}
         self.desktop_connected = False
         self.desktop_ending = False
         self.mic_active = False
@@ -298,14 +300,26 @@ class Gateway:
                 log.write(f"{time.time():.3f} {text}\n")
         if self.bar and event["type"] not in ("frame", "front_audio"):
             self.bar.send(event)
+        blocked: list[asyncio.Event] = []
         for client in list(self.clients):
             if event["type"] == "frame" and client in self.without_frames:
+                continue
+            sender = self.browser_senders.get(client)
+            if sender is not None:
+                writable = sender.enqueue(event["type"], text)
+                if writable is not None:
+                    blocked.append(writable)
+                else:
+                    pass
                 continue
             try:
                 await client.send_text(text)
             except Exception:
                 self.clients.discard(client)
                 self.without_frames.discard(client)
+        # Note (Sh-Gao): queue the event for every browser before yielding so concurrent broadcasts keep the same order.
+        for writable in blocked:
+            await writable.wait()
 
     def start_bar(self) -> None:
         args = [sys.executable, "-m", BAR_MODULE]
@@ -1732,9 +1746,13 @@ async def client_socket(socket: WebSocket) -> None:
         await socket.close(code=DUPLICATE_PAGE)
         return
     gateway.desktop_connected = DESKTOP
+    sender = None
     try:
         await socket.accept()
         gateway.clients.add(socket)
+        if not DESKTOP:
+            sender = BrowserSender(socket)
+            gateway.browser_senders[socket] = sender
         if DESKTOP:
             gateway.desktop_ending = False
             gateway.composing = False
@@ -1757,8 +1775,10 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.front_task = asyncio.create_task(gateway.front_loop())
         while True:
             message = await socket.receive()
-            if message["type"] == "websocket.disconnect" or (
-                DESKTOP and gateway.desktop_ending
+            if (
+                message["type"] == "websocket.disconnect"
+                or (DESKTOP and gateway.desktop_ending)
+                or (sender is not None and sender.closed)
             ):
                 break
             elif message.get("bytes") is not None:
@@ -1787,6 +1807,10 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.client_process_id = pid if type(pid) is int else None
                     if event.get("frames") is False:
                         gateway.without_frames.add(socket)
+                        if sender is not None:
+                            sender.preview = None
+                        else:
+                            pass
                     elif event.get("frames") is True:
                         gateway.without_frames.discard(socket)
                 elif event["type"] == "goto" and not DESKTOP:
@@ -1796,6 +1820,7 @@ async def client_socket(socket: WebSocket) -> None:
     finally:
         gateway.clients.discard(socket)
         gateway.without_frames.discard(socket)
+        gateway.browser_senders.pop(socket, None)
         if not gateway.clients:
             gateway.client_process_id = None
         else:
@@ -1826,3 +1851,7 @@ async def client_socket(socket: WebSocket) -> None:
                     gateway.pending.cancel()
                     gateway.pending = None
                 gateway.release()
+        if sender is not None:
+            await sender.stop()
+        else:
+            pass
