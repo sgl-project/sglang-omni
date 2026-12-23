@@ -89,6 +89,7 @@ class Draft:
     done: bool = False
     used: bool = False
     generation: int = 0
+    queued: bool = False
 
     def key(self) -> tuple:
         return (self.action["action"], self.elem) if self.elem else (self.line,)
@@ -130,6 +131,8 @@ class ListenAhead:
 
     async def hear(self, text: str, is_final: bool) -> Draft | None:
         if is_final:
+            for source in self.sources:
+                source.reset()
             self.pending_partial = None
             return await self.settle(text)
         await self.partial(text)
@@ -165,13 +168,15 @@ class ListenAhead:
         )
 
     async def plan_partials(self, text: str) -> None:
+        queued = False
         while True:
-            draft = Draft(text, generation=self.generation)
+            draft = Draft(text, generation=self.generation, queued=queued)
             self.drafts.append(draft)
             await self.plan(draft)
             if draft.generation != self.generation or self.pending_partial is None:
                 return
             text, self.pending_partial = self.pending_partial, None
+            queued = True
             if not self.can_draft(text):
                 return
 
@@ -184,11 +189,11 @@ class ListenAhead:
         )
 
     def agreeing(self, draft: Draft) -> int:
-        """How many completed drafts in a row, ending with this one, planned the same first action."""
+        """Count consecutive matching drafts that were planned without waiting in the queue."""
         done = [d for d in self.drafts if d.done and d.action]
         count = 0
         for other in reversed(done[: done.index(draft) + 1] if draft in done else []):
-            if other.key() != draft.key():
+            if other.queued or other.key() != draft.key():
                 break
             count += 1
         return count
@@ -442,5 +447,5 @@ class AsrPartials:
             text = await self.gateway.transcribe(pcm, sample="partial_asr_ms")
         except httpx.HTTPError:
             return
-        if text:
+        if text and self.job is asyncio.current_task():
             await self.seam.hear(text, False)
