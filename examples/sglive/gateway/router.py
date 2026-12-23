@@ -168,7 +168,8 @@ ENGLISH_TYPE_THEN_ACT = re.compile(
 ASCII_WORD_CHARS = string.ascii_letters + string.digits + "_"
 # Words that make a dictation's leading skip an instruction rather than part of the text
 INSTRUCTION_WORDS = re.compile(
-    r"打字|输入|写|记(?!得|录显示)|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
+    r"打字|输入|写|记(?!得|录(?:显示|表明))|帮我|请"
+    r"|\b(?:type|write|dictate|input|enter|jot|note|please)(?=\b|[\u4e00-\u9fff])",
     re.IGNORECASE,
 )
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
@@ -438,10 +439,13 @@ async def route_request(
             skip = skip.rstrip(ASCII_WORD_CHARS)
         # Note (Jiaxin Deng): the model marked "D.M.V" and other content as instruction words; only a real
         # instruction phrase may be dropped.
-        if not INSTRUCTION_WORDS.search(skip):
-            skip = ""
-        starts = skip and text[: len(skip)].casefold() == skip.casefold()
-        rest = (text[len(skip) :] if starts else text).lstrip(" ，,。:：")
+        instruction = INSTRUCTION_WORDS.search(text) if skip else None
+        skip_instruction = (
+            instruction is not None
+            and instruction.end() <= len(skip)
+            and text[: len(skip)].casefold() == skip.casefold()
+        )
+        rest = (text[len(skip) :] if skip_instruction else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.
         return {"action": "type_text", "text": rest or text}
     return route
