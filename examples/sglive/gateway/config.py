@@ -164,6 +164,8 @@ class Settings(BaseModel):
             return self
         elif not self.desktop:
             raise ValueError("--native-client requires --desktop")
+        elif not self.status_bar:
+            raise ValueError("--native-client requires --status-bar")
         elif self.front_ws:
             raise ValueError(
                 "Native audio playback is unsupported; use --front-ws off with --native-client."
@@ -229,16 +231,14 @@ def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
         return Settings.model_validate((read_file(path) if path else {}) | chosen)
     except ValidationError as error:
         # Without the values: a key put in the wrong place must not be printed.
-        parser.error(
-            "; ".join(
-                (
-                    f"{'.'.join(map(str, item['loc']))}: {item['msg']}"
-                    if item["loc"]
-                    else item["msg"]
-                )
-                for item in error.errors()
-            )
-        )
+        messages = []
+        for item in error.errors():
+            message = item["msg"].removeprefix("Value error, ")
+            if item["loc"]:
+                messages.append(f"{'.'.join(map(str, item['loc']))}: {message}")
+            else:
+                messages.append(message)
+        parser.error("; ".join(messages))
     except (OSError, ValueError, yaml.YAMLError) as error:
         parser.error(f"--config: {error}")
 

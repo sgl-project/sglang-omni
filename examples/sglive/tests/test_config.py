@@ -146,16 +146,21 @@ def test_invalid_numeric_arguments_are_rejected(
         ("port: 0", "port"),
         ("port: 65536", "port"),
         ("port: true", "port"),
+        ("port: false", "port"),
+        ("port: on", "port"),
         ("cdp_port: -5", "cdp_port"),
         ("cdp_port: 65536", "cdp_port"),
         ("cdp_port: true", "cdp_port"),
+        ("cdp_port: on", "cdp_port"),
         ("max_steps: 0", "max_steps"),
         ("max_steps: true", "max_steps"),
+        ("max_steps: yes", "max_steps"),
         ("vad_rms: 0", "vad_rms"),
         ("vad_rms: .nan", "vad_rms"),
         ("vad_rms: .inf", "vad_rms"),
         ("vad_rms: -.inf", "vad_rms"),
         ("vad_rms: true", "vad_rms"),
+        ("vad_rms: yes", "vad_rms"),
     ],
 )
 def test_invalid_numeric_yaml_values_are_rejected(
@@ -169,7 +174,9 @@ def test_invalid_numeric_yaml_values_are_rejected(
     file.write_text(line + "\n")
     with pytest.raises(SystemExit):
         config.from_command_line(["--config", str(file)])
-    assert f"{expected_field}:" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert f"{expected_field}:" in error
+    assert "Value error, " not in error
 
 
 def test_numeric_boundary_values_are_accepted() -> None:
@@ -190,6 +197,11 @@ def test_numeric_boundary_values_are_accepted() -> None:
         ([], 'front_ws: "OFF"'),
         ([], 'front_ws: " Off "'),
         ([], "front_ws: OFF"),
+        (["--front-ws", "OFF"], "front_ws: ws://127.0.0.1:28900/v1/realtime"),
+        (
+            ["--desktop", "--native-client", "--front-ws", "OFF"],
+            "front_ws: ws://127.0.0.1:28900/v1/realtime",
+        ),
     ],
 )
 def test_front_ws_off_is_case_insensitive(
@@ -215,6 +227,8 @@ def test_front_ws_url_is_preserved() -> None:
     [
         (["--native-client"], None, "--desktop"),
         (["--native-client", "--no-desktop"], "desktop: true\n", "--desktop"),
+        (["--desktop", "--native-client", "--no-status-bar"], None, "--status-bar"),
+        (["--desktop", "--native-client"], "status_bar: false\n", "--status-bar"),
         (["--desktop", "--native-client", "--host", "192.168.1.5"], None, "--host"),
         (["--desktop", "--native-client", "--host", "127.0.0.2"], None, "--host"),
         (["--desktop", "--native-client", "--host", "[::1]"], None, "--host"),
@@ -256,6 +270,7 @@ def test_native_client_rejects_incompatible_settings(
     assert expected_text in error
     assert "hunter2" not in error
     assert "error: :" not in error
+    assert "Value error, " not in error
 
 
 @pytest.mark.parametrize(
