@@ -577,6 +577,9 @@ def sequence_feedback(
     return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
 
 
+NOT_CONFIRMED = "done   NOT CONFIRMED YET: if this screenshot shows the request finished, write done again"
+
+
 def no_effect(
     sample: ScreenSample, previous: ScreenSample | None, history: list[str]
 ) -> str:
@@ -597,8 +600,8 @@ def no_effect(
         # Told that the change may not be from its action, it clicked 9 to 23 times.
         return (
             f"SMALL CHANGE: this changed only the area from {area}. "
-            "Look there: if the request is finished, write done. "
-            "If that area has nothing to do with your action, the action had no effect"
+            "Look there: if the request is finished, write only done, since a click line before it clicks again. "
+            "Your action already counts toward the request, unless that area has nothing to do with it: then it had no effect"
         )
     else:
         return "NO EFFECT: the screen did not change"
@@ -2121,11 +2124,15 @@ class Executor:
         clicked_at: tuple[int, int] | None,
         last_batch: Sequence[tuple[int, int]],
         repetitions: int,
+        pending_done: bool = False,
     ) -> str:
         """no_effect's note, naming the focused text field when the no-effect click landed on it."""
         if self.load_stopped and history:
             return STOPPED_NOTE
         note = no_effect(sample, previous, history)
+        # Note (Jiaxin Deng): a copy button changes nothing, so NO EFFECT after a click and done invites a second click.
+        if pending_done and not note.startswith("SMALL CHANGE"):
+            note = ""
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
         if (
@@ -2147,6 +2154,7 @@ class Executor:
         clicked_at: tuple[int, int] | None,
         last_batch: Sequence[tuple[int, int]] = (),
         repetitions: int = 0,
+        pending_done: bool = False,
     ) -> None:
         """Waits SETTLE_S after a pointer action or browser submission, prefilling an early frame meanwhile."""
         deadline = time.perf_counter() + SETTLE_S
@@ -2159,9 +2167,17 @@ class Executor:
                 else ScreenSample(shot)
             )
             note = await self.screen_note(
-                sample, previous_shot, history, clicked_at, last_batch, repetitions
+                sample,
+                previous_shot,
+                history,
+                clicked_at,
+                last_batch,
+                repetitions,
+                pending_done,
             )
-            seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
+            seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history[:]
+            if pending_done and not note.startswith("SMALL CHANGE"):
+                seen.append(NOT_CONFIRMED)
             self.prefill.warm(await self.step_request(task, seen, shot))
         await asyncio.sleep(max(0, deadline - time.perf_counter()))
 
@@ -2177,7 +2193,7 @@ class Executor:
         previous_shot = None
         review = None
         review_context = None
-        unconfirmed_done = False
+        unconfirmed_done = pending_done = False
         review_enabled = (
             REVIEW_REPEAT and STYLE == "line" and not self.claude and MAX_STEPS >= 3
         )
@@ -2221,6 +2237,7 @@ class Executor:
                         clicked_at,
                         last_batch,
                         repetitions,
+                        pending_done,
                     )
                 if not DESKTOP:
                     self.tabs.follow()
@@ -2339,6 +2356,7 @@ class Executor:
                     last_batch,
                     # A held proposal adds no action. The last round already has its count.
                     0 if review and review.proposal else repetitions,
+                    pending_done,
                 ):
                     assert last_screen_history_index is not None
                     screen_action = history[last_screen_history_index]
@@ -2371,6 +2389,11 @@ class Executor:
                         )
                     else:
                         pass
+                if pending_done and not note.startswith("SMALL CHANGE"):
+                    history.append(NOT_CONFIRMED)
+                    unconfirmed_done = True
+                    last_screen_history_index = len(history) - 1
+                pending_done = False
                 self.load_stopped = False
                 if (
                     review_enabled
@@ -2624,13 +2647,9 @@ class Executor:
                             and len(results) > communication_results
                         ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
-                            # again first; without this history line the model restarted the request.
-                            history.append(
-                                "done   NOT CONFIRMED YET: if this screenshot shows the request finished, write done again"
-                            )
-                            unconfirmed_done = True
+                            # again first; without a note in the history the model restarted the request.
+                            pending_done = True
                             guessed = action.get("answer") or guessed
-                            last_screen_history_index = len(history) - 1
                             break
                         if action["action"] == "done" and not action.get("answer"):
                             # Note (Jiaxin Deng): the answer often comes with the unconfirmed done and the confirming one is bare.
