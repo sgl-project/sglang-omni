@@ -534,6 +534,66 @@ def test_fallback_look_fails_look_cases_and_reports_count(
 
 
 @pytest.mark.parametrize(
+    "text,typed",
+    [
+        ("写上明天见，然后保存", None),
+        ("输入你好，再按回车。", None),
+        ("打字今天下雨，然后换行", None),
+        ("帮我写下会议改到三点，保存一下", None),
+        ("写上明天见并保存", None),
+        ("输入密码提示，然后关掉窗口", None),
+        ("写上我到了，再发送", None),
+        ("写上我到了然后再发送", None),
+        ("写上我到了，并提交", None),
+        ("写下请大家修改后再提交", "请大家修改后再提交"),
+        ("写下请大家看完再保存", "请大家看完再保存"),
+        ("写下请大家检查并提交", "请大家检查并提交"),
+        ("写上明天见", "明天见"),
+        ("输入保存", "保存"),
+        ("帮我打字请大家及时保存", "请大家及时保存"),
+        ("写下我先备份，然后保存体力", "我先备份，然后保存体力"),
+        ("打字先洗菜，然后切菜", "先洗菜，然后切菜"),
+    ],
+)
+def test_dictation_that_ends_in_a_command_goes_to_the_agent(
+    monkeypatch: pytest.MonkeyPatch, text: str, typed: str | None
+) -> None:
+    """ "写上明天见，然后保存" typed "明天见，然后保存" and saved nothing."""
+    monkeypatch.setattr(router, "DESKTOP", True)
+    expected = (
+        {"action": "look"} if typed is None else {"action": "type_text", "text": typed}
+    )
+    assert router.instant(text) == expected
+
+
+@pytest.mark.parametrize("desktop", [True, False])
+@pytest.mark.parametrize(
+    ("text", "to_agent"),
+    [
+        ("Type see you tomorrow and save it.", True),
+        ("Please type buy milk and then save.", True),
+        ("Write hello, then press the Enter key.", True),
+        ("Write sounds good and hit send.", True),
+        ("输入 hello 然后换行", True),
+        ("写，明天见，然后保存", True),
+        ("记一句明天放假，然后保存", True),
+        ("Type see you tomorrow.", False),
+        ("Write we should send the invoice and close the deal.", False),
+        ("Type I pressed Enter and nothing happened.", False),
+        ("Please save your receipts and send them to finance.", False),
+        ("Then press Enter to confirm your order.", False),
+        ("记一句发送之前先检查", False),
+    ],
+)
+def test_text_followed_by_a_command_goes_to_the_agent(
+    monkeypatch: pytest.MonkeyPatch, desktop: bool, text: str, to_agent: bool
+) -> None:
+    """The router model typed "see you tomorrow and save it" and saved nothing."""
+    monkeypatch.setattr(router, "DESKTOP", desktop)
+    assert router.instant(text) == ({"action": "look"} if to_agent else None)
+
+
+@pytest.mark.parametrize(
     ("invalid_index", "use_xml"),
     [
         pytest.param("invalid", False, id="malformed"),
