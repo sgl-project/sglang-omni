@@ -125,6 +125,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
     approved_desktop_hits: tuple | None = None
+    approved_desktop_text_focus: object | None = None
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     screen: ScreenPrefill | None = None
@@ -904,6 +905,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     may_act=self.may_act,
                                     stopped=self.stopped,
                                     expected_hits=self.approved_desktop_hits,
+                                    expected_text_focus=self.approved_desktop_text_focus,
                                 )
                                 if isinstance(observation, dict):
                                     execution_method = observation.get(

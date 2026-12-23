@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import os
 import threading
 from collections.abc import Awaitable, Callable
@@ -10,6 +11,7 @@ from typing import Protocol
 
 import AppKit
 import Quartz as Q
+from gateway.executor.actions import split_shortcut
 from playwright.async_api import Error as PlaywrightError
 
 # Virtual key codes are positions on the ANSI keyboard. Text bypasses the key map.
@@ -20,6 +22,7 @@ KEYS = {
     **dict(zip("lj'k;\\,/nm.", range(37, 48))),
     "return": 36,
     "enter": 36,
+    "numpadenter": 76,
     "tab": 48,
     "space": 49,
     "\u0060": 50,
@@ -77,10 +80,13 @@ def post(event: Q.CGEventRef) -> None:
 
 
 def keypress(combo: str) -> None:
-    *modifiers, key = [part.strip().lower() for part in combo.split("+")]
+    modifiers, key = split_shortcut(combo)
+    flags = 0
+    if key == "+":
+        key = "="
+        flags |= Q.kCGEventFlagMaskShift
     if key not in KEYS or any(name not in MODIFIERS for name in modifiers):
         raise PlaywrightError(f"Unknown macOS shortcut {combo!r}")
-    flags = 0
     for name in modifiers:
         flags |= MODIFIERS[name]
     for down in (True, False):
@@ -94,17 +100,13 @@ def keypress(combo: str) -> None:
 async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) -> None:
     """Keep the keys of a combo down together. check_target runs during the hold and may raise to end it."""
     names = [part.strip().lower() for part in combo.split("+")]
-    flags = 0
-    for name in names:
-        flags |= MODIFIERS.get(name, 0)
-    keys = [name for name in names if name not in MODIFIERS]
-    # A held Command+w+d would close a window without the confirmation, which only reads the last key.
-    if flags & Q.kCGEventFlagMaskCommand:
-        raise PlaywrightError("hold does not take Command; use key for a shortcut")
-    elif not keys or any(name not in KEYS for name in keys):
+    # Modifiers come first, as in keypress: the confirmation does not see the Command of w+Command.
+    keys = list(itertools.dropwhile(MODIFIERS.__contains__, names))
+    if not keys or any(name not in KEYS for name in keys):
         raise PlaywrightError(f"Unknown macOS keys to hold {combo!r}")
-    else:
-        pass
+    flags = 0
+    for name in names[: -len(keys)]:
+        flags |= MODIFIERS[name]
     clock = asyncio.get_running_loop().time
     pressed: list[str] = []
     try:
