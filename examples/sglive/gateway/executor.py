@@ -133,6 +133,9 @@ LOAD_COUNTS = (
     "num_unreceived_reqs",
     "num_total_tokens",
 )
+# Note (Jiaxin Deng): with EXECUTOR_PREFILL, the prefill writes its whole reply and a step sending the same request
+# uses it. Only a reply that ended with "stop" counts: the server also sends [DONE] after an error or an abort.
+DRAFT = os.environ.get("EXECUTOR_DRAFT", "0") == "1"
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -336,6 +339,18 @@ def request_key(body: dict) -> bytes:
     return hashlib.sha1(json.dumps(body["messages"]).encode()).digest()
 
 
+def finished(lines: list[str]) -> bool:
+    if "data: [DONE]" not in lines:
+        return False
+    chunks = [json.loads(raw[6:]) for raw in lines if raw.startswith("data: {")]
+    reasons = [
+        choice.get("finish_reason")
+        for data in chunks
+        for choice in data.get("choices", [])
+    ]
+    return reasons[-1:] == ["stop"] and not any(data.get("error") for data in chunks)
+
+
 @dataclass
 class FramePrefill:
     """Sends a screenshot ahead of the step that will read it, when the server has nothing else to do."""
@@ -348,6 +363,7 @@ class FramePrefill:
         default_factory=lambda: collections.deque(maxlen=4)
     )
     sent: int = 0
+    replies: dict[bytes, list[str]] = field(default_factory=dict)
 
     def warm(self, body: dict) -> None:
         key = request_key(body)
@@ -369,6 +385,7 @@ class FramePrefill:
             return False
 
     async def send(self, key: bytes, body: dict) -> None:
+        lines = []
         try:
             # Note (Jiaxin Deng): on a shared server a prefill delays the steps of every session more than it saves.
             if await self.busy():
@@ -378,13 +395,15 @@ class FramePrefill:
             async with self.client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json={**body, "max_tokens": 1},
+                json=body if DRAFT else {**body, "max_tokens": 1},
                 headers=executor_headers(self.key_variable),
             ) as reply:
                 reply.raise_for_status()
-                async for _ in reply.aiter_lines():
-                    pass
+                async for raw in reply.aiter_lines():
+                    lines.append(raw)
             self.warmed.append(key)
+            if DRAFT and finished(lines):
+                self.replies[key] = lines
         except httpx.HTTPError:
             pass
         finally:
@@ -405,6 +424,11 @@ class FramePrefill:
                 own.cancel()
                 raise
         return key in self.warmed
+
+    def take(self, body: dict) -> list[str]:
+        """The finished reply to exactly this request, or nothing; the others are dropped."""
+        replies, self.replies = self.replies, {}
+        return replies.get(request_key(body), [])
 
     def close(self) -> None:
         for task in self.inflight.values():
@@ -914,6 +938,8 @@ class StepMetric:
     action: dict
     # Whether this step's screenshot had been prefilled; None when prefill is off.
     prefilled: bool | None = None
+    # Whether this step used a drafted reply; None, and not emitted, when drafting is off.
+    drafted: bool | None = None
 
 
 @asynccontextmanager
@@ -969,6 +995,8 @@ class Executor:
     reasoning: str | None = None
     # The thinking behind the current step's tool calls.
     thinking: str = ""
+    # Whether the current step used the reply its prefill drafted; None when drafting is off.
+    used_draft: bool | None = None
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
@@ -1298,19 +1326,34 @@ class Executor:
                     if started or attempt == 2:
                         raise
                     await asyncio.sleep(0.5)
+        body = self.request(line_body(self.model, image, text))
+        if DRAFT and self.prefill:
+            draft = self.prefill.take(body)
+            self.used_draft = bool(draft)
+            for raw in draft:
+                for content in self.read_chunk(raw):
+                    yield content
+            if draft:
+                return
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
-            json=self.request(line_body(self.model, image, text)),
+            json=body,
             headers=executor_headers(self.key_variable),
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
-                if raw.startswith("data: {"):
-                    data = json.loads(raw[6:])
-                    self.usage = data.get("usage") or self.usage
-                    for choice in data.get("choices", []):
-                        yield choice["delta"].get("content") or ""
+                for content in self.read_chunk(raw):
+                    yield content
+
+    def read_chunk(self, raw: str) -> list[str]:
+        if not raw.startswith("data: {"):
+            return []
+        data = json.loads(raw[6:])
+        self.usage = data.get("usage") or self.usage
+        return [
+            choice["delta"].get("content") or "" for choice in data.get("choices", [])
+        ]
 
     def read_text(self, lines: list[str]) -> tuple[dict, str]:
         while len(lines) > 1 and not lines[-1].strip(" `"):
@@ -2113,21 +2156,22 @@ class Executor:
                             # Note (Jiaxin Deng): the answer often comes with the unconfirmed done and the confirming one is bare.
                             action["answer"] = guessed
                         if action["action"] in ("done", "ignore"):
-                            await self.emit(
-                                {
-                                    "type": "done",
-                                    "status": (
-                                        "completed"
-                                        if action["action"] == "done"
-                                        else "failed"
-                                    ),
-                                    "answer": (
-                                        action.get("answer", "")
-                                        if action["action"] == "done"
-                                        else "The model stopped without completing the task."
-                                    ),
-                                }
-                            )
+                            event = {
+                                "type": "done",
+                                "status": (
+                                    "completed"
+                                    if action["action"] == "done"
+                                    else "failed"
+                                ),
+                                "answer": (
+                                    action.get("answer", "")
+                                    if action["action"] == "done"
+                                    else "The model stopped without completing the task."
+                                ),
+                            }
+                            if self.used_draft is not None:
+                                event["drafted"] = self.used_draft
+                            await self.emit(event)
                             return action.get("answer")
                         # For the notes about a skipped action: without its coordinates, which a small model copies instead of
                         # aiming on the new screenshot.
@@ -2376,6 +2420,7 @@ class Executor:
                             ),
                             action,
                             prefilled,
+                            self.used_draft,
                         )
                         self.metrics.append(metric)
                         await self.emit(
@@ -2391,7 +2436,11 @@ class Executor:
                                 "status": status,
                                 "message": message,
                                 "failed": "FAILED" in history[-1],
-                                **metric.__dict__,
+                                **{
+                                    key: value
+                                    for key, value in metric.__dict__.items()
+                                    if key != "drafted" or value is not None
+                                },
                             }
                         )
                         started = time.perf_counter()
