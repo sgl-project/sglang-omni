@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -15,10 +15,9 @@ import ApplicationServices as AX
 import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
-from gateway import accessibility as ax
-from gateway.bar import BarProcess
-from gateway.executor import RISKY
-from gateway.macos_input import (
+from gateway.bar.state import BarProcess
+from gateway.desktop import accessibility as ax
+from gateway.desktop.macos_input import (
     InputMonitor,
     click,
     drag,
@@ -27,6 +26,7 @@ from gateway.macos_input import (
     type_characters,
     window_frames,
 )
+from gateway.executor.actions import RISKY
 from playwright.async_api import Error as PlaywrightError
 
 APP_IDS = {
@@ -107,6 +107,11 @@ class Target:
         )
 
 
+def on_grid(action: dict) -> bool:
+    axes = ("x", "y", "to_x", "to_y") if action["action"] == "drag" else ("x", "y")
+    return all(0 <= action[name] <= 1000 for name in axes if name in action)
+
+
 def display_for_window(window: ax.Rectangle, displays: dict[int, ax.Rectangle]) -> int:
     x1, y1, x2, y2 = window
 
@@ -119,20 +124,37 @@ def display_for_window(window: ax.Rectangle, displays: dict[int, ax.Rectangle]) 
     return max(displays, key=area)
 
 
+def overlaps(a: ax.Rectangle, b: ax.Rectangle) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
 def front_window(
-    windows: list[dict], pid: int, focused: ax.Rectangle | None
+    windows: list[dict],
+    pid: int,
+    focused: ax.Rectangle | None,
+    displays: Iterable[ax.Rectangle] = (),
 ) -> tuple[int, ax.Rectangle]:
     """The app's window at its focused window's bounds, else its frontmost normal window."""
     # Note (Suning Zhao): Chrome's address bar suggestions are a window of their own above the page, so the
     # frontmost window changed with every typed URL and the next step was skipped as a window change.
     candidates = []
+    raised = []
     for item in windows:
-        if item["kCGWindowOwnerPID"] == pid and item["kCGWindowLayer"] == 0:
+        if item["kCGWindowOwnerPID"] == pid:
             rect = item["kCGWindowBounds"]
             x, y = rect["X"], rect["Y"]
-            candidates.append(
+            (candidates if item["kCGWindowLayer"] == 0 else raised).append(
                 (item["kCGWindowNumber"], (x, y, x + rect["Width"], y + rect["Height"]))
             )
+    if not candidates:
+        # Note (Jiaxin Deng): an alert is above the normal windows, and an app can show nothing else. Steam keeps a
+        # focused 1x1 window far off every display, which is not one to follow.
+        candidates = [
+            window
+            for window in raised
+            if window[1] == focused
+            and any(overlaps(focused, display) for display in displays)
+        ]
     return next(
         (candidate for candidate in candidates if candidate[1] == focused),
         candidates[0] if candidates else (0, (0, 0, 0, 0)),
@@ -254,6 +276,7 @@ async def open_app(name: str) -> None:
 class DesktopPage:
     url = "desktop://macos"
     pointer_bar: BarProcess | None = None
+    last_display_id: int | None = None
 
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
@@ -280,15 +303,6 @@ class DesktopPage:
                 ax.ask_for_page(pid)
                 self.building.add(pid)
         focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
-        window_id, bounds = front_window(
-            Q.CGWindowListCopyWindowInfo(
-                Q.kCGWindowListOptionOnScreenOnly
-                | Q.kCGWindowListExcludeDesktopElements,
-                Q.kCGNullWindowID,
-            ),
-            pid,
-            ax.bounds(focused) if focused else None,
-        )
         error, ids, _ = Q.CGGetActiveDisplayList(32, None, None)
         if error or not ids:
             raise PlaywrightError("No active display")
@@ -297,14 +311,27 @@ class DesktopPage:
             rect = Q.CGDisplayBounds(display_id)
             x, y = rect.origin
             displays[display_id] = x, y, x + rect.size.width, y + rect.size.height
+        window_id, bounds = front_window(
+            Q.CGWindowListCopyWindowInfo(
+                Q.kCGWindowListOptionOnScreenOnly
+                | Q.kCGWindowListExcludeDesktopElements,
+                Q.kCGNullWindowID,
+            ),
+            pid,
+            ax.bounds(focused) if focused else None,
+            displays.values(),
+        )
         selected = display_for_window(bounds, displays)
-        left, top, right, bottom = displays[selected]
-        x1, y1, x2, y2 = bounds
+        if not window_id and self.last_display_id in displays:
+            # Note (Jiaxin Deng): a click on the wallpaper brings Finder to the front with no window, which overlaps no
+            # display. The first listed one can be another screen, where the window the model worked in seems gone.
+            selected = self.last_display_id
         display_id = selected
-        if window_id and not (x1 < right and left < x2 and y1 < bottom and top < y2):
+        if window_id and not overlaps(bounds, displays[selected]):
             # Note (Shuo Huang): a new window on the second display slides in for ~400 ms, and a window keeps its bounds
             # after its display is unplugged; display 0 marks it so nothing captures or clicks the first display instead.
             display_id = 0
+        self.last_display_id = display_id or self.last_display_id
         return Target(
             pid, window_id, bounds, display_id, displays[selected], generation
         )
@@ -327,6 +354,8 @@ class DesktopPage:
             AX.AXUIElementCreateApplication(app.processIdentifier()), "AXFocusedWindow"
         )
         title = ax.attribute(window, "AXTitle") if window else None
+        if not self.foreground().window:
+            return f"{app.localizedName()} (no window on screen)"
         return f"{app.localizedName()} — {title}" if title else app.localizedName()
 
     async def screenshot(
@@ -384,10 +413,7 @@ class DesktopPage:
     def hit(self, target: Target, action: dict) -> tuple[AX.AXUIElementRef, str] | None:
         if action["action"] in ("click", "double_click", "drag"):
             # Note (Jiaxin Deng): a point off the grid fails in act, where the model sees the error and corrects it.
-            ends = (
-                action[name] for name in ("x", "y", "to_x", "to_y") if name in action
-            )
-            if not all(0 <= end <= 1000 for end in ends):
+            if not on_grid(action):
                 return None
             element = ax.hit(*target.point(action["x"], action["y"]))
         elif action["action"] == "enter" or action.get("key", "").lower() in (
@@ -491,9 +517,13 @@ class DesktopPage:
         if bar is None:
             return False
         if action["action"] == "scroll":
-            point = Q.CGEventGetLocation(Q.CGEventCreate(None))
-            start = end = (point.x, point.y)
+            point = self.pointer_location()
+            if point is None:
+                return False
+            start = end = point
         else:
+            if not on_grid(action):
+                return False
             start = target.point(action["x"], action["y"])
             end = (
                 target.point(action["to_x"], action["to_y"])
@@ -577,16 +607,25 @@ class DesktopPage:
             and all(is_same(a, b) for a, b in zip(before, after, strict=True))
         )
 
-    async def action_hits(
+    async def settled_action_hits(
         self, target: Target, action: dict
     ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
+        if action["action"] in ("click", "double_click", "drag") and not on_grid(
+            action
+        ):
+            return (None, None) if action["action"] == "drag" else (None,)
         hit_actions = (
             (action, {"action": "click", "x": action["to_x"], "y": action["to_y"]})
             if action["action"] == "drag"
             else (action,)
         )
+        return await self.settled_hits(target, hit_actions)
+
+    async def action_hits(
+        self, target: Target, action: dict
+    ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
         async with self.pointer_guard(target, action):
-            return await self.settled_hits(target, hit_actions)
+            return await self.settled_action_hits(target, action)
 
     async def act(
         self,
@@ -609,15 +648,7 @@ class DesktopPage:
                 )
             self.check(target)
             if expected_hits is not None:
-                hit_actions = (
-                    (
-                        action,
-                        {"action": "click", "x": action["to_x"], "y": action["to_y"]},
-                    )
-                    if kind == "drag"
-                    else (action,)
-                )
-                hits = await self.settled_hits(target, hit_actions)
+                hits = await self.settled_action_hits(target, action)
                 if not self.same_hits(target, expected_hits, hits):
                     raise PlaywrightError("Action target changed before dispatch")
             # The checks above block the event loop. A stop that came in meanwhile is unread until the loop runs.

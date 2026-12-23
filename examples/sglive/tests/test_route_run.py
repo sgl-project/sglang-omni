@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import subprocess
 import sys
@@ -288,6 +289,148 @@ def test_malformed_reply_fails_one_case_and_keeps_summary(
     assert "[PASS]" in lines[2]
     assert "Summary [browser]: 1/2 passed" in lines[-1]
     assert "fallbacks 0" in lines[-1]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_error"),
+    [
+        pytest.param(b"<html>proxy login</html>", "JSONDecodeError", id="not-json"),
+        pytest.param(b"null", "Expected a routing choice", id="null"),
+        pytest.param(
+            json.dumps(
+                {"choices": [{"message": {"content": "<function=key></function>"}}]}
+            ).encode(),
+            "KeyError: 'key'",
+            id="key-call-without-its-argument",
+        ),
+    ],
+)
+def test_a_reply_the_router_cannot_read_fails_one_case_and_keeps_the_summary(
+    body: bytes, expected_error: str
+) -> None:
+    """A 200 reply the router cannot read is a failed case, not a traceback that loses the other results."""
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    valid_reply = json.dumps(
+        {"choices": [{"message": {"tool_calls": [{"function": {"name": "look"}}]}}]}
+    ).encode()
+    replies = iter([valid_reply, body, valid_reply])
+
+    async def run() -> tuple[int, int, list[str]]:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, content=next(replies), headers={"content-type": "text/plain"}
+            )
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            passed, count, _, _, lines = await route_run.run_set(
+                "browser", [case, case, case], http=client
+            )
+            return passed, count, lines
+
+    passed, count, lines = asyncio.run(run())
+    assert (passed, count) == (2, 3)
+    assert "[PASS]" in lines[1]
+    assert "[FAIL]" in lines[2] and expected_error in lines[2]
+    assert "[PASS]" in lines[3]
+    assert "Summary [browser]: 2/3 passed" in lines[-1]
+
+
+def test_the_report_is_utf8_when_stdout_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Redirected to a file on Windows, stdout uses the locale encoding; the Chinese cases must still print."""
+    case = route_run.RouteCase(
+        (), "Active window: 无标题 - 记事本", "点一下右上角的关闭按钮", "look", {}
+    )
+    monkeypatch.setattr(route_run, "CASE_SETS", {"windows": [case]})
+    reply = {"choices": [{"message": {"tool_calls": [{"function": {"name": "look"}}]}}]}
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+    )
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+    stdout = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    assert route_run.main(["windows"]) == 0
+
+    stdout.flush()
+    output = stdout.buffer.getvalue().decode("utf-8")
+    assert "[PASS]" in output and "点一下右上角的关闭按钮" in output
+    assert "Summary [windows]: 1/1 passed" in output
+
+
+@pytest.mark.parametrize(
+    ("url", "model", "expected_url", "expected_model"),
+    [
+        pytest.param(
+            "http://router.example/v1/",
+            "demo-router-model",
+            "http://router.example/v1",
+            "demo-router-model",
+            id="trailing-slash",
+        ),
+        pytest.param(
+            "",
+            "",
+            route_run.DEFAULT_EXECUTOR_URL,
+            route_run.DEFAULT_EXECUTOR_MODEL,
+            id="empty-means-default",
+        ),
+    ],
+)
+def test_a_trailing_slash_is_dropped_and_an_empty_variable_means_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+    model: str,
+    expected_url: str,
+    expected_model: str,
+) -> None:
+    """A trailing slash went on as //chat/completions, which some servers reject; an empty variable is no endpoint."""
+    monkeypatch.setenv("EXECUTOR_BASE_URL", url)
+    monkeypatch.setenv("EXECUTOR_MODEL", model)
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    monkeypatch.setattr(route_run, "CASE_SETS", {"browser": [case]})
+    seen: list[tuple[str, str]] = []
+
+    async def fake_route(
+        http: httpx.AsyncClient, base_url: str, model: str, *rest: object
+    ) -> dict:
+        seen.append((base_url, model))
+        return {"action": "look"}
+
+    ok, lines = asyncio.run(route_run.run_all(route_fn=fake_route))
+
+    assert ok and seen == [(expected_url, expected_model)]
+    assert lines[:2] == [f"Model: {expected_model}", f"Endpoint: {expected_url}"]
+
+
+def test_an_error_before_any_reply_still_surfaces() -> None:
+    """Only a reply the router cannot read is a failed case; a bad setting or a broken fake must not look like one."""
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+
+    async def broken_route(*arguments: object) -> dict:
+        raise ValueError("no reply was involved")
+
+    with pytest.raises(ValueError, match="no reply was involved"):
+        asyncio.run(route_run.run_set("browser", [case], route_fn=broken_route))
 
 
 def test_length_finish_reason_without_message_counts_as_fallback_look() -> None:

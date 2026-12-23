@@ -14,9 +14,13 @@ from gateway import config
 from PIL import Image
 
 config.settings = config.Settings(desktop=True)
-from gateway import accessibility as ax  # noqa: E402
-from gateway.executor import MACOS, Executor, Tabs  # noqa: E402
-from gateway.macos import DesktopPage, InputMonitor, front_app  # noqa: E402
+from gateway.desktop import accessibility as ax  # noqa: E402
+from gateway.desktop.macos import DesktopPage  # noqa: E402
+from gateway.desktop.macos import InputMonitor  # noqa: E402
+from gateway.desktop.macos import front_app  # noqa: E402
+from gateway.executor.executor import Executor  # noqa: E402
+from gateway.executor.options import MACOS  # noqa: E402
+from gateway.executor.tabs import Tabs  # noqa: E402
 
 TITLE = "SGLive local desktop test"
 

@@ -4,18 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import string
 
 import httpx
-from gateway.executor import (
-    COMPUTER,
-    DESKTOP,
-    MACOS,
-    MAX_STEPS,
-    executor_headers,
-    parse_tool_call,
-    tool,
-    with_reasoning,
-)
+from gateway.executor.actions import parse_tool_call
+from gateway.executor.executor import MAX_STEPS
+from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.prompts import COMPUTER, tool
+from gateway.executor.requests import executor_headers, with_reasoning
 from gateway.tool_calls import ToolCall, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
@@ -164,9 +160,11 @@ ENGLISH_TYPE_THEN_ACT = re.compile(
     r"(?:\s+for\s+me)?[.!\s]*$",
     re.IGNORECASE | re.ASCII | re.DOTALL,
 )
+ASCII_WORD_CHARS = string.ascii_letters + string.digits + "_"
 # Words that make a dictation's leading skip an instruction rather than part of the text
 INSTRUCTION_WORDS = re.compile(
-    r"打字|输入|写|记(?!得|录显示)|帮我|请|\b(?:type|write|dictate|input|enter|jot|note|please)\b",
+    r"打字|输入|写|记(?!得|录(?:显示|表明))|帮我|请"
+    r"|\b(?:type|write|dictate|input|enter|jot|note|please)(?=\b|[\u4e00-\u9fff])",
     re.IGNORECASE,
 )
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
@@ -240,7 +238,10 @@ ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
 ENGLISH_SELECT_ALL = re.compile(
     r"^(?:please\s+)?select\s+all$", re.IGNORECASE | re.ASCII
 )
-ARROW = re.compile(r"^(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$")
+# 上一步 and 下一步 name the Back and Next buttons of a form, so only a direction word in front makes them a key.
+ARROW = re.compile(
+    r"^(?!再?[上下]一步$)(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$"
+)
 ENGLISH_ARROW = re.compile(
     r"^(?:please\s+)?(?:(?:press\s+(?:the\s+)?)?arrow\s+(up|down|left|right)"
     r"|press\s+(?:the\s+)?(up|down|left|right)\s+arrow)(?:\s+key)?$",
@@ -427,12 +428,22 @@ async def route_request(
         # Note (Jiaxin Deng): the typed text is cut from the transcript, never regenerated: this model miscopies
         # characters, and decoding a long dictation would cost about 13 ms a token.
         skip = route.get("skip", "").strip(" ，,。:：")
+        # Note (Wang-Zhongwei): "Please type in" can cut into "information". Check the original prefix before shortening it.
+        if (
+            0 < len(skip) < len(text)
+            and text[len(skip)] in ASCII_WORD_CHARS
+            and text[: len(skip)].casefold() == skip.casefold()
+        ):
+            skip = skip.rstrip(ASCII_WORD_CHARS)
         # Note (Jiaxin Deng): the model marked "D.M.V" and other content as instruction words; only a real
         # instruction phrase may be dropped.
-        if not INSTRUCTION_WORDS.search(skip):
-            skip = ""
-        starts = skip and text[: len(skip)].casefold() == skip.casefold()
-        rest = (text[len(skip) :] if starts else text).lstrip(" ，,。:：")
+        instruction = INSTRUCTION_WORDS.search(text) if skip else None
+        skip_instruction = (
+            instruction is not None
+            and instruction.end() <= len(skip)
+            and text[: len(skip)].casefold() == skip.casefold()
+        )
+        rest = (text[len(skip) :] if skip_instruction else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.
         return {"action": "type_text", "text": rest or text}
     return route

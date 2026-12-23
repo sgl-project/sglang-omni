@@ -12,11 +12,11 @@ from typing import Protocol
 import AppKit
 import objc
 import Quartz
-from gateway.bar import BarView, Phase, panel_anchor, panel_origin, start_reading
-from gateway.bar_confirmation import ConfirmationContent
-from gateway.bar_pointer import POLL_SECONDS as POINTER_POLL_SECONDS
-from gateway.bar_pointer import AgentPointerOverlay
-from gateway.bar_subtitle import AgentSubtitleOverlay
+from gateway.bar.confirmation import ConfirmationContent
+from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
+from gateway.bar.pointer import AgentPointerOverlay
+from gateway.bar.state import BarView, Phase, panel_anchor, panel_origin, start_reading
+from gateway.bar.subtitle import AgentSubtitleOverlay
 
 MARGIN = 12
 POLL_SECONDS = 0.05
