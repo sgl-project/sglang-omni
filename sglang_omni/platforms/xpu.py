@@ -129,6 +129,10 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
         # oneDNN ops segfault on a priority -1 stream and raise on a priority 1 stream.
         return XPU_DEFAULT_STREAM_PRIORITY
 
+    def supports_graph_replay_after_memory_remap(self) -> bool:
+        # Note (siju): Level Zero faults appending a graph whose pages were remapped.
+        return False
+
     def apply_model_worker_backend_policy(
         self,
         server_args: ServerArgs,
