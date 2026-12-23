@@ -77,7 +77,7 @@ The client refuses a request while a confirmation is open. The gateway would rea
 | `confirm_request` | The gateway waits for an answer to `id`. | No | `confirmed.txt` |
 | `declined` | The action was refused. | Yes | `declined.txt` |
 | `done` | The task or the single action finished. `answer` is empty for a single action. | Yes | `look.txt`, `routed.txt` |
-| `ignored` | The text was not a request. | Yes, see below | `ignored.txt`, `ignored_follow_up.txt` |
+| `ignored` | The text was not a request, or the gateway's microphone interrupted a typed request before it started. In the latter case the event carries the original text and `reason` is `interrupted_by_speech`. | Yes, see below | `ignored.txt`, `ignored_follow_up.txt` |
 | `error` | Routing or the task failed. | Yes, see below | `error.txt`, `routed_failed.txt` |
 | `stopped` | `reason` says why. `superseded` means that a new request replaced the task. | Unless `superseded` | `stopped.txt`, `replaced.txt` |
 | `dictation` | Dictation mode went on or off. In this mode a text has no `task` event. `typing` means that the request also has text, which the gateway types next. A stop also turns the mode off, before its `stopped`. | Unless `typing` or a stop | `dictation.txt`, `dictation_text.txt`, `dictation_failed.txt`, `dictation_stopped.txt` |
@@ -92,12 +92,11 @@ The client ignores the `speech_started`, `speech_stopped`, and `front_*` events.
 The prototype works around these gaps or cannot handle them. They are input for the next gateway.
 
 1. **Events do not name their request.** The client works out the owner from the order of the events. While it waits for the route of a request, it takes an `error` with `"terminal":true` as the end of the task before it. Each request needs an id that every event repeats.
-2. **A request can disappear.** A sound at the microphone cancels a typed request that is still being routed, and no event says so.
-3. **A new connection learns nothing.** The gateway sends no protocol version, running task, or open confirmation, so a client cannot recover after it reconnects. On the desktop, the gateway stops the task and drops the open confirmation when the client leaves. **Try again** therefore sends the request again, with the instruction to do only what is left, and the gateway asks for a new approval.
-4. **The client cannot say that the user is speaking.** The gateway pauses its actions for speech that it hears itself. When Voxt recognises the speech, the gateway hears about it only after the sentence ends.
-5. **Frames cannot be turned off.** Each one is a base64 JPEG inside a JSON message, so a client needs a large read limit (`readLimit`).
-6. **An `error` has only a text.** It has no code, so the app cannot translate it or decide whether to retry.
-7. **No event says that the gateway is ready.** On a Mac with a local model, the first request waited 21 seconds for the model to load, and the client could not show why.
+2. **A new connection learns nothing.** The gateway sends no protocol version, running task, or open confirmation, so a client cannot recover after it reconnects. On the desktop, the gateway stops the task and drops the open confirmation when the client leaves. **Try again** therefore sends the request again, with the instruction to do only what is left, and the gateway asks for a new approval.
+3. **The client cannot say that the user is speaking.** The gateway pauses its actions for speech that it hears itself. When Voxt recognises the speech, the gateway hears about it only after the sentence ends.
+4. **Frames cannot be turned off.** Each one is a base64 JPEG inside a JSON message, so a client needs a large read limit (`readLimit`).
+5. **An `error` has only a text.** It has no code, so the app cannot translate it or decide whether to retry.
+6. **No event says that the gateway is ready.** On a Mac with a local model, the first request waited 21 seconds for the model to load, and the client could not show why.
 
 ## Record the sessions again
 
