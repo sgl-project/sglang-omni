@@ -49,13 +49,15 @@ SLOW_KEYS = ("enter", "return", "tab", "escape", "esc")
 PASTE_GRACE_S = 0.5
 # Letters stay out: outside a text field an app takes them as shortcuts. A space would press the focused button.
 ARITHMETIC = re.compile(r"[0-9+\-*/.=()]+")
-PASTE_ONLY_PREFIXES = (
-    "com.google.Chrome",
+CHROMIUM_PREFIXES = (
+    "com.google.chrome",
     "com.microsoft.edgemac",
-    "com.brave.Browser",
-    "company.thebrowser.Browser",
-    "org.chromium.Chromium",
+    "com.brave.browser",
+    "company.thebrowser.browser",
+    "org.chromium.chromium",
 )
+# Chromium builds a page's accessibility tree about 2 s after it is asked.
+PAGE_WAIT_S = 3
 
 
 @dataclass(frozen=True)
@@ -186,10 +188,10 @@ def screenshot(target: Target, quality: int, *, hidden_process_id: int | None) -
         return bytes(output)
 
 
-def pastes_only(pid: int) -> bool:
+def is_chromium(pid: int) -> bool:
     app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
     bundle = (app.bundleIdentifier() if app else None) or ""
-    return bundle.startswith(PASTE_ONLY_PREFIXES)
+    return bundle.lower().startswith(CHROMIUM_PREFIXES)
 
 
 def front_app() -> AppKit.NSRunningApplication:
@@ -238,6 +240,8 @@ class DesktopPage:
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
         self.hidden_process_id = hidden_process_id
+        self.asked: set[int] = set()
+        self.building: set[int] = set()
         if not AX.AXIsProcessTrusted():
             raise RuntimeError("Allow Accessibility for the launching app and restart")
         if not Q.CGPreflightScreenCaptureAccess():
@@ -252,6 +256,11 @@ class DesktopPage:
         generation = self.monitor.generation
         app = front_app()
         pid = app.processIdentifier()
+        if pid not in self.asked:
+            self.asked.add(pid)
+            if is_chromium(pid):
+                ax.ask_for_page(pid)
+                self.building.add(pid)
         focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
         window_id, bounds = front_window(
             Q.CGWindowListCopyWindowInfo(
@@ -281,6 +290,18 @@ class DesktopPage:
         return Target(
             pid, window_id, bounds, display_id, displays[selected], generation
         )
+
+    async def page_ready(self, target: Target) -> bool:
+        """Waits once per browser for the page that foreground() asked for; until then it has no controls and no focus."""
+        if target.pid not in self.building:
+            return False
+        deadline = time.monotonic() + PAGE_WAIT_S
+        while not await asyncio.to_thread(ax.has_page, target.pid):
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.05)
+        self.building.discard(target.pid)
+        return True
 
     async def title(self) -> str:
         app = front_app()
@@ -381,8 +402,11 @@ class DesktopPage:
         ax.check_input(element)
         if element is None or not target.window:
             raise PlaywrightError("No focused text target")
-        if not pastes_only(target.pid) and ax.insert(element, text):
-            return
+        if not is_chromium(target.pid):
+            state = ax.text_state(element)
+            if ax.insert(element, text):
+                await ax.wait_for_insert(element, state)
+                return
         before = ax.selection(element)
         if before is None and ARITHMETIC.fullmatch(text):
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
@@ -494,6 +518,20 @@ class DesktopPage:
         finally:
             bar.unlock_pointer(pointer_id)
 
+    def same_hits(self, target: Target, before: tuple, after: tuple) -> bool:
+        """Chromium first guesses what is at a point of a page, often the button around a text or the whole page, and
+        answers with the text itself 5-35 ms later. There, one element inside the other is the same target.
+        """
+        return before == after or (
+            is_chromium(target.pid)
+            and all(
+                a == b
+                or bool(a and b)
+                and (ax.contains(a[0], b[0]) or ax.contains(b[0], a[0]))
+                for a, b in zip(before, after, strict=True)
+            )
+        )
+
     async def action_hits(
         self, target: Target, action: dict
     ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
@@ -533,10 +571,8 @@ class DesktopPage:
                     if kind == "drag"
                     else (action,)
                 )
-                if (
-                    tuple(self.hit(target, entry) for entry in hit_actions)
-                    != expected_hits
-                ):
+                hits = tuple(self.hit(target, entry) for entry in hit_actions)
+                if not self.same_hits(target, expected_hits, hits):
                     raise PlaywrightError("Action target changed before dispatch")
             if (stopped is not None and stopped.is_set()) or (
                 may_act is not None and not may_act.is_set()

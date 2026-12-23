@@ -1230,6 +1230,33 @@ def test_only_typing_waits_for_the_focus(monkeypatch: pytest.MonkeyPatch) -> Non
     )
 
 
+@pytest.mark.parametrize(
+    "pixels,note",
+    [
+        # A counter that goes from 0 to 1 beside a button, as on a real 1280 px screenshot.
+        ((7, 6), "SMALL CHANGE: this changed only the area from 207 208 to 213 216"),
+        # The smallest change of a digit, 5 to 6.
+        ((2, 11), "SMALL CHANGE"),
+        # A menu bar indicator that fades, as in a run where the click missed.
+        ((3, 6), "NO EFFECT"),
+        ((0, 0), "NO EFFECT"),
+        ((800, 500), ""),
+    ],
+)
+def test_a_counter_that_changes_is_not_said_to_have_had_no_effect(
+    pixels: tuple[int, int], note: str
+) -> None:
+    def sample(draw: bool) -> executor.ScreenSample:
+        image, data = Image.new("L", (1280, 720), "white"), io.BytesIO()
+        if draw:
+            image.paste("black", (266, 150, 266 + pixels[0], 150 + pixels[1]))
+        image.save(data, "PNG")
+        return executor.ScreenSample(data.getvalue() + bytes([draw]))
+
+    seen = executor.no_effect(sample(True), sample(False), ["click 160 215 Green"])
+    assert seen.startswith(note) and bool(seen) == bool(note)
+
+
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     data = io.BytesIO()
     Image.new("RGB", (64, 40)).save(data, "PNG")
@@ -1548,7 +1575,7 @@ def test_count_reports_executed_rounds_without_truncating_reply(monkeypatch):
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_blink_preserves_no_effect(monkeypatch, enabled):
+def test_blink_keeps_the_small_change_note(monkeypatch, enabled):
     monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", enabled)
     batch = "click 250 500 A\nclick 750 500 B\n"
     html = """<div style="width:12px;height:12px"></div><script>
@@ -1560,7 +1587,7 @@ def test_blink_preserves_no_effect(monkeypatch, enabled):
 
     async def check(page, runner, answer, texts):
         for i, text in enumerate(texts[1:], 1):
-            assert text.count("NO EFFECT") == i
+            assert text.count("SMALL CHANGE") == i
             assert ("BATCH COUNT" in text) == (enabled and i >= 3)
 
     run_script(monkeypatch, [batch] * 4 + ["done"], check, html)
@@ -1580,6 +1607,7 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     page.act = AsyncMock()
     page.screenshot = AsyncMock(return_value=b"same")
     control = {"role": "button", "name": "Other", "rect": (0, 0, 50, 50)}
+    page.page_ready = AsyncMock(return_value=False)
     page.elements = AsyncMock(
         side_effect=[[], [], [control], [control], [control], [control]]
     )
@@ -1604,6 +1632,41 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     assert page.act.await_count == 10
     assert ("BATCH COUNT: 3" in prompts[3]) == (not switch_window)
     assert f"BATCH COUNT: {3 if switch_window else 5} rounds" in prompts[-1]
+
+
+def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
+    """The page's controls and its focused field both exist only once the browser has built the tree."""
+    monkeypatch.setattr(executor, "DESKTOP", True)
+    monkeypatch.setattr(executor, "MACOS", True)
+    built, prompts = [], []
+    page = Mock()
+    page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
+    page.title = AsyncMock(return_value="Test")
+    page.act = AsyncMock()
+    page.screenshot = AsyncMock(return_value=b"same")
+    page.page_ready = AsyncMock(side_effect=lambda target: built.append(1))
+    page.focus.side_effect = lambda target: "field" if built else None
+    page.elements = AsyncMock(
+        side_effect=lambda target: (
+            [{"role": "button", "name": "Green", "rect": (0, 0, 50, 50)}]
+            if built
+            else []
+        )
+    )
+
+    async def deltas(self, *args):
+        prompts.append(args[-1])
+        yield "type hello\n" if len(prompts) == 1 else "done"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "looks_same", lambda *args: True)
+    actor = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    actor.may_act.set()
+    actor.allowed = AsyncMock(return_value=True)
+    actor.moved_on = AsyncMock(return_value=False)
+    asyncio.run(actor.run("type hello"))
+    assert "Green" in prompts[0]
+    assert actor.allowed.await_args_list[0].args[2] == "field"
 
 
 def test_settle_without_click_history(monkeypatch):

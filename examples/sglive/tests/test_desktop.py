@@ -41,8 +41,14 @@ class Desktop:
     def focus(self, target: int) -> int:
         return self.editable
 
+    async def page_ready(self, target: int) -> bool:
+        return False
+
     def hit(self, target: int, action: dict) -> None:
         return None
+
+    def same_hits(self, target, before: tuple, after: tuple) -> bool:
+        return before == after
 
     async def action_hits(self, target: int, action: dict) -> tuple:
         hits = [self.hit(target, action)]
@@ -159,6 +165,30 @@ def test_fast_route_cannot_type_after_a_change(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("change", [None, "window"])
+def test_dictation_reads_the_focus_once_the_page_is_there(
+    desktop: Desktop, change: str | None
+) -> None:
+    """A browser that builds its page only now has no focus to read while the user speaks."""
+
+    async def run() -> None:
+        async def page_ready(target: int) -> bool:
+            desktop.editable = 7
+            if change:
+                desktop.window += 1
+            return True
+
+        desktop.editable, desktop.page_ready = None, page_ready
+        gateway = Gateway()
+        gateway.tabs = Tabs([desktop])
+        gateway.start_text("开始听写。hello", 0)
+        await asyncio.gather(gateway.pending, return_exceptions=True)
+        assert desktop.actions == ([] if change else ["type_text"])
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 def test_stop_cancels_finalized_asr(
     desktop: Desktop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -189,6 +219,27 @@ def test_stop_cancels_finalized_asr(
         await asyncio.wait_for(request, 1)
         assert not desktop.actions and not gateway.dictating
         await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_the_page_decides_whether_a_confirmed_target_is_still_the_same(
+    desktop: Desktop, same: bool
+) -> None:
+    async def run() -> None:
+        hits = iter([(1, "Send"), (2, "")])
+        desktop.hit = lambda target, action: next(hits)
+        desktop.same_hits = lambda target, before, after: same
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
+        runner.may_act.set()
+        asked = runner.allowed({"action": "click", "x": 1, "y": 1}, 1, 2)
+        if same:
+            assert await asked
+        else:
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await asked
 
     asyncio.run(run())
 
@@ -408,7 +459,7 @@ def test_a_window_change_across_displays_invalidates_the_target(
     )
     monkeypatch.setattr(macos.ax, "attribute", lambda element, name: None)
     page = object.__new__(macos.DesktopPage)
-    page.monitor = Mock(generation=0)
+    page.monitor, page.asked = Mock(generation=0), {5}
     before = page.foreground()
     assert before.display_id == 2 and before.display == DUAL[2]
     assert page.foreground() == before
@@ -460,6 +511,9 @@ def test_a_step_waits_for_a_new_window_to_land_on_a_display(
         async def screenshot(self, *, target=None, **_):
             shots.append(target)
             return b""
+
+        async def page_ready(self, target) -> bool:
+            return False
 
         async def elements(self, target):
             return []
@@ -775,6 +829,9 @@ def test_macos_desktop_overlaps_capture_and_cancels_sibling_on_error(
                     await asyncio.wait_for(elements_entered.wait(), timeout=0.5)
                     return b"mac-shot"
 
+            async def page_ready(self, target) -> bool:
+                return False
+
             async def elements(
                 self, target: "RendezvousMacPage"
             ) -> list[dict[str, str]]:
@@ -1024,6 +1081,9 @@ class ButtonDesktop(Desktop):
         image.resize((1280, 720)).save(buffer, "JPEG", quality=70)
         return buffer.getvalue()
 
+    async def page_ready(self, target) -> bool:
+        return False
+
     async def elements(self, target: LargeDisplay) -> list[dict]:
         rect = (1240, 708, 1320, 732)
         return [{"role": "button", "name": "Save", "state": "", "rect": rect}]
@@ -1072,7 +1132,7 @@ def test_an_action_in_a_window_whose_content_changed_is_skipped(
     runner.may_act.set()
     assert asyncio.run(runner.run("save it")) == "looked again"
     assert page.actions == pressed
-    assert ("changed" in texts[1]) == (not pressed)
+    assert ("SKIPPED" in texts[1]) == (not pressed)
     # Every capture is of the display the step was planned on.
     assert set(page.captured) == {LargeDisplay()}
 
@@ -1297,6 +1357,126 @@ def test_text_the_app_did_not_answer_for_may_have_been_typed(
         with pytest.raises(PlaywrightError) as caught:
             ax.insert(1, "hello")
         assert isinstance(caught.value, executor.Unanswered) == unsure
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "states,error",
+    [
+        ([(0, (0, 0))] * 99, "did not enter it"),
+        ([(0, (0, 0)), (0, (0, 0)), (5, (5, 0))], None),  # the app is slow
+        ([(5, (0, 5)), (5, (5, 0))], None),  # the same text over a selection
+        ([(None, None)] * 2, None),  # the app does not say
+    ],
+)
+def test_text_the_app_drops_is_a_failure(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, states: list, error: str | None
+) -> None:
+    page, target, log = quartz_page
+    answers = iter(states)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    monkeypatch.setattr(ax, "insert", lambda element, text: True)
+    monkeypatch.setattr(ax, "text_state", lambda element: next(answers))
+    typing = page.act(target, {"action": "type", "text": "hello"})
+    if error:
+        with pytest.raises(PlaywrightError, match=error):
+            asyncio.run(typing)
+    else:
+        asyncio.run(typing)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "bundle,chromium",
+    [
+        ("com.google.Chrome", True),
+        ("com.google.chrome.for.testing", True),
+        ("com.apple.TextEdit", False),
+    ],
+)
+def test_only_chromium_is_asked_for_its_page_and_waited_for_once(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, bundle: str, chromium: bool
+) -> None:
+    page, target, log = quartz_page
+    page.asked, page.building = set(), set()
+    app = Mock(processIdentifier=lambda: 1, bundleIdentifier=lambda: bundle)
+    monkeypatch.setattr(macos, "front_app", lambda: app)
+    monkeypatch.setattr(
+        macos.AppKit,
+        "NSRunningApplication",
+        Mock(runningApplicationWithProcessIdentifier_=lambda pid: app),
+    )
+    monkeypatch.setattr(macos, "front_window", lambda *args: (2, (0, 0, 100, 100)))
+    asked, looks = [], iter([False, False, True])
+    monkeypatch.setattr(ax, "attribute", lambda element, name: None)
+    monkeypatch.setattr(ax, "ask_for_page", asked.append)
+    monkeypatch.setattr(ax, "has_page", lambda pid: next(looks))
+    page.foreground(), page.foreground()
+    assert asked == ([1] if chromium else [])
+    assert asyncio.run(page.page_ready(target)) == chromium
+    assert next(looks, "waited") == ("waited" if chromium else False)
+    assert not asyncio.run(page.page_ready(target))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "guess,then,chromium,same",
+    [
+        ("button", "its text", True, True),
+        ("page", "button", True, True),
+        ("its text", "button", True, True),
+        ("button", "other button", True, False),
+        ("button", "its text", False, False),  # a native app does not guess
+    ],
+)
+def test_the_first_guess_of_a_browser_is_not_a_changed_target(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    guess: str,
+    then: str,
+    chromium: bool,
+    same: bool,
+) -> None:
+    page, target, log = quartz_page
+    page.pointer_bar = None
+    parents = {"its text": "button", "button": "page", "other button": "page"}
+    answers = iter([guess])
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
+    monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, then))
+    monkeypatch.setattr(ax, "label", lambda element: "")
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, name: parents.get(element) if name == "AXParent" else None,
+    )
+    click = {"action": "click", "x": 500, "y": 500}
+
+    async def run() -> None:
+        hits = await page.action_hits(target, click)
+        await page.act(target, click, expected_hits=hits)
+
+    if same:
+        asyncio.run(run())
+        assert "down" in log
+    else:
+        with pytest.raises(PlaywrightError, match="Action target changed"):
+            asyncio.run(run())
+        assert "down" not in log
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "role,name",
+    [("AXTextField", "Text field"), ("AXPopUpButton", "Dropdown"), ("AXButton", "")],
+)
+def test_a_field_without_a_name_is_listed(
+    monkeypatch: pytest.MonkeyPatch, role: str, name: str
+) -> None:
+    monkeypatch.setattr(
+        ax, "attribute", lambda element, key: role if key == "AXRole" else None
+    )
+    assert ax.label(1) == name
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
@@ -1663,6 +1843,9 @@ def test_keys_that_move_the_focus_do_not_cancel_the_typing_after_them(
         async def act(self, target, action, control=None, **kwargs) -> None:
             self.actions.append(action["action"])
             self.editable += action["action"] == "key"
+
+        async def page_ready(self, target) -> bool:
+            return False
 
         async def elements(self, target) -> list:
             return []

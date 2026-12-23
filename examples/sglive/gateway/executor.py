@@ -489,11 +489,36 @@ class ScreenSample:
         return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))
 
 
+# On real 1280 px screenshots a counter's digit changed 22 pixels or more by this much, a fading menu bar dot at most 18.
+CHANGED_LEVELS = 20
+CHANGED_PIXELS = 20
+
+
 def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     # Note (Jiaxin Deng): games animate their background, so equal bytes never happen; a still game screen
     # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
     difference = ImageChops.difference(a.thumbnail, b.thumbnail)
     return ImageStat.Stat(difference).mean[0] < limit
+
+
+def small_change(a: ScreenSample, b: ScreenSample) -> str:
+    """Where a few pixels changed, in the model's 0-1000 grid. A counter's digit moves the thumbnails' mean by only 0.003."""
+    first, second = (
+        Image.open(io.BytesIO(sample.data)).convert("L") for sample in (a, b)
+    )
+    if first.size != second.size:
+        return ""
+    changed = ImageChops.difference(first, second).point(
+        lambda level: 255 if level >= CHANGED_LEVELS else 0
+    )
+    if changed.histogram()[255] < CHANGED_PIXELS:
+        return ""
+    left, top, right, bottom = changed.getbbox()
+    width, height = changed.size
+    return (
+        f"{left * 1000 // width} {top * 1000 // height} to "
+        f"{right * 1000 // width} {bottom * 1000 // height}"
+    )
 
 
 def sequence_feedback(
@@ -530,6 +555,12 @@ def no_effect(
         return ""
     elif history[-1] == "wait":
         return "NOTHING HAPPENED: it is your move"
+    elif sample is not previous and (area := small_change(sample, previous)):
+        # Worded for the DeepSeek vision model: told only to look there, it clicked a counter button up to 15 times.
+        return (
+            f"SMALL CHANGE: this changed only the area from {area}. "
+            "Look there: if the request is finished, write done"
+        )
     else:
         return "NO EFFECT: the screen did not change"
 
@@ -1597,7 +1628,13 @@ class Executor:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
-        if MACOS and sensitive and await self.page.action_hits(target, action) != hits:
+        if (
+            MACOS
+            and sensitive
+            and not self.page.same_hits(
+                target, hits, await self.page.action_hits(target, action)
+            )
+        ):
             raise PlaywrightError("The confirmation target changed")
         if DESKTOP and self.page.foreground() != target:
             raise PlaywrightError("Foreground window changed; action cancelled")
@@ -2008,6 +2045,8 @@ class Executor:
                     raise PlaywrightError(
                         "The front window is on no display; action cancelled"
                     )
+                if MACOS:
+                    await self.page.page_ready(fence)
                 focus = self.page.focus(fence) if MACOS else None
                 if MACOS:
                     self.image_size = fence.image_size
