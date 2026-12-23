@@ -1863,12 +1863,18 @@ class Executor:
         elif kind == "type":
             field_type = ""
             if not DESKTOP:
+                could_act = self.may_act.is_set()
                 try:
                     field_type = await self.answered(
                         self.read_pressed("e=>e?.matches('input')?e.type:''")
                     )
                 except PlaywrightError:
                     # Note (Jiaxin Deng): a page that is busy or being left still takes keystrokes.
+                    pass
+                if could_act and not self.may_act.is_set():
+                    # Note (Jiaxin Deng): the read can take a second, in which the user may have begun to speak.
+                    raise PlaywrightError("Action interrupted by user input")
+                else:
                     pass
             if field_type in NATIVE_TYPES:
                 element = await self.answered(self.innermost())

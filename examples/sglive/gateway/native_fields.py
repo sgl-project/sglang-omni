@@ -31,16 +31,18 @@ DATE_FORMATS = (
     "%Y %m月%d日",
 )
 MONTH_FORMATS = ("%Y-%m", "%B %Y", "%b %Y", "%Y年%m月", "%Y %B", "%Y %b", "%Y %m月")
-# Note (Jiaxin Deng): 晚上12点 is midnight and 晚上1点 comes after it, so both are on the next day and are refused.
+# Note (Jiaxin Deng): 晚上12点 and 晚上1点 are on the next day, and 上午12点 is noon to some and midnight to others, so
+# these are refused.
 CLOCK = re.compile(
     r"(?P<day>.*?)(?:T|\s+AT)?\s*"
-    r"(?:(?P<morning>凌晨|早上|上午)|(?P<afternoon>下午|晚上(?!\s*(?:12|[0-5])\D)))?\s*"
+    r"(?:(?P<morning>凌晨|(?:早上|上午)(?!\s*12))|(?P<afternoon>下午|晚上(?!\s*(?:12|[0-5])\D)))?\s*"
     r"(?P<hour>\d{1,2})(?=(?P<colon>:)\d|点|\s*[AP]M)"
     r"(?:[:点](?P<minute>\d\d|半)?分?)?(?::(?P<second>\d\d))?\s*(?:(?P<am>AM)|(?P<pm>PM))?"
 )
 # Note (Jiaxin Deng): fill() empties a field that cannot hold the value and moves a range to its nearest step, both
 # without an error, so a copy of the field tries the value first.
 REFUSAL_JS = """(field, value) => {
+if (field.readOnly) return 'it is read-only';
 const copy = field.cloneNode();
 copy.value = value;
 return copy.value === value || +copy.value === +value ? copy.validationMessage
@@ -100,7 +102,7 @@ def read_value(kind: str, text: str, default_year: str) -> str:
 async def fill_native(element: ElementHandle, kind: str, text: str) -> None:
     """Sets a field of one of the NATIVE_TYPES to what text means; a PlaywrightError says why it cannot."""
     if kind == "range":
-        value = text.rstrip(".。")
+        value = text.strip().rstrip(".。")
     else:
         field_year = (await element.input_value()).split("-")[0]
         try:
@@ -113,4 +115,4 @@ async def fill_native(element: ElementHandle, kind: str, text: str) -> None:
     if refusal:
         raise PlaywrightError(f"this {kind} field refuses {value}: {refusal}")
     else:
-        await element.fill(value, timeout=1000)
+        await element.fill(value, force=True)

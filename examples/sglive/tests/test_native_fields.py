@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from gateway import executor
 from gateway.executor import Executor, Tabs
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Route, async_playwright
 
 # Note (Jiaxin Deng): like React, a field here reports only a value that did not come through its own value property, so
@@ -22,6 +23,10 @@ for (const field of document.querySelectorAll('input')) {
   field.addEventListener('input', () => { if (field.value !== known) reported = known = field.value });
   field.addEventListener('change', () => { if (reported) seen[field.id] = reported });
 }</script>"""
+# Note (Jiaxin Deng): longer than the second after which a field that had already changed was reported as failed.
+SLOW_HANDLER = (
+    'onchange="for (const end = performance.now() + 1200; performance.now() < end;);"'
+)
 
 
 def fields(attributes: list[str]) -> str:
@@ -81,6 +86,7 @@ def test_typed_text_becomes_the_value_the_page_sees(
         ("type=date", "2026年12月24日", "2026-12-24"),
         ("type=date value=2028-01-05", "12月24号", "2028-12-24"),
         ("type=date", "Dec 24th.", f"{date.today().year}-12-24"),
+        (f"type=date {SLOW_HANDLER}", "2026-12-24", "2026-12-24"),
         ("type=time", "3 pm", "15:00"),
         ("type=time", "15:30", "15:30"),
         ("type=time", "12:05 a.m.", "00:05"),
@@ -106,6 +112,10 @@ def test_typed_text_becomes_the_value_the_page_sees(
         assert await page.evaluate("seen") == {
             f"field{row}": value for row, (_, _, value) in enumerate(typed)
         }
+        assert not any("FAILED" in prompt for prompt in prompts)
+        # Note (Jiaxin Deng): only a tool call can have white space around its text.
+        await runner.execute({"action": "type", "text": "8\n"})
+        assert await page.input_value("[type=range]") == "8"
 
     content = fields([attributes for attributes, _, _ in typed]) + PAGE_SCRIPT
     replies = [type_into(row, text) for row, (_, text, _) in enumerate(typed)]
@@ -126,6 +136,9 @@ def test_a_value_the_field_cannot_take_is_a_failed_step_that_says_what_it_takes(
         ("type=time", "3点", "HH:MM"),
         # Note (Jiaxin Deng): midnight, which is on the next day.
         ("type=time", "晚上12点", "HH:MM"),
+        # Note (Jiaxin Deng): noon to many speakers, midnight on a clock.
+        ("type=time", "上午12点", "HH:MM"),
+        ("type=date readonly", "2026-12-24", "read-only"),
         ("type=datetime-local", "12/24/2026", "YYYY-MM-DD HH:MM"),
         ("type=month", "12/24/2026", "YYYY-MM"),
         ("type=week", "2026-W54", "YYYY-Www"),
@@ -152,7 +165,28 @@ def test_a_date_field_in_a_frame_is_filled(monkeypatch: pytest.MonkeyPatch) -> N
     run_script(monkeypatch, content, [type_into(0, "12/24/2026")], check)
 
 
-def test_a_page_waiting_for_a_site_that_never_answers_is_still_typed_into(
+def test_a_user_who_begins_to_speak_as_the_field_is_read_holds_the_typing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that waited for a slow frame let the keys out long after the last check that nobody speaks."""
+    execute = Executor.execute
+
+    async def spoken_over(self: Executor, action: dict[str, str | int]) -> None:
+        if action["action"] == "type":
+            asyncio.get_running_loop().call_soon(self.may_act.clear)
+        else:
+            pass
+        await execute(self, action)
+
+    async def check(page: Page, runner: Executor, prompts: list[str]) -> None:
+        assert await page.input_value("input") == ""
+        assert "type new   FAILED: Action interrupted by user input" in prompts[1]
+
+    monkeypatch.setattr(Executor, "execute", spoken_over)
+    run_script(monkeypatch, fields(["type=text"]), [type_into(0, "new")], check)
+
+
+def test_a_page_waiting_for_a_site_that_never_answers_is_typed_into_unless_the_user_speaks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def check(page: Page, runner: Executor, prompts: list[str]) -> None:
@@ -164,6 +198,9 @@ def test_a_page_waiting_for_a_site_that_never_answers_is_still_typed_into(
         await asyncio.sleep(0.3)
         action = {"action": "type", "text": "new"}
         await asyncio.wait_for(runner.execute(action), timeout=5)
+        asyncio.get_running_loop().call_soon(runner.may_act.clear)
+        with pytest.raises(PlaywrightError, match="interrupted by user input"):
+            await runner.execute({"action": "type", "text": "newer"})
         await runner.stop_loading()
         assert await page.input_value("input") == "new"
 
