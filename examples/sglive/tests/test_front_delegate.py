@@ -629,3 +629,67 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         by_id = {item["call_id"]: item["output"] for item in outputs}
         self.assertIn("call-b", by_id)
         self.assertIn("stopped", by_id["call-b"].lower())
+
+    async def test_second_delegate_does_not_cancel_shared_voice_stop_asr(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        started_a = asyncio.Event()
+        gate_a = asyncio.Event()
+        asr_started = asyncio.Event()
+        release_asr = asyncio.Event()
+        started_tasks: list[str] = []
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_tasks.append(prompt)
+            if 'asks: "Task A"' in prompt:
+                started_a.set()
+                await gate_a.wait()
+            return None
+
+        async def slow_stop_asr(pcm: bytes) -> str:
+            asr_started.set()
+            await release_asr.wait()
+            return "停"
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(server.Executor, "run", fake_run),
+            patch.object(self.gateway, "transcribe", slow_stop_asr),
+        ):
+            self.gateway.start_delegated_task("call-a", "Task A", 0.0)
+            await asyncio.wait_for(started_a.wait(), timeout=5)
+
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(3):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.wait_for(asr_started.wait(), timeout=5)
+
+            # First delegate waits on the voice-stop ASR; second delegate supersedes the first.
+            self.gateway.start_delegated_task("call-b", "Task B", 0.0)
+            await asyncio.sleep(0)
+            self.gateway.start_delegated_task("call-c", "Task C", 0.0)
+            await asyncio.sleep(0)
+
+            self.assertIsNotNone(self.gateway.pending)
+            self.assertFalse(self.gateway.pending.cancelled())
+
+            release_asr.set()
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(len(started_tasks), 1)
+        self.assertIn("Task A", started_tasks[0])
+        self.assertIsNone(self.gateway.task)
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        by_id = {item["call_id"]: item["output"] for item in outputs}
+        self.assertIn("call-b", by_id)
+        self.assertIn("cancelled", by_id["call-b"].lower())
+        self.assertIn("call-c", by_id)
+        self.assertIn("stopped", by_id["call-c"].lower())

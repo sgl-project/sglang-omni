@@ -960,7 +960,7 @@ class Gateway:
                 task = self.pending
             if task is not None:
                 audio_gen = self.speech_generation
-                await asyncio.gather(task, return_exceptions=True)
+                await asyncio.gather(asyncio.shield(task), return_exceptions=True)
                 if self.stop_generation != stop_gen or self.dictating:
                     return True
                 if not task.cancelled() and self.speech_generation == audio_gen:
