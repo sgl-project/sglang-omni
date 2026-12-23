@@ -41,6 +41,12 @@ DESKTOP = settings.desktop
 MACOS = DESKTOP and sys.platform == "darwin"
 COMPUTER = "Mac" if MACOS else "Windows computer"
 SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
+BROWSER_ARROWS: dict[str, str] = {
+    "left": "ArrowLeft",
+    "right": "ArrowRight",
+    "up": "ArrowUp",
+    "down": "ArrowDown",
+}
 VIEWPORT = {"width": 1280, "height": 800}
 MAX_STEPS = settings.max_steps
 # How many steps in a row may be skipped because the screen changed under them, before the request is given up.
@@ -1108,6 +1114,14 @@ class StepMetric:
     drafted: bool | None = None
 
 
+def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
+    if desktop:
+        return shortcut
+    else:
+        modifiers, separator, key_name = shortcut.rpartition("+")
+        return modifiers + separator + BROWSER_ARROWS.get(key_name.lower(), key_name)
+
+
 @asynccontextmanager
 async def released_on_cancel(page: Page) -> AsyncIterator[None]:
     """Playwright drops a cancelled press("Control+a") between its key events, so Control stays down for the next input."""
@@ -2123,7 +2137,9 @@ class Executor:
         elif kind == "scroll":
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
-            await self.page.keyboard.press(action["key"])
+            await self.page.keyboard.press(
+                normalize_shortcut(action["key"], desktop=DESKTOP)
+            )
         elif kind == "wait":
             await self.wait_still()
         elif kind == "open_app":

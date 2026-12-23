@@ -36,6 +36,7 @@ from gateway.executor import (
     Emit,
     Executor,
     Tabs,
+    normalize_shortcut,
     released_on_cancel,
 )
 from gateway.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
@@ -1203,7 +1204,9 @@ class Gateway:
                 await page.keyboard.type(action["text"])
             elif kind == "press_key":
                 async with released_on_cancel(page):
-                    await page.keyboard.press(action["key"])
+                    await page.keyboard.press(
+                        normalize_shortcut(action["key"], desktop=DESKTOP)
+                    )
             elif kind == "open_app":
                 await page.open_app(action["name"])
             elif kind == "switch_tab":
