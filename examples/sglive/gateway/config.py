@@ -65,6 +65,9 @@ class Settings(BaseModel):
         "line", "executor", "action lines or streamed function calls"
     )
     max_steps: int = option(25, "executor", "most steps in one request")
+    executor_notes: bool = option(
+        False, "executor", "keep notes across pages, in line style"
+    )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
     headed: bool = option(False, "screen", "show the browser window")
