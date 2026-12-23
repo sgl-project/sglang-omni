@@ -4,8 +4,8 @@ W=${WORK_DIR:?set WORK_DIR to the folder with venv/, src/sglang-omni, models/ an
 # Note (Jiaxin Deng): LLM_PYTHON may point at an sglang >= 1.0.1 env: 1.0.0 gets no prefix hits on screenshot requests,
 # and the omni venv must stay on its pinned sglang for the ASR.
 LLM_PY=${LLM_PYTHON:-$V/bin/python}
-# Note (Jiaxin Deng): opt-in because it is measured on sglang 1.0.1 only, and the default venv has 1.0.0.
-LLM_SPEC=; [ "$LLM_MTP" = 1 ] && LLM_SPEC="--speculative-algorithm EAGLE --speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4 --max-running-requests 16"
+# Note (Jiaxin Deng): drafting with the MTP head is measured on sglang 1.0.1 only, and the default venv has 1.0.0.
+LLM_SPEC=; [ -n "$LLM_PYTHON" ] && LLM_SPEC="--speculative-algorithm EAGLE --speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4 --max-running-requests 16"
 mkdir -p $L
 export PATH=$V/bin:$PATH HF_HOME=$W/hf HF_HUB_OFFLINE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID SGLANG_OMNI_STARTUP_TIMEOUT=3600 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8
 cd $REPO
