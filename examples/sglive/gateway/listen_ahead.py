@@ -24,6 +24,7 @@ from gateway.executor import (
     executor_headers,
     looks_same,
     released_on_cancel,
+    with_reasoning,
 )
 from playwright.async_api import Error as PlaywrightError
 
@@ -31,9 +32,8 @@ LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
 if LISTEN_AHEAD and DESKTOP:
     raise RuntimeError("LISTEN_AHEAD=1 requires the browser executor")
 # A new partial transcript every this much speech.
-PARTIAL_EVERY_S = (
-    float(os.environ.get("PARTIAL_EVERY_S", "1.0")) if LISTEN_AHEAD else 1.0
-)
+# 0.6 s drafted 4.6 times a voice request against 3.4 at 1.0 s, with the same first action time.
+PARTIAL_EVERY_S = 1.0
 MIN_PARTIAL_CHARS = 4
 # Drafting stops once this many drafts in a row plan the same first action.
 STABLE_DRAFTS = 2
@@ -151,6 +151,7 @@ class ListenAhead:
             gateway.dictating
             or server.DICTATION_ON.match(text)
             or (gateway.pending_confirm and not gateway.pending_confirm.done())
+            or (gateway.pending_question and not gateway.pending_question.done())
             or len(norm(text)) < MIN_PARTIAL_CHARS
             or (self.job and not self.job.done())
             or (self.drafts and norm(self.drafts[-1].text) == norm(text))
@@ -191,11 +192,11 @@ class ListenAhead:
                 planner.ask_model(gateway.http, prompt, [], "", draft.shot)
             ) as stream:
                 async for action, call in stream:
+                    if action["action"] in ("progress", "question", "note"):
+                        break
                     draft.action = action
                     draft.line = (
-                        " ".join(str(value) for value in action.values())
-                        if STYLE == "tools"
-                        else call
+                        planner.tool_line(action, call) if STYLE == "tools" else call
                     )
                     break
             if draft.action and draft.action["action"] == "click":
@@ -288,7 +289,7 @@ class ListenAhead:
         try:
             reply = await self.gateway.http.post(
                 f"{server.EXECUTOR_URL}/chat/completions",
-                json=body,
+                json=with_reasoning(body, server.EXECUTOR_REASONING),
                 headers=executor_headers(),
             )
             answer = reply.raise_for_status().json()["choices"][0]["message"]
@@ -378,6 +379,7 @@ class ListenAhead:
                 "exec_ms": (time.perf_counter() - started) * 1000,
                 "prompt_tokens": None,
                 "action": action,
+                "status": "succeeded",
                 "from_draft": True,
             }
         )

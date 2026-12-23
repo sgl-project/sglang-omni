@@ -72,11 +72,20 @@ class Desktop:
         Image.new("RGB", (64, 40), (200, 200, 200)).save(out, "JPEG")
         return out.getvalue()
 
+    async def page_ready(self, target) -> bool:
+        return False
+
     async def elements(self, target: Target | None = None) -> list:
         return []
 
     def hit(self, target: Target, action: dict) -> None:
         return None
+
+    def same_hits(self, target, before: tuple, after: tuple) -> bool:
+        return before == after
+
+    async def action_hits(self, target: Target, action: dict) -> tuple:
+        return (self.hit(target, action),)
 
     async def act(self, target: Target, action: dict, control=None, **kwargs) -> None:
         self.injected.append((target.window, action["action"]))

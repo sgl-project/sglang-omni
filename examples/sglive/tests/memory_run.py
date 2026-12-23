@@ -3,7 +3,7 @@
 The address is given in the first request, the form that held it is reloaded, and nine requests on three tabs follow, so
 at the end the session context is the only place the address can come from. Start the gateway with the three test pages:
 
-    START_URL=<form.html>,<wiki/index.html>,<mail.html> as file URLs, in that order
+    --start-url <form.html>,<wiki/index.html>,<mail.html> as file URLs, in that order
 
 Usage: memory_run.py WS_URL
 """

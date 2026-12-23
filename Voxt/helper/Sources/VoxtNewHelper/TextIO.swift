@@ -577,16 +577,23 @@ final class TextIO: @unchecked Sendable {
     }
 }
 
-/// Posts one key press (down and up) at the HID level, marked as
-/// VoxtNew's own (the event tap lets it through).
-func postKey(_ key: UInt16, flags: CGEventFlags) {
+/// One key press (down and up), marked as VoxtNew's own (the event tap
+/// lets it through). The key-up carries no modifiers: macOS keeps those
+/// of the last key event as held, and an app that then posts a click
+/// without setting its flags (SGLive) would send a ⌘-click.
+func keyEvents(_ key: UInt16, flags: CGEventFlags) -> [CGEvent] {
     let src = CGEventSource(stateID: .hidSystemState)
-    for down in [true, false] {
-        guard let e = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: down) else { continue }
-        e.flags = flags
+    return [true, false].compactMap { down in
+        guard let e = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: down) else { return nil }
+        e.flags = down ? flags : []
         e.setIntegerValueField(.eventSourceUserData, value: InjectedEvent.marker)
-        e.post(tap: .cghidEventTap)
+        return e
     }
+}
+
+/// Posts one key press at the HID level.
+func postKey(_ key: UInt16, flags: CGEventFlags) {
+    for e in keyEvents(key, flags: flags) { e.post(tap: .cghidEventTap) }
 }
 
 /// One reading of the focused element for textio.selection: every fact

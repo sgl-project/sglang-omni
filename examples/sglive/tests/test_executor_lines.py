@@ -3,7 +3,8 @@
 import asyncio
 import html
 import io
-from unittest.mock import AsyncMock
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -32,12 +33,18 @@ def run_script(
     content: str = PAGE,
     reply_s: float = 0,
     events: list[dict] | None = None,
+    *,
+    requested_clicks: int | None = None,
+    group_width: int = 1,
+    on_request=None,
 ) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
 
     async def deltas(self, client, image: str, text: str):
         texts.append(text)
+        if on_request:
+            on_request(self, len(texts))
         await asyncio.sleep(reply_s)
         yield replies[len(texts) - 1] if len(texts) <= len(replies) else "done"
 
@@ -59,6 +66,9 @@ def run_script(
 
             runner = Executor(
                 "", "local", Tabs([page]), emit, AsyncMock(return_value=True)
+            )
+            runner.click_count = (
+                (requested_clicks, group_width) if requested_clicks else None
             )
             runner.may_act.set()
             try:
@@ -86,6 +96,106 @@ def test_done_answer_keeps_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
         assert answer == "first line\nsecond line"
 
     run_script(monkeypatch, ["done first line\nsecond line\n"], check)
+
+
+NO_ACTION = "I will press the key now."
+
+
+@pytest.mark.parametrize("empty", ["", NO_ACTION])
+def test_reply_without_an_action_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch, empty: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+        assert len(texts) == 3
+        assert texts[1] == texts[0] + executor.NO_ACTION_NOTE
+        assert executor.NO_ACTION_NOTE not in texts[2]
+
+    events: list[dict] = []
+    run_script(monkeypatch, [empty, "key a\n", "done finished"], check, events=events)
+    assert [e["status"] for e in events if e["type"] == "done"] == ["completed"]
+
+
+def test_second_reply_in_a_row_without_an_action_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer is None
+        assert len(texts) == 2
+
+    events: list[dict] = []
+    run_script(monkeypatch, [NO_ACTION, NO_ACTION, "key a\n"], check, events=events)
+    assert [e for e in events if e["type"] in ("action", "done")] == [
+        {
+            "type": "done",
+            "status": "failed",
+            "answer": "The model wrote no command for this request.",
+        }
+    ]
+
+
+def test_an_action_resets_the_count_and_asking_again_costs_no_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "MAX_STEPS", 3)
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+        assert len(texts) == 5
+        assert [metric.action["key"] for metric in runner.metrics] == ["a", "b"]
+
+    replies = [NO_ACTION, "key a\n", NO_ACTION, "key b\n", "done finished"]
+    run_script(monkeypatch, replies, check)
+
+
+def test_ignore_when_asked_again_is_still_ignored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == executor.IGNORED
+
+    run_script(monkeypatch, [NO_ACTION, "ignore"], check)
+
+
+@pytest.mark.parametrize("request_number", [1, 2])
+@pytest.mark.parametrize("second", [NO_ACTION, "key a\n"])
+def test_stop_while_asking_again(
+    monkeypatch: pytest.MonkeyPatch, request_number: int, second: str
+) -> None:
+    def stop(runner: Executor, number: int) -> None:
+        if number == request_number:
+            runner.stopped.set()
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer is None
+        assert len(texts) == request_number
+        assert not runner.metrics
+
+    events: list[dict] = []
+    replies = [NO_ACTION, second, "done"]
+    run_script(monkeypatch, replies, check, events=events, on_request=stop)
+    assert not [e for e in events if e["type"] == "done"]
+
+
+def test_hold_while_asking_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[dict] = []
+
+    def hold(runner: Executor, number: int) -> None:
+        def release() -> None:
+            events.append({"type": "released"})
+            runner.may_act.set()
+
+        if number == 2:
+            runner.may_act.clear()
+            asyncio.get_running_loop().call_later(0.3, release)
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+
+    replies = [NO_ACTION, "key a\n", "done finished"]
+    run_script(monkeypatch, replies, check, events=events, on_request=hold)
+    order = [e["type"] for e in events if e["type"] in ("released", "action")]
+    assert order == ["released", "action"]
 
 
 def test_select_off_a_dropdown_is_a_failed_step(
@@ -150,6 +260,25 @@ def test_select_ignores_a_full_stop_unless_the_option_has_it(
 
     line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}\n"
     run_script(monkeypatch, [line, "done"], check, page_html)
+
+
+@pytest.mark.parametrize("second, count", [("Plant", 1), ("Other", 2)])
+def test_review_compares_snapped_clicks(monkeypatch, second, count):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+    content = """<style>button{position:absolute;top:300px;width:80px;height:40px}</style>
+    <button style="left:600px">Plant</button><button style="left:480px">Other</button>
+    <script>window.hits=[];document.onclick=e=>hits.push(e.target.textContent)</script>"""
+
+    async def check(page, runner, answer, texts):
+        assert await page.evaluate("hits") == ["Plant", "Other"][:count]
+        assert ("NOT been executed" in texts[-1]) == (count == 1)
+
+    run_script(
+        monkeypatch,
+        ["click 453 400 Plant", f"click 453 400 {second}", "done checked"],
+        check,
+        content,
+    )
 
 
 def test_click_beside_a_named_link_snaps_onto_it(
@@ -394,6 +523,212 @@ def test_role_words_name_a_kind() -> None:
     assert executor.name_words("Dark mode radio") == ["dark", "mode"]
 
 
+@pytest.mark.parametrize(
+    "requested_clicks,prefix,batch,expected",
+    [(None, False, 1, 3), (7, False, 1, 7), (7, False, 4, 7), (7, True, 1, 4)],
+)
+def test_no_effect_only_exempts_the_requested_click(
+    monkeypatch: pytest.MonkeyPatch,
+    requested_clicks: int | None,
+    prefix: bool,
+    batch: int,
+    expected: int,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") == expected
+        if expected == 7:
+            assert answer == "Dispatched 7 clicks."
+            if batch == 1:
+                assert "NO EFFECT" in texts[3]
+        else:
+            assert answer is None
+            assert len(runner.metrics) == expected
+            assert len(texts) == runner.metrics[-1].step + 1
+
+    click = "click 500 500 Pad\n"
+    replies = (["click 100 100 Pad\n"] if prefix else []) + [click * batch] * 8
+    run_script(
+        monkeypatch,
+        replies,
+        check,
+        "<body style='margin:0;height:100vh' onclick='window.presses++'><script>window.presses=0</script></body>",
+        requested_clicks=requested_clicks,
+    )
+
+
+def test_an_explicit_total_does_not_exempt_a_disabled_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer is None
+        assert 3 <= len(runner.metrics) < 7
+        assert all(metric.action["disabled"] for metric in runner.metrics)
+
+    run_script(
+        monkeypatch,
+        ["click 500 500 Pad\n"] * 8,
+        check,
+        '<button disabled style="position:absolute;inset:0">Pad</button>',
+        requested_clicks=7,
+    )
+
+
+def test_alternating_clicks_do_not_consume_a_single_target_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+        assert len(runner.metrics) == 8
+
+    run_script(
+        monkeypatch,
+        [
+            "click 250 500 Left\nclick 750 500 Right\n",
+            "click 250 500 Left\nclick 850 500 Another\n",
+        ]
+        * 2
+        + ["done finished"],
+        check,
+        '<body style="height:100vh"></body>',
+        requested_clicks=4,
+    )
+
+
+@pytest.mark.parametrize(
+    "width,total,replies,expected",
+    [
+        (1, 2, ["AAAB"], "AA"),
+        (2, 2, ["AB", "ABAB"], "ABAB"),
+        (2, 3, ["A", "BA", "B", "ABA"], "ABABAB"),
+        (3, 2, ["ABC", "ABCABC"], "ABCABC"),
+    ],
+)
+def test_stop_at_the_last_click_in_the_last_round(
+    monkeypatch: pytest.MonkeyPatch,
+    width: int,
+    total: int,
+    replies: list[str],
+    expected: str,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") == expected
+        assert answer == f"Dispatched {len(expected)} clicks."
+        assert not runner.expected_clicks
+
+    points = {"A": 150, "B": 500, "C": 850}
+    lines = [
+        "".join(f"click {points[letter]} 500 {letter}\n" for letter in reply)
+        for reply in replies
+    ]
+    run_script(
+        monkeypatch,
+        lines,
+        check,
+        "<body style='margin:0;height:100vh' onclick='window.presses+=String.fromCharCode(65+Math.floor(3*event.clientX/innerWidth))'><script>window.presses=String()</script></body>",
+        requested_clicks=total,
+        group_width=width,
+    )
+
+
+@pytest.mark.parametrize("last", ["click 850 500 Other", "click 500 500 Different"])
+def test_changed_group_drops_the_count(
+    monkeypatch: pytest.MonkeyPatch, last: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+        assert runner.click_count is None
+        assert not runner.expected_clicks
+        assert len(runner.metrics) == 5
+
+    run_script(
+        monkeypatch,
+        [
+            "click 150 500 A",
+            "click 500 500 B",
+            "click 150 500 A\n" + last,
+            "click 150 500 A",
+            "done finished",
+        ],
+        check,
+        '<body style="height:100vh"></body>',
+        requested_clicks=2,
+        group_width=2,
+    )
+
+
+@pytest.mark.parametrize("total", [3, 7])
+@pytest.mark.parametrize("change", ["done", "skipped", "counter", "url"])
+def test_explicit_total_counts_only_dispatched_clicks(monkeypatch, total, change):
+    if change == "skipped":
+        # One proposal is stale after the first successful click.
+        monkeypatch.setattr(
+            Executor, "moved_on", AsyncMock(side_effect=[False, True] + [False] * 8)
+        )
+    content = """<button style="position:absolute;inset:0">Pad</button>
+    <script>window.presses=0;document.querySelector("button").onclick=function(){
+    window.presses++;CHANGE
+    }</script>""".replace(
+        "CHANGE",
+        {
+            "counter": "this.textContent='Pad '+presses",
+            "url": "location.hash='step'+presses",
+        }.get(change, ""),
+    )
+    reply = "click 500 500 Pad\n" + ("done placed\n" if change == "done" else "")
+
+    async def check(page, runner, answer, texts):
+        assert await page.evaluate("window.presses") == total
+        assert answer == f"Dispatched {total} clicks."
+        assert len(runner.metrics) == total
+        if change == "skipped":
+            assert "SKIPPED" in texts[2]
+        if change == "counter":
+            assert await page.inner_text("button") == f"Pad {total}"
+        if change == "url":
+            assert page.url.endswith(f"#step{total}")
+
+    run_script(monkeypatch, [reply] * 9, check, content, requested_clicks=total)
+
+
+@pytest.mark.parametrize("error", [executor.Unanswered, PlaywrightError])
+def test_failed_or_uncertain_click_cancels_total(monkeypatch, error):
+    monkeypatch.setattr(Executor, "execute", AsyncMock(side_effect=error("timeout")))
+
+    async def check(page, runner, answer, texts):
+        assert runner.click_count is None
+        assert not runner.expected_clicks
+        assert ("UNSURE" if error is executor.Unanswered else "FAILED") in texts[1]
+
+    run_script(
+        monkeypatch, ["click 500 500 Pad\n", "done checked"], check, requested_clicks=3
+    )
+
+
+def test_skipped_click_does_not_advance_a_partial_group(monkeypatch):
+    monkeypatch.setattr(
+        Executor,
+        "moved_on",
+        AsyncMock(side_effect=[False, True, False, False, False, False]),
+    )
+    first, second = "click 250 500 Left\n", "click 750 500 Right\n"
+
+    async def check(page, runner, answer, texts):
+        assert "SKIPPED" in texts[1]
+        assert "NOT CONFIRMED YET: go through every part of the request" in texts[2]
+        assert await page.evaluate("window.presses") == "ABAB"
+        assert answer == "Dispatched 4 clicks."
+
+    run_script(
+        monkeypatch,
+        [first + second, second + "done placed\n", first + second + first],
+        check,
+        """<body style="margin:0;height:100vh" onclick="window.presses+=event.clientX<640?'A':'B'">
+        <script>window.presses=''</script></body>""",
+        requested_clicks=2,
+        group_width=2,
+    )
+
+
 def test_no_effect_click_on_a_focused_field_points_at_submitting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -420,6 +755,22 @@ def test_no_effect_click_elsewhere_keeps_the_plain_note(
 
     click = "click 900 900 empty space\n"
     run_script(monkeypatch, [click, click, "done"], check)
+
+
+@pytest.mark.parametrize("key", ["ArrowUp.", "ArrowUp。"])
+def test_key_with_the_full_stop_of_a_sentence(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.keys") == ["ArrowUp"]
+
+    content = "<script>keys=[];onkeydown=e=>keys.push(e.key)</script>"
+    run_script(monkeypatch, [f"key {key}\n", "done"], check, content)
+
+
+@pytest.mark.parametrize("key", [".", "Control+.", "Enter"])
+def test_key_that_is_a_full_stop_is_kept(key: str) -> None:
+    assert executor.parse_action(f"key {key}") == {"action": "key", "key": key}
 
 
 SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;left:20px;top:10px" id=clock>0</p>
@@ -1214,6 +1565,52 @@ def test_only_typing_waits_for_the_focus(monkeypatch: pytest.MonkeyPatch) -> Non
     )
 
 
+@pytest.mark.parametrize(
+    "pixels,note",
+    [
+        # A counter that goes from 0 to 1 beside a button, as on a real 1280 px screenshot.
+        ((7, 6), "SMALL CHANGE: this changed only the area from 207 208 to 213 216"),
+        # The smallest change of a digit, 5 to 6.
+        ((2, 11), "SMALL CHANGE"),
+        # A menu bar indicator that fades, as in a run where the click missed.
+        ((3, 6), "NO EFFECT"),
+        ((0, 0), "NO EFFECT"),
+        ((800, 500), ""),
+    ],
+)
+def test_a_counter_that_changes_is_not_said_to_have_had_no_effect(
+    pixels: tuple[int, int], note: str
+) -> None:
+    def sample(draw: bool) -> executor.ScreenSample:
+        image, data = Image.new("L", (1280, 720), "white"), io.BytesIO()
+        if draw:
+            image.paste("black", (266, 150, 266 + pixels[0], 150 + pixels[1]))
+        image.save(data, "PNG")
+        return executor.ScreenSample(data.getvalue() + bytes([draw]))
+
+    seen = executor.no_effect(sample(True), sample(False), ["click 160 215 Green"])
+    assert seen.startswith(note) and bool(seen) == bool(note)
+
+
+@pytest.mark.parametrize("wanted", [8, 99])
+def test_a_dead_button_beside_a_clock_is_stuck_but_a_counter_is_not(
+    monkeypatch: pytest.MonkeyPatch, wanted: int
+) -> None:
+    html = """<button style="position:absolute;left:40%;top:40%">Add</button><b id=clock>0</b>
+    <script>window.clicks = 0; onclick = () => clicks++
+    let n = 0; setInterval(() => clock.textContent = ++n % 10, 100)</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        clicks = await page.evaluate("clicks")
+        stuck = wanted > executor.SMALL_CHANGE_REPEATS
+        assert clicks == (executor.SMALL_CHANGE_REPEATS if stuck else wanted)
+        assert ("changed little" in events[-1]["answer"]) == stuck
+
+    events: list[dict] = []
+    replies = ["click 420 420 Add"] * wanted + ["done"]
+    run_script(monkeypatch, replies, check, html, events=events)
+
+
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     data = io.BytesIO()
     Image.new("RGB", (64, 40)).save(data, "PNG")
@@ -1239,6 +1636,20 @@ def test_a_comma_between_coordinates_is_read(line: str, expected: tuple) -> None
 
 
 @pytest.mark.parametrize(
+    "line,spaced",
+    [
+        ("drag 100, 200 300, 400 Card, blue", "drag 100 200 300 400 Card, blue"),
+        ("drag 100,200 to 300,400", "drag 100 200 300 400"),
+        ("drag 100, 200, 300, 400 Card", "drag 100 200 300 400 Card"),
+        ("drag #2 to 800, 500", "drag #2 800 500"),
+    ],
+)
+def test_a_comma_between_drag_coordinates_is_read(line: str, spaced: str) -> None:
+    assert executor.is_command(line)
+    assert executor.parse_action(line) == executor.parse_action(spaced)
+
+
+@pytest.mark.parametrize(
     "line,option", [("select 10 20 ,foo", ",foo"), ("select 10, 20 , ", ",")]
 )
 def test_a_comma_after_the_coordinates_belongs_to_the_option(
@@ -1260,6 +1671,9 @@ def test_a_comma_after_the_coordinates_belongs_to_the_option(
         "click ,10 20",
         "click 10,,20",
         "select 10, 20",
+        "drag 1,000 500 300 400",
+        "drag 500 500 1,000 400",
+        "drag #2 1,000 500",
     ],
 )
 def test_a_line_whose_coordinates_can_be_read_two_ways_is_not_a_command(
@@ -1322,7 +1736,7 @@ def test_enter_settles_before_the_next_screenshot(
     async def check(page, runner, answer, texts) -> None:
         # The later lines of a reply take a screenshot of their own before they act.
         assert [frame for frame in frames if frame[0]] == [(1, 1)]
-        assert settle.await_args.args[-1] is None
+        assert settle.await_args.args[3] is None  # clicked_at
 
     monkeypatch.setattr(Executor, "settle", settle)
     monkeypatch.setattr(Executor, "screenshot", capture)
@@ -1395,3 +1809,423 @@ def test_click_mark_stays_until_the_next_action(
         )
 
     run_script(monkeypatch, ["click 80 30 Pricing link\n", after, "done"], check)
+
+
+@pytest.mark.parametrize("rounds,changed", [(2, False), (3, False), (3, True)])
+@pytest.mark.parametrize("repeat", [False, True])
+def test_review_counts_only_dispatched_rounds(monkeypatch, repeat, rounds, changed):
+    """Holding a proposal must not duplicate feedback or reset the dispatched count."""
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+    pair = "click 250 500 A\nclick 750 500 B\n"
+    html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
+
+    if changed:
+        html += "<script>document.addEventListener('click', () => document.body.style.background='blue')</script>"
+
+    async def check(page, runner, answer, texts):
+        clicks = 2 * (rounds + int(repeat))
+        assert await page.title() == str(clicks)
+        assert len(runner.metrics) == clicks
+        assert "NOT been executed" in texts[2]
+        assert "BATCH COUNT" not in texts[0]
+        for text in texts[1:3]:
+            assert text.count("NO EFFECT") == int(not changed)
+            assert text.count("BATCH COUNT") == int(rounds >= 3)
+        if repeat:
+            assert f"BATCH COUNT: {rounds + 1} rounds of 2 clicks" in texts[3]
+            assert all(line.count("BATCH COUNT") <= 1 for line in texts[3].splitlines())
+        else:
+            assert len(texts) == 3
+
+    replacement = pair if repeat else "done checked"
+    run_script(
+        monkeypatch, [pair * rounds, pair, replacement, "done checked"], check, html
+    )
+
+
+@pytest.mark.parametrize(
+    "enabled,progress",
+    [(False, ""), (True, ""), (True, "Source"), (True, "Destination")],
+)
+def test_repeated_click_sequence_feedback(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, progress: str
+) -> None:
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", enabled)
+    # Note (EddieTzy): move a distant panel while keeping both click targets in place.
+    html = """<style>body{margin:0}button{position:absolute;width:120px;height:80px;background:white;top:360px}</style>
+    <div id="panel" style="width:200px;height:180px"></div>
+    <button style="left:260px">Source</button><button style="left:900px">Destination</button>
+    <script>let n=0; document.onclick = event => {
+      document.title=String(++n);
+      if (event.target.innerText === 'Destination') {
+        panel.style.background = n % 4 ? 'black' : 'white';
+      }
+      if (event.target.innerText === 'PROGRESS') {
+        event.target.style.background = Math.ceil(n/2) % 2 ? 'black' : 'white';
+      }
+    }</script>"""
+    html = html.replace("PROGRESS", progress)
+    batch = "click 250 500 Source\nclick 750 500 Destination\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "8"
+        assert answer == "finished"
+        assert all("BATCH COUNT" not in text for text in texts[:3])
+        assert all("REPEATED CLICKS" not in text for text in texts)
+        for rounds in (3, 4):
+            expected = f"BATCH COUNT: {rounds} consecutive rounds of 2 clicks already executed."
+            assert (expected in texts[rounds]) == enabled
+            assert "If complete" not in texts[rounds]
+
+    run_script(monkeypatch, [batch] * 4 + ["done finished"], check, html)
+
+
+@pytest.mark.parametrize("progress_only_turn", [False, True])
+def test_progress_keeps_repeated_click_batch_feedback(
+    monkeypatch: pytest.MonkeyPatch, progress_only_turn: bool
+) -> None:
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    content = """<style>body{margin:0}button{position:absolute;width:120px;height:80px;top:360px}</style>
+    <button style="left:260px">Source</button><button style="left:900px">Destination</button>
+    <script>let clicks=0;document.onclick=()=>document.title=String(++clicks)</script>"""
+    batch = (
+        "progress Found both targets\nclick 250 500 Source\nclick 750 500 Destination\n"
+    )
+    replies = [batch] * 4 + ["done finished\n"]
+    if progress_only_turn:
+        replies.insert(3, "progress The task is still running\n")
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "8"
+        assert answer == "finished"
+        assert "BATCH COUNT: 3" in texts[3]
+        if progress_only_turn:
+            assert "BATCH COUNT: 3" in texts[4]
+            assert "BATCH COUNT: 4" in texts[5]
+        else:
+            assert "BATCH COUNT: 4" in texts[4]
+
+    run_script(monkeypatch, replies, check, content)
+
+
+def test_progress_after_click_pair_keeps_feedback_on_the_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content = """<style>body{margin:0}button{position:absolute;width:120px;height:80px;top:360px}</style>
+    <button style="left:260px">Source</button><button style="left:900px">Destination</button>"""
+    batch = "click 250 500 Source\nclick 750 500 Destination\nprogress Checked both targets\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+        lines = texts[1].splitlines()
+        action = next(line for line in lines if line.startswith("click 750 500"))
+        progress = next(line for line in lines if line.startswith("progress "))
+        feedback = ("NO EFFECT:", "SMALL CHANGE:")
+        assert any(marker in action for marker in feedback)
+        assert not any(marker in progress for marker in feedback)
+
+    run_script(monkeypatch, [batch, "done finished\n"], check, content)
+
+
+def test_click_sequence_resets_on_another_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    batch = "click 250 500 Source\nclick 750 500 Destination\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert len(texts) == 6
+        assert all("BATCH COUNT" not in text for text in texts)
+
+    run_script(
+        monkeypatch, [batch, batch, "key ArrowDown", batch, batch, "done"], check
+    )
+
+
+def test_small_distant_change_does_not_suggest_a_stall():
+    before = executor.ScreenSample(b"score 3")
+    current = before.next_sample(b"score 4")
+    batch = [(250, 500), (750, 500)]
+    assert executor.sequence_feedback(before, current, batch, 4) == (
+        "BATCH COUNT: 4 consecutive rounds of 2 clicks already executed."
+    )
+    assert "REPEATED CLICKS" in executor.sequence_feedback(
+        current, current.next_sample(current.data), batch, 4
+    )
+
+
+def test_counter_advances_away_from_clicks(monkeypatch):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    html = """<output>0</output><script>
+    document.onclick = () => document.querySelector("output").textContent++;
+    </script>"""
+
+    async def check(page, runner, answer, texts):
+        assert await page.locator("output").text_content() == "8"
+        assert "BATCH COUNT: 4 consecutive rounds" in texts[-1]
+        for text in texts:
+            assert "REPEATED CLICKS" not in text
+
+    run_script(
+        monkeypatch, ["click 250 500 A\nclick 750 500 B"] * 4 + ["done"], check, html
+    )
+
+
+def test_batched_rounds_and_new_request(monkeypatch):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    pair = "click 250 500 A\nclick 750 500 B\n"
+    html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
+
+    async def check(page, runner, answer, texts):
+        assert await page.title() == "8"
+        assert "BATCH COUNT: 3 rounds of 2 clicks" in texts[1]
+        assert "screen is identical" in texts[1]
+        assert "NOT CONFIRMED" in texts[2]
+        assert "BATCH COUNT: 4" in texts[2]
+        await runner.run("request")
+        assert "BATCH COUNT" not in texts[-1]
+
+    run_script(
+        monkeypatch,
+        [pair * 3, pair + "done four", "done confirmed", "done"],
+        check,
+        html,
+    )
+
+
+@pytest.mark.parametrize(
+    "different",
+    ["click 750 500 B\nclick 250 500 A", "click 250 500 A\nclick 750 600 C"],
+)
+def test_order_or_position_change_breaks_streak(monkeypatch, different):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    pair = "click 250 500 A\nclick 750 500 B\n"
+
+    async def check(page, runner, answer, texts):
+        assert len(texts) == 5
+        assert all("BATCH COUNT" not in t for t in texts)
+
+    run_script(
+        monkeypatch, [pair, pair, different, pair, "done"], check, "<p>Empty</p>"
+    )
+
+
+def test_count_reports_executed_rounds_without_truncating_reply(monkeypatch):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    pair = "click 250 500 A\nclick 750 500 B\n"
+    html = "<script>window.n = 0; document.onclick = () => document.title = String(++n)</script>"
+
+    async def check(page, runner, answer, texts):
+        assert await page.title() == "20"
+        assert "BATCH COUNT" not in texts[1]
+        assert "BATCH COUNT: 4 rounds of 2 clicks" in texts[2]
+        assert "BATCH COUNT: 10 rounds of 2 clicks" in texts[3]
+
+    run_script(monkeypatch, [pair * 2, pair * 2, pair * 6, "done"], check, html)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_blink_keeps_the_small_change_note(monkeypatch, enabled):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", enabled)
+    batch = "click 250 500 A\nclick 750 500 B\n"
+    html = """<div style="width:12px;height:12px"></div><script>
+    let n = 0
+    document.onclick = () => {
+      document.querySelector('div').style.background = ++n % 4 ? 'black' : 'white'
+    }
+    </script>"""
+
+    async def check(page, runner, answer, texts):
+        for i, text in enumerate(texts[1:], 1):
+            assert text.count("SMALL CHANGE") == i
+            assert ("BATCH COUNT" in text) == (enabled and i >= 3)
+
+    run_script(monkeypatch, [batch] * 4 + ["done"], check, html)
+
+
+@pytest.mark.parametrize("switch_window", [False, True])
+def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
+    monkeypatch.setattr(executor, "CLICK_SEQUENCE_HINT", True)
+    monkeypatch.setattr(executor, "DESKTOP", True)
+    monkeypatch.setattr(executor, "MACOS", True)
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    page = Mock()
+    original = Mock(size=(1280, 800), image_size=(1280, 800))
+    other = Mock(size=(1280, 800), image_size=(1280, 800))
+    page.foreground.return_value = original
+    page.title = AsyncMock(return_value="Test")
+    page.act = AsyncMock()
+    page.screenshot = AsyncMock(return_value=b"same")
+    control = {"role": "button", "name": "Other", "rect": (0, 0, 50, 50)}
+    page.page_ready = AsyncMock(return_value=False)
+    page.elements = AsyncMock(
+        side_effect=[[], [], [control], [control], [control], [control]]
+    )
+    prompts = []
+
+    async def deltas(self, *args):
+        prompts.append(args[-1])
+        if len(prompts) == 6:
+            yield "done"
+        else:
+            yield "click 250 500 A\nclick 750 500 B\n"
+            if switch_window and len(prompts) == 2:
+                page.foreground.return_value = other
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "looks_same", lambda *args: True)
+    actor = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    actor.may_act.set()
+    actor.allowed = AsyncMock(return_value=True)
+    actor.moved_on = AsyncMock(return_value=False)
+    asyncio.run(actor.run("repeat"))
+    assert page.act.await_count == 10
+    assert ("BATCH COUNT: 3" in prompts[3]) == (not switch_window)
+    assert f"BATCH COUNT: {3 if switch_window else 5} rounds" in prompts[-1]
+
+
+def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
+    """The page's controls and its focused field both exist only once the browser has built the tree."""
+    monkeypatch.setattr(executor, "DESKTOP", True)
+    monkeypatch.setattr(executor, "MACOS", True)
+    built, prompts = [], []
+    page = Mock()
+    page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
+    page.title = AsyncMock(return_value="Test")
+    page.act = AsyncMock()
+    page.screenshot = AsyncMock(return_value=b"same")
+    page.page_ready = AsyncMock(side_effect=lambda target: built.append(1))
+    page.focus.side_effect = lambda target: "field" if built else None
+    page.elements = AsyncMock(
+        side_effect=lambda target: (
+            [{"role": "button", "name": "Green", "rect": (0, 0, 50, 50)}]
+            if built
+            else []
+        )
+    )
+
+    async def deltas(self, *args):
+        prompts.append(args[-1])
+        yield "type hello\n" if len(prompts) == 1 else "done"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor, "looks_same", lambda *args: True)
+    actor = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    actor.may_act.set()
+    actor.allowed = AsyncMock(return_value=True)
+    actor.moved_on = AsyncMock(return_value=False)
+    asyncio.run(actor.run("type hello"))
+    assert "Green" in prompts[0]
+    assert actor.allowed.await_args_list[0].args[2] == "field"
+
+
+@pytest.mark.parametrize(
+    ("deltas", "expected"),
+    [
+        (["click 1 2 Next\n</thi", "nk>\n\ndone"], ["click"]),
+        (["click 1 2 Next</think>", "\ndone"], ["click"]),
+        (["type a\nb\n</think>\ndone"], ["type"]),
+        (["done 5 left\n", "</think>\nclick 1 2 Next"], ["done"]),
+        (["</think>\n\nclick 1 2 Next\n</think>\n\ndone"], ["click"]),
+        (["The button is on the right.\n</think>\n\nclick 1 2 Next\n"], ["click"]),
+        (["</think>", "\n\nclick 1 2 Next\ndone"], ["click", "done"]),
+    ],
+)
+def test_a_reply_ends_at_think_tag_only_after_an_action(
+    monkeypatch: pytest.MonkeyPatch, deltas: list[str], expected: list[str]
+) -> None:
+    async def reply(*args: object) -> AsyncIterator[str]:
+        for delta in deltas:
+            yield delta
+
+    async def read() -> list[dict]:
+        actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
+        monkeypatch.setattr(actor, "deltas", reply)
+        return [a async for a, _ in actor.ask_model(None, "t", [], "", b"")]
+
+    actions = asyncio.run(read())
+    assert [action["action"] for action in actions] == expected
+    assert "think" not in str(actions)
+
+
+def test_a_reply_with_a_reasoning_effort_is_read_past_the_think_tag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reply(*args: object) -> AsyncIterator[str]:
+        yield "type a\n</think>\nclick 1 2 Next\n"
+
+    async def read() -> list[str]:
+        actor = Executor(
+            "", "local", Tabs([Mock()]), AsyncMock(), AsyncMock(), reasoning="low"
+        )
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
+        monkeypatch.setattr(actor, "deltas", reply)
+        return [a["action"] async for a, _ in actor.ask_model(None, "t", [], "", b"")]
+
+    assert asyncio.run(read()) == ["type", "click"]
+
+
+def test_settle_without_click_history(monkeypatch):
+    """The listen-ahead path settles a click before the executor starts its own run."""
+    actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
+    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    asyncio.run(actor.settle("", [], None, None))
+
+
+TRACK = (
+    '<label for=t>Track</label><select id=t aria-label="Course track" style="position:absolute;left:100px;top:100px;width:200px">'
+    "<option>Choose a track<option>Training<option>Agents<option value=none></option></select>"
+    "<label style='position:absolute;left:100px;top:300px'>Meal: <select id=m><option>None<option>Vegan</select></label>"
+)
+
+
+@pytest.mark.parametrize(
+    "option", ["Track Training", "track: Training.", "Course track Training"]
+)
+def test_select_drops_the_dropdowns_own_name_before_the_option(
+    monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("document.querySelector('#t').value") == "Training"
+        assert len(texts) == 2
+
+    line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}\n"
+    run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+def test_select_drops_the_text_of_a_label_around_the_dropdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("document.querySelector('#m').value") == "Vegan"
+
+    x, y = 170, 310
+    line = f"select {round(x / 1.28)} {round(y / 0.8)} Meal: Vegan\n"
+    run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+@pytest.mark.parametrize(
+    "option", ["Training Pro", "Advanced Training", "Meal Training", "Track"]
+)
+def test_select_does_not_guess_an_option_that_only_looks_alike(
+    monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert (
+            await page.evaluate("document.querySelector('#t').value")
+            == "Choose a track"
+        )
+        assert "the options are" in texts[1]
+
+    line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}\n"
+    run_script(monkeypatch, [line, "done"], check, TRACK)
