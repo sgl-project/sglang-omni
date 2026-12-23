@@ -54,6 +54,64 @@ def test_case_sets_are_split_have_english_cases_and_bypass_instant() -> None:
         route_run.validate_no_instant_cases({"windows": [instant_case]})
 
 
+def test_browser_followups_depend_on_history() -> None:
+    cases = route_run.CASE_SETS["browser"]
+    actions_by_input: dict[tuple[str, str], set[str]] = {}
+    for case in cases:
+        if case.log:
+            actions_by_input.setdefault((case.screen, case.text), set()).add(
+                case.action
+            )
+    assert {"look", "type_text"} in actions_by_input.values()
+    assert {"ignore", "type_text"} in actions_by_input.values()
+
+
+def test_bilingual_followups_balance_typing_and_controls() -> None:
+    cases = route_run.BILINGUAL_CASES
+    assert all(case in route_run.CASE_SETS["windows"] for case in cases)
+    for english_history in (True, False):
+        for english_text in (True, False):
+            group = [
+                case
+                for case in cases
+                if case.log[-1].isascii() == english_history
+                and case.text.isascii() == english_text
+            ]
+            typing = [case for case in group if case.action == "type_text"]
+            assert typing and len(typing) * 2 == len(group)
+            assert all(case.expected_args == {"text": case.text} for case in typing)
+            assert {case.action for case in group} >= {"ignore", "press_key"}
+
+
+def test_repeated_utterances_send_and_report_distinct_histories() -> None:
+    cases = [
+        case
+        for case in route_run.BILINGUAL_CASES
+        if case.text == "The receipt is in my bag."
+    ]
+    assert len({case.log for case in cases}) == 2
+    requests: list[str] = []
+
+    def ignore(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content)["messages"][-1]["content"])
+        call = {"function": {"name": "ignore", "arguments": "{}"}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    async def check() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(ignore)) as client:
+            passed, total, _, _, lines = await route_run.run_set(
+                "windows", cases, http=client
+            )
+        assert passed == 0 and total == len(cases)
+        for case, prompt, line in zip(cases, requests, lines[1:-1], strict=True):
+            assert case.log[-1] in prompt and case.text in prompt
+            assert case.log[-1].strip() in line and case.text in line
+
+    asyncio.run(check())
+
+
 def test_matches_expected_checks_action_and_key_arguments() -> None:
     open_case = route_run.RouteCase(
         (), "Active window: Claude", "launch Slack", "open_app", {"name": ("Slack",)}
@@ -271,8 +329,6 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
     seen_requests: list[tuple[str, str, set[str]]] = []
 
     def expected_reply(case: route_run.RouteCase) -> dict:
-        if case.action == "type_text":
-            return {"action": "type_text", "text": case.text}
         reply: dict[str, object] = {"action": case.action}
         for field, value in case.expected_args.items():
             reply[field] = value[0] if isinstance(value, tuple) else value

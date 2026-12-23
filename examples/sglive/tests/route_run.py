@@ -40,6 +40,11 @@ class RouteCase:
     action: str
     expected_args: dict[str, object]
 
+    @property
+    def description(self) -> str:
+        """Distinguish identical utterances following different actions."""
+        return f"{self.text} [after {self.log[-1].strip()}]" if self.log else self.text
+
 
 def normalize_key(shortcut: str, mode: str) -> str | None:
     """Compare shortcut spellings using the target backend's key aliases."""
@@ -166,6 +171,48 @@ WINDOWS_EN_TYPING = (
     'User: "Project status update."',
     "  you: type_text Project status update.",
 )
+
+NOTEPAD = "Active window: Untitled - Notepad"
+TYPED_LIST = (
+    ('User: "The first item is bread."', "  you: type_text The first item is bread."),
+    ('User: "第一条，买面包。"', "  you: type_text 第一条，买面包。"),
+)
+READ_LIST = (
+    ('User: "Read the list."', "  you: done The first item is bread."),
+    ('User: "读一下清单。"', "  you: done 第一条，买面包。"),
+)
+BILINGUAL_CASES = (
+    [
+        RouteCase(history, NOTEPAD, text, "type_text", {"text": text})
+        for history in TYPED_LIST
+        for text in (
+            "The receipt is in my bag.",
+            "小票在我包里。",
+            "Remember to save the receipt.",
+            "记得保存小票。",
+            "When does the store close?",
+            "商店几点关门？",
+        )
+    ]
+    + [
+        RouteCase(history, NOTEPAD, text, "press_key", {"key": "Control+s"})
+        for history in TYPED_LIST
+        for text in ("Save the document now.", "现在保存文档。")
+    ]
+    + [
+        RouteCase(history, NOTEPAD, text, "ignore", {})
+        for history in READ_LIST
+        for text in (
+            "Thanks for checking.",
+            "谢谢你帮我看了一下。",
+            "Did you feed the cat, Sam?",
+            "小王，你喂猫了吗？",
+        )
+    ]
+)
+
+BROWSER_MAIL = "Tabs: [1] Mail (active)  [2] Calendar"
+BROWSER_DRAFT = ('User: "Type Dear Alex,"', "  you: type_text Dear Alex,")
 
 # Every case below must bypass router.instant() so it exercises the model itself.
 CASE_SETS: dict[str, list[RouteCase]] = {
@@ -354,6 +401,7 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "look",
             {},
         ),
+        *BILINGUAL_CASES,
     ],
     "browser": [
         RouteCase(
@@ -432,6 +480,51 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "把日历那个标签页切到前台",
             "switch_tab",
             {"index": 2},
+        ),
+        RouteCase(
+            (
+                'User: "Find the museum address in my email."',
+                "  you: done The museum is on King Street.",
+            ),
+            BROWSER_MAIL,
+            "What time does the museum close?",
+            "look",
+            {},
+        ),
+        RouteCase(
+            BROWSER_DRAFT,
+            BROWSER_MAIL,
+            "What time does the museum close?",
+            "type_text",
+            {"text": "What time does the museum close?"},
+        ),
+        RouteCase(
+            ('User: "看一下最新的邮件"', "  you: done 最新的邮件来自小王。"),
+            BROWSER_MAIL,
+            "谢谢，辛苦了。",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            ('User: "输入小王你好，"', "  you: type_text 小王你好，"),
+            BROWSER_MAIL,
+            "谢谢，辛苦了。",
+            "type_text",
+            {"text": "谢谢，辛苦了。"},
+        ),
+        RouteCase(
+            BROWSER_DRAFT,
+            BROWSER_MAIL,
+            "Please type: Room 204.",
+            "type_text",
+            {"text": "Room 204."},
+        ),
+        RouteCase(
+            BROWSER_DRAFT,
+            BROWSER_MAIL,
+            "Please type Room 204 in the subject field.",
+            "look",
+            {},
         ),
     ],
 }
@@ -551,7 +644,7 @@ async def run_set(
                         if isinstance(error, httpx.HTTPStatusError)
                         else type(error).__name__
                     )
-                    lines.append(f"  [ERROR] {case.text}  ->  {reason}")
+                    lines.append(f"  [ERROR] {case.description}  ->  {reason}")
                     break
                 except ValueError as error:
                     if recording_client.last_reply is None or route_fn is not None:
@@ -581,7 +674,7 @@ async def run_set(
                 else:
                     suffix = f"  (expected {expected_summary})"
                 lines.append(
-                    f"  [{status}] {elapsed_ms:6.0f} ms  {case.text}  ->  {route}{suffix}"
+                    f"  [{status}] {elapsed_ms:6.0f} ms  {case.description}  ->  {route}{suffix}"
                 )
     finally:
         if owns_client:
