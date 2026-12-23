@@ -138,7 +138,7 @@ class MiniCPMLongRoPE(nn.Module):
         self.register_buffer("sin_fp32", None, persistent=False)
 
     def prepare_fused_cache(self) -> None:
-        if (self.dim & (self.dim - 1)) != 0:
+        if (self.dim & (self.dim - 1)) != 0 or not self.cos_cached.is_cuda:
             return
         else:
             pass

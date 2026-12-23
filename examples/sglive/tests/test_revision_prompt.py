@@ -44,3 +44,23 @@ def test_revision_keeps_the_unchanged_part_of_the_earlier_request() -> None:
 def test_first_request_keeps_the_old_wording() -> None:
     note = server.Gateway.revision_note("(nothing yet)")
     assert "carry on from the current state" in note and "keep every part" not in note
+
+
+def test_actions_of_this_request_are_told_apart_from_the_session() -> None:
+    # Under a plain "Previous actions", 1017 took its own click for one of an earlier request: from the second request on
+    # "Press Green once" clicked 2 to 25 times.
+    async def body() -> str:
+        gateway = server.Gateway()
+        gateway.memory.record(EventKind.INSTRUCTION, "Press Green once")
+        gateway.memory.record(EventKind.ACTION, "click Green")
+        executor = Executor("", "local", Tabs([AsyncMock()]), None, None)
+        text = await executor.step_text(
+            gateway.look_task("Press Green once"), ["click 190 108 Green"]
+        )
+        await gateway.http.aclose()
+        return text
+
+    text = asyncio.run(body())
+    session, actions = text.split("Actions already done for what the user now says:\n")
+    assert "you: click Green" in session
+    assert actions == "click 190 108 Green"

@@ -200,7 +200,7 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
         (
             [{"type": "dictation", "on": True}],
             Phase.DICTATING,
-            'Say "结束听写" to leave',
+            'Say "stop dictation" to leave',
         ),
         (
             [

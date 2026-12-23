@@ -2,7 +2,7 @@
 
 After the opening click in the bottom-left corner, every position on these boards has exactly one cell that can be proved safe, so each click is right or wrong whichever models are behind the gateway.
 
-Usage: CDP_PORT=<the gateway's> minesweeper_run.py WS_URL BOARD MODE   with BOARD 0 (easy), 1 (medium) or 2 (hard) and MODE solo (one request, the model plays alone) or guided (one request per cell)
+Usage: CDP_PORT=<the gateway's --cdp-port> minesweeper_run.py WS_URL BOARD MODE   with BOARD 0 (easy), 1 (medium) or 2 (hard) and MODE solo (one request, the model plays alone) or guided (one request per cell)
 """
 
 import asyncio

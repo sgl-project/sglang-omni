@@ -6,7 +6,6 @@ import asyncio
 import base64
 import binascii
 import json
-import os
 import platform
 import shutil
 import tempfile
@@ -14,12 +13,14 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from gateway.config import settings
 from websockets.exceptions import ConnectionClosed
 from websockets.legacy.client import WebSocketClientProtocol, connect
 
 PCM_FRAME_BYTES = 4096
 STARTUP_SECONDS = 30
 STOP_SECONDS = 2
+NATIVE_CAPTURE_HELPER = settings.native_capture_helper
 
 
 class NativeDesktopClient:
@@ -72,7 +73,7 @@ class NativeDesktopClient:
         await self.process.stdin.drain()
 
     async def microphone_executable(self) -> str:
-        configured = os.environ.get("NATIVE_CAPTURE_HELPER")
+        configured = NATIVE_CAPTURE_HELPER
         if configured:
             self.helper_protocol = True
             return configured
