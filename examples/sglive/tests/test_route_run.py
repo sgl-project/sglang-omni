@@ -18,6 +18,7 @@ for path in (TESTS_DIR.parent, TESTS_DIR):
 
 import route_run
 from gateway import router
+from pydantic import JsonValue
 
 
 def test_cli_reports_unknown_platform_without_traceback() -> None:
@@ -379,3 +380,141 @@ def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
     assert "Summary [browser]: 1/2 passed" in output
     assert "p50" in output
     assert "Total: 1/2 passed" in output
+
+
+def test_browser_router_prompt_guards_against_switch_tab_dropping_actions() -> None:
+    """Browser prompt must restrict switch_tab to pure tab switches, like open_app on desktop."""
+    browser_prompt = router.router_prompt(desktop=False)
+    desktop_prompt = router.router_prompt(desktop=True)
+    assert "switch_tab:" in browser_prompt
+    assert "open_app:" not in browser_prompt
+    assert "open_app:" in desktop_prompt
+    assert "switch_tab:" not in desktop_prompt
+
+
+def test_route_request_switches_tools_and_target_from_platform_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Patching DESKTOP and MACOS alone updates route_request prompt, tools and validation."""
+    request_bodies: list[dict[str, JsonValue]] = []
+    replies = iter(
+        [
+            {"name": "open_app", "arguments": '{"name":"TextEdit"}'},
+            {"name": "open_app", "arguments": '{"name":"notepad"}'},
+            {"name": "switch_tab", "arguments": '{"index":2}'},
+        ]
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        request_bodies.append(json.loads(request.content.decode()))
+        call = {"id": "call_1", "type": "function", "function": next(replies)}
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {"content": None, "tool_calls": [call]},
+                    }
+                ]
+            },
+        )
+
+    async def run() -> None:
+        transport = httpx.MockTransport(respond)
+        async with httpx.AsyncClient(transport=transport) as client:
+            for desktop, macos, utterance, expected in (
+                (
+                    True,
+                    True,
+                    "Launch TextEdit",
+                    {"action": "open_app", "name": "TextEdit"},
+                ),
+                (
+                    True,
+                    False,
+                    "Launch Notepad",
+                    {"action": "open_app", "name": "notepad"},
+                ),
+                (False, False, "Go to Mail tab", {"action": "switch_tab", "index": 2}),
+            ):
+                monkeypatch.setattr(router, "DESKTOP", desktop)
+                monkeypatch.setattr(router, "MACOS", macos)
+                actual = await router.route_request(
+                    client,
+                    "https://router.example/v1",
+                    "demo-router-model",
+                    utterance,
+                    [],
+                    "Active window: Test",
+                    "SGLang",
+                )
+                assert actual == expected
+
+    asyncio.run(run())
+    macos_system = request_bodies[0]["messages"][0]["content"]
+    windows_system = request_bodies[1]["messages"][0]["content"]
+    browser_system = request_bodies[2]["messages"][0]["content"]
+    assert "controls a Mac by voice" in macos_system and "open_app:" in macos_system
+    assert (
+        "controls a Windows computer by voice" in windows_system
+        and "open_app:" in windows_system
+    )
+    assert (
+        "controls a web browser by voice" in browser_system
+        and "switch_tab:" in browser_system
+    )
+    assert "the screen" in macos_system and "a page" in browser_system
+    assert "TextEdit" in json.dumps(request_bodies[0]["tools"])
+    assert "notepad" in json.dumps(request_bodies[1]["tools"])
+    assert "switch_tab" in json.dumps(request_bodies[2]["tools"])
+
+
+def test_explicit_click_count_is_not_treated_as_fallback_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit repeat_click tool call returning look with click_count is not a fallback."""
+    monkeypatch.setattr(router, "EXPLICIT_CLICK_COUNT", True)
+    repeat_case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Counter (active)",
+        "Click the button four times.",
+        "look",
+        {},
+    )
+    reply_body = {
+        "choices": [
+            {
+                "finish_reason": "tool_calls",
+                "message": {
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "repeat_click",
+                                "arguments": '{"total":"4"}',
+                            },
+                        }
+                    ]
+                },
+            }
+        ]
+    }
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json=reply_body)
+        )
+    )
+    passed, count, _, _, lines = asyncio.run(
+        route_run.run_set(
+            "browser",
+            [repeat_case],
+            base_url="https://router.example/v1",
+            model="demo-router-model",
+            http=client,
+        )
+    )
+    asyncio.run(client.aclose())
+    assert (passed, count) == (1, 1)
+    assert "fallbacks 0" in "\n".join(lines)
