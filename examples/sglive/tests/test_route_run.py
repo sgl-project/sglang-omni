@@ -30,6 +30,12 @@ def test_case_sets_are_split_have_english_cases_and_bypass_instant() -> None:
     assert len(english_cases) >= 10
     route_run.validate_no_instant_cases(route_run.CASE_SETS)
 
+    instant_case = route_run.RouteCase(
+        (), "Active window: Untitled - Notepad", "undo", "press_key", {}
+    )
+    with pytest.raises(AssertionError, match="hits router.instant"):
+        route_run.validate_no_instant_cases({"windows": [instant_case]})
+
 
 def test_matches_expected_checks_action_and_key_arguments() -> None:
     open_case = route_run.RouteCase(
@@ -57,6 +63,20 @@ def test_matches_expected_checks_action_and_key_arguments() -> None:
     assert route_run.matches_expected({"action": "switch_tab", "index": 2}, tab_case)
     assert not route_run.matches_expected(
         {"action": "switch_tab", "index": 1}, tab_case
+    )
+
+    text_case = route_run.RouteCase(
+        (),
+        "Active window: Untitled — TextEdit",
+        "明天见",
+        "type_text",
+        {"text": ("明天见",)},
+    )
+    assert route_run.matches_expected(
+        {"action": "type_text", "text": "明天见"}, text_case
+    )
+    assert not route_run.matches_expected(
+        {"action": "type_text", "text": "帮我打字明天见"}, text_case
     )
 
 
@@ -101,7 +121,6 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
         seen_requests.append((mode, text, tool_names))
         return expected_by_mode_and_text[(mode, text)]
 
-    monkeypatch.setattr(router, "route_request", fake_route)
     ok, lines = asyncio.run(route_run.run_all(route_fn=fake_route))
     assert ok is True
     joined = "\n".join(lines)
@@ -146,7 +165,6 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
         )
 
     real_client = httpx.AsyncClient(transport=httpx.MockTransport(failing_transport))
-    monkeypatch.setattr(router, "route_request", router.route_request)
     monkeypatch.setattr(
         route_run.httpx, "AsyncClient", lambda *args, **kwargs: real_client
     )

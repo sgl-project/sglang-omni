@@ -24,7 +24,7 @@ from gateway.tool_calls import tool_parameters
 
 DEFAULT_EXECUTOR_URL = "http://127.0.0.1:28903/v1"
 DEFAULT_EXECUTOR_MODEL = "Qwen/Qwen3.8-27B"
-DEFAULT_VOCABULARY = "SGLang, vLLM"
+DEFAULT_VOCABULARY = "SGLang, SGLive, vLLM"
 
 
 @dataclass(frozen=True)
@@ -80,7 +80,7 @@ def matches_expected(route: dict, case: RouteCase) -> bool:
             if not isinstance(actual, str):
                 return False
             candidates = expected if isinstance(expected, tuple) else (expected,)
-            if not any(candidate in actual for candidate in candidates):
+            if actual.strip() not in {candidate.strip() for candidate in candidates}:
                 return False
         else:
             if actual != expected:
@@ -357,7 +357,7 @@ async def run_set(
     mode: str,
     cases: list[RouteCase],
     *,
-    route_fn: Callable[..., object] = router.route_request,
+    route_fn: Callable[..., object] | None = None,
     base_url: str = DEFAULT_EXECUTOR_URL,
     model: str = DEFAULT_EXECUTOR_MODEL,
     reasoning: str | None = None,
@@ -370,6 +370,7 @@ async def run_set(
     lines: list[str] = [f"=== {mode} ({len(cases)} cases) ==="]
     owns_client = http is None
     client = http or httpx.AsyncClient(timeout=60)
+    route_callable = router.route_request if route_fn is None else route_fn
     try:
         with patch.multiple(router, **config):
             for case in cases:
@@ -378,7 +379,7 @@ async def run_set(
                         f"Case in {mode!r} hits router.instant(): {case.text!r}"
                     )
                 started = time.perf_counter()
-                route = await route_fn(
+                route = await route_callable(
                     client,
                     base_url,
                     model,
@@ -416,7 +417,7 @@ async def run_set(
 async def run_all(
     selected: Iterable[str] | None = None,
     *,
-    route_fn: Callable[..., object] = router.route_request,
+    route_fn: Callable[..., object] | None = None,
     base_url: str | None = None,
     model: str | None = None,
     reasoning: str | None = None,
