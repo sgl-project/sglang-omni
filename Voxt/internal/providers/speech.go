@@ -108,9 +108,35 @@ func (s Speech) EndpointOf(model string) string {
 	return s.Endpoint
 }
 
-// LookupSpeech returns the speech service id.
+// isCustomSpeechID reports whether id is the built-in "custom" slot or a
+// numbered multi-slot custom speech profile such as "custom-2".
+func isCustomSpeechID(id string) bool {
+	if id == CustomASR {
+		return true
+	}
+	if !strings.HasPrefix(id, CustomASR+"-") {
+		return false
+	}
+	suffix := id[len(CustomASR)+1:]
+	if suffix == "" {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// LookupSpeech returns the speech service id. Numbered custom slots
+// ("custom-2", "custom-3", …) resolve to the OpenAI-compatible "custom" preset.
 func LookupSpeech(id string) (Speech, bool) {
-	i := slices.IndexFunc(speechPresets, func(p Speech) bool { return p.ID == id })
+	lookup := id
+	if isCustomSpeechID(id) {
+		lookup = CustomASR
+	}
+	i := slices.IndexFunc(speechPresets, func(p Speech) bool { return p.ID == lookup })
 	if i < 0 {
 		return Speech{}, false
 	}

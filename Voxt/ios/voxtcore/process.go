@@ -16,6 +16,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dict"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/textfmt"
 )
 
 // Errors a step ends with, besides the language model's own (llm.Error).
@@ -253,7 +254,7 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		return ProcessResult{Text: snippet.Alone(s.Text)}, nil
 	}
 	if !req.Feature.Cleanup {
-		return ProcessResult{Text: expandSnippets(text, text, list)}, nil
+		return ProcessResult{Text: formatTranscribe(expandSnippets(text, text, list), req.Feature)}, nil
 	}
 	if openErr != nil {
 		var field string
@@ -261,7 +262,7 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		if errors.As(openErr, &ce) {
 			field = ce.Field
 		}
-		return ProcessResult{Text: expandSnippets(text, text, list), Degraded: true, Warning: openErr.Error(), WarningField: field}, nil
+		return ProcessResult{Text: formatTranscribe(expandSnippets(text, text, list), req.Feature), Degraded: true, Warning: openErr.Error(), WarningField: field}, nil
 	}
 	in := baseInput(req)
 	if isPredominantlyChinese(text) && compose.TemplateSet(in.MainLanguage) != compose.Chinese {
@@ -277,7 +278,7 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		return ProcessResult{}, err
 	}
 	if len(parts) == 0 {
-		return ProcessResult{Text: expandSnippets(text, text, list)}, nil
+		return ProcessResult{Text: formatTranscribe(expandSnippets(text, text, list), req.Feature)}, nil
 	}
 
 	res := ProcessResult{Profile: parts[0].Profile()}
@@ -316,11 +317,20 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		res.CompletionTokens += resp.Usage.CompletionTokens
 		answers = append(answers, compose.CleanOutput(resp.Text, p.Text, p.Custom()))
 	}
-	res.Text = expandSnippets(text, compose.JoinParts(parts, answers), list)
+	res.Text = formatTranscribe(expandSnippets(text, compose.JoinParts(parts, answers), list), req.Feature)
 	if strings.TrimSpace(res.Text) == "" {
 		return ProcessResult{}, ErrNoText
 	}
 	return res, nil
+}
+
+// formatTranscribe applies deterministic Transcribe formatting rules
+// (auto-spacing and trailing period omission) after cleanup and snippet expansion.
+func formatTranscribe(text string, f Feature) string {
+	return textfmt.Format(text, textfmt.Options{
+		OmitTrailingPeriod: f.OmitTrailingPeriod,
+		ChineseSpacing:     textfmt.ParseChineseSpacing(f.ChineseSpacing),
+	})
 }
 
 // expandSnippets replaces the triggers said in text with their snippets

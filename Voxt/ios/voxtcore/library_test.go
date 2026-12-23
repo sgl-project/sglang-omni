@@ -254,8 +254,8 @@ func TestLibraryPreservesSpeechContextAndAllRemoteProvidersWhenMacUsesLocalASR(t
 			if l.LanguageModel == nil || l.LanguageModel.Preset != "deepseek" {
 				t.Fatalf("LanguageModel = %+v, want deepseek", l.LanguageModel)
 			}
-			if l.Speech == nil || l.Speech.Preset != "soniox" {
-				t.Fatalf("Speech = %+v, want fallback to first remote ASR soniox", l.Speech)
+			if l.Speech != nil || !slices.Contains(l.Skipped, SkippedLocalASR) {
+				t.Fatalf("Speech = %+v Skipped = %v, want nil + SkippedLocalASR (preserve iOS active engine while importing all saved remote ASRs)", l.Speech, l.Skipped)
 			}
 			for acct, want := range map[string]string{
 				"llm.openai":      "sk-llm-openai",
@@ -290,5 +290,44 @@ func TestLibraryPreservesSpeechContextAndAllRemoteProvidersWhenMacUsesLocalASR(t
 				t.Fatalf("round-trip keys = %v", rt.Keys)
 			}
 		})
+	}
+}
+
+func TestLibraryRoundTripsTranscribeFormatting(t *testing.T) {
+	modes := []string{"off", "latin", "latin_and_digits"}
+	for _, mode := range modes {
+		for _, omit := range []bool{false, true} {
+			file := filepath.Join(t.TempDir(), "fmt.voxtlibrary")
+			in := Library{
+				MainLanguage: "zh",
+				Transcribe: Feature{
+					Cleanup:            true,
+					Structure:          true,
+					OmitTrailingPeriod: omit,
+					ChineseSpacing:     mode,
+				},
+			}
+			if wr := call[struct{}](t, &Calls{}, "", MethodLibraryWrite, LibraryWrite{Path: file, Library: in}); wr.Error != nil {
+				t.Fatal(wr.Error)
+			}
+			rr := call[Library](t, &Calls{}, "", MethodLibraryRead, LibraryPath{Path: file})
+			if rr.Error != nil {
+				t.Fatal(rr.Error)
+			}
+			got := rr.Result.Transcribe
+			if got.OmitTrailingPeriod != omit || got.ChineseSpacing != mode {
+				t.Fatalf("mode=%q omit=%v round-trip got %+v", mode, omit, got)
+			}
+			// Verify Mac PortableOf/ApplyKeys also preserves both fields.
+			lib, err := datadir.ReadPortable(context.Background(), file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var dst settings.Settings
+			lib.Settings.Apply(&dst)
+			if dst.Features.Transcribe.OmitTrailingPeriod != omit || dst.Features.Transcribe.ChineseSpacing != mode {
+				t.Fatalf("Mac Apply mode=%q omit=%v got omit=%v spacing=%q", mode, omit, dst.Features.Transcribe.OmitTrailingPeriod, dst.Features.Transcribe.ChineseSpacing)
+			}
+		}
 	}
 }

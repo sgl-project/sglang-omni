@@ -130,7 +130,15 @@ func fillPortable(ctx context.Context, s *sqlitestore.Store, lib PortableLibrary
 	now := time.Now()
 	for i, t := range lib.Terms {
 		if t.ID == "" { // the iPhone's terms have none
-			t.ID, t.CreatedAt, t.UpdatedAt = core.NewID(now), now.Add(time.Duration(i)), now
+			t.ID = core.NewID(now.Add(time.Duration(i)))
+		}
+		if t.CreatedAt.IsZero() {
+			t.CreatedAt = now.Add(time.Duration(i))
+		}
+		if t.UpdatedAt.IsZero() {
+			// Preserve input priority order (index 0 = highest priority / most recent)
+			// so Mac's dict.Hints (UpdatedAt DESC) and iOS agree on top-N keyterms.
+			t.UpdatedAt = now.Add(-time.Duration(i) * time.Millisecond)
 		}
 		if err := s.Dictionary().Put(ctx, t); err != nil {
 			return fmt.Errorf("term %q: %w", t.Term, err)

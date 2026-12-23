@@ -152,4 +152,110 @@ public enum AudioCompressor {
         }
         return m4a
     }
+
+    /// Bit-exact **Apple Lossless (ALAC)** `.m4a` encoder for on-demand debug exports.
+    ///
+    /// Preserves 100% of raw 16 kHz mono PCM16 samples with zero acoustic loss (ideal for
+    /// diagnosing clipping, mic floor, and GTCRN denoising) while shrinking WAV size ~1.8x–2.5x.
+    /// Returns `nil` if input is empty, shorter than `minDurationSeconds`, or larger than raw PCM16.
+    public static func compressPCM16ToALAC(
+        pcm16: Data,
+        sampleRate: Double = defaultSampleRate,
+        minDurationSeconds: Double = 0.5
+    ) -> Data? {
+        guard sampleRate > 0 else { return nil }
+        let usableBytes = pcm16.count & ~1
+        let minBytes = max(2, Int((minDurationSeconds * sampleRate).rounded()) * 2)
+        guard usableBytes >= minBytes else { return nil }
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voxt-alac-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        var outputASBD = AudioStreamBasicDescription(
+            mSampleRate: sampleRate,
+            mFormatID: kAudioFormatAppleLossless,
+            mFormatFlags: UInt32(kAppleLosslessFormatFlag_16BitSourceData),
+            mBytesPerPacket: 0,
+            mFramesPerPacket: 4096,
+            mBytesPerFrame: 0,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 0,
+            mReserved: 0
+        )
+
+        var clientASBD = AudioStreamBasicDescription(
+            mSampleRate: sampleRate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: 2,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 2,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 16,
+            mReserved: 0
+        )
+
+        var extFileRef: ExtAudioFileRef?
+        guard ExtAudioFileCreateWithURL(
+            tempURL as CFURL,
+            kAudioFileM4AType,
+            &outputASBD,
+            nil,
+            AudioFileFlags.eraseFile.rawValue,
+            &extFileRef
+        ) == noErr, let extFile = extFileRef else {
+            return nil
+        }
+
+        var disposed = false
+        defer {
+            if !disposed {
+                ExtAudioFileDispose(extFile)
+            }
+        }
+
+        guard ExtAudioFileSetProperty(
+            extFile,
+            kExtAudioFileProperty_ClientDataFormat,
+            UInt32(MemoryLayout<AudioStreamBasicDescription>.size),
+            &clientASBD
+        ) == noErr else {
+            return nil
+        }
+
+        let writeOK: Bool = pcm16.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return false }
+            var offset = 0
+            while offset < usableBytes {
+                let bytesThisChunk = min(chunkBytes, usableBytes - offset)
+                let frameCount = UInt32(bytesThisChunk / 2)
+                var bufferList = AudioBufferList(
+                    mNumberBuffers: 1,
+                    mBuffers: AudioBuffer(
+                        mNumberChannels: 1,
+                        mDataByteSize: UInt32(bytesThisChunk),
+                        mData: UnsafeMutableRawPointer(mutating: baseAddress.advanced(by: offset))
+                    )
+                )
+                if ExtAudioFileWrite(extFile, frameCount, &bufferList) != noErr {
+                    return false
+                }
+                offset += bytesThisChunk
+            }
+            return true
+        }
+        guard writeOK else { return nil }
+
+        disposed = true
+        guard ExtAudioFileDispose(extFile) == noErr else { return nil }
+
+        guard let m4a = try? Data(contentsOf: tempURL),
+              m4a.count >= 12,
+              m4a.count < usableBytes,
+              m4a[4] == 0x66, m4a[5] == 0x74, m4a[6] == 0x79, m4a[7] == 0x70 else {
+            return nil
+        }
+        return m4a
+    }
 }

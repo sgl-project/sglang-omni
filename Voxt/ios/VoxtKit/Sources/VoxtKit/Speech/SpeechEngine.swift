@@ -185,12 +185,36 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
     }
 
     static func joinTranscriptParts(_ parts: [String], language: String?) -> String {
-        guard parts.count > 1 else { return parts.first ?? "" }
+        let nonEmpty = parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard nonEmpty.count > 1 else { return nonEmpty.first ?? "" }
         let isCJK = language?.hasPrefix("zh") == true || language == "ja" || language == "yue"
         if isCJK {
-            return parts.joined()
+            return nonEmpty.joined()
         }
-        return parts.joined(separator: " ")
+        var out = nonEmpty[0]
+        for part in nonEmpty.dropFirst() {
+            if let last = out.unicodeScalars.last, let first = part.unicodeScalars.first,
+               Self.isCJKOrPunctuation(last) || Self.isCJKOrPunctuation(first) {
+                out += part
+            } else {
+                out += " " + part
+            }
+        }
+        return out
+    }
+
+    private static func isCJKOrPunctuation(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x3000...0x303F, // CJK Symbols & Punctuation
+             0x3040...0x30FF, // Hiragana & Katakana
+             0x3400...0x4DBF, // CJK Extension A
+             0x4E00...0x9FFF, // CJK Unified Ideographs
+             0xF900...0xFAFF, // CJK Compatibility Ideographs
+             0xFF00...0xFFEF: // Halfwidth and Fullwidth Forms (e.g. ，。？！)
+            return true
+        default:
+            return false
+        }
     }
 
     private func transcribeChunk(

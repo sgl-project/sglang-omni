@@ -1,5 +1,77 @@
 import Foundation
 
+/// Per-session processing timing & model telemetry persisted alongside a `HistoryEntry`.
+public struct HistoryPerformanceMetrics: Codable, Equatable, Sendable {
+    public var totalMs: Int
+    public var dspMs: Int?
+    public var asrMs: Int?
+    public var llmMs: Int?
+    public var speechEngine: String?
+    public var llmProvider: String?
+    public var path: String?
+    public var headStart: String?
+    public var tokPerSec: Double?
+    public var rtf: Double?
+    public var ttftMs: Int?
+    public var chunks: Int?
+
+    public init(
+        totalMs: Int,
+        dspMs: Int? = nil,
+        asrMs: Int? = nil,
+        llmMs: Int? = nil,
+        speechEngine: String? = nil,
+        llmProvider: String? = nil,
+        path: String? = nil,
+        headStart: String? = nil,
+        tokPerSec: Double? = nil,
+        rtf: Double? = nil,
+        ttftMs: Int? = nil,
+        chunks: Int? = nil
+    ) {
+        self.totalMs = max(0, totalMs)
+        self.dspMs = dspMs.map { max(0, $0) }
+        self.asrMs = asrMs.map { max(0, $0) }
+        self.llmMs = llmMs.map { max(0, $0) }
+        self.speechEngine = speechEngine
+        self.llmProvider = llmProvider
+        self.path = path
+        self.headStart = headStart
+        self.tokPerSec = tokPerSec
+        self.rtf = rtf
+        self.ttftMs = ttftMs.map { max(0, $0) }
+        self.chunks = chunks.map { max(0, $0) }
+    }
+}
+
+/// Pure formatting helpers for compact History performance pills and breakdown tiles.
+public enum HistoryPerformanceFormatter {
+    public static func formatDuration(ms: Int) -> String {
+        let clamped = max(0, ms)
+        if clamped < 1_000 {
+            return "\(clamped)ms"
+        }
+        let seconds = Double(clamped) / 1000.0
+        if seconds < 100.0 {
+            return String(format: "%.1fs", seconds)
+        }
+        return String(format: "%.0fs", seconds)
+    }
+
+    public static func inlinePill(for metrics: HistoryPerformanceMetrics, chinese: Bool) -> String {
+        var parts: [String] = [
+            "\(chinese ? "总" : "Total") \(formatDuration(ms: metrics.totalMs))"
+        ]
+        if let asrMs = metrics.asrMs {
+            parts.append("ASR \(formatDuration(ms: asrMs))")
+        }
+        if let llmMs = metrics.llmMs {
+            parts.append("LLM \(formatDuration(ms: llmMs))")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
 /// A finished session, as the History tab lists it.
 public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
@@ -21,10 +93,12 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     public var noiseFloorDB: Double?
     /// Measured 90th-percentile speech level in dBFS (real acoustic telemetry).
     public var speechLevelDB: Double?
+    /// Per-stage latency & engine telemetry (DSP / ASR / LLM / Total).
+    public var metrics: HistoryPerformanceMetrics?
 
     public init(id: UUID = UUID(), date: Date = Date(), feature: Feature, speech: String, source: String = "",
                 result: String, title: String = "", warning: String = "", seconds: Double = 0, audioID: UUID? = nil,
-                noiseFloorDB: Double? = nil, speechLevelDB: Double? = nil) {
+                noiseFloorDB: Double? = nil, speechLevelDB: Double? = nil, metrics: HistoryPerformanceMetrics? = nil) {
         self.id = id
         self.date = date
         self.feature = feature
@@ -37,6 +111,7 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         self.audioID = audioID
         self.noiseFloorDB = noiseFloorDB
         self.speechLevelDB = speechLevelDB
+        self.metrics = metrics
     }
 
     public init(from decoder: Decoder) throws {
@@ -53,6 +128,7 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         audioID = try values.decodeIfPresent(UUID.self, forKey: .audioID)
         noiseFloorDB = try values.decodeIfPresent(Double.self, forKey: .noiseFloorDB)
         speechLevelDB = try values.decodeIfPresent(Double.self, forKey: .speechLevelDB)
+        metrics = try values.decodeIfPresent(HistoryPerformanceMetrics.self, forKey: .metrics)
     }
 }
 
@@ -175,7 +251,7 @@ public final class HistoryStore: @unchecked Sendable {
                 }
 
                 let stmt = try db.prepare("""
-                    SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db
+                    SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json
                     FROM history
                     \(whereSQL)
                     ORDER BY seq DESC
@@ -311,8 +387,8 @@ public final class HistoryStore: @unchecked Sendable {
             try db.withTransaction {
                 let insertStmt = try db.prepare("""
                     INSERT OR REPLACE INTO history
-                    (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """)
                 var deltaSessions: Int64 = 0
                 var deltaUnits: Int64 = 0
@@ -389,7 +465,7 @@ public final class HistoryStore: @unchecked Sendable {
                         UPDATE history
                         SET date = ?, feature = ?, speech = ?, source = ?, result = ?, title = ?,
                             warning = ?, seconds = ?, audio_id = ?, noise_floor_db = ?, speech_level_db = ?,
-                            unit_count = ?, is_noisy = ?, is_whisper = ?
+                            unit_count = ?, is_noisy = ?, is_whisper = ?, metrics_json = ?
                         WHERE id = ?;
                         """)
                     stmt.bind(1, double: entry.date.timeIntervalSinceReferenceDate)
@@ -406,7 +482,8 @@ public final class HistoryStore: @unchecked Sendable {
                     stmt.bind(12, int64: newM.units)
                     stmt.bind(13, int64: newM.isNoisy)
                     stmt.bind(14, int64: newM.isWhisper)
-                    stmt.bind(15, text: entry.id.uuidString)
+                    stmt.bind(15, text: Self.encodeMetrics(entry.metrics))
+                    stmt.bind(16, text: entry.id.uuidString)
                     try stmt.stepDone()
 
                     try applyStatsDeltaLocked(
@@ -421,8 +498,8 @@ public final class HistoryStore: @unchecked Sendable {
                 } else {
                     let insertStmt = try db.prepare("""
                         INSERT INTO history
-                        (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """)
                     let seq = nextSeq
                     nextSeq += 1
@@ -565,7 +642,8 @@ public final class HistoryStore: @unchecked Sendable {
                 speech_level_db REAL,
                 unit_count INTEGER NOT NULL DEFAULT 0,
                 is_noisy INTEGER NOT NULL DEFAULT 0,
-                is_whisper INTEGER NOT NULL DEFAULT 0
+                is_whisper INTEGER NOT NULL DEFAULT 0,
+                metrics_json TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_history_seq ON history(seq DESC);
             CREATE INDEX IF NOT EXISTS idx_history_feature_seq ON history(feature, seq DESC);
@@ -598,6 +676,9 @@ public final class HistoryStore: @unchecked Sendable {
         if !columns.contains("is_whisper") {
             try database.exec("ALTER TABLE history ADD COLUMN is_whisper INTEGER NOT NULL DEFAULT 0;")
             migratedSchema = true
+        }
+        if !columns.contains("metrics_json") {
+            try database.exec("ALTER TABLE history ADD COLUMN metrics_json TEXT;")
         }
 
         let statsCheck = try database.prepare("SELECT 1 FROM history_stats WHERE id = 1;")
@@ -636,6 +717,17 @@ public final class HistoryStore: @unchecked Sendable {
         stmt.bind(14, int64: metrics.units)
         stmt.bind(15, int64: metrics.isNoisy)
         stmt.bind(16, int64: metrics.isWhisper)
+        stmt.bind(17, text: Self.encodeMetrics(entry.metrics))
+    }
+
+    private static func encodeMetrics(_ metrics: HistoryPerformanceMetrics?) -> String? {
+        guard let metrics, let data = try? JSONEncoder().encode(metrics) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func decodeMetrics(_ json: String?) -> HistoryPerformanceMetrics? {
+        guard let json, !json.isEmpty, let data = json.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(HistoryPerformanceMetrics.self, from: data)
     }
 
     private func fetchRowMetricsLocked(id: UUID, db: SQLiteDatabase) throws -> RowMetrics? {
@@ -740,7 +832,7 @@ public final class HistoryStore: @unchecked Sendable {
 
     private func fetchAllLocked(db: SQLiteDatabase) throws -> [HistoryEntry] {
         let stmt = try db.prepare("""
-            SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db
+            SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json
             FROM history
             ORDER BY seq DESC
             LIMIT ?;
@@ -764,6 +856,7 @@ public final class HistoryStore: @unchecked Sendable {
             let audioID = stmt.columnText(9).flatMap(UUID.init(uuidString:))
             let noiseFloorDB = stmt.columnDouble(10)
             let speechLevelDB = stmt.columnDouble(11)
+            let metrics = Self.decodeMetrics(stmt.columnText(12))
             out.append(HistoryEntry(
                 id: id,
                 date: date,
@@ -776,7 +869,8 @@ public final class HistoryStore: @unchecked Sendable {
                 seconds: seconds,
                 audioID: audioID,
                 noiseFloorDB: noiseFloorDB,
-                speechLevelDB: speechLevelDB
+                speechLevelDB: speechLevelDB,
+                metrics: metrics
             ))
         }
         return out

@@ -46,8 +46,8 @@ if git -C "$REPO_DIR" diff HEAD -- . ':(exclude)Voxt/ios/scripts/ios-gate.sh' | 
 fi
 echo "PASS: privacy audit clean"
 
-echo "=== [2/6] Go unit & regression tests (asr, providers, dsp, voxtcore) ==="
-(cd "$VOXT_DIR" && go test -count=1 ./internal/asr/... ./internal/providers/... ./internal/dsp/... ./ios/voxtcore/...)
+echo "=== [2/6] Go unit & regression tests (asr, providers, dsp, textfmt, voxtcore) ==="
+(cd "$VOXT_DIR" && go test -count=1 ./internal/asr/... ./internal/providers/... ./internal/dsp/... ./internal/textfmt/... ./ios/voxtcore/...)
 
 echo "=== [3/6] DSP Apple Speech E2E eval gate (FP=0/22, code-switch 9/9, 5-min endurance) ==="
 if [[ "$(uname -s)" == "Darwin" ]]; then
@@ -97,6 +97,9 @@ fi
 
 echo "=== [5/6] Swift VoxtKit full test suite (--no-parallel) ==="
 (cd "$IOS_DIR" && ./scripts/test-kit.sh --no-parallel)
+
+echo "=== [5b/6] Private real-device audio-health & Go DSP regression eval (local only) ==="
+python3 "$IOS_DIR/scripts/eval-private-corpus.py" --dsp
 
 echo "=== [6/6] iOS Simulator E2E dictation gate ==="
 BOOTED_SIM="$(xcrun simctl list devices booted 2>/dev/null | awk -F '[()]' '/Booted/{print $2; exit}' || true)"

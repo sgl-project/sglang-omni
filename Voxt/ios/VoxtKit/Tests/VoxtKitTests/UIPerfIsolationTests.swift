@@ -86,6 +86,11 @@ import VoxtBridge
     @Test func siriWaveRunsAt60FPSAndRouteALevelPublishCadenceIsSmooth() {
         #expect(VoxtSiriWave.frameInterval > 0)
         #expect(VoxtSiriWave.frameInterval <= (1.0 / 60.0 + 0.0001))
+        // Option 1 Unidirectional Flowing Liquid Ribbon: 3+ wide graceful crests all traveling left -> right (no standing wave).
+        #expect(VoxtSiriWave.filamentFrequencies.count >= 3)
+        #expect(VoxtSiriWave.filamentFrequencies.allSatisfy { $0 >= 1.2 && $0 <= 3.0 })
+        #expect(VoxtSiriWave.filamentSpeeds.count == VoxtSiriWave.filamentFrequencies.count)
+        #expect(VoxtSiriWave.filamentSpeeds.allSatisfy { $0 > 0 })
         #expect(DictationHost.levelPublishInterval > 0)
         #expect(DictationHost.levelPublishInterval <= 0.065)
     }
@@ -309,6 +314,38 @@ import VoxtBridge
         #expect(cancelledResult == nil || FileManager.default.fileExists(atPath: cancelledResult!.path))
         if let cancelledResult {
             try? FileManager.default.removeItem(at: cancelledResult)
+        }
+    }
+
+    // MARK: - Keyboard Extension Waveform Rendering Eval (No Canvas, Visible Flowing Shapes)
+
+    @Test func siriWaveUsesNativeShapeNotCanvasAndFlowsUnidirectionally() throws {
+        // 1. Structural eval: VoxtSiriWave must NEVER use SwiftUI Canvas (which renders blank inside iOS Keyboard Extensions).
+        let testFile = URL(fileURLWithPath: #filePath)
+        let stageURL = testFile
+            .deletingLastPathComponent() // VoxtKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // VoxtKit
+            .appendingPathComponent("Sources/VoxtDesign/Components/VoxtVoiceStage.swift")
+        let stageSrc = try String(contentsOf: stageURL, encoding: .utf8)
+        let siriStart = try #require(stageSrc.range(of: "public struct VoxtSiriWave: View"))
+        let cancelStart = try #require(stageSrc.range(of: "public struct VoxtCancelGuard:"))
+        let siriBody = String(stageSrc[siriStart.lowerBound..<cancelStart.lowerBound])
+        #expect(!siriBody.contains("Canvas("), "VoxtSiriWave must not use Canvas (renders blank in iOS Keyboard Extensions)")
+        #expect(!siriBody.contains("Canvas {"), "VoxtSiriWave must not use Canvas (renders blank in iOS Keyboard Extensions)")
+
+        // 2. Geometry & motion eval: all 3 ribbon layers produce non-empty, bounded paths that flow smoothly across time.
+        let rect = CGRect(x: 0, y: 0, width: 160, height: 32)
+        for layerIdx in 0..<VoxtSiriWave.filamentFrequencies.count {
+            let p0 = VoxtSiriWave.ribbonPaths(in: rect, layerIndex: layerIdx, elapsed: 0.0, active: 0.7)
+            let p1 = VoxtSiriWave.ribbonPaths(in: rect, layerIndex: layerIdx, elapsed: 0.25, active: 0.7)
+            #expect(!p0.stroke.isEmpty)
+            #expect(!p0.fill.isEmpty)
+            #expect(p0.stroke.boundingRect.width > rect.width * 0.8)
+            #expect(p0.fill.boundingRect.height > 2.0)
+            #expect(p0.fill.boundingRect.minY >= -2.0 && p0.fill.boundingRect.maxY <= rect.height + 2.0)
+            // Must visibly advance between frames (not frozen).
+            #expect(p0.stroke.description != p1.stroke.description)
         }
     }
 }

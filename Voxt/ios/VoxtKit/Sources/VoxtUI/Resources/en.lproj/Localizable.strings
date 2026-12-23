@@ -70,8 +70,6 @@
 "App language" = "App language";
 "Main language" = "Main language";
 "Other languages I speak" = "Other languages I speak";
-"With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys sync through iCloud Keychain, end-to-end encrypted by Apple." = "With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys sync through iCloud Keychain, end-to-end encrypted by Apple.";
-"With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay only on this iPhone." = "With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay only on this iPhone.";
 "Service" = "Service";
 "API address, https://…/v1" = "API address, https://…/v1";
 "Model" = "Model";
@@ -144,8 +142,6 @@
 "Voxt keyboard is ready" = "Voxt keyboard is ready";
 "2. Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "2. Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here.";
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again.";
-"Tap below to record a voice note." = "Tap below to record a voice note.";
-"Tap to speak" = "Tap to speak";
 "Speak to translate" = "Speak to translate";
 "Speak instruction" = "Speak instruction";
 "Set up again" = "Set up again";
@@ -185,17 +181,11 @@
 "Also use this OpenAI key for speech recognition" = "Also use this OpenAI key for speech recognition";
 "No AI model connected yet. Tap here to connect one for full AI polish." = "No AI model connected yet. Tap here to connect one for full AI polish.";
 "iCloud sync" = "iCloud sync";
-"Keys in iCloud Keychain, settings in iCloud" = "Keys in iCloud Keychain, settings in iCloud";
 "Stored only on this iPhone" = "Stored only on this iPhone";
 "Sync & backup" = "Sync & backup";
-"API keys sync end-to-end encrypted through iCloud Keychain, and settings sync via iCloud across your iPhone and iPad. Use .voxtlibrary files to transfer settings both ways with Voxt on Mac (Settings → Storage) or keep a local backup." = "API keys sync end-to-end encrypted through iCloud Keychain, and settings sync via iCloud across your iPhone and iPad. Use .voxtlibrary files to transfer settings both ways with Voxt on Mac (Settings → Storage) or keep a local backup.";
-"API keys and settings stay strictly on this iPhone. Use .voxtlibrary files to transfer settings both ways with Voxt on Mac (Settings → Storage) or keep a local backup." = "API keys and settings stay strictly on this iPhone. Use .voxtlibrary files to transfer settings both ways with Voxt on Mac (Settings → Storage) or keep a local backup.";
 "Import settings…" = "Import settings…";
-"From Mac or another iPhone (.voxtlibrary)" = "From Mac or another iPhone (.voxtlibrary)";
 "Export & share settings…" = "Export & share settings…";
-"Set up Mac or back up as .voxtlibrary" = "Set up Mac or back up as .voxtlibrary";
 "Include API keys in export" = "Include API keys in export";
-"Off by default; resets after sharing" = "Off by default; resets after sharing";
 "The exported file will hold your API keys in plain text. Send it only to your own devices via AirDrop, and delete it once imported." = "The exported file will hold your API keys in plain text. Send it only to your own devices via AirDrop, and delete it once imported.";
 "Could not export the settings: %@" = "Could not export the settings: %@";
 "Could not import the settings: %@" = "Could not import the settings: %@";
@@ -278,11 +268,9 @@
 "Dismiss" = "Dismiss";
 "Live preview" = "Live preview";
 "Developer options" = "Developer options";
-"Latency tuning and prompt overrides" = "Latency tuning and prompt overrides";
 "Live streaming recognition" = "Live streaming recognition";
 "Speculative pre-cleanup" = "Speculative pre-cleanup";
 "Latency & pipeline" = "Latency & pipeline";
-"Prompt rules" = "Prompt rules";
 "Default" = "Default";
 "Custom" = "Custom";
 "Reset developer options to defaults" = "Reset developer options to defaults";
@@ -311,9 +299,7 @@
 "Copied diagnostic logs will contain your custom prompt rules. Only turn this on when debugging formatting behavior." = "Copied diagnostic logs will contain your custom prompt rules. Only turn this on when debugging formatting behavior.";
 "Allows attaching recent recordings when troubleshooting speech recognition issues. Turn off when finished." = "Allows attaching recent recordings when troubleshooting speech recognition issues. Turn off when finished.";
 "Could not start the Voxt keyboard session. Check Microphone access in Settings." = "Could not start the Voxt keyboard session. Check Microphone access in Settings.";
-"In-keyboard mic (experimental)" = "In-keyboard mic (experimental)";
 "Experimental" = "Experimental";
-"Captures audio directly in the keyboard via an isolated WebKit bridge so the mic indicator only lights while speaking. Works standalone with OpenAI-compatible remote speech services and falls back to the Voxt app automatically if unavailable." = "Captures audio directly in the keyboard via an isolated WebKit bridge so the mic indicator only lights while speaking. Works standalone with OpenAI-compatible remote speech services and falls back to the Voxt app automatically if unavailable.";
 "Edit" = "Edit";
 "Edit transcript" = "Edit transcript";
 "Add to Dictionary" = "Add to Dictionary";
@@ -388,13 +374,11 @@
 
 /* Developer System Prompts & Predicted Outputs */
 "Predicted outputs (OpenAI)" = "Predicted outputs (OpenAI)";
-"Streams audio while you speak, pre-runs cleanup on pauses, and uses OpenAI Predicted Outputs on supported models to accelerate cleanup." = "Streams audio while you speak, pre-runs cleanup on pauses, and uses OpenAI Predicted Outputs on supported models to accelerate cleanup.";
 "Built-in system prompts" = "Built-in system prompts";
 "Transcribe system prompt" = "Transcribe system prompt";
 "Translate system prompt" = "Translate system prompt";
 "Built-in" = "Built-in";
 "Overridden" = "Overridden";
-"Inspect the exact shared system prompts built into Voxt or override them completely. Leave empty to use the built-in template." = "Inspect the exact shared system prompts built into Voxt or override them completely. Leave empty to use the built-in template.";
 "Custom system prompt override" = "Custom system prompt override";
 "Copy built-in template into editor" = "Copy built-in template into editor";
 "Restore built-in template" = "Restore built-in template";
@@ -416,7 +400,6 @@
 /* Full Data & Milestones Reset */
 "Reset all data…" = "Reset all data…";
 "Clear history, recordings, and lifetime voice milestones" = "Clear history, recordings, and lifetime voice milestones";
-"Clearing history keeps your lifetime voice milestones. Only this reset zeroes your milestones too. Model settings and API keys are kept." = "Clearing history keeps your lifetime voice milestones. Only this reset zeroes your milestones too. Model settings and API keys are kept.";
 "Reset all voice data and milestones?" = "Reset all voice data and milestones?";
 "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept.";
 "Permanently reset everything?" = "Permanently reset everything?";
@@ -434,7 +417,7 @@
 "Noise reduction ready — switch back to speak" = "Noise reduction ready — switch back to speak";
 "Background mic ready — switch back to speak" = "Background mic ready — switch back to speak";
 
-/* In-App Update Detection */
+/* In-App Update Detection (WANG-322) */
 "Update · Build %d" = "Update · Build %d";
 "TestFlight" = "TestFlight";
 "App Store" = "App Store";
@@ -517,3 +500,36 @@
 "Decode speed" = "Decode speed";
 "App footprint / Thermal" = "App footprint / Thermal";
 "Acknowledgements" = "Acknowledgements";
+"Show timings" = "Show timings";
+"Show timings in History" = "Show timings in History";
+"Performance" = "Performance";
+"Total" = "Total";
+"Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording.";
+
+/* Settings & Developer cleanup */
+"Keys encrypted via iCloud Keychain; settings sync across iPhone & iPad" = "Keys encrypted via iCloud Keychain; settings sync across iPhone & iPad";
+"Supports .voxtlibrary files from Mac (Settings → Storage) or another iPhone" = "Supports .voxtlibrary files from Mac (Settings → Storage) or another iPhone";
+"Includes plain-text keys when on; resets automatically after sharing" = "Includes plain-text keys when on; resets automatically after sharing";
+"On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain." = "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain.";
+"Keeps model settings and API keys; clearing History keeps milestones" = "Keeps model settings and API keys; clearing History keeps milestones";
+"Applies to streaming remote services and on-device ANE; falls back to full-clip recognition otherwise" = "Applies to streaming remote services and on-device ANE; falls back to full-clip recognition otherwise";
+"Cuts post-stop wait, but frequent pauses can increase language model API calls" = "Cuts post-stop wait, but frequent pauses can increase language model API calls";
+"Sends the ASR draft as a reference so OpenAI reuses unchanged words; supported non-reasoning models only" = "Sends the ASR draft as a reference so OpenAI reuses unchanged words; supported non-reasoning models only";
+"History & timings" = "History & timings";
+"Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default.";
+"Additional prompt rules" = "Additional prompt rules";
+"Appended after the built-in template without overriding core instructions." = "Appended after the built-in template without overriding core instructions.";
+"Formatting" = "Formatting";
+"Omit trailing period" = "Omit trailing period";
+"Auto-space English & numbers" = "Auto-space English & numbers";
+"English only" = "English only";
+"English & numbers" = "English & numbers";
+"Applied after cleanup; also applies when Clean up speech is off." = "Applied after cleanup; also applies when Clean up speech is off.";
+"More" = "More";
+"Paste & rewrite" = "Paste & rewrite";
+"Pause" = "Pause";
+"Paused" = "Paused";
+"Paused by interruption" = "Paused by interruption";
+"Ready whenever you are" = "Ready whenever you are";
+"Resume" = "Resume";
+"Short notes or meetings, cleaned up automatically" = "Short notes or meetings, cleaned up automatically";

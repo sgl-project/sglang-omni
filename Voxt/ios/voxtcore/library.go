@@ -9,14 +9,18 @@ package voxtcore
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"slices"
+	"strings"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 const (
@@ -141,7 +145,7 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 		// at all, and then it always cleans up. The Mac's Enhance runs it
 		// for any of clean-up, structure or a prompt; with all three off
 		// it has nothing to do, so the iPhone's stays off.
-		Transcribe:     Feature{Cleanup: p.Transcribe.Enhance && (p.Transcribe.Cleanup || p.Transcribe.Structure || p.Transcribe.Prompt != ""), Structure: p.Transcribe.Structure, Prompt: p.Transcribe.Prompt},
+		Transcribe:     Feature{Cleanup: p.Transcribe.Enhance && (p.Transcribe.Cleanup || p.Transcribe.Structure || p.Transcribe.Prompt != ""), Structure: p.Transcribe.Structure, Prompt: p.Transcribe.Prompt, OmitTrailingPeriod: p.Transcribe.OmitTrailingPeriod, ChineseSpacing: p.Transcribe.ChineseSpacing},
 		Translate:      Feature{Cleanup: p.Translate.Cleanup, Prompt: p.Translate.Prompt},
 		TargetLanguage: p.Translate.Target,
 		Rewrite:        Feature{Cleanup: p.Rewrite.Cleanup, Prompt: p.Rewrite.Prompt},
@@ -153,7 +157,7 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 	}
 	usable := slices.DeleteFunc(slices.Clone(p.LLM), func(pr settings.Provider) bool {
 		preset, ok := llm.LookupPreset(pr.ID)
-		return !ok || preset.SignIn // as Presets: the iPhone cannot use it
+		return !ok || preset.SignIn || isLoopbackEndpoint(pr.Endpoint) // as Presets: the iPhone cannot use it
 	})
 	for _, m := range usable {
 		out.LanguageModels = append(out.LanguageModels, Provider{Preset: m.ID, BaseURL: m.Endpoint, Model: m.Model})
@@ -169,22 +173,55 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 	}
 	usableASR := slices.DeleteFunc(slices.Clone(p.ASR), func(pr settings.Provider) bool {
 		_, ok := providers.LookupSpeech(pr.ID)
-		return !ok
+		return !ok || isLoopbackEndpoint(pr.Endpoint)
 	})
 	for _, a := range usableASR {
-		out.SpeechProviders = append(out.SpeechProviders, SpeechProvider{Preset: a.ID, Endpoint: a.Endpoint, Model: a.Model, AppID: a.AppID})
+		out.SpeechProviders = append(out.SpeechProviders, SpeechProvider{
+			Preset:            a.ID,
+			Endpoint:          a.Endpoint,
+			Model:             a.Model,
+			AppID:             a.AppID,
+			RecognitionPrompt: a.RecognitionPrompt,
+		})
 		moveKey(&out.Keys, lib.Keys, speechAccount(a.ID), "asr."+a.ID)
 	}
-	if a, ok := chosen(usableASR, p.Transcribe.ASR); ok {
-		out.Speech = &SpeechProvider{Preset: a.ID, Endpoint: a.Endpoint, Model: a.Model, AppID: a.AppID}
-	}
-	if !has(usableASR, p.Transcribe.ASR) {
+	// Portable vs Device-Local boundary (Voxt/docs/asr-protocol-proposal.md):
+	// activate remote speech ONLY when the exporting device's active ASR is a
+	// portable (non-loopback) remote provider. When the Mac uses a local MLX
+	// engine (e.g. "asr.moss", "asr.accurate", "") or a loopback endpoint,
+	// import all saved remote SpeechProviders + keys while keeping out.Speech
+	// nil so iOS keeps its own active speech engine.
+	if a, ok := find(usableASR, p.Transcribe.ASR); ok {
+		out.Speech = &SpeechProvider{
+			Preset:            a.ID,
+			Endpoint:          a.Endpoint,
+			Model:             a.Model,
+			AppID:             a.AppID,
+			RecognitionPrompt: a.RecognitionPrompt,
+		}
+	} else {
 		out.Skipped = append(out.Skipped, SkippedLocalASR)
 	}
+	// Preserve recency-first priority (UpdatedAt DESC, matching Mac dict.Hints)
+	// so bounded keyterms providers (e.g. 20-term hosted MOSS) select the exact
+	// same top terms across Mac and iOS.
+	enabledTerms := make([]store.Term, 0, len(lib.Terms))
 	for _, t := range lib.Terms {
 		if t.Enabled {
-			out.Dictionary.Terms = append(out.Dictionary.Terms, Term{Term: t.Term, Aliases: t.Aliases})
+			enabledTerms = append(enabledTerms, t)
 		}
+	}
+	slices.SortStableFunc(enabledTerms, func(a, b store.Term) int {
+		if b.UpdatedAt.After(a.UpdatedAt) {
+			return 1
+		}
+		if a.UpdatedAt.After(b.UpdatedAt) {
+			return -1
+		}
+		return 0
+	})
+	for _, t := range enabledTerms {
+		out.Dictionary.Terms = append(out.Dictionary.Terms, Term{Term: t.Term, Aliases: t.Aliases})
 	}
 	// One per trigger as dictation hears it: a later one in the file
 	// updates the earlier (snippet.Merge, as the Mac imports).
@@ -198,7 +235,7 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 func portableOf(l Library) datadir.PortableLibrary {
 	p := settings.Portable{
 		MainLanguage: l.MainLanguage, OtherLanguages: l.OtherLanguages,
-		Transcribe: settings.PortableFeature{Enhance: l.Transcribe.Cleanup, Cleanup: true, Structure: l.Transcribe.Structure, Prompt: l.Transcribe.Prompt},
+		Transcribe: settings.PortableFeature{Enhance: l.Transcribe.Cleanup, Cleanup: true, Structure: l.Transcribe.Structure, Prompt: l.Transcribe.Prompt, OmitTrailingPeriod: l.Transcribe.OmitTrailingPeriod, ChineseSpacing: l.Transcribe.ChineseSpacing},
 		Translate:  settings.PortableFeature{Cleanup: l.Translate.Cleanup, Prompt: l.Translate.Prompt, Target: l.TargetLanguage},
 		Rewrite:    settings.PortableFeature{Cleanup: l.Rewrite.Cleanup, Prompt: l.Rewrite.Prompt},
 		Dictionary: settings.PortableDictText{
@@ -221,15 +258,27 @@ func portableOf(l Library) datadir.PortableLibrary {
 	}
 	for _, s := range l.SpeechProviders {
 		if s.Preset != "" {
-			p.ASR = upsertPortableProvider(p.ASR, settings.Provider{ID: s.Preset, Endpoint: s.Endpoint, Model: s.Model, AppID: s.AppID})
+			p.ASR = upsertPortableProvider(p.ASR, settings.Provider{
+				ID:                s.Preset,
+				Endpoint:          s.Endpoint,
+				Model:             s.Model,
+				AppID:             s.AppID,
+				RecognitionPrompt: s.RecognitionPrompt,
+			})
 		}
 	}
+	// When iOS uses an on-device speech engine (l.Speech == nil), leave
+	// Transcribe/Translate/Rewrite ASR unset ("") so importing onto a Mac
+	// preserves the Mac's active local MLX model instead of overwriting it.
 	if s := l.Speech; s != nil && s.Preset != "" {
-		p.ASR = upsertPortableProvider(p.ASR, settings.Provider{ID: s.Preset, Endpoint: s.Endpoint, Model: s.Model, AppID: s.AppID})
+		p.ASR = upsertPortableProvider(p.ASR, settings.Provider{
+			ID:                s.Preset,
+			Endpoint:          s.Endpoint,
+			Model:             s.Model,
+			AppID:             s.AppID,
+			RecognitionPrompt: s.RecognitionPrompt,
+		})
 		p.Transcribe.ASR, p.Translate.ASR, p.Rewrite.ASR = s.Preset, s.Preset, s.Preset
-	} else if len(p.ASR) > 0 {
-		id := p.ASR[0].ID
-		p.Transcribe.ASR, p.Translate.ASR, p.Rewrite.ASR = id, id, id
 	}
 	out := datadir.PortableLibrary{Settings: p, Terms: dictTerms(l.Dictionary.Terms)}
 	for _, m := range p.LLM {
@@ -265,6 +314,15 @@ func find(list []settings.Provider, id string) (settings.Provider, bool) {
 func has(list []settings.Provider, id string) bool {
 	_, ok := find(list, id)
 	return ok
+}
+
+func isLoopbackEndpoint(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	u, err := url.Parse(s)
+	return err == nil && u.Hostname() != "" && core.IsLoopback(u.Hostname())
 }
 
 func upsertPortableProvider(list []settings.Provider, p settings.Provider) []settings.Provider {

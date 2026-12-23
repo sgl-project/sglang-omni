@@ -105,9 +105,8 @@ final class VoxtUITests: XCTestCase {
         snap("translate-result")
 
         tab(1)
-        let entry = app.cells.firstMatch
-        XCTAssertTrue(entry.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts[Self.answer].exists, "the session is kept in the history")
+        let entry = app.staticTexts[Self.answer].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5), "the session is kept in the history")
         snap("history-entry")
         entry.tap()
         XCTAssertTrue(app.staticTexts["你好，世界。这是一段要翻译的文字。"].waitForExistence(timeout: 5))
@@ -349,9 +348,25 @@ final class VoxtUITests: XCTestCase {
     }
 
     private func selectFeature(_ rawValue: String) {
-        let button = app.buttons["voice.feature.\(rawValue)"]
-        XCTAssertTrue(button.waitForExistence(timeout: 5), "voice feature \(rawValue) should exist")
-        button.tap()
+        let clear = app.buttons["voice.clear"]
+        if rawValue == "transcribe" {
+            if clear.waitForExistence(timeout: 1) {
+                clear.tap()
+            }
+            return
+        }
+        if clear.waitForExistence(timeout: 1) {
+            clear.tap()
+        }
+        let more = app.buttons["voice.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "voice.more menu should exist")
+        more.tap()
+        let fallbackTitle = rawValue == "translate" ? t("Translate", "翻译") : t("Paste & rewrite", "粘贴并改写")
+        let item = app.buttons["voice.feature.\(rawValue)"].exists
+            ? app.buttons["voice.feature.\(rawValue)"]
+            : app.buttons[fallbackTitle]
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "voice feature \(rawValue) menu item should exist")
+        item.tap()
     }
 
     private var retryButtons: XCUIElementQuery { app.buttons.matching(identifier: t("Retry", "重试")) }

@@ -450,3 +450,84 @@ func TestTranscribeBeforeAndSummaryContextKeepSystemPromptStatic(t *testing.T) {
 		t.Fatalf("clamped <before> length = %d runes, want <= 300", got)
 	}
 }
+
+func TestTranscribeDeterministicFormattingPaths(t *testing.T) {
+	// 1. Cleanup ON: LLM output gets spaced and trailing period omitted.
+	_, p := serveChat(t, "今天是12月18日，想出来hang out的。")
+	res, err := Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "今天是12月18日想出来hang out的", MainLanguage: "zh",
+		Feature:  Feature{Cleanup: true, OmitTrailingPeriod: true, ChineseSpacing: "latin_and_digits"},
+		Provider: p,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "今天是 12 月 18 日，想出来 hang out 的" {
+		t.Fatalf("cleanup ON = %q", res.Text)
+	}
+
+	// 2. Cleanup OFF: raw text still gets deterministic formatting.
+	res, err = Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "今天是12月18日，想出来hang out的。", MainLanguage: "zh",
+		Feature:  Feature{Cleanup: false, OmitTrailingPeriod: true, ChineseSpacing: "latin"},
+		Provider: Provider{Preset: "custom"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "今天是12月18日，想出来 hang out 的" {
+		t.Fatalf("cleanup OFF = %q", res.Text)
+	}
+
+	// 3. Degraded fallback (openErr != nil): still formats returned raw text.
+	res, err = Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "测试API效果。", MainLanguage: "zh",
+		Feature:  Feature{Cleanup: true, OmitTrailingPeriod: true, ChineseSpacing: "latin"},
+		Provider: Provider{Preset: "openai"},
+	}, nil)
+	if err != nil || !res.Degraded || res.Text != "测试 API 效果" {
+		t.Fatalf("degraded = %+v, err = %v", res, err)
+	}
+
+	// 4. Whole-snippet trigger returns saved snippet verbatim (no formatting).
+	res, err = Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "官网地址", MainLanguage: "zh",
+		Feature:  Feature{Cleanup: true, OmitTrailingPeriod: true, ChineseSpacing: "latin_and_digits"},
+		Snippets: []Snippet{{Trigger: "官网地址", Text: "这是12月版。"}},
+		Provider: Provider{Preset: "custom"},
+	}, nil)
+	if err != nil || res.Text != "这是12月版。" {
+		t.Fatalf("whole snippet = %q, err = %v", res.Text, err)
+	}
+
+	// 5. Translate & Rewrite are completely unaffected.
+	_, pt := serveChat(t, "今天是12月18日，想出来hang out的。")
+	tres, err := Process(context.Background(), ProcessRequest{
+		Task: "translate", Text: "Today is Dec 18.", TargetLanguage: "zh-Hans", MainLanguage: "en",
+		Feature:  Feature{Cleanup: true, OmitTrailingPeriod: true, ChineseSpacing: "latin_and_digits"},
+		Provider: pt,
+	}, nil)
+	if err != nil || tres.Text != "今天是12月18日，想出来hang out的。" {
+		t.Fatalf("translate should be untouched: %q, err = %v", tres.Text, err)
+	}
+
+	_, pr := serveChat(t, "今天是12月18日，想出来hang out的。")
+	rres, err := Process(context.Background(), ProcessRequest{
+		Task: "rewrite", Text: "hi", Instruction: "rewrite", MainLanguage: "zh",
+		Feature:  Feature{Cleanup: true, OmitTrailingPeriod: true, ChineseSpacing: "latin_and_digits"},
+		Provider: pr,
+	}, nil)
+	if err != nil || rres.Text != "今天是12月18日，想出来hang out的。" {
+		t.Fatalf("rewrite should be untouched: %q, err = %v", rres.Text, err)
+	}
+
+	// 6. Zero-value Feature{} is a strict no-op.
+	zres, err := Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "今天是12月18日，想出来hang out的。", MainLanguage: "zh",
+		Feature:  Feature{},
+		Provider: Provider{Preset: "custom"},
+	}, nil)
+	if err != nil || zres.Text != "今天是12月18日，想出来hang out的。" {
+		t.Fatalf("zero-value Feature should be no-op: %q, err = %v", zres.Text, err)
+	}
+}

@@ -151,7 +151,18 @@ struct SettingsView: View {
                 Section {
                     if matches(L("Transcribe"), transcribeSummary) {
                         NavigationLink {
-                            FeatureSettingsView(title: L("Transcribe"), feature: $model.settings.transcribe, structure: true)
+                            FeatureSettingsView(
+                                title: L("Transcribe"),
+                                feature: $model.settings.transcribe,
+                                structure: true,
+                                showFormatting: true,
+                                showChineseSpacing: TranscribeFormattingVisibility.shouldShowChineseSpacing(
+                                    uiLanguage: model.settings.general.language,
+                                    mainLanguage: model.settings.mainLanguage(),
+                                    otherLanguages: model.settings.general.otherLanguages,
+                                    chineseSpacing: model.settings.transcribe.chineseSpacing
+                                )
+                            )
                         } label: {
                             VoxtSettingRow(
                                 title: L("Transcribe"),
@@ -272,8 +283,9 @@ struct SettingsView: View {
                         VoxtSettingRow(
                             title: L("iCloud sync"),
                             subtitle: model.iCloudSyncEnabled
-                                ? L("Keys in iCloud Keychain, settings in iCloud")
-                                : L("Stored only on this iPhone")
+                                ? L("Keys encrypted via iCloud Keychain; settings sync across iPhone & iPad")
+                                : L("Stored only on this iPhone"),
+                            subtitleLineLimit: nil
                         )
                     }
                     .accessibilityIdentifier("settings.icloudSync")
@@ -284,7 +296,8 @@ struct SettingsView: View {
                         HStack {
                             VoxtSettingRow(
                                 title: L("Import settings…"),
-                                subtitle: L("From Mac or another iPhone (.voxtlibrary)")
+                                subtitle: L("Supports .voxtlibrary files from Mac (Settings → Storage) or another iPhone"),
+                                subtitleLineLimit: nil
                             )
                             Spacer()
                             if model.readingLibrary {
@@ -312,8 +325,7 @@ struct SettingsView: View {
                     } label: {
                         HStack {
                             VoxtSettingRow(
-                                title: L("Export & share settings…"),
-                                subtitle: L("Set up Mac or back up as .voxtlibrary")
+                                title: L("Export & share settings…")
                             )
                             Spacer()
                             if model.exportingLibrary {
@@ -332,7 +344,8 @@ struct SettingsView: View {
                     Toggle(isOn: $includeExportKeys) {
                         VoxtSettingRow(
                             title: L("Include API keys in export"),
-                            subtitle: L("Off by default; resets after sharing")
+                            subtitle: L("Includes plain-text keys when on; resets automatically after sharing"),
+                            subtitleLineLimit: nil
                         )
                     }
                     .disabled(model.exportingLibrary)
@@ -354,15 +367,6 @@ struct SettingsView: View {
                 } header: {
                     VoxtSectionHeader(L("Sync & backup"))
                         .textCase(nil)
-                } footer: {
-                    Text(
-                        model.iCloudSyncEnabled
-                            ? L("API keys sync end-to-end encrypted through iCloud Keychain, and settings sync via iCloud across your iPhone and iPad. Use .voxtlibrary files to transfer settings both ways with Voxt on Mac (Settings → Storage) or keep a local backup.")
-                            : L("API keys and settings stay strictly on this iPhone. Use .voxtlibrary files to transfer settings both ways with Voxt on Mac (Settings → Storage) or keep a local backup.")
-                    )
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -373,8 +377,7 @@ struct SettingsView: View {
                             DeveloperSettings(model: model)
                         } label: {
                             VoxtSettingRow(
-                                title: L("Developer options"),
-                                subtitle: L("Latency tuning and prompt overrides")
+                                title: L("Developer options")
                             )
                         }
                         .accessibilityIdentifier("settings.developer")
@@ -394,50 +397,6 @@ struct SettingsView: View {
                 }
             }
 
-            if query.isEmpty {
-                Section {
-                    // The keys' home follows the iCloud sync switch (KeychainStore, synchronizable when on).
-                    Text(model.iCloudSyncEnabled
-                        ? L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys sync through iCloud Keychain, end-to-end encrypted by Apple.")
-                        : L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay only on this iPhone."))
-                        .voxtText(.footnote)
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.vertical, 2)
-                }
-            }
-
-            if showResetSection {
-                Section {
-                    Button(role: .destructive) {
-                        VoxtHaptics.selection()
-                        confirmResetStep1 = true
-                    } label: {
-                        HStack(spacing: VoxtSpacing.sp3) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(L("Reset all data…"))
-                                    .voxtText(.body)
-                                    .foregroundStyle(.red)
-                                Text(resetCompletedNotice
-                                     ? L("Reset complete")
-                                     : L("Clear history, recordings, and lifetime voice milestones"))
-                                    .voxtText(.caption)
-                                    .foregroundStyle(theme.colors.textSecondary.color)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("settings.resetAllData")
-                } footer: {
-                    Text(L("Clearing history keeps your lifetime voice milestones. Only this reset zeroes your milestones too. Model settings and API keys are kept."))
-                        .voxtText(.footnote)
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
             if showAboutSection {
                 Section {
                     if query.isEmpty || matches(L("Check for updates"), "update", "testflight", "更新", "检查更新", "版本") {
@@ -451,7 +410,7 @@ struct SettingsView: View {
                         } label: {
                             HStack(spacing: VoxtSpacing.sp2) {
                                 Text(L("Check for updates"))
-                                    .voxtText(.body)
+                                    .font(.system(size: 15, weight: .medium))
                                     .foregroundStyle(theme.colors.textPrimary.color)
                                 Spacer(minLength: VoxtSpacing.sp2)
                                 switch model.appUpdateState {
@@ -465,7 +424,7 @@ struct SettingsView: View {
                                                 .fill(theme.colors.ink.color)
                                                 .frame(width: 6, height: 6)
                                             Text(L("Build %d available", release.latestBuild))
-                                                .voxtText(.callout)
+                                                .font(.system(size: 13.5, weight: .regular))
                                                 .foregroundStyle(theme.colors.textPrimary.color)
                                             Image(systemName: "chevron.right")
                                                 .font(.system(size: 11, weight: .semibold))
@@ -473,12 +432,12 @@ struct SettingsView: View {
                                         }
                                     } else {
                                         Text(L("Up to date"))
-                                            .voxtText(.callout)
+                                            .font(.system(size: 13.5, weight: .regular))
                                             .foregroundStyle(theme.colors.textSecondary.color)
                                     }
                                 case .failed:
                                     Text(L("Check failed"))
-                                        .voxtText(.callout)
+                                        .font(.system(size: 13.5, weight: .regular))
                                         .foregroundStyle(theme.colors.textSecondary.color)
                                 case .idle:
                                     Image(systemName: "chevron.right")
@@ -521,6 +480,33 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("settings.version")
                     }
+                } footer: {
+                    if query.isEmpty {
+                        Text(L("On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain."))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            if showResetSection {
+                Section {
+                    Button(role: .destructive) {
+                        VoxtHaptics.selection()
+                        confirmResetStep1 = true
+                    } label: {
+                        VoxtSettingRow(
+                            title: L("Reset all data…"),
+                            subtitle: resetCompletedNotice
+                                ? L("Reset complete")
+                                : L("Keeps model settings and API keys; clearing History keeps milestones"),
+                            subtitleLineLimit: nil,
+                            titleColor: .red
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("settings.resetAllData")
                 }
             }
 
@@ -644,33 +630,47 @@ struct SettingsView: View {
 struct DeveloperSettings: View {
     @ObservedObject var model: AppModel
     @State private var resetDone = false
+    @AppStorage("voxt.history.showTimings") private var showHistoryTimings = false
     @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         Form {
             Section {
-                Toggle(L("Live streaming recognition"), isOn: $model.settings.developer.liveStreamingEnabled)
-                Toggle(L("Speculative pre-cleanup"), isOn: $model.settings.developer.speculativeHeadStartEnabled)
-                Toggle(L("Predicted outputs (OpenAI)"), isOn: $model.settings.developer.predictedOutputsEnabled)
+                Toggle(isOn: $model.settings.developer.liveStreamingEnabled) {
+                    VoxtSettingRow(
+                        title: L("Live streaming recognition"),
+                        subtitle: L("Applies to streaming remote services and on-device ANE; falls back to full-clip recognition otherwise"),
+                        subtitleLineLimit: nil
+                    )
+                }
+                Toggle(isOn: $model.settings.developer.speculativeHeadStartEnabled) {
+                    VoxtSettingRow(
+                        title: L("Speculative pre-cleanup"),
+                        subtitle: L("Cuts post-stop wait, but frequent pauses can increase language model API calls"),
+                        subtitleLineLimit: nil
+                    )
+                }
+                Toggle(isOn: $model.settings.developer.predictedOutputsEnabled) {
+                    VoxtSettingRow(
+                        title: L("Predicted outputs (OpenAI)"),
+                        subtitle: L("Sends the ASR draft as a reference so OpenAI reuses unchanged words; supported non-reasoning models only"),
+                        subtitleLineLimit: nil
+                    )
+                }
             } header: {
                 VoxtSectionHeader(L("Latency & pipeline"))
                     .textCase(nil)
-            } footer: {
-                Text(L("Streams audio while you speak, pre-runs cleanup on pauses, and uses OpenAI Predicted Outputs on supported models to accelerate cleanup."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
             }
 
             Section {
-                Toggle(L("In-keyboard mic (experimental)"), isOn: $model.settings.developer.experimentalInKeyboardMic)
-                    .accessibilityIdentifier("developer.experimentalInKeyboardMic")
+                Toggle(isOn: $showHistoryTimings) {
+                    VoxtSettingRow(
+                        title: L("Show timings in History")
+                    )
+                }
             } header: {
-                VoxtSectionHeader(L("Experimental"))
+                VoxtSectionHeader(L("History & timings"))
                     .textCase(nil)
-            } footer: {
-                Text(L("Captures audio directly in the keyboard via an isolated WebKit bridge so the mic indicator only lights while speaking. Works standalone with OpenAI-compatible remote speech services and falls back to the Voxt app automatically if unavailable."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
             }
 
             Section {
@@ -709,14 +709,26 @@ struct DeveloperSettings: View {
                 VoxtSectionHeader(L("Built-in system prompts"))
                     .textCase(nil)
             } footer: {
-                Text(L("Inspect the exact shared system prompts built into Voxt or override them completely. Leave empty to use the built-in template."))
+                Text(L("Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default."))
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section {
                 NavigationLink {
-                    FeatureSettingsView(title: L("Transcribe"), feature: $model.settings.transcribe, structure: true)
+                    FeatureSettingsView(
+                        title: L("Transcribe"),
+                        feature: $model.settings.transcribe,
+                        structure: true,
+                        showFormatting: true,
+                        showChineseSpacing: TranscribeFormattingVisibility.shouldShowChineseSpacing(
+                            uiLanguage: model.settings.general.language,
+                            mainLanguage: model.settings.mainLanguage(),
+                            otherLanguages: model.settings.general.otherLanguages,
+                            chineseSpacing: model.settings.transcribe.chineseSpacing
+                        )
+                    )
                 } label: {
                     VoxtSettingRow(
                         title: L("Transcribe"),
@@ -742,8 +754,13 @@ struct DeveloperSettings: View {
                     )
                 }
             } header: {
-                VoxtSectionHeader(L("Prompt rules"))
+                VoxtSectionHeader(L("Additional prompt rules"))
                     .textCase(nil)
+            } footer: {
+                Text(L("Appended after the built-in template without overriding core instructions."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section {
@@ -2454,10 +2471,34 @@ private struct Qwen3ASRANESettingsSection: View {
     }
 }
 
+/// Controls whether the Chinese-specific auto-spacing picker is shown in Transcribe settings.
+public enum TranscribeFormattingVisibility {
+    public static func shouldShowChineseSpacing(
+        uiLanguage: String,
+        mainLanguage: String,
+        otherLanguages: [String],
+        preferredLanguages: [String] = Locale.preferredLanguages,
+        chineseSpacing: ChineseSpacingMode
+    ) -> Bool {
+        if AppLocalization.isChinese(uiLanguage, preferred: preferredLanguages) {
+            return true
+        }
+        if mainLanguage.lowercased().hasPrefix("zh") {
+            return true
+        }
+        if otherLanguages.contains(where: { $0.lowercased().hasPrefix("zh") }) {
+            return true
+        }
+        return chineseSpacing != .latin
+    }
+}
+
 struct FeatureSettingsView: View {
     var title: String
     @Binding var feature: AppSettings.FeatureSettings
     var structure: Bool
+    var showFormatting: Bool = false
+    var showChineseSpacing: Bool = false
     @Environment(\.voxtTheme) private var theme
 
     var body: some View {
@@ -2474,6 +2515,27 @@ struct FeatureSettingsView: View {
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
             PromptSection(prompt: $feature.prompt)
+            if showFormatting {
+                Section {
+                    Toggle(L("Omit trailing period"), isOn: $feature.omitTrailingPeriod)
+                    if showChineseSpacing {
+                        Picker(L("Auto-space English & numbers"), selection: $feature.chineseSpacing) {
+                            Text(L("Off")).tag(ChineseSpacingMode.off)
+                            Text(L("English only")).tag(ChineseSpacingMode.latin)
+                            Text(L("English & numbers")).tag(ChineseSpacingMode.latinAndDigits)
+                        }
+                        .pickerStyle(.menu)
+                    }
+                } header: {
+                    VoxtSectionHeader(L("Formatting"))
+                        .textCase(nil)
+                } footer: {
+                    Text(L("Applied after cleanup; also applies when Clean up speech is off."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         .voxtGroupedSurface()
         .navigationTitle(title)

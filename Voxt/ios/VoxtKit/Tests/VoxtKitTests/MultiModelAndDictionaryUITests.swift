@@ -6,7 +6,7 @@ import VoxtBridge
 @testable import VoxtUI
 
 @MainActor
-@Suite("Dictionary System 1 & Multi-Model Settings")
+@Suite("WANG-320 Dictionary System 1 & Multi-Model Settings")
 struct MultiModelAndDictionaryUITests {
     @Test func speechPresetDecodesDeclarativeContextCapabilityFromGoJSON() throws {
         let json = """

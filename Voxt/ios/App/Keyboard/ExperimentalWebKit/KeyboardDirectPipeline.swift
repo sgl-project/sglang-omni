@@ -364,17 +364,18 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     apiKey: llmKey
                 )
                 guard !Task.isCancelled else { return }
+                let finalText = Self.applyTranscribeFormatting(res.text, feature: feature, config: config)
                 let warningText = res.status.hasPrefix("err:") ? String(res.status.dropFirst(4)) : ""
                 let historyItem = PendingKeyboardHistoryItem(
                     date: Date(),
                     feature: feature,
                     speech: transcript,
-                    result: res.text,
+                    result: finalText,
                     warning: warningText,
                     seconds: Double(rawDurMs) / 1000.0
                 )
                 channelRef?.appendPendingHistory(historyItem, pcm16: config.archiveAudio ? pcm16 : nil)
-                await MainActor.run { onComplete(.success(res.text)) }
+                await MainActor.run { onComplete(.success(finalText)) }
             }
             return true
         }
@@ -519,7 +520,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             try Task.checkCancellation()
 
             let llmStart = ContinuousClock.now
-            let cleaned: String
+            var cleaned: String
             let llmStatus: String
             let resolvedModel: String
             var headStart = "miss"
@@ -576,6 +577,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 llmStatus = res.status
                 resolvedModel = res.model
             }
+            cleaned = Self.applyTranscribeFormatting(cleaned, feature: feature, config: config)
             let llmMs = Self.elapsedMs(since: llmStart)
             let totalStopMs = Self.elapsedMs(since: stopAt)
             try Task.checkCancellation()
@@ -710,6 +712,20 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 }
             )
         }
+    }
+
+    nonisolated private static func applyTranscribeFormatting(
+        _ text: String,
+        feature: DictationFeature,
+        config: ExperimentalKeyboardMicConfig
+    ) -> String {
+        guard feature == .transcribe else { return text }
+        let mode = ChineseSpacingMode.parse(config.transcribeChineseSpacing) ?? .latin
+        return TranscribeTextFormatter.format(
+            text,
+            omitTrailingPeriod: config.transcribeOmitTrailingPeriod,
+            chineseSpacing: mode
+        )
     }
 
     nonisolated private static func joinTranscripts(_ prefix: String, _ suffix: String) -> String {

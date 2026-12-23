@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command KotoBench (kotobench/1) benchmark harness for Voxt Mobile iOS.
+# One-command KotoBench (kotobench/1) benchmark harness for Voxt Mobile iOS (WANG-324).
 #
 # Replays the 5 fixed 16 kHz WAV fixtures through VoxtCore (Go DSP + compose) and
 # VoxtLiveActivityCoordinator (zero KotoCore protocol changes), samples 250ms real

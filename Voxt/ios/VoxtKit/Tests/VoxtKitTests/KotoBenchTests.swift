@@ -4,7 +4,7 @@ import Testing
 @testable import VoxtBridge
 @testable import VoxtKit
 
-@Suite("KotoBench (kotobench/1) Harness & Guardrails")
+@Suite("WANG-324 KotoBench (kotobench/1) Harness & Guardrails")
 struct KotoBenchTests {
     @Test("kotobench/1 JSON encodes unread optional metrics as explicit null (never omitted or fake 0)")
     func explicitNullEncodingForUnreadFields() throws {

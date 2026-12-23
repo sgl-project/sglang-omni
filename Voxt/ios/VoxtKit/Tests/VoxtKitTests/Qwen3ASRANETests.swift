@@ -515,4 +515,393 @@ struct Qwen3ASRANETests {
             Issue.record("Unexpected error: \(error)")
         }
     }
+
+    @Test("Multilingual Qwen3-ASR ANE auto-detects language when otherLanguages is set and forwards SpeechContext")
+    func multilingualQwen3ANEAutoDetectsLanguageAndForwardsSpeechContext() {
+        var settings = AppSettings()
+        settings.speech.engine = .onDevice
+        settings.speech.localModel = .qwen3ASR17BANE
+        settings.general.mainLanguage = "zh"
+        settings.general.otherLanguages = ["yue", "en", "ja"]
+        settings.dictionary.speechContext = "SGLang, RadixAttention, Voxt"
+        settings.dictionary.notes = "SECRET_NOTE_RULE"
+
+        // Multilingual ANE passes nil language so Qwen3-ASR auto-detects Chinese vs English per chunk.
+        #expect(VoiceSession.speechLanguage(for: settings, feature: .transcribe) == nil)
+        // Rewrite still pins mainLanguage for command accuracy.
+        #expect(VoiceSession.speechLanguage(for: settings, feature: .rewrite) == "zh")
+        // SpeechContext is forwarded to Qwen3-ASR ANE without leaking notes or adding boilerplate.
+        let ctx = VoiceSession.speechPrompt(for: settings, resolvedLanguage: nil)
+        #expect(ctx == "SGLang, RadixAttention, Voxt")
+        #expect(ctx?.contains("SECRET_NOTE_RULE") != true)
+
+        // Single-language ANE user (otherLanguages empty) still pins mainLanguage.
+        settings.general.otherLanguages = []
+        #expect(VoiceSession.speechLanguage(for: settings, feature: .transcribe) == "zh")
+
+        // Apple Speech cannot auto-detect, so it keeps mainLanguage even with otherLanguages set and nil prompt.
+        settings.speech.localModel = .appleSpeech
+        settings.general.otherLanguages = ["en"]
+        #expect(VoiceSession.speechLanguage(for: settings, feature: .transcribe) == "zh")
+        #expect(VoiceSession.speechPrompt(for: settings, resolvedLanguage: "zh") == nil)
+    }
+
+    @Test("Qwen3ASRANERepetitionGuard breaks runaway n-gram loops without false positives")
+    func repetitionGuardBreaksRunawayLoopsWithoutFalsePositives() {
+        // Multi-token loop (period 5, repeated 3x) -> trims back to keep only 1 occurrence.
+        let prefix = [10, 20, 30]
+        let phrase = [101, 102, 103, 104, 105]
+        let loopTokens = prefix + phrase + phrase + phrase
+        #expect(Qwen3ASRANERepetitionGuard.detectLoopTrimIndex(loopTokens) == prefix.count + phrase.count)
+
+        // Two occurrences of a phrase is normal emphasis, not a loop.
+        let twiceTokens = prefix + phrase + phrase
+        #expect(Qwen3ASRANERepetitionGuard.detectLoopTrimIndex(twiceTokens) == nil)
+
+        // 2-token period needs 4 consecutive repeats to avoid false positives on "ha ha ha".
+        #expect(Qwen3ASRANERepetitionGuard.detectLoopTrimIndex([1, 2, 1, 2, 1, 2]) == nil)
+        #expect(Qwen3ASRANERepetitionGuard.detectLoopTrimIndex([9, 1, 2, 1, 2, 1, 2, 1, 2]) == 3)
+
+        // 1-token period needs 6 consecutive repeats to avoid false positives on "000" or "...".
+        #expect(Qwen3ASRANERepetitionGuard.detectLoopTrimIndex([7, 7, 7, 7, 7]) == nil)
+        #expect(Qwen3ASRANERepetitionGuard.detectLoopTrimIndex([5, 7, 7, 7, 7, 7, 7]) == 2)
+
+        // Normal diverse token sequence never triggers.
+        #expect(Qwen3ASRANERepetitionGuard.detectLoopTrimIndex(Array(1...80)) == nil)
+    }
+
+    @Test("Qwen3ASRANEPauseChunker splits at natural pauses and preserves 100% of samples")
+    func pauseChunkerSplitsAtNaturalPausesAndPreservesEverySample() {
+        let rate = 16_000
+        func tone(seconds: Double, amp: Float = 0.2) -> [Float] {
+            let n = Int(seconds * Double(rate))
+            return (0..<n).map { sin(Float($0) * 0.08) * amp }
+        }
+        func quiet(seconds: Double) -> [Float] {
+            [Float](repeating: 0.0005, count: Int(seconds * Double(rate)))
+        }
+
+        // 1. Short 3.5s utterance stays 1 single chunk (0x incremental overhead).
+        var shortChunker = Qwen3ASRANEPauseChunker()
+        let shortAudio = tone(seconds: 3.5)
+        let midShort = shortChunker.append(shortAudio[...])
+        let tailShort = shortChunker.flushRemaining()
+        #expect(midShort.isEmpty)
+        #expect(tailShort.count == shortAudio.count)
+
+        // 2. 6.2s speech + 0.6s pause + 4.0s speech -> cuts naturally at the pause, zero lost samples.
+        var pauseChunker = Qwen3ASRANEPauseChunker()
+        let full = tone(seconds: 6.2) + quiet(seconds: 0.6) + tone(seconds: 4.0)
+        var emitted: [[Float]] = []
+        let step = 3_200 // 200ms appends
+        var cursor = 0
+        while cursor < full.count {
+            let end = min(full.count, cursor + step)
+            emitted.append(contentsOf: pauseChunker.append(full[cursor..<end]))
+            cursor = end
+        }
+        let rem = pauseChunker.flushRemaining()
+        if !rem.isEmpty { emitted.append(rem) }
+
+        #expect(emitted.count == 2)
+        #expect(emitted.reduce(0) { $0 + $1.count } == full.count)
+        // First chunk ended near the pause (~6.2s..6.8s)
+        let firstSec = Double(emitted[0].count) / Double(rate)
+        #expect(firstSec >= 6.0 && firstSec <= 7.0)
+
+        // 3. Continuous 20s speech without pauses still force-splits below maxChunkSeconds (13.5s).
+        var hardChunker = Qwen3ASRANEPauseChunker()
+        let continuous = tone(seconds: 20.0)
+        var hardEmitted = hardChunker.append(continuous[...])
+        let hardRem = hardChunker.flushRemaining()
+        if !hardRem.isEmpty { hardEmitted.append(hardRem) }
+        #expect(hardEmitted.count >= 2)
+        #expect(hardEmitted.reduce(0) { $0 + $1.count } == continuous.count)
+        for c in hardEmitted {
+            #expect(Double(c.count) / Double(rate) <= Qwen3ASRANEPauseChunker.defaultMaxChunkSeconds + 0.25)
+        }
+    }
+
+    @Test("Qwen3ASRANEStreamingSession decodes pause chunks serially with monotonic partials")
+    func streamingSessionDecodesIncrementallyWithMonotonicPartials() async throws {
+        let rate = 16_000
+        let tone6s = (0..<(6 * rate)).map { sin(Float($0) * 0.08) * 0.2 }
+        let pause1s = [Float](repeating: 0.0003, count: rate)
+        let tone3s = (0..<(3 * rate)).map { sin(Float($0) * 0.11) * 0.2 }
+
+        actor RecorderBox {
+            var chunksDecoded = 0
+            var partials: [String] = []
+            func nextText() -> String {
+                chunksDecoded += 1
+                return chunksDecoded == 1 ? "First clause." : "Second clause."
+            }
+            func addPartial(_ p: String) { partials.append(p) }
+            func snapshot() -> (Int, [String]) { (chunksDecoded, partials) }
+        }
+        let box = RecorderBox()
+
+        let session = Qwen3ASRANEStreamingSession(
+            language: "en",
+            decodeChunk: { _ in
+                let text = await box.nextText()
+                return (text, nil)
+            }
+        )
+        session.setPartialHandler { text in
+            Task { await box.addPartial(text) }
+        }
+
+        // Feed first 6s + 1s pause -> should emit and decode chunk 1 while still recording.
+        try await session.append((tone6s + pause1s)[...])
+        // Feed tail 3s and finish.
+        try await session.append(tone3s[...])
+        let final = try await session.finish()
+
+        // Wait briefly for partial delivery task.
+        try? await Task.sleep(for: .milliseconds(30))
+        let (decodedCount, partials) = await box.snapshot()
+        #expect(decodedCount == 2)
+        #expect(final == "First clause. Second clause.")
+        #expect(partials.contains("First clause."))
+        // Monotonicity: every partial is a prefix of the final transcript (committed_rewrites == 0).
+        for p in partials {
+            #expect(final.hasPrefix(p))
+        }
+    }
+
+    @Test("Qwen3ASRANEStreamingSession runs per-chunk DSP cleaner before decode and skips tiny <0.18s tail splinters")
+    func streamingSessionRunsChunkCleanerAndSkipsTinyTailSplinters() async throws {
+        let rate = 16_000
+        let quietSpeech6s = (0..<(6 * rate)).map { sin(Float($0) * 0.08) * 0.0015 } // -55 dB whisper
+        let pause420ms = [Float](repeating: 0.0001, count: Int(0.42 * Double(rate)))
+        let tinyTail30ms = (0..<480).map { sin(Float($0) * 0.08) * 0.1 } // 0.03s splinter like 680f0fdc
+
+        actor Spy {
+            var cleanerCalls = 0
+            var decodedChunks = 0
+            var maxDecodedPeak: Float = 0
+            func recordClean() { cleanerCalls += 1 }
+            func recordDecode(_ samples: [Float]) -> String {
+                decodedChunks += 1
+                let peak = samples.map(abs).max() ?? 0
+                maxDecodedPeak = max(maxDecodedPeak, peak)
+                return "whisper rescued"
+            }
+            func snap() -> (Int, Int, Float) { (cleanerCalls, decodedChunks, maxDecodedPeak) }
+        }
+        let spy = Spy()
+
+        let session = Qwen3ASRANEStreamingSession(
+            language: nil,
+            chunkCleaner: { samples in
+                await spy.recordClean()
+                // Simulate Go whisper soft gain (+18 dB ≈ 8x)
+                let boosted = samples.map { min(1.0, max(-1.0, $0 * 8.0)) }
+                let rep = AudioCleanReport(gainDB: 18.0, processMs: 12)
+                return (boosted, rep)
+            },
+            decodeChunk: { samples in
+                let text = await spy.recordDecode(samples)
+                return (text, nil)
+            }
+        )
+
+        try await session.append((quietSpeech6s + pause420ms)[...])
+        try await session.append(tinyTail30ms[...])
+        let final = try await session.finish()
+
+        let (cleanerCalls, decodedChunks, maxPeak) = await spy.snap()
+        #expect(final == "whisper rescued")
+        #expect(cleanerCalls == 1)
+        #expect(decodedChunks == 1) // 30ms splinter skipped, no wasted ANE prefill
+        #expect(maxPeak >= 0.01)    // received +18 dB boosted signal, not raw -55 dB whisper
+        #expect(session.latestAudioReport?.gainDB == 18.0)
+    }
+
+    @Test("Qwen3ASRANEPauseChunker detects natural pauses even in loud -27 dB subway/KTV background noise")
+    func pauseChunkerDetectsPausesUnderLoudSubwayAndKTVNoiseFloor() {
+        let rate = 16_000
+        // Simulate loud -27 dB ambient floor (RMS ≈ 0.045, above old 0.035 clamp) + louder speech (RMS ≈ 0.18).
+        func loudNoise(seconds: Double, amp: Float = 0.045) -> [Float] {
+            (0..<Int(seconds * Double(rate))).map { sin(Float($0) * 0.23) * amp }
+        }
+        func speechOverNoise(seconds: Double) -> [Float] {
+            (0..<Int(seconds * Double(rate))).map { sin(Float($0) * 0.09) * 0.22 + sin(Float($0) * 0.23) * 0.045 }
+        }
+
+        let audio = loudNoise(seconds: 0.5)
+            + speechOverNoise(seconds: 6.0)
+            + loudNoise(seconds: 0.65) // natural pause at -27 dB floor!
+            + speechOverNoise(seconds: 3.0)
+
+        var chunker = Qwen3ASRANEPauseChunker()
+        var emitted: [[Float]] = []
+        var pos = 0
+        while pos < audio.count {
+            let end = min(audio.count, pos + 3_200)
+            emitted.append(contentsOf: chunker.append(audio[pos..<end]))
+            pos = end
+        }
+        let rem = chunker.flushRemaining()
+        if !rem.isEmpty { emitted.append(rem) }
+
+        #expect(emitted.count == 2)
+        #expect(emitted.reduce(0) { $0 + $1.count } == audio.count)
+        let firstSec = Double(emitted[0].count) / Double(rate)
+        #expect(firstSec >= 6.4 && firstSec <= 7.6)
+    }
+
+    @Test("AppleSpeechEngine.joinTranscriptParts joins CJK without spaces and English with spaces when language is auto-detected (nil)")
+    func joinTranscriptPartsHandlesMultilingualNilLanguageCleanly() {
+        #expect(AppleSpeechEngine.joinTranscriptParts(["第一句。", "第二句。"], language: nil) == "第一句。第二句。")
+        #expect(AppleSpeechEngine.joinTranscriptParts(["今天去了", "星巴克"], language: nil) == "今天去了星巴克")
+        #expect(AppleSpeechEngine.joinTranscriptParts(["First sentence.", "Second sentence."], language: nil) == "First sentence. Second sentence.")
+        #expect(AppleSpeechEngine.joinTranscriptParts(["我们用 Voxt", "来测试"], language: nil) == "我们用 Voxt来测试")
+    }
+
+    @Test("Qwen3ASRANERepetitionGuard catches degenerate multi-token loops with zero false positives on normal speech")
+    func repetitionGuardZeroFalsePositivesOnRealTranscripts() {
+        let syntheticLoop = "For most of the time，他们还是同一批人，那，是同一批人，那，是同一批人，那，是同一批人，"
+        var acc: [Int] = []
+        var caught = false
+        for sc in syntheticLoop.unicodeScalars {
+            acc.append(Int(sc.value))
+            if Qwen3ASRANERepetitionGuard.detectLoopTrimIndex(acc) != nil {
+                caught = true
+                break
+            }
+        }
+        #expect(caught)
+
+        let normalSamples = [
+            "Um, can you send the, uh, the weekly report to Tom, sorry, I mean to Anna, before five? I really, I really need it before five.",
+            "今天开了两个会，第一个会讨论了架构，第二个会讨论了排期，明天上午十点半再同步一次。",
+            "哈哈哈真的太好笑了，100,000,000 这个数字写清楚，yes, yes, yes I agree.",
+            "People change as their priorities evolve, so it is natural to revisit an earlier goal.",
+        ]
+        for sample in normalSamples {
+            var tokens: [Int] = []
+            for sc in sample.unicodeScalars {
+                tokens.append(Int(sc.value))
+                #expect(Qwen3ASRANERepetitionGuard.detectLoopTrimIndex(tokens) == nil, "False positive on: \(sample)")
+            }
+        }
+    }
+
+    @Test("Qwen3ASRANESingleFlight deduplicates concurrent cold loads and recovers cleanly after failure or reset")
+    func singleFlightLoaderDeduplicatesConcurrentColdLoads() async throws {
+        let loader = Qwen3ASRANESingleFlight<Int>()
+        let loadCounter = CounterBox()
+
+        // 4 concurrent callers racing on a cold load must execute the underlying load ONCE.
+        let results = try await withThrowingTaskGroup(of: Int.self) { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    try await loader.load {
+                        let n = loadCounter.increment()
+                        try await Task.sleep(for: .milliseconds(35))
+                        return n * 100
+                    }
+                }
+            }
+            var values: [Int] = []
+            for try await v in group { values.append(v) }
+            return values
+        }
+        #expect(loadCounter.get() == 1)
+        #expect(results == [100, 100, 100, 100])
+
+        // Cached subsequent call returns immediately without reloading.
+        let cached = try await loader.load {
+            loadCounter.increment() * 100
+        }
+        #expect(cached == 100)
+        #expect(loadCounter.get() == 1)
+
+        // Reset unloads cached value so next call loads cleanly once.
+        await loader.reset()
+        let reloaded = try await loader.load {
+            loadCounter.increment() * 100
+        }
+        #expect(reloaded == 200)
+        #expect(loadCounter.get() == 2)
+
+        // Failed load must not poison future retries.
+        await loader.reset()
+        struct Boom: Error {}
+        do {
+            _ = try await loader.load {
+                _ = loadCounter.increment()
+                throw Boom()
+            }
+            Issue.record("Expected failure")
+        } catch is Boom {}
+        let recovered = try await loader.load {
+            loadCounter.increment() * 100
+        }
+        #expect(recovered == 400)
+        #expect(loadCounter.get() == 4)
+    }
+
+    @Test("AppModel auto-prewarms compiled ANE model on switch-to-ANE and foreground readyKeyboard")
+    @MainActor
+    func appModelAutoPrewarmsANEOnSwitchAndForeground() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voxt-ane-autoprewarm-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let manifest = [Qwen3ASRANEModelStore.FileEntry(path: "vocab.json", bytes: 4)]
+        let store = Qwen3ASRANEModelStore(rootDirectory: dir, manifest: manifest)
+        try Data("abcd".utf8).write(to: store.fileURL(for: "vocab.json"))
+        store.markCompiled()
+
+        let engine = Qwen3ASRANESpeechEngine(
+            store: store,
+            capabilityProvider: { .supported }
+        )
+        let manager = Qwen3ASRANEModelManager(engine: engine)
+        let suiteName = "voxt.ane.autoprewarm.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir.appendingPathComponent("app", isDirectory: true),
+            defaults: defaults,
+            aneModelManager: manager,
+            microphoneAllowed: { true }
+        )
+        #expect(manager.prewarmRequestCount == 0)
+
+        // 1. Selecting Qwen3-ASR 1.7B (ANE) immediately triggers foreground prewarm.
+        model.settings.speech.engine = .onDevice
+        model.settings.speech.localModel = .qwen3ASR17BANE
+        #expect(manager.prewarmRequestCount == 1)
+
+        // 2. App becoming active / readyKeyboard() prewarms ANE while main app is in foreground.
+        await model.readyKeyboard()
+        #expect(manager.prewarmRequestCount == 2)
+
+        // 3. Switching away from ANE unloads weights and does NOT prewarm.
+        model.settings.speech.engine = .remote
+        #expect(manager.unloadRequestCount == 1)
+        #expect(manager.prewarmRequestCount == 2)
+    }
+}
+
+private final class CounterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    @discardableResult
+    func increment() -> Int {
+        lock.withLock {
+            count += 1
+            return count
+        }
+    }
+    func get() -> Int { lock.withLock { count } }
 }

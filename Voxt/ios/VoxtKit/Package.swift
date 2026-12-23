@@ -22,7 +22,7 @@ let package = Package(
         .library(name: "VoxtKeyboard", targets: ["VoxtKeyboard"]),
     ],
     dependencies: [
-        // Pure-Swift, zero-Go Live Activity contract from public KotoCore.
+        // Pure-Swift, zero-Go Live Activity contract from public KotoCore (WANG-316 / WANG-321).
         .package(url: "https://github.com/jt-wang/kotocore.git", exact: "0.1.0"),
     ],
     targets: [
@@ -52,6 +52,7 @@ let package = Package(
                 "CVoxtCore",
                 "VoxtBridge",
                 .product(name: "KotoLiveActivityKit", package: "kotocore"),
+                .product(name: "KotoSessionKit", package: "kotocore"),
             ],
             linkerSettings: [
                 .linkedLibrary("sqlite3"),
@@ -77,6 +78,7 @@ let package = Package(
                 "VoxtKeyboard",
                 "VoxtDesign",
                 .product(name: "KotoLiveActivityKit", package: "kotocore"),
+                .product(name: "KotoSessionKit", package: "kotocore"),
             ]
         ),
     ]

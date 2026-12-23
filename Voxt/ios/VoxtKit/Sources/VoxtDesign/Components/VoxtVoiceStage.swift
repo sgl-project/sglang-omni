@@ -115,47 +115,6 @@ public struct VoxtElapsedTimer: View {
     }
 }
 
-/// Silky 60/120 fps Apple sci-fi optical light-field wave driven by
-/// `TimelineView(.animation)` and single-pass `Canvas` (zero filled blobs or kinks).
-/// Native SwiftUI Gaussian-tapered harmonic wave filament (CoreAnimation-backed,
-/// guaranteed visible in iOS Keyboard Extensions and Low Power Mode — never blank).
-private struct VoxtHarmonicWaveShape: Shape {
-    var phase: Double
-    var amplitude: CGFloat
-    var frequency: Double
-
-    var animatableData: AnimatablePair<Double, CGFloat> {
-        get { AnimatablePair(phase, amplitude) }
-        set {
-            phase = newValue.first
-            amplitude = newValue.second
-        }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        guard rect.width > 4, rect.height > 4 else { return path }
-        let steps = 64
-        let midY = rect.midY
-        let twoPi = Double.pi * 2.0
-        for i in 0...steps {
-            let u = Double(i) / Double(steps)
-            let x = CGFloat(u) * rect.width
-            let centered = u - 0.5
-            // Seamless Gaussian bell taper to zero at both capsule edges.
-            let envelope = exp(-13.5 * centered * centered)
-            let yOffset = envelope * Double(amplitude) * sin(u * twoPi * frequency + phase)
-            let pt = CGPoint(x: x, y: midY + CGFloat(yOffset))
-            if i == 0 {
-                path.move(to: pt)
-            } else {
-                path.addLine(to: pt)
-            }
-        }
-        return path
-    }
-}
-
 /// O(1) bounded trailing preview for streaming live transcripts so CoreText never lays out
 /// multi-kilobyte (5–15 min) transcripts during head-truncation or live preview ticks.
 public enum LiveTranscriptWindow {
@@ -171,9 +130,30 @@ public enum LiveTranscriptWindow {
     }
 }
 
-/// Sleek monochrome 3-filament harmonic Siri wave rendered strictly with native
-/// SwiftUI `Shape` strokes (zero `Canvas` / `drawLayer(.plusLighter)`), so it stays
-/// razor-sharp and live in iOS Keyboard Extensions, Dark/Light Mode, and Low Power Mode.
+/// Native CoreAnimation-backed SwiftUI `Shape` for a single unidirectional flowing liquid ribbon.
+/// Rendered strictly without `Canvas` so it stays razor-sharp and live in iOS Keyboard Extensions,
+/// Dark/Light Mode, and Low Power Mode.
+private struct VoxtFlowRibbonShape: Shape {
+    var layerIndex: Int
+    var elapsed: Double
+    var active: Double
+    var isFill: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let paths = VoxtSiriWave.ribbonPaths(
+            in: rect,
+            layerIndex: layerIndex,
+            elapsed: elapsed,
+            active: active
+        )
+        return isFill ? paths.fill : paths.stroke
+    }
+}
+
+/// Silky 60 FPS Unidirectional Flowing Liquid Ribbon wave rendered strictly with native
+/// SwiftUI `Shape` fills & strokes (zero `Canvas` / zero offscreen `.blur()` / zero `.plusLighter`),
+/// so it stays razor-sharp and live in iOS Keyboard Extensions, Dark/Light Mode, and Low Power Mode
+/// while all 3 layers glide smoothly left → right with parallax depth.
 public struct VoxtSiriWave: View {
     /// Bounded, finite rendering parameters derived from a raw microphone level sample.
     public struct WaveParameters: Equatable, Sendable {
@@ -182,6 +162,85 @@ public struct VoxtSiriWave: View {
         public let amplitude: CGFloat
         public let capsuleScaleX: CGFloat
         public let timelinePaused: Bool
+    }
+
+    private struct RibbonLayer: Sendable {
+        let frequency: Double
+        let speed: Double // strictly positive -> travels cleanly left to right (k*x - w*t)
+        let phaseOffset: Double
+        let amplitudeScale: Double
+        let lineWidth: CGFloat
+        let strokeOpacity: Double
+        let fillOpacity: Double
+        let hasHalo: Bool
+    }
+
+    /// 3 wide graceful spatial frequencies (1.6–2.5 full crests across capsule — readable liquid wave, never zig-zag).
+    public static let filamentFrequencies: [Double] = [1.6, 2.1, 2.5]
+
+    /// Strictly positive parallax speeds so all ribbon layers travel smoothly left → right without standing-wave cancellation.
+    public static let filamentSpeeds: [Double] = [4.2, 5.4, 6.8]
+
+    /// Smooth sinusoidal edge window exponent so crests glide cleanly into and out of both capsule endpoints.
+    public static let envelopeFalloff: Double = 1.15
+
+    private static let layers: [RibbonLayer] = [
+        RibbonLayer(frequency: 1.6, speed: 4.2, phaseOffset: 0.0, amplitudeScale: 0.70, lineWidth: 1.25, strokeOpacity: 0.38, fillOpacity: 0.10, hasHalo: false),
+        RibbonLayer(frequency: 2.1, speed: 5.4, phaseOffset: 1.8, amplitudeScale: 0.88, lineWidth: 1.55, strokeOpacity: 0.66, fillOpacity: 0.13, hasHalo: false),
+        RibbonLayer(frequency: 2.5, speed: 6.8, phaseOffset: 3.3, amplitudeScale: 1.00, lineWidth: 2.00, strokeOpacity: 0.96, fillOpacity: 0.17, hasHalo: true),
+    ]
+
+    /// Computes the exact unidirectional flowing ribbon fill and top-crest stroke paths for one layer.
+    /// Shared by `VoxtFlowRibbonShape` and the waveform rendering evaluation suite.
+    public static func ribbonPaths(
+        in rect: CGRect,
+        layerIndex: Int,
+        elapsed: Double,
+        active: Double
+    ) -> (stroke: Path, fill: Path) {
+        let w = rect.width
+        let h = rect.height
+        guard w > 4, h > 4, layers.indices.contains(layerIndex) else {
+            return (Path(), Path())
+        }
+        let layer = layers[layerIndex]
+        let midY = rect.midY
+        let clampedActive = active.isFinite ? min(max(active, 0), 1) : 0
+        let safeElapsed = elapsed.isFinite ? elapsed : 0
+        let baseAmp = Double(h) * 0.38 * (0.20 + 0.80 * clampedActive)
+        let amp = baseAmp * layer.amplitudeScale
+        let steps = 72
+        let twoPi = Double.pi * 2.0
+        let edgePower = Self.envelopeFalloff
+
+        var topPath = Path()
+        var ribbonPath = Path()
+        var lowerPts: [CGPoint] = []
+        lowerPts.reserveCapacity(steps + 1)
+
+        for i in 0...steps {
+            let u = Double(i) / Double(steps)
+            let x = rect.minX + CGFloat(u) * w
+            let env = pow(sin(Double.pi * u), edgePower)
+            // Slow traveling wave-packet envelope gliding left -> right alongside the carrier.
+            let packet = 0.72 + 0.28 * sin(u * twoPi * 0.85 - safeElapsed * 2.6 + layer.phaseOffset)
+            let yOff = env * packet * amp * sin(u * twoPi * layer.frequency - safeElapsed * layer.speed + layer.phaseOffset)
+            let topPt = CGPoint(x: x, y: midY + CGFloat(yOff))
+            let botPt = CGPoint(x: x, y: midY - CGFloat(yOff * 0.35))
+            if i == 0 {
+                topPath.move(to: topPt)
+                ribbonPath.move(to: topPt)
+            } else {
+                topPath.addLine(to: topPt)
+                ribbonPath.addLine(to: topPt)
+            }
+            lowerPts.append(botPt)
+        }
+        for pt in lowerPts.reversed() {
+            ribbonPath.addLine(to: pt)
+        }
+        ribbonPath.closeSubpath()
+        return (topPath, ribbonPath)
     }
 
     public let level: Float
@@ -193,6 +252,7 @@ public struct VoxtSiriWave: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var smoother = LevelSmoother()
+    @State private var startDate = Date()
 
     public init(
         level: Float,
@@ -206,7 +266,7 @@ public struct VoxtSiriWave: View {
         self.isActive = isActive
     }
 
-    /// Smooth 60 FPS animation cadence for the native harmonic light-field wave.
+    /// Smooth 60 FPS animation cadence for the native flowing liquid ribbon wave.
     public static let frameInterval: TimeInterval = 1.0 / 60.0
 
     public static func shouldPauseTimeline(
@@ -253,113 +313,81 @@ public struct VoxtSiriWave: View {
         )
 
         TimelineView(.animation(minimumInterval: Self.frameInterval, paused: paused)) { timeline in
-            let t = paused ? 0.65 : timeline.date.timeIntervalSinceReferenceDate
-            let smooth = smoother.advance(target: target, time: paused ? 0 : t)
+            let elapsed = paused ? 0.85 : max(0, timeline.date.timeIntervalSince(startDate))
+            let smooth = smoother.advance(target: target, time: paused ? 0 : elapsed)
             let active = pow(smooth, 0.55)
 
-            GeometryReader { geo in
-                let w = max(geo.size.width, 1)
-                let h = max(geo.size.height, 1)
-                let amp = h * 0.30 * CGFloat(0.14 + 0.86 * active)
-
-                let wave1 = VoxtHarmonicWaveShape(phase: t * 2.6, amplitude: amp * 0.76, frequency: 1.5)
-                let wave2 = VoxtHarmonicWaveShape(phase: -t * 3.4 + 2.1, amplitude: amp * 0.92, frequency: 2.2)
-                let wave3 = VoxtHarmonicWaveShape(phase: t * 3.9 + 4.2, amplitude: amp, frequency: 1.85)
-
-                ZStack {
-                    // Subtle monochrome core aura behind the filaments (feathered by RadialGradient; zero blur pass).
-                    Ellipse()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    baseColor.opacity(0.12 + 0.14 * active),
-                                    baseColor.opacity(0.04),
-                                    Color.clear,
-                                ],
-                                center: .center,
-                                startRadius: 1,
-                                endRadius: min(w * 0.38, h * 0.48)
-                            )
+            ZStack {
+                // 1. Subtle optical horizon thread grounding the flowing ribbons.
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: baseColor.opacity(0.0), location: 0.0),
+                                .init(color: baseColor.opacity(0.18), location: 0.5),
+                                .init(color: baseColor.opacity(0.0), location: 1.0),
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
                         )
-                        .frame(width: w * 0.76, height: h * 0.82)
+                    )
+                    .frame(height: 0.6)
 
-                    // Precision optical horizon thread (stays calm and sleek during pauses).
-                    Rectangle()
+                // 2. Three unidirectional flowing liquid silk ribbons (native Shape fills & strokes).
+                ForEach(Array(Self.layers.enumerated()), id: \.offset) { idx, layer in
+                    let fillOp = layer.fillOpacity * (0.55 + 0.45 * active)
+                    let coreOp = layer.strokeOpacity * (0.72 + 0.28 * active)
+
+                    VoxtFlowRibbonShape(layerIndex: idx, elapsed: elapsed, active: active, isFill: true)
                         .fill(
                             LinearGradient(
-                                colors: [
-                                    baseColor.opacity(0.0),
-                                    baseColor.opacity(0.22),
-                                    baseColor.opacity(0.32),
-                                    baseColor.opacity(0.22),
-                                    baseColor.opacity(0.0),
+                                stops: [
+                                    .init(color: baseColor.opacity(0.0), location: 0.0),
+                                    .init(color: baseColor.opacity(fillOp * 0.85), location: 0.22),
+                                    .init(color: baseColor.opacity(fillOp), location: 0.5),
+                                    .init(color: baseColor.opacity(fillOp * 0.85), location: 0.78),
+                                    .init(color: baseColor.opacity(0.0), location: 1.0),
                                 ],
                                 startPoint: .leading,
                                 endPoint: .trailing
                             )
                         )
-                        .frame(width: w, height: 0.75)
 
-                    // Layered wide low-opacity glow strokes (zero offscreen blur pass for steady 60 FPS in keyboard extensions).
-                    Self.glowStroke(wave1, baseColor: baseColor, opacity: 0.10, width: 5.5)
-                    Self.glowStroke(wave2, baseColor: baseColor, opacity: 0.14, width: 6.5)
-                    Self.glowStroke(wave3, baseColor: baseColor, opacity: 0.18, width: 7.5)
+                    if layer.hasHalo {
+                        VoxtFlowRibbonShape(layerIndex: idx, elapsed: elapsed, active: active, isFill: false)
+                            .stroke(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: baseColor.opacity(0.0), location: 0.0),
+                                        .init(color: baseColor.opacity(0.14 + 0.08 * active), location: 0.5),
+                                        .init(color: baseColor.opacity(0.0), location: 1.0),
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                ),
+                                style: StrokeStyle(lineWidth: layer.lineWidth + 2.8, lineCap: .round, lineJoin: .round)
+                            )
+                    }
 
-                    // 3 crisp Gaussian-tapered harmonic light filament cores (unblurred native SwiftUI Shapes).
-                    Self.coreStroke(wave1, baseColor: baseColor, opacity: 0.48, width: 1.1)
-                    Self.coreStroke(wave2, baseColor: baseColor, opacity: 0.74, width: 1.35)
-                    Self.coreStroke(wave3, baseColor: baseColor, opacity: 0.96, width: 1.55)
+                    VoxtFlowRibbonShape(layerIndex: idx, elapsed: elapsed, active: active, isFill: false)
+                        .stroke(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: baseColor.opacity(0.0), location: 0.0),
+                                    .init(color: baseColor.opacity(coreOp * 0.80), location: 0.20),
+                                    .init(color: baseColor.opacity(coreOp), location: 0.5),
+                                    .init(color: baseColor.opacity(coreOp * 0.80), location: 0.80),
+                                    .init(color: baseColor.opacity(0.0), location: 1.0),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            ),
+                            style: StrokeStyle(lineWidth: layer.lineWidth, lineCap: .round, lineJoin: .round)
+                        )
                 }
-                .frame(width: w, height: h)
             }
         }
         .accessibilityHidden(true)
-    }
-
-    private static func glowStroke(
-        _ shape: VoxtHarmonicWaveShape,
-        baseColor: Color,
-        opacity: Double,
-        width: CGFloat
-    ) -> some View {
-        shape
-            .stroke(
-                LinearGradient(
-                    colors: [
-                        baseColor.opacity(0.0),
-                        baseColor.opacity(opacity),
-                        baseColor.opacity(opacity * 1.15),
-                        baseColor.opacity(opacity),
-                        baseColor.opacity(0.0),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                ),
-                style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
-            )
-    }
-
-    private static func coreStroke(
-        _ shape: VoxtHarmonicWaveShape,
-        baseColor: Color,
-        opacity: Double,
-        width: CGFloat
-    ) -> some View {
-        shape
-            .stroke(
-                LinearGradient(
-                    colors: [
-                        baseColor.opacity(0.0),
-                        baseColor.opacity(opacity * 0.75),
-                        baseColor.opacity(opacity),
-                        baseColor.opacity(opacity * 0.75),
-                        baseColor.opacity(0.0),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                ),
-                style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
-            )
     }
 
     private final class LevelSmoother {
@@ -566,6 +594,8 @@ public struct VoxtVoiceCaptureCapsule: View {
                         radius: 3,
                         y: 1
                     )
+                    .scaleEffect(x: reduceMotion ? 1.0 : 1.0 + CGFloat(liveLevel) * 0.012, y: 1.0)
+                    .animation(.easeOut(duration: 0.12), value: liveLevel)
 
                 switch mode {
                 case .recording:
@@ -592,8 +622,6 @@ public struct VoxtVoiceCaptureCapsule: View {
                 }
             }
             .frame(width: width, height: height)
-            .scaleEffect(x: reduceMotion ? 1.0 : 1.0 + CGFloat(liveLevel) * 0.012, y: 1.0)
-            .animation(.easeOut(duration: 0.12), value: liveLevel)
             .contentShape(Capsule())
         }
         .buttonStyle(VoxtTactilePressStyle())

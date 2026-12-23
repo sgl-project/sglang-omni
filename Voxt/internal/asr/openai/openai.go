@@ -153,28 +153,36 @@ func IsMOSSHostedTarget(endpoint, model string) bool {
 }
 
 const (
-	mossMaxKeyterms   = 20
-	mossMaxKeytermLen = 30
+	mossMaxKeyterms           = 20
+	mossMaxKeytermLen         = 30
+	selfHostedMaxKeyterms     = 200
 )
 
-// MOSSKeytermsJSON formats dictionary hints into MOSS's bounded JSON array string
-// (at most 20 unique non-empty terms, each <= 30 runes). Returns "" when empty.
-func MOSSKeytermsJSON(hints []string) string {
+// KeytermsJSON formats dictionary hints into a bounded JSON array string
+// (deduplicated in input priority order). maxItems <= 0 means unbounded;
+// maxRunes <= 0 skips per-term rune truncation. Returns "" when empty.
+func KeytermsJSON(hints []string, maxItems, maxRunes int) string {
 	if len(hints) == 0 {
 		return ""
 	}
-	seen := make(map[string]struct{}, mossMaxKeyterms)
-	terms := make([]string, 0, mossMaxKeyterms)
+	capHint := len(hints)
+	if maxItems > 0 && capHint > maxItems {
+		capHint = maxItems
+	}
+	seen := make(map[string]struct{}, capHint)
+	terms := make([]string, 0, capHint)
 	for _, raw := range hints {
 		t := strings.TrimSpace(raw)
 		if t == "" {
 			continue
 		}
-		runes := []rune(t)
-		if len(runes) > mossMaxKeytermLen {
-			t = strings.TrimSpace(string(runes[:mossMaxKeytermLen]))
-			if t == "" {
-				continue
+		if maxRunes > 0 {
+			runes := []rune(t)
+			if len(runes) > maxRunes {
+				t = strings.TrimSpace(string(runes[:maxRunes]))
+				if t == "" {
+					continue
+				}
 			}
 		}
 		if _, dup := seen[t]; dup {
@@ -182,7 +190,7 @@ func MOSSKeytermsJSON(hints []string) string {
 		}
 		seen[t] = struct{}{}
 		terms = append(terms, t)
-		if len(terms) >= mossMaxKeyterms {
+		if maxItems > 0 && len(terms) >= maxItems {
 			break
 		}
 	}
@@ -196,13 +204,55 @@ func MOSSKeytermsJSON(hints []string) string {
 	return string(b)
 }
 
-// MOSSInlineTagPattern matches inline MOSS speaker/timestamp tags such as [S01] or [0.11].
-const MOSSInlineTagPattern = `\[\s*(?:S\d+|\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?)\s*\]`
+// MOSSKeytermsJSON formats dictionary hints into hosted MOSS's bounded JSON
+// array string (at most 20 unique non-empty terms, each <= 30 runes).
+func MOSSKeytermsJSON(hints []string) string {
+	return KeytermsJSON(hints, mossMaxKeyterms, mossMaxKeytermLen)
+}
+
+// SelfHostedKeytermsJSON formats dictionary hints for self-hosted sglang-omni
+// servers (at most 200 unique non-empty terms).
+func SelfHostedKeytermsJSON(hints []string) string {
+	return KeytermsJSON(hints, selfHostedMaxKeyterms, 0)
+}
+
+// MOSSInlineTagPattern matches inline MOSS speaker/timestamp tags such as
+// [S01], [0.11], [12,34], [0.00-1.20], and leading orphan tags like 0.00] or S01].
+const MOSSInlineTagPattern = `(?:\[\s*(?:S\d+|\d+(?:[.,]\d+)?(?:\s*-\s*\d+(?:[.,]\d+)?)?)\s*\]|(?:^|\s)(?:S\d+|\d+(?:[.,]\d+)?)\])`
 
 var mossInlineTagRE = regexp.MustCompile(MOSSInlineTagPattern)
+var mossLeadingOrphanRE = regexp.MustCompile(`^(?:\s*(?:S\d+|\d+(?:[.,]\d+)?)\])+`)
+
+func isASCIIWord(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+var mossWhitespaceRE = regexp.MustCompile(`\s+`)
 
 func stripMOSSDiarizeTags(text string) string {
-	return strings.Join(strings.Fields(mossInlineTagRE.ReplaceAllString(text, " ")), " ")
+	s := mossLeadingOrphanRE.ReplaceAllString(text, "")
+	locs := mossInlineTagRE.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return strings.TrimSpace(mossWhitespaceRE.ReplaceAllString(s, " "))
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	prev := 0
+	for _, loc := range locs {
+		out.WriteString(s[prev:loc[0]])
+		// Insert a space only when joining two ASCII word characters so CJK
+		// text never picks up stray spaces across stripped timestamps/speakers.
+		if out.Len() > 0 && loc[1] < len(s) {
+			left := out.String()[out.Len()-1]
+			right := s[loc[1]]
+			if isASCIIWord(left) && isASCIIWord(right) {
+				out.WriteByte(' ')
+			}
+		}
+		prev = loc[1]
+	}
+	out.WriteString(s[prev:])
+	return strings.TrimSpace(mossWhitespaceRE.ReplaceAllString(out.String(), " "))
 }
 
 func isChatAudioModel(model string) bool {
@@ -321,10 +371,20 @@ func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, s
 	}
 	lowerModel := strings.ToLower(c.model)
 	mossHosted := IsMOSSHostedTarget(c.endpoint, c.model)
+	mossSelfHosted := !mossHosted && IsMOSSDiarizeModel(c.model)
 	skipPrompt := miniMax || mossHosted || (strings.Contains(lowerModel, "gpt-4o") && strings.Contains(lowerModel, "diarize"))
 	if mossHosted {
 		if kt := MOSSKeytermsJSON(req.Hints); kt != "" {
 			fields = append(fields, [2]string{"keyterms", kt})
+		}
+	} else if mossSelfHosted {
+		// Self-hosted sglang-omni MTD: pass structured keyterms (up to 200) and
+		// never overwrite `prompt` with bare dictionary hints.
+		if kt := SelfHostedKeytermsJSON(req.Hints); kt != "" {
+			fields = append(fields, [2]string{"keyterms", kt})
+		}
+		if p := strings.TrimSpace(req.Prompt); p != "" {
+			fields = append(fields, [2]string{"prompt", p})
 		}
 	} else if p := Prompt(req.Prompt, req.Hints); p != "" && !skipPrompt {
 		fields = append(fields, [2]string{"prompt", p})

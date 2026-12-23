@@ -4,10 +4,359 @@ import VoxtBridge
 import UIKit
 #endif
 
+/// Consolidated metrics for the most recent `Qwen3ASRANESpeechEngine` run (batch or incremental stream),
+/// consumed by `VoiceSession` to persist per-entry History performance metrics.
+public struct Qwen3ASRANERunSummary: Equatable, Sendable {
+    public let path: String
+    public let chunks: Int
+    public let tokPerSec: Double?
+    public let rtf: Double?
+    public let ttftMs: Int?
+
+    public init(path: String, chunks: Int, tokPerSec: Double?, rtf: Double?, ttftMs: Int?) {
+        self.path = path
+        self.chunks = chunks
+        self.tokPerSec = tokPerSec
+        self.rtf = rtf
+        self.ttftMs = ttftMs
+    }
+}
+
+/// Pause-triggered incremental audio chunker for `Qwen3-ASR 1.7B (ANE)`.
+///
+/// Buffers 16 kHz mono Float samples while the user speaks, tracks an adaptive ambient noise floor,
+/// and seals a chunk when either:
+/// - a natural breath pause (>= `pauseDurationSeconds`) occurs after `minChunkSeconds` (5.5 s), or
+/// - buffered audio reaches `maxChunkSeconds` (13.5 s), cutting at the lowest-energy 100 ms window
+///   in the trailing 3.0 s so chunks never overflow ANE's `CAP = 512` host-KV window.
+///
+/// Short dictations (< 5.5 s) emit zero mid-recording chunks (0x overhead) and decode once at Stop.
+public struct Qwen3ASRANEPauseChunker: Sendable {
+    public static let defaultSampleRate: Int = 16_000
+    public static let defaultMinChunkSeconds: Double = 5.5
+    public static let defaultMaxChunkSeconds: Double = 13.5
+    public static let defaultPauseDurationSeconds: Double = 0.40
+    public static let defaultSearchSeconds: Double = 3.0
+
+    private let sampleRate: Int
+    private let frameSize: Int // 20 ms
+    private let minChunkSamples: Int
+    private let maxChunkSamples: Int
+    private let requiredQuietFrames: Int
+    private let searchSamples: Int
+
+    private var buffer: [Float] = []
+    private var scannedOffset: Int = 0
+    private var quietFrameStreak: Int = 0
+    private var noiseFloorRMS: Float = 0.002
+    private var speechPeakRMS: Float = 0.002
+    private var hasEnergyEstimate: Bool = false
+
+    public init(
+        sampleRate: Int = defaultSampleRate,
+        minChunkSeconds: Double = defaultMinChunkSeconds,
+        maxChunkSeconds: Double = defaultMaxChunkSeconds,
+        pauseDurationSeconds: Double = defaultPauseDurationSeconds,
+        searchSeconds: Double = defaultSearchSeconds
+    ) {
+        self.sampleRate = max(1, sampleRate)
+        self.frameSize = max(1, self.sampleRate / 50) // 20 ms
+        self.minChunkSamples = max(self.frameSize, Int((minChunkSeconds * Double(self.sampleRate)).rounded()))
+        self.maxChunkSamples = max(self.minChunkSamples + self.frameSize, Int((maxChunkSeconds * Double(self.sampleRate)).rounded()))
+        let frameDur = Double(self.frameSize) / Double(self.sampleRate)
+        self.requiredQuietFrames = max(1, Int((pauseDurationSeconds / frameDur).rounded()))
+        self.searchSamples = min(self.maxChunkSamples / 2, Int((searchSeconds * Double(self.sampleRate)).rounded()))
+    }
+
+    /// Appends live 16 kHz samples and returns zero or more sealed chunks ready for serial ANE decoding.
+    /// Guarantees lossless preservation: `sum(emitted) + flushRemaining() == total appended`.
+    public mutating func append(_ samples: ArraySlice<Float>) -> [[Float]] {
+        guard !samples.isEmpty else { return [] }
+        buffer.append(contentsOf: samples)
+        var emitted: [[Float]] = []
+
+        while true {
+            var didCut = false
+            while scannedOffset + frameSize <= buffer.count {
+                let rms = frameRMS(start: scannedOffset, length: frameSize)
+                if !hasEnergyEstimate {
+                    noiseFloorRMS = rms
+                    speechPeakRMS = rms
+                    hasEnergyEstimate = true
+                } else {
+                    // Track lower noise floor envelope (fast downward, very slow upward)
+                    // and upper speech envelope (fast upward, slow downward) for scale-invariant pause detection
+                    // across -55 dB whispers, normal speech, KTV (-31 dB), and subway (-27 dB) noise.
+                    let floorAlpha: Float = rms < noiseFloorRMS ? 0.20 : 0.003
+                    noiseFloorRMS = noiseFloorRMS + floorAlpha * (rms - noiseFloorRMS)
+
+                    let peakAlpha: Float = rms > speechPeakRMS ? 0.25 : 0.006
+                    speechPeakRMS = max(noiseFloorRMS, speechPeakRMS + peakAlpha * (rms - speechPeakRMS))
+                }
+
+                let hasDynamicContrast = speechPeakRMS > max(noiseFloorRMS * 1.45, 0.0004)
+                let pauseThreshold = noiseFloorRMS + 0.22 * (speechPeakRMS - noiseFloorRMS)
+                let isPauseFrame = hasDynamicContrast && rms <= pauseThreshold
+                if isPauseFrame {
+                    quietFrameStreak += 1
+                } else {
+                    quietFrameStreak = 0
+                }
+                scannedOffset += frameSize
+
+                if scannedOffset >= minChunkSamples && quietFrameStreak >= requiredQuietFrames {
+                    let cut = scannedOffset
+                    emitted.append(Array(buffer[0..<cut]))
+                    buffer.removeFirst(cut)
+                    scannedOffset = 0
+                    quietFrameStreak = 0
+                    didCut = true
+                    break
+                }
+
+                if scannedOffset >= maxChunkSamples {
+                    let cut = lowestEnergyCutIndex(upTo: maxChunkSamples)
+                    emitted.append(Array(buffer[0..<cut]))
+                    buffer.removeFirst(cut)
+                    scannedOffset = 0
+                    quietFrameStreak = 0
+                    didCut = true
+                    break
+                }
+            }
+            if !didCut { break }
+        }
+        return emitted
+    }
+
+    /// Flushes all remaining buffered audio at recording Stop.
+    public mutating func flushRemaining() -> [Float] {
+        guard !buffer.isEmpty else { return [] }
+        let tail = buffer
+        buffer.removeAll(keepingCapacity: false)
+        scannedOffset = 0
+        quietFrameStreak = 0
+        return tail
+    }
+
+    private func frameRMS(start: Int, length: Int) -> Float {
+        var sumSq: Float = 0
+        for i in start..<(start + length) {
+            let s = buffer[i]
+            sumSq += s * s
+        }
+        return sqrt(sumSq / Float(max(1, length)))
+    }
+
+    private func lowestEnergyCutIndex(upTo hardEnd: Int) -> Int {
+        let windowSize = max(1, sampleRate / 10) // 100 ms
+        let searchStart = max(windowSize, hardEnd - searchSamples)
+        var bestCut = hardEnd
+        var bestEnergy = Float.greatestFiniteMagnitude
+        var cursor = searchStart
+        while cursor + windowSize <= hardEnd {
+            var energy: Float = 0
+            for i in cursor..<(cursor + windowSize) {
+                let s = buffer[i]
+                energy += s * s
+            }
+            if energy < bestEnergy {
+                bestEnergy = energy
+                bestCut = cursor + windowSize / 2
+            }
+            cursor += windowSize / 2
+        }
+        return min(max(1, bestCut), buffer.count)
+    }
+}
+
+/// Serial (concurrency = 1) pause-triggered incremental ANE streaming session.
+///
+/// Decodes sealed speech clauses in the background while the user keeps talking so Stop only waits
+/// for the final short tail (< 6 s), while emitting strictly monotonic live partials
+/// (`committed_rewrites == 0`) that also unlock `SpeculativeHeadStart`.
+public final class Qwen3ASRANEStreamingSession: StreamingSpeechSession, @unchecked Sendable {
+    public typealias ChunkCleaner = @Sendable (_ chunk: [Float]) async -> (samples: [Float], report: AudioCleanReport?)
+    public typealias ChunkDecoder = @Sendable (_ chunk: [Float]) async throws -> (text: String, telemetry: Qwen3ASRANETelemetry?)
+    public typealias CompletionHook = @Sendable (
+        _ totalAudioSeconds: Double,
+        _ tailWallMs: Double,
+        _ chunks: Int,
+        _ telemetries: [Qwen3ASRANETelemetry]
+    ) -> Void
+
+    /// Minimum trailing splinter duration (seconds) worth running through DSP + ANE on Stop.
+    /// Avoids wasting an ANE prefill on 30 ms trailing splinters right after a pause cut.
+    public static let minTrailingChunkSeconds: Double = 0.18
+
+    private let language: String?
+    private let chunkCleaner: ChunkCleaner?
+    private let decodeChunk: ChunkDecoder
+    private let onComplete: CompletionHook?
+
+    private let lock = NSLock()
+    private var chunker: Qwen3ASRANEPauseChunker
+    private var onPartial: (@Sendable (String) -> Void)?
+    private var committedParts: [String] = []
+    private var telemetries: [Qwen3ASRANETelemetry] = []
+    private var aggregatedAudioReport: AudioCleanReport?
+    private var totalDSPProcessMs: Double = 0
+    private var totalAppendedSamples: Int = 0
+    private var decodedChunkCount: Int = 0
+    private var cancelled: Bool = false
+    private var activeChain: Task<Void, Error>?
+
+    public var latestAudioReport: AudioCleanReport? {
+        lock.withLock { aggregatedAudioReport }
+    }
+
+    public init(
+        language: String?,
+        chunker: Qwen3ASRANEPauseChunker = Qwen3ASRANEPauseChunker(),
+        chunkCleaner: ChunkCleaner? = nil,
+        decodeChunk: @escaping ChunkDecoder,
+        onComplete: CompletionHook? = nil
+    ) {
+        self.language = language
+        self.chunker = chunker
+        self.chunkCleaner = chunkCleaner
+        self.decodeChunk = decodeChunk
+        self.onComplete = onComplete
+    }
+
+    public func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {
+        lock.withLock {
+            self.onPartial = onPartial
+        }
+    }
+
+    public func append(_ samples: ArraySlice<Float>) async throws {
+        guard !samples.isEmpty else { return }
+        let sealedChunks: [[Float]] = lock.withLock {
+            guard !cancelled else { return [] }
+            totalAppendedSamples += samples.count
+            return chunker.append(samples)
+        }
+        for chunk in sealedChunks {
+            enqueueDecode(chunk, emitPartial: true, isTail: false)
+        }
+    }
+
+    public func finish() async throws -> String {
+        let stopStart = CFAbsoluteTimeGetCurrent()
+        let remaining: [Float] = lock.withLock {
+            guard !cancelled else { return [] }
+            return chunker.flushRemaining()
+        }
+        let minTailSamples = Int((Self.minTrailingChunkSeconds * Double(Recording.sampleRate)).rounded())
+        let hadPriorChunks = lock.withLock { activeChain != nil }
+        if !remaining.isEmpty && (!hadPriorChunks || remaining.count >= minTailSamples) {
+            enqueueDecode(remaining, emitPartial: false, isTail: true)
+        }
+        let chain = lock.withLock { activeChain }
+        if let chain {
+            try await chain.value
+        }
+
+        let tailWallMs = (CFAbsoluteTimeGetCurrent() - stopStart) * 1000.0
+        let snapshot = lock.withLock {
+            (
+                parts: committedParts,
+                telemetries: telemetries,
+                chunks: decodedChunkCount,
+                audioSec: Double(totalAppendedSamples) / Double(Recording.sampleRate)
+            )
+        }
+        let joined = AppleSpeechEngine.joinTranscriptParts(snapshot.parts, language: language)
+        onComplete?(snapshot.audioSec, tailWallMs, snapshot.chunks, snapshot.telemetries)
+        guard !joined.isEmpty else {
+            throw SpeechError.noSpeech
+        }
+        return joined
+    }
+
+    public func cancel() async {
+        let chain: Task<Void, Error>? = lock.withLock {
+            cancelled = true
+            _ = chunker.flushRemaining()
+            let current = activeChain
+            activeChain = nil
+            return current
+        }
+        chain?.cancel()
+    }
+
+    private func enqueueDecode(_ rawChunk: [Float], emitPartial: Bool, isTail: Bool) {
+        _ = isTail
+        lock.withLock {
+            guard !cancelled else { return }
+            let previous = activeChain
+            let cleaner = chunkCleaner
+            let decoder = decodeChunk
+            let lang = language
+            let nextTask = Task<Void, Error>(priority: .userInitiated) { [weak self] in
+                if let previous {
+                    try await previous.value
+                }
+                try Task.checkCancellation()
+                guard let self else { return }
+
+                // Run the shared Go adaptive audio front-end (95 Hz HPF + SNR-gated GTCRN denoiser +
+                // quiet/whisper soft gain + limiter) BEFORE silence trim & ANE decode so streaming
+                // preserves 100% of Build 100's KTV/subway/whisper accuracy.
+                let preparedSamples: [Float]
+                if let cleaner {
+                    let (cleaned, rep) = await cleaner(rawChunk)
+                    preparedSamples = cleaned.isEmpty ? rawChunk : cleaned
+                    if let rep {
+                        self.lock.withLock {
+                            self.totalDSPProcessMs += rep.processMs ?? 0
+                            var merged = rep
+                            merged.processMs = self.totalDSPProcessMs
+                            self.aggregatedAudioReport = merged
+                        }
+                    }
+                } else {
+                    preparedSamples = rawChunk
+                }
+
+                let trimmed = AudioTrimmer.trimSilence(Recording(samples: preparedSamples))
+                let working = trimmed.samples.isEmpty ? preparedSamples : trimmed.samples
+                guard !Qwen3ASRANESpeechEngine.isEffectivelySilent(working) else { return }
+
+                try Task.checkCancellation()
+                let (piece, telemetry) = try await decoder(working)
+                try Task.checkCancellation()
+                let cleanedText = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+                let partialToEmit: (String, (@Sendable (String) -> Void)?)? = self.lock.withLock {
+                    guard !self.cancelled else { return nil }
+                    self.decodedChunkCount += 1
+                    if let telemetry {
+                        self.telemetries.append(telemetry)
+                    }
+                    if !cleanedText.isEmpty {
+                        self.committedParts.append(cleanedText)
+                        if emitPartial {
+                            let joined = AppleSpeechEngine.joinTranscriptParts(self.committedParts, language: lang)
+                            return (joined, self.onPartial)
+                        }
+                    }
+                    return nil
+                }
+                if let (text, handler) = partialToEmit, !text.isEmpty {
+                    handler?(text)
+                }
+            }
+            activeChain = nextTask
+        }
+    }
+}
+
 /// On-device `Qwen3-ASR-1.7B` SpeechEngine powered by Apple Neural Engine (`CoreAI` + `CoreML`).
-/// - Runs stop-and-transcribe batch mode (50% lower battery than naive 1 s drafts, 100% background/lock-screen safe).
-/// - Automatically splits recordings >14 s at low-energy pauses so chunks never overflow `CAP = 512`.
-/// - Includes a silence energy guard to block Qwen3-ASR's silence/dictionary-echo hallucination mode.
+/// - Uses pause-triggered incremental streaming (concurrency = 1) while speaking so Stop only waits
+///   for the final short tail, with zero extra overhead on short (< 5.5 s) utterances.
+/// - Automatically splits long continuous recordings at low-energy pauses so chunks never overflow `CAP = 512`.
+/// - Includes a silence energy guard and greedy-decode repetition breaker.
 public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Sendable {
     public static let maxChunkSeconds: Double = 14.0
     public static let silenceSearchSeconds: Double = 3.0
@@ -19,6 +368,13 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
     public let store: Qwen3ASRANEModelStore
     private let capabilityProvider: @Sendable () -> Qwen3ASRANEDeviceCapability
     private let memoryPressureSource: DispatchSourceMemoryPressure?
+    private let summaryLock = NSLock()
+    private var _latestRunSummary: Qwen3ASRANERunSummary?
+    private var _chunkCleaner: Qwen3ASRANEStreamingSession.ChunkCleaner?
+
+    public func setChunkCleaner(_ cleaner: Qwen3ASRANEStreamingSession.ChunkCleaner?) {
+        summaryLock.withLock { _chunkCleaner = cleaner }
+    }
 
     #if canImport(CoreAI)
     private let runtimeBox: Any?
@@ -88,10 +444,94 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         terms: [Term],
         prompt: String?
     ) async throws -> (any StreamingSpeechSession)? {
-        // Trigger background warm reload while the user speaks so Stop -> Final hits warm cache (~0.36 s hidden).
+        // Trigger background warm reload while the user speaks so Stop -> Final hits warm cache.
         prewarmInBackground()
-        // Return nil to use stop-and-transcribe batch mode (faster per-joule, 50% less battery, thermally calm).
+        guard capabilityProvider().isAllowed, store.isDownloaded else {
+            return nil
+        }
+        #if canImport(CoreAI)
+        guard #available(iOS 27.0, macOS 27.0, *),
+              let runtime = runtimeBox as? Qwen3ASRANERuntime else {
+            return nil
+        }
+        let systemPrompt = Self.buildSystemPrompt(context: prompt, terms: terms)
+        let storeRef = store
+        let memBeforeMB = Qwen3ASRANEMemory.residentFootprintMB()
+        let thermalBefore = Qwen3ASRANEMemory.thermalStateLabel()
+        let batteryBefore = await Self.sampleBatteryState()
+        let cleaner = summaryLock.withLock { _chunkCleaner }
+        return Qwen3ASRANEStreamingSession(
+            language: language,
+            chunkCleaner: cleaner,
+            decodeChunk: { chunk in
+                try await runtime.transcribeChunk(
+                    samples: chunk[...],
+                    language: language,
+                    systemPrompt: systemPrompt,
+                    store: storeRef
+                )
+            },
+            onComplete: { [weak self] audioSeconds, tailWallMs, chunks, telemetries in
+                storeRef.markCompiled()
+                let totalLoadMs = telemetries.reduce(0.0) { $0 + $1.loadMs }
+                let anyColdLoad = telemetries.contains(where: \.wasColdLoad)
+                let totalEncMs = telemetries.reduce(0.0) { $0 + $1.encoderMs }
+                let totalPrefillMs = telemetries.reduce(0.0) { $0 + $1.prefillMs }
+                let firstTTFTMs = telemetries.first?.ttftMs ?? 0
+                let totalDecodeMs = telemetries.reduce(0.0) { $0 + $1.decodeMs }
+                let totalTokens = telemetries.reduce(0) { $0 + $1.decodeTokens }
+                let computeWallMs = telemetries.reduce(0.0) { $0 + $1.totalMs }
+                let peakResidentMB = telemetries.map(\.residentMB).max() ?? memBeforeMB
+                let minAvailMemMB = telemetries.compactMap(\.availableMemMB).min()
+                let thermalAfter = Qwen3ASRANEMemory.thermalStateLabel()
+                let tokPerSec: Double? = (totalDecodeMs > 0 && totalTokens > 0)
+                    ? Double(totalTokens) / (totalDecodeMs / 1000.0)
+                    : nil
+                let rtf: Double? = audioSeconds > 0 ? (computeWallMs / 1000.0) / audioSeconds : nil
+                self?.recordRunSummary(Qwen3ASRANERunSummary(
+                    path: "stream",
+                    chunks: chunks,
+                    tokPerSec: tokPerSec,
+                    rtf: rtf,
+                    ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil
+                ))
+                Task { @MainActor in
+                    let batteryAfter = Self.sampleBatteryState()
+                    var fields = Self.telemetryDiagnosticFields(
+                        audioSeconds: audioSeconds,
+                        chunks: chunks,
+                        loadMs: totalLoadMs,
+                        wasColdLoad: anyColdLoad,
+                        encoderMs: totalEncMs,
+                        prefillMs: totalPrefillMs,
+                        ttftMs: firstTTFTMs,
+                        decodeMs: totalDecodeMs,
+                        decodeTokens: totalTokens,
+                        totalWallMs: computeWallMs,
+                        memBeforeMB: memBeforeMB,
+                        memPeakMB: peakResidentMB,
+                        availMemMinMB: minAvailMemMB,
+                        thermalBefore: thermalBefore,
+                        thermalAfter: thermalAfter,
+                        batteryBeforePct: batteryBefore.percent,
+                        batteryAfterPct: batteryAfter.percent,
+                        batteryState: batteryAfter.state,
+                        lowPowerMode: Qwen3ASRANEMemory.isLowPowerModeEnabled()
+                    )
+                    fields["path"] = "stream"
+                    fields["tailMs"] = String(format: "%.0f", tailWallMs)
+                    DiagnosticsLog.shared.record(
+                        .asr,
+                        "asr.ane",
+                        durationMs: Int(tailWallMs.rounded()),
+                        fields: fields
+                    )
+                }
+            }
+        )
+        #else
         return nil
+        #endif
     }
 
     public func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
@@ -234,6 +674,17 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         )
 
         let joined = AppleSpeechEngine.joinTranscriptParts(parts, language: input.language)
+        let batchTokPerSec: Double? = (totalDecodeMs > 0 && totalTokens > 0)
+            ? Double(totalTokens) / (totalDecodeMs / 1000.0)
+            : nil
+        let batchRTF: Double? = audioSeconds > 0 ? (totalWallMs / 1000.0) / audioSeconds : nil
+        recordRunSummary(Qwen3ASRANERunSummary(
+            path: "batch",
+            chunks: ranChunks,
+            tokPerSec: batchTokPerSec,
+            rtf: batchRTF,
+            ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil
+        ))
         store.markCompiled()
         guard !joined.isEmpty else {
             throw SpeechError.noSpeech
@@ -262,13 +713,17 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         return segments.joined(separator: "\n")
     }
 
-    public func prewarmInBackground() {
+    public func canPrewarmCompiledModel() -> Bool {
+        capabilityProvider().isAllowed && store.isCompiled
+    }
+
+    public func prewarmInBackground(priority: TaskPriority = .userInitiated) {
         guard capabilityProvider().isAllowed, store.isDownloaded else { return }
         #if canImport(CoreAI)
         guard #available(iOS 27.0, macOS 27.0, *),
               let runtime = runtimeBox as? Qwen3ASRANERuntime else { return }
         let s = store
-        Task.detached(priority: .utility) {
+        Task.detached(priority: priority) {
             try? await runtime.warmLoad(store: s)
         }
         #endif
@@ -401,6 +856,14 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         #endif
     }
 
+    public func latestRunSummary() -> Qwen3ASRANERunSummary? {
+        summaryLock.withLock { _latestRunSummary }
+    }
+
+    private func recordRunSummary(_ summary: Qwen3ASRANERunSummary) {
+        summaryLock.withLock { _latestRunSummary = summary }
+    }
+
     public func latestTelemetry() async -> Qwen3ASRANETelemetry? {
         #if canImport(CoreAI)
         guard #available(iOS 27.0, macOS 27.0, *),
@@ -431,6 +894,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
     @Published public private(set) var isLoadedInMemory: Bool = false
     @Published public private(set) var selfTestMessage: String?
     public private(set) var unloadRequestCount: Int = 0
+    public private(set) var prewarmRequestCount: Int = 0
 
     public let engine: Qwen3ASRANESpeechEngine
     public var store: Qwen3ASRANEModelStore { engine.store }
@@ -544,6 +1008,14 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
                 self.phase = .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Warm-loads an already compiled ANE model in the foreground (typically ~0.36 s) so the
+    /// first dictation from the keyboard or main app never stalls cold-loading in the background.
+    public func prewarmIfCompiled() {
+        guard engine.canPrewarmCompiledModel() else { return }
+        prewarmRequestCount += 1
+        engine.prewarmInBackground(priority: .userInitiated)
     }
 
     public func unloadWeightsNow() {

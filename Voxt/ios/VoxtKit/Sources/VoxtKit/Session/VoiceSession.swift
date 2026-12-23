@@ -1,5 +1,7 @@
 import Combine
 import Foundation
+import KotoSessionKit
+import VoxtBridge
 #if os(iOS)
 import UIKit
 #endif
@@ -32,21 +34,30 @@ private final class TakeSpooler: @unchecked Sendable {
     private let takes: TakeStore
     private let diagnostics: DiagnosticsLog
     private var _written: Int = 0
+    private var _segmentBase: Int = 0
 
     init(takeID: UUID, takes: TakeStore, diagnostics: DiagnosticsLog, initialWritten: Int = 0) {
         self.takeID = takeID
         self.takes = takes
         self.diagnostics = diagnostics
         self._written = initialWritten
+        self._segmentBase = initialWritten
     }
 
     var written: Int {
         lock.withLock { _written }
     }
 
+    func beginNextSegment() {
+        lock.withLock {
+            _segmentBase = _written
+        }
+    }
+
     func flushFromRecorder(_ recorder: AudioRecorder) {
         lock.withLock {
-            let next = recorder.samples(from: _written)
+            let localOffset = max(0, _written - _segmentBase)
+            let next = recorder.samples(from: localOffset)
             guard !next.isEmpty else { return }
             do {
                 try takes.append(next[...], to: takeID)
@@ -107,6 +118,7 @@ public enum SessionState: Equatable, Sendable {
     case idle
     case starting
     case recording
+    case paused
     case recognizing
     case composing
     case done
@@ -145,6 +157,10 @@ public struct SessionEnvironment: Sendable {
     /// Optional hook to claim an iOS background task while `.recognizing` / `.composing` so
     /// in-flight ASR and LLM requests survive auto-lock; returns an idempotent end closure.
     public var beginBackgroundTask: (@MainActor @Sendable (String, @escaping @Sendable () -> Void) -> (() -> Void))?
+    /// When true (Main App voice/meeting sessions), a system audio interruption (phone call,
+    /// alarm) pauses the active recording cleanly via `KotoSessionContinuity` instead of
+    /// prematurely ending the session so the user can resume without losing captured audio.
+    public var pauseOnInterruption: Bool = false
 
     public static var defaultBeginBackgroundTask: (@MainActor @Sendable (String, @escaping @Sendable () -> Void) -> (() -> Void))? {
         #if os(iOS)
@@ -197,15 +213,40 @@ public struct SessionEnvironment: Sendable {
                 case .appleSpeech:
                     return AppleSpeechEngine(requireOffline: settings.speech.requireOffline, scratch: scratch)
                 case .qwen3ASR17BANE:
+                    Self.attachANEChunkCleaner(core: core)
                     return Qwen3ASRANESpeechEngine.shared
                 }
             case .localANE:
+                Self.attachANEChunkCleaner(core: core)
                 return Qwen3ASRANESpeechEngine.shared
             case .remote:
                 let canonicalPreset = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
                 return RemoteSpeechEngine(core: core, preset: canonicalPreset, endpoint: settings.speech.endpoint,
                                           model: settings.speech.model, key: keys.key(KeyAccount.speech(settings.speech.preset)),
                                           appID: settings.speech.appID, scratch: scratch)
+            }
+        }
+    }
+
+    private static func attachANEChunkCleaner(core: CoreService) {
+        Qwen3ASRANESpeechEngine.shared.setChunkCleaner { samples in
+            guard !samples.isEmpty else { return (samples, nil) }
+            let pcmBase64 = await Task.detached(priority: .userInitiated) {
+                WAV.encodePCM16(samples[...]).base64EncodedString()
+            }.value
+            do {
+                let res = try await core.cleanAudio(AudioCleanRequest(
+                    pcmBase64: pcmBase64,
+                    sampleRate: Recording.sampleRate
+                ))
+                let decoded: [Float]? = await Task.detached(priority: .userInitiated) {
+                    guard let outData = Data(base64Encoded: res.pcmBase64), !outData.isEmpty else { return nil }
+                    let s = WAV.decodePCM16(outData)
+                    return s.isEmpty ? nil : s
+                }.value
+                return (decoded ?? samples, res.report)
+            } catch {
+                return (samples, nil)
             }
         }
     }
@@ -243,6 +284,8 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var level: Float = 0
     @Published public private(set) var levels: [Float] = []
     @Published public private(set) var startedAt: Date?
+    @Published public private(set) var elapsedRecordedSeconds: TimeInterval = 0
+    @Published public private(set) var pausedByInterruption = false
     @Published public private(set) var activeInputDevice: String?
     @Published public private(set) var liveTranscript = ""
     @Published public private(set) var speech = ""
@@ -286,6 +329,8 @@ public final class VoiceSession: ObservableObject {
     private var speculative: SpeculativeCleaner?
     private var latestNoiseFloorDB: Double?
     private var latestSpeechLevelDB: Double?
+    private var latestDspMs: Int?
+    private var latestRecordingSeconds: Double?
     private var headStartTask: Task<Void, Never>?
     private var latestPartial = ""
     private var loggedFirstPartial = false
@@ -297,6 +342,18 @@ public final class VoiceSession: ObservableObject {
     private var stopRequested = false
     /// The start attempt that currently owns (or is opening) the shared recorder.
     private var recorderOwner: UUID?
+    /// KotoCore continuity state machine tracking active/paused/interrupted transitions.
+    private let continuity = KotoSessionContinuity()
+    /// Accumulated 16 kHz mono Float32 samples across pause/resume boundaries.
+    private var pausedSegments: [Float] = []
+    /// Accumulated active recording seconds prior to the current active segment.
+    private var pausedDuration: TimeInterval = 0
+    /// Live transcript text accumulated from earlier segments prior to pause/resume.
+    private var pausedLiveTranscriptPrefix = ""
+
+    public var continuityPhase: KotoSessionContinuity.Phase {
+        continuity.phase
+    }
 
     public init(environment: SessionEnvironment, feature: Feature = .transcribe, settings: @escaping () -> AppSettings) {
         env = environment
@@ -306,7 +363,7 @@ public final class VoiceSession: ObservableObject {
 
     public var isBusy: Bool {
         switch state {
-        case .starting, .recording, .recognizing, .composing: return true
+        case .starting, .recording, .paused, .recognizing, .composing: return true
         default: return false
         }
     }
@@ -315,9 +372,9 @@ public final class VoiceSession: ObservableObject {
         state == .starting || state == .recording || recorderOwner != nil
     }
 
-    /// Take ID currently being recorded, if any (excluded from stale `.recording` recovery).
+    /// Take ID currently being recorded or paused, if any (excluded from stale `.recording` recovery).
     public var activeTakeID: UUID? {
-        state == .recording ? take : nil
+        (state == .recording || state == .paused) ? take : nil
     }
 
     /// Starts recording, after the microphone permission.
@@ -354,7 +411,11 @@ public final class VoiceSession: ObservableObject {
             }, onInterrupted: { [weak self] in
                 Task { @MainActor in
                     guard let self, self.state == .starting || self.state == .recording else { return }
-                    self.stop()
+                    if self.env.pauseOnInterruption && self.state == .recording {
+                        self.pause(byInterruption: true)
+                    } else {
+                        self.stop()
+                    }
                 }
             })
             guard starting == attempt else {
@@ -384,6 +445,7 @@ public final class VoiceSession: ObservableObject {
                 }
             }
             activeInputDevice = env.recorder.activeInputDeviceName
+            continuity.beginSession()
             state = .recording
             env.diagnostics.record(.session, "session.start", fields: [
                 "feature": feature.rawValue,
@@ -421,6 +483,139 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
+    /// Pauses an active recording without discarding audio, preserving captured samples
+    /// and accumulated elapsed duration so the user can resume or finish cleanly.
+    public func pause(byInterruption: Bool = false) {
+        guard state == .recording else { return }
+        recorderOwner = nil
+        flushing?.cancel()
+        flushing = nil
+        streamTask?.cancel()
+        streamTask = nil
+        headStartTask?.cancel()
+        headStartTask = nil
+        speculative?.cancelAll()
+        speculative = nil
+        if let active = liveStream {
+            liveStream = nil
+            Task { await active.cancel() }
+        }
+        liveStreamFailed = false
+        streamSent = 0
+        latestPartial = ""
+
+        let seg = env.recorder.stop()
+        if !seg.samples.isEmpty {
+            pausedSegments.append(contentsOf: seg.samples)
+            pausedDuration += seg.duration
+            spooler?.flushTail(from: pausedSegments)
+            if let activeSpooler = spooler {
+                written = activeSpooler.written
+            }
+        }
+        let currentTranscript = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !currentTranscript.isEmpty {
+            pausedLiveTranscriptPrefix = currentTranscript
+        }
+        elapsedRecordedSeconds = pausedDuration
+        pausedByInterruption = byInterruption
+        level = 0
+        startedAt = nil
+        if byInterruption {
+            continuity.handleInterruptionBegan(reason: "audio_interruption")
+        }
+        env.diagnostics.record(.session, "session.pause", fields: [
+            "feature": feature.rawValue,
+            "byInterruption": byInterruption ? "true" : "false",
+            "elapsedSec": String(format: "%.1f", pausedDuration),
+        ])
+        state = .paused
+    }
+
+    /// Resumes a paused recording by opening a fresh microphone segment and continuing
+    /// the elapsed timer, disk spooling, and live preview seamlessly.
+    public func resume() async {
+        guard state == .paused, starting == nil else { return }
+        if microphoneBusy?() == true {
+            return
+        }
+        let attempt = UUID()
+        starting = attempt
+        defer {
+            if starting == attempt {
+                starting = nil
+            }
+        }
+        recorderOwner = attempt
+        do {
+            try await env.recorder.start(onLevel: { [weak self] value in
+                Task { @MainActor in
+                    guard let self, self.state == .recording else { return }
+                    self.level = value
+                }
+            }, onInterrupted: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.state == .recording else { return }
+                    if self.env.pauseOnInterruption {
+                        self.pause(byInterruption: true)
+                    } else {
+                        self.stop()
+                    }
+                }
+            })
+            guard starting == attempt, state == .paused else {
+                if recorderOwner == attempt {
+                    recorderOwner = nil
+                }
+                if state != .recording {
+                    env.recorder.cancel()
+                }
+                return
+            }
+            let wasInterrupted = pausedByInterruption
+            pausedByInterruption = false
+            startedAt = Date().addingTimeInterval(-pausedDuration)
+            activeInputDevice = env.recorder.activeInputDeviceName
+            spooler?.beginNextSegment()
+            if wasInterrupted {
+                continuity.handleInterruptionEnded(shouldResume: true)
+            } else {
+                continuity.beginSession()
+            }
+            state = .recording
+            env.diagnostics.record(.session, "session.resume", fields: [
+                "feature": feature.rawValue,
+                "elapsedSec": String(format: "%.1f", pausedDuration),
+            ])
+            if let activeSpooler = spooler, takeWritten {
+                let interval = env.flushInterval
+                let recorder = env.recorder
+                flushing = Task.detached(priority: .utility) {
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: interval)
+                        guard !Task.isCancelled else { return }
+                        activeSpooler.flushFromRecorder(recorder)
+                    }
+                }
+            }
+            startWarmupAndLiveStream(settings: settings())
+            if !pausedLiveTranscriptPrefix.isEmpty && liveTranscript.isEmpty {
+                liveTranscript = pausedLiveTranscriptPrefix
+            }
+            if stopRequested {
+                stopRequested = false
+                stop()
+            }
+        } catch {
+            if recorderOwner == attempt {
+                recorderOwner = nil
+            }
+            env.diagnostics.record(.session, "session.resume.error", fields: [
+                "err": error.localizedDescription,
+            ])
+        }
+    }
+
     /// Stops recording and runs the rest of the session; while the
     /// recording is still starting, as soon as it runs.
     public func stop() {
@@ -428,19 +623,50 @@ public final class VoiceSession: ObservableObject {
             stopRequested = true
             return
         }
-        guard state == .recording else { return }
+        guard state == .recording || state == .paused else { return }
+        let wasPaused = (state == .paused)
+        let hadPriorPausedSegments = !pausedSegments.isEmpty
         recorderOwner = nil
-        let recording = env.recorder.stop()
+        let recording: Recording
+        if wasPaused {
+            recording = Recording(samples: pausedSegments)
+        } else {
+            let currentSeg = env.recorder.stop()
+            if hadPriorPausedSegments {
+                var combined = pausedSegments
+                combined.append(contentsOf: currentSeg.samples)
+                recording = Recording(samples: combined)
+            } else {
+                recording = currentSeg
+            }
+        }
+        pausedSegments = []
+        pausedDuration = 0
+        pausedLiveTranscriptPrefix = ""
+        elapsedRecordedSeconds = 0
+        pausedByInterruption = false
+        continuity.endSession()
         flushing?.cancel()
         flushing = nil
         streamTask?.cancel()
         streamTask = nil
         headStartTask?.cancel()
         headStartTask = nil
-        let activeLiveStream = liveStream
+        var activeLiveStream = liveStream
         let sentCount = streamSent
-        let streamBroken = liveStreamFailed
-        let activeSpeculative = speculative
+        var streamBroken = liveStreamFailed
+        if hadPriorPausedSegments || wasPaused {
+            // Live stream only saw the last resumed segment; transcribe the complete merged audio.
+            if let streamToDrop = activeLiveStream {
+                Task { await streamToDrop.cancel() }
+            }
+            activeLiveStream = nil
+            streamBroken = true
+        }
+        let activeSpeculative = (hadPriorPausedSegments || wasPaused) ? nil : speculative
+        if hadPriorPausedSegments || wasPaused {
+            speculative?.cancelAll()
+        }
         let stopPartial = latestPartial
         liveStream = nil
         liveStreamFailed = false
@@ -452,7 +678,8 @@ public final class VoiceSession: ObservableObject {
         level = 0
         activeInputDevice = nil
         startedAt = nil
-        guard recording.duration >= env.minimumSeconds else {
+        guard recording.duration >= env.minimumSeconds,
+              !AudioSilenceGate.isDigitalSilence(samples: recording.samples) else {
             activeSpeculative?.cancelAll()
             if let activeLiveStream {
                 Task { await activeLiveStream.cancel() }
@@ -465,6 +692,7 @@ public final class VoiceSession: ObservableObject {
             return
         }
         let snapshot = settings()
+        latestRecordingSeconds = recording.duration
         let recordMs = Int(recording.duration * 1000)
         env.diagnostics.record(.session, "session.stop", durationMs: recordMs, fields: [
             "feature": feature.rawValue,
@@ -604,7 +832,16 @@ public final class VoiceSession: ObservableObject {
             ])
             self.speech = text
             self.state = .composing
-            await self.compose(speech: text, settings: snapshot, speculative: speculative, path: usedPath, asrMs: asrMs, stopClock: stopClock)
+            let pureAsrMs = max(0, asrMs - (self.latestDspMs ?? 0))
+            await self.compose(
+                speech: text,
+                settings: snapshot,
+                speculative: speculative,
+                path: usedPath,
+                dspMs: self.latestDspMs,
+                asrMs: pureAsrMs,
+                stopClock: stopClock
+            )
         }
     }
 
@@ -655,13 +892,30 @@ public final class VoiceSession: ObservableObject {
             recorderOwner = nil
             if take != nil {
                 let recording = env.recorder.stop()
-                spooler?.flushTail(from: recording.samples)
+                if !pausedSegments.isEmpty {
+                    var combined = pausedSegments
+                    combined.append(contentsOf: recording.samples)
+                    spooler?.flushTail(from: combined)
+                } else {
+                    spooler?.flushTail(from: recording.samples)
+                }
             } else {
                 env.recorder.cancel()
+            }
+        } else if state == .paused {
+            recorderOwner = nil
+            if !pausedSegments.isEmpty {
+                spooler?.flushTail(from: pausedSegments)
             }
         } else if let pending = pendingTailRecording {
             spooler?.flushTail(from: pending.samples)
         }
+        pausedSegments = []
+        pausedDuration = 0
+        pausedLiveTranscriptPrefix = ""
+        elapsedRecordedSeconds = 0
+        pausedByInterruption = false
+        continuity.endSession()
         pendingTailRecording = nil
         if let activeSpooler = spooler {
             written = activeSpooler.written
@@ -716,6 +970,7 @@ public final class VoiceSession: ObservableObject {
             source = saved.take.source
             turns = saved.take.turns
             started = Date().addingTimeInterval(-saved.recording.duration)
+            latestRecordingSeconds = saved.recording.duration
             recognize(saved.recording)
         }
         await work?.value
@@ -796,6 +1051,13 @@ public final class VoiceSession: ObservableObject {
         latestPartial = ""
         loggedFirstPartial = false
         liveTranscript = ""
+        pausedSegments = []
+        pausedDuration = 0
+        pausedLiveTranscriptPrefix = ""
+        elapsedRecordedSeconds = 0
+        pausedByInterruption = false
+        latestDspMs = nil
+        latestRecordingSeconds = nil
         speech = ""
         result = ""
         title = ""
@@ -807,11 +1069,19 @@ public final class VoiceSession: ObservableObject {
         state = .idle
     }
 
-    private func speechLanguage(for settings: AppSettings) -> String? {
-        if settings.speech.engine == .onDevice {
+    /// Resolves the language hint passed to ASR:
+    /// - Apple Speech cannot auto-detect, so it keeps `mainLanguage` (or `nil` for device locale).
+    /// - Multilingual engines (Qwen3-ASR 1.7B ANE and remote ASR) pass `nil` whenever `otherLanguages`
+    ///   is non-empty so mixed Chinese/English/Cantonese/Japanese speech auto-detects per utterance.
+    public nonisolated static func speechLanguage(for settings: AppSettings, feature: Feature = .transcribe) -> String? {
+        if settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .appleSpeech {
             return settings.general.mainLanguage.isEmpty ? nil : settings.general.mainLanguage
         }
         return feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
+    }
+
+    private func speechLanguage(for settings: AppSettings) -> String? {
+        Self.speechLanguage(for: settings, feature: feature)
     }
 
     /// Compacts Markdown dictionary notes into a clean, token-bounded ASR context
@@ -850,7 +1120,11 @@ public final class VoiceSession: ObservableObject {
     /// anchor when in multilingual mode (`resolvedLanguage == nil`).
     /// NEVER forwards `dictionary.notes` to ASR (Eval 1 proved Markdown/rule notes belong strictly to LLM cleanup).
     public nonisolated static func speechPrompt(for settings: AppSettings, resolvedLanguage: String?) -> String? {
-        guard settings.speech.engine != .onDevice else { return nil }
+        if settings.speech.engine == .onDevice {
+            guard settings.speech.effectiveLocalModel == .qwen3ASR17BANE else { return nil }
+            guard let ctx = settings.activeSpeechContext else { return nil }
+            return ctx.count <= 240 ? ctx : String(ctx.prefix(240))
+        }
         let maxChars = 500
         let context = settings.activeSpeechContext
 
@@ -991,6 +1265,7 @@ public final class VoiceSession: ObservableObject {
             let text = try await stream.finish().trimmingCharacters(in: .whitespacesAndNewlines)
             if let rep = stream.latestAudioReport {
                 let dspMs = rep.processMs.map { Int($0.rounded()) }
+                latestDspMs = dspMs
                 env.diagnostics.record(.audio, "audio.dsp", durationMs: dspMs, fields: rep.diagnosticFields(path: "stream"))
             }
             return (text.isEmpty ? nil : text, text.isEmpty ? "empty_transcript" : nil)
@@ -1048,6 +1323,7 @@ public final class VoiceSession: ObservableObject {
             ))
             let elapsedMs = Int(start.duration(to: ContinuousClock.now).components.seconds * 1000
                                 + start.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+            latestDspMs = elapsedMs
             env.diagnostics.record(.audio, "audio.dsp", durationMs: elapsedMs, fields: res.report.diagnosticFields(path: "batch"))
             let diagnostics = env.diagnostics
             let cleanedB64 = res.pcmBase64
@@ -1072,7 +1348,11 @@ public final class VoiceSession: ObservableObject {
         let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != latestPartial else { return }
         latestPartial = trimmed
-        liveTranscript = trimmed
+        if pausedLiveTranscriptPrefix.isEmpty {
+            liveTranscript = trimmed
+        } else {
+            liveTranscript = pausedLiveTranscriptPrefix + " " + trimmed
+        }
         if !loggedFirstPartial {
             loggedFirstPartial = true
             env.diagnostics.record(.asr, "asr.stream.first_partial", durationMs: Int(Date().timeIntervalSince(started) * 1000), fields: ["partial": trimmed])
@@ -1112,6 +1392,7 @@ public final class VoiceSession: ObservableObject {
         settings: AppSettings,
         speculative: SpeculativeCleaner? = nil,
         path: String = "batch",
+        dspMs: Int? = nil,
         asrMs: Int? = nil,
         stopClock: ContinuousClock.Instant? = nil
     ) async {
@@ -1129,14 +1410,21 @@ public final class VoiceSession: ObservableObject {
                     blockReq.text = block.rawText
                     blockReq.before = block.beforeContext.isEmpty ? nil : block.beforeContext
                     blockReq.summaryContext = block.summaryContext
+                    // Keep intermediate block periods intact; apply formatting once to the joined output.
+                    blockReq.feature.omitTrailingPeriod = false
                     let res = try await core.process(blockReq)
                     return res.text
                 }
                 await polisher.appendRaw(text)
                 let polished = await polisher.finish(retryFailed: true)
+                let formatted = TranscribeTextFormatter.format(
+                    polished.isEmpty ? text : polished,
+                    omitTrailingPeriod: settings.transcribe.omitTrailingPeriod,
+                    chineseSpacing: settings.transcribe.chineseSpacing
+                )
                 let elapsedMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
                                     + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
-                answer = ProcessResult(text: polished.isEmpty ? text : polished, latencyMillis: elapsedMs)
+                answer = ProcessResult(text: formatted, latencyMillis: elapsedMs)
             } else if let speculative, feature == .transcribe, settings.transcribe.cleanup,
                let precomputed = await speculative.resolve(finalText: text) {
                 answer = precomputed
@@ -1160,9 +1448,10 @@ public final class VoiceSession: ObservableObject {
                 "result": answer.text,
                 "prompt": request.feature.prompt ?? "",
             ])
+            let stopToDoneMs: Int
             if let stopClock {
-                let stopToDoneMs = Int(stopClock.duration(to: ContinuousClock.now).components.seconds * 1000
-                                       + stopClock.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+                stopToDoneMs = Int(stopClock.duration(to: ContinuousClock.now).components.seconds * 1000
+                                   + stopClock.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
                 var summary: [String: String] = [
                     "path": path,
                     "llmMs": "\(llmMs)",
@@ -1174,8 +1463,41 @@ public final class VoiceSession: ObservableObject {
                 if let asrMs {
                     summary["asrMs"] = "\(asrMs)"
                 }
+                if let dspMs {
+                    summary["dspMs"] = "\(dspMs)"
+                }
                 env.diagnostics.record(.session, "session.summary", durationMs: stopToDoneMs, fields: summary)
+            } else {
+                stopToDoneMs = (dspMs ?? 0) + (asrMs ?? 0) + llmMs
             }
+            let aneRun: Qwen3ASRANERunSummary? = (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
+                ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
+                : nil
+            let speechLabel: String = {
+                if settings.speech.engine == .onDevice {
+                    return settings.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
+                }
+                let label = settings.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                return label.isEmpty ? settings.speech.preset : label
+            }()
+            let llmLabel: String = {
+                let label = settings.activeLanguageModelProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                return label.isEmpty ? settings.languageModel.preset : label
+            }()
+            let entryMetrics = HistoryPerformanceMetrics(
+                totalMs: stopToDoneMs,
+                dspMs: dspMs,
+                asrMs: asrMs,
+                llmMs: llmMs,
+                speechEngine: speechLabel,
+                llmProvider: llmLabel,
+                path: path,
+                headStart: usedHeadStart ? "hit" : "miss",
+                tokPerSec: aneRun?.tokPerSec,
+                rtf: aneRun?.rtf,
+                ttftMs: aneRun?.ttftMs,
+                chunks: aneRun?.chunks
+            )
             result = answer.text
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
@@ -1185,7 +1507,7 @@ public final class VoiceSession: ObservableObject {
                (try? env.takes?.mark(take, .archived, feature: feature, source: takeSource, turns: turns)) != nil {
                 archivedAudioID = take
             }
-            let savedToHistory = keep(speech: text, request: request, audioID: archivedAudioID)
+            let savedToHistory = keep(speech: text, request: request, audioID: archivedAudioID, metrics: entryMetrics)
             if let take {
                 if savedToHistory && archivedAudioID == take {
                     forget(take)
@@ -1216,10 +1538,11 @@ public final class VoiceSession: ObservableObject {
 
     /// Records a delivered answer in the history. Returns true when saved to disk.
     @discardableResult
-    private func keep(speech text: String, request: ProcessRequest, audioID: UUID? = nil) -> Bool {
+    private func keep(speech text: String, request: ProcessRequest, audioID: UUID? = nil, metrics: HistoryPerformanceMetrics? = nil) -> Bool {
+        let durationSeconds = latestRecordingSeconds ?? max(0, Date().timeIntervalSince(started))
         let entry = HistoryEntry(feature: feature, speech: text, source: feature == .transcribe ? "" : (request.typed == true || feature == .rewrite ? request.text : ""),
-                                 result: result, title: title, warning: warning, seconds: Date().timeIntervalSince(started), audioID: audioID,
-                                 noiseFloorDB: latestNoiseFloorDB, speechLevelDB: latestSpeechLevelDB)
+                                 result: result, title: title, warning: warning, seconds: durationSeconds, audioID: audioID,
+                                 noiseFloorDB: latestNoiseFloorDB, speechLevelDB: latestSpeechLevelDB, metrics: metrics)
         do {
             try env.history.add(entry)
             onHistoryChange?()
@@ -1243,7 +1566,14 @@ public final class VoiceSession: ObservableObject {
         case .transcribe:
             let f = settings.transcribe
             let override = settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-            request.feature = CoreFeature(cleanup: f.cleanup, structure: f.structure, prompt: f.prompt, systemOverride: override.isEmpty ? nil : override)
+            request.feature = CoreFeature(
+                cleanup: f.cleanup,
+                structure: f.structure,
+                prompt: f.prompt,
+                systemOverride: override.isEmpty ? nil : override,
+                omitTrailingPeriod: f.omitTrailingPeriod,
+                chineseSpacing: f.chineseSpacing.rawValue
+            )
             request.snippets = settings.snippets
         case .translate:
             let f = settings.translate

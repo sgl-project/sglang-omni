@@ -325,7 +325,7 @@ public final class DictationHost: ObservableObject {
             state.take = session.kept
             state.partial = nil
             state.inputDevice = nil
-        case .starting, .recording:
+        case .starting, .recording, .paused:
             state.phase = .recording
             state.take = nil
             state.inputDevice = session.activeInputDevice

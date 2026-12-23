@@ -8,10 +8,20 @@ public struct Library: Codable, Equatable, Sendable {
         public var cleanup = false
         public var structure: Bool? = nil
         public var prompt: String? = nil
-        public init(cleanup: Bool = false, structure: Bool? = nil, prompt: String? = nil) {
+        public var omitTrailingPeriod: Bool? = nil
+        public var chineseSpacing: String? = nil
+        public init(
+            cleanup: Bool = false,
+            structure: Bool? = nil,
+            prompt: String? = nil,
+            omitTrailingPeriod: Bool? = nil,
+            chineseSpacing: String? = nil
+        ) {
             self.cleanup = cleanup
             self.structure = structure
             self.prompt = prompt
+            self.omitTrailingPeriod = omitTrailingPeriod
+            self.chineseSpacing = chineseSpacing
         }
     }
     public struct Dictionary: Codable, Equatable, Sendable {
@@ -75,7 +85,13 @@ public extension AppSettings {
         var l = Library()
         l.mainLanguage = general.mainLanguage
         l.otherLanguages = general.otherLanguages
-        l.transcribe = .init(cleanup: transcribe.cleanup, structure: transcribe.structure, prompt: transcribe.prompt)
+        l.transcribe = .init(
+            cleanup: transcribe.cleanup,
+            structure: transcribe.structure,
+            prompt: transcribe.prompt,
+            omitTrailingPeriod: transcribe.omitTrailingPeriod,
+            chineseSpacing: transcribe.chineseSpacing.rawValue
+        )
         l.translate = .init(cleanup: translate.cleanup, prompt: translate.prompt)
         l.targetLanguage = translate.targetLanguage
         l.rewrite = .init(cleanup: rewrite.cleanup, prompt: rewrite.prompt)
@@ -100,8 +116,14 @@ public extension AppSettings {
         // Export active remote speech service plus all saved remote speech profiles.
         var exportedSpeech = savedSpeechServices
         if speech.engine == .remote {
-            l.speech = SpeechProvider(preset: speech.preset, endpoint: speech.endpoint, model: speech.model, appID: speech.appID)
             let activeSP = activeSpeechProfile
+            l.speech = SpeechProvider(
+                preset: speech.preset,
+                endpoint: speech.endpoint,
+                model: speech.model,
+                appID: speech.appID,
+                recognitionPrompt: activeSP.recognitionPrompt.isEmpty ? nil : activeSP.recognitionPrompt
+            )
             if !activeSP.id.isEmpty {
                 if let idx = exportedSpeech.firstIndex(where: { $0.id == activeSP.id }) {
                     exportedSpeech[idx] = activeSP
@@ -112,7 +134,13 @@ public extension AppSettings {
         }
         if !exportedSpeech.isEmpty {
             l.speechProviders = exportedSpeech.map {
-                SpeechProvider(preset: $0.id, endpoint: $0.endpoint, model: $0.model, appID: $0.appID)
+                SpeechProvider(
+                    preset: $0.id,
+                    endpoint: $0.endpoint,
+                    model: $0.model,
+                    appID: $0.appID,
+                    recognitionPrompt: $0.recognitionPrompt.isEmpty ? nil : $0.recognitionPrompt
+                )
             }
         }
 
@@ -158,7 +186,14 @@ public extension AppSettings {
 
         general.mainLanguage = filled(l.mainLanguage) ?? general.mainLanguage
         if let other = l.otherLanguages, !other.isEmpty { general.otherLanguages = other }
-        transcribe = FeatureSettings(cleanup: l.transcribe.cleanup, structure: l.transcribe.structure ?? false, prompt: filled(l.transcribe.prompt) ?? transcribe.prompt)
+        let importedSpacing = l.transcribe.chineseSpacing.flatMap { ChineseSpacingMode.parse($0) }
+        transcribe = FeatureSettings(
+            cleanup: l.transcribe.cleanup,
+            structure: l.transcribe.structure ?? false,
+            prompt: filled(l.transcribe.prompt) ?? transcribe.prompt,
+            omitTrailingPeriod: l.transcribe.omitTrailingPeriod ?? transcribe.omitTrailingPeriod,
+            chineseSpacing: importedSpacing ?? transcribe.chineseSpacing
+        )
         translate.cleanup = l.translate.cleanup
         translate.prompt = filled(l.translate.prompt) ?? translate.prompt
         if let target = l.targetLanguage, !target.isEmpty {
@@ -187,13 +222,25 @@ public extension AppSettings {
         for s in l.speechProviders ?? [] where !s.preset.isEmpty {
             let endpoint = safeSpeechEndpoint(for: s)
             upsertSavedSpeechService(
-                SavedProviderProfile(id: s.preset, endpoint: endpoint, model: s.model ?? "", appID: s.appID ?? ""),
+                SavedProviderProfile(
+                    id: s.preset,
+                    endpoint: endpoint,
+                    model: s.model ?? "",
+                    appID: s.appID ?? "",
+                    recognitionPrompt: s.recognitionPrompt ?? ""
+                ),
                 activate: false
             )
         }
         if let s = l.speech, !s.preset.isEmpty {
             let endpoint = safeSpeechEndpoint(for: s)
-            let profile = SavedProviderProfile(id: s.preset, endpoint: endpoint, model: s.model ?? "", appID: s.appID ?? "")
+            let profile = SavedProviderProfile(
+                id: s.preset,
+                endpoint: endpoint,
+                model: s.model ?? "",
+                appID: s.appID ?? "",
+                recognitionPrompt: s.recognitionPrompt ?? ""
+            )
             speech.engine = .remote
             upsertSavedSpeechService(profile, activate: true)
         } else {
