@@ -353,6 +353,53 @@ def p50_ms(latencies_ms: list[float]) -> float:
     return float(statistics.median(latencies_ms)) if latencies_ms else 0.0
 
 
+class _RecordingClient:
+    """Thin AsyncClient wrapper that records the latest Chat Completions JSON reply."""
+
+    def __init__(self, client: httpx.AsyncClient) -> None:
+        self._client = client
+        self.last_reply: dict | None = None
+
+    async def post(self, *args, **kwargs) -> httpx.Response:
+        response = await self._client.post(*args, **kwargs)
+        try:
+            self.last_reply = response.json()
+        except ValueError:
+            self.last_reply = None
+        return response
+
+    def __getattr__(self, name: str):
+        return getattr(self._client, name)
+
+
+def is_fallback_look(reply: dict | None) -> bool:
+    """Return True when route_request() fell back to look instead of an explicit model look call."""
+    if not isinstance(reply, dict):
+        return False
+    choices = reply.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return False
+    choice = choices[0]
+    if choice.get("finish_reason") == "length":
+        return True
+    message = choice.get("message") or {}
+    calls = message.get("tool_calls")
+    if calls is None or calls == []:
+        try:
+            parsed = router.parse_tool_call(message.get("content") or "")
+        except AttributeError:
+            return True
+        return parsed.get("action") != "look"
+    if isinstance(calls, list):
+        if len(calls) != 1:
+            return True
+        first = calls[0]
+        fn = first.get("function") if isinstance(first, dict) else None
+        name = fn.get("name") if isinstance(fn, dict) else None
+        return name != "look"
+    return False
+
+
 async def run_set(
     mode: str,
     cases: list[RouteCase],
@@ -367,9 +414,11 @@ async def run_set(
     config = build_router_config(mode)
     latencies_ms: list[float] = []
     passed = 0
+    fallbacks = 0
     lines: list[str] = [f"=== {mode} ({len(cases)} cases) ==="]
     owns_client = http is None
     client = http or httpx.AsyncClient(timeout=60)
+    recording_client = _RecordingClient(client)
     route_callable = router.route_request if route_fn is None else route_fn
     try:
         with patch.multiple(router, **config):
@@ -378,9 +427,10 @@ async def run_set(
                     raise AssertionError(
                         f"Case in {mode!r} hits router.instant(): {case.text!r}"
                     )
+                recording_client.last_reply = None
                 started = time.perf_counter()
                 route = await route_callable(
-                    client,
+                    recording_client,
                     base_url,
                     model,
                     case.text,
@@ -391,7 +441,11 @@ async def run_set(
                 )
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 latencies_ms.append(elapsed_ms)
-                ok = matches_expected(route, case)
+                fallback_look = route.get("action") == "look" and is_fallback_look(
+                    recording_client.last_reply
+                )
+                fallbacks += int(fallback_look)
+                ok = matches_expected(route, case) and not fallback_look
                 passed += int(ok)
                 status = "PASS" if ok else "FAIL"
                 expected_summary = (
@@ -399,7 +453,14 @@ async def run_set(
                     if case.expected_args
                     else case.action
                 )
-                suffix = "" if ok else f"  (expected {expected_summary})"
+                if ok:
+                    suffix = ""
+                elif fallback_look and case.action == "look":
+                    suffix = "  (fallback look; expected explicit look)"
+                elif fallback_look:
+                    suffix = f"  (fallback look; expected {expected_summary})"
+                else:
+                    suffix = f"  (expected {expected_summary})"
                 lines.append(
                     f"  [{status}] {elapsed_ms:6.0f} ms  {case.text}  ->  {route}{suffix}"
                 )
@@ -409,7 +470,7 @@ async def run_set(
     total_ms = sum(latencies_ms)
     median_ms = p50_ms(latencies_ms)
     lines.append(
-        f"Summary [{mode}]: {passed}/{len(cases)} passed, total {total_ms:.0f} ms, p50 {median_ms:.0f} ms"
+        f"Summary [{mode}]: {passed}/{len(cases)} passed, total {total_ms:.0f} ms, p50 {median_ms:.0f} ms, fallbacks {fallbacks}"
     )
     return passed, len(cases), total_ms, median_ms, lines
 

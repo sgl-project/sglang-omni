@@ -173,3 +173,113 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
     assert "Model: demo-router-model" in captured
     assert "Summary [browser]:" in captured
     assert "[FAIL]" in captured
+
+
+@pytest.mark.parametrize(
+    "response_body, should_pass, expected_fallbacks",
+    [
+        (
+            {
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {"name": "look", "arguments": "{}"},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            },
+            True,
+            0,
+        ),
+        (
+            {
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"content": ""},
+                    }
+                ]
+            },
+            False,
+            1,
+        ),
+        (
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": ""},
+                    }
+                ]
+            },
+            False,
+            1,
+        ),
+        (
+            {
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {"name": "look", "arguments": "{}"},
+                                },
+                                {
+                                    "id": "call_2",
+                                    "type": "function",
+                                    "function": {"name": "ignore", "arguments": "{}"},
+                                },
+                            ]
+                        },
+                    }
+                ]
+            },
+            False,
+            1,
+        ),
+    ],
+)
+def test_fallback_look_fails_look_cases_and_reports_count(
+    response_body: dict, should_pass: bool, expected_fallbacks: int
+) -> None:
+    look_case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json=response_body)
+        )
+    )
+    passed, count, _, _, lines = asyncio.run(
+        route_run.run_set(
+            "browser",
+            [look_case],
+            base_url="https://router.example/v1",
+            model="demo-router-model",
+            http=client,
+        )
+    )
+    asyncio.run(client.aclose())
+    assert count == 1
+    assert (passed == 1) is should_pass
+    joined = "\n".join(lines)
+    assert f"fallbacks {expected_fallbacks}" in joined
+    if should_pass:
+        assert "[PASS]" in joined
+    else:
+        assert "[FAIL]" in joined
+        assert "fallback look" in joined
