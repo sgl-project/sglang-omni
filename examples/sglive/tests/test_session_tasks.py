@@ -378,6 +378,8 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("Hey, start dictation. Meet at noon.", "Meet at noon."),
         ("Okay, begin dictation mode.", ""),
         ("Please turn on dictation: buy milk", "buy milk"),
+        ("Please turn dictation mode on: buy milk", "buy milk"),
+        ("Turn dictation on in Settings.", None),
         ("Start dictating. Meeting at three.", "Meeting at three."),
         ("Let's start dictation now. Hello", "Hello"),
         ("Start dictation. Now, take a breath.", "Now, take a breath."),
@@ -413,6 +415,8 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("All done. Hey, stop dictation, thank you.", "All done."),
         ("Okay. Stop dictation.", "Okay."),
         ("Meeting at three. Stop dictation.", "Meeting at three."),
+        ("Meeting at three. Turn dictation off.", "Meeting at three."),
+        ("Show me how to turn dictation off.", None),
         ("Meeting at three, please end dictation mode", "Meeting at three,"),
         ("Is that all? Okay, stop dictating now.", "Is that all?"),
         ("Finish dictating.", ""),
@@ -434,6 +438,20 @@ def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
 ) -> None:
     leaving = server.DICTATION_OFF.search(text)
     assert (text[: leaving.start()] if leaving else None) == kept
+
+
+def test_turn_dictation_on_and_off_in_one_utterance() -> None:
+    """Only the words between the two commands should reach the focused field."""
+
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Turn dictation on. Meet at noon. Turn dictation off.")
+            assert await page.locator("input").input_value() == "Meet at noon."
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
+            assert not gateway.dictating
+
+    asyncio.run(run())
 
 
 def test_english_dictation_types_what_comes_between_the_two_phrases() -> None:
