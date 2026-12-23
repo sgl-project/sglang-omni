@@ -201,6 +201,7 @@ def trace(line: str) -> None:
 class Gateway:
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
+        self.without_frames: set[WebSocket] = set()
         self.desktop_connected = False
         self.desktop_ending = False
         self.mic_active = False
@@ -290,10 +291,13 @@ class Gateway:
         if self.bar and event["type"] not in ("frame", "front_audio"):
             self.bar.send(event)
         for client in list(self.clients):
+            if event["type"] == "frame" and client in self.without_frames:
+                continue
             try:
                 await client.send_text(text)
             except Exception:
                 self.clients.discard(client)
+                self.without_frames.discard(client)
 
     def start_bar(self) -> None:
         args = [sys.executable, "-m", BAR_MODULE]
@@ -1475,23 +1479,30 @@ class Gateway:
                 self.tabs.follow()
             else:
                 pass
+            preview = not self.clients.issubset(self.without_frames)
+            if not preview and (
+                not self.front or time.monotonic() - last_front < FRONT_FRAME_PERIOD_S
+            ):
+                continue
             try:
                 shot = await self.tabs.page.screenshot(
                     type="jpeg", quality=55, timeout=2000
                 )
-                titles = await self.tabs.titles()
+                if preview:
+                    titles = await self.tabs.titles()
             except Exception:
                 continue
             encoded = base64.b64encode(shot).decode()
-            await self.broadcast(
-                {
-                    "type": "frame",
-                    "jpeg": encoded,
-                    "url": self.tabs.page.url,
-                    "tabs": titles,
-                    "active": self.tabs.index,
-                }
-            )
+            if preview:
+                await self.broadcast(
+                    {
+                        "type": "frame",
+                        "jpeg": encoded,
+                        "url": self.tabs.page.url,
+                        "tabs": titles,
+                        "active": self.tabs.index,
+                    }
+                )
             if self.front and time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S:
                 last_front = time.monotonic()
                 await self.front_send(
@@ -1732,14 +1743,20 @@ async def client_socket(socket: WebSocket) -> None:
                 elif event["type"] == "text":
                     gateway.start_text(event["text"], received)
                 elif event["type"] == "hello":
-                    pid = event.get("pid")
-                    gateway.client_process_id = pid if type(pid) is int else None
+                    if "pid" in event:
+                        pid = event["pid"]
+                        gateway.client_process_id = pid if type(pid) is int else None
+                    if event.get("frames") is False:
+                        gateway.without_frames.add(socket)
+                    elif event.get("frames") is True:
+                        gateway.without_frames.discard(socket)
                 elif event["type"] == "goto" and not DESKTOP:
                     await gateway.tabs.page.goto(event["url"])
     except WebSocketDisconnect:
         pass
     finally:
         gateway.clients.discard(socket)
+        gateway.without_frames.discard(socket)
         if not gateway.clients:
             gateway.client_process_id = None
         else:

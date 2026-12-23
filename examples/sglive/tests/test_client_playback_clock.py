@@ -297,6 +297,27 @@ function makeStream(track = makeTrack()) { return { getTracks() { return [track]
 
 async function run() {
   activeWs.onopen();
+  const preview = getElement("preview");
+  const frame = { type: "frame", jpeg: "first", tabs: ["Mail"], active: 0 };
+  const screen = getElement("screen");
+  screen.naturalWidth = 1280;
+  screen.naturalHeight = 800;
+  emit(frame);
+  screen.onload();
+  assert.equal(screen.hidden, false);
+  assert.equal(getElement("tabs").children.length, 1);
+  preview.onclick();
+  assert.deepEqual(sent.pop(), { type: "hello", frames: false });
+  emit(frame);
+  screen.onload();
+  assert.equal(screen.hidden, true);
+  assert.equal(getElement("tabs").children.length, 0);
+  preview.onclick();
+  assert.deepEqual(sent.pop(), { type: "hello", frames: true });
+  emit({ ...frame, jpeg: "fresh" });
+  screen.onload();
+  assert.equal(screen.hidden, false);
+  assert.equal(screen.src, "data:image/jpeg;base64,fresh");
   emit({ type: "speech_started" });
   emit({ type: "user_text", text: "打开文档", partial: true });
   assert.equal(getElement("heard").textContent, "打开文档");

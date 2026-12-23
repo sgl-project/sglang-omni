@@ -14,6 +14,7 @@
   button:disabled, input:disabled { opacity: .5; cursor: not-allowed; }
   #main { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 20px; }
   .preview-header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; color: #a4b2c4; font-size: 12px; }
+  #preview { flex-shrink: 0; padding: 5px 10px; }
   #tabs { display: flex; gap: 6px; overflow: hidden; min-width: 0; }
   body:has(#side[hidden]) { grid-template-columns: minmax(0, 1fr); }
   #desktopSummary { margin-left: auto; color: #a4b2c4; overflow-wrap: anywhere; }
@@ -80,7 +81,7 @@
 </style>
 <main id="main">
   <div class="preview-header">
-    <span>屏幕预览</span><div id="tabs"></div>
+    <button id="preview" type="button" disabled>暂停预览</button><div id="tabs"></div>
     <span id="desktopSummary" role="status" hidden>桌面模式 · 已连接</span>
     <button id="desktopMicPrompt" hidden>开启麦克风</button>
   </div>
@@ -127,7 +128,19 @@ const phaseLabels = { recognizing: "正在识别语音…", routing: "正在理�
 const statusLabels = { pending: "即将执行", waiting: "等待确认", succeeded: "已执行", failed: "失败", uncertain: "结果待确认", skipped: "已跳过", no_effect: "无明显变化", cancelled: "已取消" };
 const stopReasons = { button: "你点了急停", voice: "收到停止指令", key: "你按了急停键", "user input": "检测到你的操作", superseded: "收到新任务", disconnect: "会话已断开", shutdown: "服务已关闭" };
 
+let previewEnabled = true;
+$("preview").onclick = () => {
+  previewEnabled = !previewEnabled;
+  send({ type: "hello", frames: previewEnabled });
+  $("preview").textContent = previewEnabled ? "暂停预览" : "恢复预览";
+  $("tabs").textContent = "";
+  $("screen").hidden = true;
+  $("overlay").hidden = !previewEnabled;
+  $("screenPlaceholder").hidden = false;
+  $("screenPlaceholder").textContent = previewEnabled ? "等待屏幕画面…" : "预览已暂停，智能体仍可查看和操作屏幕";
+};
 $("screen").onload = () => {
+  if (!previewEnabled) return;
   const { naturalWidth: width, naturalHeight: height } = $("screen");
   if (!width || !height) return;
   $("screenPlaceholder").hidden = true;
@@ -425,7 +438,7 @@ function refreshControls() {
   $("mic").disabled = !online || micOpening;
   $("mic").textContent = micOpening ? "正在打开麦克风…" : mic ? "🎤 暂停监听" : "🎤 开始对话";
   $("mic").dataset.listening = mic && !micOpening ? "true" : "false";
-  for (const id of ["stop", "end", "text", "send"]) $(id).disabled = !online;
+  for (const id of ["stop", "end", "text", "send", "preview"]) $(id).disabled = !online;
 }
 function reportMicState(message = "") {
   if (!connected()) return;
@@ -502,6 +515,7 @@ ws.onmessage = (message) => {
   if (e.type === "mic_control" && nativeControls) return setMicActive(e.active === true);
   if (e.type === "session_end") { disconnect(); ws.close(); return; }
   if (e.type === "frame") {
+    if (!previewEnabled) return;
     $("screen").src = "data:image/jpeg;base64," + e.jpeg;
     $("tabs").textContent = "";
     (e.tabs || []).forEach((title, i) => { const tab = document.createElement("span"); tab.className = "tab" + (i === e.active ? " active" : ""); tab.textContent = title; $("tabs").appendChild(tab); });
