@@ -309,6 +309,28 @@ extension LocalEnginesTests {
         #expect(m["q4b.gguf"]?.0 == 3 && m["qasr06am/vocab.bin"] != nil)
     }
 
+    /// A new version with other file names (the 4B from Core ML to Core AI) leaves none of the old ones in its part:
+    /// one left in makes the part refused. The other parts' files stay.
+    @Test func anInstallRemovesWhatTheNewVersionNoLongerHas() throws {
+        let fm = FileManager.default, root = scratchDirectory(), src = root.appendingPathComponent("Import"), models = root.appendingPathComponent("Models")
+        defer { try? fm.removeItem(at: root) }
+        try makeSplitPackage(src)
+        for old in ["qasr06am/dec_14-28.mlmodelc/weights/weight.bin", "qasr06am/dec_0-14.mlmodelc/weights/old.bin", "coreml-4b-am/embed.f16"] {
+            let url = models.appendingPathComponent(old)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("old".utf8).write(to: url)
+        }
+        let weight = src.appendingPathComponent("qasr06am/dec_0-14.mlmodelc/weights/weight.bin")
+        try Data("a".utf8).write(to: weight)
+        #expect(try LocalInstall.prepare(from: src, to: models) == ["qasr06am/dec_0-14.mlmodelc/weights/weight.bin"])
+        #expect(fm.fileExists(atPath: models.appendingPathComponent("qasr06am/dec_14-28.mlmodelc").path), "not before the new version is complete")
+        try Data("abc".utf8).write(to: weight)
+        #expect(try LocalInstall.prepare(from: src, to: models) == [])
+        #expect(!fm.fileExists(atPath: models.appendingPathComponent("qasr06am/dec_14-28.mlmodelc").path))
+        #expect(LocalInstall.problem(models, [LocalInstall.asr]) == nil)
+        #expect(fm.fileExists(atPath: models.appendingPathComponent("coreml-4b-am/embed.f16").path), "a part the install does not bring is not touched")
+    }
+
     /// H3: a file is hashed once per size and modification time. Same bytes count and time, different content: the
     /// stamp answers (so a launch does not re-hash GB); a new time makes it hash again and find the change.
     @Test func aVerifiedFileIsNotHashedAgain() throws {
