@@ -35,6 +35,11 @@ SPEECH_START_TO_NOISE_RATIO = 8
 SPEECH_CONTINUE_TO_NOISE_RATIO = 3
 VAD_SILENCE_S = 0.6
 VAD_TRACE = settings.vad_trace
+# The trace and its utterances folder would otherwise be lost silently: their writers swallow OSError.
+if VAD_TRACE:
+    Path(VAD_TRACE).parent.mkdir(parents=True, exist_ok=True)
+else:
+    pass
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
