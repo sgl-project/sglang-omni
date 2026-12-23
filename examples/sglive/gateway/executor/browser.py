@@ -82,6 +82,11 @@ async def released_on_cancel(page: Page) -> AsyncIterator[None]:
         raise
 
 
+def check_hold_time(milliseconds: int) -> None:
+    if not 0 < milliseconds <= MAX_HOLD_MS:
+        raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
+
+
 class BrowserActions:
     """The part of the executor that sees and acts."""
 
@@ -287,8 +292,7 @@ class BrowserActions:
             raise ValueError(f"unknown action {kind}")
 
     async def hold(self, keys: list[str], ms: int) -> None:
-        if not 0 < ms <= MAX_HOLD_MS:
-            raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
+        check_hold_time(ms)
         keyboard, down = self.page.keyboard, []
         try:
             for key in keys:

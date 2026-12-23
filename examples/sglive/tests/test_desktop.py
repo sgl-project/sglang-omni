@@ -9,6 +9,7 @@ import json
 import socket
 import subprocess
 import sys
+import time
 from array import array
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -2590,6 +2591,119 @@ def test_speech_during_hover_prevents_click(
 
     asyncio.run(run())
     assert log == ["move"]
+
+
+@pytest.fixture
+def held_keys(quartz_page, monkeypatch: pytest.MonkeyPatch):
+    """The page of quartz_page with real sleeps, and its key events as (kind, key code, flags, marker, time)."""
+    page, target, _ = quartz_page
+    quartz, events = macos_input.Q, []
+
+    def record(tap, event) -> None:
+        code = quartz.CGEventGetIntegerValueField(event, quartz.kCGKeyboardEventKeycode)
+        marker = quartz.CGEventGetIntegerValueField(
+            event, quartz.kCGEventSourceUserData
+        )
+        kind = (
+            "down" if quartz.CGEventGetType(event) == quartz.kCGEventKeyDown else "up"
+        )
+        events.append(
+            (kind, code, quartz.CGEventGetFlags(event), marker, time.monotonic())
+        )
+
+    monkeypatch.setattr(quartz, "CGEventPost", record)
+    monkeypatch.setattr(asyncio, "sleep", REAL_SLEEP)
+    return page, target, events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "keys,codes,modifier",
+    [
+        ("ArrowRight", [124], None),
+        ("ArrowRight+d", [124, 2], None),
+        ("Shift+Left", [123], "kCGEventFlagMaskShift"),
+    ],
+)
+def test_held_keys_are_down_together_for_the_time(
+    held_keys, keys: str, codes: list[int], modifier: str | None
+) -> None:
+    page, target, events = held_keys
+    asyncio.run(page.act(target, {"action": "hold", "key": keys, "ms": 250}))
+    flags = getattr(macos_input.Q, modifier) if modifier else 0
+    marker = macos_input.MARKER
+    # The key-up must not carry the modifiers: macOS would keep them held for the clicks that follow.
+    assert [event[:4] for event in events] == [
+        *(("down", code, flags, marker) for code in codes),
+        *(("up", code, 0, marker) for code in codes),
+    ]
+    assert events[len(codes)][4] - events[len(codes) - 1][4] >= 0.25
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("reason", ["stop", "window", "takeover"])
+def test_a_hold_cut_short_releases_every_key(held_keys, reason: str) -> None:
+    page, target, events = held_keys
+
+    def changed_window(target) -> None:
+        raise PlaywrightError("Foreground window or display changed")
+
+    async def run() -> None:
+        action = {"action": "hold", "key": "ArrowRight+d", "ms": 3000}
+        task = asyncio.create_task(page.act(target, action))
+        while len(events) < 2 and not task.done():
+            await REAL_SLEEP(0)
+        if reason == "stop":
+            task.cancel()
+        elif reason == "window":
+            page.check = changed_window
+        else:
+            page.monitor.generation += 1
+        expected = asyncio.CancelledError if reason == "stop" else PlaywrightError
+        with pytest.raises(expected):
+            await task
+
+    asyncio.run(run())
+    assert [event[:2] for event in events] == [
+        ("down", 124),
+        ("down", 2),
+        ("up", 124),
+        ("up", 2),
+    ]
+    assert events[-1][4] - events[0][4] < 2
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "keys,milliseconds,message",
+    [
+        ("ArrowRight", 3001, "hold takes 1 to 3000 milliseconds"),
+        ("ArrowRight+Nope", 500, "Unknown macOS keys"),
+        ("Command+w+d", 500, "hold does not take Command"),
+    ],
+)
+def test_a_hold_that_is_refused_presses_nothing(
+    held_keys, keys: str, milliseconds: int, message: str
+) -> None:
+    page, target, events = held_keys
+    with pytest.raises(PlaywrightError, match=message):
+        asyncio.run(
+            page.act(target, {"action": "hold", "key": keys, "ms": milliseconds})
+        )
+    assert not events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_holding_space_on_a_send_button_names_it(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The confirmation reads the label from hit, so a hold that presses the focused button must report it."""
+    page, target, _ = quartz_page
+    monkeypatch.setattr(ax, "focus", lambda pid: "button")
+    monkeypatch.setattr(ax, "pressed_labels", lambda element: ["Send"])
+    hold = {"action": "hold", "ms": 500}
+    assert page.hit(target, {**hold, "key": "ArrowRight+Space"}) == ("button", "Send")
+    assert page.hit(target, {**hold, "key": "ArrowRight+d"}) is None
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")

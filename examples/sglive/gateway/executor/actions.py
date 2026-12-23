@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from gateway.executor.browser import BROWSER_ARROWS, HOLD_NAMES
-from gateway.executor.options import DESKTOP, NOTES
+from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.tool_calls import parse_tool_integer, tool_action, tool_parameters
 
@@ -89,7 +89,7 @@ def is_command(line: str, in_text: bool = False) -> bool:
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
         )
     elif kind == "hold":
-        return not DESKTOP and bool(HOLD_LINE.match(rest.strip()))
+        return (MACOS or not DESKTOP) and bool(HOLD_LINE.match(rest.strip()))
     else:
         return kind in LINE_COMMANDS
 

@@ -236,9 +236,11 @@ def test_only_the_exact_form_is_a_command(monkeypatch: pytest.MonkeyPatch) -> No
         assert actions.is_command(line)
     for line in ("hold on 5", "hold the key", "hold ArrowRight 0.8", "hold d"):
         assert not actions.is_command(line)
-    # The desktop prompt does not offer it and its keyboards cannot hold a key.
+    # The Windows prompt does not offer it and its keyboard cannot hold a key.
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     assert not actions.is_command("hold d 800")
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    assert actions.is_command("hold d 800")
 
 
 def test_the_tool_call_is_the_same_action() -> None:

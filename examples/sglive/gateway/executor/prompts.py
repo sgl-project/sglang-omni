@@ -31,7 +31,10 @@ screenshot afterwards. {coords} NAME is the control's label in a
 few words."""
 # Note (Jiaxin Deng): the desktop prompt keeps them. Without them, Qwen and DeepSeek guess a missing fact more often.
 DESKTOP_RULES = f"{LINE_RULES} {COMMUNICATION_RULES}A progress or question command ends the preceding type/append text. "
-BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
+HOLD_RULE = """
+In a game where a character runs while a key is down, write hold KEY MS (milliseconds, at most 3000): hold ArrowRight 800, or hold ArrowRight+d 800 for two characters at once."""
+BROWSER_LINES = (
+    """You control a web browser for a user who talks to you by voice.
 {rules}
 goto URL
 click X Y NAME
@@ -47,8 +50,9 @@ progress TEXT        a short, important update for the user, not routine clicks;
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
-A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn.
-In a game where a character runs while a key is down, write hold KEY MS (milliseconds, at most 3000): hold ArrowRight 800, or hold ArrowRight+d 800 for two characters at once."""
+A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
+    + HOLD_RULE
+)
 DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
 open NAME            open or switch to an application, for example open {editor}
@@ -104,7 +108,7 @@ BATCH_RULE = (
     "form), and end the step after anything that changes the screen a lot. "
 )
 SYSTEM_PROMPT = (
-    (DESKTOP_LINES if DESKTOP else BROWSER_LINES)
+    (DESKTOP_LINES + (HOLD_RULE if MACOS else "") if DESKTOP else BROWSER_LINES)
     .format(
         rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
             "{coords}", GRID_COORDS
@@ -239,6 +243,7 @@ if DESKTOP:
             for entry in TOOLS
             if entry["function"]["name"]
             in ("type", "key", "scroll", "answer", "ignore")
+            or (MACOS and entry["function"]["name"] == "hold")
         ],
     ]
     if MACOS:
