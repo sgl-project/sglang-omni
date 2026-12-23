@@ -35,6 +35,10 @@ KEYS = {
     "arrowright": 124,
     "arrowdown": 125,
     "arrowup": 126,
+    "left": 123,
+    "right": 124,
+    "down": 125,
+    "up": 126,
     **{
         f"f{number}": code
         for number, code in enumerate(
