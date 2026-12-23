@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import VoxtKit
 
@@ -50,5 +51,39 @@ import Testing
         await #expect(throws: CancellationError.self) {
             _ = try await task.value
         }
+    }
+
+    @Test func cancelRPCsExecuteInsideAlreadyCancelledTaskWithoutThrowingCancellationError() async throws {
+        let core = VoxtCore()
+        let task = Task<Bool, Error> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            #expect(Task.isCancelled)
+            let streamRes = try await core.streamCancel(StreamCancelRequest(streamID: "nonexistent-stream"))
+            let summaryRes = try await core.meetingSummarizeCancel(MeetingSummaryCancelRequest(jobID: "nonexistent-job"))
+            try await core.codexAuthCancel(CodexAuthCancelRequest(sessionID: "nonexistent-codex"))
+            try await core.providerAuthCancel(ProviderAuthCancelRequest(sessionID: "nonexistent-provider"))
+            try await core.mcpOAuthCancel(MCPOAuthCancelRequest(sessionID: "nonexistent-mcp"))
+            return !streamRes.closed && !summaryRes.cancelled
+        }
+        let reachedGo = try await task.value
+        #expect(reachedGo)
+    }
+
+    @Test func wireReplyDecodesRotatedKeyOnErrorAndSuccessEnvelopes() throws {
+        let errJSON = Data(#"{"error":{"code":"language_model","message":"upstream 500"},"rotatedKey":"rotated-blob-r2"}"#.utf8)
+        let decodedErr = try JSONDecoder().decode(VoxtCore.WireReply<VoxtCore.Done>.self, from: errJSON)
+        #expect(decodedErr.result == nil)
+        #expect(decodedErr.error?.code == CoreError.languageModel)
+        #expect(decodedErr.error?.message == "upstream 500")
+        #expect(decodedErr.rotatedKey == "rotated-blob-r2")
+
+        let okJSON = Data(#"{"result":{},"rotatedKey":"rotated-blob-r3"}"#.utf8)
+        let decodedOK = try JSONDecoder().decode(VoxtCore.WireReply<VoxtCore.Done>.self, from: okJSON)
+        #expect(decodedOK.error == nil)
+        #expect(decodedOK.result != nil)
+        #expect(decodedOK.rotatedKey == "rotated-blob-r3")
+
+        let errWithKey = CoreError(code: CoreError.languageModel, message: "upstream 500", rotatedKey: decodedErr.rotatedKey)
+        #expect(errWithKey.rotatedKey == "rotated-blob-r2")
     }
 }

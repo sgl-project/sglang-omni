@@ -13,34 +13,38 @@ if [ -z "$SIM_UDID" ]; then
   exit 1
 fi
 
-DD="${VOXT_SIM_DERIVED_DATA:-${TMPDIR:-/tmp}/voxt-sim-derived}"
-BUNDLE_ID="${VOXT_BUNDLE_ID:-dev.hehehai.voxtnew.ios}"
+DD="${VOXT_SIM_DD:-${TMPDIR:-/tmp}/voxt-sim-dd}"
+BUILD_LOG="${TMPDIR:-/tmp}/voxt-sim-dictation-build.log"
 mkdir -p "$DD"
 
-xcodebuild \
+if ! xcodebuild \
   -project "$ROOT/App/Voxt.xcodeproj" \
   -scheme Voxt \
   -configuration Debug \
   -destination "platform=iOS Simulator,id=$SIM_UDID" \
   -derivedDataPath "$DD" \
-  build >/dev/null
+  build >"$BUILD_LOG" 2>&1; then
+  echo "FAIL: Simulator build failed (tail of $BUILD_LOG):" >&2
+  tail -n 60 "$BUILD_LOG" >&2 || true
+  exit 1
+fi
 
 APP_PATH="$DD/Build/Products/Debug-iphonesimulator/Voxt.app"
-xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" 2>/dev/null || true
+xcrun simctl terminate "$SIM_UDID" dev.hehehai.voxtnew.ios 2>/dev/null || true
 xcrun simctl install "$SIM_UDID" "$APP_PATH"
-xcrun simctl privacy "$SIM_UDID" grant microphone "$BUNDLE_ID" || true
+xcrun simctl privacy "$SIM_UDID" grant microphone dev.hehehai.voxtnew.ios || true
 
-DATA_DIR="$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" data)"
+DATA_DIR="$(xcrun simctl get_app_container "$SIM_UDID" dev.hehehai.voxtnew.ios data)"
 mkdir -p "$DATA_DIR/Library/Application Support/Voxt"
 cat > "$DATA_DIR/Library/Application Support/Voxt/settings.json" <<'JSON'
 {"version":2,"keyboard":{"ready":true}}
 JSON
 
-GROUP_DIR="$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" groups | awk '{print $2; exit}')"
+GROUP_DIR="$(xcrun simctl get_app_container "$SIM_UDID" dev.hehehai.voxtnew.ios groups | awk '{print $2; exit}')"
 STATE_FILE="$GROUP_DIR/Dictation/state.json"
 rm -f "$STATE_FILE"
 
-xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID" >/dev/null
+xcrun simctl launch "$SIM_UDID" dev.hehehai.voxtnew.ios >/dev/null
 
 for _ in $(seq 1 20); do
   if [ -f "$STATE_FILE" ]; then

@@ -237,4 +237,60 @@ import VoxtBridge
             }
         }
     }
+
+    /// Mechanical guardrail: zero hardcoded locale copy branching (`isChineseLocale`,
+    /// inline `showsChinese ? "..."` / `chinese ? "..."` copy ternaries) in shipped Swift sources.
+    @Test func noHardcodedLocaleCopyBranchingInShippedSources() throws {
+        let iosRoot = Self.ui.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let roots = [
+            iosRoot.appendingPathComponent("App"),
+            iosRoot.appendingPathComponent("VoxtKit/Sources"),
+        ]
+        let copyTernaryPattern = try NSRegularExpression(pattern: #"\b(?:showsChinese|chinese)\s*\?\s*""#)
+        var violations: [String] = []
+        for root in roots {
+            guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { continue }
+            for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+                let path = fileURL.path
+                if path.contains("/UITests/") { continue }
+                let lines = try String(contentsOf: fileURL, encoding: .utf8).components(separatedBy: .newlines)
+                for (idx, line) in lines.enumerated() {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("//") || trimmed.hasPrefix("///") || trimmed.hasPrefix("/*") || trimmed.hasPrefix("*") { continue }
+                    let range = NSRange(line.startIndex..., in: line)
+                    if line.contains("isChineseLocale") || copyTernaryPattern.firstMatch(in: line, range: range) != nil {
+                        violations.append("\(fileURL.lastPathComponent):\(idx + 1): \(trimmed)")
+                    }
+                }
+            }
+        }
+        #expect(violations.isEmpty, "Hardcoded locale copy branching found:\n\(violations.joined(separator: "\n"))")
+    }
+
+    /// Verify all 10 App-level `Localizable.strings` and `AppShortcuts.strings` have exact key parity.
+    @Test func appResourcesHaveTenLocaleParity() throws {
+        let appResources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("../../../App/Resources")
+            .standardized
+        for filename in ["Localizable.strings", "AppShortcuts.strings"] {
+            let enURL = appResources.appendingPathComponent("en.lproj/\(filename)")
+            let enData = try Data(contentsOf: enURL)
+            let enTable = try #require(
+                PropertyListSerialization.propertyList(from: enData, format: nil) as? [String: String],
+                "Invalid en \(filename)"
+            )
+            let enKeys = Set(enTable.keys)
+            #expect(!enKeys.isEmpty)
+            for locale in AppLocalization.supported {
+                let url = appResources.appendingPathComponent("\(locale).lproj/\(filename)")
+                let data = try Data(contentsOf: url)
+                let table = try #require(
+                    PropertyListSerialization.propertyList(from: data, format: nil) as? [String: String],
+                    "Invalid \(locale) \(filename)"
+                )
+                #expect(Set(table.keys) == enKeys, "Key mismatch in App/Resources/\(locale).lproj/\(filename)")
+            }
+        }
+    }
 }

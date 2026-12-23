@@ -76,7 +76,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(VOXT_BUNDLE_ID)
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) VOXT_MAIN_APP
         MARKETING_VERSION: 1.0.0
-        CURRENT_PROJECT_VERSION: 129
+        CURRENT_PROJECT_VERSION: 130
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
@@ -116,7 +116,7 @@ targets:
         PRODUCT_NAME: VoxtKeyboardExtension
         PRODUCT_BUNDLE_IDENTIFIER: $(VOXT_BUNDLE_ID).keyboard
         MARKETING_VERSION: 1.0.0
-        CURRENT_PROJECT_VERSION: 129
+        CURRENT_PROJECT_VERSION: 130
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
@@ -131,6 +131,9 @@ targets:
     platform: iOS
     sources:
       - path: LiveActivity
+      - path: Resources
+        includes:
+          - "*.lproj/Localizable.strings"
     dependencies:
       - package: KotoCore
         product: KotoLiveActivityKit
@@ -143,7 +146,7 @@ targets:
         PRODUCT_NAME: VoxtLiveActivityExtension
         PRODUCT_BUNDLE_IDENTIFIER: $(VOXT_BUNDLE_ID).liveactivity
         MARKETING_VERSION: 1.0.0
-        CURRENT_PROJECT_VERSION: 129
+        CURRENT_PROJECT_VERSION: 130
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic

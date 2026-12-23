@@ -1,6 +1,7 @@
 "Add to Dictionary" = "加入词典";
 "Added \"%@\" to Dictionary" = "已加入词典：%@";
 "Allow Full Access" = "请开启“完全访问”";
+"Another recording is already in progress." = "已有另一段录音正在进行。";
 "Cancel" = "取消";
 "Connecting mic…" = "正在连接麦克风…";
 "Copy" = "复制";
@@ -17,7 +18,7 @@
 "Open Voxt once so iOS keeps the mic ready" = "打开一次 Voxt，让 iOS 保持后台收音";
 "Paused while closed" = "收起期间未录音";
 "Recording stopped when keyboard closed — saved in History." = "收起键盘已停止录音，音频已存入历史。";
-"Recording stopped when keyboard closed." = "收起键盘已先帮你转好，点麦克风可接着说";
+"Recording stopped when keyboard closed." = "收起键盘已停止录音，点麦克风可接着说";
 "Release to finish" = "松手结束";
 "Retry" = "重试";
 "Return" = "换行";
@@ -36,3 +37,8 @@
 "Undo" = "撤销";
 "Update" = "新版本";
 "Your recording is saved." = "录音已保存。";
+"Done" = "完成";
+"Go" = "前往";
+"Next" = "下一项";
+"Search" = "搜索";
+"Send" = "发送";

@@ -13,7 +13,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
+
+const defaultOpenRouterTimeout = 20 * time.Second
 
 const (
 	// CredentialKindAPIKey indicates the auth flow returns a reusable API key.
@@ -84,6 +87,15 @@ func ExchangeOpenRouterCode(ctx context.Context, client *http.Client, ep OpenRou
 	})
 	if err != nil {
 		return OpenRouterKeyResult{}, fmt.Errorf("openrouter sign-in: marshal request: %w", err)
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultOpenRouterTimeout)
+		defer cancel()
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, keysURL, bytes.NewReader(payload))

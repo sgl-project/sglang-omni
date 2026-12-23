@@ -34,7 +34,7 @@ import Testing
             (0..<3).map { Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self)) }
         }
         #expect(firstThree == [0, Int16.max, -Int16.max])
-        #expect(elapsed < .seconds(2), "60s WAV.encode took \(elapsed)")
+        #expect(elapsed < .milliseconds(500), "60s WAV.encode took \(elapsed)")
     }
 
     @Test func appLocalization2000CallsPerformance() {
@@ -59,7 +59,7 @@ import Testing
         }
 
         #expect(matched == 2_000)
-        #expect(elapsed < .seconds(1), "2,000 AppLocalization lookups took \(elapsed)")
+        #expect(elapsed < .milliseconds(250), "2,000 AppLocalization lookups took \(elapsed)")
     }
 
     @Test func historyStore500EntriesAddAndCachedReadsPerformance() throws {
@@ -98,8 +98,8 @@ import Testing
         let current = store.entries()
         #expect(current.count == 500)
         #expect(current.first?.result == "NEW 9")
-        #expect(addElapsed < .seconds(2), "10 HistoryStore.add calls at 500 entries took \(addElapsed)")
-        #expect(readElapsed < .seconds(1), "100 cached HistoryStore.entries calls at 500 entries took \(readElapsed)")
+        #expect(addElapsed < .milliseconds(750), "10 HistoryStore.add calls at 500 entries took \(addElapsed)")
+        #expect(readElapsed < .milliseconds(250), "100 cached HistoryStore.entries calls at 500 entries took \(readElapsed)")
 
         // External disk edits must invalidate the in-memory cache immediately.
         let external = [HistoryEntry(feature: .rewrite, speech: "ext", result: "EXTERNAL")]
@@ -128,7 +128,7 @@ import Testing
 
         #expect(loaded.samples.count == Recording.sampleRate * 10)
         #expect(abs((loaded.samples.first ?? 0) - 0.25) < 0.001)
-        #expect(elapsed < .seconds(2), "10s TakeStore append+read took \(elapsed)")
+        #expect(elapsed < .milliseconds(500), "10s TakeStore append+read took \(elapsed)")
     }
 
     @Test func dictationChannelRoundTripPerformance() throws {
@@ -160,7 +160,7 @@ import Testing
         }
 
         #expect(verified == 100)
-        #expect(elapsed < .seconds(2), "100 DictationChannel round-trips took \(elapsed)")
+        #expect(elapsed < .milliseconds(750), "100 DictationChannel round-trips took \(elapsed)")
     }
 
     @Test func micRecorderLevelThroughputAndThrottling() {
@@ -174,7 +174,7 @@ import Testing
             }
         }
         #expect(last > 0.5 && last <= 1.0)
-        #expect(elapsed < .seconds(1), "1,000 MicRecorder.level calls took \(elapsed)")
+        #expect(elapsed < .milliseconds(250), "1,000 MicRecorder.level calls took \(elapsed)")
 
         // Deterministic throttling: 48 buffers at ~47 Hz (every 21 ms over 1s)
         // must keep all samples while firing onLevel at most 20 times/sec.

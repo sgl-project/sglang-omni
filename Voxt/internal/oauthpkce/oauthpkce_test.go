@@ -242,3 +242,36 @@ func TestParseCallbackInput(t *testing.T) {
 		})
 	}
 }
+
+func TestLoopbackCloseUnblocksWaitImmediately(t *testing.T) {
+	srv, err := StartLoopback(LoopbackOptions{
+		Path:          "/auth/callback",
+		ExpectedState: "st-cancel-1",
+	})
+	if err != nil {
+		t.Fatalf("StartLoopback: %v", err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, werr := srv.Wait(context.Background())
+		errCh <- werr
+	}()
+
+	time.Sleep(15 * time.Millisecond)
+	start := time.Now()
+	srv.Close()
+
+	select {
+	case werr := <-errCh:
+		elapsed := time.Since(start)
+		if werr == nil {
+			t.Fatalf("expected cancellation error after Close(), got nil")
+		}
+		if elapsed > 100*time.Millisecond {
+			t.Fatalf("Wait took %v after Close(), want <100ms", elapsed)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatalf("Wait remained blocked >300ms after Close()")
+	}
+}

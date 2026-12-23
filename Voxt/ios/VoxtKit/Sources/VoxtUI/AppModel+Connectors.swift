@@ -752,9 +752,9 @@ extension AppModel {
 
         // Preserve non-meeting entries cleanly: storing receipts on a plain note must keep
         // `body` empty so `hasMeetingView` stays `false` and never tears down the view hierarchy mid-sheet.
-        var updatedMeeting = existingMeeting ?? KotoMeetingSummary()
+        var updatedEntry = historyStore.entry(id: entry.id) ?? entry
+        var updatedMeeting = updatedEntry.meeting ?? existingMeeting ?? KotoMeetingSummary()
         updatedMeeting.upsertReceipt(receipt)
-        var updatedEntry = entry
         updatedEntry.meeting = updatedMeeting
         _ = try? historyStore.replace(updatedEntry)
         reloadHistory()
@@ -843,7 +843,7 @@ extension AppModel {
             url: url,
             sentAt: Date()
         )
-        var updatedArtifact = artifact
+        var updatedArtifact = historyStore.artifact(id: artifact.id) ?? artifact
         updatedArtifact.updatedAt = Date()
         updatedArtifact.summary.upsertReceipt(receipt)
         try? historyStore.saveArtifact(updatedArtifact)
@@ -1040,21 +1040,21 @@ extension AppModel {
         }
     }
 
-    private func withMCPRefreshRetry<T>(
-        config: KotoMCPServerConfig,
-        operation: ([String: String]) async throws -> (T, Bool)
-    ) async throws -> T {
-        let (first, unauth) = try await operation(authHeaders(for: config))
-        guard unauth else { return first }
-
-        // Attempt one silent OAuth 2.1 refresh if we have a refresh token.
-        if config.authMode == .oauth,
-           let oauth = loadMCPSecret(for: config.id)?.oauth,
-           let refresh = oauth.refreshToken, !refresh.isEmpty,
-           let tokenEndpoint = oauth.tokenEndpoint, !tokenEndpoint.isEmpty,
-           let clientID = oauth.clientID, !clientID.isEmpty
-        {
-            if let refreshed = try? await core.mcpOAuthRefresh(
+    private func singleFlightMCPRefresh(for connectorID: String) async -> MCPOAuthTokenBundle? {
+        if let existing = mcpRefreshTasks[connectorID] {
+            return await existing.value
+        }
+        guard let oauth = loadMCPSecret(for: connectorID)?.oauth,
+              let refresh = oauth.refreshToken, !refresh.isEmpty,
+              let tokenEndpoint = oauth.tokenEndpoint, !tokenEndpoint.isEmpty,
+              let clientID = oauth.clientID, !clientID.isEmpty
+        else {
+            return nil
+        }
+        let task = Task<MCPOAuthTokenBundle?, Never> { @MainActor [weak self] in
+            guard let self else { return nil }
+            defer { self.mcpRefreshTasks.removeValue(forKey: connectorID) }
+            guard let refreshed = try? await self.core.mcpOAuthRefresh(
                 MCPOAuthRefreshRequest(
                     tokenEndpoint: tokenEndpoint,
                     clientID: clientID,
@@ -1062,24 +1062,42 @@ extension AppModel {
                     refreshToken: refresh,
                     resource: oauth.resource
                 )
-            ) {
-                try? saveMCPSecret(StoredMCPSecret(oauth: refreshed, token: nil), for: config.id)
-                let (second, unauth2) = try await operation(["Authorization": "Bearer \(refreshed.accessToken)"])
-                if !unauth2 {
-                    if config.needsReconnect {
-                        var cleared = config
-                        cleared.needsReconnect = false
-                        upsertConnector(cleared)
-                    }
-                    return second
+            ) else {
+                return nil
+            }
+            try? self.saveMCPSecret(StoredMCPSecret(oauth: refreshed, token: nil), for: connectorID)
+            return refreshed
+        }
+        mcpRefreshTasks[connectorID] = task
+        return await task.value
+    }
+
+    private func withMCPRefreshRetry<T>(
+        config: KotoMCPServerConfig,
+        operation: ([String: String]) async throws -> (T, Bool)
+    ) async throws -> T {
+        let (first, unauth) = try await operation(authHeaders(for: config))
+        guard unauth else { return first }
+
+        // Attempt one coalesced silent OAuth 2.1 refresh if we have a refresh token.
+        if config.authMode == .oauth,
+           let refreshed = await singleFlightMCPRefresh(for: config.id)
+        {
+            let (second, unauth2) = try await operation(["Authorization": "Bearer \(refreshed.accessToken)"])
+            if !unauth2 {
+                var latest = self.connector(id: config.id) ?? config
+                if latest.needsReconnect {
+                    latest.needsReconnect = false
+                    upsertConnector(latest)
                 }
+                return second
             }
         }
 
-        var flagged = config
+        var flagged = self.connector(id: config.id) ?? config
         flagged.needsReconnect = true
         upsertConnector(flagged)
-        throw ConnectorSendError.needsReconnect(localizedConnectorName(config))
+        throw ConnectorSendError.needsReconnect(localizedConnectorName(flagged))
     }
 
     private static func parseDestinationOptions(fromMCPResultJSON raw: String, kind: String) -> [ConnectorDestinationOption] {

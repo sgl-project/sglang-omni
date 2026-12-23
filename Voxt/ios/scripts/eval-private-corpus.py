@@ -121,6 +121,27 @@ def cer(ref: str, hyp: str) -> float:
     return prev[-1] / len(r)
 
 
+def normalize_words(text: str) -> list[str]:
+    cleaned = MOSS_TAG_RE.sub("", text or "")
+    cleaned = re.sub(r"[\.,!?;:'\"()\[\]{}\-—–…，。！？；：、“”‘’（）【】《》、·]+", " ", cleaned).lower()
+    return [w for w in cleaned.split() if w]
+
+
+def wer(ref: str, hyp: str) -> float:
+    r = normalize_words(ref)
+    h = normalize_words(hyp)
+    if not r:
+        return 0.0 if not h else 1.0
+    prev = list(range(len(h) + 1))
+    for i, rw in enumerate(r, 1):
+        curr = [i] + [0] * len(h)
+        for j, hw in enumerate(h, 1):
+            cost = 0 if rw == hw else 1
+            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+        prev = curr
+    return prev[-1] / len(r)
+
+
 def build_dsp_cli(voxt_dir: Path, tmp_dir: Path) -> Path:
     bin_path = tmp_dir / "voxt-dsp-eval"
     subprocess.run(
@@ -228,6 +249,12 @@ def main() -> int:
     parser.add_argument("--model", default="moss-transcribe-diarize")
     parser.add_argument("--max-clip-cer-delta", type=float, default=0.03, help="Max allowed per-clip CER regression")
     parser.add_argument("--max-avg-cer-delta", type=float, default=0.01, help="Max allowed mean CER regression")
+    parser.add_argument("--max-gt-cer", type=float, default=0.25, help="Max allowed ground-truth CER when clip has groundTruth")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Fail non-zero if private eval manifest is missing or has 0 cases",
+    )
     args = parser.parse_args()
 
     if args.asr:
@@ -237,12 +264,18 @@ def main() -> int:
     corpus_dir = Path(env_dir) if env_dir else (Path.home() / ".local" / "share" / "voxt-private-eval")
     manifest_path = corpus_dir / "capture_health_manifest.json"
     if not manifest_path.is_file():
+        if args.strict:
+            print(f"FAIL: missing local private eval manifest at {manifest_path} (--strict)", file=sys.stderr)
+            return 1
         print(f"SKIP: no local private eval manifest at {manifest_path}")
         return 0
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     cases = manifest.get("cases", [])
     if not cases:
+        if args.strict:
+            print(f"FAIL: private eval manifest at {manifest_path} has 0 cases (--strict)", file=sys.stderr)
+            return 1
         print("SKIP: private eval manifest has 0 cases")
         return 0
 
@@ -278,7 +311,7 @@ def main() -> int:
                 # DSP limiter must prevent newly-introduced clipping on unclipped recordings
                 # (and never worsen already-hot recordings by more than tiny HPF overshoot).
                 new_clips_ok = (post_clipped == 0) if raw_clipped == 0 else (post_clipped <= raw_clipped + 20)
-                dsp_ok = (not post_health["zeroGated"]) and new_clips_ok and dsp_rtf < 0.25
+                dsp_ok = (not post_health["zeroGated"]) and new_clips_ok and dsp_rtf < 0.20
                 if not dsp_ok:
                     ok = False
                     failures.append(
@@ -335,10 +368,47 @@ def main() -> int:
                         "dspRef": dsp_text,
                     }
 
+                    ground_truth = str(case.get("groundTruth") or "").strip()
+                    gt_note = ""
+                    gt_ok = True
+                    if ground_truth:
+                        raw_gt_cer = cer(ground_truth, raw_text)
+                        dsp_gt_cer = cer(ground_truth, dsp_text)
+                        raw_gt_wer = wer(ground_truth, raw_text)
+                        dsp_gt_wer = wer(ground_truth, dsp_text)
+                        measured_clips[rel]["rawGtCER"] = round(raw_gt_cer, 4)
+                        measured_clips[rel]["dspGtCER"] = round(dsp_gt_cer, 4)
+                        measured_clips[rel]["rawGtWER"] = round(raw_gt_wer, 4)
+                        measured_clips[rel]["dspGtWER"] = round(dsp_gt_wer, 4)
+                        max_gt_cer = float(case.get("maxCER", args.max_gt_cer))
+                        gt_note = (
+                            f" gt_CER={dsp_gt_cer*100:5.2f}% (raw={raw_gt_cer*100:5.2f}%) "
+                            f"gt_WER={dsp_gt_wer*100:5.2f}%"
+                        )
+                        if dsp_gt_cer > max_gt_cer:
+                            gt_ok = False
+                            failures.append(
+                                f"{rel}: ground-truth CER {dsp_gt_cer*100:.2f}% > {max_gt_cer*100:.2f}%"
+                            )
+                        if dsp_gt_cer - raw_gt_cer > args.max_clip_cer_delta:
+                            gt_ok = False
+                            failures.append(
+                                f"{rel}: DSP worsened ground-truth CER ({raw_gt_cer*100:.2f}% -> {dsp_gt_cer*100:.2f}%)"
+                            )
+                        if not args.update_baseline and rel in baseline_entries and "dspGtCER" in baseline_entries[rel]:
+                            base_gt_cer = float(baseline_entries[rel]["dspGtCER"])
+                            if dsp_gt_cer - base_gt_cer > args.max_clip_cer_delta:
+                                gt_ok = False
+                                failures.append(
+                                    f"{rel}: ground-truth CER regressed vs baseline "
+                                    f"({base_gt_cer*100:.2f}% -> {dsp_gt_cer*100:.2f}%)"
+                                )
+
                     if args.update_baseline or rel not in baseline_entries:
+                        btag = "BASE" if gt_ok else "FAIL"
                         print(
-                            f"  [BASE] {rel:28s} chars={measured_clips[rel]['dspChars']:3d} "
-                            f"dsp_vs_raw_CER={drift_raw_vs_dsp*100:5.2f}% bypass={rep.get('denoiseBypassed')}"
+                            f"  [{btag}] {rel:28s} chars={measured_clips[rel]['dspChars']:3d} "
+                            f"dsp_vs_raw_CER={drift_raw_vs_dsp*100:5.2f}% bypass={rep.get('denoiseBypassed')}{gt_note}"
                         )
                     else:
                         base_entry = baseline_entries[rel]
@@ -347,13 +417,17 @@ def main() -> int:
                         curr_cer_vs_base = cer(base_ref, dsp_text)
                         delta = drift_raw_vs_dsp - base_cer_vs_raw
                         dsp_vs_base_deltas.append(curr_cer_vs_base)
-                        clip_ok = curr_cer_vs_base <= args.max_clip_cer_delta and delta <= args.max_clip_cer_delta
+                        clip_ok = (
+                            gt_ok
+                            and curr_cer_vs_base <= args.max_clip_cer_delta
+                            and delta <= args.max_clip_cer_delta
+                        )
                         ctag = "PASS" if clip_ok else "FAIL"
                         print(
                             f"  [{ctag}] {rel:28s} dsp_vs_base_CER={curr_cer_vs_base*100:5.2f}% "
-                            f"dsp_vs_raw={drift_raw_vs_dsp*100:5.2f}% (base={base_cer_vs_raw*100:5.2f}%)"
+                            f"dsp_vs_raw={drift_raw_vs_dsp*100:5.2f}% (base={base_cer_vs_raw*100:5.2f}%){gt_note}"
                         )
-                        if not clip_ok:
+                        if curr_cer_vs_base > args.max_clip_cer_delta or delta > args.max_clip_cer_delta:
                             failures.append(
                                 f"{rel}: ASR CER regression (vsBase={curr_cer_vs_base*100:.2f}%, "
                                 f"dspVsRaw={drift_raw_vs_dsp*100:.2f}% vs base {base_cer_vs_raw*100:.2f}%)"

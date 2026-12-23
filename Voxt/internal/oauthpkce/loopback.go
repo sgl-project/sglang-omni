@@ -41,6 +41,7 @@ type LoopbackServer struct {
 
 	srv      *http.Server
 	resultCh chan callbackDelivery
+	closed   chan struct{}
 	claimed  atomic.Bool
 	once     sync.Once
 }
@@ -114,6 +115,7 @@ func StartLoopback(opts LoopbackOptions) (*LoopbackServer, error) {
 		RedirectURI: fmt.Sprintf("http://%s:%d%s", host, port, callbackPath),
 		Port:        port,
 		resultCh:    make(chan callbackDelivery, 1),
+		closed:      make(chan struct{}),
 	}
 
 	mux := http.NewServeMux()
@@ -175,26 +177,40 @@ func StartLoopback(opts LoopbackOptions) (*LoopbackServer, error) {
 	return ls, nil
 }
 
-// Wait blocks until one valid callback arrives or ctx is cancelled.
+// Wait blocks until one valid callback arrives, Close is called, or ctx is cancelled.
 func (ls *LoopbackServer) Wait(ctx context.Context) (CallbackResult, error) {
 	select {
 	case d := <-ls.resultCh:
 		return d.res, d.err
+	default:
+	}
+	select {
+	case d := <-ls.resultCh:
+		return d.res, d.err
+	case <-ls.closed:
+		return CallbackResult{}, context.Canceled
 	case <-ctx.Done():
 		return CallbackResult{}, ctx.Err()
 	}
 }
 
-// Close shuts down the loopback listener gracefully. Safe to call multiple times.
+// Close shuts down the loopback listener gracefully and unblocks any Wait call.
+// Safe to call multiple times.
 func (ls *LoopbackServer) Close() {
-	if ls == nil || ls.srv == nil {
+	if ls == nil {
 		return
 	}
 	ls.once.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		if ls.srv.Shutdown(ctx) != nil {
-			_ = ls.srv.Close()
+		if ls.closed != nil {
+			close(ls.closed)
+		}
+		ls.deliver(callbackDelivery{err: context.Canceled})
+		if ls.srv != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if ls.srv.Shutdown(ctx) != nil {
+				_ = ls.srv.Close()
+			}
 		}
 	})
 }

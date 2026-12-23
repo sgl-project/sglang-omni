@@ -15,11 +15,11 @@ import (
 
 // Methods Call answers.
 const (
-	MethodLanguages     = "languages"
-	MethodPresets       = "presets"
-	MethodSpeechPresets = "speech.presets"
-	MethodProcess       = "process"
-	MethodTestProvider  = "provider.test"
+	MethodLanguages      = "languages"
+	MethodPresets        = "presets"
+	MethodSpeechPresets  = "speech.presets"
+	MethodProcess        = "process"
+	MethodTestProvider   = "provider.test"
 	MethodTestSpeech     = "speech.test"
 	MethodTranscribe     = "speech.transcribe"
 	MethodSpeechPlan     = "speech.plan"
@@ -63,9 +63,49 @@ const (
 )
 
 // reply is every call's answer: Result, or Error.
+// RotatedKey carries any rotated single-use refresh token (e.g. OpenAI Codex)
+// on BOTH success and error/cancel replies so the host Keychain never loses it.
 type reply struct {
-	Result any    `json:"result,omitempty"`
-	Error  *Error `json:"error,omitempty"`
+	Result     any    `json:"result,omitempty"`
+	Error      *Error `json:"error,omitempty"`
+	RotatedKey string `json:"rotatedKey,omitempty"`
+}
+
+type rotatedKeyCarrier interface {
+	rotatedKeyValue() string
+}
+
+type rotatedKeyError struct {
+	err        error
+	rotatedKey string
+}
+
+func (e *rotatedKeyError) Error() string           { return e.err.Error() }
+func (e *rotatedKeyError) Unwrap() error           { return e.err }
+func (e *rotatedKeyError) rotatedKeyValue() string { return e.rotatedKey }
+
+func attachRotatedKey(err error, rotatedKey string) error {
+	if err == nil || rotatedKey == "" {
+		return err
+	}
+	return &rotatedKeyError{err: err, rotatedKey: rotatedKey}
+}
+
+func extractRotatedKey(result any, err error) string {
+	if err != nil {
+		var carrier rotatedKeyCarrier
+		if errors.As(err, &carrier) {
+			if k := carrier.rotatedKeyValue(); k != "" {
+				return k
+			}
+		}
+	}
+	if carrier, ok := result.(rotatedKeyCarrier); ok {
+		if k := carrier.rotatedKeyValue(); k != "" {
+			return k
+		}
+	}
+	return ""
 }
 
 // Calls runs calls by id, so that one can be cancelled while it runs.
@@ -107,6 +147,7 @@ func (c *Calls) Call(id, method string, params []byte) (out []byte) {
 		result, err = c.dispatch(ctx, method, params)
 	}
 	var r reply
+	r.RotatedKey = extractRotatedKey(result, err)
 	if err != nil {
 		r.Error = errorOf(ctx, err)
 	} else {
@@ -308,7 +349,7 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		if err := decode(params, &req); err != nil {
 			return nil, err
 		}
-		return c.streamCancel(req), nil
+		return c.streamCancel(ctx, req), nil
 	case MethodAudioClean:
 		var req AudioCleanRequest
 		if err := decode(params, &req); err != nil {

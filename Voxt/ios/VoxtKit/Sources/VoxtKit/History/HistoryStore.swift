@@ -182,10 +182,10 @@ public enum HistoryPerformanceFormatter {
         return String(format: "%.0fs", seconds)
     }
 
-    public static func inlinePill(for metrics: HistoryPerformanceMetrics, chinese: Bool) -> String {
+    public static func inlinePill(for metrics: HistoryPerformanceMetrics, totalPrefix: String) -> String {
         let totalLabel = formatDuration(ms: metrics.totalMs)
         var parts: [String] = [
-            "\(chinese ? "总" : "Total") \(totalLabel)"
+            "\(totalPrefix) \(totalLabel)"
         ]
         if let asrMs = metrics.asrMs {
             parts.append("ASR \(formatDuration(ms: asrMs))")
@@ -296,6 +296,8 @@ public final class HistoryStore: @unchecked Sendable {
     private let limit: Int?
     private let lock = NSLock()
     private let decoder: JSONDecoder
+    private let payloadEncoder = JSONEncoder()
+    private let payloadDecoder = JSONDecoder()
     private var db: SQLiteDatabase?
     private var cached: [HistoryEntry]?
     private var cachedDataVersion: Int64?
@@ -650,8 +652,8 @@ public final class HistoryStore: @unchecked Sendable {
                     stmt.bind(12, int64: newM.units)
                     stmt.bind(13, int64: newM.isNoisy)
                     stmt.bind(14, int64: newM.isWhisper)
-                    stmt.bind(15, text: Self.encodeMetrics(entry.metrics))
-                    stmt.bind(16, text: Self.encodeMeeting(entry.meeting))
+                    stmt.bind(15, text: encodeMetrics(entry.metrics))
+                    stmt.bind(16, text: encodeMeeting(entry.meeting))
                     stmt.bind(17, int64: Self.hasSummaryFlag(entry))
                     stmt.bind(18, text: entry.id.uuidString)
                     try stmt.stepDone()
@@ -773,7 +775,7 @@ public final class HistoryStore: @unchecked Sendable {
         try lock.withLock {
             let db = try ensureDBLocked()
             let cleanSummary = artifact.summary.summaryOnlyCopy()
-            let payloadJSON = Self.encodeMeeting(cleanSummary) ?? "{}"
+            let payloadJSON = encodeMeeting(cleanSummary) ?? "{}"
             let titleText = artifact.displayTitle
             try db.withTransaction {
                 let existsStmt = try db.prepare("SELECT 1 FROM artifacts WHERE id = ? LIMIT 1;")
@@ -1234,8 +1236,8 @@ public final class HistoryStore: @unchecked Sendable {
         stmt.bind(14, int64: metrics.units)
         stmt.bind(15, int64: metrics.isNoisy)
         stmt.bind(16, int64: metrics.isWhisper)
-        stmt.bind(17, text: Self.encodeMetrics(entry.metrics))
-        stmt.bind(18, text: Self.encodeMeeting(entry.meeting))
+        stmt.bind(17, text: encodeMetrics(entry.metrics))
+        stmt.bind(18, text: encodeMeeting(entry.meeting))
         stmt.bind(19, int64: Self.hasSummaryFlag(entry))
     }
 
@@ -1310,12 +1312,12 @@ public final class HistoryStore: @unchecked Sendable {
                     let dateRef = selCombined.columnDouble(1) ?? Date().timeIntervalSinceReferenceDate
                     let rowTitle = selCombined.columnText(2) ?? ""
                     let seconds = selCombined.columnDouble(3) ?? 0
-                    let decoded = Self.decodeMeeting(selCombined.columnText(4)) ?? KotoMeetingSummary()
+                    let decoded = decodeMeeting(selCombined.columnText(4)) ?? KotoMeetingSummary()
                     let summaryOnly = decoded.summaryOnlyCopy()
                     let artTitle = summaryOnly.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ? rowTitle
                         : summaryOnly.title
-                    let payload = Self.encodeMeeting(summaryOnly) ?? "{}"
+                    let payload = encodeMeeting(summaryOnly) ?? "{}"
 
                     insArt.reset()
                     insArt.bind(1, text: artUUID.uuidString)
@@ -1349,7 +1351,7 @@ public final class HistoryStore: @unchecked Sendable {
             while try selInline.stepRow() {
                 guard let idRaw = selInline.columnText(0),
                       let recID = UUID(uuidString: idRaw),
-                      let meeting = Self.decodeMeeting(selInline.columnText(4)),
+                      let meeting = decodeMeeting(selInline.columnText(4)),
                       meeting.hasSummaryContent else { continue }
                 inlineRows.append((
                     id: recID,
@@ -1365,7 +1367,7 @@ public final class HistoryStore: @unchecked Sendable {
                 let summaryOnly = row.meeting.summaryOnlyCopy()
                 let prevSummaryTitle = row.meeting.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let artTitle = prevSummaryTitle.isEmpty ? row.title : prevSummaryTitle
-                let payload = Self.encodeMeeting(summaryOnly) ?? "{}"
+                let payload = encodeMeeting(summaryOnly) ?? "{}"
 
                 insArt.reset()
                 insArt.bind(1, text: artUUID.uuidString)
@@ -1383,7 +1385,7 @@ public final class HistoryStore: @unchecked Sendable {
 
                 var remaining = row.meeting
                 remaining.clearSummary()
-                let newMeetingJSON = remaining.hasNonSummaryData ? Self.encodeMeeting(remaining) : nil
+                let newMeetingJSON = remaining.hasNonSummaryData ? encodeMeeting(remaining) : nil
                 let newTitle = (!prevSummaryTitle.isEmpty && row.title.trimmingCharacters(in: .whitespacesAndNewlines) == prevSummaryTitle)
                     ? ""
                     : row.title
@@ -1435,7 +1437,7 @@ public final class HistoryStore: @unchecked Sendable {
             let createdAt = Date(timeIntervalSinceReferenceDate: stmt.columnDouble(2) ?? 0)
             let updatedAt = Date(timeIntervalSinceReferenceDate: stmt.columnDouble(3) ?? 0)
             let seconds = stmt.columnDouble(4) ?? 0
-            let summary = Self.decodeMeeting(stmt.columnText(5)) ?? KotoMeetingSummary()
+            let summary = decodeMeeting(stmt.columnText(5)) ?? KotoMeetingSummary()
             out.append(HistoryArtifact(
                 id: id,
                 kind: kind,
@@ -1447,44 +1449,59 @@ public final class HistoryStore: @unchecked Sendable {
             ))
         }
         guard !out.isEmpty else { return out }
-        let srcStmt = try db.prepare("""
-            SELECT recording_id
-            FROM artifact_sources
-            WHERE artifact_id = ?
-            ORDER BY sort_order ASC;
-            """)
-        for idx in out.indices {
-            srcStmt.reset()
-            srcStmt.bind(1, text: out[idx].id.uuidString)
-            var sources: [UUID] = []
+        var sourcesByArtifactID: [UUID: [UUID]] = [:]
+        sourcesByArtifactID.reserveCapacity(out.count)
+        let chunkSize = 400
+        var start = 0
+        while start < out.count {
+            let end = min(start + chunkSize, out.count)
+            let slice = out[start..<end]
+            let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+            let srcStmt = try db.prepare("""
+                SELECT artifact_id, recording_id
+                FROM artifact_sources
+                WHERE artifact_id IN (\(placeholders))
+                ORDER BY artifact_id ASC, sort_order ASC;
+                """)
+            var bindIdx: Int32 = 1
+            for item in slice {
+                srcStmt.bind(bindIdx, text: item.id.uuidString)
+                bindIdx += 1
+            }
             while try srcStmt.stepRow() {
-                if let raw = srcStmt.columnText(0), let uid = UUID(uuidString: raw) {
-                    sources.append(uid)
+                if let artRaw = srcStmt.columnText(0),
+                   let artID = UUID(uuidString: artRaw),
+                   let recRaw = srcStmt.columnText(1),
+                   let recID = UUID(uuidString: recRaw) {
+                    sourcesByArtifactID[artID, default: []].append(recID)
                 }
             }
-            out[idx].sourceRecordingIDs = sources
+            start = end
+        }
+        for idx in out.indices {
+            out[idx].sourceRecordingIDs = sourcesByArtifactID[out[idx].id] ?? []
         }
         return out
     }
 
-    private static func encodeMetrics(_ metrics: HistoryPerformanceMetrics?) -> String? {
-        guard let metrics, let data = try? JSONEncoder().encode(metrics) else { return nil }
+    private func encodeMetrics(_ metrics: HistoryPerformanceMetrics?) -> String? {
+        guard let metrics, let data = try? payloadEncoder.encode(metrics) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    private static func decodeMetrics(_ json: String?) -> HistoryPerformanceMetrics? {
+    private func decodeMetrics(_ json: String?) -> HistoryPerformanceMetrics? {
         guard let json, !json.isEmpty, let data = json.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(HistoryPerformanceMetrics.self, from: data)
+        return try? payloadDecoder.decode(HistoryPerformanceMetrics.self, from: data)
     }
 
-    private static func encodeMeeting(_ meeting: KotoMeetingSummary?) -> String? {
-        guard let meeting, let data = try? JSONEncoder().encode(meeting) else { return nil }
+    private func encodeMeeting(_ meeting: KotoMeetingSummary?) -> String? {
+        guard let meeting, let data = try? payloadEncoder.encode(meeting) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    private static func decodeMeeting(_ json: String?) -> KotoMeetingSummary? {
+    private func decodeMeeting(_ json: String?) -> KotoMeetingSummary? {
         guard let json, !json.isEmpty, let data = json.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(KotoMeetingSummary.self, from: data)
+        return try? payloadDecoder.decode(KotoMeetingSummary.self, from: data)
     }
 
     private func fetchRowMetricsLocked(id: UUID, db: SQLiteDatabase) throws -> RowMetrics? {
@@ -1627,8 +1644,8 @@ public final class HistoryStore: @unchecked Sendable {
             let audioID = stmt.columnText(9).flatMap(UUID.init(uuidString:))
             let noiseFloorDB = stmt.columnDouble(10)
             let speechLevelDB = stmt.columnDouble(11)
-            let metrics = Self.decodeMetrics(stmt.columnText(12))
-            let meeting = Self.decodeMeeting(stmt.columnText(13))
+            let metrics = decodeMetrics(stmt.columnText(12))
+            let meeting = decodeMeeting(stmt.columnText(13))
             out.append(HistoryEntry(
                 id: id,
                 date: date,

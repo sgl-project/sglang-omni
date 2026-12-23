@@ -1,13 +1,16 @@
 package providerauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOpenRouterAuthorizeURL(t *testing.T) {
@@ -69,5 +72,41 @@ func TestExchangeOpenRouterCode(t *testing.T) {
 	respPayload = map[string]any{"user_id": "user_123"}
 	if _, err := ExchangeOpenRouterCode(context.Background(), srv.Client(), ep, "ok", "secret-verifier-xyz"); err == nil {
 		t.Fatalf("expected error on missing key")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestExchangeOpenRouterCodeAppliesDefaultTimeout(t *testing.T) {
+	var sawDeadline bool
+	var remaining time.Duration
+	client := &http.Client{
+		// Timeout: 0 mirrors sharedHTTPClient on iOS.
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if dl, ok := r.Context().Deadline(); ok {
+				sawDeadline = true
+				remaining = time.Until(dl)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewBufferString(`{"key":"sk-or-ok","user_id":"u1"}`)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+	res, err := ExchangeOpenRouterCode(context.Background(), client, OpenRouterEndpoints{
+		Authorize: "https://openrouter.ai/auth",
+		Keys:      "https://openrouter.ai/api/v1/auth/keys",
+	}, "code-1", "verifier-1")
+	if err != nil || res.Key != "sk-or-ok" {
+		t.Fatalf("ExchangeOpenRouterCode failed: res=%+v err=%v", res, err)
+	}
+	if !sawDeadline {
+		t.Fatalf("expected ExchangeOpenRouterCode to attach a default context deadline when caller passed context.Background()")
+	}
+	if remaining <= 0 || remaining > 25*time.Second {
+		t.Fatalf("unexpected default deadline remaining=%v, want (0, 25s]", remaining)
 	}
 }

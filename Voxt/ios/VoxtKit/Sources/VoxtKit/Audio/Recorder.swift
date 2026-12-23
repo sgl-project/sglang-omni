@@ -23,12 +23,24 @@ public protocol AudioRecorder: AnyObject, Sendable {
         onLevel: @escaping @Sendable (Float) -> Void,
         onInterrupted: @escaping @Sendable () -> Void
     ) async throws
+    /// Starts recording bound to a caller-supplied lease token so stale/cancelled
+    /// attempts can never tear down another session's active recording.
+    func start(
+        lease: UUID,
+        profile: AudioCaptureProfile,
+        onLevel: @escaping @Sendable (Float) -> Void,
+        onInterrupted: @escaping @Sendable () -> Void
+    ) async throws
     /// The samples recorded so far from index on, for the take on disk.
     func samples(from index: Int) -> [Float]
     /// Stops and returns what was recorded; the audio closes after.
     func stop() -> Recording
     /// Stops and drops what was recorded.
     func cancel()
+    /// Stops and drops only if the active recording matches `lease`.
+    func cancel(lease: UUID)
+    /// Marks a pending or active start lease as cancelled before/while it opens.
+    func markLeaseCancelled(_ lease: UUID)
 }
 
 public extension AudioRecorder {
@@ -42,9 +54,24 @@ public extension AudioRecorder {
         try await start(onLevel: onLevel, onInterrupted: onInterrupted)
     }
 
+    func start(
+        lease: UUID,
+        profile: AudioCaptureProfile,
+        onLevel: @escaping @Sendable (Float) -> Void,
+        onInterrupted: @escaping @Sendable () -> Void
+    ) async throws {
+        try await start(profile: profile, onLevel: onLevel, onInterrupted: onInterrupted)
+    }
+
     func start(onLevel: @escaping @Sendable (Float) -> Void) async throws {
         try await start(onLevel: onLevel, onInterrupted: {})
     }
+
+    func cancel(lease: UUID) {
+        cancel()
+    }
+
+    func markLeaseCancelled(_ lease: UUID) {}
 }
 
 /// Keeps the microphone open between recordings. iOS lets an app in the
@@ -255,13 +282,22 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
     }
 }
 
-private final class SystemAudioEngineDriver: AudioEngineDriver {
-    private var engine = AVAudioEngine()
+private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Sendable {
+    private let engineLock = NSLock()
+    private var _engine = AVAudioEngine()
     private var tapInstalled = false
     private(set) var voiceProcessingStatus = "off"
 
+    private var currentEngine: AVAudioEngine {
+        engineLock.withLock { _engine }
+    }
+
+    private func replaceEngine(_ next: AVAudioEngine) {
+        engineLock.withLock { _engine = next }
+    }
+
     var isRunning: Bool {
-        engine.isRunning
+        currentEngine.isRunning
     }
 
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
@@ -295,7 +331,7 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
                 return
             }
         } else {
-            if engine.inputNode.isVoiceProcessingEnabled {
+            if currentEngine.inputNode.isVoiceProcessingEnabled {
                 rebuild()
             }
             if profile == .ambientMeeting {
@@ -328,9 +364,10 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
             // ALWAYS start from a fresh AVAudioEngine when enabling VoiceProcessingIO:
             // reusing an engine after `stopAndReset()` / CoreAudio interruption leaves
             // the VoiceProcessing AU graph in a broken zombie state (forcing app kill).
-            engine = AVAudioEngine()
+            let fresh = AVAudioEngine()
+            replaceEngine(fresh)
             tapInstalled = false
-            let input = engine.inputNode
+            let input = fresh.inputNode
             try input.setVoiceProcessingEnabled(true)
             input.isVoiceProcessingAGCEnabled = true
             input.isVoiceProcessingBypassed = false
@@ -342,7 +379,8 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
             }
         }
         #endif
-        let input = engine.inputNode
+        let eng = currentEngine
+        let input = eng.inputNode
         let hwFormat = input.inputFormat(forBus: 0)
         let outFormat = input.outputFormat(forBus: 0)
         guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0,
@@ -356,8 +394,8 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
         }
         tapInstalled = true
         do {
-            engine.prepare()
-            try engine.start()
+            eng.prepare()
+            try eng.start()
         } catch {
             stopAndReset()
             throw error
@@ -365,23 +403,24 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
     }
 
     func stopAndReset() {
+        let eng = currentEngine
         if tapInstalled {
-            engine.inputNode.removeTap(onBus: 0)
+            eng.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
-        engine.stop()
-        engine.reset()
+        eng.stop()
+        eng.reset()
     }
 
     func rebuild() {
         stopAndReset()
-        engine = AVAudioEngine()
+        replaceEngine(AVAudioEngine())
         tapInstalled = false
     }
 
     func observeConfigurationChange(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol {
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { [weak self] note in
-            guard let self, (note.object as AnyObject?) === self.engine else { return }
+            guard let self, (note.object as AnyObject?) === self.currentEngine else { return }
             handler()
         }
     }
@@ -502,9 +541,11 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private let activationRetryDelays: [TimeInterval]
     private var sampleBlocks: [ContiguousArray<Float>] = []
     private var totalSamples = 0
-    /// Under the lock: recording (the tap keeps samples), when it started,
+    /// Under the lock: recording (the tap keeps samples), lease ownership, when it started,
     /// and the current recording's callbacks.
     private var running = false
+    private var activeRecordingLease: UUID?
+    private var cancelledLeases: Set<UUID> = []
     private var recordingStartedAt: TimeInterval?
     private var lastLevelAt: TimeInterval?
     private var onLevel: (@Sendable (Float) -> Void)?
@@ -567,25 +608,51 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         onLevel: @escaping @Sendable (Float) -> Void,
         onInterrupted: @escaping @Sendable () -> Void
     ) async throws {
+        try await start(lease: UUID(), profile: profile, onLevel: onLevel, onInterrupted: onInterrupted)
+    }
+
+    public func start(
+        lease: UUID,
+        profile: AudioCaptureProfile,
+        onLevel: @escaping @Sendable (Float) -> Void,
+        onInterrupted: @escaping @Sendable () -> Void
+    ) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 continuation.resume(with: Result {
+                    if self.lock.withLock({ self.cancelledLeases.remove(lease) != nil }) {
+                        throw CancellationError()
+                    }
                     guard !self.lock.withLock({ self.running }) else {
                         throw RecorderError.busy
                     }
+                    let wasOpenBeforeStart = self.held || self.engine.isRunning
                     if !self.held {
                         try self.open(mixing: false, profile: profile)
                     } else if !self.engine.isRunning || self.activeProfile != profile {
                         // A held background session MUST stay mixable (.mixWithOthers) so re-arming
                         // from the background or switching capture profile never triggers OSStatus 560557684.
                         do {
-                            try self.rearm(mixing: true, profile: profile)
+                            try self.rearm(mixing: true, profile: profile, retryActivation: true)
                         } catch {
-                            self.failHeld(reason: "start_rearm_failed", error: error)
+                            // Keep the held session alive on transient activation refusals (e.g. Siri
+                            // still releasing audio). Only tear down on non-transient errors or an
+                            // exhausted cannotInterruptOthers (560557684) refusal where iOS revoked hold.
+                            if !Self.isTransientActivationError(error) || (error as NSError).code == 560_557_684 {
+                                self.failHeld(reason: "start_rearm_failed", error: error)
+                            }
                             throw error
                         }
                     }
-                    self.record(onLevel: onLevel, onInterrupted: onInterrupted)
+                    if self.lock.withLock({ self.cancelledLeases.remove(lease) != nil }) {
+                        if !self.held && !wasOpenBeforeStart {
+                            self.close()
+                        } else if self.held && (!self.engine.isRunning || self.activeProfile != .closeFieldDictation) {
+                            self.rearmHeld()
+                        }
+                        throw CancellationError()
+                    }
+                    self.record(lease: lease, onLevel: onLevel, onInterrupted: onInterrupted)
                 })
             }
         }
@@ -641,7 +708,11 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     }
 
     /// Starts keeping samples, with this recording's callbacks.
-    func record(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) {
+    func record(
+        lease: UUID = UUID(),
+        onLevel: @escaping @Sendable (Float) -> Void,
+        onInterrupted: @escaping @Sendable () -> Void
+    ) {
         let startedAt = clock()
         lock.withLock {
             sampleBlocks.removeAll(keepingCapacity: false)
@@ -653,6 +724,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             self.onInterrupted = onInterrupted
             recordingStartedAt = startedAt
             lastLevelAt = nil
+            activeRecordingLease = lease
             running = true
         }
         recordCurrentAudioRoute(event: "audio.route")
@@ -908,16 +980,20 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     /// On the queue: opens the engine again after the system stopped it
     /// (for example after an interruption or route change) or when switching capture profile.
-    private func rearm(mixing: Bool, profile: AudioCaptureProfile) throws {
+    private func rearm(mixing: Bool, profile: AudioCaptureProfile, retryActivation: Bool = false) throws {
         stopEngine()
-        if self.mixing != mixing || !sessionActive {
-            try setCategory(mixing: mixing)
-        }
         if !sessionActive {
-            // Passive rearms run on the serial queue during interruptions/route changes;
-            // keep them non-blocking instead of sleeping inside activation retries.
-            try session.setActive(true)
+            if retryActivation {
+                try activateSessionWithRetry(mixing: mixing)
+            } else {
+                try setCategory(mixing: mixing)
+                // Passive rearms run on the serial queue during interruptions/route changes;
+                // keep them non-blocking instead of sleeping inside activation retries.
+                try session.setActive(true)
+            }
             sessionActive = true
+        } else if self.mixing != mixing {
+            try setCategory(mixing: mixing)
         }
         activeProfile = profile
         configurePreferredBuiltInMic(profile: profile)
@@ -987,6 +1063,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         }
         switch action {
         case .rearmRecording:
+            guard !audioInterrupted else {
+                recordCurrentAudioRoute(event: "audio.route.changed", extra: ["action": "deferred_interrupted"])
+                return
+            }
             do {
                 try rearmRecording()
                 recordCurrentAudioRoute(event: "audio.route.changed", extra: ["action": "rearmed"])
@@ -1063,7 +1143,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             guard let self else { return }
             self.queue.async {
                 self.handleConfigurationChange(
-                    rearmRecording: { try self.rearm(mixing: self.held, profile: self.activeProfile) },
+                    rearmRecording: { try self.rearm(mixing: self.held || self.mixing, profile: self.activeProfile) },
                     rearmIdle: { self.rearmHeld() }
                 )
             }
@@ -1116,9 +1196,39 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         _ = stopInternal(collectSamples: false)
     }
 
-    private func stopInternal(collectSamples: Bool) -> Recording {
-        let (blocks, count): ([ContiguousArray<Float>], Int) = lock.withLock {
+    public func cancel(lease: UUID) {
+        let matchesActive = lock.withLock { () -> Bool in
+            _ = cancelledLeases.remove(lease)
+            return activeRecordingLease == lease
+        }
+        if matchesActive {
+            _ = stopInternal(collectSamples: false, requiredLease: lease)
+        }
+    }
+
+    public func markLeaseCancelled(_ lease: UUID) {
+        let shouldStop = lock.withLock { () -> Bool in
+            if activeRecordingLease == lease {
+                return true
+            }
+            if cancelledLeases.count > 64 {
+                cancelledLeases.removeAll()
+            }
+            cancelledLeases.insert(lease)
+            return false
+        }
+        if shouldStop {
+            _ = stopInternal(collectSamples: false, requiredLease: lease)
+        }
+    }
+
+    private func stopInternal(collectSamples: Bool, requiredLease: UUID? = nil) -> Recording {
+        let outcome: (stopped: Bool, blocks: [ContiguousArray<Float>], count: Int) = lock.withLock {
+            if let requiredLease, activeRecordingLease != requiredLease {
+                return (false, [], 0)
+            }
             running = false
+            activeRecordingLease = nil
             recordingStartedAt = nil
             lastLevelAt = nil
             onLevel = nil
@@ -1126,8 +1236,13 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             let captured = collectSamples ? (sampleBlocks, totalSamples) : ([], 0)
             sampleBlocks = []
             totalSamples = 0
-            return captured
+            return (true, captured.0, captured.1)
         }
+        guard outcome.stopped else {
+            return Recording(samples: [])
+        }
+        let blocks = outcome.blocks
+        let count = outcome.count
         queue.async {
             if !self.held {
                 self.close()
@@ -1198,6 +1313,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         mixing = false
         lock.withLock {
             running = false
+            activeRecordingLease = nil
             recordingStartedAt = nil
             lastLevelAt = nil
             onLevel = nil

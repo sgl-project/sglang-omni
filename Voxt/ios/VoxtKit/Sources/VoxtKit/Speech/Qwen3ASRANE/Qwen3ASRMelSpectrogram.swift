@@ -233,22 +233,38 @@ public enum Qwen3ASRMelSpectrogram {
         )
 
         // log10(max(x, 1e-10)) + global dynamic-range clamp (max - 8.0) + Whisper (x + 4) / 4
+        let count = melValid.count
         var maxLog: Float = -.greatestFiniteMagnitude
-        for i in 0..<melValid.count {
-            let v = log10f(max(melValid[i], 1e-10))
-            melValid[i] = v
-            if v > maxLog { maxLog = v }
+        melValid.withUnsafeMutableBufferPointer { buf in
+            guard let base = buf.baseAddress, count > 0 else { return }
+            var minFloor: Float = 1e-10
+            vDSP_vthr(base, 1, &minFloor, base, 1, vDSP_Length(count))
+            var n = Int32(count)
+            vvlog10f(base, base, &n)
+            vDSP_maxv(base, 1, &maxLog, vDSP_Length(count))
+            var floorLog = maxLog - 8.0
+            vDSP_vthr(base, 1, &floorLog, base, 1, vDSP_Length(count))
+            var addFour: Float = 4.0
+            vDSP_vsadd(base, 1, &addFour, base, 1, vDSP_Length(count))
+            var mulQuarter: Float = 0.25
+            vDSP_vsmul(base, 1, &mulQuarter, base, 1, vDSP_Length(count))
         }
-        let floorLog = maxLog - 8.0
 
-        var paddedMel = [Float](repeating: 0, count: nMels * windowFrames)
-        for m in 0..<nMels {
-            let srcRow = m * validFrames
-            let dstRow = m * windowFrames
-            for t in 0..<validFrames {
-                let clamped = max(melValid[srcRow + t], floorLog)
-                paddedMel[dstRow + t] = (clamped + 4.0) / 4.0
+        let paddedMel: [Float]
+        if validFrames == windowFrames {
+            paddedMel = melValid
+        } else {
+            var padded = [Float](repeating: 0, count: nMels * windowFrames)
+            let rowBytes = validFrames * MemoryLayout<Float>.size
+            melValid.withUnsafeBufferPointer { srcBuf in
+                padded.withUnsafeMutableBufferPointer { dstBuf in
+                    guard let srcBase = srcBuf.baseAddress, let dstBase = dstBuf.baseAddress else { return }
+                    for m in 0..<nMels {
+                        _ = memcpy(dstBase.advanced(by: m * windowFrames), srcBase.advanced(by: m * validFrames), rowBytes)
+                    }
+                }
             }
+            paddedMel = padded
         }
 
         let validTokens = min(maxAudioTokensPerWindow, audioTokenCount(forFrames: validFrames))

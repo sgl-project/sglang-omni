@@ -48,6 +48,17 @@ type MeetingSummaryPollResult struct {
 	Error      string                `json:"error,omitempty"`
 	ErrorCode  string                `json:"errorCode,omitempty"`
 	ErrorField string                `json:"errorField,omitempty"`
+	RotatedKey string                `json:"rotatedKey,omitempty"`
+}
+
+func (r MeetingSummaryPollResult) rotatedKeyValue() string {
+	if r.RotatedKey != "" {
+		return r.RotatedKey
+	}
+	if r.Result != nil {
+		return r.Result.RotatedKey
+	}
+	return ""
 }
 
 // MeetingSummaryCancelRequest cancels an in-flight streaming summary job.
@@ -57,8 +68,11 @@ type MeetingSummaryCancelRequest struct {
 
 // MeetingSummaryCancelResult is returned by `meeting.summarize.cancel`.
 type MeetingSummaryCancelResult struct {
-	Cancelled bool `json:"cancelled"`
+	Cancelled  bool   `json:"cancelled"`
+	RotatedKey string `json:"rotatedKey,omitempty"`
 }
+
+func (r MeetingSummaryCancelResult) rotatedKeyValue() string { return r.RotatedKey }
 
 var summaryDraftMinInterval = 80 * time.Millisecond
 
@@ -73,6 +87,8 @@ type activeSummaryJob struct {
 	flushTimer    *time.Timer
 	dirty         bool
 	result        *MeetingSummaryResult
+	rotated       func() string
+	rotatedKey    string
 	errMsg        string
 	errCode       string
 	errField      string
@@ -121,6 +137,7 @@ func (c *Calls) meetingSummarizeStart(req MeetingSummaryRequest) (MeetingSummary
 	job := &activeSummaryJob{
 		cancel:  jobCancel,
 		changed: make(chan struct{}),
+		rotated: rotated,
 	}
 	opts.OnDraft = func(d meeting.Summary) {
 		next := &MeetingSummaryDraft{
@@ -150,15 +167,32 @@ func (c *Calls) meetingSummarizeStart(req MeetingSummaryRequest) (MeetingSummary
 				if job.flushTimer == nil {
 					wait := summaryDraftMinInterval - now.Sub(job.lastDraftEmit)
 					job.flushTimer = time.AfterFunc(wait, func() {
-						job.mu.Lock()
-						job.flushTimer = nil
-						if !job.done && job.dirty {
-							job.dirty = false
-							job.lastDraftEmit = time.Now()
-							job.seq++
-							job.notifyLocked()
-						}
-						job.mu.Unlock()
+						defer func() {
+							if rec := recover(); rec != nil {
+								job.mu.Lock()
+								if !job.done {
+									job.done = true
+									job.dirty = false
+									job.flushTimer = nil
+									job.errCode = CodeInternal
+									job.errMsg = fmt.Sprintf("internal error: %v", rec)
+									job.seq++
+									job.notifyLocked()
+								}
+								job.mu.Unlock()
+							}
+						}()
+						func() {
+							job.mu.Lock()
+							defer job.mu.Unlock()
+							job.flushTimer = nil
+							if !job.done && job.dirty {
+								job.dirty = false
+								job.lastDraftEmit = time.Now()
+								job.seq++
+								job.notifyLocked()
+							}
+						}()
 					})
 				}
 			}
@@ -176,38 +210,71 @@ func (c *Calls) meetingSummarizeStart(req MeetingSummaryRequest) (MeetingSummary
 
 	go func() {
 		defer jobCancel()
+		defer func() {
+			if rec := recover(); rec != nil {
+				var rk string
+				if rotated != nil {
+					rk = rotated()
+				}
+				job.mu.Lock()
+				if rk != "" {
+					job.rotatedKey = rk
+				}
+				if !job.done {
+					job.errMsg = fmt.Sprintf("internal error: %v", rec)
+					job.errCode = CodeInternal
+					job.errField = ""
+					job.done = true
+					job.dirty = false
+					if job.flushTimer != nil {
+						job.flushTimer.Stop()
+						job.flushTimer = nil
+					}
+					job.seq++
+					job.notifyLocked()
+				}
+				job.mu.Unlock()
+			}
+		}()
 		start := time.Now()
 		sum, runErr := meeting.Summarize(jobCtx, chat, opts)
-		job.mu.Lock()
-		if !job.done {
-			if runErr != nil {
-				mapped := errorOf(jobCtx, runErr)
-				job.errMsg = mapped.Message
-				job.errCode = mapped.Code
-				job.errField = mapped.Field
-			} else {
-				res := MeetingSummaryResult{
-					Title:         strings.TrimSpace(sum.Title),
-					Body:          strings.TrimSpace(sum.Body),
-					Takeaways:     sum.Takeaways,
-					Todos:         sum.Todos,
-					LatencyMillis: time.Since(start).Milliseconds(),
-				}
-				if rotated != nil {
-					res.RotatedKey = rotated()
-				}
-				job.result = &res
-			}
-			job.done = true
-			job.dirty = false
-			if job.flushTimer != nil {
-				job.flushTimer.Stop()
-				job.flushTimer = nil
-			}
-			job.seq++
-			job.notifyLocked()
+		var rk string
+		if rotated != nil {
+			rk = rotated()
 		}
-		job.mu.Unlock()
+		func() {
+			job.mu.Lock()
+			defer job.mu.Unlock()
+			if rk != "" {
+				job.rotatedKey = rk
+			}
+			if !job.done {
+				if runErr != nil {
+					mapped := errorOf(jobCtx, runErr)
+					job.errMsg = mapped.Message
+					job.errCode = mapped.Code
+					job.errField = mapped.Field
+				} else {
+					res := MeetingSummaryResult{
+						Title:         strings.TrimSpace(sum.Title),
+						Body:          strings.TrimSpace(sum.Body),
+						Takeaways:     sum.Takeaways,
+						Todos:         sum.Todos,
+						LatencyMillis: time.Since(start).Milliseconds(),
+						RotatedKey:    rk,
+					}
+					job.result = &res
+				}
+				job.done = true
+				job.dirty = false
+				if job.flushTimer != nil {
+					job.flushTimer.Stop()
+					job.flushTimer = nil
+				}
+				job.seq++
+				job.notifyLocked()
+			}
+		}()
 	}()
 
 	return MeetingSummaryStartResult{JobID: id}, nil
@@ -272,17 +339,33 @@ func (c *Calls) meetingSummarizePoll(ctx context.Context, req MeetingSummaryPoll
 			}
 			return out, nil
 		case <-ctx.Done():
-			return MeetingSummaryPollResult{}, ctx.Err()
+			job.mu.Lock()
+			rk := currentRotatedKeyLocked(job)
+			job.mu.Unlock()
+			return MeetingSummaryPollResult{RotatedKey: rk}, attachRotatedKey(ctx.Err(), rk)
 		}
 	}
 }
 
+func currentRotatedKeyLocked(job *activeSummaryJob) string {
+	if job.rotated != nil {
+		if rk := job.rotated(); rk != "" {
+			job.rotatedKey = rk
+		}
+	}
+	return job.rotatedKey
+}
+
 func snapshotSummaryJobLocked(job *activeSummaryJob) MeetingSummaryPollResult {
+	rk := currentRotatedKeyLocked(job)
 	var resCopy *MeetingSummaryResult
 	if job.result != nil {
 		cp := *job.result
 		cp.Takeaways = slices.Clone(job.result.Takeaways)
 		cp.Todos = slices.Clone(job.result.Todos)
+		if cp.RotatedKey == "" && rk != "" {
+			cp.RotatedKey = rk
+		}
 		resCopy = &cp
 	}
 	return MeetingSummaryPollResult{
@@ -293,6 +376,7 @@ func snapshotSummaryJobLocked(job *activeSummaryJob) MeetingSummaryPollResult {
 		Error:      job.errMsg,
 		ErrorCode:  job.errCode,
 		ErrorField: job.errField,
+		RotatedKey: rk,
 	}
 }
 
@@ -306,6 +390,7 @@ func (c *Calls) meetingSummarizeCancel(req MeetingSummaryCancelRequest) MeetingS
 	}
 	job.cancel()
 	job.mu.Lock()
+	rk := currentRotatedKeyLocked(job)
 	if !job.done {
 		job.done = true
 		job.dirty = false
@@ -319,5 +404,5 @@ func (c *Calls) meetingSummarizeCancel(req MeetingSummaryCancelRequest) MeetingS
 		job.notifyLocked()
 	}
 	job.mu.Unlock()
-	return MeetingSummaryCancelResult{Cancelled: true}
+	return MeetingSummaryCancelResult{Cancelled: true, RotatedKey: rk}
 }

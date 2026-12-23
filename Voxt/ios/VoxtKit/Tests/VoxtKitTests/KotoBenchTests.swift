@@ -129,7 +129,7 @@ struct KotoBenchTests {
         #expect(["nominal", "fair", "serious", "critical"].contains(snap.thermalStateMax ?? ""))
     }
 
-    @Test("Redlines mechanically reject Jetsam overruns, committed rewrites, jank, and truncation")
+    @Test("Redlines mechanically reject Jetsam overruns, thermal spikes, fake offline stages, committed rewrites, jank, and truncation")
     func redlineValidatorEnforcesAllGuardrails() {
         let bad = KotoBenchReport(
             commit: "deadbeef",
@@ -151,11 +151,11 @@ struct KotoBenchTests {
                 ),
             ],
             memory250ms: KotoBenchMemory250ms(
-                mainAppPhysFootprintPeakMB: 180.0,
+                mainAppPhysFootprintPeakMB: 2550.0,
                 mainAppAvailableMinMB: 900.0,
                 keyboardExtPhysFootprintPeakMB: 46.2,
                 liveActivityExtPhysFootprintPeakMB: 26.4,
-                thermalStateMax: "nominal"
+                thermalStateMax: "serious"
             )
         )
 
@@ -163,9 +163,44 @@ struct KotoBenchTests {
         #expect(violations.contains { $0.contains("committed_rewrites") })
         #expect(violations.contains { $0.contains("dropped_frames") })
         #expect(violations.contains { $0.contains("jank_frames") })
+        #expect(violations.contains { $0.contains("main_app_phys_footprint_peak_mb") })
         #expect(violations.contains { $0.contains("keyboard_ext") })
         #expect(violations.contains { $0.contains("live_activity_ext") })
+        #expect(violations.contains { $0.contains("thermal_state_max") })
         #expect(violations.contains { $0.contains("missing expected token") })
+
+        let cheatingDSP = KotoBenchReport(
+            commit: "deadbeef",
+            device: "macOS",
+            mode: .dspOnly,
+            coldStartMs: 100.0,
+            utterances: [
+                KotoBenchUtterance(
+                    id: "u1",
+                    stagesMs: KotoBenchStagesMs(
+                        audioCaptureReady: 12.0,
+                        asrFinal: 50.0,
+                        llmDone: 60.0,
+                        uiOrLiveActivityRendered: 62.0
+                    ),
+                    ttftMs: nil,
+                    audioDurationMs: 2000,
+                    renderedChars: 0,
+                    committedRewrites: 0,
+                    droppedFrames: nil,
+                    jankFrames: nil
+                ),
+            ],
+            memory250ms: KotoBenchMemory250ms(
+                mainAppPhysFootprintPeakMB: 650.0,
+                thermalStateMax: "critical"
+            )
+        )
+        let dspViolations = KotoBenchRedlines.validate(cheatingDSP)
+        #expect(dspViolations.contains { $0.contains("asr_final") })
+        #expect(dspViolations.contains { $0.contains("llm_done") })
+        #expect(dspViolations.contains { $0.contains("main_app_phys_footprint_peak_mb") })
+        #expect(dspViolations.contains { $0.contains("thermal_state_max") })
     }
 
     @MainActor
@@ -226,9 +261,10 @@ struct KotoBenchTests {
             ))
             wf.mark(.audioCaptureReady)
 
-            // Stage 2: ASR — real live Soniox when VOXT_KOTOBENCH_SONIOX_KEY is provided;
-            // otherwise deterministic offline replay (leaving unread ASR stage timings strictly null).
-            let recognizedText: String
+            // Stage 2 & 3: ASR + Compose — only run live Soniox when VOXT_KOTOBENCH_SONIOX_KEY is provided.
+            // Offline runs are labeled `dsp-only` and MUST leave asrFinal / llmDone strictly null (no fake reference replay).
+            let liveTranscript: String
+            let renderedChars: Int
             if useLiveASR {
                 let res = try await core.transcribe(SpeechRequest(
                     path: wavURL.path,
@@ -239,33 +275,33 @@ struct KotoBenchTests {
                     languageHints: ["zh", "en"],
                     terms: [Term(term: "Omni"), Term(term: "Kubernetes"), Term(term: "Voxt")]
                 ))
-                recognizedText = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let recognizedText = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 horizon.observe(committedPrefix: recognizedText)
                 wf.mark(.asrFinal)
-            } else {
-                recognizedText = fixture.reference
-                let refChars = Array(fixture.reference)
-                let splitIdx = max(1, refChars.count / 2)
-                horizon.observe(committedPrefix: String(refChars.prefix(splitIdx)))
-                horizon.observe(committedPrefix: fixture.reference)
-            }
 
-            // Stage 3: Real Go compose pipeline (cleanup=false deterministic pass-through + snippet/dict rules)
-            let composed = try await core.process(ProcessRequest(
-                task: "transcribe",
-                text: recognizedText,
-                mainLanguage: fixture.lang,
-                feature: CoreFeature(cleanup: false),
-                provider: CoreProvider(preset: "openai", baseURL: "", model: "", key: "")
-            ))
-            wf.mark(.llmDone)
+                // Deterministic compose pass-through (cleanup=false); does NOT invoke an LLM so llmDone stays null.
+                let composed = try await core.process(ProcessRequest(
+                    task: "transcribe",
+                    text: recognizedText,
+                    mainLanguage: fixture.lang,
+                    feature: CoreFeature(cleanup: false),
+                    provider: CoreProvider(preset: "openai", baseURL: "", model: "", key: "")
+                ))
+                liveTranscript = composed.text
+                renderedChars = composed.text.count
+                expectedByID[fixture.id] = fixture.mustContain
+                renderedByID[fixture.id] = composed.text
+            } else {
+                liveTranscript = ""
+                renderedChars = 0
+            }
 
             // Stage 4: Live Activity state sync via KotoLiveActivityKit (zero KotoCore protocol changes)
             coord.sync(
                 state: .recording,
                 feature: .transcribe,
                 startedAt: Date(),
-                liveTranscript: composed.text,
+                liveTranscript: liveTranscript,
                 inputDevice: "KotoBench-16k"
             )
             coord.sync(
@@ -277,9 +313,6 @@ struct KotoBenchTests {
             )
             wf.mark(.uiOrLiveActivityRendered)
 
-            expectedByID[fixture.id] = fixture.mustContain
-            renderedByID[fixture.id] = composed.text
-
             results.append(KotoBenchUtterance(
                 id: fixture.id,
                 t0Anchor: "audio_end_or_first_voiced",
@@ -287,7 +320,7 @@ struct KotoBenchTests {
                 ttftMs: wf.ttftMs,
                 ttfaMs: nil,
                 audioDurationMs: audioMs,
-                renderedChars: composed.text.count,
+                renderedChars: renderedChars,
                 committedRewrites: horizon.committedRewrites,
                 droppedFrames: nil,
                 jankFrames: nil
@@ -302,7 +335,7 @@ struct KotoBenchTests {
         let report = KotoBenchReport(
             commit: commitSHA,
             device: deviceLabel,
-            mode: .dictation,
+            mode: useLiveASR ? .dictation : .dspOnly,
             coldStartMs: KotoBenchWaterfall.roundMs(coldStartMs),
             utterances: results,
             memory250ms: KotoBenchMemory250ms(
@@ -313,6 +346,15 @@ struct KotoBenchTests {
                 thermalStateMax: memSnap.thermalStateMax
             )
         )
+
+        if !useLiveASR {
+            #expect(report.mode == .dspOnly)
+            for u in report.utterances {
+                #expect(u.stagesMs.audioCaptureReady != nil)
+                #expect(u.stagesMs.asrFinal == nil)
+                #expect(u.stagesMs.llmDone == nil)
+            }
+        }
 
         let violations = KotoBenchRedlines.validate(
             report,

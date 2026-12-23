@@ -112,7 +112,7 @@ func TestResolveASRPlanProviderSpecificsAndRPC(t *testing.T) {
 		t.Fatalf("minimax: %v", mm.Error)
 	}
 	mp := mm.Result
-	if mp.Endpoint != "https://api.minimax.io/v1/speech_to_text" || mp.LanguageHeader != "language" || mp.Headers["language"] != "zh" {
+	if mp.Endpoint != "https://api.minimaxi.com/v1/speech_to_text" || mp.LanguageHeader != "language" || mp.Headers["language"] != "zh" {
 		t.Fatalf("minimax plan = %+v", mp)
 	}
 	if _, ok := mp.FormFields["language"]; ok {

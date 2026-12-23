@@ -34,6 +34,8 @@ type AdaptiveFrontEnd struct {
 	maxWetSeen   float64
 	g            float64
 	want         float64
+	gainDB       float64
+	gainLin      float64
 	speechAnchor float64
 	started      bool
 	rise         float64
@@ -72,10 +74,11 @@ func NewAdaptiveFrontEnd(rate int, p AdaptiveParams) *AdaptiveFrontEnd {
 		maxFrames:    maxFrames,
 		hp:           NewHighPass(rate, p.HighPassHz),
 		lim:          newLimiter(rate, p.CeilingDB, p.ReleaseMS),
+		gainLin:      1,
 		speechAnchor: minDB,
 		rise:         coef(float64(p.RiseMS)),
-		fall:       coef(float64(p.FallMS)),
-		fast:       coef(15),
+		fall:         coef(float64(p.FallMS)),
+		fast:         coef(15),
 		rep: AdaptiveReport{
 			HighPassHz:      p.HighPassHz,
 			PreFloorDB:      minDB,
@@ -325,7 +328,17 @@ func (f *AdaptiveFrontEnd) applyPostAndGain(work []byte) []byte {
 
 	n := len(work) / 2
 	out := make([]byte, n*2)
-	for i := range n {
+	if math.Abs(f.want-f.g) <= 1e-6 {
+		f.g = f.want
+		if f.g != f.gainDB {
+			f.gainDB = f.g
+			f.gainLin = dbToGain(f.g)
+		}
+		gain := f.gainLin
+		for i := range n {
+			put(out, i, f.lim.do(sample(work, i)*gain))
+		}
+	} else {
 		c := f.rise
 		switch {
 		case fast:
@@ -333,8 +346,22 @@ func (f *AdaptiveFrontEnd) applyPostAndGain(work []byte) []byte {
 		case f.want < f.g:
 			c = f.fall
 		}
-		f.g += (f.want - f.g) * c
-		put(out, i, f.lim.do(sample(work, i)*dbToGain(f.g)))
+		const gainRecalcMask = 31 // re-anchor via dbToGain every 32 samples
+		const dbToLn = math.Ln10 / 20.0
+		var gain float64
+		for i := range n {
+			prev := f.g
+			f.g += (f.want - f.g) * c
+			if i&gainRecalcMask == 0 {
+				gain = dbToGain(f.g)
+			} else {
+				x := (f.g - prev) * dbToLn
+				gain *= 1 + x*(1+0.5*x)
+			}
+			put(out, i, f.lim.do(sample(work, i)*gain))
+		}
+		f.gainDB = f.g
+		f.gainLin = dbToGain(f.g)
 	}
 	f.rep.GainDB = f.g
 	f.rep.Limited = f.lim.n

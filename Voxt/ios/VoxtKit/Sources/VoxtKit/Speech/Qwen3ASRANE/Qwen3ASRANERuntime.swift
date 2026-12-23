@@ -195,6 +195,98 @@ public enum Qwen3ASRANEMemory {
     }
 }
 
+/// Vectorized FP16 argmax helper (always compiled so unit tests can verify exact
+/// equivalence with scalar argmax regardless of CoreAI SDK availability).
+internal enum Qwen3ASRANEArgmax {
+    /// Returns the first index achieving the maximum finite/infinite value in `ptr[0..<count]`
+    /// using `SIMD8<Float16>` lane-wise reduction (NaN-safe, strict-`>` tie-breaking).
+    static func argmaxFP16(_ ptr: UnsafePointer<Float16>, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        let raw = UnsafeRawPointer(ptr)
+        let vecCount = count & ~7
+        let unrollLimit = count & ~31
+
+        var maxVec0 = SIMD8<Float16>(repeating: -.infinity)
+        var maxVec1 = SIMD8<Float16>(repeating: -.infinity)
+        var maxVec2 = SIMD8<Float16>(repeating: -.infinity)
+        var maxVec3 = SIMD8<Float16>(repeating: -.infinity)
+
+        var i = 0
+        while i < unrollLimit {
+            let byteOff = i &* 2
+            let v0 = raw.loadUnaligned(fromByteOffset: byteOff, as: SIMD8<Float16>.self)
+            let v1 = raw.loadUnaligned(fromByteOffset: byteOff &+ 16, as: SIMD8<Float16>.self)
+            let v2 = raw.loadUnaligned(fromByteOffset: byteOff &+ 32, as: SIMD8<Float16>.self)
+            let v3 = raw.loadUnaligned(fromByteOffset: byteOff &+ 48, as: SIMD8<Float16>.self)
+            maxVec0.replace(with: v0, where: v0 .> maxVec0)
+            maxVec1.replace(with: v1, where: v1 .> maxVec1)
+            maxVec2.replace(with: v2, where: v2 .> maxVec2)
+            maxVec3.replace(with: v3, where: v3 .> maxVec3)
+            i &+= 32
+        }
+        while i < vecCount {
+            let v = raw.loadUnaligned(fromByteOffset: i &* 2, as: SIMD8<Float16>.self)
+            maxVec0.replace(with: v, where: v .> maxVec0)
+            i &+= 8
+        }
+        maxVec0.replace(with: maxVec1, where: maxVec1 .> maxVec0)
+        maxVec2.replace(with: maxVec3, where: maxVec3 .> maxVec2)
+        maxVec0.replace(with: maxVec2, where: maxVec2 .> maxVec0)
+
+        var maxVal: Float16 = -.infinity
+        for lane in 0..<8 {
+            let v = maxVec0[lane]
+            if v > maxVal { maxVal = v }
+        }
+        while i < count {
+            let v = ptr[i]
+            if v > maxVal { maxVal = v }
+            i &+= 1
+        }
+
+        // Locate the first index achieving `maxVal` for exact strict-`>` tie-breaking.
+        let target = SIMD8<Float16>(repeating: maxVal)
+        i = 0
+        while i < vecCount {
+            let v = raw.loadUnaligned(fromByteOffset: i &* 2, as: SIMD8<Float16>.self)
+            let eq = v .== target
+            if any(eq) {
+                for lane in 0..<8 where eq[lane] {
+                    return i &+ lane
+                }
+            }
+            i &+= 8
+        }
+        while i < count {
+            if ptr[i] == maxVal {
+                return i
+            }
+            i &+= 1
+        }
+        return 0
+    }
+}
+
+/// Thread-safe BPE tokenizer cache hoisted outside `LoadedResources` so idle ANE weight
+/// unloads do not re-parse 4.5 MB `vocab.json` + `merges.txt` on subsequent warm reloads.
+private final class Qwen3ASRBPECache: @unchecked Sendable {
+    static let shared = Qwen3ASRBPECache()
+    private let lock = NSLock()
+    private var entries: [String: Qwen3ASRBPE] = [:]
+
+    func tokenizer(for store: Qwen3ASRANEModelStore) throws -> Qwen3ASRBPE {
+        let key = store.rootDirectory.standardizedFileURL.path
+        if let cached = lock.withLock({ entries[key] }) {
+            return cached
+        }
+        let loaded = try Qwen3ASRBPE(vocabURL: store.vocabURL, mergesURL: store.mergesURL)
+        lock.withLock {
+            entries[key] = loaded
+        }
+        return loaded
+    }
+}
+
 #if canImport(CoreAI)
 
 /// Clean-room IOSurface-backed tensor buffer for Core AI zero-copy ANE execution.
@@ -324,6 +416,25 @@ public actor Qwen3ASRANERuntime {
     public static let headPartSize = 37_984
     public static let headParts = 4
     public static let ropeTheta: Double = 1_000_000.0
+
+    // Precomputed static tensor binding names to avoid per-step String allocations in hot decode loops.
+    // Note: CoreAI's `InferenceFunction.Inputs` (~Escapable) and `MutableViews` (~Copyable, ~Escapable)
+    // cannot be stored across calls on `LoadedResources`, so bindings are constructed locally per run.
+    private static let kInputNames: [String] = (0..<layersPerChunk).map { "k\($0)" }
+    private static let vInputNames: [String] = (0..<layersPerChunk).map { "v\($0)" }
+    private static let knOutputNames: [String] = (0..<layersPerChunk).map { "kn\($0)" }
+    private static let vnOutputNames: [String] = (0..<layersPerChunk).map { "vn\($0)" }
+    private static let headOutputNames: [String] = (0..<headParts).map { "l\($0)" }
+
+    internal static func argmaxFP16(_ ptr: UnsafePointer<Float16>, count: Int) -> Int {
+        Qwen3ASRANEArgmax.argmaxFP16(ptr, count: count)
+    }
+
+    private enum DecoderBlockMode {
+        case prefill
+        case decodeInit
+        case decodeNext
+    }
 
     private final class LoadedResources: @unchecked Sendable {
         let encoder: MLModel
@@ -497,7 +608,7 @@ public actor Qwen3ASRANERuntime {
         let encoder = try MLModel(contentsOf: store.encoderURL, configuration: mlConfig)
 
         let embeddings = try MMapEmbeddingTable(url: store.embedURL)
-        let tokenizer = try Qwen3ASRBPE(vocabURL: store.vocabURL, mergesURL: store.mergesURL)
+        let tokenizer = try Qwen3ASRBPECache.shared.tokenizer(for: store)
 
         // Load Core AI decoder chunks + LM head with automatic nilError cache-eviction retry.
         let (chunkModels, chunkFunctions, headModel, headV1) = try await loadCoreAIDecoderWithRetry(
@@ -655,8 +766,46 @@ public actor Qwen3ASRANERuntime {
 
             let melArray = try MLMultiArray(shape: [1, 128, 800], dataType: .float16)
             let melPtr = melArray.dataPointer.assumingMemoryBound(to: Float16.self)
-            for i in 0..<window.mel.count {
-                melPtr[i] = Float16(window.mel[i])
+            let nMels = Qwen3ASRMelSpectrogram.nMels
+            let windowFrames = Qwen3ASRMelSpectrogram.windowFrames
+            let validFrames = min(window.validFrames, windowFrames)
+            let rowStride = melArray.strides.count >= 2 ? melArray.strides[1].intValue : windowFrames
+            let colStride = melArray.strides.count >= 3 ? melArray.strides[2].intValue : 1
+            if colStride == 1 && validFrames > 0 {
+                let converted = window.mel.withUnsafeBufferPointer { srcBuf -> Bool in
+                    guard let srcBase = srcBuf.baseAddress else { return false }
+                    var src = vImage_Buffer(
+                        data: UnsafeMutableRawPointer(mutating: srcBase),
+                        height: vImagePixelCount(nMels),
+                        width: vImagePixelCount(validFrames),
+                        rowBytes: windowFrames * MemoryLayout<Float>.size
+                    )
+                    var dst = vImage_Buffer(
+                        data: melArray.dataPointer,
+                        height: vImagePixelCount(nMels),
+                        width: vImagePixelCount(validFrames),
+                        rowBytes: rowStride * MemoryLayout<Float16>.size
+                    )
+                    return vImageConvert_PlanarFtoPlanar16F(&src, &dst, 0) == kvImageNoError
+                }
+                if converted {
+                    if validFrames < windowFrames {
+                        let tailBytes = (windowFrames - validFrames) * MemoryLayout<Float16>.size
+                        for m in 0..<nMels {
+                            memset(melPtr.advanced(by: m * rowStride + validFrames), 0, tailBytes)
+                        }
+                    }
+                } else {
+                    for i in 0..<window.mel.count {
+                        melPtr[i] = Float16(window.mel[i])
+                    }
+                }
+            } else if validFrames == 0 {
+                memset(melArray.dataPointer, 0, nMels * rowStride * MemoryLayout<Float16>.size)
+            } else {
+                for i in 0..<window.mel.count {
+                    melPtr[i] = Float16(window.mel[i])
+                }
             }
 
             let kmArray = try MLMultiArray(shape: [1, 1, 1, 104], dataType: .float16)
@@ -676,20 +825,20 @@ public actor Qwen3ASRANERuntime {
             }
 
             let embPtr = embArray.dataPointer.assumingMemoryBound(to: Float16.self)
-            let rowStride = embArray.strides.count >= 2 ? embArray.strides[1].intValue : Self.hiddenDim
+            let embRowStride = embArray.strides.count >= 2 ? embArray.strides[1].intValue : Self.hiddenDim
             let dimStride = embArray.strides.count >= 3 ? embArray.strides[2].intValue : 1
 
             let startCount = allAudioEmbeddings.count
             allAudioEmbeddings.reserveCapacity(startCount + window.validAudioTokens * Self.hiddenDim)
             if dimStride == 1 {
                 for t in 0..<window.validAudioTokens {
-                    let rowBase = embPtr.advanced(by: t * rowStride)
-                    let slice = UnsafeBufferPointer(start: rowBase, count: Self.hiddenDim)
+                    let rowBase = embPtr.advanced(by: t * embRowStride)
+                    let slice = UnsafeBufferPointer<Float16>(start: rowBase, count: Self.hiddenDim)
                     allAudioEmbeddings.append(contentsOf: slice)
                 }
             } else {
                 for t in 0..<window.validAudioTokens {
-                    let baseIdx = t * rowStride
+                    let baseIdx = t * embRowStride
                     for d in 0..<Self.hiddenDim {
                         allAudioEmbeddings.append(embPtr[baseIdx + d * dimStride])
                     }
@@ -756,11 +905,8 @@ public actor Qwen3ASRANERuntime {
             throw SpeechError.unavailable("Audio chunk exceeded ANE KV capacity (\(totalPromptTokens) tokens).")
         }
 
-        // Reset host KV caches for fresh chunk
-        for layer in 0..<Self.numLayers {
-            resources.kvK[layer].zeroFill()
-            resources.kvV[layer].zeroFill()
-        }
+        // Host KV IOSurfaces are zeroed once on allocation and masked for all positions >= startPos
+        // via `maskBuf` (-10000.0), avoiding 56 MB of per-chunk zeroFill() traffic.
 
         // Flatten prompt embedding sequence [totalPromptTokens, 2048]
         var promptEmbs = [Float16](repeating: 0, count: totalPromptTokens * Self.hiddenDim)
@@ -795,6 +941,7 @@ public actor Qwen3ASRANERuntime {
                 resources: resources,
                 startPos: pos,
                 count: count,
+                mode: .prefill,
                 fillInput: { hiddenPtr in
                     // hiddenA layout: [1, 2048, 1, 64] -> index d * 64 + t
                     promptEmbs.withUnsafeBufferPointer { embBuf in
@@ -819,6 +966,7 @@ public actor Qwen3ASRANERuntime {
         let decodeStart = CFAbsoluteTimeGetCurrent()
         var generated: [Int] = []
         let decodeLimit = min(maxNewTokens, Self.kvCapacity - pos - 1)
+        var decodeBuffersInitialized = false
 
         while !Qwen3ASRBPE.eosTokenIDs.contains(nextToken), generated.count < decodeLimit {
             try Task.checkCancellation()
@@ -830,10 +978,13 @@ public actor Qwen3ASRANERuntime {
             }
 
             let tok = nextToken
+            let blockMode: DecoderBlockMode = decodeBuffersInitialized ? .decodeNext : .decodeInit
+            decodeBuffersInitialized = true
             try await runDecoderBlock(
                 resources: resources,
                 startPos: pos,
                 count: 1,
+                mode: blockMode,
                 fillInput: { hiddenPtr in
                     if let src = resources.embeddings.rowPointer(for: tok) {
                         for d in 0..<Self.hiddenDim {
@@ -872,12 +1023,21 @@ public actor Qwen3ASRANERuntime {
         resources: LoadedResources,
         startPos: Int,
         count: Int,
+        mode: DecoderBlockMode,
         fillInput: (UnsafeMutablePointer<Float16>) -> Void
     ) async throws {
         // Fill hiddenA input [1, 2048, 1, 64]
-        resources.hiddenA.zeroFill()
-        resources.hiddenA.withFloat16Pointer { ptr in
-            fillInput(ptr)
+        switch mode {
+        case .prefill, .decodeInit:
+            resources.hiddenA.zeroFill()
+            resources.hiddenA.withFloat16Pointer { ptr in
+                fillInput(ptr)
+            }
+        case .decodeNext:
+            // On incremental decode steps, only column 0 is read/attended; skip full 256 KB zeroFill().
+            resources.hiddenA.withFloat16Pointer { ptr in
+                fillInput(ptr)
+            }
         }
 
         // Fill RoPE cos / sin [64, 128]
@@ -886,10 +1046,18 @@ public actor Qwen3ASRANERuntime {
                 let rowBytes = Self.headDim * 2
                 resources.ropeCos.withUnsafeBufferPointer { rc in
                     resources.ropeSin.withUnsafeBufferPointer { rs in
-                        for t in 0..<Self.blockSize {
-                            let p = min(Self.kvCapacity - 1, startPos + (t < count ? t : max(0, count - 1)))
-                            _ = memcpy(cosPtr.advanced(by: t * Self.headDim), rc.baseAddress!.advanced(by: p * Self.headDim), rowBytes)
-                            _ = memcpy(sinPtr.advanced(by: t * Self.headDim), rs.baseAddress!.advanced(by: p * Self.headDim), rowBytes)
+                        switch mode {
+                        case .decodeNext:
+                            // Only row 0 is active during single-token decode.
+                            let p = min(Self.kvCapacity - 1, startPos)
+                            _ = memcpy(cosPtr, rc.baseAddress!.advanced(by: p * Self.headDim), rowBytes)
+                            _ = memcpy(sinPtr, rs.baseAddress!.advanced(by: p * Self.headDim), rowBytes)
+                        case .prefill, .decodeInit:
+                            for t in 0..<Self.blockSize {
+                                let p = min(Self.kvCapacity - 1, startPos + (t < count ? t : max(0, count - 1)))
+                                _ = memcpy(cosPtr.advanced(by: t * Self.headDim), rc.baseAddress!.advanced(by: p * Self.headDim), rowBytes)
+                                _ = memcpy(sinPtr.advanced(by: t * Self.headDim), rs.baseAddress!.advanced(by: p * Self.headDim), rowBytes)
+                            }
                         }
                     }
                 }
@@ -901,21 +1069,30 @@ public actor Qwen3ASRANERuntime {
         let maskNeg = Float16(-10000.0)
         let maskZero = Float16(0.0)
         resources.maskBuf.withFloat16Pointer { mPtr in
-            for r in 0..<Self.blockSize {
-                let rowBase = r * totalCols
-                for c in 0..<totalCols {
-                    mPtr[rowBase + c] = maskNeg
+            switch mode {
+            case .decodeNext:
+                // Incremental O(1) mask update: unlock the single history slot written on the prior step.
+                let unlockedSlot = startPos - 1
+                if unlockedSlot >= 0 && unlockedSlot < Self.kvCapacity {
+                    mPtr[unlockedSlot] = maskZero
                 }
-                if r < count {
-                    for c in 0..<startPos {
-                        mPtr[rowBase + c] = maskZero
+            case .prefill, .decodeInit:
+                for r in 0..<Self.blockSize {
+                    let rowBase = r * totalCols
+                    for c in 0..<totalCols {
+                        mPtr[rowBase + c] = maskNeg
                     }
-                    for c in 0...r {
-                        mPtr[rowBase + Self.kvCapacity + c] = maskZero
+                    if r < count {
+                        for c in 0..<startPos {
+                            mPtr[rowBase + c] = maskZero
+                        }
+                        for c in 0...r {
+                            mPtr[rowBase + Self.kvCapacity + c] = maskZero
+                        }
+                    } else {
+                        // Self-attend on padding rows to avoid all-masked softmax NaN.
+                        mPtr[rowBase + Self.kvCapacity + r] = maskZero
                     }
-                } else {
-                    // Self-attend on padding rows to avoid all-masked softmax NaN.
-                    mPtr[rowBase + Self.kvCapacity + r] = maskZero
                 }
             }
         }
@@ -983,8 +1160,8 @@ public actor Qwen3ASRANERuntime {
         for l in 0..<Self.layersPerChunk {
             let k = resources.kvK[layerBase + l], sk = k.surface
             let v = resources.kvV[layerBase + l], sv = v.surface
-            inputs.insert(_overrideLifetime(NDArray.RawView(ioSurface: sk, scalarType: k.scalarType, shape: k.shape, strides: k.strides), borrowing: resources), for: "k\(l)")
-            inputs.insert(_overrideLifetime(NDArray.RawView(ioSurface: sv, scalarType: v.scalarType, shape: v.shape, strides: v.strides), borrowing: resources), for: "v\(l)")
+            inputs.insert(_overrideLifetime(NDArray.RawView(ioSurface: sk, scalarType: k.scalarType, shape: k.shape, strides: k.strides), borrowing: resources), for: Self.kInputNames[l])
+            inputs.insert(_overrideLifetime(NDArray.RawView(ioSurface: sv, scalarType: v.scalarType, shape: v.shape, strides: v.strides), borrowing: resources), for: Self.vInputNames[l])
         }
 
         var outputs = InferenceFunction.MutableViews()
@@ -995,8 +1172,8 @@ public actor Qwen3ASRANERuntime {
         for l in 0..<Self.layersPerChunk {
             let kn = resources.newK[l], skn = kn.surface
             let vn = resources.newV[l], svn = vn.surface
-            outputs.insert(_overrideLifetime(NDArray.MutableRawView(ioSurface: skn, scalarType: kn.scalarType, shape: kn.shape, strides: kn.strides), borrowing: resources), for: "kn\(l)")
-            outputs.insert(_overrideLifetime(NDArray.MutableRawView(ioSurface: svn, scalarType: vn.scalarType, shape: vn.shape, strides: vn.strides), borrowing: resources), for: "vn\(l)")
+            outputs.insert(_overrideLifetime(NDArray.MutableRawView(ioSurface: skn, scalarType: kn.scalarType, shape: kn.shape, strides: kn.strides), borrowing: resources), for: Self.knOutputNames[l])
+            outputs.insert(_overrideLifetime(NDArray.MutableRawView(ioSurface: svn, scalarType: vn.scalarType, shape: vn.shape, strides: vn.strides), borrowing: resources), for: Self.vnOutputNames[l])
         }
 
         _ = try await fn.run(inputs: inputs, outputViews: outputs)
@@ -1021,23 +1198,22 @@ public actor Qwen3ASRANERuntime {
         var outputs = InferenceFunction.MutableViews()
         for p in 0..<Self.headParts {
             let buf = resources.headOut[p], s = buf.surface
-            outputs.insert(_overrideLifetime(NDArray.MutableRawView(ioSurface: s, scalarType: buf.scalarType, shape: buf.shape, strides: buf.strides), borrowing: resources), for: "l\(p)")
+            outputs.insert(_overrideLifetime(NDArray.MutableRawView(ioSurface: s, scalarType: buf.scalarType, shape: buf.shape, strides: buf.strides), borrowing: resources), for: Self.headOutputNames[p])
         }
 
         _ = try await resources.headV1.run(inputs: inputs, outputViews: outputs)
 
-        // Greedy argmax across all 4 × 37,984 = 151,936 logits
+        // Vectorized SIMD8<Float16> greedy argmax across all 4 × 37,984 = 151,936 logits
         var bestVal: Float = -.greatestFiniteMagnitude
         var bestIdx = Qwen3ASRBPE.imEndID
         for p in 0..<Self.headParts {
             let baseOffset = p * Self.headPartSize
             resources.headOut[p].withReadOnlyFloat16Pointer { lPtr in
-                for i in 0..<Self.headPartSize {
-                    let v = Float(lPtr[i])
-                    if v > bestVal {
-                        bestVal = v
-                        bestIdx = baseOffset + i
-                    }
+                let localBest = Self.argmaxFP16(lPtr, count: Self.headPartSize)
+                let v = Float(lPtr[localBest])
+                if v > bestVal {
+                    bestVal = v
+                    bestIdx = baseOffset + localBest
                 }
             }
         }

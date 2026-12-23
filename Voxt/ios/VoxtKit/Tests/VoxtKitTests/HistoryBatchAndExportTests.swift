@@ -357,8 +357,8 @@ import Testing
         // Formatting check (English & Chinese).
         #expect(HistoryPerformanceFormatter.formatDuration(ms: 140) == "140ms")
         #expect(HistoryPerformanceFormatter.formatDuration(ms: 1_120) == "1.1s")
-        #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, chinese: false) == "Total 3.7s  ASR 1.1s  LLM 2.5s")
-        #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, chinese: true) == "总 3.7s  ASR 1.1s  LLM 2.5s")
+        #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, totalPrefix: "Total") == "Total 3.7s  ASR 1.1s  LLM 2.5s")
+        #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, totalPrefix: "总耗时") == "总耗时 3.7s  ASR 1.1s  LLM 2.5s")
     }
 
     @Test @MainActor func singleAndMultipleAlreadySummarizedRecordingsCreateNewOverlappingSummaries() async throws {

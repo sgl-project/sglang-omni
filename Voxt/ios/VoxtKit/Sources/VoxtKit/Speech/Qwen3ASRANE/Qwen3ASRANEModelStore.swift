@@ -154,6 +154,20 @@ public final class Qwen3ASRANEModelStore: Sendable {
     public let rootDirectory: URL
     public let files: [FileEntry]
 
+    private final class StatusCache: @unchecked Sendable {
+        enum State {
+            case incomplete(firstMissingIndex: Int)
+            case downloaded(compiled: Bool)
+        }
+        private let lock = NSLock()
+        private var state: State?
+
+        func get() -> State? { lock.withLock { state } }
+        func set(_ newState: State?) { lock.withLock { state = newState } }
+    }
+
+    private let statusCache = StatusCache()
+
     public static var defaultRootDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -184,24 +198,80 @@ public final class Qwen3ASRANEModelStore: Sendable {
     public var mergesURL: URL { fileURL(for: "merges.txt") }
     private var compiledMarkerURL: URL { fileURL(for: ".ane-compiled") }
 
-    /// Returns true only when every manifest file exists on disk with its exact expected byte length.
-    public var isDownloaded: Bool {
-        let fm = FileManager.default
-        for entry in files {
-            let url = fileURL(for: entry.path)
-            guard let attrs = try? fm.attributesOfItem(atPath: url.path),
-                  let size = attrs[.size] as? NSNumber,
-                  size.int64Value == entry.bytes else {
-                return false
-            }
+    /// Explicitly invalidates cached `isDownloaded` / `isCompiled` status so the next read re-verifies disk state.
+    public func invalidateStatusCache() {
+        statusCache.set(nil)
+    }
+
+    private func verifyFileEntry(_ entry: FileEntry, fm: FileManager) -> Bool {
+        let url = fileURL(for: entry.path)
+        guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber,
+              size.int64Value == entry.bytes else {
+            return false
         }
         return true
+    }
+
+    private func scanDownloadState() -> StatusCache.State {
+        let fm = FileManager.default
+        for (idx, entry) in files.enumerated() {
+            if !verifyFileEntry(entry, fm: fm) {
+                return .incomplete(firstMissingIndex: idx)
+            }
+        }
+        let compiled = fm.fileExists(atPath: compiledMarkerURL.path)
+        return .downloaded(compiled: compiled)
+    }
+
+    /// Returns true only when every manifest file exists on disk with its exact expected byte length.
+    /// Cached in-memory to eliminate 58–87 synchronous `stat()` syscalls on startup and stream start.
+    public var isDownloaded: Bool {
+        if let cached = statusCache.get() {
+            switch cached {
+            case .downloaded:
+                return true
+            case .incomplete(let idx):
+                // Fast O(1) re-check of the first missing file so external/test writes are still observed
+                // while missing models only incur 1 stat() instead of scanning all 29 manifest entries.
+                if idx < files.count && !verifyFileEntry(files[idx], fm: FileManager.default) {
+                    return false
+                }
+            }
+        }
+        let fresh = scanDownloadState()
+        statusCache.set(fresh)
+        if case .downloaded = fresh {
+            return true
+        }
+        return false
     }
 
     /// True once ANE compilation/warmup has succeeded for the currently downloaded model package.
     /// Persisted on disk so Settings stays "Ready" after RAM idle-unload or app restart.
     public var isCompiled: Bool {
-        isDownloaded && FileManager.default.fileExists(atPath: compiledMarkerURL.path)
+        if let cached = statusCache.get() {
+            switch cached {
+            case .downloaded(compiled: true):
+                return true
+            case .downloaded(compiled: false):
+                if FileManager.default.fileExists(atPath: compiledMarkerURL.path) {
+                    statusCache.set(.downloaded(compiled: true))
+                    return true
+                }
+                return false
+            case .incomplete(let idx):
+                if idx < files.count && !verifyFileEntry(files[idx], fm: FileManager.default) {
+                    return false
+                }
+            }
+        }
+        let fresh = scanDownloadState()
+        statusCache.set(fresh)
+        if case .downloaded(let compiled) = fresh {
+            return compiled
+        }
+        return false
     }
 
     public func markCompiled() {
@@ -212,6 +282,11 @@ public final class Qwen3ASRANEModelStore: Sendable {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? url.setResourceValues(values)
+        if case .downloaded = statusCache.get() {
+            statusCache.set(.downloaded(compiled: true))
+        } else {
+            statusCache.set(nil)
+        }
     }
 
     /// Total bytes of completely verified files already stored on disk.
@@ -219,10 +294,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
         let fm = FileManager.default
         var sum: Int64 = 0
         for entry in files {
-            let url = fileURL(for: entry.path)
-            if let attrs = try? fm.attributesOfItem(atPath: url.path),
-               let size = attrs[.size] as? NSNumber,
-               size.int64Value == entry.bytes {
+            if verifyFileEntry(entry, fm: fm) {
                 sum += entry.bytes
             }
         }
@@ -230,6 +302,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
     }
 
     public func deleteModel() throws {
+        defer { statusCache.set(nil) }
         let fm = FileManager.default
         if fm.fileExists(atPath: rootDirectory.path) {
             try fm.removeItem(at: rootDirectory)
@@ -274,6 +347,61 @@ public final class Qwen3ASRANEModelStore: Sendable {
         )
     }
 
+    /// Streams download progress from CFNetwork's `URLSessionDownloadTask` without per-byte Swift loops.
+    private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastReportedBytes: Int64 = 0
+        private let baseCompletedBytes: Int64
+        private let totalExpectedBytes: Int64
+        private let completedFiles: Int
+        private let totalFiles: Int
+        private let currentFile: String
+        private let onProgress: @Sendable (DownloadProgress) -> Void
+
+        init(
+            baseCompletedBytes: Int64,
+            totalExpectedBytes: Int64,
+            completedFiles: Int,
+            totalFiles: Int,
+            currentFile: String,
+            onProgress: @escaping @Sendable (DownloadProgress) -> Void
+        ) {
+            self.baseCompletedBytes = baseCompletedBytes
+            self.totalExpectedBytes = totalExpectedBytes
+            self.completedFiles = completedFiles
+            self.totalFiles = totalFiles
+            self.currentFile = currentFile
+            self.onProgress = onProgress
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didWriteData bytesWritten: Int64,
+            totalBytesWritten: Int64,
+            totalBytesExpectedToWrite: Int64
+        ) {
+            let shouldReport: Bool = lock.withLock {
+                guard totalBytesWritten - lastReportedBytes >= 1_048_576 else { return false }
+                lastReportedBytes = totalBytesWritten
+                return true
+            }
+            if shouldReport {
+                onProgress(DownloadProgress(
+                    downloadedBytes: baseCompletedBytes + totalBytesWritten,
+                    totalBytes: totalExpectedBytes,
+                    completedFiles: completedFiles,
+                    totalFiles: totalFiles,
+                    currentFile: currentFile
+                ))
+            }
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+            // Handoff of the temporary file is handled by `URLSession.download(for:delegate:)`.
+        }
+    }
+
     /// Downloads all missing or size-mismatched files from Hugging Face (or mirror) with atomic writes
     /// and `isExcludedFromBackup = true`. Safe to cancel and resume without losing already completed files.
     public func downloadAll(
@@ -281,6 +409,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
         session: URLSession? = nil,
         onProgress: @escaping @Sendable (DownloadProgress) -> Void
     ) async throws {
+        statusCache.set(nil)
         let fm = FileManager.default
         try fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
         var excludedURL = rootDirectory
@@ -292,23 +421,27 @@ public final class Qwen3ASRANEModelStore: Sendable {
         var completedBytes: Int64 = 0
         var completedCount = 0
 
+        let ownedSession: URLSession?
         let urlSession: URLSession
         if let session {
+            ownedSession = nil
             urlSession = session
         } else {
             let cfg = URLSessionConfiguration.default
             cfg.timeoutIntervalForRequest = 60
             cfg.timeoutIntervalForResource = 3600
             cfg.waitsForConnectivity = true
-            urlSession = URLSession(configuration: cfg)
+            let created = URLSession(configuration: cfg)
+            ownedSession = created
+            urlSession = created
+        }
+        defer {
+            ownedSession?.finishTasksAndInvalidate()
         }
 
         // First count already verified files so resume starts accurately.
         for entry in files {
-            let dest = fileURL(for: entry.path)
-            if let attrs = try? fm.attributesOfItem(atPath: dest.path),
-               let size = attrs[.size] as? NSNumber,
-               size.int64Value == entry.bytes {
+            if verifyFileEntry(entry, fm: fm) {
                 completedBytes += entry.bytes
                 completedCount += 1
             }
@@ -324,9 +457,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
         for entry in files {
             try Task.checkCancellation()
             let dest = fileURL(for: entry.path)
-            if let attrs = try? fm.attributesOfItem(atPath: dest.path),
-               let size = attrs[.size] as? NSNumber,
-               size.int64Value == entry.bytes {
+            if verifyFileEntry(entry, fm: fm) {
                 continue
             }
 
@@ -338,60 +469,46 @@ public final class Qwen3ASRANEModelStore: Sendable {
             let tmpURL = dest.appendingPathExtension("part")
             try? fm.removeItem(at: tmpURL)
 
-            let (bytesStream, response) = try await urlSession.bytes(for: request)
+            let progressDelegate = DownloadProgressDelegate(
+                baseCompletedBytes: completedBytes,
+                totalExpectedBytes: totalExpected,
+                completedFiles: completedCount,
+                totalFiles: files.count,
+                currentFile: entry.path,
+                onProgress: onProgress
+            )
+
+            // Stream straight to disk inside CFNetwork via URLSessionDownloadTask (avoids 2.3 GB Swift byte loop).
+            let (downloadedTempURL, response) = try await urlSession.download(for: request, delegate: progressDelegate)
+            defer { try? fm.removeItem(at: downloadedTempURL) }
+
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 let status = (response as? HTTPURLResponse)?.statusCode ?? -1
                 throw SpeechError.unavailable("Download failed for \(entry.path) (HTTP \(status)).")
             }
 
-            fm.createFile(atPath: tmpURL.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: tmpURL)
-            defer { try? handle.close() }
-
-            var buffer = Data()
-            buffer.reserveCapacity(256 * 1024)
-            var fileWritten: Int64 = 0
-            var lastReportBytes: Int64 = 0
-
             do {
-                for try await byte in bytesStream {
-                    buffer.append(byte)
-                    if buffer.count >= 256 * 1024 {
-                        try Task.checkCancellation()
-                        try handle.write(contentsOf: buffer)
-                        fileWritten += Int64(buffer.count)
-                        buffer.removeAll(keepingCapacity: true)
-                        if fileWritten - lastReportBytes >= 1_048_576 {
-                            lastReportBytes = fileWritten
-                            onProgress(DownloadProgress(
-                                downloadedBytes: completedBytes + fileWritten,
-                                totalBytes: totalExpected,
-                                completedFiles: completedCount,
-                                totalFiles: files.count,
-                                currentFile: entry.path
-                            ))
-                        }
-                    }
+                try fm.moveItem(at: downloadedTempURL, to: tmpURL)
+                let attrs = try fm.attributesOfItem(atPath: tmpURL.path)
+                let fileWritten = (attrs[.size] as? NSNumber)?.int64Value ?? -1
+                if fileWritten != entry.bytes {
+                    try? fm.removeItem(at: tmpURL)
+                    throw SpeechError.unavailable("Incomplete download for \(entry.path): expected \(entry.bytes) B, got \(fileWritten) B.")
                 }
-                if !buffer.isEmpty {
-                    try handle.write(contentsOf: buffer)
-                    fileWritten += Int64(buffer.count)
+
+                var partURL = tmpURL
+                var partValues = URLResourceValues()
+                partValues.isExcludedFromBackup = true
+                try? partURL.setResourceValues(partValues)
+
+                if fm.fileExists(atPath: dest.path) {
+                    try fm.removeItem(at: dest)
                 }
-                try handle.close()
+                try fm.moveItem(at: tmpURL, to: dest)
             } catch {
                 try? fm.removeItem(at: tmpURL)
                 throw error
             }
-
-            if fileWritten != entry.bytes {
-                try? fm.removeItem(at: tmpURL)
-                throw SpeechError.unavailable("Incomplete download for \(entry.path): expected \(entry.bytes) B, got \(fileWritten) B.")
-            }
-
-            if fm.fileExists(atPath: dest.path) {
-                try fm.removeItem(at: dest)
-            }
-            try fm.moveItem(at: tmpURL, to: dest)
 
             completedBytes += entry.bytes
             completedCount += 1
@@ -403,5 +520,6 @@ public final class Qwen3ASRANEModelStore: Sendable {
                 currentFile: entry.path
             ))
         }
+        statusCache.set(.downloaded(compiled: fm.fileExists(atPath: compiledMarkerURL.path)))
     }
 }

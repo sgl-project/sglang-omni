@@ -193,18 +193,18 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func resolvedReturnKey() -> (title: String?, prominent: Bool) {
-        let chinese = AppLocalization.isChinese(model?.language ?? "")
+        let lang = model?.language ?? ""
         switch textDocumentProxy.returnKeyType {
         case .send:
-            return (chinese ? "发送" : "Send", true)
+            return (KeyboardModel.returnKeyTitle(for: .send, language: lang), true)
         case .search:
-            return (chinese ? "搜索" : "Search", true)
+            return (KeyboardModel.returnKeyTitle(for: .search, language: lang), true)
         case .go:
-            return (chinese ? "前往" : "Go", true)
+            return (KeyboardModel.returnKeyTitle(for: .go, language: lang), true)
         case .done:
-            return (chinese ? "完成" : "Done", true)
+            return (KeyboardModel.returnKeyTitle(for: .done, language: lang), true)
         case .next:
-            return (chinese ? "下一项" : "Next", false)
+            return (KeyboardModel.returnKeyTitle(for: .next, language: lang), false)
         default:
             return (nil, false)
         }

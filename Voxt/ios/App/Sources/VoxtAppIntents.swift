@@ -10,11 +10,17 @@ import VoxtUI
 // MARK: - First-Class Entities (with full @Property, Transferable, and EntityPropertyQuery)
 
 @available(iOS 18.0, *)
-struct VoxtSummaryEntity: IndexedEntity, Transferable {
+struct VoxtSummaryEntity: IndexedEntity, Transferable, URLRepresentableEntity {
     static var typeDisplayRepresentation: TypeDisplayRepresentation = "Voxt Summary"
     static var defaultQuery = VoxtSummaryEntityQuery()
+    static var urlRepresentation: URLRepresentation {
+        "voxt://summary/\(\.$identifier)"
+    }
 
     var id: UUID
+
+    @Property(title: "ID")
+    var identifier: String
 
     @Property(title: "Title")
     var title: String
@@ -49,6 +55,7 @@ struct VoxtSummaryEntity: IndexedEntity, Transferable {
 
     init(snapshot: VoxtSystemIntentBridge.SummarySnapshot) {
         self.id = snapshot.id
+        self.identifier = snapshot.id.uuidString
         self.title = snapshot.title
         self.bodyText = snapshot.body
         self.markdown = snapshot.formattedMarkdown
@@ -185,11 +192,17 @@ struct VoxtSummaryEntityQuery: EntityPropertyQuery, EntityStringQuery {
 }
 
 @available(iOS 18.0, *)
-struct VoxtRecordingEntity: IndexedEntity, Transferable {
+struct VoxtRecordingEntity: IndexedEntity, Transferable, URLRepresentableEntity {
     static var typeDisplayRepresentation: TypeDisplayRepresentation = "Voxt Recording"
     static var defaultQuery = VoxtRecordingEntityQuery()
+    static var urlRepresentation: URLRepresentation {
+        "voxt://recording/\(\.$identifier)"
+    }
 
     var id: UUID
+
+    @Property(title: "ID")
+    var identifier: String
 
     @Property(title: "Title")
     var title: String
@@ -218,6 +231,7 @@ struct VoxtRecordingEntity: IndexedEntity, Transferable {
 
     init(snapshot: VoxtSystemIntentBridge.RecordingSnapshot) {
         self.id = snapshot.id
+        self.identifier = snapshot.id.uuidString
         self.title = snapshot.title
         self.text = snapshot.text
         self.rawSpeech = snapshot.rawSpeech
@@ -493,6 +507,19 @@ enum VoxtRecordingStatus: String, AppEnum {
     init(snapshot: VoxtSystemIntentBridge.RecordingStatusSnapshot) {
         self = VoxtRecordingStatus(rawValue: snapshot.rawValue) ?? .idle
     }
+
+    var localizedLabel: String {
+        switch self {
+        case .idle: return NSLocalizedString("Idle", comment: "")
+        case .starting: return NSLocalizedString("Starting", comment: "")
+        case .recording: return NSLocalizedString("Recording", comment: "")
+        case .paused: return NSLocalizedString("Paused", comment: "")
+        case .recognizing: return NSLocalizedString("Transcribing", comment: "")
+        case .composing: return NSLocalizedString("Processing", comment: "")
+        case .done: return NSLocalizedString("Done", comment: "")
+        case .failed: return NSLocalizedString("Failed", comment: "")
+        }
+    }
 }
 
 @available(iOS 18.0, *)
@@ -551,7 +578,9 @@ struct ToggleVoxtRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
-        let first = try await VoxtSystemIntentBridge.shared.toggleRecordingForAudioIntent(isInForeground: false)
+        let first = try await VoxtSystemIntentBridge.shared.toggleRecordingForAudioIntent(
+            isInForeground: !VoxtProcessLifecycle.shared.isBackground
+        )
         switch first.outcome {
         case .started:
             return .result(value: first.isRecording)
@@ -568,7 +597,9 @@ struct ToggleVoxtRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
                     return .result(value: false)
                 }
             }
-            throw VoxtSystemIntentBridge.BridgeError.recordingFailed("Open Voxt and enable Live Activities to record from Siri.")
+            throw VoxtSystemIntentBridge.BridgeError.recordingFailed(
+                NSLocalizedString("Open Voxt and enable Live Activities to record from Siri.", comment: "")
+            )
         }
     }
 }
@@ -588,7 +619,7 @@ struct StartVoxtRecordingWithModeIntent: AudioRecordingIntent, LiveActivityInten
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
         let outcome = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(
             feature: mode.feature,
-            isInForeground: false
+            isInForeground: !VoxtProcessLifecycle.shared.isBackground
         )
         switch outcome {
         case .started:
@@ -609,21 +640,24 @@ struct StartVoxtRecordingWithModeIntent: AudioRecordingIntent, LiveActivityInten
                     return .result(value: false)
                 }
             }
-            throw VoxtSystemIntentBridge.BridgeError.recordingFailed("Open Voxt and enable Live Activities to record from Siri.")
+            throw VoxtSystemIntentBridge.BridgeError.recordingFailed(
+                NSLocalizedString("Open Voxt and enable Live Activities to record from Siri.", comment: "")
+            )
         }
     }
 }
 
 @available(iOS 18.0, *)
-struct PauseResumeVoxtRecordingIntent: AppIntent {
+struct PauseResumeVoxtRecordingIntent: AppIntent, AudioRecordingIntent {
     static var title: LocalizedStringResource = "Pause or Resume Voxt Recording"
     static var description = IntentDescription("Pauses an active Voxt recording, or resumes it if paused.")
     static var openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     func perform() async throws -> some IntentResult & ReturnsValue<VoxtRecordingStatus> & ProvidesDialog {
         let snapshot = try await VoxtSystemIntentBridge.shared.pauseOrResumeRecording()
         let status = VoxtRecordingStatus(snapshot: snapshot)
-        return .result(value: status, dialog: "Voxt status: \(status.rawValue)")
+        return .result(value: status, dialog: IntentDialog("Voxt status: \(status.localizedLabel)"))
     }
 }
 
@@ -1099,6 +1133,42 @@ struct SendRecordingToVoxtConnectorIntent: AppIntent {
             scope: scope?.mcpScope
         )
         return .result(value: outcome, dialog: "Sent recording to \(connector.name).")
+    }
+}
+
+// MARK: - Direct Tap-to-Open Navigation (Siri, Spotlight & Shortcuts Entity Cards)
+
+@available(iOS 18.0, *)
+struct OpenVoxtSummaryIntent: OpenIntent {
+    static var title: LocalizedStringResource = "Open Voxt Summary"
+    static var description = IntentDescription("Opens a specific Voxt summary directly in the app.")
+    static var openAppWhenRun: Bool = true
+
+    @Parameter(title: "Summary")
+    var target: VoxtSummaryEntity
+
+    func perform() async throws -> some IntentResult {
+        await MainActor.run {
+            VoxtSystemIntentBridge.shared.openSummary(id: target.id)
+        }
+        return .result()
+    }
+}
+
+@available(iOS 18.0, *)
+struct OpenVoxtRecordingIntent: OpenIntent {
+    static var title: LocalizedStringResource = "Open Voxt Recording"
+    static var description = IntentDescription("Opens a specific Voxt recording and transcript directly in the app.")
+    static var openAppWhenRun: Bool = true
+
+    @Parameter(title: "Recording")
+    var target: VoxtRecordingEntity
+
+    func perform() async throws -> some IntentResult {
+        await MainActor.run {
+            VoxtSystemIntentBridge.shared.openRecording(id: target.id)
+        }
+        return .result()
     }
 }
 

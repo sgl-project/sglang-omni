@@ -828,13 +828,33 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = args.repo_root.resolve()
     out_path = args.out.resolve() if args.out is not None else default_output_path(repo_root, args.platform)
 
-    entries = generate_entries(repo_root, args.platform)
-    rendered = json.dumps(entries, indent=2, ensure_ascii=False) + "\n"
-    rendered_bytes = rendered.encode("utf-8")
-
     existing_bytes: bytes | None = None
+    existing_by_id: dict[str, dict[str, str]] = {}
     if out_path.is_file():
         existing_bytes = out_path.read_bytes()
+        try:
+            parsed_existing = json.loads(existing_bytes.decode("utf-8"))
+            if isinstance(parsed_existing, list):
+                for item in parsed_existing:
+                    if isinstance(item, dict) and isinstance(item.get("id"), str):
+                        existing_by_id[item["id"]] = item
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            pass
+
+    entries = generate_entries(repo_root, args.platform)
+    for entry in entries:
+        text = entry.get("licenseText", "")
+        if "was not available in the local SwiftPM checkout cache." in text:
+            prev = existing_by_id.get(entry["id"])
+            if prev and isinstance(prev.get("licenseText"), str) and len(prev["licenseText"]) >= 200:
+                entry["licenseText"] = prev["licenseText"]
+                if isinstance(prev.get("licenseName"), str) and prev["licenseName"]:
+                    entry["licenseName"] = prev["licenseName"]
+                if isinstance(prev.get("author"), str) and prev["author"]:
+                    entry["author"] = prev["author"]
+
+    rendered = json.dumps(entries, indent=2, ensure_ascii=False) + "\n"
+    rendered_bytes = rendered.encode("utf-8")
 
     if args.check:
         if existing_bytes != rendered_bytes:

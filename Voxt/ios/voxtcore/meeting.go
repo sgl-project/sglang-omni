@@ -71,6 +71,8 @@ type MeetingSummaryResult struct {
 	RotatedKey    string   `json:"rotatedKey,omitempty"`
 }
 
+func (r MeetingSummaryResult) rotatedKeyValue() string { return r.RotatedKey }
+
 // MeetingFollowUpMessage is one prior turn in a meeting follow-up conversation.
 type MeetingFollowUpMessage struct {
 	Role    string `json:"role"`
@@ -100,6 +102,8 @@ type MeetingFollowUpResult struct {
 	LatencyMillis int64  `json:"latencyMillis"`
 	RotatedKey    string `json:"rotatedKey,omitempty"`
 }
+
+func (r MeetingFollowUpResult) rotatedKeyValue() string { return r.RotatedKey }
 
 // Diarize runs desktop-parity 2-minute chunked diarization with cross-chunk
 // speaker anchoring (`meeting.DiarizeAudio`) against any configured asr.Diarizer
@@ -287,11 +291,15 @@ func SummarizeMeeting(ctx context.Context, req MeetingSummaryRequest, client *ht
 	}
 	start := time.Now()
 	sum, err := meeting.Summarize(ctx, chat, opts)
+	var rk string
+	if rotated != nil {
+		rk = rotated()
+	}
 	if err != nil {
 		if isProviderSignedOut(err) {
-			return MeetingSummaryResult{}, providerSignedOutError(err)
+			err = providerSignedOutError(err)
 		}
-		return MeetingSummaryResult{}, err
+		return MeetingSummaryResult{RotatedKey: rk}, attachRotatedKey(err, rk)
 	}
 	res := MeetingSummaryResult{
 		Title:         strings.TrimSpace(sum.Title),
@@ -299,9 +307,7 @@ func SummarizeMeeting(ctx context.Context, req MeetingSummaryRequest, client *ht
 		Takeaways:     sum.Takeaways,
 		Todos:         sum.Todos,
 		LatencyMillis: time.Since(start).Milliseconds(),
-	}
-	if rotated != nil {
-		res.RotatedKey = rotated()
+		RotatedKey:    rk,
 	}
 	return res, nil
 }
@@ -357,19 +363,21 @@ func FollowUpMeeting(ctx context.Context, req MeetingFollowUpRequest, client *ht
 	capturing := &modelCapturingChat{inner: chat}
 	start := time.Now()
 	answer, err := meeting.AnswerFollowUp(ctx, capturing, req.MainLanguage, record, sum, history, question)
+	var rk string
+	if rotated != nil {
+		rk = rotated()
+	}
 	if err != nil {
 		if isProviderSignedOut(err) {
-			return MeetingFollowUpResult{}, providerSignedOutError(err)
+			err = providerSignedOutError(err)
 		}
-		return MeetingFollowUpResult{}, err
+		return MeetingFollowUpResult{RotatedKey: rk}, attachRotatedKey(err, rk)
 	}
 	res := MeetingFollowUpResult{
 		Answer:        strings.TrimSpace(answer),
 		Model:         cmp.Or(capturing.model, strings.TrimSpace(req.Provider.Model)),
 		LatencyMillis: time.Since(start).Milliseconds(),
-	}
-	if rotated != nil {
-		res.RotatedKey = rotated()
+		RotatedKey:    rk,
 	}
 	return res, nil
 }

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import KotoLiveActivityKit
 import KotoSessionKit
@@ -11,7 +12,7 @@ private final class FakeLiveActivityDriver: VoxtLiveActivityDriving {
     var startOrUpdateEvents: [(sessionId: String, title: String, state: KotoLiveState)] = []
     var endCount = 0
     var cleanupOrphansCount = 0
-    private(set) var isLiveActivityActive = false
+    var isLiveActivityActive = false
     let areLiveActivitiesEnabled = true
 
     func startOrUpdate(sessionId: String, title: String, state: KotoLiveState) {
@@ -197,5 +198,210 @@ struct LiveActivityIntegrationTests {
         ch.sendLiveActivity(.togglePause)
         coord.processPendingCommand()
         #expect(pauseToggleCount == 1)
+    }
+
+    @Test func boundCoordinatorTracksIncomingStateTransitionsAndEndsOnCancelAndDone() async throws {
+        let dir = scratchDirectory()
+        let ch = DictationChannel(directory: dir, name: "test.la.bind.\(UUID().uuidString)")
+        let driver = FakeLiveActivityDriver()
+        let coord = VoxtLiveActivityCoordinator(channel: ch, driver: driver, onStop: {}, onCancel: {})
+
+        let recorder = FakeRecorder()
+        let core = FakeCore()
+        core.answer = ProcessResult(text: "done text", latencyMillis: 1)
+        let speech = FakeSpeech("raw speech")
+        var env = SessionEnvironment(
+            core: core,
+            recorder: recorder,
+            keys: MemoryKeyStore([KeyAccount.languageModel("openai"): "sk-test"]),
+            history: HistoryStore(directory: dir),
+            speech: { _, _ in speech },
+            microphoneAllowed: { true }
+        )
+        env.enableLiveStreaming = false
+        let session = VoiceSession(environment: env, settings: { AppSettings() })
+        var cancellables: Set<AnyCancellable> = []
+        coord.bind(to: session, cancellables: &cancellables)
+
+        await session.start()
+        #expect(session.state == .recording)
+        #expect(driver.isLiveActivityActive)
+        #expect(driver.startOrUpdateEvents.last?.state.state == "active")
+
+        // Pausing must push "paused" (not stale "active" from @Published willSet!)
+        session.pause()
+        #expect(session.state == .paused)
+        #expect(driver.startOrUpdateEvents.last?.state.state == "paused")
+
+        // Resuming must push "active" again
+        await session.resume()
+        #expect(session.state == .recording)
+        #expect(driver.startOrUpdateEvents.last?.state.state == "active")
+
+        // Cancelling must END the Live Activity (not re-push stale "active"!)
+        let eventsBeforeCancel = driver.startOrUpdateEvents.count
+        session.cancel()
+        #expect(session.state == .idle)
+        #expect(driver.endCount >= 1)
+        #expect(!driver.isLiveActivityActive)
+        #expect(driver.startOrUpdateEvents.count == eventsBeforeCancel)
+    }
+
+    @Test func syncAndForegroundReconcileEndOrphanedActivityWhenSessionIsIdle() {
+        let dir = scratchDirectory()
+        let ch = DictationChannel(directory: dir, name: "test.la.orphan.\(UUID().uuidString)")
+        let driver = FakeLiveActivityDriver()
+        let coord = VoxtLiveActivityCoordinator(channel: ch, driver: driver, onStop: {}, onCancel: {})
+
+        // Simulate an active OS Live Activity while coordinator's local cache is false.
+        driver.isLiveActivityActive = true
+        coord.sync(state: .idle, feature: .transcribe, startedAt: nil, liveTranscript: "", inputDevice: nil)
+        #expect(driver.endCount == 1)
+        #expect(!driver.isLiveActivityActive)
+
+        // AppModel foreground return must reconcile against idle session and end any lingering Live Activity.
+        let suite = "voxt.la.reconcile.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let driver2 = FakeLiveActivityDriver()
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore([:]),
+            recorder: FakeRecorder(),
+            directory: dir,
+            defaults: defaults,
+            liveActivityDriver: driver2,
+            microphoneAllowed: { true }
+        )
+        #expect(driver2.cleanupOrphansCount == 0)
+        driver2.isLiveActivityActive = true
+        model.noteScenePhaseActive()
+        #expect(driver2.cleanupOrphansCount == 1)
+        #expect(!driver2.isLiveActivityActive)
+
+        // Subsequent foreground returns reconcile lingering activities via end().
+        driver2.isLiveActivityActive = true
+        model.noteScenePhaseActive()
+        #expect(driver2.endCount >= 1)
+        #expect(!driver2.isLiveActivityActive)
+    }
+
+    @Test func liveActivityWidgetPrioritizesFinishingOverStreamingAndEliminatesHardcodedLocaleTernaries() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let widgetSrc = try String(
+            contentsOf: root.appendingPathComponent("App/LiveActivity/VoxtLiveActivityWidget.swift"),
+            encoding: .utf8
+        )
+        #expect(!widgetSrc.contains("isChineseLocale"))
+        #expect(!widgetSrc.contains("hasPrefix(\"zh\")"))
+        #expect(!widgetSrc.contains("Paused by call"))
+        #expect(widgetSrc.contains("Paused by interruption, tap Resume"))
+        #expect(widgetSrc.contains("AppLocalization.string"))
+
+        // Both Dynamic Island .center and Lock Screen banner must check `if isFinishing`
+        // before streaming caption branches so finishing progress is never shadowed.
+        let diCenter = try #require(widgetSrc.range(of: "DynamicIslandExpandedRegion(.center)"))
+        let diTail = widgetSrc[diCenter.upperBound...]
+        let diFinishIdx = try #require(diTail.range(of: "if isFinishing")?.lowerBound)
+        let diStreamIdx = try #require(diTail.range(of: "context.state.controlMode == \"live\"")?.lowerBound)
+        #expect(diFinishIdx < diStreamIdx)
+
+        let lockBody = try #require(widgetSrc.range(of: "private struct VoxtLockScreenBanner"))
+        let lockTail = widgetSrc[lockBody.upperBound...]
+        let lockFinishIdx = try #require(lockTail.range(of: "if isFinishing {\n                finishingProgressBar")?.lowerBound)
+        let lockStreamIdx = try #require(lockTail.range(of: "else if isStreamingLive")?.lowerBound)
+        #expect(lockFinishIdx < lockStreamIdx)
+    }
+
+    @Test func stopPreservesElapsedRecordedSecondsAcrossFinishingAndResetsOnDone() async throws {
+        final class GatedCore: CoreService, @unchecked Sendable {
+            private let lock = NSLock()
+            private var cont: CheckedContinuation<Void, Never>?
+            private var released = false
+
+            func release() {
+                let c: CheckedContinuation<Void, Never>? = lock.withLock {
+                    released = true
+                    let cur = cont
+                    cont = nil
+                    return cur
+                }
+                c?.resume()
+            }
+
+            func process(_ request: ProcessRequest) async throws -> ProcessResult {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    let already: Bool = lock.withLock {
+                        if released { return true }
+                        cont = c
+                        return false
+                    }
+                    if already { c.resume() }
+                }
+                return ProcessResult(text: "done text", latencyMillis: 1)
+            }
+
+            func transcribe(_ request: SpeechRequest) async throws -> SpeechResult { SpeechResult(text: "ok", latencyMillis: 1) }
+            func testProvider(_ provider: CoreProvider) async throws -> TestResult { TestResult(latencyMillis: 1) }
+            func testSpeech(_ provider: SpeechProvider) async throws -> TestResult { TestResult(latencyMillis: 1) }
+            func presets() async throws -> [Preset] { [] }
+            func speechPresets() async throws -> [SpeechPreset] { [] }
+            func languages() async throws -> [Language] { [] }
+        }
+
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ch = DictationChannel(directory: dir, name: "test.la.elapsed.\(UUID().uuidString)")
+        let driver = FakeLiveActivityDriver()
+        let coord = VoxtLiveActivityCoordinator(channel: ch, driver: driver, onStop: {}, onCancel: {})
+
+        let recorder = FakeRecorder()
+        recorder.seconds = 3.0
+        let core = GatedCore()
+        let speech = FakeSpeech("finished text")
+        var env = SessionEnvironment(
+            core: core,
+            recorder: recorder,
+            keys: MemoryKeyStore([KeyAccount.languageModel("openai"): "sk-test"]),
+            history: HistoryStore(directory: dir),
+            speech: { _, _ in speech },
+            microphoneAllowed: { true }
+        )
+        env.enableLiveStreaming = false
+        let takes = TakeStore(directory: dir.appendingPathComponent("Takes"))
+        env.takes = takes
+        let session = VoiceSession(environment: env, settings: { AppSettings() })
+        var cancellables: Set<AnyCancellable> = []
+        coord.bind(to: session, cancellables: &cancellables)
+
+        await session.start()
+        let takeID = try #require(session.activeTakeID)
+        #expect(session.state == .recording)
+
+        session.stop()
+        #expect(session.state == .recognizing)
+        #expect(session.activeTakeID == takeID, "activeTakeID must stay non-nil during .recognizing")
+        #expect(abs(session.elapsedRecordedSeconds - 3.0) < 0.05, "stop() must preserve elapsedRecordedSeconds across .recognizing")
+
+        for _ in 0..<200 where session.state != .composing {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(session.state == .composing)
+        #expect(session.activeTakeID == takeID, "activeTakeID must stay non-nil during .composing")
+        #expect(abs(session.elapsedRecordedSeconds - 3.0) < 0.05, "elapsedRecordedSeconds must stay preserved in .composing")
+        #expect(driver.startOrUpdateEvents.last?.state.state == "finishing")
+        #expect(driver.startOrUpdateEvents.last?.state.elapsedSeconds == 3)
+
+        core.release()
+        for _ in 0..<200 where session.state != .done {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(session.state == .done)
+        #expect(session.activeTakeID == nil)
+        #expect(session.elapsedRecordedSeconds == 0)
     }
 }

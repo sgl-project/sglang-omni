@@ -549,4 +549,98 @@ import Testing
         let freshReader = HistoryStore(directory: dir, limit: 3)
         #expect(freshReader.entries().map(\.result) == store.entries().map(\.result))
     }
+
+    // MARK: - 11. TakeStore multi-active recovery & terminal status regression guard
+
+    @Test func recoverStaleRecordingsExcludingSetPreservesMainAppAndKeyboardActiveTakes() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TakeStore(directory: dir)
+
+        let mainAppActive = try store.begin(feature: .transcribe, source: "main")
+        let keyboardActive = try store.begin(feature: .transcribe, source: "keyboard")
+        let orphaned = try store.begin(feature: .translate, source: "stale")
+        let ghost = try store.begin(feature: .rewrite, source: "ghost")
+
+        let oneSecond = [Float](repeating: 0.2, count: Recording.sampleRate)
+        try store.append(oneSecond[...], to: mainAppActive.id)
+        try store.append(oneSecond[...], to: keyboardActive.id)
+        try store.append(oneSecond[...], to: orphaned.id)
+        _ = ghost // 0 bytes
+
+        let promoted = store.recoverStaleRecordings(excluding: [mainAppActive.id, keyboardActive.id])
+        #expect(promoted.count == 1)
+        #expect(promoted.first?.id == orphaned.id)
+        #expect(promoted.first?.status == .interrupted)
+
+        let unsent = store.takes()
+        #expect(unsent.map(\.id) == [orphaned.id])
+
+        // Both Main App and Keyboard active takes remain `.recording` and writable.
+        try store.append(oneSecond[...], to: mainAppActive.id)
+        try store.append(oneSecond[...], to: keyboardActive.id)
+        try store.mark(mainAppActive.id, .archived, feature: .transcribe, source: "main", turns: [])
+        try store.mark(keyboardActive.id, .archived, feature: .transcribe, source: "keyboard", turns: [])
+        #expect(store.pcmByteCount(mainAppActive.id) == Int64(Recording.sampleRate * 4))
+        #expect(store.pcmByteCount(keyboardActive.id) == Int64(Recording.sampleRate * 4))
+    }
+
+    @Test func takeStoreMarkNeverRegressesTerminalStatusBackToRecording() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TakeStore(directory: dir)
+
+        let cancelled = try store.begin(feature: .transcribe, source: "")
+        let archived = try store.begin(feature: .transcribe, source: "")
+        let failed = try store.begin(feature: .transcribe, source: "")
+        let samples = [Float](repeating: 0.15, count: Recording.sampleRate / 2)
+        try store.append(samples[...], to: cancelled.id)
+        try store.append(samples[...], to: archived.id)
+        try store.append(samples[...], to: failed.id)
+
+        try store.mark(cancelled.id, .cancelled, feature: .transcribe, source: "", turns: [])
+        try store.mark(archived.id, .archived, feature: .transcribe, source: "", turns: [])
+        try store.mark(failed.id, .failed, feature: .transcribe, source: "", turns: [])
+
+        // Late background flush attempts to mark them `.recording` again -> MUST be ignored.
+        try store.mark(cancelled.id, .recording, feature: .transcribe, source: "", turns: [])
+        try store.mark(archived.id, .recording, feature: .transcribe, source: "", turns: [])
+        try store.mark(failed.id, .recording, feature: .transcribe, source: "", turns: [])
+
+        let unsent = Dictionary(uniqueKeysWithValues: store.takes().map { ($0.id, $0.status) })
+        #expect(unsent[cancelled.id] == .cancelled)
+        #expect(unsent[failed.id] == .failed)
+        #expect(unsent[archived.id] == nil) // archived stays archived (not resurfaced or regressed)
+
+        // Fresh store recovery must NOT turn any of them into `.interrupted`.
+        let fresh = TakeStore(directory: dir)
+        let newlyPromoted = fresh.recoverStaleRecordings(excluding: Set<UUID>())
+        #expect(newlyPromoted.isEmpty)
+    }
+
+    @Test func diagnosticsLogRedactsEmbeddedOAuthSecretsAndCapsLongValues() {
+        let log = DiagnosticsLog(maxEvents: 16)
+        log.setConfig(DiagnosticsConfig(enabled: true))
+
+        let hugeBody = String(repeating: "x", count: 900)
+        log.record(.connector, "mcp.send.error", fields: [
+            "errBearer": "HTTP 401 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret",
+            "errSK": "Invalid API key " + "sk-" + "proj-abc123456789xyz",
+            "errRefresh": #"{"error":"invalid_grant","refresh_token":"rt_secret_99"}"#,
+            "errAccess": #"{"access_token":"at_secret_99"}"#,
+            "errClientSecret": "client_secret=cs_123",
+            "safeHyphen": "disk-full task-1",
+            "longDetail": hugeBody,
+        ])
+
+        let fields = log.events().first?.fields ?? [:]
+        #expect(fields["errBearer"] == "[REDACTED]")
+        #expect(fields["errSK"] == "[REDACTED]")
+        #expect(fields["errRefresh"] == "[REDACTED]")
+        #expect(fields["errAccess"] == "[REDACTED]")
+        #expect(fields["errClientSecret"] == "[REDACTED]")
+        #expect(fields["safeHyphen"] == "disk-full task-1")
+        #expect((fields["longDetail"]?.count ?? 0) <= 512)
+        #expect(fields["longDetail"]?.hasSuffix("...") == true)
+    }
 }

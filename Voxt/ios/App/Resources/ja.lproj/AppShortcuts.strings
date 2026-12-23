@@ -1,3 +1,4 @@
+"Ask ${applicationName} about ${window}" = "${applicationName} に${window}について聞く";
 "Ask a question about my summary in ${applicationName}" = "${applicationName} の要約について質問";
 "Ask my recent voice memory in ${applicationName}" = "${applicationName} で最近の音声メモリに質問";
 "Get my latest summary from ${applicationName}" = "${applicationName} の最新要約を取得";

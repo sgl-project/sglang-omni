@@ -493,11 +493,19 @@ public final class KeyboardModel: ObservableObject {
             preferRouteAWhileHostAlive = false
         }
         let hostBusy = hostAlive && (hostState?.phase == .recording || hostState?.phase == .processing)
+        let mainAppBusy = channel.mainAppRecording || (hostAlive && hostState?.mainAppRecording == true)
         let backendAvail = inKeyboardBackend?.isAvailable == true
         channel.appendKeyboardDiagnostic(
             event: "kb.press",
-            detail: "hostAlive=\(hostAlive) hostPhase=\(hostState?.phase.rawValue ?? "none") expireDeltaMs=\(hostAgeMs) preferRouteA=\(preferRouteAWhileHostAlive) ikbAvail=\(backendAvail)"
+            detail: "hostAlive=\(hostAlive) hostPhase=\(hostState?.phase.rawValue ?? "none") mainAppBusy=\(mainAppBusy) expireDeltaMs=\(hostAgeMs) preferRouteA=\(preferRouteAWhileHostAlive) ikbAvail=\(backendAvail)"
         )
+        if mainAppBusy {
+            let busyMessage = Self.K("Another recording is already in progress.", language: language)
+            channel.appendKeyboardDiagnostic(event: "kb.press.blocked", detail: "reason=main_app_recording")
+            inKeyboardError = busyMessage
+            show(.failed(busyMessage))
+            return
+        }
         if !hostBusy, !preferRouteAWhileHostAlive, !inKeyboardDisabledUntilRefresh, let backend = inKeyboardBackend, backend.isAvailable {
             if startInKeyboardCapture(using: backend, pressedAt: now) {
                 return
@@ -1005,6 +1013,29 @@ public final class KeyboardModel: ObservableObject {
             return PendingInKeyboardResult(text: mem.text, documentID: mem.documentID?.uuidString, note: mem.note)
         }
         return channel?.consumePendingInKeyboardResult()
+    }
+
+    public enum ReturnKeyLabel: Sendable {
+        case send
+        case search
+        case go
+        case done
+        case next
+    }
+
+    public static func returnKeyTitle(for label: ReturnKeyLabel, language: String) -> String {
+        switch label {
+        case .send:
+            return K("Send", language: language)
+        case .search:
+            return K("Search", language: language)
+        case .go:
+            return K("Go", language: language)
+        case .done:
+            return K("Done", language: language)
+        case .next:
+            return K("Next", language: language)
+        }
     }
 
     private static func K(_ key: String, language: String) -> String {

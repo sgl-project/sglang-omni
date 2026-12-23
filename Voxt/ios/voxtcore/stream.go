@@ -42,16 +42,16 @@ type WarmupResult struct {
 // StreamStartRequest opens a live streaming ASR session when the chosen speech
 // provider implements asr.Streamer (e.g. Doubao, Aliyun Qwen3-ASR).
 type StreamStartRequest struct {
-	Preset   string `json:"preset,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Key      string `json:"key,omitempty"`
-	AppID    string `json:"appID,omitempty"`
-	Language      string   `json:"language,omitempty"`
-	LanguageHints []string `json:"languageHints,omitempty"`
-	Prompt                   string `json:"prompt,omitempty"`
-	Terms                    []Term `json:"terms,omitempty"`
-	EnableSpeakerDiarization bool   `json:"enableSpeakerDiarization,omitempty"`
+	Preset                   string   `json:"preset,omitempty"`
+	Endpoint                 string   `json:"endpoint,omitempty"`
+	Model                    string   `json:"model,omitempty"`
+	Key                      string   `json:"key,omitempty"`
+	AppID                    string   `json:"appID,omitempty"`
+	Language                 string   `json:"language,omitempty"`
+	LanguageHints            []string `json:"languageHints,omitempty"`
+	Prompt                   string   `json:"prompt,omitempty"`
+	Terms                    []Term   `json:"terms,omitempty"`
+	EnableSpeakerDiarization bool     `json:"enableSpeakerDiarization,omitempty"`
 }
 
 type StreamStartResult struct {
@@ -113,37 +113,46 @@ type activeStream struct {
 
 func (a *activeStream) readLoop() {
 	defer close(a.done)
-	for ev := range a.stream.Events() {
-		a.mu.Lock()
-		switch ev.Kind {
-		case asr.EventPartial, asr.EventCandidate:
-			if strings.TrimSpace(ev.Text) != "" {
-				a.partial = ev.Text
-			}
-			if len(ev.Result.Segments) > 0 {
-				a.segments = append([]asr.SpeakerSegment(nil), ev.Result.Segments...)
-			}
-		case asr.EventPiece:
-			if strings.TrimSpace(ev.Text) != "" {
-				a.piece = ev.Text
-				a.partial = ev.Text
-			}
-			if len(ev.Result.Segments) > 0 {
-				a.segments = append([]asr.SpeakerSegment(nil), ev.Result.Segments...)
-			}
-		case asr.EventFinal:
-			a.finalRes = ev.Result
-			if strings.TrimSpace(a.finalRes.Text) == "" {
-				a.finalRes.Text = ev.Text
-			}
-			if len(a.finalRes.Segments) == 0 && len(a.segments) > 0 {
-				a.finalRes.Segments = append([]asr.SpeakerSegment(nil), a.segments...)
-			}
-			a.hasFinal = true
-		case asr.EventError:
-			a.finalErr = ev.Err
+	defer func() {
+		if rec := recover(); rec != nil {
+			a.mu.Lock()
+			a.finalErr = fmt.Errorf("internal stream error: %v", rec)
+			a.mu.Unlock()
 		}
-		a.mu.Unlock()
+	}()
+	for ev := range a.stream.Events() {
+		func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			switch ev.Kind {
+			case asr.EventPartial, asr.EventCandidate:
+				if strings.TrimSpace(ev.Text) != "" {
+					a.partial = ev.Text
+				}
+				if len(ev.Result.Segments) > 0 {
+					a.segments = append([]asr.SpeakerSegment(nil), ev.Result.Segments...)
+				}
+			case asr.EventPiece:
+				if strings.TrimSpace(ev.Text) != "" {
+					a.piece = ev.Text
+					a.partial = ev.Text
+				}
+				if len(ev.Result.Segments) > 0 {
+					a.segments = append([]asr.SpeakerSegment(nil), ev.Result.Segments...)
+				}
+			case asr.EventFinal:
+				a.finalRes = ev.Result
+				if strings.TrimSpace(a.finalRes.Text) == "" {
+					a.finalRes.Text = ev.Text
+				}
+				if len(a.finalRes.Segments) == 0 && len(a.segments) > 0 {
+					a.finalRes.Segments = append([]asr.SpeakerSegment(nil), a.segments...)
+				}
+				a.hasFinal = true
+			case asr.EventError:
+				a.finalErr = ev.Err
+			}
+		}()
 	}
 }
 
@@ -380,7 +389,7 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 	return SpeechResult{}, ErrNoText
 }
 
-func (c *Calls) streamCancel(req StreamCancelRequest) StreamCancelResult {
+func (c *Calls) streamCancel(ctx context.Context, req StreamCancelRequest) StreamCancelResult {
 	c.mu.Lock()
 	as := c.streams[req.StreamID]
 	delete(c.streams, req.StreamID)
@@ -390,7 +399,13 @@ func (c *Calls) streamCancel(req StreamCancelRequest) StreamCancelResult {
 	}
 	as.stream.Close()
 	as.cancel()
-	<-as.done
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-as.done:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
 	as.feMu.Lock()
 	if as.fe != nil {
 		as.fe.Close()

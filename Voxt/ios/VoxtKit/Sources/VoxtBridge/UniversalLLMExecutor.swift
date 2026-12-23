@@ -38,12 +38,21 @@ public actor OAuthRefreshTokenCache {
         public let accountID: String?
         public let isSIWC: Bool
         public let apiBaseURL: String?
+        /// Most recent stored OAuth session blob (updated whenever the refresh endpoint rotates the refresh token).
+        public let latestBlob: String?
 
-        public init(accessToken: String, accountID: String?, isSIWC: Bool = false, apiBaseURL: String? = nil) {
+        public init(
+            accessToken: String,
+            accountID: String?,
+            isSIWC: Bool = false,
+            apiBaseURL: String? = nil,
+            latestBlob: String? = nil
+        ) {
             self.accessToken = accessToken
             self.accountID = accountID
             self.isSIWC = isSIWC
             self.apiBaseURL = apiBaseURL
+            self.latestBlob = latestBlob
         }
     }
 
@@ -56,12 +65,81 @@ public actor OAuthRefreshTokenCache {
         var expiresAt: Date?
     }
 
+    private struct RefreshRequestBundle: Sendable {
+        let request: URLRequest
+        let effectiveBlob: String
+        let refreshToken: String
+        let isSIWC: Bool
+        let apiBaseURL: String?
+        let initialAccountID: String?
+    }
+
+    private struct RefreshOutcome: Sendable {
+        let credential: ResolvedCredential
+        let latestBlob: String
+        let mutatedBlob: Bool
+        let expiresAt: Date?
+    }
+
     private var entries: [String: CachedEntry] = [:]
+    private var inFlight: [String: (id: UUID, task: Task<ResolvedCredential, Error>)] = [:]
+    /// Maps previously burned/rotated session blobs (`R1`) to the newest rotated blob (`R2`)
+    /// so concurrent callers holding a stale snapshot never re-POST a single-use refresh token.
+    private var rotatedBlobs: [String: String] = [:]
 
     public init() {}
 
     public func invalidate(cacheKey: String) {
         entries.removeValue(forKey: cacheKey)
+    }
+
+    private func canonicalBlob(for blob: String) -> String {
+        var current = blob
+        var hops = 0
+        while hops < 16, let next = rotatedBlobs[current], !next.isEmpty, next != current {
+            current = next
+            hops += 1
+        }
+        return current
+    }
+
+    private func recordRefreshSuccess(
+        cacheKey: String,
+        flightID: UUID,
+        originalBlob: String,
+        effectiveBlob: String,
+        outcome: RefreshOutcome,
+        onRotatedSecret: (@Sendable (String) -> Void)?
+    ) {
+        if inFlight[cacheKey]?.id == flightID {
+            inFlight.removeValue(forKey: cacheKey)
+        }
+        if outcome.mutatedBlob {
+            if rotatedBlobs.count > 64 {
+                rotatedBlobs.removeAll(keepingCapacity: true)
+            }
+            if originalBlob != outcome.latestBlob {
+                rotatedBlobs[originalBlob] = outcome.latestBlob
+            }
+            if effectiveBlob != outcome.latestBlob {
+                rotatedBlobs[effectiveBlob] = outcome.latestBlob
+            }
+            onRotatedSecret?(outcome.latestBlob)
+        }
+        entries[cacheKey] = CachedEntry(
+            sourceBlob: outcome.latestBlob,
+            accessToken: outcome.credential.accessToken,
+            accountID: outcome.credential.accountID,
+            isSIWC: outcome.credential.isSIWC,
+            apiBaseURL: outcome.credential.apiBaseURL,
+            expiresAt: outcome.expiresAt
+        )
+    }
+
+    private func clearInFlight(cacheKey: String, flightID: UUID) {
+        if inFlight[cacheKey]?.id == flightID {
+            inFlight.removeValue(forKey: cacheKey)
+        }
     }
 
     public func resolve(
@@ -72,21 +150,64 @@ public actor OAuthRefreshTokenCache {
         session: URLSession,
         onRotatedSecret: (@Sendable (String) -> Void)?
     ) async throws -> ResolvedCredential {
+        let effectiveBlob = canonicalBlob(for: storedBlob)
         let now = Date()
         if !forceRefresh,
            let cached = entries[cacheKey],
-           cached.sourceBlob == storedBlob,
+           (cached.sourceBlob == effectiveBlob || cached.sourceBlob == storedBlob),
            !cached.accessToken.isEmpty,
            (cached.expiresAt == nil || now.addingTimeInterval(60) < cached.expiresAt!) {
             return ResolvedCredential(
                 accessToken: cached.accessToken,
                 accountID: cached.accountID,
                 isSIWC: cached.isSIWC,
-                apiBaseURL: cached.apiBaseURL
+                apiBaseURL: cached.apiBaseURL,
+                latestBlob: cached.sourceBlob
             )
         }
 
-        guard var decoded = Self.decodeBase64URLJSON(storedBlob),
+        // Single-flight coalescing per cacheKey prevents actor reentrancy from POSTing
+        // the same single-use refresh token concurrently.
+        if let existing = inFlight[cacheKey] {
+            return try await existing.task.value
+        }
+
+        let bundle = try Self.buildRefreshRequest(effectiveBlob: effectiveBlob, oauthPlan: oauthPlan)
+        let flightID = UUID()
+        let task = Task<ResolvedCredential, Error> { [weak self] in
+            do {
+                let outcome = try await Self.executeRefreshRequest(
+                    bundle: bundle,
+                    oauthPlan: oauthPlan,
+                    session: session
+                )
+                if let self {
+                    await self.recordRefreshSuccess(
+                        cacheKey: cacheKey,
+                        flightID: flightID,
+                        originalBlob: storedBlob,
+                        effectiveBlob: effectiveBlob,
+                        outcome: outcome,
+                        onRotatedSecret: onRotatedSecret
+                    )
+                }
+                return outcome.credential
+            } catch {
+                if let self {
+                    await self.clearInFlight(cacheKey: cacheKey, flightID: flightID)
+                }
+                throw error
+            }
+        }
+        inFlight[cacheKey] = (id: flightID, task: task)
+        return try await task.value
+    }
+
+    private static func buildRefreshRequest(
+        effectiveBlob: String,
+        oauthPlan: LLMOAuthRefreshPlan
+    ) throws -> RefreshRequestBundle {
+        guard let decoded = decodeBase64URLJSON(effectiveBlob),
               let refreshToken = decoded[oauthPlan.refreshField] as? String,
               !refreshToken.isEmpty else {
             throw UniversalLLMError.invalidOAuthSession
@@ -144,10 +265,27 @@ public actor OAuthRefreshTokenCache {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
 
-        let (data, response) = try await session.data(for: req)
+        let initialAccountID = oauthPlan.accountField.flatMap { decoded[$0] as? String }
+        return RefreshRequestBundle(
+            request: req,
+            effectiveBlob: effectiveBlob,
+            refreshToken: refreshToken,
+            isSIWC: isSIWC,
+            apiBaseURL: apiBaseURL,
+            initialAccountID: initialAccountID
+        )
+    }
+
+    private static func executeRefreshRequest(
+        bundle: RefreshRequestBundle,
+        oauthPlan: LLMOAuthRefreshPlan,
+        session: URLSession
+    ) async throws -> RefreshOutcome {
+        let now = Date()
+        let (data, response) = try await session.data(for: bundle.request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let code = Self.extractOAuthErrorCode(data)
+            let code = extractOAuthErrorCode(data)
             throw UniversalLLMError.oauthRefreshFailed(status, code)
         }
 
@@ -157,19 +295,20 @@ public actor OAuthRefreshTokenCache {
             throw UniversalLLMError.oauthRefreshFailed(status, "missing_access_token")
         }
 
+        var decoded = decodeBase64URLJSON(bundle.effectiveBlob) ?? [:]
         var mutatedBlob = false
         if let newRefresh = json["refresh_token"] as? String,
            !newRefresh.isEmpty,
-           newRefresh != refreshToken {
+           newRefresh != bundle.refreshToken {
             decoded[oauthPlan.refreshField] = newRefresh
             mutatedBlob = true
         }
 
-        var accountID = oauthPlan.accountField.flatMap { decoded[$0] as? String }
+        var accountID = bundle.initialAccountID
         if let idToken = json["id_token"] as? String {
-            let claims = Self.decodeJWTPayload(idToken)
+            let claims = decodeJWTPayload(idToken)
             if let acctField = oauthPlan.accountField,
-               let claimAcct = Self.extractAccountID(from: claims),
+               let claimAcct = extractAccountID(from: claims),
                !claimAcct.isEmpty,
                claimAcct != accountID {
                 accountID = claimAcct
@@ -185,10 +324,9 @@ public actor OAuthRefreshTokenCache {
             }
         }
 
-        var latestBlob = storedBlob
-        if mutatedBlob, let reencoded = Self.encodeBase64URLJSON(decoded) {
+        var latestBlob = bundle.effectiveBlob
+        if mutatedBlob, let reencoded = encodeBase64URLJSON(decoded) {
             latestBlob = reencoded
-            onRotatedSecret?(reencoded)
         }
 
         let expiresAt: Date?
@@ -196,25 +334,24 @@ public actor OAuthRefreshTokenCache {
             expiresAt = now.addingTimeInterval(expSec)
         } else if let expInt = json["expires_in"] as? Int, expInt > 0 {
             expiresAt = now.addingTimeInterval(TimeInterval(expInt))
-        } else if let jwtExp = Self.decodeJWTPayload(accessToken)?["exp"] as? Double {
+        } else if let jwtExp = decodeJWTPayload(accessToken)?["exp"] as? Double {
             expiresAt = Date(timeIntervalSince1970: jwtExp)
         } else {
             expiresAt = nil
         }
 
-        entries[cacheKey] = CachedEntry(
-            sourceBlob: latestBlob,
+        let credential = ResolvedCredential(
             accessToken: accessToken,
             accountID: accountID,
-            isSIWC: isSIWC,
-            apiBaseURL: apiBaseURL,
-            expiresAt: expiresAt
+            isSIWC: bundle.isSIWC,
+            apiBaseURL: bundle.apiBaseURL,
+            latestBlob: latestBlob
         )
-        return ResolvedCredential(
-            accessToken: accessToken,
-            accountID: accountID,
-            isSIWC: isSIWC,
-            apiBaseURL: apiBaseURL
+        return RefreshOutcome(
+            credential: credential,
+            latestBlob: latestBlob,
+            mutatedBlob: mutatedBlob,
+            expiresAt: expiresAt
         )
     }
 
@@ -368,7 +505,7 @@ public struct UniversalLLMExecutor: Sendable {
                 req.setValue(v, forHTTPHeaderField: k)
             }
         }
-        try await attachAuth(
+        let latestSecret = try await attachAuth(
             to: &req,
             plan: plan,
             secret: secret,
@@ -397,11 +534,14 @@ public struct UniversalLLMExecutor: Sendable {
             if case .httpStatus(401, _) = err,
                plan.auth.kind == "oauth_refresh",
                !forceOAuthRefresh {
-                await tokenCache.invalidate(cacheKey: oauthCacheKey(plan: plan, secret: secret))
+                await tokenCache.invalidate(cacheKey: oauthCacheKey(plan: plan, secret: latestSecret))
+                if latestSecret != secret {
+                    await tokenCache.invalidate(cacheKey: oauthCacheKey(plan: plan, secret: secret))
+                }
                 return try await executeWithAuthRetry(
                     url: url,
                     plan: plan,
-                    secret: secret,
+                    secret: latestSecret,
                     system: system,
                     user: user,
                     prediction: prediction,
@@ -419,7 +559,7 @@ public struct UniversalLLMExecutor: Sendable {
                 return try await executeWithAuthRetry(
                     url: url,
                     plan: plan,
-                    secret: secret,
+                    secret: latestSecret,
                     system: system,
                     user: user,
                     prediction: nil,
@@ -471,6 +611,7 @@ public struct UniversalLLMExecutor: Sendable {
         return "\(plan.preset)|\(ep)|\(cid)|\(discriminator)"
     }
 
+    @discardableResult
     private func attachAuth(
         to request: inout URLRequest,
         plan: ResolvedLLMPlan,
@@ -478,14 +619,15 @@ public struct UniversalLLMExecutor: Sendable {
         forceRefresh: Bool,
         session: URLSession,
         onRotatedSecret: (@Sendable (String) -> Void)?
-    ) async throws {
+    ) async throws -> String {
         switch plan.auth.kind {
         case "none":
-            break
+            return secret
         case "header":
             if !secret.isEmpty, let name = plan.auth.headerName, !name.isEmpty {
                 request.setValue(secret, forHTTPHeaderField: name)
             }
+            return secret
         case "oauth_refresh":
             guard let oauth = plan.auth.oauth else {
                 throw UniversalLLMError.invalidOAuthSession
@@ -504,10 +646,12 @@ public struct UniversalLLMExecutor: Sendable {
                let acctID = cred.accountID, !acctID.isEmpty {
                 request.setValue(acctID, forHTTPHeaderField: acctHeader)
             }
+            return cred.latestBlob ?? secret
         default: // "bearer"
             if !secret.isEmpty {
                 request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
             }
+            return secret
         }
     }
 

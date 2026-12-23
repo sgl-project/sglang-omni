@@ -3,10 +3,40 @@ import VoxtBridge
 import VoxtDesign
 import VoxtKit
 
+private struct PushHistoryRouteKey: EnvironmentKey {
+    static let defaultValue: (AppModel.HistoryDeepLinkTarget) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    var pushHistoryRoute: (AppModel.HistoryDeepLinkTarget) -> Void {
+        get { self[PushHistoryRouteKey.self] }
+        set { self[PushHistoryRouteKey.self] = newValue }
+    }
+}
+
 /// The app's three tabs (Voice, History, Settings) plus the first-open Onboarding walkthrough.
 public struct RootView: View {
+    private enum RootModalSheet: Identifiable {
+        case appUpdate(AppUpdateChannelRelease)
+        case featureOnboarding([FeatureSpotlightID])
+        case libraryImport(Library, String?)
+
+        var id: String {
+            switch self {
+            case .appUpdate(let release):
+                return "update-\(release.latestBuild)"
+            case .featureOnboarding(let items):
+                return "onboarding-\(items.map(\.rawValue).joined(separator: ","))"
+            case .libraryImport(_, let filename):
+                return "library-\(filename ?? "import")"
+            }
+        }
+    }
+
     @ObservedObject var model: AppModel
     @State private var tab = 0
+    @State private var voicePath: [AppModel.HistoryDeepLinkTarget] = []
+    @State private var historyPath: [AppModel.HistoryDeepLinkTarget] = []
     @Environment(\.voxtTheme) private var theme
 
     public init(model: AppModel) {
@@ -15,10 +45,88 @@ public struct RootView: View {
 
     /// Maps an external `voxt://` deep link to its destination root tab index, if any.
     public static func targetTab(for url: URL) -> Int? {
+        if AppModel.historyDeepLink(for: url) != nil { return 1 }
         if DictationChannel.isRecording(url) { return 0 }
         if DictationChannel.isHistory(url) { return 1 }
         if DictationChannel.isKeyboardMicSettings(url) { return 2 }
         return nil
+    }
+
+    private var activeRootSheet: RootModalSheet? {
+        if let library = model.pendingLibrary {
+            return .libraryImport(library, model.pendingLibraryFilename)
+        }
+        if model.showAppUpdateSheet, let release = model.availableAppUpdate {
+            return .appUpdate(release)
+        }
+        if let items = model.activeFeatureOnboarding, !items.isEmpty {
+            return .featureOnboarding(items)
+        }
+        return nil
+    }
+
+    private var activeRootSheetBinding: Binding<RootModalSheet?> {
+        Binding(
+            get: { activeRootSheet },
+            set: { next in
+                guard next == nil else { return }
+                switch activeRootSheet {
+                case .libraryImport:
+                    model.cancelLibrary()
+                case .appUpdate:
+                    model.showAppUpdateSheet = false
+                case .featureOnboarding:
+                    model.dismissFeatureOnboarding(markShownAsSeen: true)
+                case nil:
+                    break
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func destinationView(for target: AppModel.HistoryDeepLinkTarget) -> some View {
+        switch target {
+        case .summary(let id):
+            if let artifact = model.historyStore.artifact(id: id) {
+                SummaryDetailView(model: model, artifact: artifact)
+            } else {
+                VoxtEmptyState(symbol: "doc.text.magnifyingglass", title: L("No matching history."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
+            }
+        case .recording(let id):
+            if let entry = model.historyStore.entry(id: id) {
+                HistoryDetail(model: model, entry: entry)
+            } else {
+                VoxtEmptyState(symbol: "magnifyingglass", title: L("No matching history."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
+            }
+        case .recordingFromSummary(let entryID, let summaryID):
+            if let entry = model.historyStore.entry(id: entryID) {
+                HistoryDetail(model: model, entry: entry, cameFromSummaryID: summaryID)
+            } else {
+                VoxtEmptyState(symbol: "magnifyingglass", title: L("No matching history."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
+            }
+        case .unsent(let id):
+            if let take = model.unsent.first(where: { $0.id == id }) {
+                UnsentTakeDetail(model: model, take: take)
+            } else {
+                VoxtEmptyState(symbol: "magnifyingglass", title: L("No matching history."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
+            }
+        }
+    }
+
+    private func consumePendingHistoryDeepLinkIfReady() {
+        guard model.onboarding.isDone, let target = model.pendingHistoryDeepLink else { return }
+        tab = 1
+        historyPath = [target]
+        model.pendingHistoryDeepLink = nil
     }
 
     public var body: some View {
@@ -54,90 +162,54 @@ public struct RootView: View {
                             }
                         )
                     }
-                    TabView(selection: $tab) {
-                        NavigationStack {
-                            VoiceView(
-                                model: model,
-                                session: model.session,
-                                onOpenHistory: { tab = 1 },
-                                onOpenSettings: { tab = 2 }
-                            )
-                        }
-                        .tabItem { Label(L("Voice"), systemImage: "sparkles") }
-                        .tag(0)
-
-                        NavigationStack { HistoryView(model: model) }
-                            .tabItem { Label(L("History"), systemImage: "clock") }
-                            .tag(1)
-
-                        NavigationStack { SettingsView(model: model) }
-                            .tabItem { Label(L("Settings"), systemImage: "gearshape") }
-                            .tag(2)
-                    }
-                    .environment(\.symbolVariants, .none)
-                    .voxtTabBarMinimizeOnScrollDown()
-                    .sheet(isPresented: $model.showAppUpdateSheet) {
-                        AppUpdateDetailsSheet(model: model)
-                            .voxtThemed()
-                    }
-                    .sheet(isPresented: Binding(
-                        get: { model.activeFeatureOnboarding != nil },
-                        set: { if !$0 { model.dismissFeatureOnboarding(markShownAsSeen: true) } }
-                    )) {
-                        if let items = model.activeFeatureOnboarding, !items.isEmpty {
-                            FeatureOnboardingSheet(model: model, items: items)
-                                .voxtThemed()
-                        }
-                    }
+                    mainTabView
                 }
             }
         }
         .voxtThemed()
         .environment(\.locale, model.uiLocale)
+        .background(
+            Color.clear
+                .fileImporter(isPresented: $model.choosingLibrary, allowedContentTypes: [.voxtLibrary]) { result in
+                    switch result {
+                    case .success(let url):
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(250))
+                            model.openLibrary(url)
+                        }
+                    case .failure(let error):
+                        model.libraryMessage = L("Could not import the settings: %@", VoxtErrorDisplay.message(for: error))
+                    }
+                }
+        )
+        .sheet(item: activeRootSheetBinding) { sheet in
+            switch sheet {
+            case .appUpdate(let release):
+                AppUpdateDetailsSheet(model: model, release: release)
+                    .voxtThemed()
+            case .featureOnboarding(let items):
+                FeatureOnboardingSheet(model: model, items: items)
+                    .voxtThemed()
+            case .libraryImport(let library, let filename):
+                LibraryImportSheet(
+                    model: model,
+                    library: library,
+                    filename: filename
+                )
+                .voxtThemed()
+            }
+        }
         .onChange(of: model.requestedRootTab) { _, next in
             if let next {
                 tab = next
                 model.requestedRootTab = nil
             }
         }
-        .onOpenURL { url in
-            if let destination = Self.targetTab(for: url) {
-                if DictationChannel.isRecording(url) {
-                    model.showAppUpdateSheet = false
-                    model.cancelLibrary()
-                    model.activeRecordingFocusNonce &+= 1
-                } else if DictationChannel.isHistory(url) {
-                    model.reloadHistory()
-                } else if DictationChannel.isKeyboardMicSettings(url) {
-                    model.showAppUpdateSheet = false
-                    model.openKeyboardSettingsRequested = true
-                    model.keyboardMicFocusNonce &+= 1
-                }
-                tab = destination
-            } else if url.isFileURL {
-                model.openLibrary(url)
-            }
+        .onChange(of: model.pendingHistoryDeepLink, initial: true) { _, _ in
+            consumePendingHistoryDeepLinkIfReady()
         }
-        .fileImporter(isPresented: $model.choosingLibrary, allowedContentTypes: [.voxtLibrary]) { result in
-            switch result {
-            case .success(let url):
-                model.openLibrary(url)
-            case .failure(let error):
-                model.libraryMessage = L("Could not import the settings: %@", VoxtErrorDisplay.message(for: error))
-            }
-        }
-        .sheet(isPresented: Binding(
-            get: { model.pendingLibrary != nil },
-            set: { if !$0 { model.cancelLibrary() } }
-        )) {
-            if let library = model.pendingLibrary {
-                LibraryImportSheet(
-                    model: model,
-                    library: library,
-                    filename: model.pendingLibraryFilename
-                )
-                .voxtThemed()
-            }
+        .onChange(of: model.onboarding.isDone) { _, _ in
+            consumePendingHistoryDeepLinkIfReady()
         }
         .alert(L("Settings"), isPresented: Binding(
             get: { model.libraryMessage != nil },
@@ -152,6 +224,43 @@ public struct RootView: View {
             await model.loadCatalogues()
             model.evaluateFeatureOnboardingIfNeeded()
         }
+    }
+
+    private var mainTabView: some View {
+        TabView(selection: $tab) {
+            NavigationStack(path: $voicePath) {
+                VoiceView(
+                    model: model,
+                    session: model.session
+                )
+                .navigationDestination(for: AppModel.HistoryDeepLinkTarget.self) { target in
+                    destinationView(for: target)
+                }
+            }
+            .environment(\.pushHistoryRoute) { target in
+                voicePath.append(target)
+            }
+            .tabItem { Label(L("Voice"), systemImage: "sparkles") }
+            .tag(0)
+
+            NavigationStack(path: $historyPath) {
+                HistoryView(model: model)
+                    .navigationDestination(for: AppModel.HistoryDeepLinkTarget.self) { target in
+                        destinationView(for: target)
+                    }
+            }
+            .environment(\.pushHistoryRoute) { target in
+                historyPath.append(target)
+            }
+            .tabItem { Label(L("History"), systemImage: "clock") }
+            .tag(1)
+
+            NavigationStack { SettingsView(model: model) }
+                .tabItem { Label(L("Settings"), systemImage: "gearshape") }
+                .tag(2)
+        }
+        .environment(\.symbolVariants, .none)
+        .voxtTabBarMinimizeOnScrollDown()
     }
 }
 

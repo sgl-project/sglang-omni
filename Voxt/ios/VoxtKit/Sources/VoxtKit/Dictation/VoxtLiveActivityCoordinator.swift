@@ -103,6 +103,9 @@ public final class KotoLiveActivityDriver: VoxtLiveActivityDriving {
         #if canImport(ActivityKit) && os(iOS)
         guard #available(iOS 16.2, *) else { return }
         controller.end(finalState: nil)
+        if Activity<KotoSessionAttributes>.activities.contains(where: { $0.activityState == .active }) {
+            controller.endAllExisting(finalState: nil)
+        }
         #endif
     }
 }
@@ -300,7 +303,7 @@ public final class VoxtLiveActivityCoordinator {
             let active = driver.isLiveActivityActive
             isLive = active
             return active
-        } else if isLive {
+        } else if isLive || driver.isLiveActivityActive {
             isLive = false
             driver.end()
         }
@@ -324,24 +327,52 @@ public final class VoxtLiveActivityCoordinator {
         engineLabel: @escaping () -> String = { "" },
         cancellables: inout Set<AnyCancellable>
     ) {
-        let push: () -> Void = { [weak self, weak session] in
+        let push: (
+            _ state: SessionState?,
+            _ transcript: String?,
+            _ segments: [KotoSpeakerSegment]?,
+            _ device: String?,
+            _ pausedByInterruption: Bool?
+        ) -> Void = { [weak self, weak session] stateOverride, transcriptOverride, segmentsOverride, deviceOverride, interruptedOverride in
             guard let self, let session else { return }
             self.sync(
-                state: session.state,
+                state: stateOverride ?? session.state,
                 feature: session.feature,
                 startedAt: session.startedAt,
-                liveTranscript: session.liveTranscript,
-                inputDevice: session.activeInputDevice,
+                liveTranscript: transcriptOverride ?? session.liveTranscript,
+                inputDevice: deviceOverride ?? session.activeInputDevice,
                 elapsedSeconds: Int(session.elapsedRecordedSeconds.rounded()),
-                segments: session.liveSegments,
-                pausedByInterruption: session.pausedByInterruption,
+                segments: segmentsOverride ?? session.liveSegments,
+                pausedByInterruption: interruptedOverride ?? session.pausedByInterruption,
                 engineLabel: engineLabel()
             )
         }
-        session.$state.dropFirst().sink { _ in push() }.store(in: &cancellables)
-        session.$liveTranscript.dropFirst().sink { _ in push() }.store(in: &cancellables)
-        session.$liveSegments.dropFirst().sink { _ in push() }.store(in: &cancellables)
-        session.$activeInputDevice.dropFirst().sink { _ in push() }.store(in: &cancellables)
-        session.$pausedByInterruption.dropFirst().sink { _ in push() }.store(in: &cancellables)
+        // `@Published` publishers fire in `willSet` (before the stored property updates),
+        // so forward each incoming value explicitly and deduplicate redundant writes.
+        session.$state
+            .removeDuplicates()
+            .dropFirst()
+            .sink { newState in push(newState, nil, nil, nil, nil) }
+            .store(in: &cancellables)
+        session.$liveTranscript
+            .removeDuplicates()
+            .dropFirst()
+            .sink { newTranscript in push(nil, newTranscript, nil, nil, nil) }
+            .store(in: &cancellables)
+        session.$liveSegments
+            .removeDuplicates()
+            .dropFirst()
+            .sink { newSegments in push(nil, nil, newSegments, nil, nil) }
+            .store(in: &cancellables)
+        session.$activeInputDevice
+            .removeDuplicates()
+            .dropFirst()
+            .sink { newDevice in push(nil, nil, nil, newDevice, nil) }
+            .store(in: &cancellables)
+        session.$pausedByInterruption
+            .removeDuplicates()
+            .dropFirst()
+            .sink { newInterrupted in push(nil, nil, nil, nil, newInterrupted) }
+            .store(in: &cancellables)
     }
 }

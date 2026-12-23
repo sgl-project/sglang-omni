@@ -45,6 +45,9 @@ struct MonochromeSpeakerBadge: View {
 struct LiveSpeakerPreviewCard: View {
     let text: String
     let segments: [KotoSpeakerSegment]
+    var startedAt: Date? = nil
+    var isPaused: Bool = false
+    var pausedSeconds: TimeInterval = 0
     var elapsedSeconds: TimeInterval = 0
     var inputDevice: String? = nil
     var engineLabel: String = ""
@@ -60,12 +63,22 @@ struct LiveSpeakerPreviewCard: View {
         segments.last(where: { !$0.isFinal })
     }
 
+    private var frozenSeconds: TimeInterval {
+        pausedSeconds > 0 ? pausedSeconds : elapsedSeconds
+    }
+
     var body: some View {
         let showSpeakers = KotoAdaptiveTimeline.shouldShowSpeakerBadges(for: segments)
         let speakerCount = KotoAdaptiveTimeline.distinctSpeakerIDs(in: segments).count
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                VoxtRecordingDot()
+                if isPaused {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                } else {
+                    VoxtRecordingDot()
+                }
                 Text(L("Live preview"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(theme.colors.textSecondary.color)
@@ -80,8 +93,10 @@ struct LiveSpeakerPreviewCard: View {
                         .accessibilityIdentifier("voice.live.speakerCount")
                 }
                 Spacer()
-                if elapsedSeconds > 0 {
-                    let clamped = max(0, Int(elapsedSeconds.rounded()))
+                if !isPaused, let startedAt {
+                    VoxtElapsedTimer(since: startedAt)
+                } else if frozenSeconds > 0 {
+                    let clamped = max(0, Int(frozenSeconds.rounded()))
                     Text(String(format: "%d:%02d", clamped / 60, clamped % 60))
                         .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
@@ -99,7 +114,7 @@ struct LiveSpeakerPreviewCard: View {
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottom) {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: showSpeakers ? 12 : 8) {
+                        LazyVStack(alignment: .leading, spacing: showSpeakers ? 12 : 8) {
                             if showSpeakers {
                                 ForEach(finalizedSegments) { seg in
                                     VStack(alignment: .leading, spacing: 4) {
@@ -242,6 +257,7 @@ struct BatchAmbientCaptureCard: View {
 
     @State private var level: Double = 0
     @Environment(\.voxtTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let meta = engineLabel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -274,15 +290,17 @@ struct BatchAmbientCaptureCard: View {
             HStack(spacing: 4) {
                 ForEach(0..<18, id: \.self) { idx in
                     let factor = sin(Double(idx + 1) * 0.65) * 0.45 + 0.55
-                    let h = isPaused ? 4.0 : max(4.0, min(26.0, 4.0 + level * 26.0 * factor))
+                    let h = (isPaused || reduceMotion) ? 4.0 : max(4.0, min(26.0, 4.0 + level * 26.0 * factor))
+                    let scaleY = h / 26.0
                     Capsule()
                         .fill(theme.colors.ink.color.opacity(isPaused ? 0.22 : 0.72))
-                        .frame(width: 3, height: h)
+                        .frame(width: 3, height: 26)
+                        .scaleEffect(x: 1.0, y: scaleY, anchor: .center)
                 }
             }
             .frame(height: 28, alignment: .center)
             .frame(maxWidth: .infinity)
-            .animation(.easeOut(duration: 0.08), value: level)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: level)
 
             Text(L("Transcribes when you stop"))
                 .voxtText(.caption)
@@ -719,7 +737,13 @@ struct MeetingDualTabContent: View {
     var summaryError: String? = nil
 
     @State private var selectedTab: MeetingDetailTab
-    @State private var showingRegenerateSheet = false
+    private struct RegenerateSheetContext: Identifiable {
+        let id = UUID()
+        let model: AppModel
+        let onConfirm: (AppModel.SummaryRegenerateOptions) -> Void
+    }
+
+    @State private var regenerateSheetContext: RegenerateSheetContext? = nil
     @State private var renameTarget: RenameTarget? = nil
     @State private var followUpDraft = ""
     @State private var followUpTurns: [FollowUpTurn] = []
@@ -812,15 +836,13 @@ struct MeetingDualTabContent: View {
                 transcriptSection
             }
         }
-        .sheet(isPresented: $showingRegenerateSheet) {
-            if let model, let onRegenerateSummary {
-                SummaryRegenerateSheet(
-                    model: model,
-                    initialTemplateID: activeVersion?.templateID ?? "default",
-                    onConfirm: onRegenerateSummary
-                )
-                .voxtThemed()
-            }
+        .sheet(item: $regenerateSheetContext) { context in
+            SummaryRegenerateSheet(
+                model: context.model,
+                initialTemplateID: activeVersion?.templateID ?? "default",
+                onConfirm: context.onConfirm
+            )
+            .voxtThemed()
         }
         .sheet(item: $renameTarget) { target in
             SpeakerRenameSheet(speakerID: target.speakerID, currentLabel: target.currentLabel) { newName in
@@ -1035,46 +1057,52 @@ struct MeetingDualTabContent: View {
                 if hasSummaryContent && !isGeneratingSummary {
                     Divider()
                     HStack(spacing: VoxtSpacing.sp2) {
-                        VoxtCopyButton(title: L("Copy summary"), copiedTitle: L("Copied")) {
-                            Clipboard.copy(summaryCopyText)
-                        }
-                        if model != nil, onRegenerateSummary != nil {
-                            Button {
-                                VoxtHaptics.selection()
-                                showingRegenerateSheet = true
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                    Text(L("Regenerate"))
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                VoxtCopyButton(title: L("Copy summary"), copiedTitle: L("Copied")) {
+                                    Clipboard.copy(summaryCopyText)
+                                }
+                                if let model, let onRegenerateSummary {
+                                    Button {
+                                        VoxtHaptics.selection()
+                                        regenerateSheetContext = RegenerateSheetContext(
+                                            model: model,
+                                            onConfirm: onRegenerateSummary
+                                        )
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "arrow.clockwise")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                            Text(L("Regenerate"))
+                                        }
+                                    }
+                                    .buttonStyle(.voxt(.subtle, size: .compact))
+                                    .accessibilityIdentifier("meeting.regenerate")
+                                }
+                                if let onSend {
+                                    Button {
+                                        onSend()
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "paperplane")
+                                                .font(.system(size: 12, weight: .semibold))
+                                            Text(L("Send"))
+                                        }
+                                    }
+                                    .buttonStyle(.voxt(.subtle, size: .compact))
+                                    .accessibilityIdentifier("meeting.send")
+                                } else {
+                                    ShareLink(item: summaryCopyText) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "square.and.arrow.up")
+                                                .font(.system(size: 12, weight: .semibold))
+                                            Text(L("Share"))
+                                        }
+                                    }
+                                    .buttonStyle(.voxt(.subtle, size: .compact))
                                 }
                             }
-                            .buttonStyle(.voxt(.subtle, size: .compact))
-                            .accessibilityIdentifier("meeting.regenerate")
                         }
-                        if let onSend {
-                            Button {
-                                onSend()
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "paperplane")
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text(L("Send"))
-                                }
-                            }
-                            .buttonStyle(.voxt(.subtle, size: .compact))
-                            .accessibilityIdentifier("meeting.send")
-                        } else {
-                            ShareLink(item: summaryCopyText) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "square.and.arrow.up")
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text(L("Share"))
-                                }
-                            }
-                            .buttonStyle(.voxt(.subtle, size: .compact))
-                        }
-                        Spacer(minLength: 0)
                         Menu {
                             ShareLink(item: summaryCopyText) {
                                 Label(L("Share"), systemImage: "square.and.arrow.up")

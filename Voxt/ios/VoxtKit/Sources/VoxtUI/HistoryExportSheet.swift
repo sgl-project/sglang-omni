@@ -14,6 +14,8 @@ struct HistoryExportSheet: View {
     @State private var options = HistoryExportOptions()
     @State private var bundle: HistoryExportBundle?
     @State private var exportError: String?
+    @State private var isBuildingExport = false
+    @State private var exportTask: Task<Void, Never>?
 
     private var availableAudioCount: Int {
         entries.filter { model.hasAudio(for: $0) }.count
@@ -99,7 +101,19 @@ struct HistoryExportSheet: View {
                             .listRowBackground(Color.clear)
                     }
 
-                    if let urls = bundle?.fileURLs, !urls.isEmpty, effectiveOptions.hasAnyContent {
+                    if isBuildingExport {
+                        Button {} label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                ProgressView().controlSize(.small)
+                                Text(L("Preparing export…"))
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                        .disabled(true)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                        .listRowBackground(Color.clear)
+                    } else if let urls = bundle?.fileURLs, !urls.isEmpty, effectiveOptions.hasAnyContent {
                         ShareLink(items: urls) {
                             Label(exportButtonTitle, systemImage: "square.and.arrow.up")
                                 .frame(maxWidth: .infinity)
@@ -143,6 +157,10 @@ struct HistoryExportSheet: View {
             .onChange(of: options) { _, _ in
                 rebuildExport()
             }
+            .onDisappear {
+                exportTask?.cancel()
+                exportTask = nil
+            }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -176,18 +194,33 @@ struct HistoryExportSheet: View {
     }
 
     private func rebuildExport() {
+        exportTask?.cancel()
+        exportTask = nil
         let opt = effectiveOptions
         guard opt.hasAnyContent, !entries.isEmpty else {
+            isBuildingExport = false
             bundle = nil
             exportError = nil
             return
         }
-        do {
-            bundle = try model.exportHistory(entries, options: opt)
-            exportError = nil
-        } catch {
-            bundle = nil
-            exportError = VoxtErrorDisplay.message(for: error)
+        isBuildingExport = true
+        exportError = nil
+        let snapshotEntries = entries
+        exportTask = Task { @MainActor in
+            do {
+                let built = try await model.exportHistoryAsync(snapshotEntries, options: opt)
+                guard !Task.isCancelled else { return }
+                bundle = built
+                exportError = nil
+                isBuildingExport = false
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                bundle = nil
+                exportError = VoxtErrorDisplay.message(for: error)
+                isBuildingExport = false
+            }
         }
     }
 }

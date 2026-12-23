@@ -10,6 +10,7 @@ public enum KotoBenchMode: String, Codable, Equatable, Sendable {
     case dictation
     case liveCaptions = "live_captions"
     case liveTranslate = "live_translate"
+    case dspOnly = "dsp-only"
 }
 
 public struct KotoBenchStagesMs: Codable, Equatable, Sendable {
@@ -411,11 +412,14 @@ public final class KotoBenchMemorySampler: @unchecked Sendable {
 public enum KotoBenchRedlines {
     public static let keyboardExtMaxMB: Double = 45.0
     public static let liveActivityExtMaxMB: Double = 25.0
+    public static let mainAppMaxMB: Double = 2400.0
+    public static let mainAppNonANEMaxMB: Double = 600.0
 
     public static func validate(
         _ report: KotoBenchReport,
         expectedTokensByID: [String: [String]] = [:],
-        renderedTextByID: [String: String] = [:]
+        renderedTextByID: [String: String] = [:],
+        mainAppLimitMB: Double? = nil
     ) -> [String] {
         var violations: [String] = []
         if report.schema != KotoBenchReport.schemaVersion {
@@ -431,20 +435,43 @@ public enum KotoBenchRedlines {
             if let jank = u.jankFrames, jank != 0 {
                 violations.append("\(u.id): jank_frames=\(jank) (must be 0)")
             }
-            if u.renderedChars <= 0 {
-                violations.append("\(u.id): rendered_chars=\(u.renderedChars) (truncated/empty)")
-            }
-            if let expected = expectedTokensByID[u.id], let rendered = renderedTextByID[u.id] {
-                for token in expected where !rendered.localizedCaseInsensitiveContains(token) {
-                    violations.append("\(u.id): missing expected token '\(token)' in rendered output")
+            if report.mode == .dspOnly {
+                if u.stagesMs.audioCaptureReady == nil {
+                    violations.append("\(u.id): dsp-only run missing audio_capture_ready timing")
+                }
+                if let asrFinal = u.stagesMs.asrFinal {
+                    violations.append("\(u.id): dsp-only run must leave asr_final null (got \(asrFinal))")
+                }
+                if let llmDone = u.stagesMs.llmDone {
+                    violations.append("\(u.id): dsp-only run must leave llm_done null (got \(llmDone))")
+                }
+            } else {
+                if u.renderedChars <= 0 {
+                    violations.append("\(u.id): rendered_chars=\(u.renderedChars) (truncated/empty)")
+                }
+                if u.stagesMs.asrFinal == nil && u.stagesMs.asrFirstPartial == nil {
+                    violations.append("\(u.id): \(report.mode.rawValue) run missing ASR stage timing")
+                }
+                if let expected = expectedTokensByID[u.id], let rendered = renderedTextByID[u.id] {
+                    for token in expected where !rendered.localizedCaseInsensitiveContains(token) {
+                        violations.append("\(u.id): missing expected token '\(token)' in rendered output")
+                    }
                 }
             }
+        }
+        let effectiveMainLimit = mainAppLimitMB ?? (report.mode == .dspOnly ? mainAppNonANEMaxMB : mainAppMaxMB)
+        if let mainMB = report.memory250ms.mainAppPhysFootprintPeakMB, mainMB > effectiveMainLimit {
+            violations.append("main_app_phys_footprint_peak_mb=\(mainMB) MB exceeds redline <= \(effectiveMainLimit) MB")
         }
         if let kb = report.memory250ms.keyboardExtPhysFootprintPeakMB, kb >= keyboardExtMaxMB {
             violations.append("keyboard_ext_phys_footprint_peak_mb=\(kb) MB exceeds redline < \(keyboardExtMaxMB) MB")
         }
         if let la = report.memory250ms.liveActivityExtPhysFootprintPeakMB, la >= liveActivityExtMaxMB {
             violations.append("live_activity_ext_phys_footprint_peak_mb=\(la) MB exceeds hard redline < \(liveActivityExtMaxMB) MB")
+        }
+        if let thermal = report.memory250ms.thermalStateMax?.lowercased(),
+           thermal == "serious" || thermal == "critical" {
+            violations.append("thermal_state_max=\(thermal) breaches thermal redline (must be nominal or fair)")
         }
         return violations
     }

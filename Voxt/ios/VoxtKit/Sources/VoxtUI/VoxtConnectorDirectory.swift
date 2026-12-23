@@ -129,7 +129,7 @@ public enum VoxtConnectorDirectory {
             id: "asana",
             kind: .custom,
             name: "Asana",
-            endpoint: "https://mcp.asana.com/sse",
+            endpoint: "https://mcp.asana.com/v2/mcp",
             glyph: "A",
             websiteDomain: "asana.com",
             summary: "Save summaries and action items as tasks",
@@ -373,7 +373,7 @@ public enum VoxtConnectorDirectory {
         }
 
         // Linear tool shapes
-        if kind == .linear || lowerTool == "save_issue" || lowerTool == "create_issue" || lowerTool == "save_document" {
+        if kind == .linear {
             if lowerTool == "save_issue" || lowerTool == "create_issue" {
                 guard let destination, !destination.id.isEmpty else {
                     throw KotoMCPMappingError.missingDestination("Select a Linear team in connector settings before creating an issue.")

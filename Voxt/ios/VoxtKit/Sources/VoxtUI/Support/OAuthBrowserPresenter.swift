@@ -23,6 +23,9 @@ final class OAuthBrowserPresenter: NSObject, SFSafariViewControllerDelegate, ASW
     private var onUserDismiss: (() -> Void)?
 
     func present(url: URL, ephemeral: Bool = false, onDismiss: @escaping () -> Void) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+            return false
+        }
         if ephemeral {
             return presentEphemeral(url: url, onDismiss: onDismiss)
         }
@@ -64,7 +67,13 @@ final class OAuthBrowserPresenter: NSObject, SFSafariViewControllerDelegate, ASW
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = true
         activeAuthSession = session
-        return session.start()
+        let started = session.start()
+        if !started {
+            activeAuthSession = nil
+            onUserDismiss = nil
+            return false
+        }
+        return true
     }
 
     func dismiss(notify: Bool = false) {

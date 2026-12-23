@@ -1,3 +1,4 @@
+"Ask ${applicationName} about ${window}" = "在 ${applicationName} 問${window}";
 "Ask a question about my summary in ${applicationName}" = "在 ${applicationName} 向總結提問";
 "Ask my recent voice memory in ${applicationName}" = "在 ${applicationName} 追問近期語音記憶";
 "Get my latest summary from ${applicationName}" = "讀取 ${applicationName} 最近一份總結";

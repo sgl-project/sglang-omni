@@ -1,3 +1,4 @@
+import CoreSpotlight
 import SwiftUI
 import VoxtUI
 
@@ -21,7 +22,12 @@ struct VoxtApp: App {
         WindowGroup {
             RootView(model: model)
                 .onOpenURL { url in
-                    Task { await model.handleExternalURL(url) } // the keyboard turning its session on
+                    Task { await model.handleExternalURL(url) } // keyboard session & voxt://summary|recording deep links
+                }
+                .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                    if let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
+                        _ = model.openSpotlightItem(identifier: identifier)
+                    }
                 }
         }
         .onChange(of: phase, initial: true) { _, phase in

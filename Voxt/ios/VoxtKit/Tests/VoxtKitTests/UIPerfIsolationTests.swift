@@ -92,7 +92,7 @@ import VoxtBridge
         #expect(VoxtSiriWave.filamentSpeeds.count == VoxtSiriWave.filamentFrequencies.count)
         #expect(VoxtSiriWave.filamentSpeeds.allSatisfy { $0 > 0 })
         #expect(DictationHost.levelPublishInterval > 0)
-        #expect(DictationHost.levelPublishInterval <= 0.065)
+        #expect(DictationHost.levelPublishInterval <= 0.105)
     }
 
     @Test func siriWaveParametersClampDegenerateLevelsAndDimensions() {

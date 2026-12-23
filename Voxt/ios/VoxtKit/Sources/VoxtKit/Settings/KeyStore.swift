@@ -119,33 +119,83 @@ public struct KeychainStore: SyncCapableKeyStore {
     }
 
     /// Returns true for credentials that MUST remain strictly device-local (e.g. rotating
-    /// single-use OAuth refresh tokens like `llm.codex` / `llm.codex-2`) and never sync
-    /// through iCloud Keychain.
+    /// single-use OAuth refresh tokens like `llm.codex`, `llm.codex-2`, or `mcp.oauth.*`)
+    /// and never sync through iCloud Keychain.
     public static func isDeviceLocalAccount(_ account: String) -> Bool {
         let lower = account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lower == "llm.codex" || lower.hasPrefix("llm.codex-")
+        return lower == "llm.codex"
+            || lower.hasPrefix("llm.codex-")
+            || lower.hasPrefix("mcp.oauth.")
+    }
+
+    /// Payload-aware device-local check: also treats `mcp.*` accounts storing an OAuth 2.1
+    /// JSON token bundle (`"oauth"` / `"refreshToken"` / `"refresh_token"`) as strictly
+    /// device-local so rotating refresh tokens never collide across iCloud Keychain devices,
+    /// while preserving static MCP bearer tokens' syncability.
+    public static func isDeviceLocalAccount(_ account: String, secret: String?) -> Bool {
+        if isDeviceLocalAccount(account) {
+            return true
+        }
+        let lower = account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard lower.hasPrefix("mcp.") else { return false }
+        return isMCPOAuthPayload(secret)
+    }
+
+    private static func isMCPOAuthPayload(_ secret: String?) -> Bool {
+        guard let raw = secret?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.hasPrefix("{"),
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        if let oauth = obj["oauth"] as? [String: Any], !oauth.isEmpty {
+            return true
+        }
+        if let rt = obj["refreshToken"] as? String, !rt.isEmpty {
+            return true
+        }
+        if let rt = obj["refresh_token"] as? String, !rt.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    private static func bypassesReadCache(_ account: String) -> Bool {
+        if isDeviceLocalAccount(account) { return true }
+        return account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("mcp.")
     }
 
     public func key(_ account: String) -> String? {
-        let deviceLocalOnly = Self.isDeviceLocalAccount(account)
+        let deviceLocalByName = Self.isDeviceLocalAccount(account)
+        let deviceLocalOnly = Self.bypassesReadCache(account)
         if !deviceLocalOnly {
             let cached = cache.get(account)
             if cached.hit {
                 return cached.value
             }
         }
-        let preferSync = deviceLocalOnly ? false : syncEnabled()
+        let preferSync = deviceLocalByName ? false : syncEnabled()
         if let primary = read(account, synchronizable: preferSync) {
-            if !deviceLocalOnly {
+            let isDeviceLocal = deviceLocalByName || Self.isDeviceLocalAccount(account, secret: primary)
+            if isDeviceLocal && preferSync {
+                // Demote any legacy iCloud-synced OAuth token (e.g. MCP OAuth bundle) to device-local Keychain.
+                if (try? write(primary, for: account, synchronizable: false)) != nil {
+                    try? delete(account, synchronizable: true)
+                }
+            }
+            if !deviceLocalOnly && !isDeviceLocal {
                 cache.set(primary, for: account)
             }
             return primary
         }
         if let fallback = read(account, synchronizable: !preferSync) {
-            if deviceLocalOnly {
+            let isDeviceLocal = deviceLocalByName || Self.isDeviceLocalAccount(account, secret: fallback)
+            if isDeviceLocal {
                 // Demote any legacy iCloud-synced OAuth token back to device-local Keychain.
-                if (try? write(fallback, for: account, synchronizable: false)) != nil {
-                    try? delete(account, synchronizable: true)
+                if !preferSync {
+                    if (try? write(fallback, for: account, synchronizable: false)) != nil {
+                        try? delete(account, synchronizable: true)
+                    }
                 }
             } else if preferSync {
                 // Silently migrate legacy device-only API keys into iCloud Keychain when sync is enabled.
@@ -153,7 +203,7 @@ public struct KeychainStore: SyncCapableKeyStore {
                     try? delete(account, synchronizable: false)
                 }
             }
-            if !deviceLocalOnly {
+            if !deviceLocalOnly && !isDeviceLocal {
                 cache.set(fallback, for: account)
             }
             return fallback
@@ -171,18 +221,21 @@ public struct KeychainStore: SyncCapableKeyStore {
             cache.set(nil, for: account)
             return
         }
-        let targetSync = Self.isDeviceLocalAccount(account) ? false : syncEnabled()
+        let isDeviceLocal = Self.isDeviceLocalAccount(account, secret: key)
+        let targetSync = isDeviceLocal ? false : syncEnabled()
         try write(key, for: account, synchronizable: targetSync)
         // Remove any copy in the opposite scope so turning sync on/off leaves one source of truth.
         try? delete(account, synchronizable: !targetSync)
-        cache.set(key, for: account)
+        if !Self.bypassesReadCache(account) && !isDeviceLocal {
+            cache.set(key, for: account)
+        }
     }
 
     public func migrateKeys(accounts: [String], toSynchronizable synchronizable: Bool) {
         for account in Set(accounts) {
-            let targetSync = Self.isDeviceLocalAccount(account) ? false : synchronizable
-            let existing = read(account, synchronizable: !targetSync) ?? read(account, synchronizable: targetSync)
+            let existing = read(account, synchronizable: !synchronizable) ?? read(account, synchronizable: synchronizable)
             guard let existing, !existing.isEmpty else { continue }
+            let targetSync = Self.isDeviceLocalAccount(account, secret: existing) ? false : synchronizable
             if (try? write(existing, for: account, synchronizable: targetSync)) != nil {
                 try? delete(account, synchronizable: !targetSync)
             }

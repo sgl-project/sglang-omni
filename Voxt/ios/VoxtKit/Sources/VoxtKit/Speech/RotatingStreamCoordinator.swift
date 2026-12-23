@@ -157,6 +157,8 @@ public actor RotatingStreamCoordinator {
     public private(set) var rotationReasons: [StreamRotationReason] = []
     /// Latest live partial text observed on the active stream.
     public private(set) var currentLivePartial: String = ""
+    /// Last partial already scanned by `collapseLoops` so unchanged ticks skip O(N * maxUnit) scans.
+    private var lastLoopCheckedPartial: String = ""
 
     /// Number of stream rotations performed so far.
     public var rotationCount: Int {
@@ -247,7 +249,9 @@ public actor RotatingStreamCoordinator {
         drainPartialInbox()
 
         // 1. Repetition-loop guard (Mac internal/meeting/live.go).
-        if !currentLivePartial.isEmpty {
+        // Only run loop detection when `currentLivePartial` changed since the previous tick.
+        if !currentLivePartial.isEmpty && currentLivePartial != lastLoopCheckedPartial {
+            lastLoopCheckedPartial = currentLivePartial
             let collapsed = Self.collapseLoops(
                 currentLivePartial,
                 singleCharMinRepeats: config.singleCharLoopRepeats,
@@ -342,6 +346,7 @@ public actor RotatingStreamCoordinator {
         softRotateDue = false
         consecutiveSilence = .zero
         currentLivePartial = ""
+        lastLoopCheckedPartial = ""
         needsReopen = false
     }
 

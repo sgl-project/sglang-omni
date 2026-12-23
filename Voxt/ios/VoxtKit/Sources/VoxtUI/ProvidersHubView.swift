@@ -715,7 +715,8 @@ struct ProviderAccountDetailView: View {
     @State private var showManualPaste = false
     @State private var manualCallback = ""
     @State private var oauthBusy = false
-    @State private var showingAddAnother = false
+    @State private var addAnotherEntry: AIProviderEntry? = nil
+    @State private var isHydrating = true
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var testing = false
@@ -790,6 +791,7 @@ struct ProviderAccountDetailView: View {
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("provider.detail.region")
                     .onChange(of: selectedRegion) { _, next in
+                        guard !isHydrating else { return }
                         if let ep = AIProviderRegion.endpoints(for: resolvedProviderID, region: next) {
                             llmBaseURL = ep.llmBaseURL
                             if let speechEP = ep.speechEndpoint {
@@ -971,7 +973,7 @@ struct ProviderAccountDetailView: View {
                 Section {
                     if let entry {
                         Button {
-                            showingAddAnother = true
+                            addAnotherEntry = entry
                         } label: {
                             HStack(spacing: VoxtSpacing.sp2) {
                                 Image(systemName: "plus")
@@ -993,6 +995,7 @@ struct ProviderAccountDetailView: View {
         .inlineTitle()
         .hideTabBarOnPush()
         .onAppear {
+            isHydrating = true
             if let existing = existingAccount {
                 currentAccountID = existing.id
                 label = existing.label
@@ -1023,12 +1026,13 @@ struct ProviderAccountDetailView: View {
                     }
                 }
             }
-        }
-        .sheet(isPresented: $showingAddAnother) {
-            if let entry {
-                AddProviderAccountSheet(model: model, preselectedEntry: entry)
-                    .voxtThemed()
+            Task { @MainActor in
+                isHydrating = false
             }
+        }
+        .sheet(item: $addAnotherEntry) { entry in
+            AddProviderAccountSheet(model: model, preselectedEntry: entry)
+                .voxtThemed()
         }
         .confirmationDialog(L("Remove provider?"), isPresented: $confirmRemove, titleVisibility: .visible) {
             Button(L("Remove provider"), role: .destructive) {
@@ -1227,6 +1231,8 @@ struct AddProviderAccountSheet: View {
     @State private var apiKey = ""
     @State private var baseURL = ""
     @State private var speechEndpoint = ""
+    @State private var appID = ""
+    @State private var selectedRegion: AIProviderRegion = .defaultRegion()
     @State private var supportsLanguage = true
     @State private var supportsSpeech = false
     @State private var errorMessage: String?
@@ -1239,6 +1245,9 @@ struct AddProviderAccountSheet: View {
     private var isCustom: Bool { selectedProviderID == "custom" }
     private var isCodex: Bool { selectedProviderID == "codex" }
     private var isOpenRouter: Bool { selectedProviderID == "openrouter" }
+    private var supportsDualRegion: Bool {
+        !isCustom && AIProviderRegion.supportsDualRegion(providerID: selectedProviderID)
+    }
 
     private var selectedEntry: AIProviderEntry? {
         AIProviderCatalog.entry(id: selectedProviderID)
@@ -1274,6 +1283,17 @@ struct AddProviderAccountSheet: View {
                             .voxtText(.callout)
                             .foregroundStyle(theme.colors.textSecondary.color)
                     } else {
+                        if supportsDualRegion {
+                            Picker(L("Region"), selection: $selectedRegion) {
+                                Text(L("China Mainland")).tag(AIProviderRegion.china)
+                                Text(L("International")).tag(AIProviderRegion.international)
+                            }
+                            .pickerStyle(.segmented)
+                            .accessibilityIdentifier("provider.add.region")
+                            .onChange(of: selectedRegion) { _, next in
+                                applyRegionDefaults(providerID: selectedProviderID, region: next)
+                            }
+                        }
                         if isCustom || selectedEntry?.keyOptional == true {
                             TextField(L("Base URL, https://…/v1"), text: $baseURL)
                                 .noAutoCap()
@@ -1289,6 +1309,11 @@ struct AddProviderAccountSheet: View {
                                     .autocorrectionDisabled()
                                     .urlKeyboard()
                             }
+                        }
+                        if selectedEntry?.speechPresetID == "doubao" {
+                            TextField(L("App ID (optional)"), text: $appID)
+                                .noAutoCap()
+                                .autocorrectionDisabled()
                         }
                         if selectedEntry?.keyOptional != true {
                             if isOpenRouter {
@@ -1361,15 +1386,36 @@ struct AddProviderAccountSheet: View {
                 if let preselectedEntry {
                     selectedProviderID = preselectedEntry.id
                 }
+                if supportsDualRegion {
+                    selectedRegion = AIProviderRegion.defaultRegion()
+                    applyRegionDefaults(providerID: selectedProviderID, region: selectedRegion)
+                }
             }
+            .onChange(of: selectedProviderID) { _, next in
+                if AIProviderRegion.supportsDualRegion(providerID: next) {
+                    selectedRegion = AIProviderRegion.defaultRegion()
+                    applyRegionDefaults(providerID: next, region: selectedRegion)
+                } else {
+                    baseURL = ""
+                    speechEndpoint = ""
+                }
+            }
+        }
+    }
+
+    private func applyRegionDefaults(providerID: String, region: AIProviderRegion) {
+        if let ep = AIProviderRegion.endpoints(for: providerID, region: region) {
+            baseURL = ep.llmBaseURL
+            speechEndpoint = ep.speechEndpoint ?? ""
         }
     }
 
     private var canSubmit: Bool {
         if isCodex { return true }
         if isCustom {
-            return !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasURL = !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return hasURL && (supportsLanguage || supportsSpeech)
         }
         if selectedEntry?.keyOptional == true { return true }
         return !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1418,7 +1464,8 @@ struct AddProviderAccountSheet: View {
                 label: label,
                 apiKey: apiKey,
                 llmBaseURL: baseURL,
-                speechEndpoint: speechEndpoint
+                speechEndpoint: speechEndpoint,
+                appID: appID
             )
             if let err {
                 errorMessage = L("Couldn't save key (%d).", Int(err))

@@ -76,13 +76,18 @@ func Process(ctx context.Context, req ProcessRequest, client *http.Client) (Proc
 		return ProcessResult{}, fmt.Errorf("%w: %q", ErrTask, req.Task)
 	}
 	res.LatencyMillis = time.Since(start).Milliseconds()
+	var rk string
 	if rotated != nil {
-		res.RotatedKey = rotated()
+		rk = rotated()
+		res.RotatedKey = rk
 	}
-	if err != nil && isProviderSignedOut(err) {
-		return res, providerSignedOutError(err)
+	if err != nil {
+		if isProviderSignedOut(err) {
+			err = providerSignedOutError(err)
+		}
+		return res, attachRotatedKey(err, rk)
 	}
-	return res, err
+	return res, nil
 }
 
 // openLLMWithRotation is the client of p with retries, timeouts, and optional

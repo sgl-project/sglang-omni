@@ -7,6 +7,61 @@ import VoxtBridge
 import VoxtDesign
 import VoxtKit
 
+@MainActor
+private final class ScreenAwakeCoordinator {
+    private var sessionAwake = false
+    private var aneBusy = false
+
+    func setSessionAwake(_ awake: Bool) {
+        sessionAwake = awake
+        apply()
+    }
+
+    func setANEBusy(_ busy: Bool) {
+        aneBusy = busy
+        apply()
+    }
+
+    private func apply() {
+        #if os(iOS)
+        UIApplication.shared.isIdleTimerDisabled = sessionAwake || aneBusy
+        #endif
+    }
+}
+
+private final class CodexRotationBridge: @unchecked Sendable {
+    private let lock = NSLock()
+    private var activePreset: String = "codex"
+    private weak var modelRef: AppModel?
+
+    func bind(model: AppModel, preset: String) {
+        lock.withLock {
+            modelRef = model
+            activePreset = Self.resolvedCodexSlot(for: preset)
+        }
+    }
+
+    func setActivePreset(_ preset: String) {
+        lock.withLock {
+            activePreset = Self.resolvedCodexSlot(for: preset)
+        }
+    }
+
+    func persistRotatedKey(_ rotated: String, keys: KeyStore) {
+        let trimmed = rotated.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let (slot, model) = lock.withLock { (activePreset, modelRef) }
+        try? keys.setKey(trimmed, for: KeyAccount.languageModel(slot))
+        Task { @MainActor in
+            model?.persistRotatedLanguageModelKey(trimmed, preset: slot)
+        }
+    }
+
+    private static func resolvedCodexSlot(for preset: String) -> String {
+        SavedProviderProfile.canonicalPreset(for: preset) == "codex" ? preset : "codex"
+    }
+}
+
 /// The app's state the screens share: the settings (saved as they
 /// change), the services the settings offer, the history and the voice
 /// session.
@@ -68,6 +123,9 @@ public final class AppModel: ObservableObject {
             } else if !wasANE && isANE {
                 aneModelManager.prewarmIfCompiled()
             }
+            if settings.languageModel.preset != oldValue.languageModel.preset {
+                codexRotationBridge.setActivePreset(settings.languageModel.preset)
+            }
             if settings.speech != oldValue.speech
                 || settings.languageModel != oldValue.languageModel
                 || settings.general != oldValue.general
@@ -95,6 +153,7 @@ public final class AppModel: ObservableObject {
     var pendingCodexSession: CodexAuthStartResult?
     var pendingProviderAuthSession: ProviderAuthStartResult?
     var pendingMCPSessions: [String: MCPOAuthStartResult] = [:]
+    var mcpRefreshTasks: [String: Task<MCPOAuthTokenBundle?, Never>] = [:]
 
     /// Persistent device-local RFC 4122 host identifier sent as `ext_agent_host_id`
     /// in OpenAI's official Sign in with ChatGPT (OSS `dynamic_agent_client`) flow.
@@ -182,7 +241,15 @@ public final class AppModel: ObservableObject {
     @Published public var openConnectorsRequested = false
     @Published public var openSystemShortcutsRequested = false
     /// One-shot root tab switch request from skippable feature onboarding.
+    public enum HistoryDeepLinkTarget: Equatable, Hashable, Sendable {
+        case summary(UUID)
+        case recording(UUID)
+        case recordingFromSummary(entryID: UUID, summaryID: UUID)
+        case unsent(UUID)
+    }
+
     @Published public var requestedRootTab: Int? = nil
+    @Published public var pendingHistoryDeepLink: HistoryDeepLinkTarget? = nil
     /// Deferred foreground recording request scheduled after `AudioRecordingIntent`
     /// transitions to the foreground when Live Activities are unavailable.
     @Published public var pendingForegroundRecordFeature: Feature? = nil
@@ -243,6 +310,10 @@ public final class AppModel: ObservableObject {
     private var iCloudObserver: NSObjectProtocol?
     private var liveActivityCoordinator: VoxtLiveActivityCoordinator?
     private var liveActivityCancellables: Set<AnyCancellable> = []
+    private var didCleanupLiveActivityOrphans = false
+    private var backgroundANEUnloadTask: Task<Void, Never>?
+    private let screenAwakeCoordinator = ScreenAwakeCoordinator()
+    private let codexRotationBridge = CodexRotationBridge()
     private var isApplyingCloudUpdate = false
     private var deletedTermTombstones: [String: Date] = [:]
     private var deletedSnippetTombstones: [String: Date] = [:]
@@ -269,7 +340,16 @@ public final class AppModel: ObservableObject {
                 microphoneAllowed: @escaping @Sendable () async -> Bool) {
         self.aneModelManager = aneModelManager ?? Qwen3ASRANEModelManager()
         self.saveDelay = saveDelay
-        self.core = core
+        let rotationBridge = self.codexRotationBridge
+        var wiredCore = core
+        if var realCore = wiredCore as? VoxtCore, realCore.onRotatedCodexKey == nil {
+            let keyStore = keys
+            realCore.onRotatedCodexKey = { rotated in
+                rotationBridge.persistRotatedKey(rotated, keys: keyStore)
+            }
+            wiredCore = realCore
+        }
+        self.core = wiredCore
         self.keys = keys
         self.channel = channel
         self.cloudSync = cloudSync
@@ -343,8 +423,8 @@ public final class AppModel: ObservableObject {
         )
         featureOnboarding = FeatureOnboardingState.load(from: defaults)
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
-        var env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: historyStore,
-                                     speech: SessionEnvironment.speechEngine(core: core, scratch: scratch),
+        var env = SessionEnvironment(core: wiredCore, recorder: recorder, keys: keys, history: historyStore,
+                                     speech: SessionEnvironment.speechEngine(core: wiredCore, scratch: scratch),
                                      microphoneAllowed: microphoneAllowed)
         env.takes = takes
         env.archiveDeliveredAudio = true
@@ -353,29 +433,67 @@ public final class AppModel: ObservableObject {
         mainEnv.enableSpeakerDiarization = true
         mainEnv.captureProfile = .ambientMeeting
         mainEnv.useLongSessionSpeechOverride = true
-        #if os(iOS)
+        let awakeCoordinator = self.screenAwakeCoordinator
         mainEnv.setScreenAwake = { awake in
-            UIApplication.shared.isIdleTimerDisabled = awake
+            awakeCoordinator.setSessionAwake(awake)
         }
-        #endif
         session = VoiceSession(environment: mainEnv, feature: loaded.lastFeature, settings: { loaded })
         retrying = VoiceSession(environment: env, settings: { loaded })
         unsent = takes.takes()
         // The keyboard has a session of its own so its state is independent of the
         // Voice screen, while both share one MicRecorder (recording is exclusive).
         let keyboard = VoiceSession(environment: env, settings: { loaded })
+        let mainSession = session
         dictation = channel.map {
-            DictationHost(channel: $0, session: keyboard, microphone: recorder, microphoneAllowed: microphoneAllowed,
-                          describe: { $0.message })
+            DictationHost(
+                channel: $0,
+                session: keyboard,
+                microphone: recorder,
+                microphoneAllowed: microphoneAllowed,
+                describe: { $0.message },
+                isExternalRecordingActive: { [weak mainSession] in mainSession?.isBusy ?? false }
+            )
         }
         refreshHistoryState(resetPagination: true)
         session.settings = { [weak self] in self?.settings ?? loaded }
         keyboard.settings = session.settings
         retrying.settings = session.settings
         session.onHistoryChange = { [weak self] in self?.reloadHistory() }
+        session.onArtifactCreated = { [weak self] artifact in
+            Task { @MainActor [weak self] in
+                _ = await self?.autoSendArtifactToEnabledConnectors(artifact)
+            }
+        }
         keyboard.onHistoryChange = session.onHistoryChange
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
+        codexRotationBridge.bind(model: self, preset: loaded.languageModel.preset)
+        self.aneModelManager.$phase
+            .sink { [weak awakeCoordinator] phase in
+                let busy: Bool
+                switch phase {
+                case .downloading, .compiling:
+                    busy = true
+                default:
+                    busy = false
+                }
+                awakeCoordinator?.setANEBusy(busy)
+            }
+            .store(in: &liveActivityCancellables)
+        self.session.$state
+            .sink { [weak self] state in
+                guard let self else { return }
+                let recordingActive: Bool
+                switch state {
+                case .starting, .recording, .paused:
+                    recordingActive = true
+                default:
+                    recordingActive = false
+                }
+                self.dictation?.setMainAppRecording(recordingActive)
+                self.channel?.setMainAppRecording(recordingActive)
+            }
+            .store(in: &liveActivityCancellables)
         dictation?.onLearnedTerms = { [weak self] items in
             self?.ingestLearnedTerms(items)
         }
@@ -409,7 +527,6 @@ public final class AppModel: ObservableObject {
                 }
             }
         )
-        coordinator.cleanupOrphansOnLaunch()
         coordinator.bind(
             to: session,
             engineLabel: { [weak self] in self?.speechDisplayName ?? "" },
@@ -446,6 +563,7 @@ public final class AppModel: ObservableObject {
     }
 
     deinit {
+        backgroundANEUnloadTask?.cancel()
         if let iCloudObserver {
             NotificationCenter.default.removeObserver(iCloudObserver)
         }
@@ -483,15 +601,29 @@ public final class AppModel: ObservableObject {
 
     public func noteScenePhaseActive() {
         VoxtProcessLifecycle.shared.isBackground = false
+        backgroundANEUnloadTask?.cancel()
+        backgroundANEUnloadTask = nil
         VoxtCrashRecorder.shared.markActive()
         DiagnosticsLog.shared.record(.app, "app.foreground")
-        liveActivityCoordinator?.retryIfNeeded()
+        if !didCleanupLiveActivityOrphans && !session.isBusy {
+            didCleanupLiveActivityOrphans = true
+            liveActivityCoordinator?.cleanupOrphansOnLaunch()
+        }
+        _ = ensureLiveActivityStartedForActiveSession()
     }
 
     public func noteScenePhaseBackground() {
         VoxtProcessLifecycle.shared.isBackground = true
         VoxtCrashRecorder.shared.markCleanBackground()
         DiagnosticsLog.shared.record(.app, "app.background")
+        backgroundANEUnloadTask?.cancel()
+        if !session.isBusy {
+            backgroundANEUnloadTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(12))
+                guard !Task.isCancelled, let self, !self.session.isBusy else { return }
+                self.aneModelManager.unloadWeightsNow()
+            }
+        }
     }
 
     /// Synchronously starts or refreshes the Live Activity for the active session
@@ -569,7 +701,105 @@ public final class AppModel: ObservableObject {
     /// Activates the background session and remembers `keyboard.ready = true`
     /// so future launches keep the keyboard ready automatically. Only shows the
     /// ready banner when activation genuinely succeeded.
+    public static func historyDeepLink(for url: URL) -> HistoryDeepLinkTarget? {
+        guard url.scheme?.lowercased() == "voxt" else { return nil }
+        let host = (url.host ?? "").lowercased()
+        let rawID = url.pathComponents.first(where: { $0 != "/" && !$0.isEmpty }) ?? ""
+        guard let uuid = UUID(uuidString: rawID) else { return nil }
+        switch host {
+        case "summary":
+            return .summary(uuid)
+        case "recording":
+            return .recording(uuid)
+        default:
+            return nil
+        }
+    }
+
+    public func openSummary(id: UUID) {
+        showAppUpdateSheet = false
+        activeFeatureOnboarding = nil
+        cancelLibrary()
+        reloadHistory()
+        requestedRootTab = 1
+        if historyStore.artifact(id: id) != nil {
+            pendingHistoryDeepLink = .summary(id)
+        } else {
+            historyFeedbackNotice = HistoryFeedbackNotice(tone: .neutral, message: L("No matching history."))
+        }
+    }
+
+    public func openRecording(id: UUID) {
+        showAppUpdateSheet = false
+        activeFeatureOnboarding = nil
+        cancelLibrary()
+        reloadHistory()
+        requestedRootTab = 1
+        if historyStore.entry(id: id) != nil {
+            pendingHistoryDeepLink = .recording(id)
+        } else {
+            historyFeedbackNotice = HistoryFeedbackNotice(tone: .neutral, message: L("No matching history."))
+        }
+    }
+
+    @discardableResult
+    public func openSpotlightItem(identifier: String) -> Bool {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let uuid: UUID? = {
+            if let direct = UUID(uuidString: trimmed) { return direct }
+            let pattern = #"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"#
+            guard let range = trimmed.range(of: pattern, options: .regularExpression) else { return nil }
+            return UUID(uuidString: String(trimmed[range]))
+        }()
+        guard let uuid else { return false }
+        if historyStore.artifact(id: uuid) != nil {
+            openSummary(id: uuid)
+            return true
+        }
+        if historyStore.entry(id: uuid) != nil {
+            openRecording(id: uuid)
+            return true
+        }
+        return false
+    }
+
     public func handleExternalURL(_ url: URL) async {
+        if let target = Self.historyDeepLink(for: url) {
+            switch target {
+            case .summary(let id):
+                openSummary(id: id)
+            case .recording(let id), .recordingFromSummary(let id, _):
+                openRecording(id: id)
+            case .unsent(let id):
+                showAppUpdateSheet = false
+                activeFeatureOnboarding = nil
+                cancelLibrary()
+                reloadHistory()
+                requestedRootTab = 1
+                if unsent.contains(where: { $0.id == id }) {
+                    pendingHistoryDeepLink = .unsent(id)
+                } else {
+                    historyFeedbackNotice = HistoryFeedbackNotice(tone: .neutral, message: L("No matching history."))
+                }
+            }
+            return
+        }
+        if DictationChannel.isRecording(url) {
+            showAppUpdateSheet = false
+            activeFeatureOnboarding = nil
+            cancelLibrary()
+            activeRecordingFocusNonce &+= 1
+            requestedRootTab = 0
+            return
+        }
+        if DictationChannel.isHistory(url) {
+            showAppUpdateSheet = false
+            activeFeatureOnboarding = nil
+            reloadHistory()
+            requestedRootTab = 1
+            return
+        }
         if AppUpdateHintStore.isUpdate(url) {
             if availableAppUpdate != nil {
                 showAppUpdateSheet = true
@@ -579,8 +809,11 @@ public final class AppModel: ObservableObject {
             return
         }
         if DictationChannel.isKeyboardMicSettings(url) {
+            showAppUpdateSheet = false
+            activeFeatureOnboarding = nil
             openKeyboardSettingsRequested = true
             keyboardMicFocusNonce &+= 1
+            requestedRootTab = 2
             return
         }
         if DictationChannel.isStart(url) {
@@ -601,6 +834,10 @@ public final class AppModel: ObservableObject {
                 keyboardWakeError = dictation?.lastError
                     ?? L("Could not start the Voxt keyboard session. Check Microphone access in Settings.")
             }
+            return
+        }
+        if url.isFileURL {
+            openLibrary(url)
         }
     }
 
@@ -1958,7 +2195,7 @@ public final class AppModel: ObservableObject {
         try historyStore.saveArtifact(combined)
         markFeatureUsed(.multiRecordingSummaries)
         refreshSummaryState(resetPagination: false)
-        return combined
+        return await autoSendArtifactToEnabledConnectors(combined)
     }
 
     private func buildSummarySources(from entries: [HistoryEntry]) -> [MeetingSummarySource] {
@@ -2231,7 +2468,35 @@ public final class AppModel: ObservableObject {
         )
     }
 
+    /// Exports selected history entries off `@MainActor` so large WAV exports never stall UI responsiveness.
+    public func exportHistoryAsync(_ entries: [HistoryEntry], options: HistoryExportOptions) async throws -> HistoryExportBundle {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-exports", isDirectory: true)
+        let labels = HistoryExportLabels(
+            cleaned: L("Cleaned text"),
+            rawTranscript: L("Raw transcript"),
+            audio: L("Audio recordings")
+        )
+        let takesStore = takes
+        return try await Task.detached(priority: .userInitiated) {
+            Self.pruneOldExportsStatic(in: root)
+            return try HistoryExporter.export(
+                entries: entries,
+                options: options,
+                rootDirectory: root,
+                labels: labels,
+                audioURLFor: { entry in
+                    guard let audioID = entry.audioID else { return nil }
+                    return try? takesStore.exportWAV(audioID)
+                }
+            )
+        }.value
+    }
+
     private func pruneOldExports(in root: URL) {
+        Self.pruneOldExportsStatic(in: root)
+    }
+
+    private nonisolated static func pruneOldExportsStatic(in root: URL) {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey]) else {
             return
@@ -2377,7 +2642,10 @@ public final class AppModel: ObservableObject {
         }
 
         let snapshot = settings
-        let limit = max(1, min(maxConcurrency, total))
+        let usesLocalANE = snapshot.speech.engine == .localANE
+            || (snapshot.speech.engine == .onDevice && snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE)
+        let effectiveMaxConcurrency = min(maxConcurrency, usesLocalANE ? 1 : 2)
+        let limit = max(1, min(effectiveMaxConcurrency, total))
         var succeeded = 0
         var skipped = 0
         var failed = 0
@@ -2864,8 +3132,8 @@ public final class AppModel: ObservableObject {
     /// Drains any completed or interrupted in-keyboard dictations queued in the shared App Group into History,
     /// and promotes any orphaned `.recording` takes to `.interrupted` so locked-screen recordings are never hidden.
     public func ingestPendingKeyboardHistory(rescueInterrupted: Bool = false) {
-        let activeID = session.activeTakeID ?? dictation?.activeTakeID
-        takes.recoverStaleRecordings(excluding: activeID)
+        let activeIDs = Set([session.activeTakeID, dictation?.activeTakeID, retrying.activeTakeID].compactMap { $0 })
+        _ = takes.recoverStaleRecordings(excluding: activeIDs)
         let refreshedUnsent = takes.takes()
         if refreshedUnsent != unsent {
             unsent = refreshedUnsent

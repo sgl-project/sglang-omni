@@ -282,29 +282,42 @@ func (s *Session) Token(ctx context.Context, stale string) (Credential, error) {
 }
 
 func (s *Session) refresh(call *refreshCall, st stored, gen int) {
+	defer close(call.done)
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.mu.Lock()
+			if s.call == call {
+				s.call = nil
+			}
+			s.mu.Unlock()
+			call.err = &Error{Kind: KindNetwork, Err: fmt.Errorf("internal panic: %v", rec)}
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
 	defer cancel()
 	got, err := s.postRefreshFor(ctx, st)
 	signedOut := false
 
-	s.mu.Lock()
-	switch {
-	case s.gen != gen:
-		call.err = ErrSignedOut // signed out or in again meanwhile
-	case err != nil:
-		call.err = err
-		if errors.Is(err, ErrSignedOut) {
-			s.st, s.access, s.expires = stored{}, "", time.Time{}
-			signedOut = true
+	func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		switch {
+		case s.gen != gen:
+			call.err = ErrSignedOut // signed out or in again meanwhile
+		case err != nil:
+			call.err = err
+			if errors.Is(err, ErrSignedOut) {
+				s.st, s.access, s.expires = stored{}, "", time.Time{}
+				signedOut = true
+			}
+		default:
+			next := s.merge(st, got)
+			s.st, s.access, s.expires = next, got.Access, got.expires(s.cfg.Now())
+			call.cred = credentialFor(next, s.access)
+			call.err = s.save(next)
 		}
-	default:
-		next := s.merge(st, got)
-		s.st, s.access, s.expires = next, got.Access, got.expires(s.cfg.Now())
-		call.cred = credentialFor(next, s.access)
-		call.err = s.save(next)
-	}
-	s.call = nil
-	s.mu.Unlock()
+		s.call = nil
+	}()
 
 	if signedOut {
 		// Deleted so that the next use asks to sign in instead of trying
@@ -315,7 +328,6 @@ func (s *Session) refresh(call *refreshCall, st stored, gen int) {
 			s.cfg.SignedOut()
 		}
 	}
-	close(call.done)
 }
 
 // merge keeps what a token response left out.

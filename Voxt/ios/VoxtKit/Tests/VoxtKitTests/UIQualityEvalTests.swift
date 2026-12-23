@@ -224,11 +224,11 @@ import AppKit
         }
 
         let sameDur = HistoryPerformanceMetrics(totalMs: 16_300, asrMs: nil, llmMs: 16_300, speechEngine: "Apple Speech")
-        let pillZh = HistoryPerformanceFormatter.inlinePill(for: sameDur, chinese: true)
+        let pillZh = HistoryPerformanceFormatter.inlinePill(for: sameDur, totalPrefix: "总耗时")
         #expect(!pillZh.contains("·"), "inlinePill must not contain middle dot: \(pillZh)")
         #expect(!pillZh.contains("LLM 16.3s"), "inlinePill must omit redundant LLM duration identical to totalMs: \(pillZh)")
 
-        let pillEn = HistoryPerformanceFormatter.inlinePill(for: sameDur, chinese: false)
+        let pillEn = HistoryPerformanceFormatter.inlinePill(for: sameDur, totalPrefix: "Total")
         #expect(!pillEn.contains("·"), "inlinePill (en) must not contain middle dot: \(pillEn)")
         #expect(!pillEn.contains("LLM 16.3s"), "inlinePill (en) must omit redundant LLM duration identical to totalMs: \(pillEn)")
     }
@@ -476,9 +476,48 @@ import AppKit
         #expect(onboardingText.contains("L(\"Add to Shortcuts\")"))
     }
 
+    // MARK: - Behavioral: Shortcut template installer language & URL validation
+
+    @Test @MainActor func evalShortcutTemplateInstallerLanguageAndLinkValidation() {
+        #expect(
+            VoxtShortcutTemplateInstaller.resolvedPreferredLanguage(
+                uiLanguage: "",
+                preferredLanguages: ["zh-Hans-CN"]
+            ) == "zh-Hans"
+        )
+        #expect(
+            VoxtShortcutTemplateInstaller.resolvedPreferredLanguage(
+                uiLanguage: "",
+                preferredLanguages: ["zh-Hant-TW"]
+            ) == "zh-Hans"
+        )
+        #expect(
+            VoxtShortcutTemplateInstaller.resolvedPreferredLanguage(
+                uiLanguage: "",
+                preferredLanguages: ["en-US"]
+            ) == "en"
+        )
+        #expect(
+            VoxtShortcutTemplateInstaller.resolvedPreferredLanguage(
+                uiLanguage: "en",
+                preferredLanguages: ["zh-Hans-CN"]
+            ) == "en"
+        )
+        #expect(VoxtShortcutTemplateInstaller.parseValidICloudLink(from: "") == nil)
+        #expect(VoxtShortcutTemplateInstaller.parseValidICloudLink(from: "   ") == nil)
+        #expect(VoxtShortcutTemplateInstaller.parseValidICloudLink(from: "https://example.com/shortcuts/abc") == nil)
+        #expect(VoxtShortcutTemplateInstaller.parseValidICloudLink(from: "https://www.icloud.com/shortcuts/") == nil)
+        #expect(
+            VoxtShortcutTemplateInstaller.parseValidICloudLink(from: "https://www.icloud.com/shortcuts/abc123")?.absoluteString
+                == "https://www.icloud.com/shortcuts/abc123"
+        )
+    }
+
     // MARK: - Behavioral: AppModel background batch job state & typed notice
 
     @Test @MainActor func appModelBatchJobLifecycleAndTypedNotice() async {
+        let prev = UILanguage.current
+        defer { UILanguage.current = prev }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-eval-batch-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let suiteName = "voxt.eval.batch.\(UUID().uuidString)"

@@ -294,17 +294,24 @@ func providerAuthCancel(req ProviderAuthCancelRequest) {
 		codexAuthCancel(CodexAuthCancelRequest{SessionID: req.SessionID})
 		return
 	}
+	var toClose []*pendingProviderAuth
 	providerAuthMu.Lock()
-	defer providerAuthMu.Unlock()
 	if req.SessionID == "" {
 		for k, p := range pendingProviderAuths {
-			p.loopback.Close()
+			toClose = append(toClose, p)
 			delete(pendingProviderAuths, k)
 		}
-		return
-	}
-	if p := pendingProviderAuths[req.SessionID]; p != nil {
-		p.loopback.Close()
+	} else if p := pendingProviderAuths[req.SessionID]; p != nil {
+		toClose = append(toClose, p)
 		delete(pendingProviderAuths, req.SessionID)
+	}
+	providerAuthMu.Unlock()
+	for _, p := range toClose {
+		if p.loopback != nil {
+			p.loopback.Close()
+		}
+	}
+	if req.SessionID == "" {
+		codexAuthCancel(CodexAuthCancelRequest{})
 	}
 }

@@ -244,3 +244,28 @@ func BenchmarkGTCRNStepFrame(b *testing.B) {
 		eng.StepSpectrum(&inRe, &inIm, &outRe, &outIm)
 	}
 }
+
+func TestProcessFloat32NoPerHopAllocations(t *testing.T) {
+	eng, err := NewEngine()
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	// 10 hops = 2560 samples.
+	samples := make([]float32, 10*HopSize)
+	for i := range samples {
+		samples[i] = float32(0.1 * math.Sin(float64(i)*0.05))
+	}
+	// Prime once so priming isn't counted.
+	_ = eng.ProcessFloat32(samples[:HopSize])
+
+	allocs := testing.AllocsPerRun(5, func() {
+		out := eng.ProcessFloat32(samples)
+		if len(out) != len(samples) {
+			t.Fatalf("unexpected output len %d != %d", len(out), len(samples))
+		}
+	})
+	// Expect only the single pre-allocated output slice (1 alloc), not 1 + 10 per-hop allocs.
+	if allocs > 2 {
+		t.Fatalf("ProcessFloat32 made %.1f allocs for 10 hops, want <= 2 (no per-hop make)", allocs)
+	}
+}

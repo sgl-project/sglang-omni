@@ -70,8 +70,11 @@ struct VoxtLiveActivityWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    if isInterrupted {
-                        Text(isChineseLocale ? "通话打断已暂停，点击继续恢复" : "Paused by call, tap Resume")
+                    if isFinishing {
+                        finishingProgressBar(progress: context.state.progress, isDark: true)
+                            .padding(.horizontal, 4)
+                    } else if isInterrupted {
+                        Text(liveActivityLocalized("Paused by interruption, tap Resume"))
                             .font(.system(size: 12.5, weight: .regular))
                             .foregroundStyle(.white.opacity(0.75))
                             .lineLimit(1)
@@ -84,9 +87,6 @@ struct VoxtLiveActivityWidget: Widget {
                             .lineLimit(2)
                             .truncationMode(.head)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 4)
-                    } else if isFinishing {
-                        finishingProgressBar(progress: context.state.progress, isDark: true)
                             .padding(.horizontal, 4)
                     } else {
                         Text(ambientCaption(secondary: context.state.secondaryLine))
@@ -104,9 +104,7 @@ struct VoxtLiveActivityWidget: Widget {
                                 HStack(spacing: 5) {
                                     Image(systemName: isPaused ? "play.fill" : "pause.fill")
                                         .font(.system(size: 10, weight: .bold))
-                                    Text(isPaused
-                                         ? (isChineseLocale ? "继续" : "Resume")
-                                         : (isChineseLocale ? "暂停" : "Pause"))
+                                    Text(liveActivityLocalized(isPaused ? "Resume" : "Pause"))
                                         .font(.system(size: 13, weight: .semibold))
                                 }
                                 .foregroundStyle(isPaused ? .black : .white)
@@ -120,7 +118,7 @@ struct VoxtLiveActivityWidget: Widget {
                                 HStack(spacing: 5) {
                                     Image(systemName: "stop.fill")
                                         .font(.system(size: 10, weight: .bold))
-                                    Text(isChineseLocale ? "停止" : "Stop")
+                                    Text(liveActivityLocalized("Stop"))
                                         .font(.system(size: 13, weight: .semibold))
                                 }
                                 .foregroundStyle(isPaused ? .white : .black)
@@ -260,8 +258,10 @@ private struct VoxtLockScreenBanner: View {
                 }
             }
 
-            if isInterrupted {
-                Text(isChineseLocale ? "通话打断已暂停，点击继续恢复录音" : "Paused by call, tap Resume to continue")
+            if isFinishing {
+                finishingProgressBar(progress: state.progress, isDark: isDark)
+            } else if isInterrupted {
+                Text(liveActivityLocalized("Paused by interruption, tap Resume to continue"))
                     .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(fgSecondary)
                     .lineLimit(1)
@@ -271,10 +271,8 @@ private struct VoxtLockScreenBanner: View {
                     .foregroundStyle(fgPrimary.opacity(isLuminanceReduced ? 0.72 : 0.90))
                     .lineLimit(2)
                     .truncationMode(.head)
-            } else if isFinishing {
-                finishingProgressBar(progress: state.progress, isDark: isDark)
             } else {
-                Text(isChineseLocale ? "正在持续保存音频，停止后自动转录" : "Audio saved continuously, transcribes on stop")
+                Text(liveActivityLocalized("Audio saved continuously, transcribes on stop"))
                     .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(fgSecondary)
                     .lineLimit(1)
@@ -294,9 +292,7 @@ private struct VoxtLockScreenBanner: View {
 
                     if !isFinishing {
                         Button(intent: PauseResumeVoxtLiveActivityIntent()) {
-                            Text(isPaused
-                                 ? (isChineseLocale ? "继续" : "Resume")
-                                 : (isChineseLocale ? "暂停" : "Pause"))
+                            Text(liveActivityLocalized(isPaused ? "Resume" : "Pause"))
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(isPaused ? (isDark ? .black : .white) : fgPrimary)
                                 .padding(.horizontal, 12)
@@ -309,7 +305,7 @@ private struct VoxtLockScreenBanner: View {
                             HStack(spacing: 5) {
                                 Image(systemName: "stop.fill")
                                     .font(.system(size: 9.5, weight: .bold))
-                                Text(isChineseLocale ? "停止" : "Stop")
+                                Text(liveActivityLocalized("Stop"))
                                     .font(.system(size: 12.5, weight: .semibold))
                             }
                             .foregroundStyle(isPaused ? fgPrimary : (isDark ? .black : .white))
@@ -347,15 +343,22 @@ private func finishingProgressBar(progress: Double, isDark: Bool) -> some View {
     .frame(height: 3)
 }
 
-private var isChineseLocale: Bool {
-    Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+private func liveActivityLocalized(_ key: String) -> String {
+    let languageTag = DictationChannel.shared()?.language() ?? ""
+    return AppLocalization.string(key, in: .main, language: languageTag)
+}
+
+private func liveActivityLocalized(_ key: String, _ args: CVarArg...) -> String {
+    let languageTag = DictationChannel.shared()?.language() ?? ""
+    let template = AppLocalization.string(key, in: .main, language: languageTag)
+    return String(format: template, locale: AppLocalization.locale(for: languageTag), arguments: args)
 }
 
 private func ambientCaption(secondary: String) -> String {
-    if isChineseLocale {
-        return secondary.isEmpty ? "正在保存音频，停止后自动转录" : "\(secondary) 停止后自动转录"
+    if secondary.isEmpty {
+        return liveActivityLocalized("Saving audio, transcribes on stop")
     }
-    return secondary.isEmpty ? "Saving audio, transcribes on stop" : "\(secondary) — Transcribes on stop"
+    return liveActivityLocalized("%@ — Transcribes on stop", secondary)
 }
 
 private func expandedStatusLabel(state: KotoLiveState) -> String {
@@ -363,15 +366,15 @@ private func expandedStatusLabel(state: KotoLiveState) -> String {
         return transcribingLabel(stage: state.stage, progress: state.progress)
     }
     if state.state == "interrupted" {
-        return isChineseLocale ? "通话暂停" : "Interrupted"
+        return liveActivityLocalized("Interrupted")
     }
     if state.state == "paused" {
-        return isChineseLocale ? "已暂停" : "Paused"
+        return liveActivityLocalized("Paused")
     }
     if !state.secondaryLine.isEmpty {
         return state.secondaryLine
     }
-    return isChineseLocale ? "录音中" : "Recording"
+    return liveActivityLocalized("Recording")
 }
 
 private func lockTitle(state: KotoLiveState) -> String {
@@ -379,10 +382,10 @@ private func lockTitle(state: KotoLiveState) -> String {
         return "Voxt \(transcribingLabel(stage: state.stage, progress: state.progress))"
     }
     if state.state == "interrupted" {
-        return isChineseLocale ? "Voxt 通话打断" : "Voxt Interrupted"
+        return liveActivityLocalized("Voxt Interrupted")
     }
     if state.state == "paused" {
-        return isChineseLocale ? "Voxt 已暂停" : "Voxt Paused"
+        return liveActivityLocalized("Voxt Paused")
     }
     return "Voxt"
 }
@@ -392,9 +395,9 @@ private func footerStatusHint(state: KotoLiveState, isStreamingLive: Bool) -> St
         return transcribingLabel(stage: state.stage, progress: state.progress)
     }
     if isStreamingLive {
-        return isChineseLocale ? "实时转录" : "Live captions"
+        return liveActivityLocalized("Live captions")
     }
-    return isChineseLocale ? "音频已本地保护" : "Audio saved on device"
+    return liveActivityLocalized("Audio saved on device")
 }
 
 private func formattedElapsed(_ seconds: Int) -> String {
@@ -406,10 +409,10 @@ private func formattedElapsed(_ seconds: Int) -> String {
 
 private func transcribingLabel(stage: String, progress: Double) -> String {
     if progress >= 0.70 {
-        return isChineseLocale ? "正在整理…" : "Polishing…"
+        return liveActivityLocalized("Polishing…")
     }
     if stage == "translate" {
-        return isChineseLocale ? "正在翻译…" : "Translating…"
+        return liveActivityLocalized("Translating…")
     }
-    return isChineseLocale ? "正在转录…" : "Transcribing…"
+    return liveActivityLocalized("Transcribing…")
 }
