@@ -1,71 +1,413 @@
 <!doctype html>
 <html lang="zh">
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SGLive</title>
 <style>
-  body { margin: 0; font: 14px system-ui; background: #111; color: #eee; display: grid; grid-template-columns: 1fr 380px; height: 100vh; }
-  #main { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 8px; }
-  #stage { position: relative; align-self: center; width: min(100%, 1280px); aspect-ratio: 1280 / 800; }
+  :root { color-scheme: dark; font: 14px system-ui, sans-serif; background: #111418; color: #e8ebef; }
+  * { box-sizing: border-box; }
+  body { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 400px); height: 100vh; }
+  button, input { font: inherit; }
+  button { border: 1px solid #3b434e; background: #252c34; color: #edf0f5; border-radius: 8px; padding: 10px 13px; cursor: pointer; }
+  button:hover:not(:disabled) { background: #343e49; }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #83c1fa; outline-offset: 3px; }
+  button:disabled, input:disabled { opacity: .5; cursor: not-allowed; }
+  #main { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 20px; }
+  .preview-header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; color: #a4b2c4; font-size: 12px; }
+  #preview { flex-shrink: 0; padding: 5px 10px; }
+  #tabs { display: flex; gap: 6px; overflow: hidden; min-width: 0; }
+  body:has(#side[hidden]) { grid-template-columns: minmax(0, 1fr); }
+  #desktopSummary { margin-left: auto; color: #a4b2c4; overflow-wrap: anywhere; }
+  #desktopMicPrompt { flex-shrink: 0; padding: 6px 11px; white-space: nowrap; }
+  .tab { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 8px; border-radius: 5px; background: #20252d; color: #9ba9bb; }
+  .tab.active { color: #e8ebef; background: #343d48; }
+  #stage { position: relative; align-self: center; width: min(100%, 1280px); aspect-ratio: 1280 / 800; border-radius: 10px; overflow: hidden; background: #1b2027; border: 1px solid #353c47; }
   #screen, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
-  #side { padding: 12px; overflow: auto; border-left: 1px solid #333; display: flex; flex-direction: column; gap: 10px; }
-  #stop { background: #c62828; color: #fff; font-size: 22px; padding: 14px; border: 0; border-radius: 8px; cursor: pointer; }
-  button { font: inherit; padding: 8px 12px; }
-  input { font: inherit; padding: 8px; width: 100%; box-sizing: border-box; }
-  .box { background: #1c1c1c; border-radius: 6px; padding: 8px; }
-  #log { flex: 1; overflow: auto; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
-  #confirm { display: none; background: #5d4037; padding: 12px; border-radius: 8px; }
-  table { border-collapse: collapse; width: 100%; } td { padding: 2px 6px; border-bottom: 1px solid #333; }
-  .you { color: #81d4fa; } .front { color: #a5d6a7; } .err { color: #ef9a9a; }
-#tabs { display: flex; gap: 4px; margin-bottom: 4px; }
-.tab { padding: 3px 10px; border-radius: 6px 6px 0 0; background: #2a2a2a; color: #999; font-size: 12px; }
-.tab.active { background: #444; color: #fff; }
+  #overlay { pointer-events: none; }
+  #subtitle { position: absolute; top: 12px; left: 12px; width: min(360px, calc(100% - 24px)); max-height: 60%; overflow: auto; border: 0; border-radius: 14px; padding: 12px 16px; color: #fff; background: #111e; box-shadow: 0 6px 24px #0005; }
+  #subtitle:not([data-kind="question"]) #subtitleLabel { display: none; }
+  #subtitleLabel { display: block; margin-bottom: 5px; font-size: 12px; color: #aaa; }
+  #subtitleText { margin: 0; font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #screenPlaceholder { display: grid; place-items: center; height: 100%; color: #98a7b8; }
+  #side { padding: 20px; overflow: auto; border-left: 1px solid #2d353f; background: #171c22; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
+  .heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: 22px; letter-spacing: -.4px; font-weight: 670; }
+  h2, summary { font-size: 13px; font-weight: 650; color: #b7c3d0; }
+  .connection { font-size: 12px; color: #9ba9bb; }
+  .connection[data-state="online"] { color: #8cdec0; }
+  .connection[data-state="offline"] { color: #e8af8c; }
+  .card { background: #20262e; border: 1px solid #303a46; border-radius: 11px; padding: 14px; }
+  .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #mic { grid-column: 1 / -1; background: #84c3fc; color: #132334; border: 0; font-weight: 690; min-height: 44px; }
+  #mic:hover:not(:disabled) { background: #a5d4ff; }
+  #mic[data-listening="true"] { background: #253b37; color: #adf3d4; border: 1px solid #467967; }
+  #stop { color: #ffc2c2; background: #361e25; border-color: #75434b; }
+  #end { background: transparent; }
+  .hint { font-size: 12px; color: #a3b2c4; line-height: 1.5; }
+  .mic-info { min-height: 18px; margin: 8px 1px 0; }
+  #textform { display: flex; gap: 8px; }
+  #send { flex-shrink: 0; white-space: nowrap; min-width: 56px; }
+  input { border-radius: 8px; border: 1px solid #3b4450; padding: 10px 12px; width: 100%; min-width: 0; color: #f0f2f4; background: #11171d; }
+  #voiceState { color: #89c5ff; font-size: 12px; margin: 8px 0 5px; }
+  #heard { color: #ebf2fb; font-size: 15px; overflow-wrap: anywhere; min-height: 23px; }
+  #taskState { display: inline-block; color: #9bbfff; margin-top: 9px; min-height: 17px; font-size: 12px; }
+  #taskState[data-state="completed"] { color: #a7e7c5; }
+  #taskState[data-state="failed"], #taskState[data-state="stuck"] { color: #ffb5a7; }
+  #task { font-size: 15px; margin: 6px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
+  #taskResult { margin-top: 8px; color: #cedced; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+  #activity { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+  #activity > li { padding: 9px 0; border-bottom: 1px solid #37404b; display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 5px 8px; }
+  #activity > li:last-child { border-bottom: none; padding-bottom: 0; }
+  .action-text { font-size: 13px; line-height: 1.45; color: #edf1f6; overflow-wrap: anywhere; }
+  .action-status { font-size: 11px; color: #b5c5d4; white-space: nowrap; }
+  .action-status[data-status="pending"], .action-status[data-status="waiting"] { color: #a7cdff; }
+  .action-status[data-status="succeeded"] { color: #93debc; }
+  .action-status[data-status="failed"], .action-status[data-status="no_effect"], .action-status[data-status="skipped"] { color: #ffba93; }
+  .action-message { grid-column: 1 / -1; color: #b8becb; font-size: 12px; overflow-wrap: anywhere; }
+  #confirm { display: none; background: #352c20; border-color: #846539; }
+  #confirm h2 { color: #f2d29c; }
+  #confirmText { font-size: 13px; line-height: 1.55; margin: 8px 0; overflow-wrap: anywhere; }
+  #confirm button { margin-right: 6px; }
+  details { border-top: 1px solid #303943; padding-top: 12px; }
+  summary { cursor: pointer; padding: 3px 0; }
+  #metrics { border-collapse: collapse; font-size: 11px; width: 100%; margin-top: 8px; }
+  td { padding: 4px; border-bottom: 1px solid #303943; overflow-wrap: anywhere; }
+  #log { font: 11px/1.5 ui-monospace, monospace; max-height: 250px; overflow: auto; color: #b2bdcc; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
+  #captions { font-size: 12px; margin-top: 10px; line-height: 1.55; display: grid; gap: 8px; }
+  .you { color: #aad8ff; } .front { color: #b7e6c9; } .err { color: #ffb2ab; }
+  [hidden] { display: none !important; }
+  @media (max-width: 820px) { body { height: auto; min-height: 100vh; display: flex; flex-direction: column; } #main { padding: 12px; } #side { border-left: none; border-top: 1px solid #2d353f; padding: 14px; overflow: visible; } }
 </style>
-<div id="main"><div id="tabs"></div>
-<div id="stage"><img id="screen" alt=""><canvas id="overlay" width="1280" height="800"></canvas></div></div>
-<div id="side">
-  <button id="stop">■ 急停 STOP (Esc)</button>
-  <div><button id="mic">🎤 开始对话</button> <span id="status">未连接</span></div>
-  <form id="textform"><input id="text" placeholder="或者输入文字指令后回车"></form>
-  <div id="confirm"><div id="confirmText"></div><button id="yes">确认</button> <button id="no">取消</button></div>
-  <div class="box"><b>任务</b> <span id="task">—</span></div>
-  <div class="box"><b>字幕</b><div id="captions"></div></div>
-  <div class="box"><b>延迟</b><table id="metrics"></table></div>
-  <div id="log" class="box"></div>
-</div>
+<main id="main">
+  <div class="preview-header">
+    <button id="preview" type="button" disabled>暂停预览</button><div id="tabs"></div>
+    <span id="desktopSummary" role="status" hidden>桌面模式 · 已连接</span>
+    <button id="desktopMicPrompt" hidden>开启麦克风</button>
+  </div>
+  <div id="stage"><div id="screenPlaceholder">等待屏幕画面…</div><img id="screen" alt="实时屏幕画面" hidden><canvas id="overlay" width="1280" height="800"></canvas><section id="subtitle" role="status" aria-live="polite" aria-label="模型消息" hidden><span id="subtitleLabel"></span><p id="subtitleText"></p></section></div>
+</main>
+<aside id="side">
+  <header class="heading"><h1>SGLive</h1><span id="status" class="connection" data-state="offline" role="status">正在连接…</span></header>
+  <div>
+    <div class="controls">
+      <button id="mic" data-listening="false" disabled>🎤 开始对话</button>
+      <button id="stop" title="立即停止当前操作，保留会话" disabled>急停 · Esc</button>
+      <button id="end" disabled>结束会话</button>
+    </div>
+    <p id="micStatus" class="hint mic-info" role="status">麦克风已关闭</p>
+  </div>
+  <form id="textform"><input id="text" aria-label="文字指令" placeholder="输入文字指令" autocomplete="off" disabled><button id="send" type="submit" disabled>发送</button></form>
+  <section class="card" aria-label="语音识别">
+    <h2>听到的内容</h2><p id="voiceState" role="status">等待指令</p><p id="heard" aria-live="polite">—</p>
+  </section>
+  <section id="confirm" class="card" aria-live="polite"><h2>等待你的确认</h2><div id="confirmText"></div><button id="yes">确认执行</button><button id="no">取消</button></section>
+  <section class="card" aria-label="当前任务">
+    <h2>当前任务</h2><span id="taskState" data-state="idle" role="status">等待任务</span><p id="task">—</p><p id="taskResult" aria-live="polite" hidden></p>
+  </section>
+  <section class="card" aria-label="操作进度">
+    <h2>操作进度</h2><p id="activityEmpty" class="hint" style="margin-top: 8px">任务开始后，这里会依次显示每个操作。</p><ol id="activity" aria-live="polite"></ol>
+  </section>
+  <details><summary>对话记录</summary><div id="captions"></div></details>
+  <details><summary>开发调试 · 延迟与事件</summary><table id="metrics"></table><div id="log"></div></details>
+</aside>
 <script>
 const $ = (id) => document.getElementById(id);
-const ws = new WebSocket(`ws://${location.host}/ws`);
+const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
-let marks = [], playCtx = null, playAt = 0, confirmationId;
+let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
+let playCtx = null, playAt = 0, confirmationId;
+let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
+let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
+let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
+let draftQuestionId = null, draftBound = false;
+let nativeControls = false;
+const actionRows = new Map();
+const phaseLabels = { recognizing: "正在识别语音…", routing: "正在理解指令…", observing: "正在观察屏幕…", verifying: "正在检查结果…" };
+const statusLabels = { pending: "即将执行", waiting: "等待确认", succeeded: "已执行", failed: "失败", uncertain: "结果待确认", skipped: "已跳过", no_effect: "无明显变化", cancelled: "已取消" };
+const stopReasons = { button: "你点了急停", voice: "收到停止指令", key: "你按了急停键", "user input": "检测到你的操作", superseded: "收到新任务", disconnect: "会话已断开", shutdown: "服务已关闭" };
+
+let previewEnabled = true;
+$("preview").onclick = () => {
+  previewEnabled = !previewEnabled;
+  send({ type: "hello", frames: previewEnabled });
+  $("preview").textContent = previewEnabled ? "暂停预览" : "恢复预览";
+  $("tabs").textContent = "";
+  $("screen").hidden = true;
+  $("overlay").hidden = !previewEnabled;
+  $("screenPlaceholder").hidden = false;
+  $("screenPlaceholder").textContent = previewEnabled ? "等待屏幕画面…" : "预览已暂停，智能体仍可查看和操作屏幕";
+};
 $("screen").onload = () => {
+  if (!previewEnabled) return;
   const { naturalWidth: width, naturalHeight: height } = $("screen");
+  if (!width || !height) return;
+  $("screenPlaceholder").hidden = true;
+  $("screen").hidden = false;
+  if (screenSize && (screenSize[0] !== width || screenSize[1] !== height)) clearAgentPoint();
+  screenSize = [width, height];
   if (overlay.canvas.width !== width || overlay.canvas.height !== height) {
     overlay.canvas.width = width;
     overlay.canvas.height = height;
     $("stage").style.aspectRatio = width + " / " + height;
-    marks = [];
   }
 };
 
-function log(text, cls) { const d = document.createElement("div"); d.className = cls || ""; d.textContent = text; $("log").prepend(d); }
-function caption(text, cls) { const d = document.createElement("div"); d.className = cls; d.textContent = text; $("captions").prepend(d); while ($("captions").children.length > 12) $("captions").lastChild.remove(); }
-function stopAll() { ws.send(JSON.stringify({ type: "stop" })); if (playCtx) { playCtx.close(); playCtx = null; } playAt = 0; }
-
-function draw() {
-  overlay.clearRect(0, 0, overlay.canvas.width, overlay.canvas.height);
+function connected() { return ws.readyState === 1 && !ended; }
+function showDesktopMicState(e) {
+  $("desktopMicPrompt").hidden = !e.message || e.pending || e.active;
+  $("desktopSummary").textContent = e.message || (e.pending ? "正在切换麦克风…" : e.active ? "桌面模式 · 正在监听" : "桌面模式 · 麦克风已关闭");
+}
+$("desktopMicPrompt").onclick = () => setMicActive(true);
+function send(event) { if (connected()) ws.send(JSON.stringify(event)); }
+function log(text, cls) {
+  const line = document.createElement("div");
+  line.className = cls || "";
+  line.textContent = text;
+  $("log").prepend(line);
+  while ($("log").children.length > 150) $("log").lastChild.remove();
+}
+function caption(text, cls) {
+  const line = document.createElement("div");
+  line.className = cls;
+  line.textContent = text;
+  $("captions").appendChild(line);
+  while ($("captions").children.length > 40) $("captions").firstChild.remove();
+}
+function clearSubtitle() {
+  if (subtitleTimer !== null) clearTimeout(subtitleTimer);
+  subtitleTimer = null;
+  subtitleRevision++;
+  pendingQuestionId = null;
+  $("subtitle").hidden = true;
+  $("subtitleText").textContent = "";
+  $("text").placeholder = "输入文字指令";
+}
+function showSubtitle(text, kind, id = null) {
+  if (typeof text !== "string" || !text.trim() || ended) return;
+  if (kind !== "final" && (!taskActive || subtitlesBlocked || $("confirm").style.display === "block")) return;
+  if (pendingQuestionId !== null && kind !== "question") return;
+  if (kind === "question") {
+    if (!Number.isSafeInteger(id) || id < 1 || (id <= lastQuestionId && id !== pendingQuestionId)) return;
+    lastQuestionId = id;
+  }
+  if (subtitleTimer !== null) clearTimeout(subtitleTimer);
+  subtitleTimer = null;
+  const revision = ++subtitleRevision;
+  $("subtitle").hidden = false;
+  $("subtitle").dataset.kind = kind;
+  $("subtitleText").textContent = text;
+  $("subtitleLabel").textContent = kind === "question" ? "等待你的回答 · 可以说话或输入文字" : kind === "final" ? "任务结果" : "模型进展";
+  if (kind === "question") {
+    pendingQuestionId = id;
+    $("text").placeholder = "输入回答";
+    setTaskState("waiting", "等待你的回答");
+  } else {
+    subtitleTimer = setTimeout(() => { if (revision === subtitleRevision) clearSubtitle(); }, 8000);
+  }
+}
+function describe(action = {}) {
+  const name = action.target || action.element || action.name || "";
+  const text = value => `「${String(value || "").slice(0, 100)}」`;
+  const target = name ? text(name) : "目标位置";
+  switch (action.action) {
+    case "click": return `点击${target}`;
+    case "double_click": return `双击${target}`;
+    case "type":
+    case "type_text": return `输入 ${text(action.text)}`;
+    case "key":
+    case "press_key": return `按 ${action.key || "指定按键"}`;
+    case "hold": return `按住 ${action.key} ${action.ms} 毫秒`;
+    case "enter": return "按 Return 确认";
+    case "scroll": return `滚动屏幕${action.direction ? `（${action.direction}）` : ""}`;
+    case "drag": return `拖动${target}`;
+    case "open_app": return `打开 ${action.name || name || "应用"}`;
+    case "switch_tab": return `切换至第 ${action.index || "指定"} 个标签页`;
+    case "goto":
+    case "navigate": return `前往 ${action.url || "指定网页"}`;
+    case "select": return `选择 ${text(action.option || action.value || action.text || name)}`;
+    case "wait": return "等待页面响应";
+    default: return name ? `操作 ${text(name)}` : "执行屏幕操作";
+  }
+}
+function friendlyMessage(message) {
+  const value = String(message || "");
+  if (value === "The model wrote no command for this request.") return "模型没有给出有效的下一步操作，任务未完成。";
+  if (value.startsWith("Stuck:")) return "操作没有产生预期的变化，任务暂时无法继续。";
+  return value;
+}
+function setTaskState(state, label) {
+  $("taskState").textContent = label;
+  $("taskState").dataset.state = state;
+}
+function setResult(text) {
+  $("taskResult").hidden = !text;
+  $("taskResult").textContent = text || "";
+}
+function setActionStatus(row, status, message = "") {
+  row.status.textContent = statusLabels[status] || status;
+  row.status.dataset.status = status;
+  row.message.textContent = friendlyMessage(message);
+  row.message.hidden = !message;
+}
+function addAction(action, id) {
+  const item = document.createElement("li");
+  const description = document.createElement("span");
+  const status = document.createElement("span");
+  const message = document.createElement("div");
+  description.className = "action-text";
+  status.className = "action-status";
+  message.className = "action-message";
+  description.textContent = describe(action);
+  item.appendChild(description);
+  item.appendChild(status);
+  item.appendChild(message);
+  $("activityEmpty").hidden = true;
+  $("activity").appendChild(item);
+  const row = { description, status, message };
+  if (id !== undefined && id !== null) actionRows.set(id, row);
+  setActionStatus(row, "pending");
+  return row;
+}
+function finishPending(status, message) {
+  if (pendingAction) setActionStatus(pendingAction, status, message);
+  pendingAction = null;
+}
+function startTask(e) {
+  clearSubtitle();
+  subtitlesBlocked = false;
+  taskActive = true;
+  taskRoute = e.route || "look";
+  taskFrom = requestedAt;
+  pendingSpeech = false;
+  $("voiceState").textContent = "指令已接收";
+  if (e.text) $("heard").textContent = e.text;
+  $("task").textContent = e.text || "屏幕操作";
+  setResult("");
+  setTaskState("working", taskRoute === "look" ? "正在观察屏幕…" : "正在准备操作…");
+  $("activity").textContent = "";
+  $("activityEmpty").hidden = false;
+  actionRows.clear();
+  pendingAction = null;
+}
+function completedLabel() {
+  const parts = ["任务完成"];
+  if (actionRows.size) parts.push(`${actionRows.size} 步`);
+  // A page that connected in the middle of a task does not know when it was asked.
+  if (taskFrom) parts.push(`${((performance.now() - taskFrom) / 1000).toFixed(1)} 秒`);
+  return parts.join(" · ");
+}
+function finishTask(state, label, result = "") {
+  clearSubtitle();
+  subtitlesBlocked = true;
+  taskActive = false;
+  pendingSpeech = false;
+  finishPending("cancelled");
+  setTaskState(state, label);
+  setResult(result);
+}
+function clearAgentPoint() {
+  agentPoint = pointerMotion = clickFeedback = null;
+}
+function validPoint(point) {
+  return Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
+}
+function pointerPosition(now) {
+  if (!pointerMotion) return agentPoint;
+  const progress = Math.min(1, Math.max(0, (now - pointerMotion.start) / pointerMotion.duration));
+  if (progress === 1) {
+    pointerMotion = null;
+    return agentPoint;
+  }
+  const eased = progress * progress * (3 - 2 * progress);
+  return pointerMotion.from.map((value, index) => value + (agentPoint[index] - value) * eased);
+}
+function updateAgentPoint(point, animate = false) {
+  if (!validPoint(point)) return;
+  if (agentPoint && agentPoint.every((value, index) => value === point[index])) return;
   const now = performance.now();
-  marks = marks.filter((m) => now - m.t < 2500);
-  for (const m of marks) {
-    const age = (now - m.t) / 2500;
-    overlay.strokeStyle = `rgba(255,64,64,${1 - age})`; overlay.lineWidth = 4;
-    overlay.beginPath(); overlay.arc(m.x, m.y, 14 + age * 30, 0, 7); overlay.stroke();
-    overlay.fillStyle = `rgba(255,235,59,${1 - age})`; overlay.font = "16px system-ui"; overlay.fillText(m.label, m.x + 18, m.y - 14);
+  const from = pointerPosition(now);
+  pointerMotion = null;
+  clickFeedback = null;
+  if (animate && from) {
+    const scale = overlay.canvas.clientWidth ? overlay.canvas.clientWidth / overlay.canvas.width : 1;
+    const distance = Math.hypot(point[0] - from[0], point[1] - from[1]) * scale;
+    if (distance > 0) pointerMotion = { from, start: now, duration: Math.max(70, Math.min(220, distance * .35)), confirmed: false };
+  }
+  agentPoint = point;
+}
+function cancelPendingPointerMotion() {
+  if (pointerMotion && !pointerMotion.confirmed) {
+    agentPoint = pointerPosition(performance.now());
+    pointerMotion = null;
+  }
+}
+function showClick(action, point) {
+  if (!validPoint(point) || !["click", "double_click"].includes(action)) return;
+  const now = performance.now();
+  const arrival = pointerMotion ? pointerMotion.start + pointerMotion.duration : now;
+  clickFeedback = { start: Math.max(now, arrival), double: action === "double_click" };
+}
+function draw() {
+  const { width, height, clientWidth } = overlay.canvas;
+  overlay.clearRect(0, 0, width, height);
+  const now = performance.now();
+  const point = pointerPosition(now);
+  const subtitle = $("subtitle");
+  if (subtitle.hidden === false) {
+    const stage = $("stage");
+    const stageBounds = stage.getBoundingClientRect();
+    const canvasBounds = overlay.canvas.getBoundingClientRect();
+    const marginCssPixels = 12, gapCssPixels = 18;
+    const subtitleWidth = subtitle.offsetWidth, subtitleHeight = subtitle.offsetHeight;
+    let left = marginCssPixels, top = marginCssPixels;
+    if (point) {
+      const x = canvasBounds.left - stageBounds.left - stage.clientLeft + point[0] * canvasBounds.width / width;
+      const y = canvasBounds.top - stageBounds.top - stage.clientTop + point[1] * canvasBounds.height / height;
+      left = x + gapCssPixels;
+      top = y + gapCssPixels;
+      if (left + subtitleWidth > stage.clientWidth - marginCssPixels) left = x - gapCssPixels - subtitleWidth;
+      if (top + subtitleHeight > stage.clientHeight - marginCssPixels) top = y - gapCssPixels - subtitleHeight;
+    }
+    subtitle.style.left = Math.max(marginCssPixels, Math.min(left, stage.clientWidth - marginCssPixels - subtitleWidth)) + "px";
+    subtitle.style.top = Math.max(marginCssPixels, Math.min(top, stage.clientHeight - marginCssPixels - subtitleHeight)) + "px";
+  }
+  if (point) {
+    const scale = clientWidth ? width / clientWidth : 1;
+    const [x, y] = point;
+    const elapsed = clickFeedback ? now - clickFeedback.start : -1;
+    const pressed = clickFeedback && (elapsed >= 0 && elapsed < 110 || clickFeedback.double && elapsed >= 140 && elapsed < 250);
+    if (clickFeedback && elapsed >= (clickFeedback.double ? 250 : 110)) clickFeedback = null;
+    const arrowScale = pressed ? .76 * scale : scale;
+    overlay.beginPath();
+    overlay.moveTo(x, y);
+    for (const [px, py] of [[0, 16], [5, 11], [9, 19], [12, 17], [8, 10], [14, 10]]) {
+      overlay.lineTo(x + px * arrowScale, y + py * arrowScale);
+    }
+    overlay.closePath();
+    overlay.lineWidth = scale;
+    overlay.lineJoin = "round";
+    overlay.fillStyle = "#fff";
+    overlay.strokeStyle = "#171717";
+    overlay.fill();
+    overlay.stroke();
   }
   requestAnimationFrame(draw);
 }
 draw();
 
+function stopPlayback() {
+  if (playCtx) { playCtx.close(); playCtx = null; }
+  playAt = 0;
+}
+function stopAll() {
+  clearSubtitle();
+  subtitlesBlocked = true;
+  cancelPendingPointerMotion();
+  send({ type: "stop" });
+  stopPlayback();
+}
 function playPcm(b64) {
   playCtx = playCtx || new AudioContext({ sampleRate: 24000 });
   const raw = atob(b64);
@@ -78,61 +420,368 @@ function playPcm(b64) {
   const source = playCtx.createBufferSource(); source.buffer = buffer; source.connect(playCtx.destination);
   playAt = Math.max(playAt, playCtx.currentTime); source.start(playAt); playAt += buffer.duration;
 }
-
 function showMetrics(summary) {
-  $("metrics").innerHTML = Object.entries(summary).filter(([, v]) => v).map(([k, v]) => `<tr><td>${k}</td><td>n=${v.n}</td><td>p50 ${v.p50}</td><td>p90 ${v.p90}</td></tr>`).join("");
+  if (!summary) return;
+  $("metrics").textContent = "";
+  for (const [name, values] of Object.entries(summary)) {
+    if (!values) continue;
+    const row = document.createElement("tr");
+    for (const value of [name, `n=${values.n}`, `p50 ${values.p50}`, `p90 ${values.p90}`]) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.appendChild(cell);
+    }
+    $("metrics").appendChild(row);
+  }
 }
-
-ws.onclose = () => { $("status").textContent = "连接已关闭"; };
-ws.onopen = () => { $("status").textContent = "已连接"; };
+function refreshControls() {
+  const online = connected();
+  $("mic").disabled = !online || micOpening;
+  $("mic").textContent = micOpening ? "正在打开麦克风…" : mic ? "🎤 暂停监听" : "🎤 开始对话";
+  $("mic").dataset.listening = mic && !micOpening ? "true" : "false";
+  for (const id of ["stop", "end", "text", "send", "preview"]) $(id).disabled = !online;
+}
+function reportMicState(message = "") {
+  if (!connected()) return;
+  const event = { type: "mic_state", active: Boolean(mic && !micOpening), pending: micOpening };
+  if (message) event.message = message;
+  if (nativeControls) showDesktopMicState(event);
+  send(event);
+}
+function releaseMic(message = "") {
+  micRequest++;
+  micOpening = false;
+  const active = mic;
+  mic = null;
+  if (active) {
+    if (active.node) active.node.port.onmessage = null;
+    active.stream.getTracks().forEach(track => track.stop());
+    if (active.source) active.source.disconnect();
+    if (active.node) active.node.disconnect();
+    if (active.context && active.context.state !== "closed") active.context.close();
+  }
+  $("micStatus").textContent = message || "麦克风已关闭 · 可以继续输入文字";
+  refreshControls();
+  reportMicState(message);
+}
+function disconnect() {
+  clearSubtitle();
+  subtitlesBlocked = true;
+  clearAgentPoint();
+  releaseMic();
+  ended = true;
+  stopPlayback();
+  finishPending("cancelled", "会话已断开");
+  if (taskActive) finishTask("stopped", "会话已结束", "未完成的操作已经停止。");
+  $("confirm").style.display = "none";
+  $("status").textContent = "连接已关闭";
+  $("status").dataset.state = "offline";
+  $("voiceState").textContent = "会话已结束 · 刷新页面可重新连接";
+  if (nativeControls) {
+    $("desktopSummary").textContent = "会话已结束 · 刷新页面重新连接";
+    $("desktopMicPrompt").hidden = true;
+  }
+  refreshControls();
+}
+ws.onclose = (event) => {
+  disconnect();
+  if (event.code === 4001) $("status").textContent = "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉";
+};
+ws.onerror = () => {
+  $("status").textContent = "连接出错";
+  $("status").dataset.state = "offline";
+  if (!connected()) disconnect();
+};
+ws.onopen = () => {
+  $("status").textContent = "已连接";
+  $("status").dataset.state = "online";
+  refreshControls();
+};
 ws.onmessage = (message) => {
+  if (ended) return;
   const e = JSON.parse(message.data);
+  if (e.type === "session_state") {
+    if (e.connected) updateAgentPoint(e.px);
+    else clearAgentPoint();
+  }
+  if (e.type === "session_state" && e.connected && typeof e.native_controls === "boolean" && e.native_controls !== nativeControls) {
+    nativeControls = e.native_controls;
+    $("side").hidden = nativeControls;
+    $("desktopSummary").hidden = !nativeControls;
+    $("desktopMicPrompt").hidden = true;
+    refreshControls();
+    reportMicState();
+  }
+  if (e.type === "mic_state") {
+    if (nativeControls) showDesktopMicState(e);
+    if (!e.active && !e.pending && pendingSpeech) {
+      pendingSpeech = false;
+      $("voiceState").textContent = "已暂停监听";
+      if ($("heard").textContent === "…") $("heard").textContent = "—";
+    }
+  }
+  if (e.type === "mic_control" && nativeControls) return setMicActive(e.active === true);
+  if (e.type === "session_end") { disconnect(); ws.close(); return; }
   if (e.type === "frame") {
+    if (!previewEnabled) return;
     $("screen").src = "data:image/jpeg;base64," + e.jpeg;
-    $("tabs").innerHTML = "";
-    (e.tabs || []).forEach((title, i) => { const t = document.createElement("span"); t.className = "tab" + (i === e.active ? " active" : ""); t.textContent = title; $("tabs").appendChild(t); });
+    $("tabs").textContent = "";
+    (e.tabs || []).forEach((title, i) => { const tab = document.createElement("span"); tab.className = "tab" + (i === e.active ? " active" : ""); tab.textContent = title; $("tabs").appendChild(tab); });
     return;
   }
   if (e.type === "front_audio") { playPcm(e.pcm); return; }
+  log(JSON.stringify(e));
   if (e.type === "front_text") { caption(e.text, "front"); return; }
-  if (e.type === "user_text" && !e.partial) caption("你: " + e.text, "you");
-  if (e.type === "task") $("task").textContent = e.text;
-  if (e.type === "dictation") $("task").textContent = e.on ? "听写模式：每句话直接打出（说“结束听写”退出）" : "—";
+  if (e.type === "assistant_message") {
+    if (e.kind === "progress" || e.kind === "question") {
+      showSubtitle(e.text, e.kind, e.id);
+      if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption("模型：" + e.text, "front");
+    }
+    return;
+  }
+  if (e.type === "question_answered") {
+    if (e.id === pendingQuestionId) {
+      clearSubtitle();
+      pendingSpeech = false;
+      $("voiceState").textContent = "回答已收到";
+      if (taskActive) setTaskState("working", "继续执行…");
+    }
+    return;
+  }
+  if (e.type === "speech_started") {
+    pendingSpeech = true;
+    $("heard").textContent = "…";
+    $("voiceState").textContent = taskActive ? "正在听你说话 · 操作暂缓" : "正在听你说话…";
+  }
+  if (e.type === "speech_stopped" && pendingSpeech) $("voiceState").textContent = "正在识别语音…";
+  if (e.type === "user_text") {
+    $("heard").textContent = e.text || "—";
+    $("voiceState").textContent = e.partial ? "正在识别语音…" : "正在理解指令…";
+    if (!e.partial) {
+      requestedAt = performance.now();
+      caption("你：" + e.text, "you");
+    }
+  }
+  if (e.type === "phase" && phaseLabels[e.phase]) {
+    if (e.phase === "recognizing" || e.phase === "routing") $("voiceState").textContent = phaseLabels[e.phase];
+    else if (taskActive && pendingQuestionId === null) setTaskState("working", phaseLabels[e.phase]);
+  }
+  if (e.type === "task") startTask(e);
+  if (e.type === "dictation") {
+    dictating = Boolean(e.on);
+    pendingSpeech = false;
+    $("voiceState").textContent = e.on ? "听写中 · 说「结束听写」退出" : "听写已结束";
+    if (e.on) {
+      if (!taskActive) startTask({ text: "语音听写", route: "dictation" });
+      taskRoute = "dictation";
+      setTaskState("working", "听写中");
+    } else if (taskRoute === "dictation" && taskActive) finishTask("completed", "听写已结束");
+  }
+  if (e.type === "action_started") {
+    updateAgentPoint(e.px, true);
+    finishPending("cancelled");
+    pendingAction = addAction(e.action, e.action_id);
+    setTaskState("working", describe(e.action));
+  }
   if (e.type === "action") {
-    if (e.px) marks.push({ x: e.px[0], y: e.px[1], t: performance.now(), label: e.action.target || e.action.action });
-    log(`#${e.step} ${JSON.stringify(e.action)}  model ${e.model_ms.toFixed(0)}ms exec ${e.exec_ms.toFixed(0)}ms tokens ${e.prompt_tokens}`);
+    const row = actionRows.get(e.action_id) || pendingAction || addAction(e.action, e.action_id);
+    row.description.textContent = describe(e.action);
+    const status = e.status || (e.failed ? "failed" : "succeeded");
+    setActionStatus(row, status, e.message);
+    if (row === pendingAction) pendingAction = null;
+    if (e.status === "succeeded" && validPoint(e.px_end)) updateAgentPoint(e.px_end);
+    else updateAgentPoint(e.px);
+    if (validPoint(e.px) && pointerMotion) pointerMotion.confirmed = true;
+    if (e.status === "succeeded") showClick(e.action.action, e.px);
     showMetrics(e.summary);
+    if (taskRoute !== "look" && taskRoute !== "dictation" && taskActive) finishTask(status === "failed" ? "failed" : "completed", status === "failed" ? "操作失败" : "已执行", e.message || describe(e.action));
+    else if (taskActive && taskRoute === "look") setTaskState("working", status === "failed" ? "操作失败，正在重新评估…" : "正在检查结果…");
+  }
+  if (e.type === "action_feedback") {
+    if (e.status === "skipped") $("confirm").style.display = "none";
+    const row = actionRows.get(e.action_id) || pendingAction || addAction(e.action, e.action_id);
+    setActionStatus(row, e.status || "skipped", e.message);
+    if (row === pendingAction) pendingAction = null;
+    if (taskActive) setTaskState("working", "正在重新观察屏幕…");
   }
   if (e.type === "confirm_request") {
+    clearSubtitle();
     confirmationId = e.id;
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
-    $("confirmText").textContent = (e.action.again ? "这一步已经做过一次，" : "") + (e.desktop ? "保持目标窗口在前台，说「确认」或「取消」 " : "需要确认 ") + JSON.stringify(e.action);
+    $("confirmText").textContent = `${e.action.again ? "这一步之前已经执行过。再次执行可能造成重复操作。" : ""}确认${describe(e.action)}？${e.desktop ? " 保持目标窗口在前台，说「确认」或「取消」。" : ""}`;
+    if (pendingAction) setActionStatus(pendingAction, "waiting");
+    setTaskState("working", "等待你的确认");
   }
-  if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
-  if (e.type === "stopped") { $("task").textContent = "— (已停止: " + e.reason + ")"; showMetrics(e.summary); log(`stopped (${e.reason}) gateway ${e.gateway_ms}ms`); }
-  if (e.type === "done") { $("task").textContent = "— (完成)"; log("done: " + e.answer); if (e.answer) caption(e.answer, "front"); }
-  if (e.type === "error") log(e.message, "err");
-  if (e.type === "front_ready") $("status").textContent = "前台模型就绪";
+  if (["declined", "stopped", "done", "action"].includes(e.type)) $("confirm").style.display = "none";
+  if (e.type === "declined" || e.type === "stopped" || (e.type === "action_feedback" && e.status === "skipped")) cancelPendingPointerMotion();
+  if (e.type === "declined") {
+    finishPending("cancelled", "你取消了确认。");
+    finishTask("cancelled", "已取消", "需要确认的操作没有执行。");
+  }
+  if (e.type === "ignored") {
+    pendingSpeech = false;
+    if (e.reason === "interrupted_by_speech") {
+      caption("麦克风输入打断了文字指令：" + e.text, "err");
+      return;
+    }
+    $("voiceState").textContent = "未识别为操作指令";
+    if (e.terminal || (!taskActive && !taskRoute)) finishTask("idle", "未执行操作", "没有识别到需要执行的任务。");
+  }
+  if (e.type === "stopped") {
+    clearSubtitle();
+    subtitlesBlocked = true;
+    stopPlayback();
+    if (taskActive || pendingSpeech) finishTask("stopped", "已停止", stopReasons[e.reason] || "当前操作已停止");
+    $("voiceState").textContent = "等待指令";
+    showMetrics(e.summary);
+  }
+  if (e.type === "done") {
+    const answer = friendlyMessage(e.answer);
+    const inferredStatus = String(e.answer || "").startsWith("Stuck:") ? "stuck" : e.answer === "The model wrote no command for this request." ? "failed" : "completed";
+    const status = e.status || inferredStatus;
+    if (taskRoute !== "dictation") {
+      const previousResult = $("taskResult").textContent;
+      finishTask(status, status === "completed" ? completedLabel() : status === "stuck" ? "遇到阻碍" : "任务未完成", answer || previousResult);
+    }
+    if (answer) caption(answer, status === "completed" ? "front" : "err");
+    const failureAnswer = String(e.answer || "").startsWith("Stuck:") || ["The model wrote no command for this request.", "The action limit was reached before the task was completed.", "The model stopped without completing the task."].includes(e.answer);
+    if (status === "completed" && answer && !failureAnswer) showSubtitle(answer, "final");
+    else clearSubtitle();
+  }
+  if (e.type === "error") {
+    const terminal = e.terminal === true;
+    const hasLiveWork = taskActive || pendingAction !== null || $("confirm").style.display === "block";
+    if (terminal) {
+      $("confirm").style.display = "none";
+      finishPending("failed", e.message);
+    }
+    if (terminal || pendingQuestionId === null) clearSubtitle();
+    // A transcription error can occur while another task is still running.
+    if (terminal || !hasLiveWork) finishTask("failed", "发生错误", friendlyMessage(e.message) || "请重试。");
+    else setResult("发生错误：" + friendlyMessage(e.message));
+    $("voiceState").textContent = "出现错误";
+    pendingSpeech = false;
+  }
+  if (e.type === "front_ready") $("status").textContent = "已连接 · 语音模型就绪";
 };
 
 $("stop").onclick = stopAll;
 addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
-$("yes").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirmationId, ok: true })); $("confirm").style.display = "none"; };
-$("no").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirmationId, ok: false })); $("confirm").style.display = "none"; };
-$("textform").onsubmit = (e) => { e.preventDefault(); ws.send(JSON.stringify({ type: "text", text: $("text").value })); $("text").value = ""; };
-
-$("mic").onclick = async () => {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-  const ctx = new AudioContext({ sampleRate: 16000 });
-  const node = ctx.createScriptProcessor(2048, 1, 1);
-  node.onaudioprocess = (e) => {
-    const f = e.inputBuffer.getChannelData(0), pcm = new Int16Array(f.length);
-    for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
-    if (ws.readyState === 1) ws.send(pcm.buffer);
-  };
-  ctx.createMediaStreamSource(stream).connect(node); node.connect(ctx.destination);
-  $("mic").disabled = true; $("mic").textContent = "🎤 正在听";
+$("yes").onclick = () => { send({ type: "confirm", id: confirmationId, ok: true }); $("confirm").style.display = "none"; };
+$("no").onclick = () => { send({ type: "confirm", id: confirmationId, ok: false }); $("confirm").style.display = "none"; };
+$("text").oninput = () => {
+  if (!$("text").value.trim()) { draftBound = false; draftQuestionId = null; }
+  else if (!draftBound || draftQuestionId !== pendingQuestionId) { draftBound = true; draftQuestionId = pendingQuestionId; }
 };
+$("textform").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text || !connected()) return;
+  const replyId = draftBound ? draftQuestionId : pendingQuestionId;
+  if (draftBound && replyId !== pendingQuestionId) {
+    $("voiceState").textContent = pendingQuestionId === null ? "问题已结束，输入已保留，请编辑后重新发送" : "问题已更新，输入已保留，请检查问题并编辑后发送";
+    return;
+  } else {
+    send(replyId === null ? { type: "text", text } : { type: "question_response", id: replyId, text });
+  }
+  $("text").value = "";
+  draftBound = false;
+  draftQuestionId = null;
+};
+$("end").onclick = () => {
+  stopAll();
+  disconnect();
+  ws.close();
+};
+addEventListener("pagehide", () => {
+  releaseMic();
+  ended = true;
+  stopPlayback();
+  ws.close();
+});
+
+async function setMicActive(active) {
+  if (!connected()) return;
+  if (!active) {
+    releaseMic();
+    return;
+  }
+  if (mic || micOpening) {
+    reportMicState();
+    return;
+  }
+  const request = ++micRequest;
+  micOpening = true;
+  $("micStatus").textContent = "正在打开麦克风 · 如有提示，请允许浏览器访问麦克风";
+  refreshControls();
+  reportMicState();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+    if (!connected() || request !== micRequest) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    mic = { stream, context: null, source: null, node: null };
+    const context = new AudioContext({ sampleRate: 16000 });
+    mic.context = context;
+    // A native click can request capture, but Web Audio may still require a click in the browser.
+    if (context.state === "suspended") {
+      let timeout;
+      try {
+        await Promise.race([context.resume(), new Promise(resolve => { timeout = setTimeout(resolve, 800); })]);
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!connected() || request !== micRequest) return;
+      if (context.state !== "running") throw new Error("activation-required");
+    }
+    // Collect fixed PCM frames on the audio thread so a busy page cannot drop spoken words.
+    const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
+      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; }
+      process(inputs) {
+        const f = inputs[0][0];
+        if (f) for (let i = 0; i < f.length; i++) {
+          this.buffer[this.filled++] = Math.max(-1, Math.min(1, f[i])) * 32767;
+          if (this.filled === this.buffer.length) { this.port.postMessage(this.buffer.buffer, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
+        }
+        return true;
+      }
+    });`;
+    const workletUrl = URL.createObjectURL(new Blob([worklet], { type: "text/javascript" }));
+    try {
+      await context.audioWorklet.addModule(workletUrl);
+    } finally {
+      URL.revokeObjectURL(workletUrl);
+    }
+    if (!connected() || request !== micRequest) return;
+    const node = new AudioWorkletNode(context, "mic");
+    mic.node = node;
+    const source = context.createMediaStreamSource(stream);
+    mic.source = source;
+    node.port.onmessage = (e) => {
+      if (connected() && mic && mic.node === node && !micOpening) ws.send(e.data);
+    };
+    source.connect(node); node.connect(context.destination);
+    for (const track of stream.getTracks()) {
+      track.addEventListener("ended", () => {
+        if (request === micRequest) {
+          releaseMic("麦克风已断开，请检查输入设备后重试。");
+        }
+      });
+    }
+    micOpening = false;
+    $("micStatus").textContent = "麦克风已开启 · 可以随时暂停监听";
+    refreshControls();
+    reportMicState();
+  } catch (error) {
+    if (request !== micRequest) return;
+    const message = error.name === "NotAllowedError" || error.message === "activation-required" ? "请在 SGLive 网页点击麦克风按钮，允许浏览器访问麦克风。" : error.name === "NotFoundError" ? "未找到麦克风，请检查输入设备。" : "无法打开麦克风，请检查设备和浏览器权限。";
+    releaseMic(message);
+    log(String(error.message || error), "err");
+  }
+}
+$("mic").onclick = () => setMicActive(!mic && !micOpening);
+
 </script>
 </html>

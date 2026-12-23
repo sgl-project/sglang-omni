@@ -131,8 +131,14 @@ func TestTasksFirstRun(t *testing.T) {
 	if a.tasksUI.draft != "How much free disk space does this Mac have?" || !a.tasksUI.focusDraft || r.run != nil || *a.tasksUI.draftSel != [2]int{44, 44} {
 		t.Errorf("example: draft %q, sent %v, selection %v", a.tasksUI.draft, r.run, a.tasksUI.draftSel)
 	}
-	if start, end := taskExampleSelection(i18n.CurrentTranslator(), view.Examples[0]); view.Examples[0][start:end] != "Tokyo" {
+	if start, end := taskExampleSelection(i18n.CurrentTranslator(), view.Examples[0]); string([]rune(view.Examples[0])[start:end]) != "Beijing" {
 		t.Errorf("the words to change: %d–%d", start, end)
+	}
+	zh := i18n.NewTranslator("zh-Hans")
+	weather := taskExampleList(zh)[0].Text
+	start, end := taskExampleSelection(zh, weather)
+	if weather != "查一下北京这周的天气" || string([]rune(weather)[start:end]) != "北京" {
+		t.Errorf("weather example %q selected %d–%d", weather, start, end)
 	}
 	if a.tasksPageModel(time.Now()).Ready {
 		t.Error("ready before Got it")
@@ -372,13 +378,29 @@ func TestTasksExperimentalSwitch(t *testing.T) {
 	}
 	toggle()
 	check(true)
+	tt.SetSize(windowWidth, 2400)
+	a.navigate("/settings/general")
+	frames(tt)
+	for _, on := range []bool{false, true} {
+		if r, ok := tt.Find("Shown features"); ok {
+			tt.Scroll(windowWidth/2, 1200, 0, r.Y-600)
+			frames(tt)
+		}
+		if err := tt.ClickControl("Show Tasks"); err != nil {
+			t.Fatal(err)
+		}
+		check(on)
+		if a.experimentalSettingsModel().TasksOn != on || slices.Contains(a.prefs.Features.Hidden, "tasks") {
+			t.Fatal("General and Experimental must use the same Tasks preference")
+		}
+	}
 }
 
 func TestTasksCannotHidePendingWork(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	item := send(t, a, tt, "check the report")
-	a.setTasksOn(false)
-	if !a.prefs.Features.TasksOn || !a.experimentalSettingsModel().TasksBusy {
+	a.setFeatureShown("tasks", false)
+	if !a.prefs.Features.TasksOn || !a.experimentalSettingsModel().TasksBusy || !a.generalSettingsModel().TasksBusy {
 		t.Fatal("hid a running task")
 	}
 	run := item.run.(*fakeTask)
@@ -422,7 +444,7 @@ func TestTaskKeyReturnsToDraft(t *testing.T) {
 		t.Error("the floating panel did not bring the key dialog forward")
 	}
 	frames(tt)
-	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "Tasks · "+harness.TaskModel) ||
+	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "Tasks · deepseek-flash") ||
 		slices.Contains(tt.Texts(), "Address") || slices.Contains(tt.Texts(), "Model") || slices.Contains(tt.Texts(), "Test connection") {
 		t.Error("Tasks should offer just the key, without the language model editor")
 	}

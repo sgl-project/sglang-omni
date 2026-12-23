@@ -38,6 +38,12 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	if err != nil {
 		return err
 	}
+	if global := cfg.ASR; global != nil { // every track's request below carries the meeting's context
+		cfg.ASR = func(ctx context.Context, src Source) (TrackASR, error) {
+			ta, err := global(ctx, src)
+			return ta.withContext(current.Context), err
+		}
+	}
 	if cfg.keepLive { // the live transcript is the final one: the meeting is only filed
 		if err := (voicePass{}).save(ctx, cfg, current, previous, nil); err != nil {
 			return errors.Join(err, cfg.Store.InterruptMatching(ctx, current, retryAudioUntil(cfg, current)))

@@ -1,7 +1,12 @@
 """Desktop safety checks. These tests do not capture the screen or post events."""
 
+from __future__ import annotations
+
 import asyncio
+import base64
+import io
 import json
+import socket
 import subprocess
 import sys
 from array import array
@@ -12,34 +17,89 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import httpx
 
 ORIGINAL_ASYNC_SEND = httpx.AsyncClient.send
+REAL_SLEEP = asyncio.sleep
+import gateway
 import pytest
 from fastapi import WebSocket
-from gateway import executor, server
-from gateway.executor import Executor, Tabs
-from gateway.server import Gateway, local_client
+from gateway import server
+from gateway.executor import actions as executor_actions
+from gateway.executor import browser
+from gateway.executor import checks as executor_checks
+from gateway.executor import executor
+from gateway.executor import options as executor_options
+from gateway.executor import tabs
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.server import local_client, own_page
+from gateway.session import bar_control
+from gateway.session import options as session_options
+from gateway.session import routing
+from gateway.session.gateway import Gateway
+from patching import patch_all
+from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import Error as PlaywrightError
 
 if sys.platform == "darwin":
-    from gateway import accessibility as ax
-    from gateway import macos, macos_input
+    import AppKit
+    import Quartz as Q
+    from gateway.desktop import accessibility as ax
+    from gateway.desktop import macos, macos_input
+elif sys.platform == "win32":
+    from gateway.desktop import windows as windows_desktop
+    from gateway.desktop.windows import on_physical_input
 
 
 @dataclass
 class Desktop:
     window: int = 1
     editable: int = 2
+    editable_focus: bool = False
     actions: list[str] = field(default_factory=list)
+    monitor: Mock = field(default_factory=lambda: Mock(generation=0))
 
     def foreground(self) -> int:
         return self.window
 
+    def initial_pointer(self) -> dict[str, tuple[float, float]]:
+        return {"desktop_point": (20, 50), "px": (32, 80)}
+
     def focus(self, target: int) -> int:
         return self.editable
+
+    def is_text_field(self, element: object) -> bool:
+        return self.editable_focus
+
+    async def page_ready(self, target: int) -> bool:
+        return False
 
     def hit(self, target: int, action: dict) -> None:
         return None
 
-    async def act(self, target: int, action: dict) -> None:
+    def same_hits(self, target, before: tuple, after: tuple) -> bool:
+        return before == after
+
+    async def action_hits(self, target: int, action: dict) -> tuple:
+        hits = [self.hit(target, action)]
+        if action["action"] == "drag":
+            hits.append(
+                self.hit(
+                    target,
+                    {"action": "click", "x": action["to_x"], "y": action["to_y"]},
+                )
+            )
+        return tuple(hits)
+
+    async def act(
+        self,
+        target: int,
+        action: dict,
+        control: dict | None = None,
+        *,
+        may_act=None,
+        stopped=None,
+        expected_hits=None,
+        expected_text_focus=None,
+    ) -> None:
         self.actions.append(action["action"])
 
     async def title(self) -> str:
@@ -56,9 +116,9 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def desktop(monkeypatch: pytest.MonkeyPatch) -> Desktop:
-    for module in (server, executor):
-        monkeypatch.setattr(module, "DESKTOP", True)
-        monkeypatch.setattr(module, "MACOS", True)
+    for module in ("session", "executor"):
+        patch_all(monkeypatch, module, "DESKTOP", True)
+        patch_all(monkeypatch, module, "MACOS", True)
     return Desktop()
 
 
@@ -67,6 +127,11 @@ def desktop(monkeypatch: pytest.MonkeyPatch) -> Desktop:
     [
         ("确认。", True),
         ("Confirm!", True),
+        ("确认发送。", True),
+        ("好的。", True),
+        ("OK.", True),
+        ("Yes, send it.", True),
+        ("OK, but change the subject", False),
         ("不确认", False),
         ("可以先别发吗", False),
         ("好的，把收件人改掉", False),
@@ -80,14 +145,14 @@ def test_spoken_confirmation_is_one_complete_answer(
     async def run() -> None:
         gateway = Gateway()
         gateway.tabs = Tabs([desktop])
-        monkeypatch.setattr(
-            server, "route_request", AsyncMock(return_value={"action": "ignore"})
-        )
+        route = AsyncMock(return_value={"action": "ignore"})
+        monkeypatch.setattr(routing, "route_request", route)
         future = asyncio.get_running_loop().create_future()
         gateway.pending_confirm = future
         gateway.start_text(answer, 0)
         await gateway.pending
         assert future.result() is approved
+        route.assert_not_awaited()
         await gateway.http.aclose()
 
     asyncio.run(run())
@@ -111,7 +176,7 @@ def test_fast_route_cannot_type_after_a_change(
                 pass  # Simulate a reply delivered despite cancellation.
             return {"action": "type_text", "text": "do not insert"}
 
-        monkeypatch.setattr(server, "route_request", route)
+        monkeypatch.setattr(routing, "route_request", route)
         gateway.start_text("write", 0)
         request = gateway.pending
         await started.wait()
@@ -124,6 +189,30 @@ def test_fast_route_cannot_type_after_a_change(
         release.set()
         await asyncio.gather(request, return_exceptions=True)
         assert not desktop.actions
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", [None, "window"])
+def test_dictation_reads_the_focus_once_the_page_is_there(
+    desktop: Desktop, change: str | None
+) -> None:
+    """A browser that builds its page only now has no focus to read while the user speaks."""
+
+    async def run() -> None:
+        async def page_ready(target: int) -> bool:
+            desktop.editable = 7
+            if change:
+                desktop.window += 1
+            return True
+
+        desktop.editable, desktop.page_ready = None, page_ready
+        gateway = Gateway()
+        gateway.tabs = Tabs([desktop])
+        gateway.start_text("开始听写。hello", 0)
+        await asyncio.gather(gateway.pending, return_exceptions=True)
+        assert desktop.actions == ([] if change else ["type_text"])
         await gateway.http.aclose()
 
     asyncio.run(run())
@@ -163,6 +252,27 @@ def test_stop_cancels_finalized_asr(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("same", [True, False])
+def test_the_page_decides_whether_a_confirmed_target_is_still_the_same(
+    desktop: Desktop, same: bool
+) -> None:
+    async def run() -> None:
+        hits = iter([(1, "Send"), (2, "")])
+        desktop.hit = lambda target, action: next(hits)
+        desktop.same_hits = lambda target, before, after: same
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
+        runner.may_act.set()
+        asked = runner.allowed({"action": "click", "x": 1, "y": 1}, 1, 2)
+        if same:
+            assert await asked
+        else:
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await asked
+
+    asyncio.run(run())
+
+
 def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> None:
     async def run() -> None:
         confirm = AsyncMock(return_value=True)
@@ -184,6 +294,134 @@ def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> N
 
 
 @pytest.mark.parametrize(
+    "key,asks",
+    [
+        # macOS deletion, Empty Trash, Delete Immediately and Force Quit shortcuts.
+        ("Command+Backspace", True),
+        ("Command + Backspace", True),
+        ("Cmd+Backspace", True),
+        ("Meta+Backspace", True),
+        ("Command+Shift+Backspace", True),
+        ("Command+Option+Backspace", True),
+        ("Command+Option+Shift+Backspace", True),
+        ("Shift+Command+Backspace", True),
+        ("Option+Command+Backspace", True),
+        ("Command+Option+Escape", True),
+        ("Command+Option+Esc", True),
+        ("Cmd+Alt+Esc", True),
+        ("Option+Command+Escape", True),
+        ("Command+Option+Shift+Escape", True),
+        # Existing destructive, close and modified-submit shortcuts.
+        ("Delete", True),
+        ("ForwardDelete", True),
+        ("Delete+Tab", True),
+        ("Ctrl+Alt+Delete", True),
+        ("Alt+F4", True),
+        ("Alt+F4+Tab", True),
+        ("Command+w", True),
+        ("Shift+Command+q", True),
+        ("ControlOrMeta+w", True),
+        ("Command+Enter", True),
+        ("Command+NumpadEnter", True),
+        ("Shift+Enter+Tab", True),
+        ("Enter+Tab", True),
+        ("Command+Backspace+Tab", True),
+        ("Command+Option+Escape+Tab", True),
+        # Ordinary editing, navigation and zoom shortcuts must not ask.
+        ("Backspace", False),
+        ("Option+Backspace", False),
+        ("Alt+Backspace", False),
+        ("Control+Backspace", False),
+        ("Ctrl+Backspace", False),
+        ("Shift+Backspace", False),
+        ("Escape", False),
+        ("Command+Escape", False),
+        ("Option+Escape", False),
+        ("Command+Shift+Escape", False),
+        ("Command+z", False),
+        ("Command+c", False),
+        ("Command+v", False),
+        ("Command+a", False),
+        ("Command+s", False),
+        ("Command++", False),
+        ("+", False),
+        ("NumpadEnter", False),
+    ],
+)
+def test_destructive_shortcuts_require_confirmation(
+    desktop: Desktop, key: str, asks: bool
+) -> None:
+    """macOS deletion and force-quit shortcuts must ask for confirmation without flagging safe edits."""
+
+    async def run() -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed({"action": "key", "key": key}, 1, 2)
+        assert allowed is (not asks)
+        assert confirm.await_count == int(asks)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "platform,key,asks",
+    [
+        ("darwin", "ControlOrMeta+Backspace", True),
+        ("win32", "ControlOrMeta+Backspace", False),
+        ("linux", "ControlOrMeta+Backspace", False),
+        ("win32", "ControlOrMeta+w", True),
+        ("linux", "ControlOrMeta+q", True),
+    ],
+)
+def test_control_or_meta_shortcuts_follow_host_platform(
+    desktop: Desktop,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    key: str,
+    asks: bool,
+) -> None:
+    """ControlOrMeta+Backspace is Command-based only on macOS, while w and q always ask."""
+    monkeypatch.setattr(sys, "platform", platform)
+
+    async def run() -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed({"action": "key", "key": key}, 1, 2)
+        assert allowed is (not asks)
+        assert confirm.await_count == int(asks)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("key", ["\tEnter", "NumpadEnter\n", "\tSpace\n"])
+def test_whitespace_padded_activation_keys_check_focused_control(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """Tabs or newlines around activation keys must still trigger focused-control confirmation."""
+
+    class FocusedSendDesktop:
+        def foreground(self) -> int:
+            return 1
+
+        async def focused_label(self) -> str:
+            return "Send"
+
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+
+    async def run() -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([FocusedSendDesktop()]), AsyncMock(), confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "press_key", "key": key}, 1)
+        assert confirm.await_count == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
     "peer,host,origin,allowed",
     [
         ("127.0.0.1", "127.0.0.1:8900", None, True),
@@ -196,10 +434,14 @@ def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> N
 def test_desktop_socket(
     peer: str, host: str, origin: str | None, allowed: bool
 ) -> None:
+    assert local_client(web_socket(peer, host, origin)) is allowed
+
+
+def web_socket(peer: str, host: str, origin: str | None) -> WebSocket:
     headers = [(b"host", host.encode())]
     if origin:
         headers.append((b"origin", origin.encode()))
-    socket = WebSocket(
+    return WebSocket(
         {
             "type": "websocket",
             "scheme": "ws",
@@ -210,7 +452,124 @@ def test_desktop_socket(
         AsyncMock(),
         AsyncMock(),
     )
-    assert local_client(socket) is allowed
+
+
+@pytest.mark.parametrize(
+    "peer,host,origin,allowed",
+    [
+        ("127.0.0.1", "localhost:8900", None, True),
+        ("127.0.0.1", "LOCALHOST:8900", "http://localhost:8900", True),
+        ("127.0.0.1", "localhost:80", "http://localhost", True),
+        ("::1", "[::1]:8900", "http://[::1]:8900", True),
+        ("192.0.2.1", "box.example:8900", "http://box.example:8900", True),
+        ("192.0.2.1", "box.example", "https://box.example", True),
+        ("127.0.0.1", "localhost:8900", "http://localhost:8901", False),
+        ("127.0.0.1", "localhost:8900", "https://evil.example", False),
+        ("127.0.0.1", "evil.example:8900", "http://evil.example:8900", False),
+        ("127.0.0.1", "localhost:8900", "null", False),
+    ],
+)
+def test_only_the_gateway_page_may_connect(
+    monkeypatch: pytest.MonkeyPatch,
+    peer: str,
+    host: str,
+    origin: str | None,
+    allowed: bool,
+) -> None:
+    async def run() -> None:
+        socket = web_socket(peer, host, origin)
+        assert own_page(socket) is allowed
+        gateway = Gateway()
+        monkeypatch.setattr(server, "gateway", gateway)
+        patch_all(monkeypatch, "session", "DESKTOP", False)
+        patch_all(monkeypatch, "session", "MACOS", False)
+        patch_all(monkeypatch, "session", "FRONT_WS", "")
+        socket.accept, socket.close = AsyncMock(), AsyncMock()
+        socket.send_text = AsyncMock()
+        socket.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
+        await server.client_socket(socket)
+        assert socket.accept.await_count == allowed
+        assert socket.close.await_count == (not allowed)
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_last_client_disconnect_clears_reported_process_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hello must not leave its process exempt from input after the last page closes."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        monkeypatch.setattr(server, "gateway", gateway)
+        patch_all(monkeypatch, "session", "DESKTOP", False)
+        patch_all(monkeypatch, "session", "MACOS", False)
+        patch_all(monkeypatch, "session", "FRONT_WS", "")
+        monkeypatch.setattr(server, "own_page", lambda socket: True)
+        inboxes = [asyncio.Queue(), asyncio.Queue()]
+        clients = []
+        for inbox, pid in zip(inboxes, (77, 88)):
+            ready = asyncio.Event()
+            inbox.put_nowait(
+                {
+                    "type": "websocket.receive",
+                    "text": json.dumps({"type": "hello", "pid": pid}),
+                }
+            )
+
+            async def receive(inbox=inbox, ready=ready) -> dict:
+                if inbox.empty():
+                    ready.set()
+                else:
+                    pass
+                return await inbox.get()
+
+            client = asyncio.create_task(
+                server.client_socket(AsyncMock(receive=receive))
+            )
+            clients.append(client)
+            await asyncio.wait_for(ready.wait(), 1)
+            assert gateway.client_process_id == pid
+        inboxes[0].put_nowait({"type": "websocket.disconnect"})
+        await clients[0]
+        assert gateway.client_process_id == 88
+        inboxes[1].put_nowait({"type": "websocket.disconnect"})
+        await clients[1]
+        assert gateway.client_process_id is None
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
+def test_capture_shares_timeout_between_callbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content, image = Mock(), Mock()
+    target = Mock(display_id=1, image_size=(100, 100))
+    display = Mock()
+    display.displayID.return_value = target.display_id
+    status_bar = Mock()
+    status_bar.owningApplication.return_value.processID.return_value = 42
+    shareable = Mock(displays=lambda: [display], windows=lambda: [status_bar])
+    content.result.return_value = (shareable, None)
+    image.result.side_effect = TimeoutError
+    monkeypatch.setattr(macos, "SC", Mock())
+    monkeypatch.setattr(macos, "Future", Mock(side_effect=[content, image]))
+    monkeypatch.setattr(macos, "time", Mock(monotonic=Mock(side_effect=[0, 0, 0.75])))
+
+    with pytest.raises(PlaywrightError, match="timed out"):
+        asyncio.run(
+            macos.DesktopPage.screenshot(
+                Mock(hidden_process_id=42), target=target, timeout=1000
+            )
+        )
+    macos.SC.SCContentFilter.alloc.return_value.initWithDisplay_excludingWindows_.assert_called_once_with(
+        display, [status_bar]
+    )
+    content.result.assert_called_once_with(timeout=1)
+    image.result.assert_called_once_with(timeout=0.25)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
@@ -252,6 +611,304 @@ def test_chrome_suggestions_window_is_not_the_foreground() -> None:
     assert macos.front_window(windows, 9, page) == (0, (0, 0, 0, 0))
 
 
+# Two displays side by side, tops aligned: a 2560x1440 main display and a 1600x1000 display to its left.
+DUAL = {1: (0, 0, 2560, 1440), 2: (-1600, 0, 0, 1000)}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+def test_dual_display_points_stay_on_their_own_display() -> None:
+    main, left = (macos.Target(7, 9, (0, 0, 1, 1), n, DUAL[n], 0) for n in (1, 2))
+    assert main.point(500, 500) == (1280, 720)
+    assert left.point(500, 500) == (-800, 500)
+    # The seam: the left display's last column is -1, the main display's first is 0.
+    assert left.point(1000, 500)[0] == -1 and main.point(0, 500)[0] == 0
+    assert main.point(1000, 1000) == (2559, 1439)
+    # Below the shorter left display there is no screen; its grid never reaches y >= 1000.
+    assert all(left.point(x, 1000)[1] == 999 for x in (0, 500, 1000))
+    for x, y in ((-1, 500), (500, 1001)):
+        with pytest.raises(PlaywrightError):
+            left.point(x, y)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+@pytest.mark.parametrize(
+    "window,display",
+    [
+        ((-800, 100, 200, 600), 2),  # 80% on the left display
+        ((-490, 100, 510, 600), 1),  # 51% on the main display
+        ((-510, 100, 490, 600), 2),  # 51% on the left display
+        ((-500, 100, 500, 600), 1),  # an even split goes to the first listed display
+        (
+            (-400, 900, 600, 1300),
+            1,
+        ),  # mostly below the left display, where there is no screen
+    ],
+)
+def test_dual_display_window_owner(window, display) -> None:
+    assert macos.display_for_window(window, DUAL) == display
+    assert macos.display_for_window(window, dict(DUAL)) == display
+
+
+def page_on_fake_displays(monkeypatch: pytest.MonkeyPatch, state: dict):
+    """A page whose front app has the window in state, or none, on the displays in state."""
+
+    class Rect:
+        def __init__(self, rect):
+            self.origin = rect[:2]
+            self.size = Mock(width=rect[2] - rect[0], height=rect[3] - rect[1])
+
+    def windows(options, relative):
+        if state["window"] is None:
+            return []
+        x1, y1, x2, y2 = state["window"]
+        bounds = {"X": x1, "Y": y1, "Width": x2 - x1, "Height": y2 - y1}
+        return [
+            {
+                "kCGWindowOwnerPID": 5,
+                "kCGWindowLayer": state.get("layer", 0),
+                "kCGWindowNumber": 11,
+                "kCGWindowBounds": bounds,
+            }
+        ]
+
+    app = Mock(processIdentifier=lambda: 5, localizedName=lambda: "Finder")
+    monkeypatch.setattr(macos, "front_app", lambda: app)
+    monkeypatch.setattr(macos.Q, "CGWindowListCopyWindowInfo", windows)
+    monkeypatch.setattr(
+        macos.Q,
+        "CGGetActiveDisplayList",
+        lambda n, a, b: (0, list(state["displays"]), len(state["displays"])),
+    )
+    monkeypatch.setattr(
+        macos.Q, "CGDisplayBounds", lambda i: Rect(state["displays"][i])
+    )
+    monkeypatch.setattr(macos.ax, "attribute", lambda element, name: None)
+    page = object.__new__(macos.DesktopPage)
+    page.monitor, page.asked = Mock(generation=0), {5}
+    return page
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+@pytest.mark.parametrize(
+    "change",
+    [
+        "moved to the main display",
+        "left display unplugged",
+        "same bounds, new display ID",
+        "left display unplugged before macOS moves the window",
+        "dragged below the left display, onto no screen",
+    ],
+)
+def test_a_window_change_across_displays_invalidates_the_target(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    state = {"window": (-1200, 100, -300, 700), "displays": dict(DUAL)}
+    page = page_on_fake_displays(monkeypatch, state)
+    before = page.foreground()
+    assert before.display_id == 2 and before.display == DUAL[2]
+    assert page.foreground() == before
+    if change == "moved to the main display":
+        state["window"] = (300, 100, 1200, 700)
+    elif change == "left display unplugged":
+        state["displays"] = {1: DUAL[1]}
+        state["window"] = (300, 100, 1200, 700)
+    elif change == "same bounds, new display ID":
+        state["displays"] = {1: DUAL[1], 3: DUAL[2]}
+    else:
+        if change.startswith("left display unplugged"):
+            state["displays"] = {1: DUAL[1]}
+        else:
+            state["window"] = (-1200, 1100, -300, 1300)
+        # hold() reads the foreground while the user speaks, so this must not raise; nothing may act on it either.
+        nowhere = page.foreground()
+        assert nowhere.display_id == 0
+        monkeypatch.setattr(macos.Q, "CGEventTapIsEnabled", lambda tap: True)
+        monkeypatch.setattr(macos.AX, "AXIsProcessTrusted", lambda: True)
+        monkeypatch.setattr(macos.Q, "CGPreflightScreenCaptureAccess", lambda: True)
+        page.monitor.tap = None
+        with pytest.raises(PlaywrightError, match="on no display"):
+            page.check(nowhere)
+        return
+    assert page.foreground() != before
+
+
+DUAL_ORDERS = [dict(DUAL), dict(reversed(DUAL.items()))]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+@pytest.mark.parametrize("displays", DUAL_ORDERS, ids=["main first", "main second"])
+@pytest.mark.parametrize("used", [1, 2])
+def test_a_front_app_without_a_window_stays_on_the_last_display(
+    monkeypatch: pytest.MonkeyPatch, displays: dict, used: int
+) -> None:
+    on_display = {1: (300, 100, 1200, 700), 2: (-1200, 100, -300, 700)}
+    state = {"window": None, "displays": displays}
+    page = page_on_fake_displays(monkeypatch, state)
+    assert page.foreground().display_id == next(iter(displays))
+    state["window"] = on_display[used]
+    assert page.foreground().display_id == used
+    assert asyncio.run(page.title()) == "Finder"
+    state["window"] = None
+    bare = page.foreground()
+    assert (bare.window, bare.display_id, bare.display) == (0, used, DUAL[used])
+    assert page.foreground() == bare
+    assert asyncio.run(page.title()) == "Finder (no window on screen)"
+    # A window that is still sliding in is on no display, so it does not count as the last one.
+    state["window"] = (-9000, 100, -8000, 700)
+    assert page.foreground().display_id == 0
+    state["window"] = None
+    assert page.foreground() == bare
+    other = 3 - used
+    state["window"] = on_display[other]
+    assert page.foreground().display_id == other
+    state["window"], state["displays"] = None, {used: DUAL[used]}
+    assert page.foreground().display_id == used
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+@pytest.mark.parametrize("displays", DUAL_ORDERS, ids=["main first", "main second"])
+@pytest.mark.parametrize("used", [1, 2])
+def test_only_a_focused_window_on_the_screen_moves_the_display(
+    monkeypatch: pytest.MonkeyPatch, displays: dict, used: int
+) -> None:
+    on_display = {1: (300, 100, 1200, 700), 2: (-1200, 100, -300, 700)}
+    other = 3 - used
+    state = {"window": on_display[used], "displays": displays}
+    page = page_on_fake_displays(monkeypatch, state)
+    page.foreground()
+    focused = {}
+    monkeypatch.setattr(
+        macos.ax,
+        "attribute",
+        lambda element, name: (
+            "focused" if name == "AXFocusedWindow" else focused.get(name)
+        ),
+    )
+    monkeypatch.setattr(macos.ax, "bounds", lambda element: focused["bounds"])
+    state["window"] = None
+    # The desktop of Finder covers all displays; a window of another Space or a minimized one keeps its place, and an
+    # app without windows can report one far away.
+    for bounds in (
+        (-1920, 0, 1920, 1080),
+        on_display[other],
+        (-15000, 16000, -14999, 16001),
+    ):
+        focused["bounds"] = bounds
+        assert page.foreground().display_id == used
+        assert asyncio.run(page.title()) == "Finder (no window on screen)"
+    state.update(window=(-15000, 16000, -14999, 16001), layer=1)
+    assert page.foreground().display_id == used
+    # An alert is on the screen, above the normal windows.
+    state.update(window=on_display[other], layer=8)
+    focused.update(AXTitle="Alert", bounds=on_display[other])
+    alert = page.foreground()
+    assert (alert.window, alert.bounds, alert.display_id) == (
+        11,
+        on_display[other],
+        other,
+    )
+    assert asyncio.run(page.title()) == "Finder — Alert"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+@pytest.mark.parametrize("displays", DUAL_ORDERS, ids=["main first", "main second"])
+@pytest.mark.parametrize("used", [1, 2])
+def test_a_click_on_the_wallpaper_keeps_the_model_on_its_display(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, displays: dict, used: int
+) -> None:
+    on_display = {1: (300, 100, 1200, 700), 2: (-1200, 100, -300, 700)}
+    other = 3 - used
+    state = {"window": on_display[used], "displays": displays}
+    page = page_on_fake_displays(monkeypatch, state)
+    # The wallpaper is clicked, then a click there opens a window on the other display.
+    after_click = iter([None, on_display[other]])
+    shots, clicks, looks, prompts = [], [], [], []
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 40)).save(buffer, "JPEG")
+
+    async def screenshot(*, target, **_) -> bytes:
+        shots.append(target.display_id)
+        return buffer.getvalue()
+
+    async def act(target, action, *_, **__) -> None:
+        assert page.foreground() == target
+        clicks.append(target.display_id)
+        state["window"] = next(after_click)
+
+    monkeypatch.setattr(page, "screenshot", screenshot)
+    monkeypatch.setattr(page, "act", act)
+    monkeypatch.setattr(page, "elements", AsyncMock(return_value=[]))
+    monkeypatch.setattr(page, "page_ready", AsyncMock(return_value=False))
+    monkeypatch.setattr(page, "action_hits", AsyncMock(return_value=(None,)))
+    monkeypatch.setattr(page, "focus", lambda target: None)
+    replies = iter(["click 900 900 Desktop\n", "click 500 500 Disk\n", "done ok\n"])
+
+    class Scripted(executor.Executor):
+        async def deltas(self, client, image, text):
+            looks.append(shots[-1])
+            prompts.append(text)
+            yield next(replies)
+
+    run = Scripted("", "fake", Tabs([page]), AsyncMock(), AsyncMock(return_value=False))
+    run.may_act.set()
+    asyncio.run(run.run("Open the disk"))
+    assert looks == [used, used, other]
+    assert clicks == [used, used]
+    assert "Active window: Finder (no window on screen)\n" in prompts[1]
+    assert "Active window: Finder\n" in prompts[2]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+@pytest.mark.parametrize("off_display_reads", [2, 100])
+def test_a_step_waits_for_a_new_window_to_land_on_a_display(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, off_display_reads: int
+) -> None:
+    """A new window on the second display slides in for ~400 ms with bounds on no display (measured on a dual display)."""
+    nowhere = macos.Target(5, 11, (-2601, 300, -1901, 748), 0, DUAL[1], 0)
+    landed = macos.Target(5, 11, (-1200, 300, -500, 748), 2, DUAL[2], 0)
+    reads, shots = [], []
+
+    class Page:
+        url = "desktop://"
+
+        def foreground(self):
+            reads.append(1)
+            return nowhere if len(reads) <= off_display_reads else landed
+
+        def focus(self, target):
+            return None
+
+        async def screenshot(self, *, target=None, **_):
+            shots.append(target)
+            return b""
+
+        async def page_ready(self, target) -> bool:
+            return False
+
+        async def elements(self, target):
+            return []
+
+        async def title(self):
+            return "Probe"
+
+    class Done(executor.Executor):
+        async def deltas(self, client, image, text):
+            yield "done ok\n"
+
+    async def emit(event):
+        pass
+
+    run = Done("", "fake", tabs.Tabs([Page()]), emit, AsyncMock(return_value=False))
+    run.may_act.set()
+    if off_display_reads > 10:
+        with pytest.raises(PlaywrightError, match="on no display"):
+            asyncio.run(run.run("Save"))
+        assert shots == []
+    else:
+        asyncio.run(run.run("Save"))
+        assert shots and all(shot == landed for shot in shots)
+
+
 def test_hold_during_command_then_confirm_once(
     desktop: Desktop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -268,7 +925,7 @@ def test_hold_during_command_then_confirm_once(
 
         monkeypatch.setattr(gateway, "broadcast", record)
         monkeypatch.setattr(
-            server,
+            routing,
             "route_request",
             AsyncMock(return_value={"action": "press_key", "key": "Command+w"}),
         )
@@ -282,6 +939,473 @@ def test_hold_during_command_then_confirm_once(
         assert desktop.actions == ["press_key"]
         assert events.count("confirm_request") == 1
         assert gateway.pending_confirm is None
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+@pytest.mark.parametrize(
+    "message, virtual_key, expected",
+    [
+        pytest.param(0x100, 0x1B, [True], id="escape"),
+        pytest.param(0x104, 0x09, [False], id="alt-tab"),
+        pytest.param(0x105, 0x09, [], id="system-key-up"),
+        pytest.param(0x201, None, [False], id="left"),
+        pytest.param(0x204, None, [False], id="right"),
+        pytest.param(0x207, None, [False], id="middle"),
+        pytest.param(0x20B, None, [False], id="side"),
+        pytest.param(0x20A, None, [False], id="wheel"),
+        pytest.param(0x20E, None, [False], id="horizontal-wheel"),
+        pytest.param(0x200, None, [], id="move"),
+        pytest.param(0x208, None, [], id="middle-up"),
+    ],
+)
+def test_windows_physical_input(
+    message: int, virtual_key: int | None, expected: list[bool]
+) -> None:
+    interruptions: list[bool] = []
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener") as keyboard,
+        patch("gateway.desktop.windows.mouse.Listener") as mouse,
+    ):
+        on_physical_input(interruptions.append)
+
+    listener = mouse if virtual_key is None else keyboard
+    injected = 0x01 if virtual_key is None else 0x10
+    event_filter = listener.call_args.kwargs["win32_event_filter"]
+    assert event_filter(message, Mock(flags=injected, vkCode=virtual_key))
+    assert interruptions == []
+    assert event_filter(message, Mock(flags=0, vkCode=virtual_key))
+    assert interruptions == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_click_releases_button_when_cancelled_during_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        controller = Mock()
+        monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+        monkeypatch.setattr(
+            windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1280, 720))
+        )
+        desktop_mouse = windows_desktop.DesktopMouse()
+
+        # Cancel during hover: the button was never pressed, so it must not be released.
+        hovering = asyncio.Event()
+
+        async def block_on_hover(_: float) -> None:
+            hovering.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(windows_desktop.asyncio, "sleep", block_on_hover)
+        task = asyncio.create_task(desktop_mouse.click(100, 100))
+        await asyncio.wait_for(hovering.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        controller.press.assert_not_called()
+        controller.release.assert_not_called()
+
+        # Cancel during hold: the pressed left button must be released.
+        holding = asyncio.Event()
+
+        async def block_on_hold(_: float) -> None:
+            if controller.press.called:
+                holding.set()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(windows_desktop.asyncio, "sleep", block_on_hold)
+        task = asyncio.create_task(desktop_mouse.click(100, 100))
+        await asyncio.wait_for(holding.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        controller.press.assert_called_once_with(windows_desktop.mouse.Button.left)
+        controller.release.assert_called_once_with(windows_desktop.mouse.Button.left)
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_keyboard_press_releases_modifiers_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, object]] = []
+
+    class FailingController:
+        def press(self, key: object) -> None:
+            if key == "a":
+                raise RuntimeError("injected key failure")
+            events.append(("press", key))
+
+        def release(self, key: object) -> None:
+            events.append(("release", key))
+
+    monkeypatch.setattr(
+        windows_desktop.keyboard, "Controller", lambda: FailingController()
+    )
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    with pytest.raises(RuntimeError, match="injected key failure"):
+        asyncio.run(desktop_keyboard.press("control+shift+a"))
+    assert events == [
+        ("press", windows_desktop.keyboard.Key.ctrl),
+        ("press", windows_desktop.keyboard.Key.shift),
+        ("release", windows_desktop.keyboard.Key.shift),
+        ("release", windows_desktop.keyboard.Key.ctrl),
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_keyboard_press_supports_plus_shortcuts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Literal plus shortcuts must emit physical VK_OEM_PLUS on Windows and reject bad prefixes."""
+    events: list[tuple[str, object]] = []
+    sleeps: list[float] = []
+
+    class RecordingController:
+        def press(self, key: object) -> None:
+            events.append(("press", key))
+
+        def release(self, key: object) -> None:
+            events.append(("release", key))
+
+    async def record_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(
+        windows_desktop.keyboard, "Controller", lambda: RecordingController()
+    )
+    monkeypatch.setattr(windows_desktop.asyncio, "sleep", record_sleep)
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+
+    oem_plus = windows_desktop.keyboard.KeyCode.from_vk(windows_desktop.VK_OEM_PLUS)
+    for shortcut, expected_keys, expected_sleep in (
+        ("+", ["+"], 0.12),
+        ("plus", ["+"], 0.12),
+        ("PLUS", ["+"], 0.12),
+        (
+            "Control++",
+            [
+                windows_desktop.keyboard.Key.ctrl,
+                windows_desktop.keyboard.Key.shift,
+                oem_plus,
+            ],
+            windows_desktop.SETTLE_S,
+        ),
+        (
+            "Control+plus",
+            [
+                windows_desktop.keyboard.Key.ctrl,
+                windows_desktop.keyboard.Key.shift,
+                oem_plus,
+            ],
+            windows_desktop.SETTLE_S,
+        ),
+        (
+            "Control+Shift++",
+            [
+                windows_desktop.keyboard.Key.ctrl,
+                windows_desktop.keyboard.Key.shift,
+                oem_plus,
+            ],
+            windows_desktop.SETTLE_S,
+        ),
+        (
+            "Control+Shift+plus",
+            [
+                windows_desktop.keyboard.Key.ctrl,
+                windows_desktop.keyboard.Key.shift,
+                oem_plus,
+            ],
+            windows_desktop.SETTLE_S,
+        ),
+    ):
+        events.clear()
+        sleeps.clear()
+        asyncio.run(desktop_keyboard.press(shortcut))
+        assert events == [
+            *[("press", key) for key in expected_keys],
+            *[("release", key) for key in reversed(expected_keys)],
+        ]
+        assert sleeps == [expected_sleep]
+
+    events.clear()
+    for invalid in (
+        "",
+        "   ",
+        "Control+",
+        "++",
+        "+++",
+        "Control+++",
+        "Ctrl++S",
+        "+Control",
+        "plus+",
+        "+plus",
+        "Control++plus",
+        "plus+a",
+    ):
+        with pytest.raises(PlaywrightError, match="unknown key"):
+            asyncio.run(desktop_keyboard.press(invalid))
+    for non_modifier in ("Space++", "Space+plus", "a++", "Enter++"):
+        with pytest.raises(PlaywrightError, match="unknown modifier"):
+            asyncio.run(desktop_keyboard.press(non_modifier))
+    assert events == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize(
+    "failure, expect_free",
+    [
+        pytest.param("empty", False, id="empty-clipboard-fails"),
+        pytest.param("alloc", False, id="global-alloc-fails"),
+        pytest.param("lock-write", True, id="global-lock-write-fails"),
+        pytest.param("set-data", True, id="set-clipboard-data-fails"),
+    ],
+)
+def test_windows_swap_clipboard_raises_and_frees_on_win32_failure(
+    monkeypatch: pytest.MonkeyPatch, failure: str, expect_free: bool
+) -> None:
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.return_value = 0
+    user32.EmptyClipboard.return_value = 0 if failure == "empty" else 1
+    user32.SetClipboardData.return_value = 0 if failure == "set-data" else 42
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.return_value = 0 if failure == "alloc" else 101
+    kernel32.GlobalLock.return_value = 0 if failure == "lock-write" else 202
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", Mock())
+
+    with pytest.raises(PlaywrightError):
+        windows_desktop.swap_clipboard("hello")
+
+    user32.CloseClipboard.assert_called_once_with()
+    if expect_free:
+        kernel32.GlobalFree.assert_called_once_with(101)
+    else:
+        kernel32.GlobalFree.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+def test_windows_swap_clipboard_skips_unreadable_previous_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.return_value = 99
+    user32.EmptyClipboard.return_value = 1
+    user32.SetClipboardData.return_value = 42
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.return_value = 101
+    # First lock (reading previous) fails; second lock (writing new text) succeeds.
+    kernel32.GlobalLock.side_effect = [0, 202]
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", Mock())
+
+    assert windows_desktop.swap_clipboard("hello") is None
+    kernel32.GlobalUnlock.assert_called_once_with(101)
+    kernel32.GlobalFree.assert_not_called()
+    user32.CloseClipboard.assert_called_once_with()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+@pytest.mark.parametrize(
+    "dx, dy, expected",
+    [
+        pytest.param(0, 1, (0, -1), id="minimum-down"),
+        pytest.param(0, -1, (0, 1), id="minimum-up"),
+        pytest.param(0, 99, (0, -1), id="below-one-step"),
+        pytest.param(0, 100, (0, -1), id="one-step"),
+        pytest.param(0, 199, (0, -1), id="below-two-steps"),
+        pytest.param(0, 200, (0, -2), id="two-steps"),
+        pytest.param(0, 50, (0, -1), id="small-down"),
+        pytest.param(0, -50, (0, 1), id="small-up"),
+        pytest.param(0, 300, (0, -3), id="large-down"),
+        pytest.param(50, 0, (1, 0), id="small-right"),
+        pytest.param(-250, 0, (-2, 0), id="large-left"),
+        pytest.param(120, -40, (1, 1), id="diagonal"),
+        pytest.param(0, 0, None, id="zero"),
+    ],
+)
+def test_windows_wheel_preserves_small_and_horizontal_scrolls(
+    monkeypatch: pytest.MonkeyPatch,
+    dx: float,
+    dy: float,
+    expected: tuple[int, int] | None,
+) -> None:
+    """Small deltas used to vanish, and horizontal input was ignored."""
+    controller = Mock()
+    monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1280, 720))
+    )
+    monkeypatch.setattr(windows_desktop, "SETTLE_S", 0)
+    desktop_mouse = windows_desktop.DesktopMouse()
+
+    asyncio.run(desktop_mouse.wheel(dx, dy))
+    if expected is None:
+        controller.scroll.assert_not_called()
+    else:
+        controller.scroll.assert_called_once_with(*expected)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_elements_retries_after_transient_uia_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient UIA read error must not permanently blacklist a normal window."""
+    controls = [{"role": "button", "name": "OK", "rect": (10, 20, 90, 60)}]
+    read_controls = Mock(side_effect=[OSError("transient UIA failure"), controls])
+    fake_uia = Mock(THREAD=None, read=read_controls)
+    monkeypatch.setitem(sys.modules, "gateway.desktop.uia", fake_uia)
+    monkeypatch.setattr(gateway.desktop, "uia", fake_uia, raising=False)
+
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.no_controls = set()
+    page.foreground = lambda: 42
+
+    assert asyncio.run(page.elements()) == []
+    assert 42 not in page.no_controls
+    assert asyncio.run(page.elements()) == controls
+    assert read_controls.call_count == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_elements_skips_zero_foreground_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A zero foreground handle skips UIA entirely and is not cached."""
+    read_controls = Mock(return_value=[])
+    fake_uia = Mock(THREAD=None, read=read_controls)
+    monkeypatch.setitem(sys.modules, "gateway.desktop.uia", fake_uia)
+    monkeypatch.setattr(gateway.desktop, "uia", fake_uia, raising=False)
+
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.no_controls = set()
+    page.foreground = lambda: 0
+
+    assert asyncio.run(page.elements()) == []
+    assert 0 not in page.no_controls
+    read_controls.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_elements_caches_empty_result_from_successful_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A window whose UIA read succeeds with no controls is still cached."""
+    read_controls = Mock(return_value=[])
+    fake_uia = Mock(THREAD=None, read=read_controls)
+    monkeypatch.setitem(sys.modules, "gateway.desktop.uia", fake_uia)
+    monkeypatch.setattr(gateway.desktop, "uia", fake_uia, raising=False)
+
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.no_controls = set()
+    page.foreground = lambda: 99
+
+    assert asyncio.run(page.elements()) == []
+    assert 99 in page.no_controls
+    assert asyncio.run(page.elements()) == []
+    read_controls.assert_called_once_with(99)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
+@pytest.mark.parametrize(
+    "pid,kind,target,acts",
+    [
+        (77, "LeftMouseDown", 77, True),
+        (77, "LeftMouseDown", 78, False),
+        (77, "ScrollWheel", 78, False),
+        (77, "KeyDown", 77, True),
+        (77, "KeyDown", 78, False),
+        (77, "Escape", 77, False),
+        (None, "LeftMouseDown", 77, False),
+        ("77", "LeftMouseDown", 77, False),
+    ],
+)
+def test_only_input_on_the_client_answers_a_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+    pid: int | str | None,
+    kind: str,
+    target: int,
+    acts: bool,
+) -> None:
+    """Other input during the question stops the task, so a yes cannot act on what the user changed meanwhile."""
+    q = macos_input.Q
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.generation = 0
+    monitor.composing = False
+    monitor.ignored_process_id = monitor.client_process_id = None
+
+    class CountingDesktop(Desktop):
+        def foreground(self) -> tuple[int, int]:
+            return self.window, self.monitor.generation
+
+    page = CountingDesktop(monitor=monitor)
+    escape = kind == "Escape"
+    fields = {
+        q.kCGEventSourceUserData: 0,
+        q.kCGKeyboardEventKeycode: macos_input.KEYS["escape" if escape else "a"],
+        q.kCGEventTargetUnixProcessID: target,
+    }
+    monkeypatch.setattr(q, "CGEventGetIntegerValueField", lambda _, key: fields[key])
+    monkeypatch.setattr(macos_input, "process_at", lambda x, y: target)
+    event_kind = getattr(q, "kCGEvent" + ("KeyDown" if escape else kind))
+    monkeypatch.setattr(q, "CGEventGetLocation", lambda _: Mock(x=1, y=1))
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([page])
+        monitor.callback = gateway.on_input
+        inbox: asyncio.Queue[dict] = asyncio.Queue()
+        asked, finished = asyncio.Event(), asyncio.Event()
+
+        async def record(event: dict) -> None:
+            if event["type"] == "confirm_request":
+                asked.set()
+            elif event["type"] in ("action", "stopped"):
+                finished.set()
+
+        monkeypatch.setattr(gateway, "broadcast", record)
+        monkeypatch.setattr(server, "gateway", gateway)
+        patch_all(monkeypatch, "session", "DESKTOP", True)
+        patch_all(monkeypatch, "session", "MACOS", True)
+        patch_all(monkeypatch, "session", "FRONT_WS", "")
+        monkeypatch.setattr(server, "own_page", lambda socket: True)
+        monkeypatch.setattr(server, "local_client", lambda socket: True)
+        monkeypatch.setattr(
+            routing,
+            "route_request",
+            AsyncMock(return_value={"action": "press_key", "key": "Command+w"}),
+        )
+
+        def send(**event) -> None:
+            inbox.put_nowait({"type": "websocket.receive", "text": json.dumps(event)})
+
+        client = asyncio.create_task(
+            server.client_socket(AsyncMock(receive=AsyncMock(side_effect=inbox.get)))
+        )
+        send(type="hello", pid=pid)
+        send(type="text", text="close the window")
+        await asyncio.wait_for(asked.wait(), 1)
+        monitor.receive(None, event_kind, None, None)
+        await asyncio.sleep(0)
+        send(type="confirm", id=gateway.confirmation_id, ok=True)
+        await asyncio.wait_for(finished.wait(), 1)
+        assert page.actions == (["press_key"] if acts else [])
+        assert monitor.client_process_id is None
+        inbox.put_nowait({"type": "websocket.disconnect"})
+        await client
+        assert gateway.client_process_id is None
         await gateway.http.aclose()
 
     asyncio.run(run())
@@ -378,32 +1502,84 @@ def test_paste_restores_only_its_own_contents(
     assert board.clearContents.call_count == (1 if changed else 2)
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_clipboard_managers_are_told_to_skip_pasted_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Text dictated into a browser stayed in the history of clipboard managers."""
+    text_type = ax.AppKit.NSPasteboardTypeString
+    board = ax.AppKit.NSPasteboard.pasteboardWithUniqueName()
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+    markers = {"org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType"}
+    try:
+        board.clearContents()
+        board.setString_forType_("copied by the user", text_type)
+        with ax.Paste("dictated"):
+            assert board.stringForType_(text_type) == "dictated"
+            assert markers <= set(board.types())
+        assert board.stringForType_(text_type) == "copied by the user"
+        assert markers.isdisjoint(board.types())
+    finally:
+        board.releaseGlobally()
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_shortcut_is_tagged_and_balanced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Short names such as Left must send the same keystroke as ArrowLeft."""
     quartz = macos_input.Q
     sent = []
     monkeypatch.setattr(quartz, "CGEventPost", lambda tap, event: sent.append(event))
-    macos_input.keypress("Command+Shift+z")
-    assert [quartz.CGEventGetType(event) for event in sent] == [
-        quartz.kCGEventKeyDown,
-        quartz.kCGEventKeyUp,
-    ]
-    for event in sent:
-        assert (
-            quartz.CGEventGetFlags(event)
-            == quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift
+
+    def check_shortcut(shortcut: str, key_code: int, flags: int = 0) -> None:
+        sent.clear()
+        macos_input.keypress(shortcut)
+        assert [quartz.CGEventGetType(event) for event in sent] == [
+            quartz.kCGEventKeyDown,
+            quartz.kCGEventKeyUp,
+        ]
+        # The key-up must not carry the modifiers: macOS would keep them held for the clicks that follow.
+        assert [quartz.CGEventGetFlags(event) for event in sent] == [flags, 0]
+        for event in sent:
+            assert (
+                quartz.CGEventGetIntegerValueField(
+                    event, quartz.kCGKeyboardEventKeycode
+                )
+                == key_code
+            )
+            assert (
+                quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
+                == macos_input.MARKER
+            )
+
+    check_shortcut(
+        "Command+Shift+z",
+        6,
+        quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+    )
+    for direction, key_code in (
+        ("Left", 123),
+        ("Right", 124),
+        ("Down", 125),
+        ("Up", 126),
+    ):
+        check_shortcut(direction, key_code)
+        check_shortcut(f"Arrow{direction}", key_code)
+        check_shortcut(
+            f"Shift+{direction.lower()}", key_code, quartz.kCGEventFlagMaskShift
         )
-        assert (
-            quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
-            == macos_input.MARKER
-        )
-    with pytest.raises(PlaywrightError):
-        macos_input.keypress("not-a-modifier+q")
-    assert len(sent) == 2
+
+    sent.clear()
+    for unknown in ("not-a-modifier+q", "not-a-key", "Command+not-a-key", "ArrowHome"):
+        with pytest.raises(PlaywrightError, match="Unknown macOS shortcut"):
+            macos_input.keypress(unknown)
+    assert not sent
 
 
+@pytest.mark.parametrize("native_enabled", [True, False])
 def test_desktop_lifetime_stops_listener_and_releases_client(
-    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, native_enabled: bool
 ) -> None:
     async def run() -> None:
         gateway = Gateway()
@@ -420,8 +1596,12 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             or desktop,
             raising=False,
         )
-        monkeypatch.setattr(server, "FRONT_WS", "")
+        patch_all(monkeypatch, "session", "FRONT_WS", "")
+        monkeypatch.setattr(server, "STATUS_BAR", native_enabled)
         bar = MagicMock(pid=4242)
+        bar.poll.return_value = None
+        # Note (Jinyan): an empty mock stdout reports EOF, but this fixture represents a live bar.
+        monkeypatch.setattr(bar_control.BarProcess, "read_lines", Mock())
         start_bar = Mock(return_value=bar)
         monkeypatch.setattr(subprocess, "Popen", start_bar)
 
@@ -433,14 +1613,29 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             )
             client.accept = AsyncMock()
             client.close = AsyncMock()
+            client.send_text = AsyncMock()
             client.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
             gateway.desktop_connected = True
             await server.client_socket(client)
-            client.close.assert_awaited_once_with(code=1008)
+            # A second page is told apart from a failure, so it can say another page is in use.
+            client.close.assert_awaited_once_with(code=server.DUPLICATE_PAGE)
+            client.accept.reset_mock()
             gateway.desktop_connected = False
             gateway.dictating = True
             await server.client_socket(client)
             client.accept.assert_awaited_once()
+            ready, state = (
+                json.loads(call.args[0])
+                for call in client.send_text.await_args_list[:2]
+            )
+            assert ready == {"type": "ready", "screen": "desktop"}
+            assert state == {
+                "type": "session_state",
+                "connected": True,
+                "native_controls": native_enabled,
+                "desktop_point": [20, 50],
+                "px": [32, 80],
+            }
             assert (
                 not gateway.dictating
                 and not gateway.desktop_connected
@@ -449,11 +1644,508 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         listener.stop.assert_called_once()
         assert gateway.http.is_closed
         # The bar is a process of its own; left running, it would stay on the screen after the gateway is gone.
-        start_bar.assert_called_once()
-        bar.wait.assert_called_once()
         assert gateway.bar is None
-        # The capture leaves out the windows of this process, so the model does not see the bar.
-        assert hidden == [4242]
+        if native_enabled:
+            start_bar.assert_called_once_with(
+                [
+                    sys.executable,
+                    "-m",
+                    bar_control.BAR_MODULE,
+                    "--controls",
+                    "--cursor",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                cwd=session_options.ROOT,
+            )
+            bar.wait.assert_called_once()
+            assert desktop.pointer_bar is None and desktop.hidden_process_id is None
+            # The capture leaves out the windows of this process, so the model does not see the bar.
+            assert hidden == [4242]
+        else:
+            start_bar.assert_not_called()
+            assert hidden == [None]
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_macos_shortcut_supports_plus_and_numpad_enter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Literal plus shortcuts and NumpadEnter must map cleanly without accepting malformed combos."""
+    quartz = macos_input.Q
+    sent = []
+    monkeypatch.setattr(quartz, "CGEventPost", lambda tap, event: sent.append(event))
+
+    for shortcut, expected_code, expected_flags in (
+        ("+", macos_input.KEYS["="], quartz.kCGEventFlagMaskShift),
+        ("plus", macos_input.KEYS["="], quartz.kCGEventFlagMaskShift),
+        ("PLUS", macos_input.KEYS["="], quartz.kCGEventFlagMaskShift),
+        (
+            "Command++",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Command+plus",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Command + +",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Command+Shift++",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Command+Shift+plus",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Control++",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskControl | quartz.kCGEventFlagMaskShift,
+        ),
+        (
+            "Control+plus",
+            macos_input.KEYS["="],
+            quartz.kCGEventFlagMaskControl | quartz.kCGEventFlagMaskShift,
+        ),
+        ("NumpadEnter", 76, 0),
+        ("Command+NumpadEnter", 76, quartz.kCGEventFlagMaskCommand),
+    ):
+        sent.clear()
+        macos_input.keypress(shortcut)
+        assert [quartz.CGEventGetType(event) for event in sent] == [
+            quartz.kCGEventKeyDown,
+            quartz.kCGEventKeyUp,
+        ]
+        assert [
+            quartz.CGEventGetIntegerValueField(event, quartz.kCGKeyboardEventKeycode)
+            for event in sent
+        ] == [expected_code, expected_code]
+        assert [quartz.CGEventGetFlags(event) for event in sent] == [expected_flags, 0]
+        assert all(
+            quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
+            == macos_input.MARKER
+            for event in sent
+        )
+
+    sent.clear()
+    for invalid in (
+        "",
+        "   ",
+        "Command+",
+        "++",
+        "+++",
+        "Command+++",
+        "Cmd++S",
+        "+Command",
+        "plus+",
+        "+plus",
+        "Command++plus",
+        "plus+a",
+    ):
+        with pytest.raises(PlaywrightError, match="Unknown macOS shortcut"):
+            macos_input.keypress(invalid)
+    assert sent == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "key,settle",
+    [
+        ("+", "KEY_SETTLE_S"),
+        ("plus", "KEY_SETTLE_S"),
+        ("Command++", "SETTLE_S"),
+        ("Control+plus", "SETTLE_S"),
+        ("NumpadEnter", "SETTLE_S"),
+    ],
+)
+def test_macos_plus_and_numpad_enter_settle_pacing(
+    quartz_page, key: str, settle: str
+) -> None:
+    """Single plus settles like a fast key, while Command++ and NumpadEnter wait for the screen."""
+    page, target, log = quartz_page
+    asyncio.run(page.act(target, {"action": "key", "key": key}))
+    assert log[-1] == getattr(macos, settle)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "key,attrs,settable,errors,has_focus,asks",
+    [
+        # TextEdit document and other editable fields skip confirmation for plain Command+Backspace.
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            False,
+        ),
+        (
+            "Cmd+Backspace",
+            {"AXRole": "AXTextField", "AXEnabled": True},
+            {"AXValue": True},
+            {},
+            True,
+            False,
+        ),
+        (
+            "Meta+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXValue": True},
+            {},
+            True,
+            False,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXGroup", "AXEnabled": True, "AXIsEditable": True},
+            {},
+            {},
+            True,
+            False,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXGroup", "AXEnabled": True, "AXEditable": True},
+            {},
+            {},
+            True,
+            False,
+        ),
+        # Empty Trash, Delete Immediately and extra-key combos still ask even inside TextEdit.
+        (
+            "Command+Shift+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Option+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Option+Shift+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace+Tab",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            True,
+        ),
+        # Outside editable text fields, or when read-only, disabled, secure, errored or unknown, fail closed.
+        (
+            "Command+Backspace",
+            {"AXRole": "AXOutline", "AXEnabled": True},
+            {},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXValue": False, "AXSelectedText": False},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True, "AXIsEditable": False},
+            {"AXValue": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True, "AXEditable": False},
+            {"AXValue": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextField", "AXEnabled": 0},
+            {"AXValue": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {
+                "AXRole": "AXTextField",
+                "AXEnabled": True,
+                "AXSubrole": "AXSecureTextField",
+            },
+            {"AXValue": True},
+            {},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextField"},
+            {"AXValue": True},
+            {"AXEnabled": -25204},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextField", "AXEnabled": True},
+            {"AXValue": True},
+            {"AXSubrole": -25204},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextField", "AXEnabled": True},
+            {"AXValue": True},
+            {"AXIsEditable": -25204},
+            True,
+            True,
+        ),
+        (
+            "Command+Backspace",
+            {"AXRole": "AXTextField", "AXEnabled": True},
+            {"AXValue": True},
+            {"AXEditable": -25204},
+            True,
+            True,
+        ),
+        ("Command+Backspace", {}, {}, {}, False, True),
+    ],
+)
+def test_macos_command_backspace_asks_only_outside_text_field(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    attrs: dict[str, object],
+    settable: dict[str, bool],
+    errors: dict[str, int],
+    has_focus: bool,
+    asks: bool,
+) -> None:
+    """Plain Command+Backspace must not prompt in editable macOS text fields but must fail closed outside them."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    focused = object() if has_focus else None
+
+    def fake_copy_attribute(element, name: str, out) -> tuple[int, object]:
+        if name in errors:
+            return errors[name], None
+        if name in attrs:
+            return ax.AX.kAXErrorSuccess, attrs[name]
+        return ax.AX.kAXErrorAttributeUnsupported, None
+
+    def fake_settable(element, name: str, out) -> tuple[int, bool]:
+        if name in settable:
+            return ax.AX.kAXErrorSuccess, settable[name]
+        return ax.AX.kAXErrorAttributeUnsupported, False
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", fake_copy_attribute)
+    monkeypatch.setattr(ax.AX, "AXUIElementIsAttributeSettable", fake_settable)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    monkeypatch.setattr(page, "focus", lambda current: focused)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed({"action": "key", "key": key}, target, focused)
+        assert allowed is (not asks)
+        assert confirm.await_count == int(asks)
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "change,error_match",
+    [
+        ("moved_during_check", "Keyboard focus changed"),
+        ("moved_during_read_stop", "Keyboard focus changed"),
+        ("readonly_during_check", "Keyboard focus changed"),
+        ("foreground_changed", "Foreground window or display changed"),
+        ("stop_during_check", "Action interrupted by user input"),
+        ("speech_during_check", "Action interrupted by user input"),
+        ("user_input", "Action interrupted by user input"),
+        ("confirmed_finder", ""),
+    ],
+)
+def test_macos_exempted_command_backspace_revalidates_text_focus_before_keypress(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, change: str, error_match: str
+) -> None:
+    """An unconfirmed Command+Backspace must recheck text focus, foreground and stop state before keypress."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, log = quartz_page
+    page.pointer_bar = None
+    editor = object()
+    finder = object()
+    current = finder if change == "confirmed_finder" else editor
+    editable = change != "confirmed_finder"
+    attrs = {
+        editor: {"AXRole": "AXTextArea", "AXEnabled": True},
+        finder: {"AXRole": "AXOutline", "AXEnabled": True},
+    }
+
+    def fake_copy_attribute(element, name: str, out) -> tuple[int, object]:
+        element_attrs = attrs.get(element, {})
+        if name in element_attrs:
+            return ax.AX.kAXErrorSuccess, element_attrs[name]
+        return ax.AX.kAXErrorAttributeUnsupported, None
+
+    def fake_settable(element, name: str, out) -> tuple[int, bool]:
+        if element is editor and name == "AXSelectedText":
+            return ax.AX.kAXErrorSuccess, editable
+        return ax.AX.kAXErrorAttributeUnsupported, False
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", fake_copy_attribute)
+    monkeypatch.setattr(ax.AX, "AXUIElementIsAttributeSettable", fake_settable)
+    stopped = asyncio.Event()
+    may_act = asyncio.Event()
+    may_act.set()
+    stop_scheduled = False
+
+    def fake_ax_focus(pid: int):
+        nonlocal stop_scheduled
+        if not stop_scheduled:
+            if change == "user_input":
+                stop_scheduled = True
+                page.monitor.generation += 1
+            elif change == "stop_during_check":
+                stop_scheduled = True
+                asyncio.get_running_loop().call_soon(stopped.set)
+            elif change == "speech_during_check":
+                stop_scheduled = True
+                asyncio.get_running_loop().call_soon(may_act.clear)
+        return current
+
+    monkeypatch.setattr(ax, "focus", fake_ax_focus)
+
+    def fake_check(checked_target, window: bool = True) -> None:
+        nonlocal current, editable
+        if change == "foreground_changed":
+            raise PlaywrightError(
+                "Foreground window or display changed; action cancelled"
+            )
+        elif change == "moved_during_check":
+            current = finder
+        elif change == "readonly_during_check":
+            editable = False
+
+    page.check = fake_check
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    monkeypatch.setattr(page, "focus", lambda current_target: current)
+
+    async def sleep_with_focus_shift(seconds: float) -> None:
+        nonlocal current
+        await REAL_SLEEP(0)
+        if seconds == macos.READ_STOP_S and change == "moved_during_read_stop":
+            current = finder
+
+    monkeypatch.setattr(asyncio, "sleep", sleep_with_focus_shift)
+    confirm = AsyncMock(return_value=True)
+    action = {"action": "key", "key": "Command+Backspace"}
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act = may_act
+        runner.stopped = stopped
+        assert await runner.allowed(action, target, current)
+        if change == "confirmed_finder":
+            assert confirm.await_count == 1
+            assert runner.approved_desktop_text_focus is None
+            await page.act(
+                target,
+                action,
+                may_act=may_act,
+                stopped=stopped,
+                expected_hits=runner.approved_desktop_hits,
+                expected_text_focus=runner.approved_desktop_text_focus,
+            )
+            assert "key" in log
+        else:
+            assert confirm.await_count == 0
+            assert runner.approved_desktop_text_focus is editor
+            with pytest.raises(PlaywrightError, match=error_match):
+                await page.act(
+                    target,
+                    action,
+                    may_act=may_act,
+                    stopped=stopped,
+                    expected_hits=runner.approved_desktop_hits,
+                    expected_text_focus=runner.approved_desktop_text_focus,
+                )
+            assert "key" not in log
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "key,label,asks",
+    [
+        ("NumpadEnter", "Send", True),
+        (" NumpadEnter ", "Delete", True),
+        ("NumpadEnter", "Cancel", False),
+    ],
+)
+def test_macos_numpad_enter_checks_focused_control_for_confirmation(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    label: str,
+    asks: bool,
+) -> None:
+    """Bare NumpadEnter on macOS must inspect the focused control before activating Send or Delete."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    focused = object()
+    monkeypatch.setattr(ax, "focus", lambda pid: focused)
+    monkeypatch.setattr(ax, "pressed_labels", lambda element: [label])
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    monkeypatch.setattr(page, "focus", lambda current: focused)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed({"action": "key", "key": key}, target, focused)
+        assert allowed is (not asks)
+        assert confirm.await_count == int(asks)
 
     asyncio.run(run())
 
@@ -498,6 +2190,7 @@ def test_macos_desktop_overlaps_capture_and_cancels_sibling_on_error(
         class RendezvousMacPage:
             image_size: tuple[int, int] = (1280, 800)
             size: tuple[int, int] = (1280, 800)
+            display_id: int = 1
 
             def foreground(self) -> "RendezvousMacPage":
                 return self
@@ -515,6 +2208,9 @@ def test_macos_desktop_overlaps_capture_and_cancels_sibling_on_error(
                 else:
                     await asyncio.wait_for(elements_entered.wait(), timeout=0.5)
                     return b"mac-shot"
+
+            async def page_ready(self, target) -> bool:
+                return False
 
             async def elements(
                 self, target: "RendezvousMacPage"
@@ -543,9 +2239,9 @@ def test_macos_desktop_overlaps_capture_and_cancels_sibling_on_error(
         )
         mac_agent.may_act.set()
         monkeypatch.setattr(mac_agent, "deltas", done_deltas)
-        monkeypatch.setattr(executor, "DESKTOP", True)
-        monkeypatch.setattr(executor, "MACOS", True)
-        monkeypatch.setattr(executor, "STYLE", "line")
+        patch_all(monkeypatch, "executor", "DESKTOP", True)
+        patch_all(monkeypatch, "executor", "MACOS", True)
+        patch_all(monkeypatch, "executor", "STYLE", "line")
 
         mac_result = await asyncio.wait_for(mac_agent.run("Check overlap"), timeout=1.0)
         assert mac_result == "ok"
@@ -587,7 +2283,7 @@ def test_windows_desktop_overlaps_line_capture_checks_fence_and_skips_tools_uia(
                 self, type: str = "jpeg", quality: int = 70, timeout: float = 0
             ) -> bytes:
                 win_screenshot_entered.set()
-                if executor.STYLE != "tools":
+                if executor_options.STYLE != "tools":
                     await asyncio.wait_for(win_elements_entered.wait(), timeout=0.5)
                 else:
                     pass
@@ -613,9 +2309,9 @@ def test_windows_desktop_overlaps_line_capture_checks_fence_and_skips_tools_uia(
         )
         line_agent.may_act.set()
         monkeypatch.setattr(line_agent, "deltas", done_deltas)
-        monkeypatch.setattr(executor, "DESKTOP", True)
-        monkeypatch.setattr(executor, "MACOS", False)
-        monkeypatch.setattr(executor, "STYLE", "line")
+        patch_all(monkeypatch, "executor", "DESKTOP", True)
+        patch_all(monkeypatch, "executor", "MACOS", False)
+        patch_all(monkeypatch, "executor", "STYLE", "line")
 
         line_result = await asyncio.wait_for(
             line_agent.run("Windows line"), timeout=1.0
@@ -661,7 +2357,7 @@ def test_windows_desktop_overlaps_line_capture_checks_fence_and_skips_tools_uia(
             AsyncMock(return_value=True),
         )
         tools_agent.may_act.set()
-        monkeypatch.setattr(executor, "STYLE", "tools")
+        patch_all(monkeypatch, "executor", "STYLE", "tools")
         with patch.object(httpx, "AsyncClient", return_value=tools_client):
             tools_result = await asyncio.wait_for(
                 tools_agent.run("Windows tools"), timeout=1.0
@@ -676,7 +2372,7 @@ def test_windows_desktop_overlaps_line_capture_checks_fence_and_skips_tools_uia(
 def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert executor.parse_action("drag #2 800 500 Move card") == {
+    assert executor_actions.parse_action("drag #2 800 500 Move card") == {
         "action": "drag",
         "id": 2,
         "to_x": 800,
@@ -684,13 +2380,14 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
     }
 
     calls: list[tuple[float, float, float, float]] = []
-    monkeypatch.setattr(
-        macos,
-        "drag",
-        lambda start_x, start_y, end_x, end_y: calls.append(
-            (start_x, start_y, end_x, end_y)
-        ),
-    )
+
+    async def fake_drag(
+        start_x: float, start_y: float, end_x: float, end_y: float, before_press
+    ) -> None:
+        await before_press()
+        calls.append((start_x, start_y, end_x, end_y))
+
+    monkeypatch.setattr(macos, "drag", fake_drag)
     monitor = Mock(generation=3)
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.monitor = monitor
@@ -707,10 +2404,1480 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
     assert calls == [(200, 200, 700, 400)]
 
     monitor.generation = 4
-    with pytest.raises(PlaywrightError, match="before drag"):
+    with pytest.raises(PlaywrightError, match="interrupted by user"):
         asyncio.run(
             page.act(
                 target,
                 {"action": "drag", "x": 200, "y": 250, "to_x": 700, "to_y": 500},
             )
         )
+    assert calls == [(200, 200, 700, 400)]
+
+
+@dataclass(frozen=True)
+class LargeDisplay:
+    """A 2560-point wide display, captured 1280 pixels wide as every Mac display is."""
+
+    size: tuple[int, int] = (2560, 1440)
+    image_size: tuple[int, int] = (1280, 720)
+    display_id: int = 1
+
+    def point(self, x: int, y: int) -> tuple[float, float]:
+        return x / 1000 * self.size[0], y / 1000 * self.size[1]
+
+    def image_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        return (
+            point[0] * self.image_size[0] / self.size[0],
+            point[1] * self.image_size[1] / self.size[1],
+        )
+
+
+@dataclass
+class ButtonDesktop(Desktop):
+    """One window with a small button in the middle, whose label the app can change."""
+
+    label: str = "Save"
+    captured: list[LargeDisplay | None] = field(default_factory=list)
+    moved: bool = False
+
+    def in_place(self, target: LargeDisplay, control: dict, action: dict) -> bool:
+        assert control["name"] == "Save"
+        return not self.moved
+
+    def foreground(self) -> LargeDisplay:
+        return LargeDisplay()
+
+    async def screenshot(self, *, target: LargeDisplay | None = None) -> bytes:
+        self.captured.append(target)
+        image = Image.new("RGB", (2560, 1440), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((1240, 708, 1320, 732), fill="#eee", outline="#888")
+        draw.text(
+            (1280, 720),
+            self.label,
+            fill="black",
+            font=ImageFont.load_default(13),
+            anchor="mm",
+        )
+        buffer = io.BytesIO()
+        image.resize((1280, 720)).save(buffer, "JPEG", quality=70)
+        return buffer.getvalue()
+
+    async def page_ready(self, target) -> bool:
+        return False
+
+    async def elements(self, target: LargeDisplay) -> list[dict]:
+        rect = (1240, 708, 1320, 732)
+        return [{"role": "button", "name": "Save", "state": "", "rect": rect}]
+
+    async def act(
+        self, target: LargeDisplay, action: dict, control: dict | None = None, **kwargs
+    ) -> None:
+        self.actions.append(self.label)
+
+
+@pytest.mark.parametrize(
+    "line,changed,pressed",
+    [
+        ("click 500 500 Save", False, ["Save"]),
+        ("click 500 500 Save", True, []),
+        ("drag 500 500 700 500 card", True, []),
+        ("drag #1 700 500", True, []),
+        # A control from the list is checked by its accessibility element when it is clicked.
+        ("click #1", True, ["Send"]),
+    ],
+)
+def test_an_action_in_a_window_whose_content_changed_is_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+    desktop: Desktop,
+    line: str,
+    changed: bool,
+    pressed: list[str],
+) -> None:
+    page = ButtonDesktop()
+    texts: list[str] = []
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        texts.append(text)
+        if len(texts) == 1:
+            if changed:
+                # The same window shows something else by the time the model has answered.
+                page.label = "Send"
+            yield f"{line}\n"
+        else:
+            yield "done looked again"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("save it")) == "looked again"
+    assert page.actions == pressed
+    assert ("SKIPPED" in texts[1]) == (not pressed)
+    # Every capture is of the display the step was planned on.
+    assert set(page.captured) == {LargeDisplay()}
+
+
+@dataclass
+class ListDesktop(ButtonDesktop):
+    """Each click moves the listed button away without changing a pixel under the click."""
+
+    async def act(
+        self, target: LargeDisplay, action: dict, control: dict | None = None, **kwargs
+    ) -> None:
+        await super().act(target, action, control)
+        self.moved = True
+
+
+@pytest.mark.parametrize(
+    "reply,pressed",
+    [
+        ("click 500 500 Save\nclick 500 500 Save", 1),
+        # No listed control there, so there is nothing to ask.
+        ("click 500 500 Save\nclick 100 100 blank", 2),
+    ],
+)
+def test_a_later_click_on_a_listed_control_that_moved_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, reply: str, pressed: int
+) -> None:
+    page = ListDesktop()
+    texts: list[str] = []
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        texts.append(text)
+        yield f"{reply}\n" if len(texts) == 1 else "done looked again"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("archive two")) == "looked again"
+    assert len(page.actions) == pressed
+    assert ("SKIPPED" in texts[1]) == (pressed == 1)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+@pytest.mark.parametrize(
+    "name,rect,expected",
+    [
+        ("Archive", (100, 200, 200, 230), True),
+        ("Archive", (100, 230, 200, 260), False),  # the row moved down
+        ("Delete", (100, 200, 200, 230), False),  # a reused row shows another control
+        ("", None, False),  # gone
+    ],
+)
+def test_a_listed_control_is_asked_where_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    rect: tuple[int, int, int, int] | None,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(ax, "label", lambda element: name)
+    monkeypatch.setattr(ax, "bounds", lambda element: rect)
+    assert ax.in_place({"name": "Archive", "element": "row"}, 150, 215) == expected
+
+
+@pytest.mark.parametrize("line", ["click 500 500 Save", "click #1"])
+def test_the_note_about_a_changed_window_leaves_out_the_old_place(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, line: str
+) -> None:
+    page = ButtonDesktop()
+    texts: list[str] = []
+    monkeypatch.setattr(
+        page, "foreground", lambda: LargeDisplay(display_id=1 + len(texts))
+    )
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        # Another window is in front as soon as the model has seen this one.
+        texts.append(text)
+        yield f"{line}\n" if len(texts) == 1 else "done looked again"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("save it")) == "looked again"
+    assert page.actions == []
+    assert "the active window changed before click" in texts[1]
+    assert "write done" in texts[1]  # the way out when the target is gone
+    assert line not in texts[1]
+
+
+@pytest.mark.parametrize("line", ["type hello", "enter"])
+@pytest.mark.parametrize("settles", [True, False])
+def test_the_focus_moving_away_costs_one_more_look_not_the_request(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, line: str, settles: bool
+) -> None:
+    page = ButtonDesktop()
+    texts: list[str] = []
+    focus = ["first field"]
+    monkeypatch.setattr(page, "focus", lambda target: focus[0])
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        texts.append(text)
+        if len(texts) == 1 or not settles:
+            focus[0] = f"field after look {len(texts)}"
+        yield f"{line}\n" if len(texts) < 3 else "done sent"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    if settles:
+        assert asyncio.run(runner.run("say hello")) == "sent"
+        assert len(page.actions) == 1
+        assert "the keyboard focus changed before" in texts[1]
+    else:
+        # The focus never rests: give up as before instead of looking until the steps run out.
+        with pytest.raises(PlaywrightError, match="Keyboard focus changed"):
+            asyncio.run(runner.run("say hello"))
+        assert len(texts) == 2 and page.actions == []
+
+
+def white_frame() -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (1280, 1024), "white").save(output, "JPEG")
+    return output.getvalue()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "answer,again",
+    [("kAXErrorCannotComplete", True), ("kAXErrorInvalidUIElement", False)],
+)
+def test_a_press_the_app_did_not_answer_is_not_reported_as_failed(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, answer: str, again: bool
+) -> None:
+    """A button that opens a dialog often answers too late, after it has sent the mail."""
+    texts: list[str] = []
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        texts.append(text)
+        yield "click #1\nenter\n" if len(texts) < 3 else "done sent"
+
+    async def act(target, action: dict, control: dict | None = None, **kwargs) -> None:
+        desktop.actions.append(action["action"])
+        ax.press_control(control, 50, 50, False)
+
+    async def elements(target) -> list[dict]:
+        return [
+            {
+                "role": "button",
+                "name": "Send",
+                "state": "",
+                "rect": (0, 0, 100, 100),
+                "element": 1,
+            }
+        ]
+
+    monkeypatch.setattr(ax, "hit", lambda x, y: 1)
+    monkeypatch.setattr(ax, "attribute", lambda element, key: True)
+    monkeypatch.setattr(ax, "label", lambda element: "Send")
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, ["AXPress"])
+    )
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementPerformAction", lambda element, name: getattr(ax.AX, answer)
+    )
+    monkeypatch.setattr(desktop, "act", act)
+    monkeypatch.setattr(desktop, "elements", elements, raising=False)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    target = macos.Target(7, 9, (0, 0, 1000, 800), 1, (0, 0, 1000, 800), 3)
+    monkeypatch.setattr(desktop, "foreground", lambda: target)
+    monkeypatch.setattr(
+        desktop, "screenshot", AsyncMock(return_value=white_frame()), raising=False
+    )
+    monkeypatch.setattr(desktop, "in_place", lambda *_: True, raising=False)
+    confirm = AsyncMock(return_value=True)
+    runner = Executor("", "local", Tabs([desktop]), AsyncMock(), confirm)
+    runner.may_act.set()
+    asyncio.run(runner.run("send it"))
+    # The Enter planned after the press is not done either way.
+    assert desktop.actions == ["click", "click"]
+    asked = [call.args[0].get("again", False) for call in confirm.await_args_list]
+    assert asked == [False, again]
+    assert ("may have been done" in texts[1]) == again
+    assert ("FAILED" in texts[1]) != again
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_a_button_that_was_never_pressed_is_a_failed_press(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ax, "hit", lambda x, y: 1)
+    monkeypatch.setattr(ax, "attribute", lambda element, key: True)
+    monkeypatch.setattr(ax, "label", lambda element: "Send")
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyActionNames",
+        lambda element, out: (ax.AX.kAXErrorCannotComplete, None),
+    )
+    with pytest.raises(PlaywrightError) as caught:
+        ax.press_control({"name": "Send", "element": 1}, 50, 50, False)
+    assert not isinstance(caught.value, executor_checks.Unanswered)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_text_the_app_did_not_answer_for_may_have_been_typed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementIsAttributeSettable", lambda element, name, out: (0, True)
+    )
+    for answer, unsure in (
+        (ax.AX.kAXErrorCannotComplete, True),
+        (ax.AX.kAXErrorFailure, False),
+    ):
+        monkeypatch.setattr(
+            ax.AX, "AXUIElementSetAttributeValue", lambda element, name, text: answer
+        )
+        with pytest.raises(PlaywrightError) as caught:
+            ax.insert(1, "hello")
+        assert isinstance(caught.value, executor_checks.Unanswered) == unsure
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "states,error",
+    [
+        ([(0, (0, 0))] * 99, "did not enter it"),
+        ([(0, (0, 0)), (0, (0, 0)), (5, (5, 0))], None),  # the app is slow
+        ([(5, (0, 5)), (5, (5, 0))], None),  # the same text over a selection
+        ([(None, None)] * 2, None),  # the app does not say
+    ],
+)
+def test_text_that_does_not_appear_may_still_be_typed(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, states: list, error: str | None
+) -> None:
+    page, target, log = quartz_page
+    answers = iter(states)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    monkeypatch.setattr(ax, "insert", lambda element, text: True)
+    monkeypatch.setattr(ax, "text_state", lambda element: next(answers))
+    typing = page.act(target, {"action": "type", "text": "hello"})
+    if error:
+        with pytest.raises(executor_checks.Unanswered, match=error):
+            asyncio.run(typing)
+    else:
+        asyncio.run(typing)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "bundle,chromium",
+    [
+        ("com.google.Chrome", True),
+        ("com.google.chrome.for.testing", True),
+        ("com.apple.TextEdit", False),
+    ],
+)
+def test_only_chromium_is_asked_for_its_page_and_waited_for_once(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, bundle: str, chromium: bool
+) -> None:
+    page, target, log = quartz_page
+    page.asked, page.building = set(), set()
+    app = Mock(processIdentifier=lambda: 1, bundleIdentifier=lambda: bundle)
+    monkeypatch.setattr(macos, "front_app", lambda: app)
+    monkeypatch.setattr(
+        macos.AppKit,
+        "NSRunningApplication",
+        Mock(runningApplicationWithProcessIdentifier_=lambda pid: app),
+    )
+    monkeypatch.setattr(Q, "CGWindowListCopyWindowInfo", Mock(return_value=[]))
+    monkeypatch.setattr(
+        macos, "front_window", Mock(return_value=(target.window, target.bounds))
+    )
+    monkeypatch.setattr(
+        Q, "CGGetActiveDisplayList", Mock(return_value=(0, [target.display_id], 1))
+    )
+    monkeypatch.setattr(
+        Q, "CGDisplayBounds", Mock(return_value=Q.CGRectMake(0, 0, *target.size))
+    )
+    asked, looks = [], iter([False, False, True])
+    monkeypatch.setattr(ax, "attribute", lambda element, name: None)
+    monkeypatch.setattr(ax, "ask_for_page", asked.append)
+    monkeypatch.setattr(ax, "has_page", lambda pid: next(looks))
+    page.foreground(), page.foreground()
+    assert asked == ([1] if chromium else [])
+    assert asyncio.run(page.page_ready(target)) == chromium
+    assert next(looks, "waited") == ("waited" if chromium else False)
+    assert not asyncio.run(page.page_ready(target))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "guesses,then,chromium,same",
+    [
+        (["button"], "its text", True, True),
+        (["page"], "button", True, True),  # the page is only the first guess
+        (["its text"], "button", True, True),
+        (["button"], "other button", True, False),
+        (["button"], "its text", False, False),  # a native app does not guess
+        # A control that appears later was not checked for risk.
+        (["page"] * 6, "button", True, False),
+        (["button"], "page", True, False),
+        (["form"], "button", True, True),
+        (["form"], "Delete", True, False),
+    ],
+)
+def test_the_first_guess_of_a_browser_is_not_a_changed_target(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    guesses: list[str],
+    then: str,
+    chromium: bool,
+    same: bool,
+) -> None:
+    page, target, log = quartz_page
+    page.pointer_bar = None
+    parents = {
+        "its text": "button",
+        "button": "form",
+        "Delete": "form",
+        "form": "page",
+        "other button": "page",
+    }
+    answers = iter(guesses)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
+    monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, then))
+    monkeypatch.setattr(
+        ax, "label", lambda element: element if element == "Delete" else ""
+    )
+    roles = {"page": "AXWebArea"}
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, name: (parents if name == "AXParent" else roles).get(element),
+    )
+    click = {"action": "click", "x": 500, "y": 500}
+
+    async def run() -> None:
+        hits = await page.action_hits(target, click)
+        await page.act(target, click, expected_hits=hits)
+
+    if same:
+        asyncio.run(run())
+        assert "down" in log
+    else:
+        with pytest.raises(PlaywrightError, match="Action target changed"):
+            asyncio.run(run())
+        assert "down" not in log
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "point,asks",
+    [
+        ("text in Delete", True),
+        ("icon in Delete", True),
+        ("Delete", True),
+        ("text in Save", False),
+        ("text in the row", False),  # the row is named by its Delete button
+        ("text in the page", False),
+    ],
+)
+def test_a_click_on_the_text_in_a_risky_button_asks_first(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, point: str, asks: bool
+) -> None:
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    tree = {
+        "text in Delete": ("AXStaticText", "", "span"),
+        "icon in Delete": ("AXImage", "Bin", "Delete"),
+        "span": ("AXGroup", "", "Delete"),
+        "Delete": ("AXButton", "Delete", "row"),
+        "text in Save": ("AXStaticText", "", "Save"),
+        "Save": ("AXButton", "Save", "row"),
+        "text in the row": ("AXStaticText", "", "row"),
+        "row": ("AXRow", "Draft Delete", "page"),
+        "text in the page": ("AXStaticText", "", "page"),
+        "page": ("AXWebArea", "How to delete a file", "window"),
+        "window": ("AXWindow", "How to delete a file", None),
+    }
+    keys = {"AXRole": 0, "AXTitle": 1, "AXParent": 2}
+    monkeypatch.setattr(ax, "hit", lambda x, y: point)
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, name: tree[element][keys[name]] if name in keys else None,
+    )
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> bool:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        # The model names something harmless, so only what is at the point can raise the question.
+        action = {"action": "click", "element": "the first one", "x": 500, "y": 500}
+        return await runner.allowed(action, target)
+
+    assert asyncio.run(run()) != asks
+    assert confirm.await_count == asks
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "role,name",
+    [("AXTextField", "Text field"), ("AXPopUpButton", "Dropdown"), ("AXButton", "")],
+)
+def test_a_field_without_a_name_is_listed(
+    monkeypatch: pytest.MonkeyPatch, role: str, name: str
+) -> None:
+    monkeypatch.setattr(
+        ax, "attribute", lambda element, key: role if key == "AXRole" else None
+    )
+    assert ax.label(1) == name
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("content", ["AXGroup", "AXWebArea"])
+def test_controls_with_the_same_name_are_numbered_top_to_bottom(
+    monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    """The prompt lists only #N, role and name, so two "Call mom" links must come in the order the screen shows."""
+    tree = {
+        "window": {"AXRole": "AXWindow", "AXChildren": ["toolbar", "content"]},
+        # The browser's own link is the highest, but a page's links are listed before it.
+        "toolbar": {
+            "AXRole": "AXLink",
+            "AXTitle": "Call mom",
+            "rect": (60, 8, 125, 26),
+        },
+        "content": {"AXRole": content, "AXChildren": ["top", "bottom"]},
+        # The top row wraps its link in a span, so a breadth-first walk reaches the bottom link first.
+        "top": {"AXRole": "AXGroup", "AXChildren": ["span"]},
+        "span": {"AXRole": "AXGroup", "AXChildren": ["link1"]},
+        "link1": {
+            "AXRole": "AXLink",
+            "AXTitle": "Call mom",
+            "rect": (60, 98, 125, 116),
+        },
+        "bottom": {"AXRole": "AXGroup", "AXChildren": ["link2"]},
+        "link2": {
+            "AXRole": "AXLink",
+            "AXTitle": "Call mom",
+            "rect": (60, 138, 125, 156),
+        },
+    }
+    for node in tree.values():
+        node.setdefault("AXEnabled", True)
+    monkeypatch.setattr(ax.AX, "AXUIElementCreateApplication", lambda pid: "app")
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, name: (
+            "window"
+            if (element, name) == ("app", "AXFocusedWindow")
+            else tree.get(element, {}).get(name)
+        ),
+    )
+    monkeypatch.setattr(ax, "bounds", lambda element: tree[element].get("rect"))
+    links = [
+        c["element"] for c in ax.controls(1, (0, 0, 800, 600)) if c["role"] == "link"
+    ]
+    if content == "AXWebArea":
+        assert links == ["link1", "link2", "toolbar"]
+    else:
+        assert links == ["toolbar", "link1", "link2"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "point,actions,pressed",
+    [
+        ("label", ["AXPress"], True),  # a styled radio under its own label
+        ("other", ["AXPress"], None),  # an unrelated control in the same group
+        ("label", [], None),  # a mouse click would land on the label
+    ],
+)
+def test_a_radio_counts_as_uncovered_only_under_its_own_label(
+    monkeypatch: pytest.MonkeyPatch, point: str, actions: list[str], pressed
+) -> None:
+    parents = {"radio": "group", "label": "group", "other": "group", "group": "page"}
+    roles = {"group": "AXGroup", "page": "AXWebArea"}
+    names = {"radio": "Price", "label": "Price", "other": "Best deal"}
+
+    def attribute(element, key):
+        return {"AXParent": parents.get(element), "AXRole": roles.get(element)}.get(
+            key, True
+        )
+
+    done = []
+    monkeypatch.setattr(ax, "hit", lambda x, y: point)
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(ax, "label", lambda element: names.get(element, ""))
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, actions)
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementPerformAction",
+        lambda element, name: done.append(element) or ax.AX.kAXErrorSuccess,
+    )
+    control = ax.Control(
+        element="radio", name="Price", role="radio", rect=(0, 0, 10, 10), state=""
+    )
+    if pressed:
+        assert ax.press_control(control, 5, 5, False)
+        assert done == ["radio"]
+    else:
+        with pytest.raises(PlaywrightError, match="covered"):
+            ax.press_control(control, 5, 5, False)
+        assert done == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_page_controls_come_first_and_a_full_toolbar_cannot_crowd_them_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    toolbar = [f"tool{index}" for index in range(ax.MAX_CONTROLS + 10)]
+    children = {"window": [*toolbar, "web"], "web": ["buy", "buy twice"]}
+    roles = {"window": "AXWindow", "web": "AXWebArea"}
+
+    def attribute(element, key):
+        if key == "AXFocusedWindow":
+            return "window"
+        if key == "AXHidden":
+            return False
+        if key in ("AXVisibleChildren", "AXChildren"):
+            return children.get(element)
+        if key == "AXRole":
+            return roles.get(element, "AXButton")
+        return True
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCreateApplication", lambda pid: "app")
+    monkeypatch.setattr(ax.AX, "AXUIElementSetAttributeValue", lambda *args: 0)
+    monkeypatch.setattr(ax, "attribute", attribute)
+    # Chromium lists the page's button a second time under another element.
+    monkeypatch.setattr(ax, "label", lambda element: element.replace(" twice", ""))
+    monkeypatch.setattr(ax, "bounds", lambda element: (10, 10, 20, 20))
+    found = ax.controls(1, (0, 0, 100, 100))
+    assert [control["name"] for control in found][:2] == ["buy", "tool0"]
+    assert len(found) == ax.MAX_CONTROLS
+
+
+@pytest.fixture
+def quartz_page(monkeypatch: pytest.MonkeyPatch):
+    """A desktop page whose events, sleeps and lookups are recorded in order; nothing reaches the real desktop."""
+    log = []
+    target = macos.Target(1, 2, (0, 0, 100, 100), 3, (0, 0, 100, 100), 0)
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.monitor = Mock(generation=0)
+    page.check = lambda target, window=True: None
+
+    async def sleep(seconds: float) -> None:
+        if seconds != macos.READ_STOP_S:
+            log.append(seconds)
+
+    names = {
+        macos_input.Q.kCGEventMouseMoved: "move",
+        macos_input.Q.kCGEventLeftMouseDown: "down",
+        macos_input.Q.kCGEventLeftMouseUp: "up",
+        macos_input.Q.kCGEventLeftMouseDragged: "drag",
+        macos_input.Q.kCGEventKeyDown: "key",
+        macos_input.Q.kCGEventKeyUp: "release",
+        macos_input.Q.kCGEventScrollWheel: "wheel",
+    }
+    monkeypatch.setattr(
+        macos_input.Q,
+        "CGEventPost",
+        lambda tap, event: log.append(names[macos_input.Q.CGEventGetType(event)]),
+    )
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(ax, "focus", lambda pid: None)
+    monkeypatch.setattr(ax, "check_input", lambda element: None)
+    return page, target, log
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or Q.CGSessionCopyCurrentDictionary() is None,
+    reason="AppKit text editing requires a macOS GUI session",
+)
+@pytest.mark.parametrize(
+    "shortcut,selection",
+    [
+        ("Left", (5, 0)),
+        ("Right", (7, 0)),
+        ("Up", (2, 0)),
+        ("Down", (10, 0)),
+        ("Shift+Left", (5, 1)),
+    ],
+)
+def test_short_arrow_names_move_the_macos_caret(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    shortcut: str,
+    selection: tuple[int, int],
+) -> None:
+    """Commands such as key Left used to fail before reaching the text view."""
+    page, target, _ = quartz_page
+    view = AppKit.NSTextView.alloc().initWithFrame_(((0, 0), (400, 200)))
+    view.setString_("abc\nabc\nabc")
+    view.setSelectedRange_((6, 0))
+
+    def deliver(tap: int, event: Q.CGEventRef) -> None:
+        key_event = AppKit.NSEvent.eventWithCGEvent_(event)
+        if key_event.type() == AppKit.NSEventTypeKeyDown:
+            view.keyDown_(key_event)
+        else:
+            view.keyUp_(key_event)
+
+    monkeypatch.setattr(Q, "CGEventPost", deliver)
+    input_context = view.inputContext()
+    input_context.activate()
+    try:
+        asyncio.run(page.act(target, executor_actions.parse_action(f"key {shortcut}")))
+        assert view.selectedRange() == selection
+    finally:
+        input_context.deactivate()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "text,selection,keys",
+    [
+        ("12*34=", None, "12*34="),
+        ("archive", None, None),  # letters are shortcuts outside a text field
+        ("555 1234", None, None),  # a space presses the focused button
+        ("12*34=", (0, 0), None),  # a text field takes a paste
+    ],
+)
+def test_arithmetic_is_pressed_only_where_there_is_no_text_field(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, text: str, selection, keys
+) -> None:
+    page, target, log = quartz_page
+    quartz, typed, pasted = macos_input.Q, [], []
+
+    def post(tap, event) -> None:
+        if quartz.CGEventGetType(event) == quartz.kCGEventKeyDown:
+            typed.append(
+                quartz.CGEventKeyboardGetUnicodeString(event, 4, None, None)[1]
+            )
+
+    async def wait_for_paste(element, before) -> None:
+        pasted.append(text)
+
+    monkeypatch.setattr(quartz, "CGEventPost", post)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    monkeypatch.setattr(ax, "insert", lambda element, text: False)
+    monkeypatch.setattr(ax, "selection", lambda element: selection)
+    monkeypatch.setattr(ax, "Paste", MagicMock())
+    monkeypatch.setattr(ax, "wait_for_paste", wait_for_paste)
+    asyncio.run(page.act(target, {"action": "type", "text": text}))
+    if keys:
+        assert ("".join(typed), pasted) == (keys, [])
+    else:
+        assert pasted == [text] and len(typed) == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_a_click_hovers_and_holds_so_a_game_sees_it(quartz_page) -> None:
+    page, target, log = quartz_page
+    asyncio.run(page.act(target, {"action": "click", "x": 500, "y": 500}))
+    assert log == ["move", macos_input.HOVER_S, "down", macos_input.HOLD_S, "up"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_a_cancelled_click_releases_the_button(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, log = quartz_page
+
+    async def sleep(seconds: float) -> None:
+        if "down" in log:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(page.act(target, {"action": "click", "x": 500, "y": 500}))
+    assert log == ["move", "down", "up"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_a_user_who_takes_over_during_the_hover_prevents_the_click(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, log = quartz_page
+
+    async def sleep(seconds: float) -> None:
+        page.monitor.generation += "move" in log
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with pytest.raises(PlaywrightError, match="User took control"):
+        asyncio.run(page.act(target, {"action": "click", "x": 500, "y": 500}))
+    assert log == ["move"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "listed,check",
+    [
+        (True, 1),
+        (False, 1),
+        (False, 2),  # before the pointer moves
+        (False, 3),  # after the hover
+        (True, None),  # no stop
+        (False, None),
+    ],
+)
+def test_a_stop_that_arrives_during_the_last_check_prevents_the_click(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, listed: bool, check: int | None
+) -> None:
+    """The checks block the event loop, so the gateway has not read the stop when they end."""
+    page, target, log = quartz_page
+    monkeypatch.setattr(asyncio, "sleep", REAL_SLEEP)
+    page.pointer_bar, checks = None, []
+
+    def press(*args) -> bool:
+        if listed:
+            log.append("down")
+        return listed
+
+    monkeypatch.setattr(ax, "press_control", press)
+
+    async def run() -> None:
+        loop, stopped = asyncio.get_running_loop(), asyncio.Event()
+        gateway, client = socket.socketpair()
+        gateway.setblocking(False)
+
+        def hit(target, action) -> None:
+            checks.append(action)
+            if len(checks) == check:
+                client.send(b"stop")
+
+        async def read() -> None:
+            await loop.sock_recv(gateway, 4)
+            stopped.set()
+
+        page.hit = hit
+        reading = asyncio.create_task(read())
+        await REAL_SLEEP(0)
+        click = {"action": "click", "x": 500, "y": 500}
+        try:
+            await page.act(
+                target, click, Mock(), stopped=stopped, expected_hits=(None,)
+            )
+        finally:
+            reading.cancel()
+            gateway.close()
+            client.close()
+
+    if check is None:
+        asyncio.run(run())
+        assert "down" in log
+    else:
+        with pytest.raises(PlaywrightError, match="Action interrupted"):
+            asyncio.run(run())
+        assert "down" not in log
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_speech_during_hover_prevents_click(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, log = quartz_page
+
+    async def run() -> None:
+        may_act = asyncio.Event()
+        may_act.set()
+
+        async def sleep(seconds: float) -> None:
+            if "move" in log:
+                may_act.clear()
+
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        with pytest.raises(PlaywrightError, match="Action interrupted"):
+            await page.act(
+                target, {"action": "click", "x": 500, "y": 500}, may_act=may_act
+            )
+
+    asyncio.run(run())
+    assert log == ["move"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_a_drag_hovers_holds_and_paces_steps(quartz_page) -> None:
+    page, target, log = quartz_page
+    asyncio.run(
+        page.act(
+            target, {"action": "drag", "x": 100, "y": 200, "to_x": 900, "to_y": 600}
+        )
+    )
+    assert log == [
+        "move",
+        macos_input.HOVER_S,
+        "down",
+        macos_input.HOLD_S,
+        *["drag", macos_input.DRAG_STEP_S] * macos_input.DRAG_STEP_COUNT,
+        "up",
+        macos.SETTLE_S,
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("cancel_at", ["hover", "hold", "mid_drag"])
+def test_a_cancelled_drag_releases_the_button_at_the_last_point(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, cancel_at: str
+) -> None:
+    page, target, _ = quartz_page
+    quartz = macos_input.Q
+    names = {
+        quartz.kCGEventMouseMoved: "move",
+        quartz.kCGEventLeftMouseDown: "down",
+        quartz.kCGEventLeftMouseDragged: "drag",
+        quartz.kCGEventLeftMouseUp: "up",
+    }
+    events: list[tuple[str, tuple[float, float], int, int]] = []
+
+    def record(tap, event) -> None:
+        point = quartz.CGEventGetLocation(event)
+        events.append(
+            (
+                names[quartz.CGEventGetType(event)],
+                (float(point.x), float(point.y)),
+                quartz.CGEventGetIntegerValueField(
+                    event, quartz.kCGEventSourceUserData
+                ),
+                quartz.CGEventGetIntegerValueField(
+                    event, quartz.kCGMouseEventClickState
+                ),
+            )
+        )
+
+    monkeypatch.setattr(quartz, "CGEventPost", record)
+
+    async def run() -> None:
+        reached = asyncio.Event()
+
+        async def sleep(seconds: float) -> None:
+            if seconds == macos.READ_STOP_S:
+                return
+            kinds = [kind for kind, *_ in events]
+            should_block = (
+                (cancel_at == "hover" and kinds == ["move"])
+                or (cancel_at == "hold" and kinds == ["move", "down"])
+                or (cancel_at == "mid_drag" and kinds.count("drag") == 3)
+            )
+            if should_block:
+                reached.set()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        action = {"action": "drag", "x": 100, "y": 200, "to_x": 900, "to_y": 600}
+        task = asyncio.create_task(page.act(target, action))
+        try:
+            await asyncio.wait_for(reached.wait(), timeout=0.5)
+        finally:
+            if not task.done():
+                task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    kinds = [kind for kind, *_ in events]
+    assert all(marker == macos_input.MARKER for _, _, marker, _ in events)
+    if cancel_at == "hover":
+        assert kinds == ["move"]
+    elif cancel_at == "hold":
+        assert kinds == ["move", "down", "up"]
+        assert events[-1][1] == (10.0, 20.0)
+        assert events[-1][3] == 1
+    else:
+        assert kinds == ["move", "down", "drag", "drag", "drag", "up"]
+        assert events[-1][1] == events[-2][1] == (25.0, 27.5)
+        assert events[-1][3] == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "reason,pattern",
+    [
+        ("takeover", "interrupted by user"),
+        ("speech", "Action interrupted"),
+        ("stop", "Action interrupted"),
+        ("target", "Action target changed"),
+    ],
+)
+def test_a_change_during_drag_hover_prevents_the_press(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, reason: str, pattern: str
+) -> None:
+    page, target, log = quartz_page
+    checks = 0
+
+    def check(current_target, window: bool = True) -> None:
+        nonlocal checks
+        checks += 1
+
+    page.check = check
+
+    async def run() -> None:
+        may_act = asyncio.Event()
+        may_act.set()
+        stopped = asyncio.Event()
+        destination = (2, "Column")
+
+        def hit(current_target, entry: dict):
+            return (1, "Card") if entry["x"] == 100 else destination
+
+        page.hit = hit
+
+        async def sleep(seconds: float) -> None:
+            nonlocal destination
+            if seconds != macos.READ_STOP_S and "move" in log:
+                if reason == "takeover":
+                    page.monitor.generation += 1
+                elif reason == "speech":
+                    may_act.clear()
+                elif reason == "stop":
+                    stopped.set()
+                else:
+                    destination = (3, "Trash")
+
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        action = {"action": "drag", "x": 100, "y": 200, "to_x": 900, "to_y": 600}
+        expected_hits = ((1, "Card"), (2, "Column")) if reason == "target" else None
+        with pytest.raises(PlaywrightError, match=pattern):
+            await page.act(
+                target,
+                action,
+                may_act=may_act,
+                stopped=stopped,
+                expected_hits=expected_hits,
+            )
+
+    asyncio.run(run())
+    assert log == ["move"]
+    if reason == "takeover":
+        assert checks == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "action,settle",
+    [
+        ({"action": "key", "key": "5"}, "KEY_SETTLE_S"),
+        ({"action": "key", "key": "ArrowLeft"}, "KEY_SETTLE_S"),
+        ({"action": "key", "key": "Command+w"}, "SETTLE_S"),
+        ({"action": "key", "key": "Escape"}, "SETTLE_S"),
+        ({"action": "enter"}, "SETTLE_S"),
+        ({"action": "scroll", "dy": 300}, "SETTLE_S"),
+        ({"action": "drag", "x": 1, "y": 1, "to_x": 9, "to_y": 9}, "SETTLE_S"),
+    ],
+)
+def test_an_action_waits_for_the_screen_to_follow(
+    quartz_page, action: dict, settle: str
+) -> None:
+    page, target, log = quartz_page
+    asyncio.run(page.act(target, action))
+    assert log[-1] == getattr(macos, settle)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "fresh,clicked",
+    [
+        ([(10, "button", "Buy")], (45, 45)),  # moved by a late layout
+        ([(11, "button", "Buy"), (10, "button", "Buy")], (45, 45)),  # one per row
+        ([], None),  # gone
+        ([(11, "button", "Buy")], None),  # gone, and another row has one too
+        ([(10, "button", "Sold")], None),  # renamed
+    ],
+)
+def test_a_moved_control_is_read_again_once(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, fresh: list, clicked
+) -> None:
+    page, target, log = quartz_page
+
+    def control(element: int, role: str, name: str, at: int = 40) -> ax.Control:
+        rect = (at, at, at + 10, at + 10)
+        return ax.Control(element=element, role=role, name=name, rect=rect, state="")
+
+    pressed = []
+
+    def press(control, x, y, double) -> bool:
+        if control["rect"][0] == 10:
+            raise ax.ControlMoved("Control changed")
+        pressed.append((x, y))
+        return True
+
+    monkeypatch.setattr(ax, "press_control", press)
+    monkeypatch.setattr(
+        ax, "controls", lambda pid, display: [control(*row) for row in fresh]
+    )
+    action = {"action": "click", "x": 150, "y": 150}
+    run = page.act(target, action, control(10, "button", "Buy", 10))
+    if clicked:
+        asyncio.run(run)
+        assert pressed == [clicked]
+        assert (action["x"], action["y"]) == (450, 450)
+    else:
+        with pytest.raises(ax.ControlMoved):
+            asyncio.run(run)
+        assert pressed == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "point,accepted", [("toolbar", True), ("popup", False), ("page", False)]
+)
+def test_a_hit_on_the_container_of_a_control_is_not_a_cover(
+    monkeypatch: pytest.MonkeyPatch, point: str, accepted: bool
+) -> None:
+    parents = {"field": "group", "group": "toolbar", "popup": "window"}
+    parents.update(toolbar="page", page="window")
+
+    def attribute(element, key):
+        return {
+            "AXParent": parents.get(element),
+            "AXRole": {"popup": "AXList", "page": "AXWebArea"}.get(element, "AXGroup"),
+        }.get(key, True)
+
+    monkeypatch.setattr(ax, "hit", lambda x, y: point)
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(
+        ax, "label", lambda element: {"field": "Address", "popup": "Tips"}.get(element)
+    )
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, [])
+    )
+    control = ax.Control(
+        element="field", name="Address", role="field", rect=(0, 0, 9, 9), state=""
+    )
+    if accepted:
+        assert ax.press_control(control, 5, 5, False) is False
+    else:
+        with pytest.raises(ax.ControlMoved, match="Control is covered by AX"):
+            ax.press_control(control, 5, 5, False)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "layer,accepted",
+    [
+        ({}, True),  # what Chrome lays over its tab strip
+        ({"AXParent": "page"}, False),  # the backdrop of a dialog in a web page
+        ({"AXParent": "sheet"}, False),
+        ({"AXParent": "other window"}, False),
+        ({"AXChildren": ["item"]}, False),
+        ({"actions": ["AXPress"]}, False),
+        ({"label": "Tips"}, False),
+        ({"AXRole": "AXList"}, False),
+    ],
+)
+def test_an_empty_layer_of_the_browser_window_does_not_cover_a_tab(
+    monkeypatch: pytest.MonkeyPatch, layer: dict, accepted: bool
+) -> None:
+    tree = {
+        "tab": {"AXParent": "strip", "AXRole": "AXRadioButton", "label": "Answer"},
+        "strip": {"AXParent": "window", "AXRole": "AXTabGroup"},
+        "page": {"AXParent": "window", "AXRole": "AXWebArea"},
+        "sheet": {"AXParent": "window", "AXRole": "AXSheet"},
+        "window": {"AXRole": "AXWindow"},
+        "other window": {"AXRole": "AXWindow"},
+        "layer": {"AXParent": "window", "AXRole": "AXGroup", "actions": [], **layer},
+    }
+    tree["tab"].update(AXEnabled=True, actions=["AXPress"])
+    pressed = []
+    monkeypatch.setattr(ax, "hit", lambda x, y: "layer")
+    monkeypatch.setattr(ax, "attribute", lambda element, key: tree[element].get(key))
+    monkeypatch.setattr(ax, "label", lambda element: tree[element].get("label", ""))
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyActionNames",
+        lambda element, out: (0, tree[element].get("actions")),
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementPerformAction",
+        lambda element, name: pressed.append(element) or ax.AX.kAXErrorSuccess,
+    )
+    control = ax.Control(
+        element="tab", name="Answer", role="radio", rect=(0, 0, 9, 9), state=""
+    )
+    if accepted:
+        assert ax.press_control(control, 5, 5, False)
+        assert pressed == ["tab"]
+    else:
+        with pytest.raises(ax.ControlMoved, match="Control is covered by AX"):
+            ax.press_control(control, 5, 5, False)
+        assert pressed == []
+
+
+def test_keys_that_move_the_focus_do_not_cancel_the_typing_after_them(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Page(Desktop):
+        async def act(self, target, action, control=None, **kwargs) -> None:
+            self.actions.append(action["action"])
+            self.editable += action["action"] == "key"
+
+        async def page_ready(self, target) -> bool:
+            return False
+
+        async def elements(self, target) -> list:
+            return []
+
+        async def screenshot(self, target=None) -> bytes:
+            return frame
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 40)).save(buffer, "JPEG")
+    frame = buffer.getvalue()
+    page = Page()
+    monkeypatch.setattr(
+        Page, "foreground", lambda self: Mock(image_size=(64, 40), size=(64, 40))
+    )
+    fence = page.foreground()
+    monkeypatch.setattr(Page, "foreground", lambda self: fence)
+    runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    replies = iter(["key Command+l\ntype hello\n", "done ok\n"])
+
+    async def deltas(client, image, text):
+        yield next(replies)
+
+    monkeypatch.setattr(runner, "deltas", deltas)
+    assert asyncio.run(runner.run("type hello")) == "ok"
+    assert page.actions == ["key", "type"]
+
+
+@pytest.mark.parametrize("second", ["click #1", "click 500 500 Save"])
+def test_review_compares_control_centres(monkeypatch, desktop, second):
+    page = ButtonDesktop()
+    replies = iter(["click #1", second, "done checked"])
+    reviews = []
+
+    async def deltas(self, client, image, text):
+        reviews.append(isinstance(image, tuple))
+        yield next(replies) + "\n"
+
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("save it")) == "checked"
+    assert page.actions == ["Save"]
+    assert reviews == [False, False, True]
+
+
+@pytest.mark.parametrize(
+    "enabled,change_window", [(True, False), (False, False), (True, True)]
+)
+def test_review_after_checkbox_state_changes(
+    monkeypatch, desktop, enabled, change_window
+):
+    class Checkbox(Desktop):
+        checked = False
+
+        def foreground(self):
+            return LargeDisplay(display_id=self.window)
+
+        async def elements(self, target):
+            return [
+                {
+                    "role": "checkbox",
+                    "name": "Alerts",
+                    "state": " checked" if self.checked else " unchecked",
+                    "rect": (1240, 708, 1320, 732),
+                }
+            ]
+
+        async def screenshot(self, *, target):
+            buffer = io.BytesIO()
+            image = Image.new("RGB", target.image_size, "white")
+            if self.checked:
+                ImageDraw.Draw(image).rectangle((634, 354, 646, 366), fill="black")
+            image.save(buffer, "PNG")
+            return buffer.getvalue()
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(action["action"])
+            self.checked = not self.checked
+            if change_window:
+                self.window += 1
+
+    page = Checkbox()
+    prompts = []
+    reviews = []
+
+    async def deltas(self, client, image, text):
+        prompts.append(text)
+        if isinstance(image, tuple):
+            reviews.append(image)
+        yield "click #1\n" if len(prompts) <= 2 else "done checked"
+
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", enabled)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    asyncio.run(runner.run("enable alerts"))
+    assert "Alerts checked" in prompts[1]
+    assert "NO EFFECT" not in prompts[1]
+    if enabled and not change_window:
+        assert page.actions == ["click"]
+        assert page.checked
+        assert len(reviews) == 1
+        _, before, after = reviews[0]
+        for uri, expected in [(before, 255), (after, 0)]:
+            with Image.open(io.BytesIO(base64.b64decode(uri.split(",")[1]))) as crop:
+                center = crop.getpixel((crop.width // 2, crop.height // 2))[0]
+                assert abs(center - expected) < 10
+    else:
+        assert not reviews
+        assert page.actions == ["click", "click"]
+
+
+@pytest.mark.parametrize("total", [3, 7])
+@pytest.mark.parametrize(
+    "mode", ["counter", "renumber", "no_handle", "resize", "shift"]
+)
+def test_desktop_count_follows_the_control(monkeypatch, desktop, total, mode):
+    class Counter(ButtonDesktop):
+        handle = object()
+
+        async def elements(self, target):
+            control = (await super().elements(target))[0]
+            control["name"] = self.label
+            if mode != "no_handle":
+                control["element"] = self.handle
+            if self.actions and mode in ("resize", "shift"):
+                # Symmetric growth keeps the center fixed. One-sided growth moves it.
+                left = 1220 if mode == "resize" else 1240
+                control["rect"] = (left, 708, 1340, 732)
+            if mode == "renumber" and self.actions:
+                return [
+                    dict(control, name="Other", rect=(0, 0, 40, 40), element=object()),
+                    control,
+                ]
+            return [control]
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(action["element"])
+            self.label = f"Pad {len(self.actions)}" if mode != "renumber" else "Updated"
+
+    page = Counter(label="Pad")
+    reviews = []
+
+    async def deltas(self, client, image, text):
+        reviews.append(isinstance(image, tuple))
+        if page.actions and mode == "shift":
+            assert self.expected_clicks == ((504, 500, page.label),)
+        number = 2 if mode == "renumber" and page.actions else 1
+        yield f"click #{number}\n"
+
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(executor, "MAX_STEPS", 25)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor(
+        "", "local", Tabs([page]), AsyncMock(), AsyncMock(), click_count=(total, 1)
+    )
+    runner.may_act.set()
+    answer = asyncio.run(runner.run("click the counter"))
+    assert len(page.actions) == total
+    assert page.actions[0] == "Pad"
+    assert page.actions[1] == ("Updated" if mode == "renumber" else "Pad 1")
+    assert answer == f"Dispatched {total} clicks."
+    assert not any(reviews)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["handle", "role", "position", "resize_without_handle", "window", "replaced"],
+)
+def test_desktop_count_drops_on_target_change(monkeypatch, desktop, change):
+    class Replacement(ButtonDesktop):
+        handle = object()
+
+        def foreground(self):
+            return LargeDisplay(
+                display_id=2 if self.actions and change == "window" else 1
+            )
+
+        async def elements(self, target):
+            entry = (await super().elements(target))[0]
+            if change not in ("position", "resize_without_handle"):
+                entry["element"] = self.handle
+            if self.actions:
+                if change == "handle":
+                    entry["element"] = object()
+                elif change == "replaced":
+                    # The original control still exists elsewhere, with the same name.
+                    return [
+                        dict(entry, element=object()),
+                        dict(entry, rect=(0, 0, 80, 24)),
+                    ]
+                elif change == "role":
+                    entry["role"] = "checkbox"
+                elif change == "position":
+                    entry["rect"] = (100, 100, 180, 124)
+                elif change == "resize_without_handle":
+                    entry["rect"] = (1220, 708, 1340, 732)
+            return [entry]
+
+    page = Replacement()
+
+    async def deltas(self, client, image, text):
+        if len(page.actions) == 1:
+            if change == "replaced":
+                # The original handle moved. Its replacement at the old location must not bypass review.
+                assert self.expected_clicks == ((16, 8, "Save"),)
+            else:
+                assert not self.expected_clicks
+        yield "click #1\n" if len(page.actions) < 2 else "done checked"
+
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor(
+        "", "local", Tabs([page]), AsyncMock(), AsyncMock(), click_count=(2, 1)
+    )
+    runner.may_act.set()
+    assert asyncio.run(runner.run("press twice")) == "checked"
+    assert runner.click_count is None
+    assert not runner.expected_clicks
+
+
+def test_desktop_count_matches_a_renamed_group(monkeypatch, desktop):
+    class Pair(ButtonDesktop):
+        async def elements(self, target):
+            return [
+                {
+                    "role": "button",
+                    "name": f"{key} {self.actions.count(key)}",
+                    "rect": (x, 700, x + 80, 740),
+                    "element": key,
+                }
+                for x, key in [(600, "A"), (1880, "B")]
+            ]
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(control["element"])
+
+    async def deltas(self, client, image, text):
+        assert not isinstance(image, tuple)
+        if page.actions:
+            n = len(page.actions) // 2
+            assert self.expected_clicks == ((250, 500, f"A {n}"), (750, 500, f"B {n}"))
+        yield "click #1\nclick #2\n"
+
+    page = Pair()
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor(
+        "", "local", Tabs([page]), AsyncMock(), AsyncMock(), click_count=(3, 2)
+    )
+    runner.may_act.set()
+    assert (
+        asyncio.run(runner.run("repeat the pair three times")) == "Dispatched 6 clicks."
+    )
+    assert page.actions == list("ABABAB")

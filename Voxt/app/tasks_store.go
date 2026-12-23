@@ -34,7 +34,9 @@ const (
 // savedTask is a task in the document. Prompt and Added are its words in
 // documents of before a task had turns.
 type savedTask struct {
+	Name    string             `json:"name,omitempty"`
 	Model   settings.TaskModel `json:"model,omitzero"`
+	SGLive  bool               `json:"sglive,omitempty"`
 	ID      string             `json:"id"`
 	Dir     string             `json:"dir"`
 	Session string             `json:"session,omitempty"`
@@ -92,7 +94,7 @@ func taskProgressChanged(old, now harness.Snapshot) bool {
 // For an unfinished turn Ended is the checkpoint time, not a confirmed stop.
 func (item *taskItem) saved(now time.Time) savedTask {
 	snap := item.snap
-	s := savedTask{Model: item.model, ID: item.id, Dir: item.dir, Session: snap.ID, Sessions: item.sessions, Turns: item.turns, Words: snap.Words, State: snap.State, Reason: snap.Reason, Tokens: snap.Tokens, Todos: snap.Todos, Message: snap.Result, Started: snap.Started, Ended: snap.Ended, Files: item.files, NoDiff: item.noDiff}
+	s := savedTask{Name: item.name, SGLive: item.sglive, Model: item.model, ID: item.id, Dir: item.dir, Session: snap.ID, Sessions: item.sessions, Turns: item.turns, Words: snap.Words, State: snap.State, Reason: snap.Reason, Tokens: snap.Tokens, Todos: snap.Todos, Message: snap.Result, Started: snap.Started, Ended: snap.Ended, Files: item.files, NoDiff: item.noDiff}
 	if snap.State.Busy() {
 		s.Ended = now
 	}
@@ -130,7 +132,7 @@ func (s savedTask) item() *taskItem {
 	if s.Error != "" {
 		snap.Err = errors.New(s.Error)
 	}
-	item := &taskItem{model: s.Model, id: s.ID, dir: s.Dir, turns: s.Turns, snap: snap, sessions: s.Sessions, files: s.Files, noDiff: s.NoDiff}
+	item := &taskItem{name: s.Name, sglive: s.SGLive, model: s.Model, id: s.ID, dir: s.Dir, turns: s.Turns, snap: snap, sessions: s.Sessions, files: s.Files, noDiff: s.NoDiff}
 	item.know(snap) // one kept before Sessions were
 	return item
 }

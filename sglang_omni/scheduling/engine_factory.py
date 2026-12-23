@@ -29,6 +29,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
 )
 from sglang_omni.scheduling.types import (
     DeferredAdmission,
+    DeferredResult,
     RequestDataT,
     StreamOutputBuilder,
 )
@@ -494,7 +495,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
     @abstractmethod
     def make_adapters(self, model: torch.nn.Module) -> tuple[
         Callable[[StagePayload], RequestDataT | DeferredAdmission[RequestDataT]] | None,
-        Callable[[RequestDataT], StagePayload] | None,
+        Callable[[RequestDataT], StagePayload | DeferredResult] | None,
     ]:
         raise NotImplementedError
 
@@ -556,7 +557,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
             Callable[[StagePayload], RequestDataT | DeferredAdmission[RequestDataT]]
             | None
         ),
-        result_adapter: Callable[[RequestDataT], StagePayload] | None,
+        result_adapter: Callable[[RequestDataT], StagePayload | DeferredResult] | None,
         extra_scheduler_kwargs: SchedulerExtras[RequestDataT],
     ) -> "OmniScheduler[RequestDataT]":
         from sglang_omni.scheduling import omni_scheduler
@@ -662,7 +663,7 @@ class TtsEngineBuilder(SGLangGenerationEngineBuilder[RequestDataT]):
             Callable[[StagePayload], RequestDataT | DeferredAdmission[RequestDataT]]
             | None
         ),
-        result_adapter: Callable[[RequestDataT], StagePayload] | None,
+        result_adapter: Callable[[RequestDataT], StagePayload | DeferredResult] | None,
     ) -> "OmniScheduler[RequestDataT]":
         return super().make_scheduler(
             model_worker=model_worker,

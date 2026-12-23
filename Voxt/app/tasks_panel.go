@@ -49,6 +49,7 @@ type taskPanel struct {
 	question   int             // the question the number keys answer
 	micSession string          // A click in the card keeps the original insertion target.
 	win        taskPanelWindow
+	result     taskResultNotice
 }
 
 func (p *taskPanel) overList() bool {
@@ -95,6 +96,7 @@ func (a *app) panelSaid(item *taskItem) {
 
 // panelDrop takes a task off the panel; the Tasks page keeps it.
 func (a *app) panelDrop(id string) {
+	a.silenceAnswer()
 	p := &a.panel
 	p.ids = slices.DeleteFunc(p.ids, func(other string) bool { return other == id })
 	if p.current == id {
@@ -180,6 +182,27 @@ func (a *app) syncCapsule() {
 	}
 }
 
+// Resizing during the click frame stretches the old capsule over the card.
+// A request can open a different card before the queued click runs.
+func (a *app) toggleTaskPanelAfterFrame() {
+	if a.taskVoiceOnCard() {
+		a.cancelSession()
+		return
+	}
+	p := &a.panel
+	id, open, draft := p.current, p.open, p.draft
+	a.post(func() {
+		if p.current != id || p.open != open || p.draft != draft || a.taskVoiceOnCard() || !a.panelVisible() {
+			return
+		}
+		if open {
+			a.panelFold()
+		} else {
+			a.reopenTaskPanel()
+		}
+	})
+}
+
 func (a *app) panelFold() {
 	if a.taskVoiceOnCard() {
 		a.cancelSession()
@@ -253,6 +276,9 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	}
 	if old.State != snap.State || !old.Started.Equal(snap.Started) {
 		item.unseen = snap.State == harness.Waiting || snap.State == harness.Failed
+		if item.unseen && !a.prefs.Features.TaskCapsule && !a.tasksWatched() && !(p.open && p.current == item.id && a.panelVisible()) {
+			a.addTaskResult(item)
+		}
 	}
 	if len(snap.Asks) > 0 {
 		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {

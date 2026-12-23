@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal, TypedDict
 
-from sglang_omni.scheduling.types import SpecTokensDetailsDict
+from sglang_omni.scheduling.types import SpecTokensDetailsDict, TranscriptWord
 
 
 class TokenUsageDict(TypedDict):
@@ -55,6 +55,7 @@ class TranscriptHypothesis:
     finish_reason: str
     token_ids: list[int] = field(default_factory=list)
     token_logprobs: list[float] = field(default_factory=list)
+    words: list[TranscriptWord] | None = None
 
 
 DiarizationOperation = Literal["open", "append", "finish", "close", "reset"]

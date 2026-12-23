@@ -100,7 +100,7 @@ func (a *app) sendTask() {
 		return // keep the draft until the user chooses to resume
 	}
 	if item == nil {
-		item = &taskItem{model: a.prefs.Features.TaskModel, id: core.NewID(time.Now()), dir: a.tasksDir()}
+		item = &taskItem{model: a.prefs.Features.TaskModel, sglive: a.tasks.sglive, id: core.NewID(time.Now()), dir: a.tasksDir()}
 	}
 	a.tasks.sendingDraft, a.tasks.sendingTo = words, item.id
 	a.sayToTask(item, words, taskContext(a.tasks.selection))
@@ -161,7 +161,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			cfg, err = a.taskConfig(item.dir, ask, item.model)
 		}
 		var before *taskFolderScan
-		if err == nil && rests {
+		if err == nil && rests && !item.sglive { // SGLive works on the screen, not in the folder
 			before = scanTaskFolder(item.dir)
 		}
 		if err == nil && fresh && run != nil {
@@ -293,7 +293,15 @@ func (a *app) continueTask(id string) {
 		return
 	}
 	words, context := i18n.T("Go on from where you stopped."), ""
-	if item.snap.State == taskInterrupted {
+	if a.tasks.sglive && (taskBegan(item.snap) || item.snap.State == taskInterrupted || len(item.snap.Words) == 0) {
+		// The gateway forgets the request when the connection breaks. A turn
+		// that continueTask began has no words of the user.
+		said := item.snap.Words
+		for i := len(item.turns) - 1; len(said) == 0 && i >= 0; i-- {
+			said = item.turns[i].Words
+		}
+		words = i18n.T("Look at the screen and do only what is left of this request:") + " " + strings.Join(said, "\n")
+	} else if item.snap.State == taskInterrupted {
 		if item.snap.ID == "" {
 			return
 		}
