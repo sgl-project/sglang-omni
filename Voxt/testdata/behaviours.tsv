@@ -171,6 +171,8 @@ Command-line dictionary import	L	TestDictionaryCLIImports	none
 Command-line dictionary import	L	TestDictionaryCLIFailures	none
 Command-line personal dictionary: read and replace without a restart	L	TestCommandReplacesThePersonalDictionary	none
 Command-line personal dictionary: an unsaved edit in the app is kept	L	TestCommandLeavesAnUnsavedEditAlone	none
+Command-line App enhancement rules: read, replace and merge without a restart	L	TestCommandUpdatesAppEnhancementRules	none
+Command-line App enhancement rules: an unsaved edit in the app is kept	L	TestCommandLeavesAppEnhancementEditAlone	none
 In-app update	L	TestAppUpdated	The upgrade from 1.x has no automatic run
 In-app update	M	scripts/mac-update-e2e.sh	none
 First use: opening, setup guide, import from 1.x	L	TestOnboardingDemoActionControls	none

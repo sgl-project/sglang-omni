@@ -6,6 +6,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 ### Added
 - **Switch features while recording** (#5577): press another feature's shortcut, or Tab, and the recording goes on as Translate, Rewrite or Transcribe, with nothing to say again. The shortcut that started it, the current feature's and Transcribe's all end it. With Strict shortcuts on, other shortcuts still do nothing.
+- **App enhancement rules from the command line**: `Voxt app-enhancement rules` prints your App enhancement groups as JSON, and `Voxt app-enhancement rules set [--merge] FILE` replaces or merges groups while Voxt runs, so a script or an agent can update per-app rules without a restart. The next dictation uses the new rules immediately, and an unsaved edit in the App enhancement page is never overwritten.
 - **Personal dictionary from the command line**: `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it while Voxt runs, so a script or an agent can update it without a restart. The next dictation uses the new text. An unsaved edit in the Dictionary page is never overwritten.
 - Customize the task shortcut, drag task cards and open changed files from a result. Review browser and Mac actions before they run.
 - **Tasks with DeepSeek Harness**: Open Tasks in the sidebar to start a task by voice or by typing, check progress in the floating panel and insert the result in the original text field. No task is sent before you read what it may do and press Got it.
@@ -89,6 +90,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 #### 新增
 - **录音中切换功能**（#5577）：按另一个功能的快捷键或 Tab，录音继续，改按翻译、改写或转录处理，不用重说。开始录音的快捷键、当前功能的快捷键和转录的快捷键都能结束录音。打开“快捷键严格模式”后，其他快捷键照旧不起作用。
+- **从命令行读写应用增强规则**：`Voxt app-enhancement rules` 以 JSON 输出当前应用增强分组，`Voxt app-enhancement rules set [--merge] FILE` 可在 Voxt 运行时整份替换或按分组 ID 合并更新，脚本或 Agent 更新后无需重启，下一次听写立即生效。应用增强页里尚未保存的编辑不会被覆盖。
 - **从命令行读写个人词典**：`Voxt dictionary notes` 输出个人词典的 Markdown，`Voxt dictionary notes set FILE` 在 Voxt 运行时替换它，脚本或 Agent 更新后不用重启，下一次听写就会用上。词典页里还没保存的编辑不会被覆盖。
 - 可自定义任务快捷键、拖动任务卡片、从结果打开改动过的文件，并在执行浏览器和 Mac 操作前核对具体内容。
 - **使用 DeepSeek Harness 执行任务**。在侧边栏打开「任务」，用语音或打字交代任务，在浮窗里查看进度，再把结果插回原来的输入框。看过任务能做什么并点「知道了」之前，不会发送任何任务。

@@ -54,6 +54,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "dictionary" {
 		os.Exit(runDictionaryCLI(os.Args[2:]))
 	}
+	// `Voxt app-enhancement rules` (appenhance_cli.go) too: the running
+	// app reads or updates its App enhancement rules without a restart.
+	if len(os.Args) > 1 && os.Args[1] == "app-enhancement" {
+		os.Exit(runAppEnhancementCLI(os.Args[2:]))
+	}
 	// Settings commands use an explicit library. Confirmed edits take the app lock.
 	if len(os.Args) > 1 && os.Args[1] == "settings" {
 		os.Exit(settingsCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
@@ -164,23 +169,24 @@ func main() {
 			a.importLibraryKeys(libraryKeys)
 			libraryKeys = nil
 		}
-		a.probeOmniRuntime()     // models_omni.go: the models page warns without one
-		a.systemThemeChanged()   // settings_overlay_controller.go: overlays that follow the system
-		a.applyBeta()            // updates.go: betas or not, before the first check
-		a.loadUpdates()          // updates.go: restore persisted update state for sidebar and tray
-		a.startHelper()          // helperlink.go
-		a.openTray()             // tray.go: the menu bar icon, close to the menu bar
-		a.loadAskDraft()         // rewrite_box_draft.go: what was typed in Ask and not sent
-		a.loadSessions()         // session_keep.go: the sessions of the last run
-		a.applyDock()            // tray.go: in the Dock or not
-		a.connectWindowLife()    // tray.go
-		a.watchBundle()          // updates.go: an update installed while it runs
-		a.watchReleases()        // updates_github.go: the daily check without a feed
-		a.expireRecordings()     // history_retry.go: recordings kept for a retry, past their time
-		a.expireMeetingAudio()   // meeting_audio.go: a failed meeting's recording, past its 7 days
-		a.openHistoryAccess()    // history_access.go: the socket, when the setting is on
-		a.openTranscribeSocket() // transcribe_socket.go: `Voxt transcribe`
-		a.openDictionarySocket() // dictionary_socket.go: `Voxt dictionary import`
+		a.probeOmniRuntime()         // models_omni.go: the models page warns without one
+		a.systemThemeChanged()       // settings_overlay_controller.go: overlays that follow the system
+		a.applyBeta()                // updates.go: betas or not, before the first check
+		a.loadUpdates()              // updates.go: restore persisted update state for sidebar and tray
+		a.startHelper()              // helperlink.go
+		a.openTray()                 // tray.go: the menu bar icon, close to the menu bar
+		a.loadAskDraft()             // rewrite_box_draft.go: what was typed in Ask and not sent
+		a.loadSessions()             // session_keep.go: the sessions of the last run
+		a.applyDock()                // tray.go: in the Dock or not
+		a.connectWindowLife()        // tray.go
+		a.watchBundle()              // updates.go: an update installed while it runs
+		a.watchReleases()            // updates_github.go: the daily check without a feed
+		a.expireRecordings()         // history_retry.go: recordings kept for a retry, past their time
+		a.expireMeetingAudio()       // meeting_audio.go: a failed meeting's recording, past its 7 days
+		a.openHistoryAccess()        // history_access.go: the socket, when the setting is on
+		a.openTranscribeSocket()     // transcribe_socket.go: `Voxt transcribe`
+		a.openDictionarySocket()     // dictionary_socket.go: `Voxt dictionary import`
+		a.openAppEnhancementSocket() // appenhance_socket.go: `Voxt app-enhancement rules`
 		a.announceURL = announce.URL
 		a.checkAnnouncements() // announcements.go
 		// Resume a saved sync only in builds where the user can stop it.
