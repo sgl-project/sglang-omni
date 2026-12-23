@@ -1,7 +1,9 @@
 package main
 
 import (
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
@@ -48,5 +50,12 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 	}
 	if !slices.Equal(run.did, []string{"allow login", "allow resume", "refuse web", "refuse direct"}) {
 		t.Fatal(run.did)
+	}
+}
+
+func TestTaskHTTPWarning(t *testing.T) {
+	v := buildTaskAsk(i18n.CurrentTranslator(), harness.Ask{Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"click","url":"http://example.org","label":"Submit"}`}}, taskStateInput{})
+	if !strings.Contains(v.Warning, "not encrypted") || !strings.Contains(v.Warning, "submit") {
+		t.Fatal(v.Warning)
 	}
 }

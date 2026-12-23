@@ -349,6 +349,9 @@ func (v *taskAskViewState) describeBrowser(translator *i18n.Translator, step har
 		v.Sentence = translator.T("Click “%s” on this page?", label)
 		v.Warning = translator.T("This could send or submit information immediately. Check the target in the app before allowing.")
 	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(args.URL)), "http:") {
+		v.Warning = strings.TrimSpace(translator.T("This HTTP connection is not encrypted.") + " " + v.Warning)
+	}
 }
 
 func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask harness.Ask) {

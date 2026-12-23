@@ -330,7 +330,7 @@ export async function launch(visible = false) {
                             ['button', 'submit', 'checkbox', 'radio'].includes(node.type)) &&
                         node.tagName !== 'A'
                     ) {
-                        if (review && globalThis.voxtControls.compose(node) !== review) throw Error();
+                        if ((globalThis.voxtControls.compose(node) ?? null) !== review) throw Error();
                         node.click();
                         return 'Clicked. Verify the result before reporting success.';
                     }
@@ -355,7 +355,12 @@ export async function launch(visible = false) {
             function (expected, id) {
                 if (location.href !== expected) throw Error();
                 const { nodes, compose } = globalThis.voxtControls;
-                return compose(nodes[Number(id) - 1]);
+                const node = nodes[Number(id) - 1];
+                const draft = compose(node);
+                // A localized or incomplete composer may not expose all the fields.
+                if (!draft && node.closest('[role=dialog],form')?.querySelector('textarea,[contenteditable=true],input[type=email]'))
+                    throw Error('Cannot verify this draft');
+                return draft;
             },
             new URL(args.url).href,
             control.id,
@@ -453,12 +458,9 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         if (decision !== 'allowed-once') throw Error('Browser action declined. Stop here.');
                     };
                     let review;
-                    if (
-                        args.action === 'click' &&
-                        /^(?:send(?: mail| email| message)?|发送(?:邮件)?|寄出)(?:\s*[(（].*)?$/i.test(
-                            args.label.trim(),
-                        )
-                    ) {
+                    const mailbox = ['mail.google.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com'].includes(url.hostname);
+                    const send = /^(?:send(?: mail| email| message| now| and archive)?|schedule send|发送(?:邮件)?|寄出|傳送|送信|enviar)(?:\s*[(（].*)?$/i.test(args.label?.trim());
+                    if (args.action === 'click' && (mailbox || send)) {
                         const timer = setTimeout(close, 25000);
                         exec.signal.addEventListener('abort', close, { once: true });
                         try {
@@ -467,7 +469,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             clearTimeout(timer);
                             exec.signal.removeEventListener('abort', close);
                         }
-                        if (!review || Buffer.byteLength(review) > 65000)
+                        if ((!review && send) || (review && Buffer.byteLength(review) > 65000))
                             throw Error(
                                 'Could not verify the recipients and message. Do not send. Return a draft for manual review.',
                             );

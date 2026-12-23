@@ -57,3 +57,34 @@ test('ending a task closes its private browser exactly once and invalidates the 
     assert.equal(closed, 1);
     await assert.rejects(tool.execute({ ...args, action: 'read' }, exec), /Open the task browser first/);
 });
+
+test('mailbox clicks review live drafts independently of button language', async () => {
+    let tool, draft, reason;
+    const browser = {
+        preview: async () => draft,
+        run: async (_, signal, review) => review || 'ok',
+        close() {},
+    };
+    registerBrowser({
+        effect() {},
+        tools: { register(t) { tool = t; } },
+        async waterfall(scope, method, request) {
+            reason = request.reason;
+            return 'allowed-once';
+        },
+    }, x => x, x => x, async () => browser);
+    const exec = { agent: { session: { header: {} } }, callId: 'offline', signal: new AbortController().signal };
+    for (const url of ['https://mail.google.com/', 'https://outlook.office.com/mail/']) {
+        await tool.execute({ action: 'open', url }, exec);
+        const click = label => tool.execute({ action: 'click', url, element: '1', label }, exec);
+        draft = JSON.stringify({ to: 'test@example.invalid', body: 'test' });
+        for (const label of ['傳送', '送信', 'Enviar', 'Send now', 'Send and archive', 'Schedule send', 'Envoyer']) {
+            assert.equal(await click(label), draft);
+            assert.equal(reason, 'voxt-mail-send:' + draft);
+        }
+        draft = undefined;
+        await assert.rejects(click('送信'), /verify the recipients/);
+        assert.equal(await click('Inbox'), 'ok');
+        assert.equal(reason, 'voxt-browser-action');
+    }
+});
