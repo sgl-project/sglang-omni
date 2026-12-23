@@ -108,28 +108,27 @@ def test_live_pipeline_realtime_stream(speech: bool) -> None:
     assert total_frames > 0
 
     spec = AmphionLiveSpec.from_model_dir(model_dir_env)
-    if spec.is_hybrid_backbone and speech:
-        # note (wangzihao): With idle pause disabled, silence fills the window before the question arrives.
-        window = AmphionLiveWindow(
-            sliding_window_mode="basic", window_high_tokens=128, window_low_tokens=64
-        )
-        silent_frames = window.window_high_tokens
-        clipped_pcm = bytes(silent_frames * FRAME_BYTES) + clipped_pcm
-        total_frames += silent_frames
-    else:
-        window = AmphionLiveWindow()
-        silent_frames = 0
-    expected_unit_ids = [f"unit_{index}" for index in range(total_frames)]
-    question_units = set(expected_unit_ids[silent_frames:])
-
+    silent_frames = 0
     pipeline_config: AmphionLivePipelineConfig
     if spec.is_hybrid_backbone:
         pipeline_config = AmphionLive9BPipelineConfig(
             model_path=model_dir_env,
             max_sessions=2,
             idle_pause=False,
-            window=window,
         )
+        if speech:
+            # note (wangzihao): Without a cut, 256 frames plus the reserved decode burst exceed 768 tokens before the question.
+            pipeline_config.stage_named("thinker").engine.context_length = 768
+            pipeline_config.window = AmphionLiveWindow(
+                sliding_window_mode="basic",
+                window_high_tokens=128,
+                window_low_tokens=64,
+            )
+            silent_frames = 256
+            clipped_pcm = bytes(silent_frames * FRAME_BYTES) + clipped_pcm
+            total_frames += silent_frames
+        else:
+            pass
     elif spec.hidden_size >= MIN_4B_HIDDEN_SIZE:
         pipeline_config = AmphionLive4BPipelineConfig(
             model_path=model_dir_env,
@@ -143,6 +142,8 @@ def test_live_pipeline_realtime_stream(speech: bool) -> None:
             idle_pause=False,
         )
 
+    expected_unit_ids = [f"unit_{index}" for index in range(total_frames)]
+    question_units = set(expected_unit_ids[silent_frames:])
     startup_timeout_s = float(os.environ.get("SGLANG_OMNI_STARTUP_TIMEOUT", "600"))
 
     async def run_live_check() -> None:

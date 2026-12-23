@@ -4996,9 +4996,12 @@ def abort_from_stage_thread(scheduler: OmniScheduler, request_id: str) -> None:
     assert thread_errors == []
 
 
-@pytest.mark.parametrize("tp_size,cut", [(1, True), (1, False), (2, True)])
-def test_scheduler_admits_arrivals_before_selecting_the_batch_after_a_cut(
-    monkeypatch: pytest.MonkeyPatch, tp_size: int, cut: bool
+@pytest.mark.parametrize(
+    "tp_size,recheck,expected",
+    [(1, True, ["first", "second"]), (1, False, ["first"]), (2, True, ["first"])],
+)
+def test_scheduler_admits_arrivals_before_prefill_only_when_requested(
+    monkeypatch: pytest.MonkeyPatch, tp_size: int, recheck: bool, expected: list[str]
 ) -> None:
     install_tp_broadcast(monkeypatch)
     scheduler = tp_rank_scheduler(0, tp_size, "idle")
@@ -5006,13 +5009,12 @@ def test_scheduler_admits_arrivals_before_selecting_the_batch_after_a_cut(
     scheduler.pause_state = PauseState()
     scheduler.process_admin_requests = lambda: None
     scheduler.get_next_batch_to_run = Mock(side_effect=StopIteration)
-    scheduler.session_bridge = SimpleNamespace(history_cut_count=0)
     admitted: list[str] = []
 
     def admit(payloads: list[StagePayload]) -> None:
         admitted.extend(payload.request_id for payload in payloads)
         if len(admitted) == 1:
-            scheduler.session_bridge.history_cut_count += int(cut)
+            scheduler.recheck_inbox_before_prefill = recheck
             scheduler.enqueue(
                 IncomingMessage("second", "new_request", new_stage_payload("second"))
             )
@@ -5025,7 +5027,7 @@ def test_scheduler_admits_arrivals_before_selecting_the_batch_after_a_cut(
     )
     with pytest.raises(StopIteration):
         scheduler.event_loop_normal()
-    assert admitted == (["first", "second"] if cut and tp_size == 1 else ["first"])
+    assert admitted == expected
 
 
 @pytest.mark.parametrize("tp_size", [1, 2])

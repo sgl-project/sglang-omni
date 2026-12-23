@@ -5958,13 +5958,11 @@ class OmniScheduler(Generic[RequestDataT]):
         while self.running:
             self.increment_scheduler_iterations()
             self.process_admin_requests()
-            bridge = self.session_bridge
-            previous_cut_count = bridge.history_cut_count if bridge is not None else 0
+            self.recheck_inbox_before_prefill: bool = False
             self.drain_ready_requests()
-            # note (wangzihao): Units arriving during a history cut can share this prefill. A second receive on TP ranks would require another coordinated broadcast.
+            # note (wangzihao): A second receive on TP ranks would require another coordinated broadcast.
             if (
-                bridge is not None
-                and bridge.history_cut_count != previous_cut_count
+                self.recheck_inbox_before_prefill
                 and self.tp_size == 1
                 and self.running
                 and not self.pause_state.paused

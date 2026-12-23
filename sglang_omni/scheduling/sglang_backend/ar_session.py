@@ -360,7 +360,6 @@ class ARSessionBridge:
         self.sessions: dict[str, BridgeSession] = {}
         self.units_by_request_id: dict[str, SessionUnit] = {}
         self.cancelling_request_id: str | None = None
-        self.history_cut_count: int = 0
 
     def drain(self) -> None:
         self.bridge_scheduler.synchronize_launched_decode()
@@ -643,7 +642,6 @@ class ARSessionBridge:
         if history_cut is not None:
             self.drop_history(session, native_session, history_cut)
             self.adapter.on_history_cut(unit.session_identity, history_cut)
-            self.history_cut_count += 1
             history_length -= history_cut.length
         else:
             pass

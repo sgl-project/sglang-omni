@@ -85,37 +85,6 @@ def build_hybrid_decode_cuda_graph_batch_sizes(max_batch_size: int) -> list[int]
     return capped_buckets(candidates, target_cap)
 
 
-def window_rotary_cache(
-    model: AmphionLiveBackboneModel, required_tokens: int
-) -> torch.Tensor:
-    embeddings = [
-        layer for layer in model.modules() if isinstance(layer, RotaryEmbedding)
-    ]
-    if not embeddings:
-        raise ValueError("AmphionLive window requires rotary embeddings")
-    else:
-        cache = embeddings[0].cos_sin_cache
-    for layer in embeddings:
-        if (
-            not layer.is_neox_style
-            or layer.position_start != 0
-            or not 0 < layer.rotary_dim <= layer.head_size
-            or layer.rotary_dim % 2
-            or layer.rotary_dim != cache.shape[1]
-            or cache.shape[0] < required_tokens
-            or (
-                layer.cos_sin_cache is not cache
-                and not torch.equal(layer.cos_sin_cache, cache)
-            )
-        ):
-            raise ValueError(
-                "AmphionLive window requires a shared, zero-based Neox rotary cache"
-            )
-        else:
-            pass
-    return cache
-
-
 class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
     """Build the SGLang-Omni Stage 1 Thinker scheduler for Qwen3.5 9B and Qwen3 4B/1.7B."""
 
@@ -305,13 +274,30 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             pass
         device = model.get_input_embeddings().weight.device
         self.heads = DuplexHeads.from_spec(self.spec, device=device)
-        for layer in self.heads.modules():
-            if isinstance(layer, BandedWindowLayer):
-                layer.avoid_cudnn = (
-                    self.window.sliding_window_mode == "basic" and device.type == "cuda"
+        if self.window.sliding_window_mode == "basic":
+            # note (wangzihao): Qwen3.5 shares one rotary embedding across its full-attention layers.
+            embeddings = [
+                layer for layer in model.modules() if isinstance(layer, RotaryEmbedding)
+            ]
+            if len(embeddings) != 1:
+                raise ValueError(
+                    "AmphionLive window requires a shared rotary embedding"
                 )
             else:
+                rotary = embeddings[0]
+            assert rotary.is_neox_style and rotary.position_start == 0
+            cos_sin_cache = rotary.cos_sin_cache
+            if cos_sin_cache.shape[0] < self.context_length:
+                raise ValueError("AmphionLive window exceeds the rotary cache length")
+            else:
                 pass
+            for layer in self.heads.modules():
+                if isinstance(layer, BandedWindowLayer):
+                    layer.avoid_cudnn = device.type == "cuda"
+                else:
+                    pass
+        else:
+            cos_sin_cache = None
         self.adapter = AmphionLiveThinkerAdapter(
             model,
             self.heads,
@@ -320,11 +306,7 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             tokenizer=self.tokenizer,
             context_length=self.context_length,
             window=self.window,
-            cos_sin_cache=(
-                window_rotary_cache(model, self.context_length)
-                if self.window.sliding_window_mode == "basic"
-                else None
-            ),
+            cos_sin_cache=cos_sin_cache,
             prefill_coalesce_wait_ms=self.prefill_coalesce_wait_ms,
         )
         return None, None

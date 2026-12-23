@@ -234,6 +234,9 @@ class AmphionLiveThinkerAdapter(
             snapshot.position_count -= end - start
             snapshot.dropped_positions += end - start
             snapshot.dropped_rows += removed_rows
+        # note (wangzihao): Frames that arrived during the KV move can still share this prefill.
+        assert self.scheduler is not None
+        self.scheduler.recheck_inbox_before_prefill = True
 
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
