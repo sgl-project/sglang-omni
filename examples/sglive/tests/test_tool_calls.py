@@ -216,7 +216,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(headers, [bearer, None, bearer, bearer, None])
 
     async def test_vision_executor_endpoint(self) -> None:
-        """Only the screenshot executor goes to VISION_BASE_URL with VISION_API_KEY."""
+        """Only the screenshot executor goes to --vision-base-url with VISION_API_KEY."""
         requests = []
 
         def respond(request: httpx.Request) -> httpx.Response:
@@ -305,7 +305,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(after, expected)
 
     async def test_router_reasoning_effort(self) -> None:
-        """EXECUTOR_REASONING reaches the routing request; unset, that request is unchanged."""
+        """--executor-reasoning reaches the routing request; unset, that request is unchanged."""
         bodies = []
 
         def respond(request: httpx.Request) -> httpx.Response:

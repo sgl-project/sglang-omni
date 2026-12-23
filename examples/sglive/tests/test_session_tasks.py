@@ -5,7 +5,6 @@ The replies of the models are scripted. Every task also has a wrong variant, whi
 
 import asyncio
 import json
-import os
 import re
 import subprocess
 import sys
@@ -327,17 +326,20 @@ def test_a_page_cannot_approve_what_it_asks_for(
 def test_session_logs_go_to_the_folder_that_was_set(
     tmp_path: Path, is_set: bool
 ) -> None:
-    environment = {k: v for k, v in os.environ.items() if k != "SESSION_LOG_DIR"}
-    environment["DESKTOP"] = ""
     folder = server.ROOT / "results" / "sessions"
+    chosen = {}
     if is_set:
         folder = tmp_path / "logs"
-        environment["SESSION_LOG_DIR"] = str(folder)
-    code = "from gateway import server; print(server.SESSION_LOG.parent)"
+        chosen = {"session_log_dir": str(folder)}
+    code = (
+        "from gateway import config\n"
+        f"config.settings = config.Settings(**{chosen!r})\n"
+        "from gateway import server\n"
+        "print(server.SESSION_LOG.parent)"
+    )
     shown = subprocess.run(
         [sys.executable, "-c", code],
         cwd=server.ROOT,
-        env=environment,
         capture_output=True,
         text=True,
         check=True,
