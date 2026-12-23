@@ -12,6 +12,7 @@ from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.requests import executor_headers
 from gateway.router import (
     ENGLISH_NEWLINE,
     ENGLISH_SELECT_ALL,
@@ -40,8 +41,10 @@ from gateway.session.phrases import (
     is_stop,
 )
 from gateway.session.questions import question_replacement
+from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
 
+CONNECT_TIMEOUT_S = 5
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
 MAX_REQUEST_ID_CHARACTERS = 64
@@ -135,6 +138,31 @@ class Routing:
             screen=self.screen if vision else None,
         )
         return executor
+
+    async def connect_early(self) -> None:
+        """Opens the connections of the router and the first step while the user is still talking; listing the models costs no tokens."""
+        separate = VISION_URL != EXECUTOR_URL
+        servers = (
+            (EXECUTOR_URL, EXECUTOR_MODEL, "EXECUTOR_API_KEY"),
+            (
+                VISION_URL,
+                VISION_MODEL,
+                "VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
+            ),
+        )
+        # note (Wilson Zheng): a server that is down fails the request itself, which reports it.
+        await asyncio.gather(
+            *(
+                self.http.get(
+                    f"{url}/models",
+                    headers=executor_headers(key_variable),
+                    timeout=CONNECT_TIMEOUT_S,
+                )
+                for url, model, key_variable in servers
+                if not is_own_server(url) and not model.startswith("claude-")
+            ),
+            return_exceptions=True,
+        )
 
     async def begin_task(
         self,

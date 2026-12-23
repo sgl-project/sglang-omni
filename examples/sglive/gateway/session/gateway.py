@@ -115,6 +115,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.front_seq = 0
         self.mic_ms = 0.0
         self.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
+        self.connecting: asyncio.Task[None] | None = None
         self.speech: list[bytes] = []
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)
         self.silence_s = 0.0
