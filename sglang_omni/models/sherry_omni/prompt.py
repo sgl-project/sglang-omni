@@ -14,18 +14,17 @@ class SpeechPrompt:
     cache_key: str | None
     spans: list[tuple[int, torch.Tensor]]
 
-    def inject(self, embeddings: torch.Tensor, start: int) -> None:
-        """Replace only the audio rows overlapping this prefill chunk."""
-        stop = start + len(embeddings)
-        if start < 0 or stop > len(self.input_ids):
-            raise ValueError("Prefill slice outside prompt")
-        for offset, clip in self.spans:
-            left = max(start, offset)
-            right = min(stop, offset + len(clip))
-            if left < right:
-                embeddings[left - start : right - start].copy_(
-                    clip[left - offset : right - offset]
-                )
+
+def inject_audio(
+    embeddings: torch.Tensor, start: int, offset: int, clip: torch.Tensor
+) -> None:
+    """Replace only the audio rows overlapping this prefill chunk."""
+    left = max(start, offset)
+    right = min(start + len(embeddings), offset + len(clip))
+    if left < right:
+        embeddings[left - start : right - start].copy_(
+            clip[left - offset : right - offset]
+        )
 
 
 def prepare_prompt(

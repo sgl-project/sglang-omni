@@ -5,7 +5,7 @@ import unittest
 
 import torch
 
-from sglang_omni.models.sherry_omni.prompt import prepare_prompt
+from sglang_omni.models.sherry_omni.prompt import inject_audio, prepare_prompt
 
 
 class PromptTest(unittest.TestCase):
@@ -26,7 +26,8 @@ class PromptTest(unittest.TestCase):
         b = -a
         prompt = prepare_prompt([7, 248076, 8, 248076], [a, b], 2)
         chunk = torch.zeros(5, 4, dtype=torch.bfloat16)
-        prompt.inject(chunk, 2)
+        for offset, clip in prompt.spans:
+            inject_audio(chunk, 2, offset, clip)
         torch.testing.assert_close(chunk[:2].float(), a[1:])
         torch.testing.assert_close(chunk[2], torch.zeros_like(chunk[2]))
         torch.testing.assert_close(chunk[3:].float(), b[:2])
