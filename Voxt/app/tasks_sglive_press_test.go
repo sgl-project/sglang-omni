@@ -97,6 +97,25 @@ func TestSGLiveClicksHere(t *testing.T) {
 	}
 }
 
+// A task that an answer began looks and clicks like any other.
+func TestSGLiveAnswerThatBeginsATaskClicksHere(t *testing.T) {
+	const words = "new task: tick the box"
+	lines := lookAndCall(t, 2)
+	begun := strings.Split(strings.ReplaceAll(strings.Join(slices.Concat(lines[3:], cameTo(`{"result":"done"}`)), "\n"), `"r1"`, `"r2"`), "\n")
+	a, item := speakToSGLive(t, sglivetest.Serve(t, slices.Concat(lines[:4], []string{
+		`< {"request": "r1", "type": "assistant_message", "kind": "question", "text": "Which day?", "id": 4}`,
+		`> {"type":"question_response","id":4,"request":"r2","text":"` + words + `"}`,
+		`< {"request": "r2", "type": "user_text", "text": "` + words + `"}`, `< {"type": "ended", "request": "r1"}`,
+	}, begun)), sendThe)
+	a.pump("the question", func() bool { return item.snap.State == harness.Asking })
+	ask := sgliveCard(a, item).Asks[0]
+	a.chooseTaskOption(item.id, ask.ID, ask.Questions[0].ID, words)
+	a.pump("the end", func() bool { return !item.snap.State.Busy() })
+	if item.snap.State != harness.Waiting || item.snap.Result != "Over." {
+		t.Fatalf("state %s, result %q, %v", item.snap.State, item.snap.Result, item.snap.Err)
+	}
+}
+
 // A helper that restarts has no watch and no look, so the click that waited is not
 // done, and the next step starts a new watch.
 func TestSGLiveWatchesAgain(t *testing.T) {

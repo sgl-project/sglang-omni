@@ -25,7 +25,7 @@ from gateway.router import (
     route_request,
     shortcut_key,
 )
-from gateway.session.front import REQUEST_ID
+from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.memory import EventKind
 from gateway.session.options import (
     EXECUTOR_MODEL,
@@ -50,7 +50,6 @@ from playwright.async_api import Error as PlaywrightError
 CONNECT_TIMEOUT_S = 5
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
-MAX_REQUEST_ID_CHARACTERS = 64
 # The words of Playwright and of the two desktop backends for a key they do not have.
 UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
 
@@ -68,14 +67,8 @@ def error_code(error: Exception) -> str:
 class Routing:
     """The part of the gateway that turns words into a task, a key press or dictation."""
 
-    def start_text(
-        self, text: str, received: float, request_id: str | None = None
-    ) -> None:
-        if (
-            not isinstance(request_id, str)
-            or not 0 < len(request_id) <= MAX_REQUEST_ID_CHARACTERS
-        ):
-            request_id = None
+    def start_text(self, text: str, received: float, request_id: object = None) -> None:
+        request_id = valid_request_id(request_id)
         self.cancel_pending = False
         self.hold()
         self.carried = self.pending_audio = b""
@@ -350,7 +343,9 @@ class Routing:
                 adopted = asyncio.Event()
 
                 async def emit(event: dict) -> None:
-                    await adopted.wait()
+                    # The screenshot of a run that is discarded later has been sent all the same.
+                    if event["type"] != "screen_upload":
+                        await adopted.wait()
                     await self.on_executor_event(event)
 
                 executor = self.make_executor(True, emit)

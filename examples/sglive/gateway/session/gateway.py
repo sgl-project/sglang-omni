@@ -175,7 +175,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
     async def broadcast(self, event: dict[str, object]) -> None:
         request_id = REQUEST_ID.get()
         # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
-        if request_id is not None and event["type"] != "stopped":
+        # A cancelled prefill can end after its request's "ended", which must stay the request's last event.
+        if request_id is not None and event["type"] not in ("stopped", "screen_upload"):
             event = {"request": request_id, **event}
         else:
             pass
