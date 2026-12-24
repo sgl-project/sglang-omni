@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -42,6 +43,9 @@ func TestCancelScreenAct(t *testing.T) {
 // A helper holds a mouse button during a click and lets go as it exits.
 // One that is killed cannot, so it is asked first, and killed only if it stays.
 func TestHelperExitsByItself(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the pretend helper is a shell script, and Voxt has a helper only on a Mac")
+	}
 	letGo := func(t *testing.T, script string, end func(h *harness)) bool {
 		dir := t.TempDir()
 		bin, mark, up := filepath.Join(dir, "helper"), filepath.Join(dir, "let-go"), filepath.Join(dir, "up")
