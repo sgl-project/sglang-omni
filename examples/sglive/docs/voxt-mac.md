@@ -15,7 +15,7 @@ Speak to Voxt, and SGLive looks at your screen, clicks and types. This is an exp
 | DeepSeek, or a server that thinks before it answers | its address up to `/v1` | the name the service gives it | `--router-reasoning none --vision-reasoning low` |
 | Your own SGLang or vLLM server, or a service that ignores fields it does not know | its address up to `/v1` | the name the service gives it | nothing |
 
-SGLive sends the fields `chat_template_kwargs`, `priority`, `temperature` and `max_tokens`. A strict service, probably also OpenAI with its newer models, answers with HTTP 400, and the script then says so. Only DeepSeek and Qwen models have been used so far for screen tasks on a Mac; the other rows are not tested with this script.
+SGLive sends the fields `chat_template_kwargs`, `priority`, `temperature` and `max_tokens`. A strict service, probably also OpenAI with its newer models, answers with HTTP 400, and the script then says so. This script has not been tried with a real service yet.
 
 ## Start
 
