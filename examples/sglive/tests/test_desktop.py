@@ -61,6 +61,9 @@ class Desktop:
     def presses_checkout(self, hit) -> bool:
         return False
 
+    def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
+        return []
+
     def foreground(self) -> int:
         return self.window
 
@@ -3302,6 +3305,55 @@ def test_a_listed_checkout_button_asks_when_the_hit_is_the_group_around_it(
         entry = {"role": "button", "name": name, "element": name, "rect": (0, 0, 9, 9)}
         runner.resolve_control(action, entry, target)
         return await runner.allowed(action, target, entry=entry)
+
+    assert asyncio.run(run()) != asks
+    assert confirm.await_count == asks
+    if asks:
+        assert confirm.await_args.args[0]["target"] == name
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("groups", [1, 2, 99])
+@pytest.mark.parametrize(
+    "url,name,asks",
+    [
+        ("https://checkout.stubhub.com/start", "Start", True),
+        ("https://checkout.stubhub.com/start", "Back", False),
+        ("https://www.stubhub.com/event/1", "Start", False),
+    ],
+)
+def test_a_checkout_button_clicked_by_position_asks_when_the_hit_is_the_group_around_it(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    groups: int,
+    url: str,
+    name: str,
+    asks: bool,
+) -> None:
+    """The hit test answers with the group this many times, then with the button."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    show_page(monkeypatch, url)
+    answers = iter(["form"] * groups)
+    monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, name))
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> bool:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        runner.table = [
+            {"role": "button", "name": name, "element": name, "rect": (0, 0, 9, 9)},
+            {
+                "role": "button",
+                "name": "Next",
+                "element": "Start",
+                "rect": (9, 0, 20, 9),
+            },
+        ]
+        return await runner.allowed({"action": "click", "x": 50, "y": 50}, target)
 
     assert asyncio.run(run()) != asks
     assert confirm.await_count == asks

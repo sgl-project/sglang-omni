@@ -566,6 +566,24 @@ class DesktopPage:
             and any(map(is_checkout, ax.page_urls(button)))
         )
 
+    @staticmethod
+    def buttons_within(
+        target: Target, action: dict, hits: tuple, controls: Sequence[ax.Control]
+    ) -> list[tuple[AX.AXUIElementRef, str]]:
+        """The listed buttons at a clicked point that lie inside the element the hit test answered with."""
+        if action["action"] not in ("click", "double_click") or not on_grid(action):
+            return []
+        found = []
+        for control in controls:
+            if control["role"] == "button" and hits and hits[0]:
+                x, y = target.point(action["x"], action["y"])
+                left, top, right, bottom = control["rect"]
+                x, y = x - target.display[0], y - target.display[1]
+                if left <= x < right and top <= y < bottom:
+                    if ax.contains(hits[0][0], control["element"]):
+                        found.append((control["element"], control["name"]))
+        return found
+
     def check(self, target: Target) -> None:
         if (
             not Q.CGEventTapIsEnabled(self.monitor.tap)

@@ -255,11 +255,15 @@ class PageChecks:
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
         risky = await self.is_risky(action, focus) or risky_hit is not None
-        # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
-        handle = entry.get("element") if entry else None
-        pressed = (*hits, handle and (handle, entry["name"]))
         if MACOS and not risky and action["action"] != "drag":
-            for item in pressed:
+            # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
+            if entry is None:
+                listed = self.page.buttons_within(target, action, hits, self.table)
+            elif entry.get("element"):
+                listed = [(entry["element"], entry["name"])]
+            else:
+                listed = []
+            for item in (*hits, *listed):
                 if item and self.page.presses_checkout(item):
                     action["checkout"] = True
                     # The question names the button, not the group around it.
