@@ -940,8 +940,8 @@ def test_invalid_xml_argument_in_fallback_reason() -> None:
 
 def test_browser_router_prompt_guards_against_switch_tab_dropping_actions() -> None:
     """Browser prompt must restrict switch_tab to pure tab switches, like open_app on desktop."""
-    browser_prompt = router.router_prompt(desktop=False)
-    desktop_prompt = router.router_prompt(desktop=True)
+    browser_prompt = router.router_prompt(desktop=False, macos=False)
+    desktop_prompt = router.router_prompt(desktop=True, macos=False)
     assert "switch_tab:" in browser_prompt
     assert "open_app:" not in browser_prompt
     assert "open_app:" in desktop_prompt

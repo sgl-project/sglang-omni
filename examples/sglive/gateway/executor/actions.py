@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 import sys
 
-from gateway.executor.browser import BROWSER_ARROWS, HOLD_NAMES
-from gateway.executor.options import DESKTOP, NOTES
+from gateway.executor.browser import BROWSER_KEYS
+from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.tool_calls import parse_tool_integer, tool_action, tool_parameters
 
@@ -73,7 +73,7 @@ DRAG_COORDINATES_LINE = re.compile(
     rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}(?:\s+(.*))?$",
     re.IGNORECASE,
 )
-HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join([*BROWSER_ARROWS, *HOLD_NAMES])})|\S)"
+HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join(BROWSER_KEYS)})|\S)"
 HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
 
 
@@ -90,7 +90,7 @@ def is_command(line: str, in_text: bool = False) -> bool:
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
         )
     elif kind == "hold":
-        return not DESKTOP and bool(HOLD_LINE.match(rest.strip()))
+        return (MACOS or not DESKTOP) and bool(HOLD_LINE.match(rest.strip()))
     else:
         return kind in LINE_COMMANDS
 
@@ -258,7 +258,10 @@ ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 def presses_focused(action: dict) -> bool:
     if action["action"] == "hold":
-        return any(map(ACTIVATE_KEY.fullmatch, action["key"].split("+")))
+        return any(
+            ACTIVATE_KEY.fullmatch(part.strip() or " ")
+            for part in action["key"].split("+")
+        )
     return action["action"] == "enter" or bool(
         action["action"] in ("key", "press_key")
         and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip() or " ")

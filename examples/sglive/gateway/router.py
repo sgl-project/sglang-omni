@@ -30,7 +30,7 @@ SWITCH_TAB_RULE = (
 
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
 # three times faster than a screenshot step; it also cannot be distracted by what is on the screen.
-def router_prompt(desktop: bool) -> str:
+def router_prompt(desktop: bool, macos: bool) -> str:
     return (
         "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
         "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool.\n"
@@ -43,7 +43,7 @@ def router_prompt(desktop: bool) -> str:
         "look: "
         + (
             ""
-            if desktop
+            if desktop and not macos
             else "a key to be kept down rather than pressed once (hold the up arrow, 按住上键), "
         )
         + "a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
@@ -111,7 +111,7 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
     return tools
 
 
-ROUTER_PROMPT = router_prompt(DESKTOP)
+ROUTER_PROMPT = router_prompt(DESKTOP, MACOS)
 ROUTER_TOOLS = router_tools(DESKTOP, MACOS)
 
 EXPLICIT_CLICK_COUNT = os.environ.get("EXPLICIT_CLICK_COUNT") == "1"
@@ -361,7 +361,7 @@ async def route_request(
         "messages": [
             {
                 "role": "system",
-                "content": router_prompt(DESKTOP).format(
+                "content": router_prompt(DESKTOP, MACOS).format(
                     target=target,
                     page="the screen" if DESKTOP else "a page",
                     vocabulary=vocabulary,

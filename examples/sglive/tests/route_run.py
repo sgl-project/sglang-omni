@@ -133,7 +133,7 @@ def build_router_config(mode: str) -> dict[str, object]:
     return {
         "DESKTOP": desktop,
         "MACOS": macos,
-        "ROUTER_PROMPT": router.router_prompt(desktop),
+        "ROUTER_PROMPT": router.router_prompt(desktop, macos),
         "ROUTER_TOOLS": tools,
         "ROUTER_PARAMETERS": tool_parameters(tools),
     }
