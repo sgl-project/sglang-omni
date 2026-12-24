@@ -85,7 +85,9 @@ func (c *player) step(t *testing.T, recorded string) {
 	case "confirm":
 		err = c.Confirm(t.Context(), c.turn.Ask.ID, m.OK)
 	case "question_response":
-		err = c.Answer(t.Context(), c.turn.Ask.ID, m.Text)
+		id := rand.Text()
+		c.turn.Answered(id)
+		err = c.Answer(t.Context(), c.turn.Ask.ID, id, m.Text)
 	case "composing":
 		c.hand.Composing(m.On)
 		err = c.Composing(t.Context(), m.On)
@@ -113,7 +115,7 @@ func TestRecordedSessions(t *testing.T) {
 	want := map[string]string{
 		"look": "done", "confirmed": "done", "declined": "declined", "routed": "done", "routed_failed": "error internal",
 		"ignored": "ignored", "ignored_follow_up": "stopped", "stopped": "stopped", "replaced": "done", "composing": "done",
-		"stop_then_send": "done", "failed": "done", "error": "error model", "question": "done", "question_text": "done",
+		"stop_then_send": "done", "failed": "done", "error": "error model", "question": "done", "question_text": "done", "question_replaced": "done",
 		"no_change": "done", "dictation": "dictation", "dictation_text": "dictation", "dictation_failed": "error screen",
 		"dictation_stopped": "stopped",
 		"calls_dictation":   "done", "calls_user_spoke": "done", "calls_stopped": "stopped", "calls_replaced": "done",
@@ -134,7 +136,7 @@ func TestRecordedSessions(t *testing.T) {
 			sent, ended := 0, 0
 			for i, line := range lines[1:] { // Dial took ready
 				if line[0] == '>' {
-					if strings.Contains(line, `"type":"text"`) {
+					if strings.Contains(line, `"type":"text"`) || strings.Contains(line, `"request":`) {
 						sent++
 					}
 					c.step(t, line[2:])
