@@ -24,6 +24,25 @@ def build_forbidden_token_index(
     return torch.tensor(forbidden_token_ids, dtype=torch.long, device=device)
 
 
+def build_fc_forbidden_token_index(
+    special_tokens: MiniCPMOSpecialTokenIds, vocab_size: int, device: torch.device
+) -> torch.Tensor:
+    """Rows FC sampling never picks: bad tokens and slot boundaries.
+
+    Unlike the chat sampler's second stage, FC keeps <tts_pad> and <chunk_eos>
+    reachable because the protocol decides them itself.
+    """
+    forbidden_token_ids = sorted(
+        token_id
+        for token_id in {
+            *special_tokens.forbidden,
+            *special_tokens.slot_boundary_tokens,
+        }
+        if token_id != special_tokens.tts_pad and token_id < vocab_size
+    )
+    return torch.tensor(forbidden_token_ids, dtype=torch.long, device=device)
+
+
 def filter_top_k_top_p(
     logits: torch.Tensor, *, top_k: int, top_p: float
 ) -> torch.Tensor:
@@ -86,6 +105,303 @@ def sample_rows(
         return token_ids
 
 
+def apply_turn_eos_length_penalty(
+    logits: torch.Tensor,
+    thinker_states: list[MiniCPMOThinkerSessionState],
+    special_tokens: MiniCPMOSpecialTokenIds,
+) -> None:
+    """Scale each row's turn_eos logit by its length_penalty, in place.
+
+    Matches the reference MiniCPM-o decoder: a positive turn_eos logit is divided
+    and a non-positive one multiplied by the penalty, so values above 1 suppress
+    turn_eos and let a reply run longer.
+    """
+    penalties = [state.sampling.length_penalty for state in thinker_states]
+    if all(penalty == 1.0 for penalty in penalties):
+        return
+    else:
+        pass
+    values = logits[:, special_tokens.turn_eos]
+    scales = torch.tensor(penalties, dtype=logits.dtype, device=logits.device)
+    logits[:, special_tokens.turn_eos] = torch.where(
+        values > 0, values / scales, values * scales
+    )
+
+
+def listen_speak_probability(
+    logits: torch.Tensor, special_tokens: MiniCPMOSpecialTokenIds
+) -> torch.Tensor:
+    """P(speak | listen, speak) for a (rows, vocab) batch, from the raw decision logits."""
+    pair = torch.stack(
+        [
+            logits[:, special_tokens.listen],
+            logits[:, special_tokens.speak],
+        ],
+        dim=-1,
+    ).float()
+    return torch.softmax(pair, dim=-1)[:, 1]
+
+
+def commit_candidate_token(
+    thinker_state: MiniCPMOThinkerSessionState,
+    candidate_token_id: int,
+    special_tokens: MiniCPMOSpecialTokenIds,
+) -> int:
+    """Record a sampled token and return the token the session emits for it."""
+    sampling = thinker_state.sampling
+    # note (Junnan Li): History retains controls before the mid-turn listen rewrite.
+    history = thinker_state.generated_history
+    history.append(candidate_token_id)
+    del history[: -sampling.repetition_window_size]
+    if candidate_token_id == special_tokens.listen and not thinker_state.is_turn_ended:
+        candidate_token_id = special_tokens.tts_bos
+    else:
+        pass
+    if candidate_token_id == special_tokens.turn_eos:
+        thinker_state.is_turn_ended = True
+    elif candidate_token_id not in special_tokens.chunk_terminators:
+        thinker_state.is_turn_ended = False
+    else:
+        pass
+    return candidate_token_id
+
+
+def append_fc_history(
+    thinker_state: MiniCPMOThinkerSessionState, token_id: int
+) -> None:
+    """Record an FC token in the bounded history used by repetition penalties."""
+    history = thinker_state.generated_history
+    history.append(token_id)
+    del history[: -thinker_state.sampling.repetition_window_size]
+
+
+def fc_draw_token(
+    logits: torch.Tensor,
+    thinker_state: MiniCPMOThinkerSessionState,
+    *,
+    forbidden_index: torch.Tensor | None = None,
+    turn_eos: int | None = None,
+) -> int:
+    """Draw one FC token with the session's sampling filters and turn_eos length penalty."""
+    sampling = thinker_state.sampling
+    scores = logits.to(torch.float32).clone()
+    if forbidden_index is not None and forbidden_index.numel():
+        scores[forbidden_index] = -torch.inf
+    else:
+        pass
+    if turn_eos is not None and sampling.length_penalty != 1.0:
+        value = scores[turn_eos]
+        scores[turn_eos] = torch.where(
+            value > 0, value / sampling.length_penalty, value * sampling.length_penalty
+        )
+    else:
+        pass
+    if sampling.greedy or sampling.temperature <= 0:
+        token_id = int(torch.argmax(scores).item())
+    else:
+        # The reference FC sampler applies repetition, top-k/top-p and temperature
+        # only on the sampling path; greedy/argmax returns the raw argmax.
+        penalized = scores.unsqueeze(0)
+        apply_repetition_penalty(penalized, [thinker_state])
+        filtered = filter_top_k_top_p(
+            penalized / max(sampling.temperature, 1e-5),
+            top_k=sampling.top_k,
+            top_p=sampling.top_p,
+        )
+        probabilities = torch.softmax(filtered[0], dim=-1)
+        token_id = int(torch.multinomial(probabilities, 1).item())
+    append_fc_history(thinker_state, token_id)
+    return token_id
+
+
+def fc_decision_token(
+    thinker_state: MiniCPMOThinkerSessionState,
+    special_tokens: MiniCPMOSpecialTokenIds,
+    probability: float,
+    *,
+    listen_forced: bool,
+) -> int | None:
+    """The spoken-slot decision token in binary mode, or None when direct sampling decides.
+
+    Mirrors the reference decoder: a turn already open locks speak, a forced
+    listen wins only while no turn is open, and otherwise the {listen, speak}
+    pair probability is compared strictly against speak_threshold.
+    """
+    sampling = thinker_state.sampling
+    turn_open = not thinker_state.is_turn_ended
+    if sampling.listen_speak_decision_mode != "binary":
+        return special_tokens.listen if listen_forced and not turn_open else None
+    elif turn_open:
+        return special_tokens.speak
+    elif listen_forced:
+        return special_tokens.listen
+    else:
+        return (
+            special_tokens.speak
+            if probability > sampling.speak_threshold
+            else special_tokens.listen
+        )
+
+
+def fc_sample_step(
+    logits: torch.Tensor,
+    thinker_state: MiniCPMOThinkerSessionState,
+    special_tokens: MiniCPMOSpecialTokenIds,
+    *,
+    forbidden_index: torch.Tensor | None = None,
+    listen_forced: bool = False,
+) -> int:
+    """One FC protocol token: spoken slot, then the non-spoken slot inside the same unit."""
+    fc = special_tokens.fc
+    assert fc is not None, "the FC protocol needs the FC special tokens"
+    sampling = thinker_state.sampling
+
+    def emit(token_id: int, kind: str) -> int:
+        thinker_state.fc_step_kind = kind
+        return token_id
+
+    if thinker_state.fc_close_queue:
+        token_id = thinker_state.fc_close_queue.pop(0)
+        if token_id == fc.ai_non_spoken_slot_start:
+            thinker_state.fc_phase = "non_spoken"
+            thinker_state.fc_non_spoken_count = 0
+            return emit(token_id, "fc_force_non_spoken_open")
+        elif fc.ai_non_spoken_slot_end == token_id:
+            thinker_state.fc_phase = "done"
+            thinker_state.fc_non_spoken_ids.append(token_id)
+            return emit(token_id, "fc_stop")
+        elif token_id == fc.non_spoken_budget_reached:
+            thinker_state.fc_non_spoken_ids.append(token_id)
+            return emit(token_id, "fc_non_spoken_term")
+        elif token_id == special_tokens.chunk_eos:
+            return emit(token_id, "fc_force_spoken_eos")
+        else:
+            return emit(token_id, "fc_force_spoken_close")
+    else:
+        pass
+
+    if thinker_state.fc_phase in ("idle", "spoken"):
+        thinker_state.fc_phase = "spoken"
+        decision_token_id: int | None = None
+        if thinker_state.fc_spoken_count == 0:
+            pair = torch.softmax(
+                torch.stack(
+                    [
+                        logits[special_tokens.listen],
+                        logits[special_tokens.speak],
+                    ]
+                ).float(),
+                dim=-1,
+            )
+            thinker_state.speak_probability = float(pair[1])
+            decision_token_id = fc_decision_token(
+                thinker_state,
+                special_tokens,
+                thinker_state.speak_probability,
+                listen_forced=listen_forced,
+            )
+        else:
+            pass
+        if decision_token_id is None:
+            token_id = fc_draw_token(
+                logits,
+                thinker_state,
+                forbidden_index=forbidden_index,
+                turn_eos=special_tokens.turn_eos,
+            )
+        else:
+            token_id = decision_token_id
+            append_fc_history(thinker_state, token_id)
+        thinker_state.fc_spoken_ids.append(token_id)
+        thinker_state.fc_spoken_count += 1
+        if token_id == special_tokens.listen:
+            thinker_state.fc_close_queue = [
+                special_tokens.ai_spoken_slot_end,
+                fc.ai_non_spoken_slot_start,
+            ]
+            return emit(token_id, "fc_spoken_listen")
+        elif token_id == special_tokens.speak:
+            thinker_state.fc_is_speaking = True
+            return emit(token_id, "fc_spoken_speak")
+        elif token_id == special_tokens.turn_eos:
+            thinker_state.fc_turn_eos = True
+            thinker_state.fc_close_queue = [
+                special_tokens.chunk_eos,
+                special_tokens.ai_spoken_slot_end,
+                fc.ai_non_spoken_slot_start,
+            ]
+            return emit(token_id, "fc_spoken_turn_eos")
+        elif token_id == special_tokens.chunk_eos:
+            thinker_state.fc_close_queue = [
+                special_tokens.ai_spoken_slot_end,
+                fc.ai_non_spoken_slot_start,
+            ]
+            return emit(token_id, "fc_spoken_term")
+        elif token_id == special_tokens.tts_pad:
+            if sampling.tts_pad_protocol == "legacy":
+                thinker_state.fc_close_queue = [
+                    special_tokens.ai_spoken_slot_end,
+                    fc.ai_non_spoken_slot_start,
+                ]
+            else:
+                pass
+            return emit(token_id, "fc_spoken_content")
+        elif token_id == special_tokens.ai_spoken_slot_end:
+            thinker_state.fc_close_queue = [fc.ai_non_spoken_slot_start]
+            return emit(token_id, "fc_spoken_close")
+        else:
+            if thinker_state.fc_spoken_count >= sampling.max_new_tokens_per_unit:
+                thinker_state.fc_close_queue = [
+                    special_tokens.chunk_eos,
+                    special_tokens.ai_spoken_slot_end,
+                    fc.ai_non_spoken_slot_start,
+                ]
+            else:
+                pass
+            return emit(token_id, "fc_spoken_content")
+    else:
+        pass
+
+    if thinker_state.fc_phase == "non_spoken":
+        budget = (
+            sampling.non_spoken_budget_while_speaking
+            if thinker_state.fc_is_speaking
+            else sampling.non_spoken_budget_while_listening
+        )
+        if budget is not None and thinker_state.fc_non_spoken_count >= budget:
+            thinker_state.fc_close_queue = [
+                fc.non_spoken_budget_reached,
+                fc.ai_non_spoken_slot_end,
+            ]
+            token_id = thinker_state.fc_close_queue.pop(0)
+            thinker_state.fc_non_spoken_ids.append(token_id)
+            return emit(token_id, "fc_non_spoken_term")
+        else:
+            pass
+        token_id = fc_draw_token(logits, thinker_state, forbidden_index=forbidden_index)
+        thinker_state.fc_non_spoken_ids.append(token_id)
+        if token_id == fc.ai_non_spoken_slot_end:
+            thinker_state.fc_phase = "done"
+            return emit(token_id, "fc_stop")
+        elif token_id in fc.non_spoken_natural_terminators:
+            thinker_state.fc_close_queue = [fc.ai_non_spoken_slot_end]
+            return emit(token_id, "fc_non_spoken_term")
+        else:
+            thinker_state.fc_non_spoken_count += 1
+            if budget is not None and thinker_state.fc_non_spoken_count >= budget:
+                thinker_state.fc_close_queue = [
+                    fc.non_spoken_budget_reached,
+                    fc.ai_non_spoken_slot_end,
+                ]
+            else:
+                pass
+            return emit(token_id, "fc_non_spoken_content")
+    else:
+        pass
+
+    raise RuntimeError(f"invalid FC phase: {thinker_state.fc_phase!r}")
+
+
 def duplex_sample_batch(
     logits: torch.Tensor,
     thinker_states: list[MiniCPMOThinkerSessionState],
@@ -95,6 +411,8 @@ def duplex_sample_batch(
     generation_steps: list[int],
     listen_forced_flags: list[bool],
     unit_indices: list[int],
+    slot_forbidden_index: torch.Tensor | None = None,
+    fc_forbidden_index: torch.Tensor | None = None,
 ) -> list[int]:
     """Apply the two-stage unit sampler to every row with two token-id transfers per step.
 
@@ -105,7 +423,15 @@ def duplex_sample_batch(
     undecided_rows: list[int] = []
     for row, thinker_state in enumerate(thinker_states):
         sampling = thinker_state.sampling
-        if generation_steps[row] >= sampling.max_new_tokens_per_unit - 1:
+        if sampling.duplex_protocol == "fc":
+            decided_token_ids[row] = fc_sample_step(
+                logits[row],
+                thinker_state,
+                special_tokens,
+                forbidden_index=fc_forbidden_index,
+                listen_forced=listen_forced_flags[row],
+            )
+        elif generation_steps[row] >= sampling.max_new_tokens_per_unit - 1:
             decided_token_ids[row] = special_tokens.chunk_eos
         elif generation_steps[row] == 0 and listen_forced_flags[row]:
             decided_token_ids[row] = special_tokens.listen
@@ -116,9 +442,83 @@ def duplex_sample_batch(
     else:
         pass
 
+    # note (MayDomine): The binary head decides at the first position only, from the
+    # pair's raw logits; text sampling below keeps the legacy distribution.
+    binary_rows = [
+        row
+        for row in undecided_rows
+        if generation_steps[row] == 0
+        and thinker_states[row].sampling.listen_speak_decision_mode == "binary"
+    ]
+    if binary_rows:
+        binary_probabilities = listen_speak_probability(
+            logits[torch.tensor(binary_rows, dtype=torch.long, device=device)],
+            special_tokens,
+        ).tolist()
+        for position, row in enumerate(binary_rows):
+            thinker_state = thinker_states[row]
+            probability = binary_probabilities[position]
+            thinker_state.speak_probability = probability
+            if not thinker_state.is_turn_ended:
+                # note (MayDomine): A turn already speaking cannot listen mid-unit.
+                candidate_token_id = special_tokens.speak
+            else:
+                candidate_token_id = (
+                    special_tokens.speak
+                    if probability > thinker_state.sampling.speak_threshold
+                    else special_tokens.listen
+                )
+            decided_token_ids[row] = commit_candidate_token(
+                thinker_state, candidate_token_id, special_tokens
+            )
+        binary_row_set = set(binary_rows)
+        undecided_rows = [row for row in undecided_rows if row not in binary_row_set]
+        if not undecided_rows:
+            return [decided_token_ids[row] for row in range(len(thinker_states))]
+        else:
+            pass
+    else:
+        pass
+
+    # note (MayDomine): log_prob reports the decision margin on the legacy path too.
+    probability_rows = [
+        row
+        for row in undecided_rows
+        if generation_steps[row] == 0 and thinker_states[row].sampling.log_prob
+    ]
+    if probability_rows:
+        probabilities = listen_speak_probability(
+            logits[torch.tensor(probability_rows, dtype=torch.long, device=device)],
+            special_tokens,
+        ).tolist()
+        for position, row in enumerate(probability_rows):
+            thinker_states[row].speak_probability = probabilities[position]
+    else:
+        pass
+
+    undecided_states = [thinker_states[row] for row in undecided_rows]
     undecided_logits = logits[
         torch.tensor(undecided_rows, dtype=torch.long, device=device)
     ].float()
+    if slot_forbidden_index is not None and slot_forbidden_index.numel():
+        # Force-fed slot boundaries must never be sampled at any position.
+        undecided_logits[:, slot_forbidden_index] = -torch.inf
+    else:
+        pass
+    # note (MayDomine): strict_unit removes the chunk_eos pre-sample at the decision
+    # position, which training never labels with <|chunk_eos|>.
+    disable_presample_rows = [
+        position
+        for position, row in enumerate(undecided_rows)
+        if generation_steps[row] == 0 and thinker_states[row].sampling.strict_unit
+    ]
+    if disable_presample_rows:
+        undecided_logits[
+            torch.tensor(disable_presample_rows, dtype=torch.long, device=device),
+            special_tokens.chunk_eos,
+        ] = -torch.inf
+    else:
+        pass
     vocab_size = undecided_logits.shape[-1]
 
     def stage_noise(rows: list[int], stage_index: int) -> torch.Tensor:
@@ -145,6 +545,8 @@ def duplex_sample_batch(
         first_stage_noise = None
     else:
         first_stage_noise = stage_noise(undecided_rows, 0)
+    apply_turn_eos_length_penalty(undecided_logits, undecided_states, special_tokens)
+
     # note (Junnan Li): The first sample must use the unscaled model distribution.
     first_token_ids = sample_rows(
         undecided_logits, greedy_flags, first_stage_noise
@@ -168,6 +570,21 @@ def duplex_sample_batch(
         torch.tensor(second_stage_positions, dtype=torch.long, device=device)
     ]
     second_stage_logits[:, forbidden_token_index] = -torch.inf
+    if any(state.sampling.strict_unit for state in second_stage_states):
+        # note (MayDomine): Outside the decision position, training never places
+        # <|listen|> or <|speak|>; only the decision position may choose them.
+        for position, candidate_position in enumerate(second_stage_positions):
+            row = undecided_rows[candidate_position]
+            if generation_steps[row] == 0:
+                continue
+            elif second_stage_states[position].sampling.strict_unit:
+                second_stage_logits[
+                    position, [special_tokens.listen, special_tokens.speak]
+                ] = -torch.inf
+            else:
+                pass
+    else:
+        pass
     apply_repetition_penalty(second_stage_logits, second_stage_states)
 
     listen_scales = [state.sampling.listen_prob_scale for state in second_stage_states]
@@ -191,26 +608,10 @@ def duplex_sample_batch(
     for candidate_position, candidate_token_id in zip(
         second_stage_positions, candidate_token_ids, strict=True
     ):
-        thinker_state = thinker_states[undecided_rows[candidate_position]]
-        sampling = thinker_state.sampling
-        # note (Junnan Li): History retains controls before the mid-turn listen rewrite.
-        history = thinker_state.generated_history
-        history.append(candidate_token_id)
-        del history[: -sampling.repetition_window_size]
-        if (
-            candidate_token_id == special_tokens.listen
-            and not thinker_state.is_turn_ended
-        ):
-            candidate_token_id = special_tokens.tts_bos
-        else:
-            pass
-        if candidate_token_id == special_tokens.turn_eos:
-            thinker_state.is_turn_ended = True
-        elif candidate_token_id not in special_tokens.chunk_terminators:
-            thinker_state.is_turn_ended = False
-        else:
-            pass
-        decided_token_ids[undecided_rows[candidate_position]] = candidate_token_id
+        row = undecided_rows[candidate_position]
+        decided_token_ids[row] = commit_candidate_token(
+            thinker_states[row], candidate_token_id, special_tokens
+        )
     return [decided_token_ids[row] for row in range(len(thinker_states))]
 
 

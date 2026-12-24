@@ -122,6 +122,7 @@ class Capabilities:
     sampling_parameters: tuple[str, ...] = ()
     # The functions the session asks the client to run, which the client may declare as tools.
     function_names: tuple[str, ...] = ()
+    accepts_client_tools: bool = False
     supports_reference_audio: bool = False
     # Note (Junnan Li): The fields of session.sglang.avatar the deployment's nodes render by.
     avatar_settings: tuple[AvatarSetting, ...] = ()

@@ -198,3 +198,10 @@ def test_engine_kv_cache_bytes_rejects_max_total_tokens() -> None:
 
     with pytest.raises(ValueError, match="cannot be set together"):
         EngineArgs(kv_cache_bytes="2GiB", max_total_tokens=4096)
+
+
+def test_engine_ep_size_above_one_requires_stage_tp_size() -> None:
+    with pytest.raises(ValueError, match="requires tp_size > 1"):
+        engine_stage(gpu=0, engine=EngineArgs(ep_size=2))
+    stage = engine_stage(gpu=[0, 1], tp_size=2, engine=EngineArgs(ep_size=2))
+    assert stage.engine.overrides()["ep_size"] == 2

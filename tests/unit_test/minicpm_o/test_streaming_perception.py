@@ -4,6 +4,7 @@
 import copy
 import wave
 from collections.abc import Callable
+from dataclasses import replace
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -129,7 +130,7 @@ def test_image_plan_follows_official_slice_order(
     first = torch.cat([torch.full((64, 4), float(i)) for i in (1, 2, 3)])
     second = torch.full((64, 4), 4.0)
     audio = torch.full((10, 4), 9.0)
-    plan = state.build_step_plan(audio, (first, second))
+    plan = state.build_step_plan(audio, (first, second), ((64, 64, 64), (64,)))
     prefix = state.prefix_token_ids if chunk_index == 1 else []
     offset = len(prefix)
     # note (Junnan Li): Overview, its two slices, then the second frame's overview.
@@ -180,13 +181,17 @@ def test_prepare_images_and_batch_encoder_preserve_frame_order(
 
     first_image = state.prepare_image(decode_frame(encoded_image("PNG")), 4)
     second_image = state.prepare_image(decode_frame(encoded_image("JPEG")), 4)
-    image_embeds = state.encode_images((first_image, second_image))
+    image_embeds, slice_tokens = state.encode_images((first_image, second_image))
+    assert slice_tokens == ((64, 64, 64), (64,))
 
     assert state.processor.process_image.call_count == 2
     for process_image_call in state.processor.process_image.call_args_list:
         assert len(process_image_call.args) == 1
         assert len(process_image_call.args[0]) == 1
-        assert process_image_call.kwargs == {"max_slice_nums": 4}
+        assert process_image_call.kwargs == {
+            "max_slice_nums": 4,
+            "downsample_mode": "16x",
+        }
     state.image_encoder.assert_called_once()
     encoder_call = state.image_encoder.call_args
     assert encoder_call is not None
@@ -204,10 +209,202 @@ def test_prepare_images_and_batch_encoder_preserve_frame_order(
     torch.testing.assert_close(image_embeds[1], all_image_embeds[3 * IMAGE_TOKENS :])
 
 
+def test_prepare_image_uses_processor_visual_token_counts(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    slice_a = torch.zeros((3, 2, 3))
+    slice_b = torch.zeros((3, 2, 6))
+    state.max_slice_nums = 4
+    state.processor.process_image.side_effect = [
+        {
+            "pixel_values": [[slice_a, slice_b]],
+            "tgt_sizes": [torch.tensor([[1, 1], [1, 2]], dtype=torch.int32)],
+            "source_image_visual_tokens": [[48]],
+            "patch_visual_tokens": [[12]],
+        }
+    ]
+    all_embeds = torch.arange((48 + 12) * 4, dtype=torch.float32).reshape(60, 4)
+    state.image_encoder.return_value = {"image_embeds": all_embeds}
+
+    prepared = state.prepare_image(decode_frame(encoded_image("PNG")), 4)
+    assert prepared.slice_tokens == (48, 12)
+    frame_embeds, slice_tokens = state.encode_images((prepared,))
+    assert slice_tokens == ((48, 12),)
+    assert frame_embeds[0].shape == (60, 4)
+
+    audio = torch.zeros((10, 4))
+    plan = state.build_step_plan(audio, frame_embeds, slice_tokens)
+    assert plan["token_ids"] == [
+        1,
+        2,
+        *[0] * 48,
+        3,
+        4,
+        *[0] * 12,
+        5,
+        *[0] * 10,
+    ]
+
+
+def test_plan_reports_canvas_image_bounds_and_target_sizes(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    state.audio_chunk_index = 2
+    tgt_sizes = torch.tensor([[8, 8], [8, 8]], dtype=torch.int32)
+    plan = state.build_step_plan(
+        torch.zeros((10, 4)),
+        (torch.zeros((128, 4)),),
+        ((64, 64),),
+        (tgt_sizes,),
+    )
+    assert plan["image_bounds"].tolist() == [[2, 66], [68, 132]]
+    assert torch.equal(plan["image_tgt_sizes"], tgt_sizes)
+    empty = state.build_step_plan(torch.zeros((10, 4)))
+    assert empty["image_bounds"].shape == (0, 2)
+    assert empty["image_tgt_sizes"].shape == (0, 2)
+
+
+def test_state_prepare_image_passes_the_configured_downsample_mode(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    state = replace(state, downsample_mode="4x")
+    state.processor.process_image.side_effect = [
+        {
+            "pixel_values": [[torch.zeros((3, 2, 3)), torch.zeros((3, 2, 6))]],
+            "tgt_sizes": [torch.tensor([[1, 1], [1, 2]], dtype=torch.int32)],
+            "source_image_visual_tokens": [[256]],
+            "patch_visual_tokens": [[256]],
+        }
+    ]
+    prepared = state.prepare_image(decode_frame(encoded_image("PNG")), 1)
+    assert state.processor.process_image.call_args.kwargs == {
+        "max_slice_nums": 1,
+        "downsample_mode": "4x",
+    }
+    assert prepared.slice_tokens == (256, 256)
+
+
+def test_canvas_grid_slice_tokens_follow_downsample_mode(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    state.processor.process_image.return_value = {
+        "pixel_values": [[torch.zeros((3, 2, 3))]],
+        "tgt_sizes": [torch.tensor([[24, 40]], dtype=torch.int32)],
+        "source_image_visual_tokens": [[60]],
+        "patch_visual_tokens": [[0]],
+    }
+    four = replace(state, canvas_token_grid=True, downsample_mode="4x")
+    assert four.prepare_image(decode_frame(encoded_image("PNG")), 1).slice_tokens == (
+        240,
+    )
+    sixteen = replace(state, canvas_token_grid=True, downsample_mode="16x")
+    assert sixteen.prepare_image(
+        decode_frame(encoded_image("PNG")), 1
+    ).slice_tokens == (60,)
+
+
+def test_state_rejects_an_unknown_downsample_mode(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    with pytest.raises(ValueError, match="downsample_mode"):
+        replace(state, downsample_mode="8x")
+
+
+class LegacyProcessor:
+    """An o4.5 processor whose process_image takes neither downsample_mode nor extra keywords."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def process_image(
+        self,
+        images: list[Image.Image] | None = None,
+        do_pad: bool = True,
+        max_slice_nums: int = 1,
+        return_tensors: str = "pt",
+    ) -> dict[str, object]:
+        self.calls.append(
+            {
+                "images": images,
+                "do_pad": do_pad,
+                "max_slice_nums": max_slice_nums,
+                "return_tensors": return_tensors,
+            }
+        )
+        return {
+            "pixel_values": [[torch.zeros((3, 2, 3))]],
+            "tgt_sizes": [torch.tensor([[1, 1]], dtype=torch.int32)],
+            "source_image_visual_tokens": [[64]],
+            "patch_visual_tokens": [[64]],
+        }
+
+
+def test_legacy_processor_omits_downsample_mode_for_16x(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    legacy = LegacyProcessor()
+    legacy_state = replace(state, processor=legacy)
+    prepared = legacy_state.prepare_image(decode_frame(encoded_image("PNG")), 2)
+    assert len(legacy.calls) == 1
+    assert legacy.calls[0]["max_slice_nums"] == 2
+    assert "downsample_mode" not in legacy.calls[0]
+    assert prepared.slice_tokens == (64,)
+
+
+def test_legacy_processor_rejects_4x(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    with pytest.raises(ValueError, match="downsample_mode"):
+        replace(state, processor=LegacyProcessor(), downsample_mode="4x")
+
+
+def test_slot_protocol_wraps_image_audio_and_decision() -> None:
+    tokenizer = Mock(unk_token_id=0)
+    ids = {
+        "<unit>": 1,
+        "<image>": 2,
+        "</image>": 3,
+        "<slice>": 4,
+        "</slice>": 5,
+        "<user_video_slot>": 6,
+        "</user_video_slot>": 7,
+        "<user_audio_slot>": 8,
+        "</user_audio_slot>": 9,
+        "<ai_spoken_slot>": 10,
+        "</ai_spoken_slot>": 11,
+    }
+    tokenizer.convert_tokens_to_ids.side_effect = lambda token: ids.get(token, 0)
+    state = MiniCPMOPerceptionState(
+        tokenizer=tokenizer,
+        processor=Mock(),
+        audio_encoder=Mock(),
+        image_encoder=Mock(),
+        max_slice_nums=1,
+        stack_frames=1,
+        mel_filter_bank=Mock(),
+    )
+    state.audio_chunk_index = 2
+    audio = torch.zeros((10, 4))
+    frame = torch.zeros((48, 4))
+    plan = state.build_step_plan(audio, (frame,), ((48,),))
+    assert plan["token_ids"] == [
+        1,
+        6,
+        2,
+        *[0] * 48,
+        3,
+        7,
+        8,
+        *[0] * 10,
+        9,
+        10,
+    ]
+
+
 def test_encode_images_empty_skips_image_encoder(
     state: MiniCPMOPerceptionState,
 ) -> None:
-    assert state.encode_images(()) == ()
+    assert state.encode_images(()) == ((), ())
     state.image_encoder.assert_not_called()
 
 
@@ -217,6 +414,7 @@ def test_encode_images_rejects_output_row_mismatch(
     prepared_image = PreparedImageFeatures(
         pixel_values=[torch.zeros((3, 2, 3))],
         tgt_sizes=torch.tensor([[1, 1]], dtype=torch.int32),
+        slice_tokens=(IMAGE_TOKENS,),
     )
     state.image_encoder.return_value = {
         "image_embeds": torch.zeros((IMAGE_TOKENS - 1, 4))
@@ -671,6 +869,39 @@ def test_warm_up_keeps_no_session_state() -> None:
     hooks.warm_up(2)
     assert hooks.states == {}
     assert list(hooks.reference_embeds_cache) == [hash_bytes(hooks.reference_audio)]
+
+
+def test_fc_open_keeps_the_bare_im_start_prefix() -> None:
+    encoded: list[str] = []
+
+    class Tokenizer:
+        unk_token_id = 0
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            encoded.append(text)
+            return [100 + len(encoded)]
+
+        def convert_tokens_to_ids(self, token: str) -> int:
+            return {"<|audio_start|>": 7, "<|audio_end|>": 8}.get(token, 0)
+
+    state = MiniCPMOPerceptionState.open(
+        tokenizer=Tokenizer(),
+        processor=Mock(),
+        audio_encoder=Mock(),
+        prompt="",
+        reference_embeds=torch.zeros(2, 4),
+        image_encoder=Mock(),
+        max_slice_nums=1,
+        stack_frames=1,
+        mel_filter_bank=Mock(),
+        post_audio_prompt="task",
+        fc_mode=True,
+    )
+    # note (MayDomine): The reference FC prefill puts the optional prefix text directly
+    # after <|im_start|>, with no "system" role header before the reference audio.
+    assert encoded == ["<|im_start|>", "task<|im_end|>"]
+    assert state.prefix_token_ids == [101, 7, 0, 0, 8, 102]
+    assert state.prefix_schema == [("token", 2), ("audio", 2), ("token", 2)]
 
 
 def test_flush_reencodes_reference_without_discarding_open_session_embeddings() -> None:

@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass
 from functools import partial
 from threading import Lock
-from typing import Callable, Literal
+from typing import Callable
 
 import torch
 from sglang.srt.managers.schedule_batch import (
@@ -39,8 +39,9 @@ from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.types import (
     BeamSearchSettings,
     DeferredResult,
-    DiversityMode,
     PreparedResult,
+    parse_beam_diversity_mode,
+    parse_beam_early_stopping,
 )
 
 _WHISPER_SAMPLE_RATE = 16000
@@ -181,42 +182,6 @@ def build_prev_context_tokens(
     # note (jiannan-17): Recent text is the most useful continuation context, so
     # truncate from the front while preserving the required <|startofprev|> marker.
     return [sot_prev_id] + text_ids[-(max_prev_tokens - 1) :]
-
-
-DIVERSITY_MODES: tuple[DiversityMode, ...] = ("parent", "rank")
-
-
-def parse_beam_diversity_mode(raw: object) -> DiversityMode:
-    """beam_search_diversity_mode: "parent" (the default, TensorRT-LLM's beam kernel) or "rank" (the rule #4331 gave)."""
-    if raw is None:
-        return "parent"
-    elif isinstance(raw, str) and raw.strip().lower() in DIVERSITY_MODES:
-        return raw.strip().lower()  # type: ignore[return-value]
-    else:
-        raise ValueError(
-            f'beam_search_diversity_mode must be "parent" or "rank", got {raw!r}'
-        )
-
-
-EARLY_STOPPING_VALUES: dict[str, bool | Literal["never"]] = {
-    "true": True,
-    "false": False,
-    "never": "never",
-}
-
-
-def parse_beam_early_stopping(raw: object) -> bool | Literal["never"]:
-    """Hugging Face's early_stopping values, True, False or "never"; form fields send them as the strings "true", "false" and "never"."""
-    if raw is None:
-        return False
-    elif isinstance(raw, bool):
-        return raw
-    elif isinstance(raw, str) and raw.strip().lower() in EARLY_STOPPING_VALUES:
-        return EARLY_STOPPING_VALUES[raw.strip().lower()]
-    else:
-        raise ValueError(
-            'beam_search_early_stopping must be true, false or "never", ' f"got {raw!r}"
-        )
 
 
 class WordAlignmentUnavailable(ImportError):

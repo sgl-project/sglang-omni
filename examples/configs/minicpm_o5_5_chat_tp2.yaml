@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+# MiniCPM-o 5.5 simplex multimodal chat (text output) with a TP=2 thinker.
+# The thinker shards across two GPUs; preprocessing and the encoders share GPU 0.
+config_cls: MiniCPMOPipelineConfig
+model_path: /path/to/MiniCPM-o-5.5
+# 4x matches the Vision evaluation setup; remove this line for the default 16x.
+downsample_mode: "4x"
+stages:
+  preprocessing:
+    gpu: 0
+    gpu_memory_fraction: 0.01
+    factory:
+      max_concurrency: 32
+  image_encoder:
+    gpu: 0
+    gpu_memory_fraction: 0.03
+  audio_encoder:
+    gpu: 0
+    gpu_memory_fraction: 0.01
+  thinker:
+    # A TP stage must run in its own process, apart from the pipeline stages.
+    process: thinker
+    gpu: [0, 1]
+    tp_size: 2
+    gpu_memory_fraction: 0.85
+    factory:
+      max_seq_len: 32768
+    engine:
+      # A hybrid backbone needs the radix cache off; the thinker builder also sets this.
+      disable_radix_cache: true
+      max_running_requests: 32

@@ -131,6 +131,7 @@ class RecordingProcessor:
         audios: list[list[npt.NDArray[np.float32]]] | None,
         return_tensors: Literal["pt"],
         audio_parts: list[list[int]] | None = None,
+        downsample_mode: str | None = None,
     ) -> ProcessorOutput:
         self.images = images
         self.audios = audios

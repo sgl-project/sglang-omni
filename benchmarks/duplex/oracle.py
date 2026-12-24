@@ -487,6 +487,17 @@ def evaluate_trace(
                         "native unit media time is not unit-aligned",
                     )
                     units.append((unit_index, media.duration_ms))
+            elif event_type == "sglang.unit.decision":
+                # note (MayDomine): The duplex head reports P(speak) at the
+                # unit's decision point so a threshold can be swept offline; it
+                # changes no protocol state.
+                probability = getattr(event, "speak_probability", None)
+                check(
+                    isinstance(probability, (int, float))
+                    and not isinstance(probability, bool)
+                    and 0.0 <= float(probability) <= 1.0,
+                    "invalid speak probability",
+                )
             elif turn_based and event_type == "input_audio_buffer.speech_started":
                 speech_starts += 1
             elif turn_based and event_type in TURN_BASED_OBSERVATIONS:

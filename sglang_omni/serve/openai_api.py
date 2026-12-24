@@ -1103,6 +1103,30 @@ def register_chat_completions(app: FastAPI) -> None:
         created = int(time.time())
         model = req.model or default_model
 
+        beam_width = req.effective_beam_width or 1
+        if beam_width > 1 and req.stream:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 returns final text only; set stream to false",
+            )
+        elif beam_width > 1 and req.stop:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 does not support stop strings; use stop_token_ids",
+            )
+        elif beam_width > 1 and req.temperature is not None and req.temperature > 0.0:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 needs temperature 0; beam search is deterministic",
+            )
+        elif beam_width > 1 and req.logprobs:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 does not support logprobs",
+            )
+        else:
+            pass
+
         gen_req = build_chat_generate_request(req)
 
         # Determine audio format from request
@@ -1464,6 +1488,11 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
         stop=stop,
         seed=req.seed,
         max_new_tokens=req.effective_max_tokens,
+        beam_width=req.effective_beam_width,
+        beam_search_diversity_rate=req.beam_search_diversity_rate,
+        beam_search_diversity_mode=req.beam_search_diversity_mode,
+        beam_search_length_penalty=req.beam_search_length_penalty,
+        beam_search_early_stopping=req.beam_search_early_stopping,
     )
 
     # Convert messages
@@ -1542,6 +1571,10 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
         metadata["use_audio_in_video"] = req.use_audio_in_video
     else:
         pass
+    if req.mm_processor_kwargs is not None:
+        metadata["mm_processor_kwargs"] = req.mm_processor_kwargs
+    else:
+        pass
 
     extra_params: dict[str, int | float] = {}
     for field_name, value in (
@@ -1617,6 +1650,31 @@ def register_generate(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=400,
                 detail="stream=true is not supported by /generate yet",
+            )
+        else:
+            pass
+        beam_width = req.sampling_params.effective_beam_width or 1
+        if beam_width > 1 and req.return_logprob:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "beam_width > 1 does not support logprobs; "
+                    "set return_logprob=false"
+                ),
+            )
+        elif beam_width > 1 and req.sampling_params.stop:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 does not support stop strings; use stop_token_ids",
+            )
+        elif (
+            beam_width > 1
+            and req.sampling_params.temperature is not None
+            and req.sampling_params.temperature > 0.0
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 needs temperature 0; beam search is deterministic",
             )
         else:
             pass
@@ -1710,7 +1768,7 @@ async def generate_stream(
 
 
 def rollout_sampling_to_client(params: RolloutSamplingParams) -> SamplingParams:
-    kwargs: dict[str, int | float | list[int] | list[str]] = {}
+    kwargs: dict[str, int | float | list[int] | list[str] | bool | str] = {}
     for key, value in (
         ("temperature", params.temperature),
         ("top_p", params.top_p),
@@ -1720,6 +1778,11 @@ def rollout_sampling_to_client(params: RolloutSamplingParams) -> SamplingParams:
         ("stop_token_ids", params.stop_token_ids),
         ("seed", params.seed),
         ("max_new_tokens", params.max_new_tokens),
+        ("beam_width", params.effective_beam_width),
+        ("beam_search_diversity_rate", params.beam_search_diversity_rate),
+        ("beam_search_diversity_mode", params.beam_search_diversity_mode),
+        ("beam_search_length_penalty", params.beam_search_length_penalty),
+        ("beam_search_early_stopping", params.beam_search_early_stopping),
     ):
         if value is not None:
             kwargs[key] = value

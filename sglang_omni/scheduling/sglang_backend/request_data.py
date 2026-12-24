@@ -91,6 +91,8 @@ class SGLangARRequestData(ARRequestData):
     # note (Junnan Li): The bridge binds unit-relative spans to retained session history.
     unit_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     session_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
+    # note (MayDomine): Canvas positions of the unit's own prompt tokens, relative to its start; the bridge offsets them onto the session positions.
+    unit_mrope_positions: torch.Tensor | None = None
     session_history_length: int = 0
     # Note (Junnan Li): Set by SessionPrefillAdder on each admission attempt of a session unit.
     kv_admission_refused: bool = False

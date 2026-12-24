@@ -50,6 +50,9 @@ class MiniCPMOThinkerSessionState:
     reply_units: list[ReplyUnit] = field(default_factory=list)
     is_latest_reply_ended: bool = False
     units_since_last_spoken: int = 0
+    # note (MayDomine): P(speak | listen, speak) at this unit's decision position,
+    # when binary mode or log_prob computed it; None leaves the legacy path silent.
+    speak_probability: float | None = None
     # note (ruoyu): After a cut names a unit the client never heard, the next unit keeps this many native tokens and refills the dropped units with these ids and spans before its own.
     kept_token_count: int | None = None
     refill_token_ids: list[int] = field(default_factory=list)
@@ -63,6 +66,21 @@ class MiniCPMOThinkerSessionState:
     # note (cuzmi): The client ran the task whatever became of the reply, so its result waits for the model's next idle unit through any stop.
     backend_token_ids: list[int] = field(default_factory=list)
     draft_token_ids: list[int] = field(default_factory=list)
+    # note (MayDomine): FC (O5.5 agent slot protocol) session and per-unit state.
+    fc_tools: list[dict] = field(default_factory=list)
+    fc_pending_events: list[dict] = field(default_factory=list)
+    fc_call_serial: int = 0
+    fc_phase: str = "idle"
+    fc_close_queue: list[int] = field(default_factory=list)
+    fc_spoken_count: int = 0
+    fc_non_spoken_count: int = 0
+    fc_is_speaking: bool = False
+    fc_turn_eos: bool = False
+    fc_spoken_ids: list[int] = field(default_factory=list)
+    fc_non_spoken_ids: list[int] = field(default_factory=list)
+    fc_step_kind: str = ""
+    fc_in_tool_call: bool = False
+    fc_tool_call_buf: list[int] = field(default_factory=list)
 
     def drop_units(
         self, drop_order: Iterable[int], next_unit_start: int, target_start: int

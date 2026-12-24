@@ -93,11 +93,28 @@ class MiniCPMODuplexSampling(BaseModel):
     top_p: float = Field(default=0.8, gt=0, le=1)
     repetition_penalty: float = Field(default=1.05, ge=1)
     listen_prob_scale: float = Field(default=1.0, ge=0)
+    length_penalty: float = Field(default=1.0, gt=0)
     force_listen_count: int = Field(default=3, ge=0)
     max_new_tokens_per_unit: int = Field(default=20, ge=1)
     repetition_window_size: int = Field(default=512, ge=1)
+    # note (MayDomine): Matches the reference LSDecisionConfig. Legacy keeps the
+    # historical full-vocabulary draw at the decision position; binary renormalises
+    # over {<|listen|>, <|speak|>} and compares against speak_threshold.
+    listen_speak_decision_mode: Literal["legacy", "binary"] = "legacy"
+    speak_threshold: float = Field(default=0.5, gt=0, lt=1)
+    # note (MayDomine): strict_unit disables the chunk_eos pre-sample at the
+    # decision position and keeps <|listen|>/<|speak|> reachable there only.
+    strict_unit: bool = False
+    # note (MayDomine): log the decision probability so a threshold can be swept
+    # offline; binary computes it regardless because the decision needs it.
+    log_prob: bool = False
     talker_temperature: float = Field(default=0.8, ge=0, le=2)
     talker_repetition_penalty: float = Field(default=1.05, ge=1)
+    # note (MayDomine): FC is the O5.5 agent slot protocol (ai_non_spoken_slot / input_event_slot).
+    duplex_protocol: Literal["chat", "fc"] = "chat"
+    non_spoken_budget_while_listening: int = Field(default=45, ge=0)
+    non_spoken_budget_while_speaking: int = Field(default=25, ge=0)
+    tts_pad_protocol: Literal["legacy", "revised"] = "revised"
 
 
 class MiniCPMODuplexVision(BaseModel):
@@ -160,6 +177,20 @@ class MiniCPMODuplexWindow(BaseModel):
     sliding_window_mode: Literal["off", "basic"] = "basic"
     basic_window_high_tokens: int = Field(default=8000, ge=1)
     basic_window_low_tokens: int = Field(default=6000, ge=1)
+    cut_strategy: Literal["kv_only", "replay"] = "kv_only"
+    """How a history cut or reply rewind rebuilds a hybrid thinker's history.
+
+    kv_only follows the checkpoint's window cut: it drops the cut units from the
+    full-attention KV rows in place, re-encodes the retained keys at their new positions and
+    leaves the linear-attention recurrent and convolution state as it was. The next unit
+    extends the session without re-prefilling, at the cost of a linear-attention state that
+    still remembers the dropped tokens (exactly as the checkpoint does).
+
+    replay releases the session's attention KV and linear-attention state and
+    re-prefills every retained token on the next unit. It is exact for the recurrent state
+    but pays a full retained-history prefill after each cut; use it where that state
+    approximation matters more than the latency.
+    """
 
     @model_validator(mode="after")
     def check_watermarks(self) -> "MiniCPMODuplexWindow":
@@ -189,6 +220,9 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
         default=DEFAULT_SPEECH_STATE_BYTES_PER_SESSION, ge=1
     )
     sampling: MiniCPMODuplexSampling = Field(default_factory=MiniCPMODuplexSampling)
+    downsample_mode: Literal["16x", "4x"] = "16x"
+    sampling_from_generation_config: bool = False
+    "Read the checkpoint's generation_config.json sampling values instead of the class defaults; explicit sampling fields and session updates still win, off keeps the CI-calibrated behaviour."
     vision: MiniCPMODuplexVision = Field(default_factory=MiniCPMODuplexVision)
     speech: MiniCPMODuplexSpeech = Field(default_factory=MiniCPMODuplexSpeech)
     window: MiniCPMODuplexWindow = Field(default_factory=MiniCPMODuplexWindow)
@@ -231,6 +265,8 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
                 )
                 kwargs["gather_window_ms"] = self.speech.gather_window_ms
                 kwargs["stream_decode_chunks"] = self.speech.stream_decode_chunks
+            elif stage_name == "perception":
+                kwargs["downsample_mode"] = self.downsample_mode
             else:
                 pass
             return kwargs

@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# MiniCPM-o 5.5 simplex multimodal chat (text output) on one large-memory GPU.
+# The 35B-A3B hybrid backbone needs about 72 GB for BF16 weights; for 80 GB cards
+# use minicpm_o5_5_chat_tp2.yaml instead.
+config_cls: MiniCPMOPipelineConfig
+model_path: /path/to/MiniCPM-o-5.5
+# 4x matches the Vision evaluation setup; remove this line for the default 16x.
+downsample_mode: "4x"
+stages:
+  preprocessing:
+    gpu: 0
+    factory:
+      max_concurrency: 32
+  image_encoder:
+    gpu: 0
+  audio_encoder:
+    gpu: 0
+  thinker:
+    gpu: 0
+    factory:
+      max_seq_len: 32768
+    engine:
+      # A hybrid backbone needs the radix cache off; the thinker builder also sets this.
+      disable_radix_cache: true
+      mem_fraction_static: 0.94
+      max_running_requests: 32
+      max_total_tokens: 131072

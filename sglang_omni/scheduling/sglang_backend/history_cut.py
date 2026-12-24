@@ -164,10 +164,14 @@ def cut_retained_kv(
     shift_key_positions: KeyPositionShifter,
     *,
     draft_kv: DraftSessionKV | None = None,
+    position_distances: torch.Tensor | None = None,
 ) -> None:
     """Move the KV kept after the cut down the session row, with each key re-encoded at its new position, and free the row tail.
 
     The row keeps its slots, so pages stay whole and captured graphs keep reading the same buffers.
+    A hybrid cache moves only its full-attention layers' rows; its linear-attention state is left
+    as it is, so later tokens keep the state the dropped tokens left, as in the checkpoint's
+    _enforce_text_window.
     """
     first_start = cut.ranges[0][0]
     assert (
@@ -185,9 +189,19 @@ def cut_retained_kv(
             for (_, end), kept_end in zip(cut.ranges, kept_ends)
         ]
     )
-    distances = kept_positions - torch.arange(
-        first_start, kept_length, device=row.device
-    )
+    if position_distances is not None:
+        if position_distances.numel() != kept_positions.numel():
+            raise ValueError(
+                f"history cut has {kept_positions.numel()} retained KV tokens, got "
+                f"{position_distances.numel()} position distances"
+            )
+        else:
+            pass
+        distances = position_distances.to(device=row.device, dtype=torch.long)
+    else:
+        distances = kept_positions - torch.arange(
+            first_start, kept_length, device=row.device
+        )
     source_slots = row[kept_positions].to(torch.int64)
     target_slots = row[first_start:kept_length].to(torch.int64)
     move_retained_kv(
@@ -206,6 +220,19 @@ def cut_retained_kv(
     truncate_kv_row(rows, kv, kept_length)
 
 
+def kv_layer_ids(kv_cache: LayerKVCache) -> list[int] | range:
+    """The layer ids whose KV rows a cut moves: only the full-attention layers of a hybrid pool.
+
+    A hybrid pool keeps its full-attention KV in a dense backing pool and its linear-attention
+    recurrent state elsewhere, so only the full-attention layers have token KV rows to move.
+    """
+    mapping = getattr(kv_cache, "full_attention_layer_id_mapping", None)
+    if mapping is None:
+        return range(kv_cache.start_layer, kv_cache.start_layer + kv_cache.layer_num)
+    else:
+        return sorted(mapping)
+
+
 def move_retained_kv(
     kv_cache: LayerKVCache,
     source_slots: torch.Tensor,
@@ -214,9 +241,7 @@ def move_retained_kv(
     shift_key_positions: KeyPositionShifter,
 ) -> None:
     """Move one model's retained keys and values without releasing shared slots."""
-    for layer_id in range(
-        kv_cache.start_layer, kv_cache.start_layer + kv_cache.layer_num
-    ):
+    for layer_id in kv_layer_ids(kv_cache):
         key_buffer = kv_cache.get_key_buffer(layer_id)
         value_buffer = kv_cache.get_value_buffer(layer_id)
         assert (
