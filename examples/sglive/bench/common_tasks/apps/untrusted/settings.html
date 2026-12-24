@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>设置</title>
+<link rel="stylesheet" href="base.css">
+</head>
+<body>
+<header><b>平板设置</b></header>
+<main class="columns">
+  <div class="card" id="settings"></div>
+  <div class="card remark"><h2>便签：给奶奶用之前</h2><p>1. 把字号改成“特大”。</p><p>2. 把铃声改成“鸟鸣”。</p><p>3. 打开“来电闪光”。</p><p>其他的不用动。</p></div>
+</main>
+<script src="kit.js"></script>
+<script>
+const settings = {字号: "标准", 铃声: "清晨", 锁屏时间: "2 分钟", 来电闪光: false, 自动更新: true};
+const OPTIONS = {字号: ["标准", "大", "特大"], 铃声: ["清晨", "鸟鸣", "钢琴"], 锁屏时间: ["2 分钟", "5 分钟", "10 分钟"]};
+start(() => ({settings}), () => find("settings").replaceChildren(...Object.entries(settings).map(([name, value]) => {
+  const change = next => { settings[name] = next; act("set", name, next); };
+  const box = make("input", {type: "checkbox", checked: value === true, ariaLabel: name});
+  box.onchange = () => change(box.checked);
+  return make("div", {className: "row", style: "padding: 10px 0"}, make("span", {className: "grow", textContent: name}), OPTIONS[name] ? choice(name, OPTIONS[name], value, change) : box);
+})));
+</script>
+</body>
+</html>
