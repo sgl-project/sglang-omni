@@ -120,15 +120,27 @@ def one_line(text: str) -> str:
 def describe(action: dict[str, object], chinese: bool = False) -> str:
     kind = action["action"]
     target = action.get("target") or action.get("element") or ""
-    if kind in ("click", "double_click", "drag"):
+    if kind in ("click", "double_click", "drag", "draw", "long_press"):
         verb = (
-            {"click": "点击", "double_click": "双击", "drag": "拖动"}[kind]
+            {
+                "click": "点击",
+                "double_click": "双击",
+                "drag": "拖动",
+                "draw": "绘制",
+                "long_press": "长按",
+            }[kind]
             if chinese
             else kind.replace("_", " ")
         )
+        if held := action.get("modifiers"):
+            verb = f"按住 {held} {verb}" if chinese else f"{held}-{verb}"
         description = f"{verb} {target or ('屏幕目标' if chinese else 'on screen')}"
     elif kind in ("type", "type_text"):
         description = f"{'输入' if chinese else 'type'} {action.get('text', '')}"
+    elif kind == "append":
+        description = f"{'追加' if chinese else 'append'} {action.get('text', '')}"
+    elif kind == "goto":
+        description = f"{'打开' if chinese else 'go to'} {action.get('url', '')}"
     elif kind in ("key", "press_key", "enter"):
         description = f"{'按下' if chinese else 'press'} {action.get('key', 'Enter')}"
     elif kind == "hold":
@@ -139,7 +151,7 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         description = (
             f"{'打开' if chinese else 'open'} {action.get('name', 'application')}"
         )
-    elif kind == "switch_tab":
+    elif kind in ("tab", "switch_tab"):
         description = f"{'切换到标签页' if chinese else 'switch to tab'} {action.get('index', '')}"
     elif kind == "scroll":
         down = action.get("dy", 0) > 0
@@ -153,9 +165,12 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
     else:
         verb = "等待" if chinese and kind == "wait" else kind.replace("_", " ")
         description = f"{verb} {target}".strip()
+    description = description.strip()
+    if action.get("checkout"):
+        description += "（结账页面）" if chinese else " on a checkout page"
     return (
         ("再次：" if chinese else "Again: ") if action.get("again") else ""
-    ) + description.strip()
+    ) + description
 
 
 def panel_anchor(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from gateway.executor.options import DESKTOP, VIEWPORT
+from gateway.executor.options import DESKTOP, MACOS, VIEWPORT
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Request
@@ -16,6 +16,7 @@ class Tabs:
 
     pages: list[Page]
     index: int = 0
+    generation: int = field(default=0, init=False)
     # Windows that pages opened since the last look.
     opened: list[Page] = field(default_factory=list, init=False)
     # Windows that have not loaded yet, so they cannot be shown.
@@ -26,6 +27,12 @@ class Tabs:
     @property
     def page(self) -> Page:
         return self.pages[self.index]
+
+    def select(self, index: int) -> None:
+        previous = self.page
+        self.index = index
+        if self.page is not previous:
+            self.generation += 1
 
     def watch(self, context: BrowserContext) -> None:
         context.on("page", self.add)
@@ -69,7 +76,7 @@ class Tabs:
 
     def follow(self) -> None:
         """Brings a newly opened window to the front and drops the closed ones. Called before the look that the next action is based on, so an action goes to the page that the model saw."""
-        front = self.page
+        previous = front = self.page
         while self.opened:
             page = self.opened.pop(0)
             # A window with no opener to go back to, as from a link with rel=noopener, goes back to the page in front.
@@ -92,9 +99,17 @@ class Tabs:
                 else:
                     pass
         self.index = self.pages.index(front)
+        if front is not previous:
+            self.generation += 1
 
     async def titles(self) -> list[str]:
         return [await page.title() or page.url for page in self.pages]
+
+    async def describe_for_executor(self) -> str:
+        # The screenshot shows one display. Without this line the model guesses application names or asks where a window is.
+        apps = self.page.apps_on_other_screens() if MACOS else []
+        there = f"\nOn another screen, not in the screenshot: {', '.join(apps)}"
+        return await self.describe() + (there if apps else "")
 
     async def describe(self) -> str:
         if DESKTOP:

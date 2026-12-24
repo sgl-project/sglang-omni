@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import os
+import re
 import time
+from copy import deepcopy
 
 import anthropic
 import httpx
+from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
+from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import CLIENT, DESKTOP, MACOS
+from gateway.executor.requests import executor_headers
+from gateway.remote import client_result
 from gateway.router import (
     ENGLISH_NEWLINE,
     ENGLISH_SELECT_ALL,
@@ -20,7 +25,7 @@ from gateway.router import (
     route_request,
     shortcut_key,
 )
-from gateway.session.front import REQUEST_ID
+from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.memory import EventKind
 from gateway.session.options import (
     EXECUTOR_MODEL,
@@ -33,29 +38,37 @@ from gateway.session.options import (
 )
 from gateway.session.phrases import (
     DICTATION_OFF,
-    DICTATION_ON,
     QUESTION_FILLER,
-    QUESTION_REPLACEMENT,
     YES_WORDS,
     is_stop,
+    match_dictation_start,
 )
+from gateway.session.questions import question_replacement
+from gateway.warmup import is_own_server
+from playwright.async_api import Error as PlaywrightError
 
+CONNECT_TIMEOUT_S = 5
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
-SPECULATE = os.environ.get("SPECULATE") == "1"
-MAX_REQUEST_ID_CHARACTERS = 64
+SPECULATE = settings.speculate
+# The words of Playwright and of the two desktop backends for a key they do not have.
+UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
+
+
+def error_code(error: Exception) -> str:
+    """What failed, for a client that shows its own words instead of the message."""
+    if isinstance(error, (httpx.HTTPError, anthropic.APIError)):
+        return "model"
+    elif isinstance(error, PlaywrightError) and not UNKNOWN_KEY.search(str(error)):
+        return "screen"
+    else:
+        return "internal"
 
 
 class Routing:
     """The part of the gateway that turns words into a task, a key press or dictation."""
 
-    def start_text(
-        self, text: str, received: float, request_id: str | None = None
-    ) -> None:
-        if (
-            not isinstance(request_id, str)
-            or not 0 < len(request_id) <= MAX_REQUEST_ID_CHARACTERS
-        ):
-            request_id = None
+    def start_text(self, text: str, received: float, request_id: object = None) -> None:
+        request_id = valid_request_id(request_id)
         self.cancel_pending = False
         self.hold()
         self.carried = self.pending_audio = b""
@@ -122,6 +135,31 @@ class Routing:
         )
         return executor
 
+    async def connect_early(self) -> None:
+        """Opens the connections of the router and the first step while the user is still talking; listing the models costs no tokens."""
+        separate = VISION_URL != EXECUTOR_URL
+        servers = (
+            (EXECUTOR_URL, EXECUTOR_MODEL, "EXECUTOR_API_KEY"),
+            (
+                VISION_URL,
+                VISION_MODEL,
+                "VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
+            ),
+        )
+        # note (Wilson Zheng): a server that is down fails the request itself, which reports it.
+        await asyncio.gather(
+            *(
+                self.http.get(
+                    f"{url}/models",
+                    headers=executor_headers(key_variable),
+                    timeout=CONNECT_TIMEOUT_S,
+                )
+                for url, model, key_variable in servers
+                if not is_own_server(url) and not model.startswith("claude-")
+            ),
+            return_exceptions=True,
+        )
+
     async def begin_task(
         self,
         text: str,
@@ -165,6 +203,8 @@ class Routing:
     ) -> None:
         REQUEST_ID.set(request_id)
         try:
+            if CLIENT and not self.tabs.page.ready:
+                raise PlaywrightError("The connected client does not answer calls")
             if isinstance(utterance, bytes):
                 await self.broadcast({"type": "phase", "phase": "recognizing"})
             if carried_bytes:
@@ -197,6 +237,7 @@ class Routing:
                 {
                     "type": "error",
                     "message": f"{type(exc).__name__}: {exc}",
+                    "code": error_code(exc),
                     "terminal": (
                         self.task is asyncio.current_task()
                         or self.task is None
@@ -239,10 +280,14 @@ class Routing:
             await self.commit_transcript(text, partial)
             if pending.done() or pending is not self.pending_confirm:
                 return
-            # Note (Jiaxin Deng): routing an unclear reply such as "不可以" as a new request could submit anyway, so
-            # anything but a plain yes only declines.
-            pending.set_result(bool(YES_WORDS.fullmatch(text)))
-            return
+            if REQUEST_ID.get() is None:
+                # Note (Jiaxin Deng): routing an unclear reply such as "不可以" as a new request could submit anyway, so
+                # anything but a plain yes only declines.
+                pending.set_result(bool(YES_WORDS.fullmatch(text)))
+                return
+            # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to
+            # another client, so its words only decline and then run as a request.
+            pending.set_result(False)
         if question_id is not None or self.pending_question is not None:
             pending = self.pending_question
             if pending is None or not self.owns_question(question_id, pending):
@@ -258,24 +303,40 @@ class Routing:
                     {"type": "ignored", "text": text, "reason": "filler"}
                 )
                 return
-            replacement = QUESTION_REPLACEMENT.fullmatch(text)
+            replacement = question_replacement(text)
             if replacement is None:
                 await self.answer_question(question_id, text, publish_text=False)
                 return
-            text = replacement.group(1).strip()
+            elif self.question_replying is pending:
+                return
+            else:
+                text = replacement
+            owner = self.executor
             # Note (Jinyan): only an explicit replacement leaves the suspended task; ordinary answers need no router.
             await self.stop("superseded" if text else "voice", since)
-            if not text or self.pending is not asyncio.current_task():
+            if (
+                not text
+                or self.pending is not asyncio.current_task()
+                or self.executor is not owner
+                or self.task is not None
+                or self.question_id != question_id
+                or self.pending_confirm is not None
+                or not self.clients
+                or self.desktop_ending
+            ):
                 return
             partial = False
         if not await self.dictate(text, since, final, partial=partial):
             await self.broadcast({"type": "phase", "phase": "routing"})
             started = time.perf_counter()
+            self.request_target = self.input_target if DESKTOP else self.tabs.page.url
+            is_same_window = self.is_typed_window()
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
             if (
                 SPECULATE
+                and not CLIENT
                 and instant(text) is None
                 and not (self.task and not self.task.done())
             ):
@@ -284,7 +345,9 @@ class Routing:
                 adopted = asyncio.Event()
 
                 async def emit(event: dict) -> None:
-                    await adopted.wait()
+                    # The screenshot of a run that is discarded later has been sent all the same.
+                    if event["type"] != "screen_upload":
+                        await adopted.wait()
                     await self.on_executor_event(event)
 
                 executor = self.make_executor(True, emit)
@@ -303,6 +366,7 @@ class Routing:
                     await self.tabs.describe(),
                     VOCABULARY,
                     EXECUTOR_REASONING,
+                    is_same_window,
                 )
                 draft = None
                 if self.listen_ahead:
@@ -342,7 +406,14 @@ class Routing:
                 )
                 if not run or draft is not None:
                     task = self.look_task(text)
+                # note (XinhhD): The instruction must be visible to corrections, but recording it can evict older requests.
+                previous_memory = deepcopy(self.memory) if look else None
                 self.memory.record(EventKind.INSTRUCTION, text)
+                request_number = self.memory.request_number
+                if route["action"] == "type_text":
+                    self.typed_target = self.request_target
+                else:
+                    pass
                 await self.broadcast(
                     {"type": "task", "text": text, "route": route["action"]}
                 )
@@ -370,7 +441,16 @@ class Routing:
                         executor.messages.clear()
                         await executor.settle("", [], None, None)
                         outcome = await executor.run(task)
-                    if outcome == IGNORED:
+                    if outcome is IGNORED:
+                        if (
+                            self.task is asyncio.current_task()
+                            and previous_memory is not None
+                            and self.memory.request_number == request_number
+                            and (draft is None or not draft.used)
+                        ):
+                            self.memory = previous_memory
+                        else:
+                            pass
                         await self.broadcast(
                             {"type": "ignored", "text": text, "terminal": True}
                         )
@@ -384,18 +464,19 @@ class Routing:
                     await asyncio.gather(run, return_exceptions=True)
 
     def look_task(self, text: str) -> str:
-        session = self.session_text()
-        self.record("context_characters", len(session) if self.memory.lines() else 0)
+        # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.
+        entries = self.memory.lines()
+        self.record("context_characters", len("\n".join(entries)))
         names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
         # The session also holds what the executor typed, and a name it got wrong must not count as heard.
-        said = [line for line in session.splitlines() if line.startswith("User")]
+        said = [entry for entry in entries if entry.startswith("User")]
         heard = [name for name in names if name in "\n".join([*said, text])]
         examples = VOCABULARY
         if heard:
             # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
             others = [name for name in names if name not in heard]
             examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
-        return f'{self.look_head()}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(session)})'
+        return f'{self.look_head()}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(entries)})'
 
     def look_head(self) -> str:
         """The part of look_task that is known before the user has said anything."""
@@ -405,14 +486,14 @@ class Routing:
         return "\n".join(self.memory.lines()) or "(nothing yet)"
 
     @staticmethod
-    def revision_note(session: str) -> str:
+    def revision_note(entries: list[str]) -> str:
         # Note (Jiaxin Deng): a first request keeps main's wording; with the new one Qwen clicked a dropdown's option
         # instead of selecting it (s_track 0/3, from 3/3).
-        if session == "(nothing yet)":
+        if not entries:
             return "If the new words revise or continue an earlier request, carry on from the current state of the screen."
         # Note (Jiaxin Deng): stopped before its first search ran, the request was still dropped to "search vLLM" (0/6 with
         # LISTEN_AHEAD) until the note named the request it revises.
-        earlier = [line for line in session.splitlines() if line.startswith('User: "')]
+        earlier = [entry for entry in entries if entry.startswith('User: "')]
         request = (
             f"an earlier request ({earlier[-1][6:]})"
             if earlier
@@ -432,7 +513,8 @@ class Routing:
         partial: bool = False,
     ) -> bool:
         """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these."""
-        entering = None if self.dictating else DICTATION_ON.match(text)
+        # Note (Jiaxin Deng): each task of the client begins with the phrase, also while the mode is still on.
+        entering = match_dictation_start(text) if CLIENT or not self.dictating else None
         if not self.dictating and not entering:
             return False
         await final.wait()
@@ -442,8 +524,8 @@ class Routing:
         if entering:
             await self.begin_task(text, since, vision=False)
             self.dictating = True
-            text = entering.group(1)
-        leaving = DICTATION_OFF.search(text)
+            text = text[entering.start(1) : entering.end(1)]
+        leaving = DICTATION_OFF.search(text.replace("\u00a0", " "))
         text = (text[: leaving.start()] if leaving else text).strip()
         if entering:
             await self.broadcast(
@@ -485,11 +567,21 @@ class Routing:
             )
         finally:
             if leaving and self.dictating:
-                self.dictating = False
+                self.dictating, self.typed_target = False, None
                 await self.broadcast({"type": "dictation", "on": False})
             else:
                 pass
         return True
+
+    def is_typed_window(self) -> bool:
+        """Whether this request is about the window or web page that the last dictated sentence was typed into."""
+        typed, current = self.typed_target, self.request_target
+        if MACOS and typed:
+            # Every input changes the rest of a macOS target.
+            return (typed.pid, typed.window) == (current.pid, current.window)
+        else:
+            # The window is unknown when a client types the words.
+            return typed is not None and typed == current
 
     async def fast(self, action: dict, route_ms: float) -> None:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
@@ -509,8 +601,22 @@ class Routing:
         if not await self.executor.allowed(action, target, focus):
             return
         started = time.perf_counter()
+        result = {"status": "succeeded"}
         try:
-            if MACOS:
+            if CLIENT:
+                outcome, message = await self.act_on_client(action)
+                if outcome == "declined":
+                    await self.on_executor_event({"type": "declined", "action": action})
+                    return
+                elif outcome in ("stopped", "user_input"):
+                    return
+                elif outcome == "unchanged":
+                    result = {"status": "uncertain", "message": message}
+                elif outcome == "unsure":
+                    raise Unanswered(message)
+                elif outcome != "done":
+                    raise PlaywrightError(message)
+            elif MACOS:
                 if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
                     return
                 await page.act(
@@ -533,7 +639,7 @@ class Routing:
                     raise ValueError(
                         f"no tab {action['index']}; {await self.tabs.describe()}"
                     )
-                self.tabs.index = action["index"] - 1
+                self.tabs.select(action["index"] - 1)
                 await self.tabs.page.bring_to_front()
             else:
                 raise ValueError(f"unknown route {kind}")
@@ -548,7 +654,11 @@ class Routing:
                     "model_ms": route_ms,
                     "exec_ms": (time.perf_counter() - started) * 1000,
                     "prompt_tokens": None,
-                    "status": "failed",
+                    "status": (
+                        "uncertain"
+                        if CLIENT and isinstance(exc, Unanswered)
+                        else "failed"
+                    ),
                     "message": str(exc)[:200],
                     "summary": self.summary(),
                 }
@@ -563,7 +673,7 @@ class Routing:
                 "model_ms": route_ms,
                 "exec_ms": (time.perf_counter() - started) * 1000,
                 "prompt_tokens": None,
-                "status": "succeeded",
+                **result,
             }
         )
         # Fast actions already record their result in memory as an action.
@@ -575,3 +685,10 @@ class Routing:
                 "dictation": self.dictating,
             }
         )
+
+    async def act_on_client(self, action: dict) -> tuple[str, str]:
+        outcome, message = client_result(await self.tabs.page.act(action))
+        if outcome == "user_spoke" and await self.executor.allowed(action, None):
+            # Note (Jiaxin Deng): nothing was done and nothing was planned from the screen, so once more is safe.
+            outcome, message = client_result(await self.tabs.page.act(action))
+        return outcome, message

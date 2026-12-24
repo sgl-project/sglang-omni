@@ -92,7 +92,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	a.prefs = new
 	a.resolveOverlayFace()
 	a.familySettingsChanged(old, new) // family.go: the shared settings, the manifest
-	if (old.Dictionary.Learn && !new.Dictionary.Learn) || (old.Dictionary.Enabled && !new.Dictionary.Enabled) {
+	if (old.Dictionary.AutoAdd && !new.Dictionary.AutoAdd) || (old.Dictionary.Learn && !new.Dictionary.Learn) || (old.Dictionary.Enabled && !new.Dictionary.Enabled) {
 		a.learner.Stop() // learn_link.go: nothing read from now on, nothing proposed
 	}
 	if old.General.Language != new.General.Language {
@@ -267,7 +267,11 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 	}
 	state := a.dialogCache.state
 	if !state.Open {
+		a.tasks.askSGLive = false // closing Settings leaves tasks off
 		return state
+	}
+	if a.tasks.askSGLive {
+		state.SGLiveAsk = sgliveNotice(i18n.CurrentTranslator())
 	}
 	switch strings.TrimPrefix(state.Path, "/") {
 	case "general":

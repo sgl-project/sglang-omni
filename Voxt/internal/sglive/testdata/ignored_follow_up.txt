@@ -1,15 +1,18 @@
+< {"type": "ready", "screen": "browser"}
 > {"pid":1,"type":"hello"}
-> {"text":"start the long job","type":"text"}
-< {"type": "user_text", "text": "start the long job", "partial": false}
-< {"type": "phase", "phase": "routing"}
-< {"type": "task", "text": "start the long job", "route": "look"}
-< {"type": "phase", "phase": "observing"}
-< {"type": "action_started", "action_id": 1, "step": 0, "action": {"action": "wait"}, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null}
-< {"type": "action", "t": 1797993188.143616, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 211.1622499942314, "exec_ms": 1501.5532090037595, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "wait"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 4, "p50": 286.1, "p90": 1737.6}, "action_interval_ms": {"n": 1, "p50": 3.4, "p90": 3.4}, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": {"n": 7, "p50": 1.0, "p90": 16.8}, "model_ms": {"n": 5, "p50": 211.2, "p90": 212.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 6, "p50": 0.0, "p90": 0}}}
-> {"text":"what is the weather like","type":"text"}
-< {"type": "phase", "phase": "verifying"}
-< {"type": "user_text", "text": "what is the weather like", "partial": false}
-< {"type": "phase", "phase": "routing"}
-< {"type": "ignored", "text": "what is the weather like"}
+> {"id":"r1","text":"start the long job","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "start the long job", "partial": false}
+< {"request": "r1", "type": "phase", "phase": "routing"}
+< {"request": "r1", "type": "task", "text": "start the long job", "route": "look"}
+< {"request": "r1", "type": "phase", "phase": "observing"}
+< {"request": "r1", "type": "action_started", "action_id": 1, "step": 0, "action": {"action": "wait"}, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"request": "r1", "type": "action", "t": 1798029860.48739, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 213.11640000203624, "exec_ms": 1501.3389000014286, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "wait"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 4, "p50": 374.0, "p90": 1800.0}, "action_interval_ms": {"n": 1, "p50": 15.3, "p90": 15.3}, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": {"n": 7, "p50": 59.2, "p90": 65.8}, "model_ms": {"n": 5, "p50": 204.9, "p90": 213.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 6, "p50": 0.0, "p90": 0}, "warm_up_asr_ms": null}}
+< {"request": "r1", "type": "phase", "phase": "verifying"}
+> {"id":"r2","text":"what is the weather like","type":"text"}
+< {"request": "r2", "type": "user_text", "text": "what is the weather like", "partial": false}
+< {"request": "r2", "type": "phase", "phase": "routing"}
+< {"request": "r2", "type": "ignored", "text": "what is the weather like"}
+< {"type": "ended", "request": "r2"}
 > {"type":"stop"}
-< {"type": "stopped", "reason": "button", "gateway_ms": 1.55, "summary": {"speech_end_to_first_action_ms": {"n": 4, "p50": 286.1, "p90": 1737.6}, "action_interval_ms": {"n": 1, "p50": 3.4, "p90": 3.4}, "interrupt_to_stop_ms": {"n": 1, "p50": 1.5, "p90": 1.5}, "asr_ms": null, "route_ms": {"n": 8, "p50": 1.0, "p90": 16.8}, "model_ms": {"n": 5, "p50": 211.2, "p90": 212.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 6, "p50": 0.0, "p90": 0}}}
+< {"type": "ended", "request": "r1"}
+< {"type": "stopped", "reason": "button", "gateway_ms": 4.05, "summary": {"speech_end_to_first_action_ms": {"n": 4, "p50": 374.0, "p90": 1800.0}, "action_interval_ms": {"n": 1, "p50": 15.3, "p90": 15.3}, "interrupt_to_stop_ms": {"n": 1, "p50": 4.0, "p90": 4.0}, "asr_ms": null, "route_ms": {"n": 8, "p50": 59.6, "p90": 65.8}, "model_ms": {"n": 5, "p50": 204.9, "p90": 213.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 6, "p50": 0.0, "p90": 0}, "warm_up_asr_ms": null}}

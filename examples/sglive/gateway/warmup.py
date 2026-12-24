@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import io
-import ipaddress
 import sys
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from urllib.parse import urlsplit
 
 import httpx
 from gateway.executor.executor import Executor
 from gateway.executor.options import VIEWPORT
 from gateway.executor.prefill import FramePrefill
+from gateway.executor.requests import is_own_server
 from gateway.executor.tabs import Tabs
 from gateway.router import route_request
 from gateway.session.listen_ahead import never, no_events
@@ -33,21 +32,17 @@ class NoScreen(Tabs):
     async def describe(self) -> str:
         return ""
 
-
-def is_own_server(url: str) -> bool:
-    """Whether the address is a loopback or private one; anything else may be a hosted endpoint that charges for each request."""
-    host = urlsplit(url).hostname
-    try:
-        return host == "localhost" or not ipaddress.ip_address(host).is_global
-    except ValueError:
-        return False
+    async def describe_for_executor(self) -> str:
+        return ""
 
 
 async def is_warmable(server: Executor) -> bool:
     if server.claude or not is_own_server(server.base_url):
         return False
     else:
-        prefill = FramePrefill(server.base_url, server.http, server.key_variable)
+        prefill = FramePrefill(
+            server.base_url, server.http, server.emit, server.key_variable
+        )
     try:
         return not await prefill.busy()
     except httpx.TransportError:

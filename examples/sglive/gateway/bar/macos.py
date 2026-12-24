@@ -80,6 +80,38 @@ class PanelCallback(Protocol):
         pass
 
 
+SHORTCUT_MODIFIERS = (
+    AppKit.NSEventModifierFlagCommand
+    | AppKit.NSEventModifierFlagShift
+    | AppKit.NSEventModifierFlagOption
+    | AppKit.NSEventModifierFlagControl
+)
+EDIT_SHORTCUTS = {
+    "a": "selectAll:",
+    "c": "copy:",
+    "v": "paste:",
+    "x": "cut:",
+    "z": "undo:",
+}
+
+
+def edit_shortcut_action(event: AppKit.NSEvent) -> str | None:
+    """Map standard macOS Command editing shortcuts for the borderless input field."""
+    if event.type() != AppKit.NSEventTypeKeyDown:
+        return None
+    flags = event.modifierFlags() & SHORTCUT_MODIFIERS
+    key = (event.charactersIgnoringModifiers() or "").lower()
+    if flags == AppKit.NSEventModifierFlagCommand:
+        return EDIT_SHORTCUTS.get(key)
+    elif (
+        flags == (AppKit.NSEventModifierFlagCommand | AppKit.NSEventModifierFlagShift)
+        and key == "z"
+    ):
+        return "redo:"
+    else:
+        return None
+
+
 class FloatingPanel(AppKit.NSPanel):
     editing = False
 
@@ -88,6 +120,27 @@ class FloatingPanel(AppKit.NSPanel):
 
     def canBecomeMainWindow(self) -> bool:
         return False
+
+    def performKeyEquivalent_(self, event: AppKit.NSEvent) -> bool:
+        action = edit_shortcut_action(event) if self.editing else None
+        if action is not None:
+            responder = self.firstResponder()
+            if isinstance(responder, AppKit.NSText):
+                if action in ("undo:", "redo:"):
+                    manager = responder.undoManager()
+                    if manager is not None:
+                        if action == "undo:" and manager.canUndo():
+                            manager.undo()
+                            return True
+                        elif action == "redo:" and manager.canRedo():
+                            manager.redo()
+                            return True
+                    return False
+                if AppKit.NSApplication.sharedApplication().sendAction_to_from_(
+                    action, responder, self
+                ):
+                    return True
+        return objc.super(FloatingPanel, self).performKeyEquivalent_(event)
 
 
 class ControlButton(AppKit.NSButton):
@@ -154,16 +207,16 @@ class BarControls(AppKit.NSObject):
     def performAction_(self, sender: ControlButton) -> None:
         self.primary_action()
 
-    @objc.signature(b"Z@:@@:")
+    @objc.typedSelector(b"Z@:@@:")
     def control_textView_doCommandBySelector_(
         self,
         control: AppKit.NSControl,
         text_view: AppKit.NSTextView,
-        selector: bytes,
+        selector: str | bytes,
     ) -> bool:
-        if selector == b"cancelOperation:":
-            self.cancel_editing()
+        if selector in ("cancelOperation:", b"cancelOperation:"):
             send_command("stop")
+            self.cancel_editing()
             return True
         else:
             return False

@@ -20,6 +20,7 @@ import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gateway import router
+from gateway.executor.actions import TOOL_CALL
 from gateway.executor.browser import normalize_shortcut
 from gateway.tool_calls import tool_parameters
 
@@ -129,13 +130,11 @@ def matches_expected(
 def build_router_config(mode: str) -> dict[str, object]:
     desktop = mode in ("macos", "windows")
     macos = mode == "macos"
-    computer = "Mac" if macos else "Windows computer"
     tools = router.router_tools(desktop, macos)
     return {
         "DESKTOP": desktop,
         "MACOS": macos,
-        "COMPUTER": computer,
-        "ROUTER_PROMPT": router.router_prompt(desktop),
+        "ROUTER_PROMPT": router.router_prompt(desktop, macos),
         "ROUTER_TOOLS": tools,
         "ROUTER_PARAMETERS": tool_parameters(tools),
     }
@@ -261,6 +260,20 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "press_key",
             {"key": "Enter"},
         ),
+        RouteCase(
+            (),
+            "Active window: Safari",
+            "启动文本编辑",
+            "open_app",
+            {"name": ("TextEdit",)},
+        ),
+        RouteCase(
+            (),
+            "Active window: Finder — Documents",
+            "Launch Calculator.",
+            "open_app",
+            {"name": ("Calculator",)},
+        ),
     ],
     "windows": [
         RouteCase(
@@ -354,6 +367,20 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "look",
             {},
         ),
+        RouteCase(
+            (),
+            "Active window: Claude",
+            "启动记事本",
+            "open_app",
+            {"name": ("notepad",)},
+        ),
+        RouteCase(
+            (),
+            "Active window: Claude",
+            "把计算器打开",
+            "open_app",
+            {"name": ("calc",)},
+        ),
     ],
     "browser": [
         RouteCase(
@@ -433,6 +460,27 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "switch_tab",
             {"index": 2},
         ),
+        RouteCase(
+            (),
+            "Tabs: [1] Mail (active)  [2] 2048",
+            "Press Escape.",
+            "press_key",
+            {"key": "Escape"},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Mail (active)  [2] 2048  [3] Calendar",
+            "Play 2048 for a while.",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] 2048 (active)  [2] Mail",
+            "Switch to the Mail tab and reply to Alice.",
+            "look",
+            {},
+        ),
     ],
 }
 
@@ -492,11 +540,17 @@ def fallback_reason(reply: dict | None) -> str | None:
         return None
     calls = message.get("tool_calls")
     if calls is None or calls == []:
-        try:
-            parsed = router.parse_tool_call(message.get("content") or "")
-        except (AttributeError, ValueError):
+        content = message.get("content") or ""
+        if not isinstance(content, str):
             return "missing_tool_call"
-        return None if parsed.get("action") == "look" else "missing_tool_call"
+        else:
+            xml_calls = TOOL_CALL.findall(content.split("</think>")[-1])
+        if len(xml_calls) > 1:
+            return "multiple_tool_calls"
+        elif len(xml_calls) != 1:
+            return "missing_tool_call"
+        else:
+            return None if xml_calls[0][0] == "look" else "missing_tool_call"
     if isinstance(calls, list):
         if len(calls) != 1:
             return "multiple_tool_calls"

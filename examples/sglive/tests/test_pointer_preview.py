@@ -42,6 +42,7 @@ class FakeWebSocket {
 const sandbox = {
   document: { getElementById: element, createElement: () => element(Symbol()) },
   location: { host: "localhost:8900" },
+  localStorage: {},
   WebSocket: FakeWebSocket,
   addEventListener() {},
   requestAnimationFrame(callback) { nextFrame = callback; },

@@ -62,7 +62,9 @@ PAGE_JS = (
     "!a.matches('input[type=submit],input[type=button],input[type=reset],input[type=image],input[type=checkbox],input[type=radio]'));"
     "const r=c&&(c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement);"
     "const row=r?(r.innerText||'').slice(0,200):'';"
-    "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row}}"
+    "const field=c&&c.matches('textarea,input')&&['text','search','email','tel','url','textarea'].includes(c.type)"
+    "&&!c.disabled&&!c.readOnly?(c.getAttribute('aria-label')||c.placeholder||'').slice(0,100):'';"
+    "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row,field}}"
 )
 
 
@@ -89,6 +91,8 @@ class Draft:
     done: bool = False
     used: bool = False
     generation: int = 0
+    queued: bool = False
+    field: str = ""
 
     def key(self) -> tuple:
         return (self.action["action"], self.elem) if self.elem else (self.line,)
@@ -130,6 +134,8 @@ class ListenAhead:
 
     async def hear(self, text: str, is_final: bool) -> Draft | None:
         if is_final:
+            for source in self.sources:
+                source.reset()
             self.pending_partial = None
             return await self.settle(text)
         await self.partial(text)
@@ -156,7 +162,7 @@ class ListenAhead:
         gateway = self.gateway
         return not (
             gateway.dictating
-            or phrases.DICTATION_ON.match(text)
+            or phrases.match_dictation_start(text)
             or (gateway.pending_confirm and not gateway.pending_confirm.done())
             or (gateway.pending_question and not gateway.pending_question.done())
             or len(norm(text)) < MIN_PARTIAL_CHARS
@@ -165,13 +171,15 @@ class ListenAhead:
         )
 
     async def plan_partials(self, text: str) -> None:
+        queued = False
         while True:
-            draft = Draft(text, generation=self.generation)
+            draft = Draft(text, generation=self.generation, queued=queued)
             self.drafts.append(draft)
             await self.plan(draft)
             if draft.generation != self.generation or self.pending_partial is None:
                 return
             text, self.pending_partial = self.pending_partial, None
+            queued = True
             if not self.can_draft(text):
                 return
 
@@ -184,11 +192,11 @@ class ListenAhead:
         )
 
     def agreeing(self, draft: Draft) -> int:
-        """How many completed drafts in a row, ending with this one, planned the same first action."""
+        """Count consecutive matching drafts that were planned without waiting in the queue."""
         done = [d for d in self.drafts if d.done and d.action]
         count = 0
         for other in reversed(done[: done.index(draft) + 1] if draft in done else []):
-            if other.key() != draft.key():
+            if other.queued or other.key() != draft.key():
                 break
             count += 1
         return count
@@ -196,7 +204,7 @@ class ListenAhead:
     async def plan(self, draft: Draft) -> None:
         """The executor's first step for the words so far, with the same prompt as the real request; nothing runs."""
         gateway = self.gateway
-        planner = gateway.make_executor(True, no_events, never)
+        planner = gateway.make_executor(True, gateway.broadcast, never)
         started = time.perf_counter()
         try:
             draft.shot = await planner.screenshot()
@@ -216,6 +224,7 @@ class ListenAhead:
                 await planner.snap(draft.action)
             if draft.action:
                 state = await self.read_page(planner, draft.action)
+                draft.field = state["field"]
                 draft.url, draft.elem, draft.row, draft.focus = (
                     state["url"],
                     state["elem"],
@@ -267,7 +276,7 @@ class ListenAhead:
         from gateway.session import options
 
         action = draft.action
-        if action["action"] not in SAFE_KINDS:
+        if action["action"] not in SAFE_KINDS or "modifiers" in action:
             return False, f"kind {action['action']}"
         if action["action"] == "type" and literal(action["text"]) not in literal(text):
             return False, "typed text not in the final transcript"
@@ -281,6 +290,10 @@ class ListenAhead:
         # words that only continue the sentence add later steps, which the text verifier wrongly refused.
         if (
             action["action"] != "type"
+            and (
+                action["action"] != "click"
+                or (norm(draft.field) and norm(draft.field) in norm(draft.text))
+            )
             and self.agreeing(draft) >= 2
             and norm(text).startswith(norm(draft.text))
             and not REVISION.search(text)
@@ -328,7 +341,11 @@ class ListenAhead:
             return "page changed"
         if state["url"] != draft.url:
             return "page changed"
-        if state["elem"] != draft.elem or state["row"] != draft.row:
+        if (
+            state["elem"] != draft.elem
+            or state["row"] != draft.row
+            or state["field"] != draft.field
+        ):
             return "target changed"
         if state["submits"] or RISKY.search(state["elem"]):
             return "submits or risky"
@@ -442,5 +459,5 @@ class AsrPartials:
             text = await self.gateway.transcribe(pcm, sample="partial_asr_ms")
         except httpx.HTTPError:
             return
-        if text:
+        if text and self.job is asyncio.current_task():
             await self.seam.hear(text, False)
