@@ -254,17 +254,18 @@ class BrowserActions:
     @asynccontextmanager
     async def button_down(self) -> AsyncIterator[None]:
         """Keeps the mouse button down where the mouse is, and releases it however the block ends."""
+        mouse = self.page.mouse
         try:
-            await self.page.mouse.down()
+            await mouse.down()
             yield
         except asyncio.CancelledError:
             # Sent but not waited for, as a page busy in a script must not hold up the stop.
-            asyncio.gather(self.page.mouse.up(), return_exceptions=True)
+            asyncio.gather(mouse.up(), return_exceptions=True)
             raise
         except PlaywrightError:
-            await self.page.mouse.up()
+            await mouse.up()
             raise
-        await self.page.mouse.up()
+        await mouse.up()
 
     async def draw(self, path: str) -> None:
         strokes = await self.page.evaluate(STROKES_JS, path)
