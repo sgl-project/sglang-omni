@@ -679,7 +679,7 @@
 "Show timings in History" = "Mostrar tiempos en el historial";
 "Sign in" = "Iniciar sesión";
 "Sign in again" = "Iniciar sesión de nuevo";
-"Sign in with OpenAI" = "Iniciar sesión con OpenAI";
+"Sign in with ChatGPT" = "Iniciar sesión con ChatGPT";
 "Sign in with OpenRouter" = "Iniciar sesión con OpenRouter";
 "Sign in with your ChatGPT account to use language models." = "Inicia sesión con tu cuenta de ChatGPT para usar modelos de lenguaje.";
 "Sign out" = "Cerrar sesión";
@@ -993,7 +993,7 @@
 "The first setup takes about a minute per model." = "La primera preparación tarda alrededor de un minuto por modelo.";
 
 "Claude, GPT, Gemini, and more" = "Claude, GPT, Gemini y más";
-"Use your ChatGPT account" = "Usa tu cuenta de ChatGPT";
+"Use your OpenAI account" = "Usa tu cuenta de OpenAI";
 "Use an API key" = "Usar una clave API";
 "OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, gateway personalizado";
 "Apply configuration?" = "¿Aplicar configuración?";

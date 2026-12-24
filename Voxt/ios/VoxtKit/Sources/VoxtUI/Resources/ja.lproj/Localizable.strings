@@ -679,7 +679,7 @@
 "Show timings in History" = "履歴に処理時間を表示";
 "Sign in" = "サインイン";
 "Sign in again" = "再ログイン";
-"Sign in with OpenAI" = "OpenAI アカウントでサインイン";
+"Sign in with ChatGPT" = "ChatGPT でサインイン";
 "Sign in with OpenRouter" = "OpenRouter でサインイン";
 "Sign in with your ChatGPT account to use language models." = "ChatGPT アカウントにサインインして言語モデルを利用できます。";
 "Sign out" = "サインアウト";
@@ -993,7 +993,7 @@
 "The first setup takes about a minute per model." = "初回の準備はモデルごとに約 1 分です。";
 
 "Claude, GPT, Gemini, and more" = "Claude、GPT、Gemini などに対応";
-"Use your ChatGPT account" = "ChatGPT アカウントを使用";
+"Use your OpenAI account" = "OpenAI アカウントを使用";
 "Use an API key" = "API キーを使用";
 "OpenAI, Anthropic, custom gateway" = "OpenAI、Anthropic、カスタムゲートウェイ";
 "Apply configuration?" = "設定を適用しますか？";

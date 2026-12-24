@@ -682,7 +682,7 @@
 "Show timings in History" = "在历史记录中显示耗时";
 "Sign in" = "账号登录";
 "Sign in again" = "重新登录";
-"Sign in with OpenAI" = "使用 OpenAI 账号登录";
+"Sign in with ChatGPT" = "使用 ChatGPT 登录";
 "Sign in with OpenRouter" = "使用 OpenRouter 登录";
 "Sign in with your ChatGPT account to use language models." = "登录 ChatGPT 账号即可使用语言模型。";
 "Sign out" = "退出登录";
@@ -999,7 +999,7 @@
 "The first setup takes about a minute per model." = "每个模型首次准备约需一分钟。";
 
 "Claude, GPT, Gemini, and more" = "覆盖 Claude、GPT、Gemini 等模型";
-"Use your ChatGPT account" = "使用你的 ChatGPT 账号";
+"Use your OpenAI account" = "使用你的 OpenAI 账号";
 "Use an API key" = "使用 API Key";
 "OpenAI, Anthropic, custom gateway" = "OpenAI、Anthropic、自定义网关";
 "Apply configuration?" = "要应用此配置吗？";

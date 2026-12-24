@@ -679,7 +679,7 @@
 "Show timings in History" = "Показывать тайминги в истории";
 "Sign in" = "Вход";
 "Sign in again" = "Войти снова";
-"Sign in with OpenAI" = "Войти через OpenAI";
+"Sign in with ChatGPT" = "Войти через ChatGPT";
 "Sign in with OpenRouter" = "Войти через OpenRouter";
 "Sign in with your ChatGPT account to use language models." = "Войдите через аккаунт ChatGPT, чтобы использовать языковые модели.";
 "Sign out" = "Выйти";
@@ -993,7 +993,7 @@
 "The first setup takes about a minute per model." = "Первая подготовка занимает около минуты на модель.";
 
 "Claude, GPT, Gemini, and more" = "Claude, GPT, Gemini и другие модели";
-"Use your ChatGPT account" = "Использовать аккаунт ChatGPT";
+"Use your OpenAI account" = "Использовать аккаунт OpenAI";
 "Use an API key" = "Использовать API-ключ";
 "OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, свой шлюз";
 "Apply configuration?" = "Применить конфигурацию?";

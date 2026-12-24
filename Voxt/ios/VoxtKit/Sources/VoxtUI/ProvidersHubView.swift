@@ -414,7 +414,7 @@ struct CodexAccountDetailView: View {
                         } label: {
                             HStack(spacing: VoxtSpacing.sp2) {
                                 if busy { ProgressView().controlSize(.small) }
-                                Text(L("Sign in with OpenAI"))
+                                Text(L("Sign in with ChatGPT"))
                             }
                         }
                         .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))

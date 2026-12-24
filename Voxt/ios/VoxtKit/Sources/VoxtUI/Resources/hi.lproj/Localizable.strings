@@ -679,7 +679,7 @@
 "Show timings in History" = "इतिहास में समय दिखाएँ";
 "Sign in" = "साइन-इन";
 "Sign in again" = "फिर से साइन इन करें";
-"Sign in with OpenAI" = "OpenAI के साथ साइन इन करें";
+"Sign in with ChatGPT" = "ChatGPT के साथ साइन इन करें";
 "Sign in with OpenRouter" = "OpenRouter से साइन इन करें";
 "Sign in with your ChatGPT account to use language models." = "भाषा मॉडल का उपयोग करने के लिए अपने ChatGPT खाते से साइन इन करें।";
 "Sign out" = "साइन आउट";
@@ -993,7 +993,7 @@
 "The first setup takes about a minute per model." = "पहली तैयारी में हर मॉडल को लगभग एक मिनट लगता है।";
 
 "Claude, GPT, Gemini, and more" = "Claude, GPT, Gemini और अन्य मॉडल";
-"Use your ChatGPT account" = "अपना ChatGPT खाता उपयोग करें";
+"Use your OpenAI account" = "अपना OpenAI खाता उपयोग करें";
 "Use an API key" = "API कुंजी उपयोग करें";
 "OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, कस्टम गेटवे";
 "Apply configuration?" = "कॉन्फ़िगरेशन लागू करें?";

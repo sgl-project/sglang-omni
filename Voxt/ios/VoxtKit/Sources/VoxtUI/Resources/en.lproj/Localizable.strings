@@ -682,7 +682,7 @@
 "Show timings in History" = "Show timings in History";
 "Sign in" = "Sign in";
 "Sign in again" = "Sign in again";
-"Sign in with OpenAI" = "Sign in with OpenAI";
+"Sign in with ChatGPT" = "Sign in with ChatGPT";
 "Sign in with OpenRouter" = "Sign in with OpenRouter";
 "Sign in with your ChatGPT account to use language models." = "Sign in with your ChatGPT account to use language models.";
 "Sign out" = "Sign out";
@@ -999,7 +999,7 @@
 "The first setup takes about a minute per model." = "The first setup takes about a minute per model.";
 
 "Claude, GPT, Gemini, and more" = "Claude, GPT, Gemini, and more";
-"Use your ChatGPT account" = "Use your ChatGPT account";
+"Use your OpenAI account" = "Use your OpenAI account";
 "Use an API key" = "Use an API key";
 "OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, custom gateway";
 "Apply configuration?" = "Apply configuration?";

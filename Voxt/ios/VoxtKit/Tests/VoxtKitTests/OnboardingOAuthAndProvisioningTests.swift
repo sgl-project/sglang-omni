@@ -154,7 +154,8 @@ struct OnboardingOAuthAndProvisioningTests {
     @Test func onboardingOAuthAndProvisioningStringsExistInEnglishAndSimplifiedChinese() throws {
         let requiredKeys = [
             "Claude, GPT, Gemini, and more",
-            "Use your ChatGPT account",
+            "Sign in with ChatGPT",
+            "Use your OpenAI account",
             "Use an API key",
             "OpenAI, Anthropic, custom gateway",
             "Apply configuration?",

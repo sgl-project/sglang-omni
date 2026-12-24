@@ -504,8 +504,8 @@ private struct ConnectAIStep: View {
                         oauthRowButton(
                             providerID: "codex",
                             glyph: "OA",
-                            title: L("Sign in with OpenAI"),
-                            subtitle: L("Use your ChatGPT account"),
+                            title: L("Sign in with ChatGPT"),
+                            subtitle: L("Use your OpenAI account"),
                             identifier: "onboarding.signInOpenAI"
                         ) {
                             startOAuthSignIn(provider: "codex")
