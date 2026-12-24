@@ -223,6 +223,9 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 			sectionHeading(c, state.Title).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 			if state.ShowMore {
 				moreMenu(c.Key("mt-more"), "", func(menu *ui.Menu) {
+					if state.CanFillSpeakers && menu.Item(i18n.T("Fill missing speaker labels…")).Chosen() {
+						actions.meetingFillSpeakers(state.ID)
+					}
 					if state.CanReprocess && menu.Item(i18n.T("Reprocess transcript")).Chosen() {
 						actions.meetingReprocess(state.ID)
 					}
@@ -248,6 +251,9 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 			}
 		})
 		caption(c, state.Meta)
+		if state.Filling {
+			caption(c, i18n.T("Checking speaker labels on this Mac…"))
+		}
 		if state.CanReprocessSpeech {
 			caption(c, i18n.T("In power saving, recognition does not get the dictionary's terms. Reprocess with the speech model to use them."))
 		}
