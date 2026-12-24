@@ -1411,6 +1411,27 @@ def test_a_failed_windows_capture_is_a_screen_error(
     assert routing.error_code(failed.value) == "screen"
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
+@pytest.mark.parametrize(
+    "momentum,stops", [(0, 1), (2, 0)], ids=["fingers", "momentum"]
+)
+def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
+    momentum: int, stops: int
+) -> None:
+    q = macos_input.Q
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.callback = Mock()
+    monitor.generation = 0
+    monitor.ignored_process_id = monitor.client_process_id = None
+    event = q.CGEventCreateScrollWheelEvent(None, q.kCGScrollEventUnitPixel, 1, -5)
+    q.CGEventSetIntegerValueField(event, q.kCGScrollWheelEventMomentumPhase, momentum)
+
+    monitor.receive(None, q.kCGEventScrollWheel, event, None)
+
+    assert monitor.callback.call_count == stops
+    assert monitor.generation == 1, "the page moved, so a planned click looks again"
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
 @pytest.mark.parametrize(
     "pid,kind,target,acts",
@@ -1451,6 +1472,7 @@ def test_only_input_on_the_client_answers_what_the_gateway_asks(
         q.kCGEventSourceUserData: 0,
         q.kCGKeyboardEventKeycode: macos_input.KEYS["escape" if escape else "a"],
         q.kCGEventTargetUnixProcessID: target,
+        q.kCGScrollWheelEventMomentumPhase: 0,
     }
     monkeypatch.setattr(q, "CGEventGetIntegerValueField", lambda _, key: fields[key])
     monkeypatch.setattr(macos_input, "process_at", lambda x, y: target)
