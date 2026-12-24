@@ -40,6 +40,7 @@ from gateway.executor.screen import (
     ScreenSample,
     history_parts,
     screen_change,
+    small_change,
 )
 from gateway.executor.tabs import Tabs
 from gateway.executor.targets import control_key
@@ -237,6 +238,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         self.expected_clicks = ()
         history: list[str] = []
         screen_action_history_indices: list[int] = []
+        # Actions after which the control list changed.
+        relisted: set[int | None] = set()
         communication_history_count = 0
         previous_shot = None
         review = None
@@ -339,8 +342,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         continue
                     else:
                         pass
+                    # A small change stays comparable: told nothing after a switch renamed itself, the model clicked it back.
                     if controls != self.table:
-                        previous_shot = None
+                        if (
+                            previous_shot is not None
+                            and fence == last_fence
+                            and shot != previous_shot.data
+                            and small_change(ScreenSample(shot), previous_shot)
+                        ):
+                            relisted.add(last_screen_history_index)
+                        else:
+                            previous_shot = None
                     else:
                         pass
                     self.table = controls
@@ -529,6 +541,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                         for line in repeats
                     )
+                    # A count can show in another control's name, so such a click may still be working.
+                    and relisted.isdisjoint(
+                        screen_action_history_indices[-SMALL_CHANGE_REPEATS:]
+                    )
                 )
                 if only_small or (
                     len(recent_screen_actions) == 3
@@ -611,6 +627,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                 )
                 calls, results = [], []
+                typed_text = ""
                 batch: list[tuple[int, int]] = []
                 communication_results = 0
                 last_screen_result = ""
@@ -738,7 +755,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.resolve_control(action, entry, fence)
                             # Note (Jiaxin Deng): the history names the control. A bare "#3" means another control once the
                             # window changes, and the model then clicked "Add New Tab" a second time.
-                            line = f'{entry["role"]} "{entry["name"]}" ({action["action"]})'
+                            keys = action.get("modifiers")
+                            line = f'{entry["role"]} "{entry["name"]}" ({action["action"]}{f" with {keys}" if keys else ""})'
                         if action["action"] == "unreadable":
                             explanation = action.get(
                                 "message",
@@ -840,7 +858,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             "or write done and say so if it is not there any more"
                         )
                         if DESKTOP and self.page.foreground() != fence:
-                            history.append(f"SKIPPED: the active window {changed}")
+                            # Small text is hard to read in the screenshot, and without this the model typed it again.
+                            retype = (
+                                f". {typed_text!r} was typed before that; if it is there, do not type it again"
+                                if typed_text
+                                else ""
+                            )
+                            history.append(
+                                f"SKIPPED: the active window {changed}{retype}"
+                            )
                             results.append(history[-1])
                             action_id += 1
                             await self.emit(
@@ -923,7 +949,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         # take before every later action of a reply.
                         aimed = action["action"] in AIMED and "x" in action
                         if MACOS:
-                            pressed = entry is not None and action["action"] != "drag"
+                            pressed = (
+                                entry is not None
+                                and action["action"] != "drag"
+                                and "modifiers" not in action
+                            )
                             recheck = (
                                 aimed
                                 and not pressed
@@ -1208,6 +1238,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         started = time.perf_counter()
+                        if (
+                            action["action"] in ("type", "append")
+                            and status == "succeeded"
+                        ):
+                            typed_text = action["text"]
                         # A failed call ends the step too: the calls after it were planned on its success.
                         if action["action"] in ENDS_STEP or any(
                             history_parts(history[-1])[1].startswith(word)
