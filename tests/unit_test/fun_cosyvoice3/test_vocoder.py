@@ -1394,21 +1394,24 @@ def tiny_prefix_flow() -> SimpleNamespace:
     )
 
 
-def tiny_prefix_padding_bytes() -> int:
-    return stages.BLOCK_FRAMES * stages.PrefixKVPool.bytes_per_frame(
+def tiny_prefix_context_bytes() -> int:
+    return stages.FLOW_EULER_STEPS * 2 * stages.CONV_CONTEXT_FRAMES * 8 * 2
+
+
+def tiny_prefix_block_bytes() -> int:
+    frame_bytes = stages.PrefixKVPool.bytes_per_frame(
         layer_num=2,
         euler_steps=stages.FLOW_EULER_STEPS,
         head_num=2,
         head_dim=4,
         dtype=torch.bfloat16,
     )
+    return stages.BLOCK_FRAMES * frame_bytes + tiny_prefix_context_bytes()
 
 
-def tiny_prefix_block_bytes() -> int:
-    conv_context_bytes = (
-        stages.FLOW_EULER_STEPS * 2 * stages.CONV_CONTEXT_FRAMES * 8 * 2
-    )
-    return tiny_prefix_padding_bytes() + conv_context_bytes
+def tiny_prefix_padding_bytes() -> int:
+    """The padding block, and the contexts of no row."""
+    return tiny_prefix_block_bytes() + tiny_prefix_context_bytes()
 
 
 @pytest.mark.parametrize(
@@ -2484,8 +2487,8 @@ def prefix_pool_scheduler(
         items: list[stages.FlowBatchInput],
         caches: list[tuple[str, int]],
         is_final: list[bool],
-    ) -> list[torch.Tensor]:
-        return [torch.full((1, 1, 1), float(i)) for i, _ in enumerate(items)]
+    ) -> list[tuple[torch.Tensor, int]]:
+        return [(torch.full((1, 1, 1), float(i)), 4) for i, _ in enumerate(items)]
 
     def hop_batch(items: list[stages.FlowBatchInput]) -> list[torch.Tensor]:
         return [torch.full((1, 1, 1), -1.0) for _ in items]
@@ -2522,7 +2525,10 @@ def test_flow_step_keeps_row_order_across_cached_and_plain_rows() -> None:
 
     mels = scheduler.flow_step(participants, items, [False, False])
 
-    assert [mel.item() for mel in mels] == [-1.0, 0.0]
+    assert [(mel.item(), first_frame) for mel, first_frame in mels] == [
+        (-1.0, 0),
+        (0.0, 4),
+    ]
     assert states[0].flow_cache is None
     assert states[1].flow_cache == ("pair", 18)
 
@@ -2537,7 +2543,7 @@ def test_flow_step_puts_hops_and_last_chunks_in_one_prefix_call() -> None:
         participants, [prefix_hop_item(8)] * 4, [True, True, False, False]
     )
 
-    assert [mel.item() for mel in mels] == [0.0, -2.0, 1.0, -1.0]
+    assert [mel.item() for mel, _ in mels] == [0.0, -2.0, 1.0, -1.0]
     # A last chunk also solves the lookahead tokens a hop holds back.
     assert [state.flow_cache for state in states] == [
         ("pair", 24),

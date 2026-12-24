@@ -18,9 +18,9 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from itertools import pairwise
 from typing import Protocol
 
+import numpy as np
 import torch
 import torch._dynamo as dynamo
 import torch.nn.functional as F
@@ -95,12 +95,31 @@ class PrefixKVPool:
             [torch.empty(shape, device=device, dtype=dtype) for _ in range(layer_num)]
             for _ in range(euler_steps)
         ]
+        # note (XXXXRT): a row's conv context sits in the slot of the first block it owns, so the captured solve reads and writes contexts by index. The slot past the blocks stays zero, an empty prefix's context, and unused rows write to the last one.
+        self.contexts = torch.empty(
+            block_count + 2,
+            euler_steps,
+            2,
+            CONV_CONTEXT_FRAMES,
+            head_num * head_dim,
+            device=device,
+            dtype=dtype,
+        )
+        self.contexts[self.empty_context_slot] = 0
         self.free_blocks: list[int] = list(range(block_count))
         # note (XXXXRT): least recently used first; one no stream reads gives its blocks up when a row needs them.
         self.prompts: OrderedDict[bytes, PromptPrefix] = OrderedDict()
         self.device = device
         # Note (Jiaxin Deng): the compile warmup installs the compiled contract.
         self.forward: PrefixForward = forward_prefix
+
+    @property
+    def empty_context_slot(self) -> int:
+        return self.padding_block
+
+    @property
+    def unused_context_slot(self) -> int:
+        return self.padding_block + 1
 
     @property
     def free_frames(self) -> int:
@@ -126,7 +145,7 @@ class PrefixKVPool:
         for row in prompt.pair:
             self.release(row.blocks)
             row.blocks = []
-            row.conv_context = None
+            row.context_slot = None
 
     def allocate(self, block_count: int) -> list[int] | None:
         if not self.reclaim(block_count):
@@ -166,13 +185,21 @@ class PrefixCacheRow:
     blocks: list[int] = field(default_factory=list)
     prompt: PromptPrefix | None = None
     committed_frames: int = 0
-    # (euler_steps, 2, CONV_CONTEXT_FRAMES, hidden_size): each positional conv's
-    # input over the last committed frames at each Euler step.
-    conv_context: torch.Tensor | None = None
+    # The pool's context slot holding each positional conv's input over the last committed
+    # frames at each Euler step; None before the first solve.
+    context_slot: int | None = None
 
     @property
     def allocated_frames(self) -> int:
         return len(self.blocks) * BLOCK_FRAMES
+
+    @property
+    def shared_block_count(self) -> int:
+        return 0 if self.prompt is None else len(self.prompt.pair[0].blocks)
+
+    @property
+    def own_context_slot(self) -> int:
+        return self.blocks[self.shared_block_count]
 
     def pages(self, device: torch.device) -> torch.Tensor:
         blocks = torch.tensor(self.blocks, dtype=torch.int32, device=device)
@@ -229,7 +256,7 @@ def rows_after_prompt(
         row.blocks = list(prompt_row.blocks)
         row.prompt = prompt
         row.committed_frames = prompt.frames
-        row.conv_context = prompt_row.conv_context
+        row.context_slot = prompt_row.context_slot
         prompt.reader_count += 1
     if grow_rows(pool, list(pair), [total_frames, total_frames]):
         return pair
@@ -263,7 +290,7 @@ def release_rows(pool: PrefixKVPool, rows: list[PrefixCacheRow]) -> None:
         if prompt is None:
             pool.release(row.blocks)
         else:
-            pool.release(row.blocks[len(prompt.pair[0].blocks) :])
+            pool.release(row.blocks[row.shared_block_count :])
             row.prompt = None
             prompt.reader_count -= 1
             # note (XXXXRT): the step that was to solve it failed.
@@ -273,7 +300,14 @@ def release_rows(pool: PrefixKVPool, rows: list[PrefixCacheRow]) -> None:
                 pass
         row.blocks = []
         row.committed_frames = 0
-        row.conv_context = None
+        row.context_slot = None
+
+
+def commit_rows(rows: list[PrefixCacheRow], committed_frames: list[int]) -> None:
+    """The rows after a solve that wrote their contexts to their own slots."""
+    for row, frames in zip(rows, committed_frames, strict=True):
+        row.committed_frames = frames
+        row.context_slot = row.own_context_slot
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -285,202 +319,202 @@ class PrefixStepLayout:
     segment_count: int
     page_table_width: int
 
+    @property
+    def block_table_width(self) -> int:
+        return -(-self.page_table_width // BLOCK_FRAMES)
+
+    @property
+    def index_sizes(self) -> tuple[int, ...]:
+        """The lengths of a PrefixRowAttention's parts in the vector load_step_indices
+        fills."""
+        frames = 2 * self.half_frames
+        twin_slots = 2 * self.row_slots
+        context_frames = twin_slots * CONV_CONTEXT_FRAMES
+        return (
+            frames,
+            frames,
+            frames,
+            frames,
+            frames + context_frames,
+            context_frames,
+            self.segment_count,
+            self.segment_count,
+            self.segment_count + 1,
+            (twin_slots + 1) * self.block_table_width,
+            twin_slots,
+            twin_slots,
+        )
+
+
+def load_step_indices(
+    indices: np.ndarray,
+    *,
+    rows: list[PrefixCacheRow],
+    new_frames: Sequence[int],
+    layout: PrefixStepLayout,
+    pool: PrefixKVPool,
+    chunk_size: int,
+    is_final: Sequence[bool] = (),
+    context_rows: Sequence[int | None] = (),
+) -> list[int]:
+    """Fill indices, sum(layout.index_sizes) int64, for a step and return the frames each
+    row holds complete after it. rows: the conditional rows, then their unconditional
+    twins; new_frames, is_final and context_rows are per row of one CFG half, the last
+    the row whose final frames this step are the row's conv context, None for its cached
+    one.
+
+    Queries are each row's new frames in chunk segments; keys are the row's cached prefix
+    plus its new frames, all addressed through pool pages. A segment reads up to its own
+    end, in a final row up to the row's end. The convs read one packed sequence: unused
+    slots' contexts, then per CFG half each row's context and new frames, then the half's
+    padding frames."""
+    assert chunk_size <= BLOCK_FRAMES, "a padding segment reads one block"
+    row_count = len(rows) // 2
+    row_slots = layout.row_slots
+    padding_frames = layout.half_frames - sum(new_frames)
+    assert padding_frames >= 0 and row_count <= row_slots
+    indices[:] = 0
+    (
+        positions,
+        conv_output_index,
+        speaker_index,
+        write_index,
+        extended_index,
+        tail_index,
+        segment_rows,
+        segment_ends,
+        offsets,
+        block_table,
+        context_slots,
+        next_context_slots,
+    ) = np.split(indices, np.cumsum(layout.index_sizes)[:-1])
+    block_table = block_table.reshape(2 * row_slots + 1, layout.block_table_width)
+    padding_row = 2 * row_slots
+    block_table[padding_row, 0] = pool.padding_block
+    context_slots[:] = pool.empty_context_slot
+    next_context_slots[:] = pool.unused_context_slot
+    segment_rows[:] = padding_row
+    context_frames = np.arange(CONV_CONTEXT_FRAMES)
+    first_new_frame = 2 * row_slots * CONV_CONTEXT_FRAMES
+    committed_frames: list[int] = []
+    packed_frame = 0
+    extended_frame = 2 * (row_slots - row_count) * CONV_CONTEXT_FRAMES
+    segment = 0
+    for half in range(2):
+        row_ends: list[int] = []
+        for index in range(row_count + 1):
+            if index == row_count:
+                slot, length, end_frame = row_slots, padding_frames, padding_frames
+                frames = np.arange(length) % chunk_size
+                pages = pool.padding_block * BLOCK_FRAMES + frames
+                segment_row, is_final_row = padding_row, False
+                starts = np.arange(0, length, chunk_size)
+                ends = np.minimum(starts + chunk_size, length)
+                read_ends = ends - starts
+            else:
+                row = rows[half * row_count + index]
+                slot = segment_row = half * row_slots + index
+                start_frame, length = row.committed_frames, new_frames[index]
+                end_frame = start_frame + length
+                assert (
+                    row.allocated_frames >= end_frame
+                ), "row holds fewer pages than frames"
+                is_final_row = bool(is_final) and is_final[index]
+                frames = np.arange(start_frame, end_frame)
+                blocks = np.array(row.blocks)
+                read_blocks = blocks[: layout.block_table_width]
+                block_table[slot, : len(read_blocks)] = read_blocks
+                pages = (
+                    blocks[frames // BLOCK_FRAMES] * BLOCK_FRAMES
+                    + frames % BLOCK_FRAMES
+                )
+                # note(ratish): a frame's K and V are final once its whole chunk exists,
+                # so a row keeps whole chunks and recomputes the rest on its next hop.
+                committed = end_frame // chunk_size * chunk_size
+                committed_frames.append(committed)
+                context_row = context_rows[index] if context_rows else None
+                if context_row is None:
+                    context_start = slot * CONV_CONTEXT_FRAMES
+                else:
+                    assert new_frames[context_row] >= CONV_CONTEXT_FRAMES
+                    context_start = (
+                        first_new_frame + row_ends[context_row] - CONV_CONTEXT_FRAMES
+                    )
+                extended_index[
+                    extended_frame : extended_frame + len(context_frames)
+                ] = (context_start + context_frames)
+                tail_index[slot * CONV_CONTEXT_FRAMES :][: len(context_frames)] = (
+                    extended_frame + committed - start_frame + context_frames
+                )
+                extended_frame += CONV_CONTEXT_FRAMES
+                if row.context_slot is None:
+                    pass
+                else:
+                    context_slots[slot] = row.context_slot
+                next_context_slots[slot] = row.own_context_slot
+                starts = np.arange(
+                    start_frame // chunk_size * chunk_size, end_frame, chunk_size
+                )
+                ends = np.minimum(starts + chunk_size, end_frame)
+                starts[:1] = start_frame
+                read_ends = end_frame if is_final_row else ends
+            packed = slice(packed_frame, packed_frame + length)
+            positions[packed] = frames
+            speaker_index[packed] = slot
+            write_index[packed] = pages
+            conv_output_index[packed] = np.arange(length) + (
+                extended_frame - CONV_CONTEXT_FRAMES
+            )
+            extended_index[extended_frame : extended_frame + length] = np.arange(
+                first_new_frame + packed_frame, first_new_frame + packed_frame + length
+            )
+            segments = slice(segment, segment + len(starts))
+            assert (
+                segments.stop <= layout.segment_count
+            ), "the layout holds fewer segments"
+            segment_rows[segments] = segment_row
+            segment_ends[segments] = read_ends
+            offsets[segment + 1 : segment + 1 + len(starts)] = (
+                packed_frame + (ends - starts).cumsum()
+            )
+            packed_frame += length
+            extended_frame += length
+            segment += len(starts)
+            row_ends.append(packed_frame)
+    offsets[segment + 1 :] = packed_frame
+    return committed_frames
+
 
 class PrefixRowAttention:
-    """Queries are each row's new frames in chunk segments; keys are the row's
-    cached prefix plus its new frames, all addressed through pool pages. A segment
-    reads up to its own end, in a final row up to the row's end. The
-    convs read one packed sequence: unused slots' contexts, then per CFG half
-    each row's context and new frames, then the half's padding frames."""
+    """A step's rows as the solve reads them, from load_step_indices' vector on the
+    device."""
 
     def __init__(
-        self,
-        *,
-        rows: list[PrefixCacheRow],
-        new_frames: list[int],
-        layout: PrefixStepLayout,
-        padding_block: int,
-        chunk_size: int,
-        device: torch.device,
-        is_final: Sequence[bool] = (),
-        context_rows: Sequence[int | None] = (),
+        self, indices: torch.Tensor, layout: PrefixStepLayout, *, max_seqlen_q: int
     ) -> None:
-        """context_rows: per row of a CFG half, the row of that half whose last frames
-        this step are its conv context, None for its own cached one."""
-        assert chunk_size <= BLOCK_FRAMES, "a padding segment reads one block"
-        row_count = len(rows) // 2
-        row_slots = layout.row_slots
-        padding_frames = layout.half_frames - sum(new_frames[:row_count])
-        assert padding_frames >= 0 and row_count <= row_slots
-        prefix_frames = [row.committed_frames for row in rows]
-        # note (XXXXRT): the graph capture and causal steps leave is_final empty.
-        final_rows = {index for index, final in enumerate(is_final) if final}
-        padding_row = 2 * row_count
-        query_lengths: list[int] = []
-        query_prefixes: list[int] = []
-        query_block_rows: list[int] = []
-        query_slots: list[int] = []
-        for half in range(2):
-            for index in range(row_count):
-                twin_row = half * row_count + index
-                query_lengths.append(new_frames[twin_row])
-                query_prefixes.append(prefix_frames[twin_row])
-                query_block_rows.append(twin_row)
-                query_slots.append(half * row_slots + index)
-            query_lengths.append(padding_frames)
-            query_prefixes.append(0)
-            query_block_rows.append(padding_row)
-            query_slots.append(row_slots)
-        context_starts: list[int] = []
-        frame_starts: list[int] = []
-        segment_rows: list[int] = []
-        segment_ends: list[int] = []
-        offsets: list[int] = [0]
-        extended_frames = 2 * (row_slots - row_count) * CONV_CONTEXT_FRAMES
-        for length, start_frame, block_row in zip(
-            query_lengths, query_prefixes, query_block_rows, strict=True
-        ):
-            if block_row == padding_row:
-                pass
-            else:
-                assert (
-                    rows[block_row].allocated_frames >= start_frame + length
-                ), "row holds fewer pages than frames"
-                context_starts.append(extended_frames)
-                extended_frames += CONV_CONTEXT_FRAMES
-            frame_starts.append(extended_frames)
-            extended_frames += length
-            segment_start = start_frame
-            while segment_start < start_frame + length:
-                segment_end = min(
-                    (segment_start // chunk_size + 1) * chunk_size,
-                    start_frame + length,
-                )
-                segment_rows.append(block_row)
-                if block_row == padding_row:
-                    segment_ends.append(segment_end - segment_start)
-                elif block_row in final_rows:
-                    segment_ends.append(start_frame + length)
-                else:
-                    segment_ends.append(segment_end)
-                offsets.append(offsets[-1] + segment_end - segment_start)
-                segment_start = segment_end
-        self.max_seqlen_q = max(end - start for start, end in pairwise(offsets))
-        unused_segments = layout.segment_count - len(segment_ends)
-        assert unused_segments >= 0, "the layout holds fewer segments than the step"
-        segment_rows += [padding_row] * unused_segments
-        segment_ends += [0] * unused_segments
-        offsets += [offsets[-1]] * unused_segments
-        # note(ratish): a frame's K and V are final once its whole chunk exists,
-        # so a row keeps whole chunks and recomputes the rest on its next hop.
-        self.committed_frames = [
-            (start_frame + new_frame_count) // chunk_size * chunk_size
-            for start_frame, new_frame_count in zip(
-                prefix_frames, new_frames, strict=True
-            )
-        ]
-
-        lengths = torch.tensor(query_lengths)
-        query_of_frame = torch.repeat_interleave(
-            torch.arange(len(query_lengths)), lengths
-        )
-        local_frames = (
-            torch.arange(len(query_of_frame))
-            - (lengths.cumsum(0) - lengths)[query_of_frame]
-        )
-        frame_block_rows = torch.tensor(query_block_rows)[query_of_frame]
-        positions = torch.where(
-            frame_block_rows == padding_row,
-            local_frames % chunk_size,
-            torch.tensor(query_prefixes)[query_of_frame] + local_frames,
-        )
-        extended_positions = torch.tensor(frame_starts)[query_of_frame] + local_frames
-        context_frames = torch.arange(CONV_CONTEXT_FRAMES)
-        is_row_query = torch.tensor(query_block_rows) != padding_row
-        row_query_slots = torch.tensor(query_slots)[is_row_query]
-        extended_index = torch.zeros(extended_frames, dtype=torch.int64)
-        extended_index[extended_positions] = 2 * row_slots * CONV_CONTEXT_FRAMES + (
-            torch.arange(len(query_of_frame))
-        )
-        row_context_starts = torch.tensor(context_starts, dtype=torch.int64)
-        context_sources = row_query_slots * CONV_CONTEXT_FRAMES
-        for index, context_row in enumerate(context_rows):
-            if context_row is None:
-                continue
-            else:
-                assert new_frames[context_row] >= CONV_CONTEXT_FRAMES
-            for half in range(2):
-                source_end = lengths[: half * (row_count + 1) + context_row + 1].sum()
-                context_sources[half * row_count + index] = (
-                    2 * row_slots - 1
-                ) * CONV_CONTEXT_FRAMES + source_end
-        extended_index[row_context_starts.unsqueeze(1) + context_frames] = (
-            context_sources.unsqueeze(1) + context_frames
-        )
-        tail_index = torch.zeros(2 * row_slots, CONV_CONTEXT_FRAMES, dtype=torch.int64)
-        tail_index[row_query_slots] = (
-            row_context_starts
-            + torch.tensor(self.committed_frames, dtype=torch.int64)
-            - torch.tensor(prefix_frames, dtype=torch.int64)
-        ).unsqueeze(1) + context_frames
-        block_lists = [row.blocks for row in rows] + [[padding_block]]
-        block_width = max(len(blocks) for blocks in block_lists)
-        block_table = torch.tensor(
-            [blocks + [0] * (block_width - len(blocks)) for blocks in block_lists]
-        )
-        host_parts = (
-            positions,
-            extended_positions - CONV_CONTEXT_FRAMES,
-            torch.tensor(query_slots)[query_of_frame],
-            frame_block_rows,
-            extended_index,
-            tail_index.view(-1),
-            torch.tensor(segment_rows),
-            torch.tensor(segment_ends),
-            torch.tensor(offsets),
-            block_table.view(-1),
-        )
-        # note (ratish): one upload from pinned memory; a pageable copy past 64 KB waits on
-        # the host for the stream's queued work.
-        packed_host = torch.empty(
-            sum(len(part) for part in host_parts),
-            dtype=torch.int64,
-            pin_memory=is_pin_memory_available(device),
-        )
         (
             self.positions,
             self.conv_output_index,
             self.speaker_index,
-            frame_block_rows,
+            # every new frame's page, in packed order: where this hop writes K and V
+            self.write_index,
             self.extended_index,
             tail_index,
-            segment_block_rows,
-            segment_ends_tensor,
-            offsets_tensor,
+            segment_rows,
+            segment_ends,
+            offsets,
             block_table,
-        ) = (
-            torch.cat(host_parts, out=packed_host)
-            .to(device, non_blocking=True)
-            .split([len(part) for part in host_parts])
-        )
-        self.tail_index = tail_index.view(2 * row_slots, CONV_CONTEXT_FRAMES)
-        block_table = block_table.view(len(block_lists), block_width)
-        self.cache_seqlens = segment_ends_tensor.to(torch.int32)
-        self.cu_seqlens_q = offsets_tensor.to(torch.int32)
-        # every new frame's page, in packed order: where this hop writes K and V
-        self.write_index = (
-            block_table[frame_block_rows, self.positions // BLOCK_FRAMES] * BLOCK_FRAMES
-            + self.positions % BLOCK_FRAMES
-        )
-        page = torch.arange(layout.page_table_width, device=device)
-        block_column = (page // BLOCK_FRAMES).clamp(max=block_width - 1)
-        pages = (
-            block_table[segment_block_rows][:, block_column] * BLOCK_FRAMES
-            + page % BLOCK_FRAMES
-        )
-        self.page_table = torch.where(
-            page < segment_ends_tensor.unsqueeze(1), pages, 0
-        ).to(torch.int32)
+            self.context_slots,
+            self.next_context_slots,
+        ) = indices.split(list(layout.index_sizes))
+        self.max_seqlen_q = max_seqlen_q
+        self.tail_index = tail_index.view(-1, CONV_CONTEXT_FRAMES)
+        self.cache_seqlens = segment_ends.to(torch.int32)
+        self.cu_seqlens_q = offsets.to(torch.int32)
+        segment_blocks = block_table.view(-1, layout.block_table_width)[segment_rows]
+        block_pages = torch.arange(BLOCK_FRAMES, device=indices.device)
+        pages = (segment_blocks.unsqueeze(2) * BLOCK_FRAMES + block_pages).flatten(1)
+        self.page_table = pages[:, : layout.page_table_width].to(torch.int32)
 
     def __call__(
         self,
@@ -526,6 +560,41 @@ class PrefixRowAttention:
             self.conv_output_index,
         ):
             dynamo.mark_dynamic(tensor, 0)
+
+
+def upload_row_attention(
+    *,
+    rows: list[PrefixCacheRow],
+    new_frames: Sequence[int],
+    layout: PrefixStepLayout,
+    pool: PrefixKVPool,
+    chunk_size: int,
+    is_final: Sequence[bool] = (),
+    context_rows: Sequence[int | None] = (),
+) -> tuple[PrefixRowAttention, list[int]]:
+    """One step's PrefixRowAttention for an eager solve, and the frames each row holds
+    complete after it."""
+    # note (ratish): one upload from pinned memory; a pageable copy past 64 KB waits on
+    # the host for the stream's queued work.
+    indices = torch.empty(
+        sum(layout.index_sizes),
+        dtype=torch.int64,
+        pin_memory=is_pin_memory_available(pool.device),
+    )
+    committed_frames = load_step_indices(
+        indices.numpy(),
+        rows=rows,
+        new_frames=new_frames,
+        layout=layout,
+        pool=pool,
+        chunk_size=chunk_size,
+        is_final=is_final,
+        context_rows=context_rows,
+    )
+    attention = PrefixRowAttention(
+        indices.to(pool.device, non_blocking=True), layout, max_seqlen_q=chunk_size
+    )
+    return attention, committed_frames
 
 
 def conv_pos_embed_prefix(
@@ -658,15 +727,15 @@ def run_prefix_solve(
     mel_conditioning: torch.Tensor,
     attention: PrefixRowAttention,
     angles: torch.Tensor,
-    context: torch.Tensor,
-    next_context: torch.Tensor,
     *,
     cfg_rate: float,
 ) -> torch.Tensor:
     """noise, mu, mel_conditioning: (1, half frames, channels); speaker_embeddings:
-    (row slots, channels); context, next_context: (euler_steps, twin row slots, 2,
-    CONV_CONTEXT_FRAMES, hidden_size)."""
+    (row slots, channels). Reads and writes the rows' conv contexts in the pool."""
     half_frames = noise.shape[1]
+    # (euler_steps, twin row slots, 2, CONV_CONTEXT_FRAMES, hidden_size)
+    context = pool.contexts[attention.context_slots].transpose(0, 1)
+    next_context = torch.empty_like(context)
     mu_cfg = torch.cat((mu, torch.zeros_like(mu)), dim=1)
     mel_conditioning_cfg = torch.cat(
         (mel_conditioning, torch.zeros_like(mel_conditioning)), dim=1
@@ -700,6 +769,9 @@ def run_prefix_solve(
         conditional = vector_field[:, :half_frames]
         unconditional = vector_field[:, half_frames:]
         x = x + dt * ((1.0 + cfg_rate) * conditional - cfg_rate * unconditional)
+    pool.contexts.index_copy_(
+        0, attention.next_context_slots, next_context.transpose(0, 1)
+    )
     return x.float()
 
 
@@ -722,55 +794,33 @@ def solve_flow_euler_prefix(
     guidance; the conditional rows and their unconditional twins each keep
     their own cached prefix. noise, mu, mel_conditioning: (1, total new frames,
     channels) in row order; speaker_embeddings: (rows, channels); context_rows as in
-    PrefixRowAttention. Commits every cache up to its last whole chunk."""
-    device = noise.device
+    load_step_indices. Commits every cache up to its last whole chunk."""
     chunk_size = estimator.chunk_size
     twin_caches = [pair[0] for pair in caches] + [pair[1] for pair in caches]
-    twin_new_frames = list(new_frames) * 2
     end_frames = [
-        row.committed_frames + new_frame_count
-        for row, new_frame_count in zip(twin_caches, twin_new_frames, strict=True)
+        pair[0].committed_frames + new_frame_count
+        for pair, new_frame_count in zip(caches, new_frames, strict=True)
     ]
-    attention = PrefixRowAttention(
+    attention, committed_frames = upload_row_attention(
         rows=twin_caches,
-        new_frames=twin_new_frames,
+        new_frames=new_frames,
         layout=PrefixStepLayout(
             half_frames=sum(new_frames),
             row_slots=len(caches),
-            segment_count=sum(
-                -(-end_frame // chunk_size) - row.committed_frames // chunk_size
-                for row, end_frame in zip(twin_caches, end_frames, strict=True)
+            segment_count=2
+            * sum(
+                -(-end_frame // chunk_size) - pair[0].committed_frames // chunk_size
+                for pair, end_frame in zip(caches, end_frames, strict=True)
             ),
             page_table_width=max(end_frames),
         ),
-        padding_block=pool.padding_block,
+        pool=pool,
         chunk_size=chunk_size,
-        device=device,
-        is_final=[*is_final, *is_final],
+        is_final=is_final,
         context_rows=context_rows,
     )
     angles, scale = estimator.dit.rotary_embed.forward_from_seq_len(max(end_frames))
     assert not isinstance(scale, torch.Tensor), "the DiT's RoPE has no xpos scale"
-    euler_steps = len(time_span) - 1
-    hidden_size = int(estimator.dit.input_embed.proj.out_features)
-    contexts: list[torch.Tensor] = []
-    for row in twin_caches:
-        if row.conv_context is None:
-            contexts.append(
-                torch.zeros(
-                    euler_steps,
-                    2,
-                    CONV_CONTEXT_FRAMES,
-                    hidden_size,
-                    device=device,
-                    dtype=speaker_embeddings.dtype,
-                )
-            )
-        else:
-            contexts.append(row.conv_context)
-    # (euler_steps, twin rows, 2, CONV_CONTEXT_FRAMES, hidden_size)
-    context = torch.stack(contexts, dim=1)
-    next_context = torch.empty_like(context)
     if pool.forward is not forward_prefix:
         attention.mark_dynamic()
     else:
@@ -785,11 +835,7 @@ def solve_flow_euler_prefix(
         mel_conditioning,
         attention,
         angles,
-        context,
-        next_context,
         cfg_rate=cfg_rate,
     )
-    for index, row in enumerate(twin_caches):
-        row.committed_frames = attention.committed_frames[index]
-        row.conv_context = next_context[:, index].clone()
+    commit_rows(twin_caches, committed_frames)
     return x

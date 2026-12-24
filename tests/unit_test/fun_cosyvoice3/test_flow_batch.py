@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 
 from sglang_omni.models.fun_cosyvoice3.packed_dit import PackedRows
+from sglang_omni.models.fun_cosyvoice3.prefix_cache import PrefixStepLayout
+from sglang_omni.models.fun_cosyvoice3.prefix_conditioning import (
+    ConditioningRow,
+    TokenConditioning,
+)
 from sglang_omni.models.fun_cosyvoice3.stages import (
     FLOW_EULER_STEPS,
     FlowBatchInput,
@@ -444,3 +450,84 @@ def test_batched_lookahead_uses_each_rows_context_and_masks_the_tail() -> None:
             actual = getattr(batch, name)[index]
             torch.testing.assert_close(actual[:, :frames], getattr(single, name)[0])
             assert not torch.count_nonzero(actual[:, frames:])
+
+
+class TokenEncoderFlow(torch.nn.Module):
+    """CosyVoice3's Flow without its DiT."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        encoder = pytest.importorskip("cosyvoice.transformer.upsample_encoder")
+        torch.manual_seed(0)
+        self.output_size = 80
+        self.token_mel_ratio = 2
+        self.pre_lookahead_len = 3
+        self.input_embedding = torch.nn.Embedding(50, 80)
+        self.pre_lookahead_layer = encoder.PreLookaheadLayer(80, 32, 3)
+        self.spk_embed_affine_layer = torch.nn.Linear(192, 80)
+        self.decoder = SimpleNamespace(
+            rand_noise=torch.randn(1, 80, 600), t_scheduler="cosine"
+        )
+
+
+@torch.inference_mode()
+def test_token_conditioning_of_new_frames_equals_the_whole_history_encoder() -> None:
+    """A new prompt, the hop after it, a later hop and a last chunk in one step."""
+    flow = TokenEncoderFlow()
+    items = [
+        FlowBatchInput(
+            token=torch.randint(0, 50, (1, tokens), dtype=torch.int32),
+            prompt_token=torch.randint(0, 50, (1, prompt_tokens), dtype=torch.int32),
+            prompt_feat=torch.randn(1, prompt_tokens * 2, 80),
+            embedding=torch.randn(1, 192),
+        )
+        for prompt_tokens, tokens in ((50, 28), (25, 78), (25, 37))
+    ]
+    # The item, the frames its row solves, and the tokens it holds past them.
+    solves = [(0, 0, 50), (0, 50, 150), (1, 100, 200), (2, 100, 124)]
+    layout = PrefixStepLayout(
+        half_frames=300, row_slots=6, segment_count=0, page_table_width=0
+    )
+    conditioning = TokenConditioning(flow)
+    staged = np.full(conditioning.size(layout), 7, dtype=np.int64)
+    used = conditioning.load(
+        staged,
+        layout,
+        [
+            ConditioningRow(
+                tokens=torch.cat((items[item].prompt_token, items[item].token), dim=1)[
+                    0
+                ].numpy(),
+                prompt_mel=items[item].prompt_feat[0].numpy(),
+                speaker=items[item].embedding[0].numpy(),
+                start_frame=start_frame,
+                end_frame=end_frame,
+            )
+            for item, start_frame, end_frame in solves
+        ],
+    )
+    assert used <= len(staged)
+    positions = torch.zeros(layout.half_frames, dtype=torch.int64)
+    positions[:274] = torch.cat([torch.arange(start, end) for _, start, end in solves])
+    noise, mu, speakers, mel_conditioning = conditioning(
+        torch.from_numpy(staged), layout, positions
+    )
+    whole = prepare_flow_conditioning(
+        flow, pack_flow_inputs(flow, items), finalize=True
+    )
+
+    def new_frames(padded: torch.Tensor) -> torch.Tensor:
+        return torch.cat([padded[item, :, start:end].T for item, start, end in solves])
+
+    for actual, padded in (
+        (mu, whole.token_condition),
+        (noise, whole.noisy_mel),
+        (mel_conditioning, whole.prompt_mel),
+    ):
+        torch.testing.assert_close(
+            actual[0, :274], new_frames(padded), atol=1e-5, rtol=0
+        )
+    assert not mel_conditioning[0, 274:].any()
+    torch.testing.assert_close(
+        speakers[:4], whole.speaker_embedding[[item for item, _, _ in solves]]
+    )

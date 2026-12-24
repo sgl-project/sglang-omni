@@ -64,16 +64,15 @@ STREAM_STEP_HEADROOM_SECONDS = 0.4
 NextDecode = Literal["causal_window", "leftover", "fallback", "wait"]
 
 
-def upload_prompt(
+def stage_prompt(
     tensor: torch.Tensor, device: torch.device, dtype: torch.dtype
 ) -> torch.Tensor:
-    """A host prompt tensor as dtype on device, staged in pinned memory where the
-    platform has it, so the copy does not wait for the work queued on the stream."""
+    """A host prompt tensor as dtype in pinned memory where the platform has it, so its
+    copy to device does not wait for the work queued on the stream."""
     host = torch.empty(
         tensor.shape, dtype=dtype, pin_memory=is_pin_memory_available(device)
     )
-    host.copy_(tensor)
-    return host.to(device, non_blocking=True)
+    return host.copy_(tensor)
 
 
 def prompt_digest(*tensors: torch.Tensor) -> bytes:
@@ -562,14 +561,23 @@ class FunCosyVoice3StreamingVocoderScheduler(
             token_mel_ratio=self.vocoder.flow.token_mel_ratio,
         )
         if state.prompt_token is None:
-            # note (ratish): on the vocoder's stream, which every launch reading the
-            # prompt follows; each step's pack then copies it on the device.
             parameter = next(self.vocoder.flow.parameters())
             device, dtype = parameter.device, parameter.dtype
-            with self.vocoder.stream_context:
-                state.prompt_token = upload_prompt(token, device, torch.int32)
-                state.prompt_feat = upload_prompt(feat, device, dtype)
-                state.embedding = upload_prompt(speaker_embedding, device, dtype)
+            state.prompt_token = stage_prompt(token, device, torch.int32)
+            state.prompt_feat = stage_prompt(feat, device, dtype)
+            state.embedding = stage_prompt(speaker_embedding, device, dtype)
+            if self.vocoder.flow.prefix_cuda_graph_runner is None:
+                # note (ratish): on the vocoder's stream, which every launch reading the
+                # prompt follows; each step's pack then copies it on the device.
+                with self.vocoder.stream_context:
+                    state.prompt_token = state.prompt_token.to(
+                        device, non_blocking=True
+                    )
+                    state.prompt_feat = state.prompt_feat.to(device, non_blocking=True)
+                    state.embedding = state.embedding.to(device, non_blocking=True)
+            else:
+                # note (XXXXRT): the prefix graphs take the prompt from the host with the rest of a step's inputs.
+                pass
             if self.vocoder.flow.prefix_pool is None:
                 pass
             else:
@@ -775,8 +783,10 @@ class FunCosyVoice3StreamingVocoderScheduler(
         complete_step. A fallback decodes and completes here."""
         plan = participants[0][1].next_decode()
         assert plan != "wait"
-        pin_memory = is_pin_memory_available(
-            next(self.vocoder.flow.parameters()).device
+        # note (XXXXRT): the prefix graphs read a step's tokens on the host.
+        pin_memory = (
+            self.vocoder.flow.prefix_cuda_graph_runner is None
+            and is_pin_memory_available(next(self.vocoder.flow.parameters()).device)
         )
         if plan == "fallback":
             request_id, _ = participants[0]
@@ -898,10 +908,11 @@ class FunCosyVoice3StreamingVocoderScheduler(
         participants: list[tuple[str, CosyVoice3StreamState]],
         items: list[FlowBatchInput],
         is_final: list[bool],
-    ) -> list[torch.Tensor]:
+    ) -> list[tuple[torch.Tensor, int]]:
         """Flow for the step: rows with room in the prefix pool run over their
         new frames against their cached prefix, the other hops and last chunks over
-        their whole history as one plain call each."""
+        their whole history as one plain call each. Returns each row's generated mel
+        from its first solved frame on, and that frame."""
         cached: list[int] = []
         caches: list[tuple[PrefixCacheRow, PrefixCacheRow]] = []
         plain_hops: list[int] = []
@@ -946,7 +957,7 @@ class FunCosyVoice3StreamingVocoderScheduler(
                 plain_finals.append(index)
             else:
                 plain_hops.append(index)
-        mels: dict[int, torch.Tensor] = {}
+        mels: dict[int, tuple[torch.Tensor, int]] = {}
         if cached:
             outputs = self.vocoder.hop_batch_prefix(
                 [items[index] for index in cached],
@@ -958,14 +969,20 @@ class FunCosyVoice3StreamingVocoderScheduler(
             pass
         if plain_hops:
             outputs = self.vocoder.hop_batch([items[index] for index in plain_hops])
-            mels.update(zip(plain_hops, outputs, strict=True))
+            mels.update(
+                (index, (mel, 0))
+                for index, mel in zip(plain_hops, outputs, strict=True)
+            )
         else:
             pass
         if plain_finals:
             outputs = self.vocoder.leftover_batch(
                 [items[index] for index in plain_finals]
             )
-            mels.update(zip(plain_finals, outputs, strict=True))
+            mels.update(
+                (index, (mel, 0))
+                for index, mel in zip(plain_finals, outputs, strict=True)
+            )
         else:
             pass
         return [mels[index] for index in range(len(items))]
@@ -973,15 +990,18 @@ class FunCosyVoice3StreamingVocoderScheduler(
     def hift_step(
         self,
         participants: list[tuple[str, CosyVoice3StreamState]],
-        mels: list[torch.Tensor],
+        mels: list[tuple[torch.Tensor, int]],
         is_final: list[bool],
     ) -> HiftStepSamples:
         """Append each participant's new mel frames to its history and run one
         HiFT call over the step."""
         rows: list[HiftStepRow] = []
         token_mel_ratio = self.vocoder.flow.token_mel_ratio
-        for (_, state), mel, final in zip(participants, mels, is_final, strict=True):
-            new_frames = mel[:, :, state.token_offset * token_mel_ratio :].detach()
+        for (_, state), (mel, first_frame), final in zip(
+            participants, mels, is_final, strict=True
+        ):
+            emitted_frames = state.token_offset * token_mel_ratio
+            new_frames = mel[:, :, emitted_frames - first_frame :].detach()
             if state.hift_mel is None:
                 state.hift_mel = new_frames
             else:
