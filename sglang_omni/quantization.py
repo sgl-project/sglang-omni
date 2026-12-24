@@ -325,6 +325,34 @@ def has_top_level_alternation(pattern: str) -> bool:
     return False
 
 
+def lookahead_end(pattern: str) -> int:
+    """Index just past the ")" closing the group that opens at pattern[0]."""
+    depth = 0
+    in_class = False
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            index += 2
+            continue
+        elif in_class:
+            in_class = char != "]"
+        elif char == "[":
+            in_class = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+            else:
+                pass
+        else:
+            pass
+        index += 1
+    return -1
+
+
 def is_valid_regex(pattern: str) -> bool:
     try:
         re.compile(pattern)
@@ -351,7 +379,7 @@ def localize_stage_regex(pattern: str, stage_prefix: str) -> object:
         pass
     anchor = "^" if pattern.startswith("^") else ""
     body = pattern[len(anchor) :]
-    if body.startswith("(?!") and body.endswith(").*"):
+    if body.startswith("(?!") and lookahead_end(body) == len(body) - 2:
         inner_pattern = body[3:-3]
         inner = localize_stage_regex(inner_pattern, stage_prefix)
         if inner is _OTHER_STAGE:

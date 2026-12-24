@@ -452,6 +452,8 @@ class TestCompressedTensorsUnsupportedPatternsUnchanged:
             r"re:.*mlp\.experts.*",
             r"re:model\.layers\.\d+\.mlp\.experts\..*",
             r"re:(?!model\.layers).*",
+            r"re:(?!talker\.).*thinker\.model\.layers\.(0|1).*",
+            r"re:(?!thinker\.a)(b).*",
             "re:thinker\\.(",
             "Linear",
             "lm_head",
