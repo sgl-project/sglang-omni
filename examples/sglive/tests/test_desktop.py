@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ctypes
+import importlib
 import io
 import json
 import socket
 import subprocess
 import sys
 import time
+import types
 from array import array
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -48,6 +51,7 @@ if sys.platform == "darwin":
     from gateway.desktop import accessibility as ax
     from gateway.desktop import macos, macos_input
 elif sys.platform == "win32":
+    from gateway.desktop import uia
     from gateway.desktop import windows as windows_desktop
     from gateway.desktop.windows import on_physical_input
 
@@ -1312,10 +1316,137 @@ def test_windows_keyboard_press_supports_plus_shortcuts(
     ):
         with pytest.raises(PlaywrightError, match="unknown key"):
             asyncio.run(desktop_keyboard.press(invalid))
-    for non_modifier in ("Space++", "Space+plus", "a++", "Enter++"):
+    for non_modifier in (
+        "Space++",
+        "Space+plus",
+        "Space+a",
+        "a++",
+        "a+b",
+        "Enter++",
+        "Enter+a",
+        "Tab+c",
+    ):
         with pytest.raises(PlaywrightError, match="unknown modifier"):
             asyncio.run(desktop_keyboard.press(non_modifier))
     assert events == []
+
+
+def test_windows_keyboard_press_rejects_non_modifier_prefixes_cross_platform(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise DesktopKeyboard.press modifier validation on any OS without Win32."""
+    events: list[tuple[str, object]] = []
+
+    class FakeKey:
+        ctrl = "ctrl"
+        shift = "shift"
+        alt = "alt"
+        cmd = "cmd"
+        enter = "enter"
+        esc = "esc"
+        tab = "tab"
+        backspace = "backspace"
+        delete = "delete"
+        space = "space"
+        left = "left"
+        right = "right"
+        up = "up"
+        down = "down"
+        home = "home"
+        end = "end"
+        page_up = "page_up"
+        page_down = "page_down"
+        insert = "insert"
+        print_screen = "print_screen"
+        caps_lock = "caps_lock"
+        num_lock = "num_lock"
+        scroll_lock = "scroll_lock"
+        pause = "pause"
+        menu = "menu"
+        for _n in range(1, 25):
+            locals()[f"f{_n}"] = f"f{_n}"
+
+    class FakeKeyCode:
+        @staticmethod
+        def from_vk(vk: int) -> tuple[str, int]:
+            return ("vk", vk)
+
+    class FakeController:
+        def press(self, key: object) -> None:
+            events.append(("press", key))
+
+        def release(self, key: object) -> None:
+            events.append(("release", key))
+
+    fake_keyboard = types.SimpleNamespace(
+        Key=FakeKey, KeyCode=FakeKeyCode, Controller=FakeController
+    )
+    fake_mouse = types.SimpleNamespace(
+        Button=types.SimpleNamespace(left="left"),
+        Controller=FakeController,
+        Listener=types.SimpleNamespace(
+            WM_LBUTTONDOWN=1,
+            WM_RBUTTONDOWN=2,
+            WM_MBUTTONDOWN=3,
+            WM_XBUTTONDOWN=4,
+            WM_MOUSEWHEEL=5,
+            WM_MOUSEHWHEEL=6,
+        ),
+    )
+    fake_pynput = types.ModuleType("pynput")
+    fake_pynput.keyboard = fake_keyboard  # type: ignore[attr-defined]
+    fake_pynput.mouse = fake_mouse  # type: ignore[attr-defined]
+    fake_windll = MagicMock()
+
+    monkeypatch.setitem(sys.modules, "pynput", fake_pynput)
+    monkeypatch.setattr(ctypes, "windll", fake_windll, raising=False)
+    desktop_pkg = importlib.import_module("gateway.desktop")
+    previous_module = sys.modules.get("gateway.desktop.windows")
+    had_attr = hasattr(desktop_pkg, "windows")
+    previous_attr = getattr(desktop_pkg, "windows", None)
+    sys.modules.pop("gateway.desktop.windows", None)
+    try:
+        win_mod = importlib.import_module("gateway.desktop.windows")
+
+        async def no_sleep(_seconds: float) -> None:
+            return None
+
+        monkeypatch.setattr(win_mod.asyncio, "sleep", no_sleep)
+        kb = win_mod.DesktopKeyboard()
+
+        for non_modifier in ("Space+a", "a+b", "Enter+a", "Tab+c", "Space++"):
+            with pytest.raises(PlaywrightError, match="unknown modifier"):
+                asyncio.run(kb.press(non_modifier))
+        assert events == []
+
+        asyncio.run(kb.press("Control+a"))
+        assert events == [
+            ("press", "ctrl"),
+            ("press", "a"),
+            ("release", "a"),
+            ("release", "ctrl"),
+        ]
+        events.clear()
+        asyncio.run(kb.press("Control+Shift++"))
+        assert events == [
+            ("press", "ctrl"),
+            ("press", "shift"),
+            ("press", ("vk", win_mod.VK_OEM_PLUS)),
+            ("release", ("vk", win_mod.VK_OEM_PLUS)),
+            ("release", "shift"),
+            ("release", "ctrl"),
+        ]
+    finally:
+        if previous_module is None:
+            sys.modules.pop("gateway.desktop.windows", None)
+        else:
+            sys.modules["gateway.desktop.windows"] = previous_module
+        if had_attr:
+            desktop_pkg.windows = previous_attr  # type: ignore[attr-defined]
+        elif hasattr(desktop_pkg, "windows"):
+            del desktop_pkg.windows  # type: ignore[attr-defined]
+        else:
+            pass
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
@@ -1645,6 +1776,63 @@ def test_windows_type_restores_only_its_own_clipboard(
     assert user32.CloseClipboard.call_count == 2
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize("cancelled", [False, True], ids=["completed", "cancelled"])
+def test_windows_type_waits_before_restoring_clipboard_on_cancel(
+    monkeypatch: pytest.MonkeyPatch, cancelled: bool
+) -> None:
+    """Cancelling a Windows paste keeps the pasted text on the clipboard for a grace period."""
+    events: list[str] = []
+    in_settle = asyncio.Event()
+
+    def fake_swap_clipboard(
+        text: str | None,
+        *,
+        exclude_from_history: bool = False,
+        expected_sequence: int | None = None,
+    ) -> str | None:
+        if exclude_from_history:
+            events.append(f"set:{text}")
+            return "copied by the user"
+        events.append(f"restore:{text}:{expected_sequence}")
+        return None
+
+    async def fake_sleep(delay: float) -> None:
+        events.append(f"sleep:{delay}")
+        if cancelled and delay == windows_desktop.SETTLE_S:
+            in_settle.set()
+            await asyncio.Event().wait()
+
+    controller = Mock()
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", lambda: controller)
+    monkeypatch.setattr(windows_desktop, "swap_clipboard", fake_swap_clipboard)
+    monkeypatch.setattr(
+        windows_desktop.user32, "GetClipboardSequenceNumber", lambda: 77
+    )
+    monkeypatch.setattr(windows_desktop.asyncio, "sleep", fake_sleep)
+
+    async def run() -> None:
+        desktop_keyboard = windows_desktop.DesktopKeyboard()
+        task = asyncio.create_task(desktop_keyboard.type("dictated"))
+        if cancelled:
+            await in_settle.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            await task
+
+    asyncio.run(run())
+
+    expected_events = [
+        "set:dictated",
+        f"sleep:{windows_desktop.SETTLE_S}",
+        *([f"sleep:{windows_desktop.PASTE_GRACE_S}"] if cancelled else []),
+        "restore:copied by the user:77",
+    ]
+    assert events == expected_events
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
 @pytest.mark.parametrize(
     "dx, dy, expected",
@@ -1684,6 +1872,71 @@ def test_windows_wheel_preserves_small_and_horizontal_scrolls(
         controller.scroll.assert_not_called()
     else:
         controller.scroll.assert_called_once_with(*expected)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_controls_report_cached_toggle_and_selection_states(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing a Windows selection used to leave the control list unchanged."""
+    toggle = uia.UIA.UIA_ToggleToggleStatePropertyId
+    selected = uia.UIA.UIA_SelectionItemIsSelectedPropertyId
+    automation = Mock()
+    cached_properties: set[int] = set()
+    automation.CreateCacheRequest.return_value.AddProperty.side_effect = (
+        cached_properties.add
+    )
+    monkeypatch.setattr(
+        uia.comtypes.client, "CreateObject", Mock(return_value=automation)
+    )
+    monkeypatch.setattr(uia, "STATE", {})
+
+    def control(control_type: int, name: str, values: dict[int, int | bool]) -> Mock:
+        element = Mock(
+            CachedControlType=control_type,
+            CachedName=name,
+            CachedBoundingRectangle=Mock(left=2, top=2, right=20, bottom=20),
+        )
+
+        def cached(property_id: int, ignore_default: bool) -> int | bool | Mock:
+            assert property_id in cached_properties
+            return values.get(property_id, Mock() if ignore_default else 0)
+
+        element.GetCachedPropertyValueEx.side_effect = cached
+        return element
+
+    checkbox = uia.UIA.UIA_CheckBoxControlTypeId
+    radio = uia.UIA.UIA_RadioButtonControlTypeId
+    list_item = uia.UIA.UIA_ListItemControlTypeId
+    controls = [
+        control(checkbox, "Sync", {toggle: uia.UIA.ToggleState_On}),
+        control(checkbox, "Alerts", {toggle: uia.UIA.ToggleState_Off}),
+        control(checkbox, "All", {toggle: uia.UIA.ToggleState_Indeterminate}),
+        control(radio, "Day", {selected: False}),
+        control(radio, "Night", {selected: True}),
+        control(list_item, "Work", {selected: True}),
+        control(list_item, "Home", {selected: False}),
+        control(
+            list_item, "Archive", {toggle: uia.UIA.ToggleState_Off, selected: True}
+        ),
+        control(uia.UIA.UIA_ButtonControlTypeId, "Apply", {}),
+    ]
+    root = automation.ElementFromHandle.return_value
+    found = root.FindAllBuildCache.return_value
+    found.Length = len(controls)
+    found.GetElement.side_effect = controls.__getitem__
+    assert [entry["name"] + entry.get("state", "") for entry in uia.read(99)] == [
+        "Sync [checked]",
+        "Alerts [unchecked]",
+        "All [mixed]",
+        "Day [unchecked]",
+        "Night [checked]",
+        "Work [selected]",
+        "Home",
+        "Archive [unchecked] [selected]",
+        "Apply",
+    ]
+    root.FindAllBuildCache.assert_called_once()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
@@ -1744,6 +1997,36 @@ def test_windows_elements_caches_empty_result_from_successful_read(
     assert 99 in page.no_controls
     assert asyncio.run(page.elements()) == []
     read_controls.assert_called_once_with(99)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows capture")
+def test_windows_pointer_tracks_the_last_successful_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a desktop resize, a click at the screenshot center used to miss the screen center."""
+    controller = Mock()
+    monkeypatch.setattr(
+        windows_desktop.ctypes.windll.shcore, "SetProcessDpiAwareness", Mock()
+    )
+    monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock())
+    monkeypatch.setattr(windows_desktop, "VIEWPORT", {"width": 1280, "height": 720})
+    frame = Image.new("RGB", (1920, 1080))
+    monkeypatch.setattr(windows_desktop.ImageGrab, "grab", lambda: frame)
+    page = windows_desktop.DesktopPage()
+    for size in ((1920, 1080), (1280, 720), (1600, 1200)):
+        frame = Image.new("RGB", size)
+        with Image.open(io.BytesIO(asyncio.run(page.screenshot()))) as shot:
+            page.mouse.move(shot.width / 2, shot.height / 2)
+        assert controller.position == (size[0] // 2, size[1] // 2)
+
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", Mock(side_effect=OSError("no screen"))
+    )
+    with pytest.raises(PlaywrightError):
+        asyncio.run(page.screenshot())
+    page.mouse.move(320, 180)
+    assert controller.position == (400, 300)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows capture")
