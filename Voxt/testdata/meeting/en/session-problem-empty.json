@@ -39,7 +39,7 @@
     "card": {
       "id": "session-problem",
       "kind": "translate",
-      "title": "Translation",
+      "title": "Voxt",
       "target_name": "Slack",
       "language": "zh-Hans",
       "language_label": "Simplified Chinese",

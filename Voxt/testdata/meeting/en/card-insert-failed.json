@@ -38,7 +38,7 @@
     "card": {
       "id": "t2",
       "kind": "translate",
-      "title": "Translation",
+      "title": "Voxt",
       "message": "Arc is no longer the frontmost app.",
       "why": "The selection in Arc cannot be edited. Copy the result, or click where it should go and insert.",
       "target_name": "Arc",

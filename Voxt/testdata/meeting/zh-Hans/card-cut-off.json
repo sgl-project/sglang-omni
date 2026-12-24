@@ -39,7 +39,7 @@
     "card": {
       "id": "t4",
       "kind": "translate",
-      "title": "翻译",
+      "title": "Voxt",
       "message": "模型到了长度上限，回答可能不完整。",
       "target_name": "Arc",
       "language": "zh-Hans",

@@ -30,7 +30,6 @@
   "Thinking level: %s": "思考强度：%s",
   "Thinking level: %s (default)": "思考强度：%s（默认）",
   "Thinking: %s": "思考：%s",
-  "Transcription": "转录结果",
   "Translate into %s": "翻译成%s",
   "Unsent drafts will be lost. Saved history will be kept.": "未发送的草稿将丢失。已保存的历史记录会保留。",
   "Wait for the current task to finish before clearing sessions.": "请等当前任务完成后再清空会话。",

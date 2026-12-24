@@ -11,6 +11,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 const (
@@ -186,6 +187,7 @@ func (a *app) panelFace() (int, int) {
 	switch {
 	case a.panel.open:
 		card := taskCardWindow{a}
+		sessions := a.prefs.Features.SessionsOn
 		frame := a.prefs.Features.CardFrames[card.sizeKey()]
 		if pw.resize.edges != 0 {
 			frame = pw.resize.frame
@@ -194,8 +196,15 @@ func (a *app) panelFace() (int, int) {
 			if a.panel.current == "" {
 				frame.H = panelDraftH
 			}
+			if sessions {
+				rewrite := a.prefs.Features.CardSize(string(store.KindRewrite))
+				frame.W, frame.H = layout.CardSizes[rewrite].Width(pw.area, a.prefs.Overlay.Margin), boxFaceH
+			}
 		}
 		minW, minH := card.minFace()
+		if sessions {
+			minW, minH = max(minW, layout.AnswerW), max(minH, boxResizeMinH) // the Rewrite card's least
+		}
 		return fitFace(frame, minW, minH, pw.area, a.prefs.Overlay.Margin)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH

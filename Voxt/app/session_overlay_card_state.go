@@ -167,7 +167,7 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 		state := sessionCardViewState{SizeStep: input.SizeStep, Frame: input.Frame, Sessions: input.Sessions}
 		if input.Writing || input.Chat {
 			state.ID, state.Kind = snapshot.ID, string(snapshot.Kind)
-			state.Title = sessionCardTitleFor(translator, snapshot.Kind, snapshot.Title)
+			state.Title = sessionCardTitleFor(snapshot.Title)
 			state.TargetName = snapshot.Target.Name
 			state.Language = snapshot.TargetLanguage
 			state.LanguageLabel = compose.LanguageName(snapshot.TargetLanguage, translator.Locale())
@@ -195,7 +195,7 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 		lang, think = card.redoLang, card.redoThink
 	}
 	state := sessionCardViewState{
-		ID: card.id, Kind: string(card.kind), Title: sessionCardTitleFor(translator, card.kind, card.title),
+		ID: card.id, Kind: string(card.kind), Title: sessionCardTitleFor(card.title),
 		Sessions: input.Sessions,
 		Message:  card.msg, Why: card.why, TargetName: card.target.Name,
 		Language: lang, LanguageLabel: compose.LanguageName(lang, translator.Locale()),
@@ -228,7 +228,7 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 	if sessionCardRedoWriting(input) {
 		// The answer asked again streams in over the card's; a failure or a
 		// cancel brings the card's back (endRedo).
-		state.Title = sessionCardTitleFor(translator, card.kind, snapshot.Title)
+		state.Title = sessionCardTitleFor(snapshot.Title)
 		state.Writing, state.CanCopy = true, false
 	}
 	if card.problem != nil {
@@ -287,17 +287,11 @@ func sessionCardBodyBlock(card answerCard) sessionCardBlock {
 	return block
 }
 
-func sessionCardTitleFor(translator *i18n.Translator, kind store.Kind, title string) string {
-	if title = strings.TrimSpace(title); title != "" {
-		return title
-	}
-	switch kind {
-	case store.KindTranslate:
-		return translator.T("Translation")
-	case store.KindRewrite:
-		return translator.T("Rewrite") // the input card's title: one card from the shortcut to the answer
-	}
-	return translator.T("Transcription")
+// sessionCardTitleFor is the card's title: the answer's own, or the app's
+// name. Every kind of card has the one name; the mark beside it is labelled
+// with its feature for assistive technology (sessionCardKindLabel).
+func sessionCardTitleFor(title string) string {
+	return cmpOr(strings.TrimSpace(title), "Voxt")
 }
 
 func sessionCardFailureBlocks(translator *i18n.Translator, card answerCard) []sessionCardBlock {
@@ -377,10 +371,10 @@ func updateSessionCardLiveState(translator *i18n.Translator, card *sessionCardVi
 	card.CanStop = follow && input.Snapshot.State == session.Recording
 	card.CanStopAnswer = follow && input.Snapshot.CanStop()
 	if input.Answer.kind == store.KindRewrite && sessionCardRedoWriting(input) {
-		card.Title = sessionCardTitleFor(translator, input.Answer.kind, input.Snapshot.Title)
+		card.Title = sessionCardTitleFor(input.Snapshot.Title)
 	}
 	if !input.Answer.open && input.Writing {
-		card.Title = sessionCardTitleFor(translator, input.Snapshot.Kind, input.Snapshot.Title)
+		card.Title = sessionCardTitleFor(input.Snapshot.Title)
 		card.TargetName = input.Snapshot.Target.Name
 		card.CanStopAnswer = input.Snapshot.CanStop()
 		card.CanUseTranscript = input.Snapshot.CanSkip

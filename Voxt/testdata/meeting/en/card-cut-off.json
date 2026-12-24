@@ -39,7 +39,7 @@
     "card": {
       "id": "t4",
       "kind": "translate",
-      "title": "Translation",
+      "title": "Voxt",
       "message": "The model hit its length limit, so the answer may be incomplete.",
       "target_name": "Arc",
       "language": "zh-Hans",

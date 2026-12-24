@@ -39,7 +39,7 @@
     "card": {
       "id": "t3",
       "kind": "translate",
-      "title": "Translation",
+      "title": "Voxt",
       "target_name": "Arc",
       "thinking": {},
       "follow_tooltip": "Follow up by voice (⌃ Right ⌥). Text you select first goes with it.",

@@ -38,7 +38,7 @@
     "card": {
       "id": "t1",
       "kind": "translate",
-      "title": "Translation",
+      "title": "Voxt",
       "why": "The selection in Arc cannot be edited. Copy the result, or click where it should go and insert.",
       "target_name": "Arc",
       "language": "ja",

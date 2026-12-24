@@ -39,7 +39,7 @@
     "card": {
       "id": "shot42",
       "kind": "rewrite",
-      "title": "Rewrite",
+      "title": "Voxt",
       "target_name": "Slack",
       "thinking": {},
       "follow_tooltip": "Follow up by voice (⌃ Right ⌥). Text you select first goes with it.",

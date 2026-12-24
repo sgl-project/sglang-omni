@@ -670,10 +670,9 @@ func TestCardHeaderFits(t *testing.T) {
 					t.Errorf("the capsule is %v wide: the language's name is cut", first.W)
 				}
 				if c.name == "translate" {
-					title, ok := tt.Find(i18n.T("Translation"))
 					// The capsule names the card: no title to cut to "…" beside
-					// Continue (#3897). (The Chinese icon's label is the title.)
-					if ok && title.W > layout.CardIcon+0.5 {
+					// Continue (#3897).
+					if title, ok := tt.Find("Voxt"); ok {
 						t.Errorf("a title %+v beside the capsule", title)
 					}
 				}

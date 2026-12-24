@@ -694,7 +694,6 @@ func TestTaskPanelScroll(t *testing.T) {
 func TestTaskPanelCompactDraft(t *testing.T) {
 	r := newPanelRig(t)
 	a := r.a
-	a.setSessionsOn(true)
 	a.taskKeyPressed()
 	a.panelListen()
 	a.sess = session.Snapshot{ID: "first", Task: true, State: session.Recording, StartedAt: r.clock.Add(-8 * time.Second), Partial: "draft", Target: panelNotes}

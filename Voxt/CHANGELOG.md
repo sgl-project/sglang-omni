@@ -18,10 +18,12 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Cancel leaves Tasks off. Settings → Experimental opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
+- **One name on the answer card**: a card without a title of its own is named Voxt, instead of Rewrite, Translation or Transcription. Session titles and a title the answer brings are unchanged.
 - **Storage** warns about unencrypted history and meetings before a library export. On desktops with settings transfer, a separate panel shows what will change before you import, sync or undo settings.
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
 
 ### Fixed
+- **Switching sessions no longer resizes the card**: with sessions on, the task card and the Rewrite card share one size, the default and the one you drag either to. Before, the task card had its own smaller size and the window jumped on every switch between a task and a Rewrite session.
 - **Dictionary terms with a remote MOSS-Transcribe-Diarize**: a hosted or self-hosted MOSS-Transcribe-Diarize service got none of the dictionary's terms. Voxt now sends the 20 most recently changed terms of at most 30 characters as hotwords, and a self-hosted server whose model is named `…/MOSS-Transcribe-Diarize` no longer has its instruction replaced by the recognition prompt.
 - A meeting no longer loses its whole speaker transcript when one short part of the recording still ran past the speech model's limit after being halved. That part keeps what the model wrote for it, and the rest of the meeting is transcribed as usual.
 - A long meeting is no longer left without its speaker transcript when one two-minute part runs past the speech model's token limit ("speaker diarization reached the token limit"): that part is transcribed in halves.
@@ -64,10 +66,12 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「取消」则任务保持关闭。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验功能」打开对应的系统设置。
 
 #### 变更
+- **答案卡片统一叫 Voxt**：没有自己标题的卡片不再分别显示“改写”“翻译”“转录结果”，统一显示 Voxt。会话标题和回答自带的标题不变。
 - **存储**页会在导出资料库前提示文件包含未加密的历史记录和会议内容。支持配置迁移的桌面端可在单独的面板中预览导入、同步或撤销将产生的改动。
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
 
 #### 修复
+- **切换会话时卡片不再变大变小**：打开会话后，任务卡片和改写卡片共用一个大小，包括默认大小和你拖出来的大小。之前任务卡片有自己更小的尺寸，在任务和改写会话之间切换时窗口会跳。
 - **翻译会话**。关闭翻译卡片设置后，切回之前的翻译会话仍能切换和删除会话。
 - **资料库升级**（#5302）时，即使还有其他连接打开资料库，升级前的备份也能保留最近保存的更改。整库导出使用相同的备份机制，恢复时会在重启后重新校验文件，并保留本机的设备、隐私和服务配置。
 - **继续处理**：会议还在转录时，再点“继续处理”不会重复转录同一场会议。

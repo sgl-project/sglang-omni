@@ -38,7 +38,7 @@
     "card": {
       "id": "t2",
       "kind": "translate",
-      "title": "翻译",
+      "title": "Voxt",
       "why": "Arc 里选中的文字不能编辑。可以复制结果，或者点一下要放的位置再插入。",
       "target_name": "Arc",
       "language": "ja",

@@ -38,7 +38,7 @@
     "card": {
       "id": "shot4",
       "kind": "",
-      "title": "Transcription",
+      "title": "Voxt",
       "message": "The text did not show up where you type. Press ⌘V to paste it from the clipboard.",
       "why": "The text did not show up where you type. Press ⌘V to paste it from the clipboard, or insert it again.",
       "target_name": "Arc",

@@ -3,9 +3,11 @@ package main
 import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// The task card has its own saved size. Folding it only measures the capsule.
+// The task card has its own saved size, or Rewrite's with sessions on
+// (sizeKey). Folding it only measures the capsule.
 type taskCardWindow struct{ *app }
 
 func (c taskCardWindow) resizing() *cardResize { return &c.panel.win.resize }
@@ -27,7 +29,15 @@ func (c taskCardWindow) minFace() (int, int) {
 	}
 	return 360, h
 }
-func (taskCardWindow) sizeKey() string { return "task" }
+
+// sizeKey: with sessions on, the session row switches between this card and
+// the Rewrite card, so both keep one size and the window does not jump.
+func (c taskCardWindow) sizeKey() string {
+	if c.prefs.Features.SessionsOn {
+		return string(store.KindRewrite)
+	}
+	return "task"
+}
 func (c taskCardWindow) placed(window mygo.Rectangle) {
 	w, h := c.panelFace()
 	anchor := layout.Frame(c.panel.win.area, c.prefs.Overlay, w, h)

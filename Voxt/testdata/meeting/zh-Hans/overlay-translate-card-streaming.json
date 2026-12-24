@@ -38,7 +38,7 @@
     "card": {
       "id": "shot30",
       "kind": "translate",
-      "title": "翻译",
+      "title": "Voxt",
       "target_name": "Slack",
       "language": "zh-Hans",
       "language_label": "简体中文",

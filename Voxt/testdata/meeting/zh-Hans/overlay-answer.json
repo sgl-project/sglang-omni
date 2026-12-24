@@ -38,7 +38,7 @@
     "card": {
       "id": "shot26",
       "kind": "",
-      "title": "转录结果",
+      "title": "Voxt",
       "why": "没有选中输入框。先点一下要插入的位置再点插入，或者复制。",
       "target_name": "Slack",
       "thinking": {},
