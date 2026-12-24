@@ -42,7 +42,10 @@ from sglang_omni.models.gpt_sovits.payload_types import (
     HandoffEvents,
     SentenceStream,
 )
-from sglang_omni.models.gpt_sovits.request_builders import GPTSoVITSPreprocessor
+from sglang_omni.models.gpt_sovits.request_builders import (
+    EncodedTexts,
+    GPTSoVITSPreprocessor,
+)
 from sglang_omni.models.gpt_sovits.scheduler import GPTSoVITSScheduler
 from sglang_omni.models.gpt_sovits.sovits.config import (
     CUDA_SENTENCE_BATCH_SIZES,
@@ -77,6 +80,9 @@ from sglang_omni.utils.audio_payload import audio_waveform_payload
 from sglang_omni.utils.device import resolve_concrete_device
 
 logger = logging.getLogger(__name__)
+
+# note (XXXXRT666): this many waiting requests share one pass through the BERT models.
+ENCODED_REQUESTS = 8
 
 # note (XXXXRT666): each copy busies one CPU at the lowest scheduling class and exits within 0.1 s of losing its stage process, so a crash leaves no busy loop behind.
 IDLE_SPIN_PROGRAM = """
@@ -207,9 +213,54 @@ class PreprocessingScheduler(SimpleScheduler[StagePayload, StagePayload]):
     def __init__(self, preprocessor: GPTSoVITSPreprocessor) -> None:
         super().__init__(preprocessor)
         self.preprocessor = preprocessor
+        self.encoded_texts: dict[str, EncodedTexts] = {}
         self.handoff_events = HandoffEvents()
 
+    def collect_batch(self, first_msg: IncomingMessage) -> list[IncomingMessage]:
+        batch = [first_msg]
+        while len(batch) < ENCODED_REQUESTS:
+            try:
+                message = self.inbox.get_nowait()
+            except queue.Empty:
+                break
+            if message.type == "new_request":
+                batch.append(message)
+            else:
+                self.pending_messages.append(message)
+                break
+        return batch
+
+    def run_batch(
+        self, batch: list[IncomingMessage], loop: asyncio.AbstractEventLoop
+    ) -> None:
+        payloads = [
+            message.data
+            for message in batch
+            if isinstance(message.data, StagePayload)
+            and not self.is_aborted(message.request_id)
+        ]
+        if len(payloads) > 1:
+            assert self.preprocessor.stream is not None
+            with torch.cuda.stream(self.preprocessor.stream):
+                encoded = self.preprocessor.encode_waiting(payloads)
+            self.encoded_texts = {
+                payload.request_id: texts
+                for payload, texts in zip(payloads, encoded, strict=True)
+                if texts is not None
+            }
+        else:
+            pass
+        for message in batch:
+            try:
+                self.run_single(message, loop)
+            except Exception as error:
+                logger.exception(
+                    f"GPT-SoVITS preprocessing failed for {message.request_id}"
+                )
+                self.emit_error(message.request_id, error, self.outbox)
+
     def run_single(self, msg: IncomingMessage, loop: asyncio.AbstractEventLoop) -> None:
+        encoded = self.encoded_texts.pop(msg.request_id, None)
         # note (XXXXRT666): As in SimpleScheduler, a request cancelled while queued skips G2P, BERT and the reference encoder, and its errors are dropped.
         if self.consume_if_aborted(msg.request_id):
             return
@@ -218,7 +269,9 @@ class PreprocessingScheduler(SimpleScheduler[StagePayload, StagePayload]):
         first = isinstance(msg.data, StagePayload)
         if first:
             work = self.preprocessor.prepare_batches(
-                msg.data, stream_first=bool(msg.data.request.params.get("stream"))
+                msg.data,
+                stream_first=bool(msg.data.request.params.get("stream")),
+                encoded=encoded,
             )
         else:
             assert isinstance(msg.data, Iterator)
@@ -334,11 +387,11 @@ def create_tts_engine_executor(
     assert isinstance(scheduler, GPTSoVITSScheduler)
     if prefix_rows is None:
         version = load_sovits_config(Path(checkpoint_directory)).version
-        scheduler.prefix_rows = CUDA_SENTENCE_BATCH_SIZES.get(
-            version, DEFAULT_SENTENCE_BATCH_SIZE
+        scheduler.share_process_with_vocoder(
+            CUDA_SENTENCE_BATCH_SIZES.get(version, DEFAULT_SENTENCE_BATCH_SIZE)
         )
     else:
-        scheduler.prefix_rows = prefix_rows
+        scheduler.share_process_with_vocoder(prefix_rows)
     return scheduler
 
 

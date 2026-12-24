@@ -25,8 +25,9 @@ from sglang_omni.models.gpt_sovits.frontend.text_frontend import (
     FrontendResult,
     TextSegment,
 )
-from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState
+from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState, HandoffEvents
 from sglang_omni.models.gpt_sovits.request_builders import (
+    EncodedTexts,
     GPTSoVITSPreprocessor,
     build_server_warmup_request,
     parse_request,
@@ -752,6 +753,41 @@ def test_frontend_drops_a_cancelled_request_before_and_during_its_work(
         scheduler.run_single(IncomingMessage("live", "new_request", payload), loop)
 
 
+def test_one_failing_request_leaves_the_others_encoded_with_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
+    preprocessor = Mock(spec=GPTSoVITSPreprocessor, stream=object())
+    scheduler = PreprocessingScheduler(preprocessor)
+    scheduler.handoff_events = Mock(spec=HandoffEvents)
+    encoded = [Mock(spec=EncodedTexts), None, Mock(spec=EncodedTexts)]
+    preprocessor.encode_waiting.return_value = encoded
+    state = Mock(spec=GPTSoVITSState, stream=None)
+    preprocessor.prepare_batches.side_effect = [
+        iter([StagePayload(request_id="0", request=None, data=state)]),
+        ValueError("bad clip"),
+        iter([StagePayload(request_id="3", request=None, data=state)]),
+    ]
+    for index in range(4):
+        request = voice_request("你好", 0.5)
+        payload = StagePayload(request_id=str(index), request=request, data=None)
+        scheduler.enqueue(IncomingMessage(str(index), "new_request", payload))
+    scheduler.abort("2")
+    batch = scheduler.collect_batch(scheduler.next_message())
+    scheduler.run_batch(batch, Mock(spec=asyncio.AbstractEventLoop))
+    waiting = preprocessor.encode_waiting.call_args.args[0]
+    assert [payload.request_id for payload in waiting] == ["0", "1", "3"]
+    used = [call.kwargs["encoded"] for call in preprocessor.prepare_batches.mock_calls]
+    assert used == encoded
+    outputs = [scheduler.outbox.get_nowait() for _ in range(3)]
+    assert [(output.request_id, output.type) for output in outputs] == [
+        ("0", "result"),
+        ("1", "error"),
+        ("3", "result"),
+    ]
+    assert scheduler.outbox.empty() and not scheduler.encoded_texts
+
+
 def test_frontend_rejections_become_client_errors() -> None:
     preprocessor = GPTSoVITSPreprocessor(
         frontend=StubFrontend(),
@@ -884,6 +920,43 @@ def test_sentences_share_one_reference_and_get_independent_ar_inputs() -> None:
             == StubFrontend().process("参考" + text, "zh").phone_ids
         )
         assert torch.equal(row.bert_features[0], row.phone_ids.float())
+
+
+def test_waiting_requests_share_one_encoder_pass_and_keep_their_own_features() -> None:
+    bert = PhoneIdBertEncoder()
+    preprocessor = GPTSoVITSPreprocessor(
+        frontend=StubFrontend(),
+        bert_encoder=bert,
+        reference_encoder=RecordingReferenceEncoder(),
+        sovits_version="v2ProPlus",
+        device=torch.device("cpu"),
+        reference_cache=True,
+    )
+    payloads = [
+        StagePayload(request_id=text, request=voice_request(text, 0.0), data=None)
+        for text in (
+            "这是第一句话。第二句话要更长！",
+            "",
+            "流式的一句。",
+            "最后一句也要读完。",
+        )
+    ]
+    payloads[2].request.params["stream"] = True
+    alone = [preprocessor(payloads[index]).data for index in (0, 3)]
+    bert.batch_sizes.clear()
+    encoded = preprocessor.encode_waiting(payloads)
+    assert bert.batch_sizes == [3]
+    assert [texts is None for texts in encoded] == [False, True, True, False]
+    for index, expected in zip((0, 3), alone, strict=True):
+        work = preprocessor.prepare_batches(
+            payloads[index], stream_first=False, encoded=encoded[index]
+        )
+        for row, other in zip(
+            next(work).data.sentences, expected.sentences, strict=True
+        ):
+            assert torch.equal(row.phone_ids, other.phone_ids)
+            assert torch.equal(row.bert_features, other.bert_features)
+    assert bert.batch_sizes == [3]
 
 
 def test_streamed_first_sentence_keeps_its_seed_and_only_encodes_the_voice_once() -> (
