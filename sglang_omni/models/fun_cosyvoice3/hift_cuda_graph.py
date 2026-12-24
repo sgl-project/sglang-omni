@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""HiFT's decode replayed from CUDA graphs, one per row and frame tier."""
+"""HiFT's decode replayed from CUDA graphs, one per row and frame tier up to a total of
+frames."""
 
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ class HiftDecodeCudaGraphRunner:
         samples_per_frame: int,
         row_tiers: Sequence[int],
         frame_tiers: Sequence[int],
+        max_total_frames: int | None = None,
     ) -> None:
         self.hift = hift
         self.graphs = graphs
@@ -39,43 +41,53 @@ class HiftDecodeCudaGraphRunner:
         self.samples_per_frame = samples_per_frame
         self.row_tiers = sorted(row_tiers)
         self.frame_tiers = sorted(frame_tiers)
-        largest_rows, largest_frames = self.row_tiers[-1], self.frame_tiers[-1]
-        self.mel_storage = torch.zeros(
-            largest_rows * mel_channels * largest_frames, device=self.device
-        )
+        self.tiers = [
+            (rows, frames)
+            for frames in self.frame_tiers
+            for rows in self.row_tiers
+            if max_total_frames is None or rows * frames <= max_total_frames
+        ]
+        largest_total = max(rows * frames for rows, frames in self.tiers)
+        self.mel_storage = torch.zeros(largest_total * mel_channels, device=self.device)
         self.source_storage = torch.zeros(
-            largest_rows * largest_frames * samples_per_frame, device=self.device
+            largest_total * samples_per_frame, device=self.device
         )
         self.captured: dict[tuple[int, int], CapturedHiftDecode] = {}
 
-    def frame_tier(self, frames: int) -> int | None:
-        """The smallest frame tier holding frames, None above the largest."""
-        tier = bisect.bisect_left(self.frame_tiers, frames)
-        return None if tier == len(self.frame_tiers) else self.frame_tiers[tier]
+    def frame_tier(self, rows: int, frames: int) -> int | None:
+        """The smallest frame tier holding frames that is captured at the tier holding
+        rows, None without one."""
+        row_tier = bisect.bisect_left(self.row_tiers, rows)
+        frame_tier = bisect.bisect_left(self.frame_tiers, frames)
+        if row_tier == len(self.row_tiers) or frame_tier == len(self.frame_tiers):
+            return None
+        elif (self.row_tiers[row_tier], self.frame_tiers[frame_tier]) in self.captured:
+            return self.frame_tiers[frame_tier]
+        else:
+            return None
 
     @torch.inference_mode()
     def capture(self) -> None:
         """Largest tiers first, so the smaller ones reuse the pool's memory."""
         with self.graphs.capture_session("hift decode", self.frame_tiers):
-            for frames in reversed(self.frame_tiers):
-                for rows in reversed(self.row_tiers):
-                    samples = frames * self.samples_per_frame
-                    mel = self.mel_storage[: rows * self.mel_channels * frames].view(
-                        rows, self.mel_channels, frames
-                    )
-                    source = self.source_storage[: rows * samples].view(
-                        rows, 1, samples
-                    )
+            for rows, frames in sorted(
+                self.tiers, key=lambda tier: tier[0] * tier[1], reverse=True
+            ):
+                samples = frames * self.samples_per_frame
+                mel = self.mel_storage[: rows * self.mel_channels * frames].view(
+                    rows, self.mel_channels, frames
+                )
+                source = self.source_storage[: rows * samples].view(rows, 1, samples)
 
-                    def decode(
-                        mel: torch.Tensor = mel, source: torch.Tensor = source
-                    ) -> torch.Tensor:
-                        return self.hift.decode(x=mel, s=source, finalize=True)
+                def decode(
+                    mel: torch.Tensor = mel, source: torch.Tensor = source
+                ) -> torch.Tensor:
+                    return self.hift.decode(x=mel, s=source, finalize=True)
 
-                    graph, output = self.graphs.capture(decode, autocast=False)
-                    self.captured[(rows, frames)] = CapturedHiftDecode(
-                        graph=graph, mel=mel, source=source, output=output
-                    )
+                graph, output = self.graphs.capture(decode, autocast=False)
+                self.captured[(rows, frames)] = CapturedHiftDecode(
+                    graph=graph, mel=mel, source=source, output=output
+                )
 
     @torch.inference_mode()
     def run(self, mel: torch.Tensor, source: torch.Tensor) -> torch.Tensor:

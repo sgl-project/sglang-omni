@@ -66,6 +66,11 @@ from sglang_omni.models.fun_cosyvoice3.flow_estimator_trt import (
 )
 from sglang_omni.models.fun_cosyvoice3.hift_channels_last import ChannelsLastHiftDecode
 from sglang_omni.models.fun_cosyvoice3.hift_cuda_graph import HiftDecodeCudaGraphRunner
+from sglang_omni.models.fun_cosyvoice3.hift_packing import (
+    DecodeSpan,
+    minimum_row_count,
+    pack_decode_rows,
+)
 from sglang_omni.models.fun_cosyvoice3.packed_dit import (
     CONV_CONTEXT_FRAMES,
     DIT_INDUCTOR_OPTIONS,
@@ -150,6 +155,8 @@ FLOW_EULER_STEPS = 10
 # note(ratish): the HiFT decode's left receptive field in mel frames, its causal
 # paddings over each stage's samples per frame (28.5, 24 from the stage 0 resblocks).
 HIFT_DECODE_CONTEXT_FRAMES = 29
+# note (XXXXRT): windows share a decode row up to this many frames. cuDNN decodes a few long rows several times faster than many short ones.
+HIFT_ROW_FRAMES = 768
 
 
 class HiFTDecode(Protocol):
@@ -2218,7 +2225,7 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
             )
         # Note (Jiaxin Deng): a final row padded to a wider row would end at
         # the padding, not at its own ISTFT edge, and the whole tail is emitted.
-        # note(ratish): hift_group aligns finals right for that. A final whose
+        # note(ratish): hift_group ends a row with a final for that. A final whose
         # window starts at the history's start needs its left edge as well.
         groups: dict[int | None, list[int]] = {}
         for index, window in enumerate(windows):
@@ -2260,18 +2267,35 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
             )
         ]
         max_history_frames = max(history_frame_counts)
-        max_window_frames = max(window_frame_counts)
+        spans = [
+            DecodeSpan(
+                frames=frames,
+                is_first=window.start_frame == 0,
+                is_last=window.row.is_final,
+            )
+            for window, frames in zip(windows, window_frame_counts, strict=True)
+        ]
         runner = self.hift_decode_cuda_graph_runner
         # note (ratish): a final from frame 0 needs both its own edges, so it keeps its
         # width and the eager decode.
-        if runner is None or any(
-            window.row.is_final and window.start_frame == 0 for window in windows
-        ):
-            frame_tier = None
+        if any(span.is_first and span.is_last for span in spans):
+            runner = None
         else:
-            frame_tier = runner.frame_tier(max_window_frames)
+            pass
+        frame_tier: int | None = None
+        for row_count in range(minimum_row_count(spans), len(windows) + 1):
+            packed_rows, row_frames = pack_decode_rows(spans, row_count)
+            if runner is None:
+                is_admitted = row_frames <= HIFT_ROW_FRAMES
+            else:
+                frame_tier = runner.frame_tier(row_count, row_frames)
+                is_admitted = frame_tier is not None
+            if is_admitted:
+                break
+            else:
+                pass
         if frame_tier is not None:
-            max_window_frames = frame_tier
+            row_frames = frame_tier
         else:
             pass
         mel_history = windows[0].row.history.new_zeros(
@@ -2282,21 +2306,30 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
         ):
             mel_history[index, :, :history_frames] = window.row.history[0]
         # note(ratish): a final right aligned ends at the decode's edge as in its own
-        # call, and the padding before its context is past the decode's receptive field.
-        origin_frames = [
-            window.start_frame
-            - (max_window_frames - window_frames if window.row.is_final else 0)
-            for window, window_frames in zip(windows, window_frame_counts, strict=True)
-        ]
-        window_mel = mel_history.new_zeros(len(windows), channels, max_window_frames)
+        # call, and what precedes its context is past the decode's receptive field.
+        window_rows = [0] * len(windows)
+        origin_frames = [0] * len(windows)
+        for row, members in enumerate(packed_rows):
+            position = 0
+            for index in members:
+                if spans[index].is_last:
+                    position = row_frames - window_frame_counts[index]
+                else:
+                    pass
+                window_rows[index] = row
+                origin_frames[index] = windows[index].start_frame - position
+                position += window_frame_counts[index]
+        window_mel = mel_history.new_zeros(row_count, channels, row_frames)
         window_source = mel_history.new_zeros(
-            len(windows), 1, max_window_frames * samples_per_frame
+            row_count, 1, row_frames * samples_per_frame
         )
         for index, (window, history_frames, origin) in enumerate(
             zip(windows, history_frame_counts, origin_frames, strict=True)
         ):
             window_mel[
-                index, :, window.start_frame - origin : history_frames - origin
+                window_rows[index],
+                :,
+                window.start_frame - origin : history_frames - origin,
             ] = mel_history[index, :, window.start_frame : history_frames]
         # Note (Jiaxin Deng): F0 and the sine source keep the whole history: the
         # source phase is a cumulative sum and its noise is position-indexed.
@@ -2308,7 +2341,7 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
         ).to(mel_history)
         # note(ratish): source chunks aim at this group's decode frames, at least one
         # whole history; the source needs less memory per frame than the decode.
-        source_rows = max(1, len(windows) * max_window_frames // max_history_frames)
+        source_rows = max(1, row_count * row_frames // max_history_frames)
         for first in range(0, len(windows), source_rows):
             excitation = hift.f0_upsamp(f0[first : first + source_rows, None])
             excitation, _, _ = hift.m_source(excitation.transpose(1, 2))
@@ -2318,7 +2351,7 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
                 origin = origin_frames[index]
                 history_frames = history_frame_counts[index]
                 window_source[
-                    index,
+                    window_rows[index],
                     :,
                     (window.start_frame - origin)
                     * samples_per_frame : (history_frames - origin)
@@ -2343,15 +2376,15 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
         return [
             (
                 speech[
-                    index : index + 1,
+                    row : row + 1,
                     (window.emitted_frame - origin)
                     * samples_per_frame : (window.end_frame - origin)
                     * samples_per_frame,
                 ],
                 window.end_frame * samples_per_frame,
             )
-            for index, (window, origin) in enumerate(
-                zip(windows, origin_frames, strict=True)
+            for row, window, origin in zip(
+                window_rows, windows, origin_frames, strict=True
             )
         ]
 
@@ -2724,8 +2757,12 @@ def create_vocoder_executor(
         + HIFT_DECODE_CONTEXT_FRAMES
     )
     first_tier = bisect.bisect_left(whole_history_tier_frames, shortest_window_frames)
-    last_tier = bisect.bisect_left(whole_history_tier_frames, longest_window_frames)
-    hift_tier_frames = whole_history_tier_frames[first_tier : last_tier + 1]
+    window_tier = bisect.bisect_left(whole_history_tier_frames, longest_window_frames)
+    last_tier = max(
+        window_tier, bisect.bisect_left(whole_history_tier_frames, HIFT_ROW_FRAMES)
+    )
+    # note (XXXXRT): every second size, since a packed row pads once and not once per window.
+    hift_tier_frames = whole_history_tier_frames[first_tier : last_tier + 1 : 2]
     # note (ratish): torch.istft reads its window envelope on the host, so HiFT's decode
     # captures only with the vocoder's kernels.
     has_hift_graphs = (
@@ -2767,6 +2804,12 @@ def create_vocoder_executor(
             samples_per_frame=vocoder.hift_samples_per_mel_frame,
             row_tiers=row_tiers(max_batch_size),
             frame_tiers=hift_tier_frames,
+            # note (XXXXRT): what a step holds with every window in a row of its own.
+            max_total_frames=max_batch_size
+            * next(
+                (tier for tier in hift_tier_frames if tier >= longest_window_frames),
+                hift_tier_frames[-1],
+            ),
         )
         hift_decode_cuda_graph_runner.capture()
         vocoder.hift_decode_cuda_graph_runner = hift_decode_cuda_graph_runner

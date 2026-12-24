@@ -25,6 +25,11 @@ from sglang_omni.models.fun_cosyvoice3.hift_kernels import (
     add_bias_and_residual,
     leaky_relu_padded,
 )
+from sglang_omni.models.fun_cosyvoice3.hift_packing import (
+    DecodeSpan,
+    minimum_row_count,
+    pack_decode_rows,
+)
 from sglang_omni.models.fun_cosyvoice3.packed_dit import PackedDiT
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State
 from sglang_omni.models.fun_cosyvoice3.solve_graph_capture import SolveGraphCapture
@@ -2102,6 +2107,83 @@ def test_hift_step_final_equals_its_own_call_beside_finals_of_other_widths(
         torch.testing.assert_close(
             delta, single.wait()[0], atol=HIFT_ROUNDING_ATOL, rtol=0
         )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_hift_step_windows_sharing_a_row_equal_their_own_calls(
+    monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
+) -> None:
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    cublas_flags("allow_tf32", False)
+    vocoder = stages.CosyVoice3Vocoder(HiftFlowStub(), make_causal_hift(10.0))
+    decode = vocoder.hift.decode
+    decoded_shapes: list[tuple[int, ...]] = []
+
+    def recording_decode(
+        x: torch.Tensor, s: torch.Tensor, finalize: bool = True
+    ) -> torch.Tensor:
+        decoded_shapes.append(tuple(x.shape))
+        return decode(x=x, s=s, finalize=finalize)
+
+    monkeypatch.setattr(vocoder.hift, "decode", recording_decode)
+    samples_per_frame = vocoder.hift_samples_per_mel_frame
+    torch.manual_seed(7)
+    rows = [
+        stages.HiftStepRow(
+            history=torch.randn(1, 80, total_frames, device="cuda") * 3,
+            emitted_samples=emitted_frames * samples_per_frame,
+            is_final=is_final,
+        )
+        for total_frames, emitted_frames, is_final in (
+            (150, 42, False),
+            (50, 0, False),
+            (212, 142, True),
+            (350, 142, False),
+        )
+    ]
+    with torch.inference_mode():
+        together = vocoder.hift_step(rows)
+        assert decoded_shapes == [(1, 80, 137 + 50 + 99 + 237)]
+        alone = [vocoder.hift_step([row]) for row in rows]
+    for delta, emitted_after, single in zip(
+        together.wait(), together.emitted_samples, alone, strict=True
+    ):
+        assert single.emitted_samples == [emitted_after]
+        torch.testing.assert_close(
+            delta, single.wait()[0], atol=HIFT_ROUNDING_ATOL, rtol=0
+        )
+
+
+@pytest.mark.parametrize(
+    ("edges", "row_count", "expected"),
+    [
+        ([(50, True, False), (137, False, False), (99, False, True)], 1, [[0, 1, 2]]),
+        ([(50, True, False), (137, False, False), (99, False, True)], 2, [[0, 2], [1]]),
+        (
+            [
+                (50, True, False),
+                (50, True, False),
+                (99, False, True),
+                (70, False, True),
+            ],
+            2,
+            [[0, 2], [1, 3]],
+        ),
+        ([(40, True, True), (30, False, False), (20, False, True)], 2, [[0], [1, 2]]),
+    ],
+)
+def test_decode_rows_keep_first_windows_left_and_last_windows_right(
+    edges: list[tuple[int, bool, bool]], row_count: int, expected: list[list[int]]
+) -> None:
+    spans = [
+        DecodeSpan(frames=frames, is_first=is_first, is_last=is_last)
+        for frames, is_first, is_last in edges
+    ]
+    rows, longest = pack_decode_rows(spans, row_count)
+    assert rows == expected
+    assert longest == max(sum(edges[index][0] for index in row) for row in expected)
+    assert minimum_row_count(spans) <= row_count
 
 
 @pytest.mark.accelerator
