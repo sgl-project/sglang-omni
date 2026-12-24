@@ -156,9 +156,7 @@ class BarControl:
             had_speech = bool(self.speech)
             if self.dictating:
                 self.mark_speech_consumed(
-                    "Dictation ended when the microphone was muted.",
-                    "",
-                    kind="dictation",
+                    "Dictation ended when the microphone was muted."
                 )
             self.drop_speech()
             self.preroll.clear()

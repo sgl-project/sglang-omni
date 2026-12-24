@@ -100,55 +100,10 @@ class Routing:
             )
 
     def clear_consumed_speech(self) -> None:
-        self.consumed_speech_generation = None
-        self.consumed_utterance_generation = None
-        self.consumed_speech_text = ""
-        self.consumed_speech_kind = ""
-        self.consumed_speech_reason = ""
+        self.consumed_speech_reason = None
 
-    def mark_speech_consumed(
-        self, reason: str, text: str = "", *, kind: str = ""
-    ) -> None:
-        self.consumed_speech_generation = self.speech_generation
-        self.consumed_utterance_generation = self.utterance_generation
-        self.consumed_speech_text = text.strip()
-        self.consumed_speech_kind = kind
+    def mark_speech_consumed(self, reason: str) -> None:
         self.consumed_speech_reason = reason
-
-    def matches_consumed_delegate(self, task_text: str) -> bool:
-        if self.consumed_speech_generation is None:
-            return False
-        # No new speech chunk arrived since the local handler consumed this utterance.
-        if self.consumed_speech_generation == self.speech_generation:
-            return True
-        # Sustained new speech (2+ loud chunks) clearly belongs to a new utterance.
-        if self.consumed_utterance_generation != self.utterance_generation:
-            return False
-        # One loud chunk arrived since: could be a cough before the old delegate or a short 1-chunk command
-        # such as "返回". Refuse only when the delegate matches the consumed transcript or command kind.
-        candidate = task_text.strip()
-        if not candidate:
-            return False
-        if self.consumed_speech_kind == "stop" and is_stop(candidate):
-            return True
-        if self.consumed_speech_kind == "confirm" and bool(
-            YES_WORDS.fullmatch(candidate)
-        ):
-            return True
-        consumed = self.consumed_speech_text
-        if not consumed:
-            return False
-        norm_cand = candidate.strip("。.!！?？,， ").lower()
-        norm_cons = consumed.strip("。.!！?？,， ").lower()
-        return bool(
-            norm_cand
-            and norm_cons
-            and (
-                norm_cand == norm_cons
-                or norm_cand in norm_cons
-                or norm_cons in norm_cand
-            )
-        )
 
     def start_delegated_task(
         self, call_id: str, task_text: str, received: float
@@ -160,19 +115,14 @@ class Routing:
                 )
             )
             return
-        if self.matches_consumed_delegate(task_text):
-            asyncio.create_task(
-                self.send_delegate_output(call_id, self.consumed_speech_reason)
-            )
-            return
-        self.clear_consumed_speech()
         if self.speech and self.silence_s > 0.0:
             speech_end: float | None = received - self.silence_s
         else:
             speech_end = self.last_speech_end
         self.last_speech_end = None
         # Let an in-flight local speech transcription (or buffered speech before ASR starts)
-        # finish checking for a spoken stop or confirmation answer before starting a delegated task.
+        # finish checking for a spoken stop, confirmation answer, or whether new audio has words
+        # (vs. a cough/noise after a consumed utterance) before starting a delegated task.
         pending_stop_check = (
             self.pending
             if (
@@ -187,6 +137,7 @@ class Routing:
             bool(self.task and not self.task.done())
             or bool(self.pending_confirm and not self.pending_confirm.done())
             or self.pending_question is not None
+            or self.consumed_speech_reason is not None
         )
         wait_for_speech = pending_stop_check is not None or (
             bool(self.speech) and has_active_local_target
@@ -207,6 +158,11 @@ class Routing:
                 )
             )
             return
+        if self.consumed_speech_reason is not None:
+            asyncio.create_task(
+                self.send_delegate_output(call_id, self.consumed_speech_reason)
+            )
+            return
         self.cancel_pending = False
         self.hold()
         self.carried = self.pending_audio = b""
@@ -225,18 +181,13 @@ class Routing:
         pending_stop_check: asyncio.Task | None,
         stop_gen: int,
         received: float,
-        task_text: str,
     ) -> bool:
-        """Preserve buffered speech and finish checking it for a spoken stop or confirmation answer.
+        """Preserve buffered speech and finish checking it locally before starting a delegate.
 
-        Returns True when a stop, dictation transition, or consumed local answer aborted the delegate.
+        Returns True when a stop, dictation transition, or consumed local utterance aborted the delegate.
         """
         while True:
-            if (
-                self.stop_generation != stop_gen
-                or self.dictating
-                or self.matches_consumed_delegate(task_text)
-            ):
+            if self.stop_generation != stop_gen or self.dictating:
                 return True
             task = pending_stop_check
             pending_stop_check = None
@@ -251,32 +202,24 @@ class Routing:
             if task is not None:
                 audio_gen = self.speech_generation
                 await asyncio.gather(asyncio.shield(task), return_exceptions=True)
-                if (
-                    self.stop_generation != stop_gen
-                    or self.dictating
-                    or self.matches_consumed_delegate(task_text)
-                ):
+                if self.stop_generation != stop_gen or self.dictating:
                     return True
                 if not task.cancelled() and self.speech_generation == audio_gen:
-                    return False
+                    return self.consumed_speech_reason is not None
                 continue
             if not self.speech:
-                return False
+                return self.consumed_speech_reason is not None
             event = self.speech_event
             try:
                 await asyncio.wait_for(event.wait(), timeout=VAD_EARLY_S)
             except asyncio.TimeoutError:
-                if (
-                    self.stop_generation != stop_gen
-                    or self.dictating
-                    or self.matches_consumed_delegate(task_text)
-                ):
+                if self.stop_generation != stop_gen or self.dictating:
                     return True
                 if self.pending is not None and not self.pending.done():
                     continue
                 if not self.speech:
-                    return False
-                # No more mic frames arrived within VAD_EARLY_S; run the stop check on buffered speech now.
+                    return self.consumed_speech_reason is not None
+                # No more mic frames arrived within VAD_EARLY_S; run the local ASR check on buffered speech now.
                 self.utterance_final = asyncio.Event()
                 self.utterance_final.set()
                 self.pending_audio = b"".join(self.speech)
@@ -306,12 +249,12 @@ class Routing:
             if wait_for_speech or pending_stop_check is not None:
                 check_stop_gen = self.stop_generation if stop_gen is None else stop_gen
                 aborted = await self.wait_for_speech_stop_check(
-                    pending_stop_check, check_stop_gen, received, task_text
+                    pending_stop_check, check_stop_gen, received
                 )
                 if aborted:
                     if self.dictating:
                         outcome = "Dictation mode is active; ignored delegated task."
-                    elif self.matches_consumed_delegate(task_text):
+                    elif self.consumed_speech_reason is not None:
                         outcome = self.consumed_speech_reason
                     else:
                         outcome = "Task stopped (voice)."
@@ -337,7 +280,9 @@ class Routing:
             session = "\n".join(self.memory.lines())
             self.record("context_characters", len(session))
             session = session or "(nothing yet)"
+            previous_memory = deepcopy(self.memory)
             self.memory.record(EventKind.INSTRUCTION, task_text)
+            request_number = self.memory.request_number
             await self.broadcast(
                 {
                     "type": "task",
@@ -353,7 +298,14 @@ class Routing:
                 "If the new words revise or continue an earlier request, carry on from the current state of the screen.)"
             )
             result = await self.executor.run(prompt)
-            if result == IGNORED:
+            if result is IGNORED:
+                if (
+                    self.task is asyncio.current_task()
+                    and self.memory.request_number == request_number
+                ):
+                    self.memory = previous_memory
+                else:
+                    pass
                 await self.broadcast(
                     {"type": "ignored", "text": task_text, "terminal": True}
                 )
@@ -583,7 +535,7 @@ class Routing:
         await self.broadcast({"type": "user_text", "text": text, "partial": partial})
         if stopping:
             if not from_text:
-                self.mark_speech_consumed("Task stopped (voice).", text, kind="stop")
+                self.mark_speech_consumed("Task stopped (voice).")
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
             await self.stop("voice", since)
             return
@@ -602,9 +554,7 @@ class Routing:
                 # anything but a plain yes only declines.
                 if not from_text:
                     self.mark_speech_consumed(
-                        "Confirmation was already handled by voice.",
-                        text,
-                        kind="confirm",
+                        "Confirmation was already handled by voice."
                     )
                 pending.set_result(bool(YES_WORDS.fullmatch(text)))
                 return
@@ -630,9 +580,7 @@ class Routing:
             if replacement is None:
                 if not from_text:
                     self.mark_speech_consumed(
-                        "Clarification reply was already handled by voice.",
-                        text,
-                        kind="question",
+                        "Clarification reply was already handled by voice."
                     )
                 await self.answer_question(question_id, text, publish_text=False)
                 return
@@ -643,7 +591,7 @@ class Routing:
             owner = self.executor
             # Note (Jinyan): only an explicit replacement leaves the suspended task; ordinary answers need no router.
             if not text and not from_text:
-                self.mark_speech_consumed("Task stopped (voice).", "", kind="stop")
+                self.mark_speech_consumed("Task stopped (voice).")
             await self.stop("superseded" if text else "voice", since)
             if (
                 not text
@@ -661,6 +609,8 @@ class Routing:
             text, since, final, partial=partial, from_text=from_text
         ):
             if not from_text and self.front_delegate_ready and self.front is not None:
+                self.clear_consumed_speech()
+                await self.broadcast({"type": "ignored", "text": text})
                 return
             await self.broadcast({"type": "phase", "phase": "routing"})
             started = time.perf_counter()
@@ -859,9 +809,7 @@ class Routing:
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
         if not from_text:
-            self.mark_speech_consumed(
-                "Dictation was already handled by voice.", text, kind="dictation"
-            )
+            self.mark_speech_consumed("Dictation was already handled by voice.")
         if entering:
             await self.begin_task(text, since, vision=False)
             self.dictating = True

@@ -765,25 +765,30 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(Executor, "run", confirm_then_submit),
-            patch.object(self.gateway, "transcribe", AsyncMock(return_value="确认")),
+            patch.object(
+                self.gateway,
+                "transcribe",
+                AsyncMock(side_effect=["确认", "", "Open next page"]),
+            ),
         ):
             self.gateway.start_delegated_task("call-submit", "Submit form", 0.0)
             await asyncio.wait_for(confirm_waiting.wait(), timeout=5)
 
-            # User says "确认" (2 loud chunks); local ASR approves the confirmation.
+            # User says "确认"; local ASR approves the confirmation.
             await self.gateway.on_mic(loud_pcm)
             await self.gateway.on_mic(loud_pcm)
             for _ in range(6):
                 await self.gateway.on_mic(silent_pcm)
             await asyncio.wait_for(confirm_approved.wait(), timeout=5)
 
-            # A single loud chunk (cough) between "确认" and its delegate must not defeat the guard.
+            # A cough (transcribes to empty "") between "确认" and a paraphrased delegate must not defeat the guard.
             await self.gateway.on_mic(loud_pcm)
             for _ in range(6):
                 await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.02)
 
-            # Front emits a delegate for that same "确认" utterance; it must not cancel the submit.
-            self.gateway.start_delegated_task("call-dup-confirm", "确认", 0.0)
+            # Front emits a paraphrased delegate ("提交表单") for that confirmed action; it must not cancel the submit.
+            self.gateway.start_delegated_task("call-dup-confirm", "提交表单", 0.0)
             await asyncio.sleep(0.02)
             self.assertIsNotNone(self.gateway.task)
             self.assertFalse(self.gateway.task.cancelled())
@@ -794,9 +799,11 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(submitted)
             self.assertEqual(len(started_tasks), 1)
 
-            # Sustained new speech (2+ loud chunks) re-enables delegates normally.
+            # New speech with real words clears the consumed mark and re-enables delegates normally.
             await self.gateway.on_mic(loud_pcm)
-            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.02)
             self.gateway.start_delegated_task("call-next", "Open next page", 0.0)
             await asyncio.sleep(0.05)
 
@@ -964,7 +971,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 self.gateway,
                 "transcribe",
-                AsyncMock(return_value="你好世界，结束听写"),
+                AsyncMock(side_effect=["你好世界，结束听写", ""]),
             ),
         ):
             await self.gateway.on_mic(loud_pcm)
@@ -976,10 +983,14 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.gateway.dictating)
             self.assertEqual(typed_texts, ["你好世界，"])
 
-            # Front emits a delegate for that same speech after dictation ended; it must not run or retype.
-            self.gateway.start_delegated_task(
-                "call-dict-dup", "你好世界，结束听写", 0.0
-            )
+            # A cough (empty transcript) before the paraphrased delegate must not re-enable it.
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.02)
+
+            # Front emits a paraphrased delegate for that same speech after dictation ended; it must not run or retype.
+            self.gateway.start_delegated_task("call-dict-dup", "输入你好世界", 0.0)
             await asyncio.sleep(0.02)
 
         self.assertEqual(started_tasks, [])
@@ -1041,7 +1052,9 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(Executor, "run", fake_run),
-            patch.object(self.gateway, "transcribe", AsyncMock(return_value="停")),
+            patch.object(
+                self.gateway, "transcribe", AsyncMock(side_effect=["停", "返回"])
+            ),
         ):
             self.gateway.start_delegated_task("call-a", "Task A", 0.0)
             await asyncio.wait_for(started_a.wait(), timeout=5)
@@ -1053,10 +1066,11 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.05)
             self.assertIsNone(self.gateway.task)
 
-            # Next, user says a short 1-chunk command "返回"; it must run instead of being refused.
+            # Next, user says a short 1-chunk command "返回"; local ASR hears words and allows the delegate to run.
             await self.gateway.on_mic(loud_pcm)
             for _ in range(6):
                 await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.02)
             self.gateway.start_delegated_task("call-back", "返回", 0.0)
             await asyncio.sleep(0.05)
 
@@ -1093,3 +1107,60 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         by_id = {item["call_id"]: item["output"] for item in outputs}
         self.assertIn("call-muted-dict", by_id)
         self.assertIn("dictation", by_id["call-muted-dict"].lower())
+
+    async def test_ignored_delegate_restores_session_memory(self) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        self.gateway.memory.record(routing.EventKind.INSTRUCTION, "Earlier task")
+        before_lines = list(self.gateway.memory.lines())
+
+        async def ignored_run(executor_self: object, prompt: str) -> object:
+            return routing.IGNORED
+
+        with patch.object(Executor, "run", ignored_run):
+            self.gateway.start_delegated_task("call-ign-mem", "Spurious request", 0.0)
+            await self.gateway.pending
+
+        self.assertEqual(self.gateway.memory.lines(), before_lines)
+
+    async def test_non_stop_chatter_during_task_broadcasts_non_terminal_ignored(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        started_a = asyncio.Event()
+        gate_a = asyncio.Event()
+
+        async def blocked_run(executor_self: object, prompt: str) -> None:
+            started_a.set()
+            await gate_a.wait()
+            return None
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(Executor, "run", blocked_run),
+            patch.object(
+                self.gateway, "transcribe", AsyncMock(return_value="今天天气不错")
+            ),
+        ):
+            self.gateway.start_delegated_task("call-a", "Task A", 0.0)
+            await asyncio.wait_for(started_a.wait(), timeout=5)
+
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.05)
+
+            # Task A keeps running while the chatter emits a non-terminal ignored event to clear recognizing UI.
+            self.assertIsNotNone(self.gateway.task)
+            self.assertFalse(self.gateway.task.done())
+            gate_a.set()
+            await asyncio.sleep(0.02)
+
+        broadcasted = [call.args[0] for call in self.gateway.broadcast.call_args_list]
+        ignored = [e for e in broadcasted if e.get("type") == "ignored"]
+        self.assertTrue(ignored)
+        self.assertEqual(ignored[-1]["text"], "今天天气不错")
+        self.assertNotIn("terminal", ignored[-1])

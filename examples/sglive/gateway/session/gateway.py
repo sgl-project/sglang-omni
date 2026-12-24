@@ -122,13 +122,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.confirm_declined = False
         self.stop_generation = 0
         self.speech_generation = 0
-        self.utterance_generation = 0
-        self.utterance_loud_chunks = 0
-        self.consumed_speech_generation: int | None = None
-        self.consumed_utterance_generation: int | None = None
-        self.consumed_speech_text = ""
-        self.consumed_speech_kind = ""
-        self.consumed_speech_reason = ""
+        self.consumed_speech_reason: str | None = None
         self.speech_event = asyncio.Event()
         self.mic_ms = 0.0
         self.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
