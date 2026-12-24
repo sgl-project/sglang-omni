@@ -85,7 +85,12 @@ HELD_CLICK_RULE = """
 To select several items of a list together, hold a key during the click: click {key} X Y NAME adds one item to the selection, click Shift X Y NAME selects everything from the last clicked item to this one."""
 # After every other line too, for the same reason.
 ASK_RULE = """
-Put ask in front of an action that itself spends money, sends or publishes something, or cannot be undone: ask click X Y Subscribe, or ask enter in a chat. The user is then asked before it runs. Do not put it in front of steps that only lead there, such as opening, typing, choosing, searching or adding to a cart."""
+Put ask in front of an action that pays, places an order or a booking, sends or publishes something, contacts someone, or deletes for good. The user is then asked before it runs. For example:
+ask click X Y Subscribe
+type TEXT, then ask enter, where enter sends a message
+Never put ask in front of anything else. Saving, moving, replacing and filling a cart are ordinary actions:
+click X Y Save
+click X Y Add to cart $20"""
 NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
 NOTE_PLACE, NOTE_LEAVING = (
     ("window", "an open, or a click or key")
