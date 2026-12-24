@@ -226,7 +226,9 @@ class SessionPorts:
     # Note (Junnan Li): Ports of the formats a model package defines and publishes, which the realtime protocol forwards as they are beside its audio.
     plugin_output: tuple[PluginPort, ...] = ()
     # note (BKtensor): Raises ValueError for the settings of a CONFIGURE control the Session's nodes would refuse, so the realtime endpoint can answer the client instead of sending them on.
-    settings_check: Callable[[Mapping[str, object]], None] | None = None
+    settings_check: Callable[[Mapping[str, object]], None] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         audio_ports = [port for port in self.input if isinstance(port, AudioPort)]
