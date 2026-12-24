@@ -2307,7 +2307,8 @@ def test_paste_restores_only_its_own_contents(
     board = Mock()
     board.pasteboardItems.return_value = []
     board.types.return_value = []
-    board.changeCount.side_effect = [5, 5, 6, 7 if changed else 6]
+    board.clearContents.return_value = 6
+    board.changeCount.side_effect = [5, 5, 7 if changed else 6]
     monkeypatch.setattr(
         ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
     )
@@ -2315,6 +2316,45 @@ def test_paste_restores_only_its_own_contents(
         with ax.Paste("text"):
             raise asyncio.CancelledError
     assert board.clearContents.call_count == (1 if changed else 2)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+@pytest.mark.parametrize("new_copy", [True, False])
+def test_paste_keeps_the_clipboard_contents_checked_before_dispatch(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    new_copy: bool,
+) -> None:
+    """A copy during the final focus check sent the new clipboard contents to the field."""
+    page, target, events = quartz_page
+    board = AppKit.NSPasteboard.pasteboardWithUniqueName()
+    text_type = AppKit.NSPasteboardTypeString
+
+    def focus(pid: int) -> int:
+        if new_copy and board.stringForType_(text_type) == "dictated":
+            board.clearContents()
+            assert board.setString_forType_("new copy", text_type)
+        else:
+            pass
+        return 1
+
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", focus)
+    try:
+        assert board.setString_forType_("original", text_type)
+        typing = page.act(target, {"action": "type_text", "text": "dictated"})
+        if new_copy:
+            with pytest.raises(PlaywrightError, match="Clipboard changed"):
+                asyncio.run(typing)
+            assert "key" not in events
+            assert board.stringForType_(text_type) == "new copy"
+        else:
+            asyncio.run(typing)
+            assert events.count("key") == 1
+            assert board.stringForType_(text_type) == "original"
+    finally:
+        board.releaseGlobally()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
@@ -3719,6 +3759,76 @@ def test_text_that_does_not_appear_may_still_be_typed(
             asyncio.run(typing)
     else:
         asyncio.run(typing)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "action_kind,role,initial_focus",
+    [
+        ("type", "AXTextField", "first"),
+        ("type_text", "AXCell", "first"),
+        ("type_text", "AXTextField", None),
+        ("type_text", "AXCell", "second"),
+    ],
+)
+def test_typing_keeps_the_field_checked_before_dispatch(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    action_kind: str,
+    role: str,
+    initial_focus: str | None,
+) -> None:
+    """A focus shift in the same window during the stop check redirected text to another field."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, events = quartz_page
+    focus = Mock(return_value=initial_focus)
+    paste = MagicMock()
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "Paste", paste)
+    monkeypatch.setattr(ax, "focus", focus)
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, name, out: (0, role if name == "AXRole" else None),
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementIsAttributeSettable",
+        lambda element, name, out: (0, role == "AXTextField"),
+    )
+
+    async def pause(seconds: float) -> None:
+        if seconds == macos.READ_STOP_S:
+            focus.return_value = "second"
+        else:
+            pass
+
+    monkeypatch.setattr(asyncio, "sleep", pause)
+    runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    action = {"action": action_kind, "text": "hello"}
+
+    async def type_text() -> None:
+        assert await runner.allowed(action, target, page.focus(target))
+        await page.act(
+            target,
+            action,
+            expected_hits=runner.approved_desktop_hits,
+            expected_text_focus=runner.approved_desktop_text_focus,
+        )
+
+    if initial_focus != "second":
+        error = "No focused text target" if initial_focus is None else "focus changed"
+        with pytest.raises(PlaywrightError, match=error):
+            asyncio.run(type_text())
+        paste.assert_not_called()
+        assert "key" not in events
+    else:
+        asyncio.run(type_text())
+        paste.assert_called_once_with("hello")
+        assert events.count("key") == 1
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
