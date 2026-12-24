@@ -24,7 +24,15 @@ const (
 	toneFail = "fail"
 )
 
+func (task *taskViewState) displayTitle() string {
+	if task.Name != "" {
+		return task.Name
+	}
+	return task.Title
+}
+
 type taskViewState struct {
+	Name     string `json:"name,omitempty"`
 	HasDraft bool   `json:"has_draft,omitempty"`
 	ID       string `json:"id"`
 	// Title is what the user asked first; Turns are the earlier turns,
@@ -35,6 +43,7 @@ type taskViewState struct {
 	// Status ("Working", "Result ready") is in Tone; Time is how long
 	// the turn took, or takes.
 	Status  string `json:"status"`
+	Hint    string `json:"hint,omitempty"` // when a paused task goes on
 	Tone    string `json:"tone"`
 	Time    string `json:"time"`
 	Running bool   `json:"running"`
@@ -88,7 +97,6 @@ type taskServiceViewState struct {
 // taskTurnViewState is an earlier turn: what the user said and the answer.
 type taskTurnViewState struct {
 	Words []string `json:"words"`
-	Note  string   `json:"note,omitempty"`
 	taskAnswerViewState
 }
 
@@ -96,11 +104,13 @@ type taskStateInput struct {
 	CustomModel          bool
 	HasDraft             bool
 	ID, Title, Dir, Home string
+	Name                 string
 	Turns                []taskTurn
 	Snapshot             harness.Snapshot
 	FollowedSteps        int
 	NoDiff               bool
 	CanInsert            bool // there is an app to put the answer in
+	Paused               bool // it waits while the user speaks or writes (tasks_sglive.go)
 	Reports              bool // the answer only says what it did to files
 	Files                []foldersnap.Change
 	Undo                 taskUndo
@@ -116,7 +126,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	if s.State.Busy() {
 		end = in.Now
 	}
-	task := taskViewState{ID: in.ID, HasDraft: in.HasDraft, Title: in.Title, Words: s.Words, Running: s.State.Busy(), Time: clock(max(end.Sub(s.Started), 0)),
+	task := taskViewState{ID: in.ID, HasDraft: in.HasDraft, Title: in.Title, Name: in.Name, Words: s.Words, Running: s.State.Busy(), Time: clock(max(end.Sub(s.Started), 0)),
 		CanInsert: in.CanInsert && taskGives(s), Reports: in.Reports}
 	task.Status, task.Tone = taskStatus(translator, s)
 	for i, turn := range in.Turns {
@@ -124,10 +134,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 			turn.Words = turn.Words[1:] // the title says them
 		}
 		view := taskTurnViewState{Words: turn.Words, taskAnswerViewState: taskAnswer(turn.Result)}
-		if turn.NoDiff {
-			view.Note = translator.T("No changes detected in the task folder")
-		}
-		if len(view.Words) > 0 || view.Note != "" || view.taskAnswerViewState != (taskAnswerViewState{}) {
+		if len(view.Words) > 0 || view.taskAnswerViewState != (taskAnswerViewState{}) {
 			task.Turns = append(task.Turns, view)
 		}
 	}
@@ -139,7 +146,6 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		task.taskAnswerViewState = taskAnswer(s.Result)
 		if in.NoDiff && len(in.Files) == 0 {
 			task.Status = translator.T("Model reply")
-			task.Note = translator.T("No changes detected in the task folder")
 		}
 	case s.State == harness.Stopped || s.State == taskInterrupted:
 		task.Lead = taskText(s.Result) // where it got to
@@ -162,6 +168,9 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		task.Asks = append(task.Asks, buildTaskAsk(translator, ask, in))
 	}
 	addTaskProgress(translator, &task, in)
+	if in.Paused {
+		task.Status, task.Hint = translator.T("Paused"), translator.T("It goes on after you send your words, or stop editing them.")
+	}
 	if !task.Running {
 		task.Files = in.Files
 		task.Undo, task.UndoMessage, task.SavedFile = in.Undo.files, in.Undo.message, in.Undo.saved
@@ -349,11 +358,8 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 		}
 	}
 	switch s.Reason {
-	case reasonSGLiveAway, reasonSGLiveError:
-		problem := again(translator.T("Could not reach SGLive. Check that its gateway is running."))
-		if s.Reason == reasonSGLiveError {
-			problem.Text = translator.T("SGLive could not do this request.")
-		}
+	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveError:
+		problem := again(sgliveProblem(translator, s.Reason))
 		if s.Err != nil {
 			problem.Detail = s.Err.Error()
 		}
@@ -407,8 +413,6 @@ func taskRowLine(task taskViewState) string {
 	switch line = strings.TrimLeft(line, "#*>`- "); {
 	case line == "":
 		return task.Status
-	case task.Tone == toneWait && task.Note != "":
-		return task.Note + " · " + line
 	case task.Tone == toneStop:
 		return task.Status + " · " + line
 	}

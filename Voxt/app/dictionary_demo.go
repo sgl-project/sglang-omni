@@ -16,6 +16,9 @@ func (host *meetingDemoHost) setDictionaryASRHints(on bool) {
 func (host *meetingDemoHost) setDictionaryGlossary(on bool) {
 	host.record("setDictionaryGlossary %t", on)
 }
+func (host *meetingDemoHost) setDictionaryAutoAdd(on bool) {
+	host.record("setDictionaryAutoAdd %t", on)
+}
 func (host *meetingDemoHost) setDictionaryLearn(on bool) { host.record("setDictionaryLearn %t", on) }
 func (host *meetingDemoHost) openDictionaryTranscribe()  { host.record("openDictionaryTranscribe") }
 func (host *meetingDemoHost) importTerms()               { host.record("importTerms") }
