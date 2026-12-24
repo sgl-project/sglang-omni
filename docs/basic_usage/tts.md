@@ -37,6 +37,7 @@ model you are serving.
 | [Zonos3](../cookbook/zonos3.md) | Yes | Optional reference clip; no transcript needed |
 | [Irodori-TTS](../cookbook/irodori_tts.md) | No | Japanese; optional reference clip without transcript, or a Voice caption; `instructions` is the Style caption |
 | [AuK](../cookbook/auk.md) | No | Serial, non-streaming engine; `stage_params.auk_engine.gen_seconds` is required for speech |
+| [Chatterbox](../cookbook/chatterbox.md) | No | 23 languages; optional reference clip, otherwise the packaged default voice; `cfg_weight`/`exaggeration`/`min_p` ride in `stage_params` |
 
 Ming-Omni-TTS sets its first and steady chunk cadence through the
 `audio_decode.factory.initial_chunk_patches` and `steady_chunk_patches` server
