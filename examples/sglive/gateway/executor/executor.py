@@ -471,6 +471,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 await self.release()
                 focused = self.read_focus()
                 layout = None if DESKTOP else await self.laid_out()
+                planned_url = None if DESKTOP or CLIENT else self.page.url
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
@@ -1133,6 +1134,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     if client_message
                                     else f"The screen keeps changing where {planned} would land; it was not done"
                                 )
+                            if (
+                                len(results) == communication_results
+                                and planned_url is not None
+                                and self.page.url != planned_url
+                            ):
+                                changed = (
+                                    f"changed before {planned}, so it was not done. You are on a different page. "
+                                    "Check the request against this page before acting. If it is the wrong page, "
+                                    "write done and explain. Do not repeat the old action."
+                                )
+                            else:
+                                pass
                             history.append(
                                 f"SKIPPED: {planned} was not done: {client_message} Look at this screenshot again"
                                 if client_message

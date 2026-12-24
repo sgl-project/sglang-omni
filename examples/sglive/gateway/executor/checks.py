@@ -440,8 +440,9 @@ class PageChecks:
                 self.page.evaluate(IN_PLACE_JS, [layout, points, again or acted, again])
             )
         except PlaywrightError:
-            # The layout went away with its page.
-            return None
+            # Navigation invalidates the saved layout. A different page can have
+            # an identical button at the same pixels, so take another look.
+            return False
 
     def listed_place(self, action: dict, target) -> bool | None:
         """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""

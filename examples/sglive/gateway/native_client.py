@@ -41,12 +41,15 @@ class NativeDesktopClient:
         self.reader: asyncio.Task[None] | None = None
         self.status_reader: asyncio.Task[None] | None = None
         self.transition: asyncio.Task[None] | None = None
+        self.failure_cleanup: asyncio.Task[None] | None = None
+        self.capture_lock = asyncio.Lock()
         self.ready: asyncio.Future[None] | None = None
         self.capture_error: str | None = None
         self.audio_ready = asyncio.Event()
         self.capture_stopped = asyncio.Event()
         self.mic_active = False
         self.stopping = False
+        self.closing = False
         self.helper_protocol = False
         self.capture_started = False
 
@@ -206,9 +209,38 @@ class NativeDesktopClient:
         if not self.stopping and self.ready is not None and not self.ready.done():
             await self.capture_failed("无法打开麦克风，请检查系统麦克风权限。")
 
+    async def finish_capture_failure(
+        self, failed_process: asyncio.subprocess.Process, message: str
+    ) -> None:
+        try:
+            async with self.capture_lock:
+                if self.process is not failed_process:
+                    return
+                await self.tear_down_capture()
+                if self.closing:
+                    return
+                try:
+                    await self.report_mic(False, message[:160])
+                except ConnectionClosed:
+                    # Note (Jinyan): A disconnected session cannot receive capture errors.
+                    pass
+        finally:
+            if self.failure_cleanup is asyncio.current_task():
+                self.failure_cleanup = None
+
     async def capture_failed(self, message: str) -> None:
         if self.capture_error is None:
             self.capture_error = message
+        if self.mic_active and not self.stopping:
+            failed_process = self.process
+            self.stopping = True
+            self.mic_active = False
+            self.capture_started = False
+            if failed_process is not None:
+                self.failure_cleanup = asyncio.create_task(
+                    self.finish_capture_failure(failed_process, message)
+                )
+            return
         if (
             not self.stopping
             and self.process is not None
@@ -221,13 +253,6 @@ class NativeDesktopClient:
                 pass
         if self.ready is not None and not self.ready.done():
             self.ready.set_exception(RuntimeError(message))
-        elif self.mic_active:
-            self.mic_active = False
-            try:
-                await self.report_mic(False, message[:160])
-            except ConnectionClosed:
-                # Note (Jinyan): A disconnected session cannot receive capture errors.
-                pass
 
     async def start_capture(self) -> None:
         self.capture_error = None
@@ -279,7 +304,7 @@ class NativeDesktopClient:
         if self.process.returncode is not None:
             raise RuntimeError("麦克风已断开，请重新开启监听。")
 
-    async def stop_capture(self) -> None:
+    async def tear_down_capture(self) -> None:
         self.stopping = True
         self.mic_active = False
         self.audio_ready.set()
@@ -351,32 +376,49 @@ class NativeDesktopClient:
             self.process = None
             self.reader = self.status_reader = None
 
+    async def cancel_failure_cleanup(self) -> None:
+        cleanup = self.failure_cleanup
+        if cleanup is not None and cleanup is not asyncio.current_task():
+            if not cleanup.done():
+                cleanup.cancel()
+            await asyncio.gather(cleanup, return_exceptions=True)
+            if self.failure_cleanup is cleanup:
+                self.failure_cleanup = None
+
+    async def stop_capture(self) -> None:
+        await self.cancel_failure_cleanup()
+        async with self.capture_lock:
+            await self.cancel_failure_cleanup()
+            await self.tear_down_capture()
+
     async def set_microphone(self, active: bool) -> None:
-        try:
-            await self.stop_capture()
-            if active:
-                await self.start_capture()
-                self.mic_active = True
-                await self.report_mic(True)
-                self.audio_ready.set()
-            else:
-                await self.report_mic(False)
-        except ConnectionClosed:
-            await self.stop_capture()
-        except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
-            await self.stop_capture()
-            message = (
-                "麦克风启动超时，请检查系统麦克风权限后重试。"
-                if isinstance(exc, TimeoutError)
-                else str(exc)
-            )
+        async with self.capture_lock:
             try:
-                await self.report_mic(False, message[:160])
+                await self.tear_down_capture()
+                if active:
+                    await self.start_capture()
+                    self.mic_active = True
+                    await self.report_mic(True)
+                    self.audio_ready.set()
+                else:
+                    await self.report_mic(False)
             except ConnectionClosed:
-                # A disconnected session cannot receive capture errors.
-                pass
+                await self.tear_down_capture()
+            except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+                await self.tear_down_capture()
+                message = (
+                    "麦克风启动超时，请检查系统麦克风权限后重试。"
+                    if isinstance(exc, TimeoutError)
+                    else str(exc)
+                )
+                try:
+                    await self.report_mic(False, message[:160])
+                except ConnectionClosed:
+                    # A disconnected session cannot receive capture errors.
+                    pass
 
     async def run(self) -> None:
+        self.closing = False
         deadline = time.monotonic() + STARTUP_SECONDS
         try:
             while True:
@@ -396,6 +438,14 @@ class NativeDesktopClient:
                 if event.get("type") == "mic_control":
                     if self.transition is not None:
                         await self.transition
+                    cleanup = self.failure_cleanup
+                    if cleanup is not None:
+                        try:
+                            await cleanup
+                        except asyncio.CancelledError:
+                            current = asyncio.current_task()
+                            if current is not None and current.cancelling():
+                                raise
                     self.transition = asyncio.create_task(
                         self.set_microphone(event.get("active") is True)
                     )
@@ -410,6 +460,10 @@ class NativeDesktopClient:
             # Note (Jinyan): Normal disconnects use the same final capture cleanup.
             pass
         finally:
+            self.closing = True
+            self.stopping = True
+            if self.failure_cleanup is not None and not self.failure_cleanup.done():
+                self.failure_cleanup.cancel()
             if self.transition is not None:
                 # Note (Jinyan): Pending startup must not outlive capture cleanup.
                 self.transition.cancel()

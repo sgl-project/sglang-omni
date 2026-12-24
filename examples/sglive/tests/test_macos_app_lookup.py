@@ -202,7 +202,9 @@ class URL:
 
 class Workspace:
     def __init__(self) -> None:
-        self.app = SimpleNamespace(processIdentifier=lambda: 42)
+        self.app = SimpleNamespace(
+            processIdentifier=lambda: 42, isTerminated=lambda: False
+        )
         self.bundle_url: URL | None = None
         self.paths: dict[str, str] = {}
         self.candidates: list[str] = []
@@ -311,6 +313,32 @@ def test_an_app_that_opens_slowly_is_unsure_and_not_an_unknown_error(
         await asyncio.sleep(0)
 
     asyncio.run(run())
+
+
+def test_an_app_that_loads_long_before_it_comes_to_the_front_is_unsure(
+    monkeypatch: pytest.MonkeyPatch, workspace: Workspace
+) -> None:
+    """macOS answers at once for such an app, so the wait for the front is the one that ends."""
+    other = SimpleNamespace(processIdentifier=lambda: 7)
+    monkeypatch.setattr(macos, "front_app", lambda: other)
+    monkeypatch.setattr(macos, "APP_FRONT_TIMEOUT_S", 0.02)
+    workspace.paths["Big Game"] = "/Applications/Big Game.app"
+    with pytest.raises(Unanswered, match="Big Game is open but has not come"):
+        asyncio.run(macos.open_app("Big Game", nobody_took_over))
+    assert workspace.opened == ["/Applications/Big Game.app"]
+
+
+def test_an_app_that_quits_at_once_failed_to_open(
+    monkeypatch: pytest.MonkeyPatch, workspace: Workspace
+) -> None:
+    """An app that crashed at its start was called open."""
+    other = SimpleNamespace(processIdentifier=lambda: 7)
+    monkeypatch.setattr(macos, "front_app", lambda: other)
+    workspace.app.isTerminated = lambda: True
+    workspace.paths["Big Game"] = "/Applications/Big Game.app"
+    with pytest.raises(PlaywrightError, match="quit right after") as failure:
+        asyncio.run(macos.open_app("Big Game", nobody_took_over))
+    assert not isinstance(failure.value, Unanswered)
 
 
 def test_takeover_during_display_lookup_prevents_launch(

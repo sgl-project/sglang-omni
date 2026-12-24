@@ -61,6 +61,7 @@ APP_IDS = {
 IMAGE_WIDTH = 1280
 CAPTURE_TRIES = 3
 APP_OPEN_TIMEOUT_S = 8
+APP_FRONT_TIMEOUT_S = 4
 # The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
 SETTLE_S = 0.4
 KEY_SETTLE_S = 0.12
@@ -427,12 +428,15 @@ async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None
         raise Unanswered(f"{name} is still opening") from exc
     if error:
         raise PlaywrightError(str(error))
-    deadline = time.monotonic() + 4
+    deadline = time.monotonic() + APP_FRONT_TIMEOUT_S
     while time.monotonic() < deadline:
         if front_app().processIdentifier() == app.processIdentifier():
             return
+        if app.isTerminated():
+            raise PlaywrightError(f"{name} quit right after it was opened")
         await asyncio.sleep(0.05)
-    raise PlaywrightError(f"{name} did not become the foreground application")
+    # Note (Jiaxin Deng): an app can register with macOS at once and then load for long before it comes to the front.
+    raise Unanswered(f"{name} is open but has not come to the front yet")
 
 
 class DesktopPage:

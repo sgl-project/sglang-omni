@@ -16,10 +16,12 @@ type meetingOverlayState struct {
 	meetOvTranslator *i18n.Translator
 	meetOvLocale     string
 	meetOvUI         meetingOverlayLocalUI
+	meetLastTarget   string
 	// meetOvPending is the state Pause or Resume asked for, shown at once
 	// ("": none): a pause waits for the tracks' last words, which took
 	// seconds on a busy Mac while the button seemed not to answer.
-	meetOvPending meeting.State
+	meetOvPending    meeting.State
+	meetModeChanging bool
 	// meetOvEndOpen: the window has End's bubble in it (meetingOverlayEndFrame).
 	meetOvEndOpen bool
 	meetOvResize  cardResize
@@ -45,6 +47,13 @@ func (a *app) rebuildMeetingOverlay() {
 		snap.State = p // the press shows before the tracks have stopped or started
 	}
 	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, snap, a.meetingOverlayCollapsed(), a.prefs.Features.CardSize(meetingCardSize))
+	if snap.Translate == "" {
+		preferred := a.prefs.Features.Meeting.TranslateTarget
+		if preferred == "" {
+			preferred = a.meetLastTarget
+		}
+		a.meetOvView.pinLanguage(preferred)
+	}
 	card := meetingCardWindow{a}
 	frame := a.prefs.Features.CardFrames[card.sizeKey()]
 	if snap.Presenting && frame.W == 0 {
@@ -186,6 +195,9 @@ func (a *app) toggleMeetingMenu(menu meetingMenu) {
 	if a.meetOvUI.menu == menu {
 		menu = meetingMenuNone
 	}
+	if menu == meetingMenuTarget {
+		a.meetOvUI.resetTargetScroll()
+	}
 	a.meetOvUI.menu = menu
 	a.syncMeetingOverlay()
 }
@@ -250,45 +262,35 @@ func (a *app) endMeetingCardResize() { a.endCardResizeOf(meetingCardWindow{a}) }
 
 func (a *app) meetingSetTargetID(code string) {
 	a.meetOvUI.menu = meetingMenuNone
-	a.setMeetingTranslateTarget(code)
+	selected := meetingSelectedTarget(a.meetSnap)
+	target, main := "", ""
+	if code == "off" || code == selected {
+		a.meetLastTarget = selected
+	} else if code == "on" {
+		target, main = a.automaticMeetingTarget()
+	} else {
+		if code == "auto" {
+			code = ""
+		}
+		a.saveMeetingTarget(code)
+		target, main = a.meetingTranslateTarget()
+	}
+	a.applyMeetingTarget(target, main)
 	a.syncMeetingOverlay()
 }
 
-// meetingSetModeID switches the meeting to the mode menu's pick: its
-// capture mode, captions for Subtitles, translation for Live translation.
+func (a *app) applyMeetingTarget(target, main string) {
+	if a.meetMgr != nil && a.meetSnap.ID != "" {
+		if err := a.meetMgr.SetTranslate(a.meetSnap.ID, target, main); err != nil {
+			a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
+		}
+	}
+}
+
 func (a *app) meetingSetModeID(id string) {
 	a.meetOvUI.menu = meetingMenuNone
-	s, pick := a.meetSnap, meeting.Mode(id)
-	if a.meetMgr == nil || s.ID == "" || pick == meetingModeOf(s) {
-		a.syncMeetingOverlay()
-		return
-	}
-	mode := pick
-	if pick == meetingModeTranslate {
-		mode = meeting.ModeMeeting
-	}
-	target, main := a.meetingTranslateTarget()
-	captions := pick == meeting.ModeCaptions
-	var err error
-	if captions && !s.Presenting {
-		// Captions need the meeting model: check it before the capture changes,
-		// so a failed switch leaves the meeting as it was.
-		err = a.meetMgr.SetPresenting(s.ID, target, main)
-	}
-	if err == nil && mode != s.Mode {
-		a.meetingSetMode(mode)
-	}
-	if err == nil && !captions && s.Presenting {
-		err = a.meetMgr.SetPresenting(s.ID, "", "")
-	}
-	if err == nil && !captions {
-		if pick != meetingModeTranslate {
-			target, main = "", ""
-		}
-		err = a.meetMgr.SetTranslate(s.ID, target, main)
-	}
-	if err != nil {
-		a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
+	if pick := meeting.Mode(id); pick != meetingModeOf(a.meetSnap) && !a.meetModeChanging {
+		a.meetingSetMode(pick)
 	}
 	a.syncMeetingOverlay()
 }
