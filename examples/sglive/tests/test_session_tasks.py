@@ -1020,6 +1020,7 @@ def test_dictation_editing_keys_record_instructions_and_follow_platform_shortcut
                 up=AsyncMock(),
             ),
             evaluate=AsyncMock(return_value=["", False, False]),
+            frames=[],
         )
         gateway.tabs = Tabs([page])
         try:
