@@ -877,9 +877,9 @@ SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;lef
 OTHER = SAVE.replace("#fee", "#eef").replace(">Save<", ">Settings<")
 
 
-@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("change", ["none", "button", "reload", "navigation"])
 def test_a_click_on_a_page_that_changed_under_it_is_skipped(
-    monkeypatch: pytest.MonkeyPatch, changed: bool
+    monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     texts: list[str] = []
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
@@ -896,9 +896,18 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
             async def deltas(self, client, image: str, text: str):
                 texts.append(text)
                 if len(texts) == 1:
-                    if changed:
+                    if change == "button":
                         # The page changes after the screenshot, while the model answers.
                         await page.set_content(OTHER)
+                    elif change == "reload":
+                        await page.reload()
+                        await page.set_content(SAVE)
+                    elif change == "navigation":
+                        # A different project can have an identical Save button at the same position.
+                        await page.goto("data:text/html,Project B")
+                        await page.set_content("<title>Project B</title>" + SAVE)
+                    else:
+                        pass
                     yield "click 500 500 Save\n"
                 else:
                     yield "done looked again"
@@ -914,9 +923,10 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
             finally:
                 await browser.close()
         assert answer == "looked again"
-        if changed:
+        if change != "none":
             assert clicks == 0
             assert "changed" in texts[1]
+            assert ("different page" in texts[1]) == (change == "navigation")
         else:
             assert clicks == 1
 
