@@ -60,7 +60,7 @@ class Desktop:
     actions: list[str] = field(default_factory=list)
     monitor: Mock = field(default_factory=lambda: Mock(generation=0))
 
-    def presses_checkout(self, hit) -> bool:
+    def presses_checkout(self, hit, enter: bool = False) -> bool:
         return False
 
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
@@ -3479,6 +3479,8 @@ def test_a_button_of_a_checkout_page_asks_first(
     asks: bool,
     kind: str,
 ) -> None:
+    # Enter in a field submits it; a click only puts the cursor there.
+    asks = asks or (point == "field" and kind == "enter")
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", True)
     page, target, _ = quartz_page
@@ -3500,7 +3502,8 @@ def test_a_button_of_a_checkout_page_asks_first(
     assert confirm.await_count == asks
     if asks:
         question = confirm.await_args.args[0]
-        assert (question["target"], question["checkout"]) == ("Start", True)
+        name = "Email" if point == "field" else "Start"
+        assert (question["target"], question["checkout"]) == (name, True)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

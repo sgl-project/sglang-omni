@@ -13,6 +13,7 @@ from gateway.executor.actions import (
     is_checkout,
     is_line_delete_key,
     is_risky_key,
+    presses_enter,
     presses_focused,
 )
 from gateway.executor.options import DESKTOP, MACOS
@@ -153,14 +154,20 @@ class PageChecks:
         return risky or checkout
 
     async def presses_checkout(self, action: dict, activates: bool) -> bool:
-        """Whether the action presses a button of a checkout page, or of one in a frame."""
+        """Whether the action presses a button of a checkout page, or Enter in a field of one, also in a frame."""
         # The addresses are known here, so any other page costs no read.
         if action["action"] == "drag" or not any(
             is_checkout(frame.url) for frame in self.page.frames
         ):
             return False
         element = await self.innermost(*(() if activates else self.pixel(action)))
-        if element is None or not await element.evaluate(PRESSES_BUTTON_JS):
+        if element is None:
+            return False
+        # A script can submit on Enter without a form, so any one-line field counts.
+        submits = presses_enter(action) and await element.evaluate(
+            f"e=>e.matches('{TEXT_INPUTS}')"
+        )
+        if not submits and not await element.evaluate(PRESSES_BUTTON_JS):
             return False
         frame = await element.owner_frame()
         while frame is not None and not is_checkout(frame.url):
@@ -230,8 +237,7 @@ class PageChecks:
             )
         else:
             # Enter or Space presses a focused button; Enter in a text input also submits its form, through its submit button.
-            key = str(action.get("key", "enter")).lower()
-            enter = "enter" in key or "return" in key
+            enter = presses_enter(action)
             return await self.read_pressed(
                 f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
                 f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
@@ -264,8 +270,9 @@ class PageChecks:
                 listed = [(entry["element"], entry["name"])]
             else:
                 listed = []
+            enter = presses_enter(action)
             for item in (*hits, *listed):
-                if item and self.page.presses_checkout(item):
+                if item and self.page.presses_checkout(item, enter):
                     action["checkout"] = True
                     # The question names the button, not the group around it.
                     hit = item
