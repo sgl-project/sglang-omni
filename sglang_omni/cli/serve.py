@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Annotated, Literal, NoReturn
 
 import click
@@ -244,23 +245,45 @@ def stage_tp_gpu_ids(stage) -> list[int]:
     return [int(g) for g in gpu]
 
 
-def explicit_stage_gpus(
-    cli_patches: ConfigPatchSet,
-) -> dict[str, int | list[int]]:
-    """Stage device ids the command line sets, such as --talker_ar.gpu 2."""
+def split_cpu_placement(
+    config: PipelineConfig, cli_patches: ConfigPatchSet
+) -> tuple[ConfigPatchSet, dict[str, int | list[int]]]:
+    """Keep CLI NUMA ids out of the pipeline's logical GPU topology."""
+    cli_patches.require_no_conflicts()
+    winners = cli_patches.winners()
+    topology_patches = ConfigPatchSet()
     stage_gpus: dict[str, int | list[int]] = {}
-    for key, patch in cli_patches.winners().items():
-        parts = key.split(".")
+    for patch in cli_patches:
+        parts = patch.key.split(".")
         if (
             len(parts) == 3
             and parts[0] == "stages"
             and parts[2] == "gpu"
             and patch.value is not None
         ):
-            stage_gpus[parts[1]] = patch.value
+            name = parts[1]
+            try:
+                stage = config.stage_named(name)
+            except KeyError as exc:
+                raise ValueError(f"Unknown stage {name!r} for --{name}.gpu") from exc
+            stage_gpus[name] = patch.value
+            nodes = patch.value if isinstance(patch.value, list) else [patch.value]
+            tp_patch = winners.get(f"stages.{name}.tp_size")
+            rank_count = tp_patch.value if tp_patch else stage.tp_size
+            if len(nodes) not in (1, rank_count) or min(nodes) < 0:
+                raise ValueError(
+                    f"--{name}.gpu requires one non-negative NUMA node or one per TP rank (tp_size={rank_count})."
+                )
+            else:
+                pass
+            if rank_count != stage.tp_size:
+                logical_ids = list(range(rank_count)) if rank_count > 1 else 0
+                topology_patches.add(replace(patch, value=logical_ids))
+            else:
+                pass
         else:
-            pass
-    return stage_gpus
+            topology_patches.add(patch)
+    return topology_patches, stage_gpus
 
 
 def mem_fraction_static_stages(user_patches: ConfigPatchSet) -> set[str]:
@@ -788,31 +811,35 @@ def serve(
     else:
         pass
     try:
-        merged_config = config_manager.merge_config(
-            extra_args,
-            extra_patches=flag_patches,
-        )
         cli_patches = patches_from_dotted_cli(extra_args, config_manager.config).merge(
             flag_patches
         )
+        stage_gpus = {}
+        if current_platform.is_cpu():
+            cli_patches, stage_gpus = split_cpu_placement(
+                config_manager.config, cli_patches
+            )
+        else:
+            pass
+        merged_config = config_manager.merge_config({}, extra_patches=cli_patches)
+        if current_platform.is_cpu():
+            merged_config = apply_engine_writes(
+                merged_config,
+                cpu_stage_env_writes(
+                    stage_gpus=stage_gpus,
+                    mem_fraction_static_stages=mem_fraction_static_stages(
+                        config_manager.source_patches.merge(cli_patches)
+                    ),
+                ),
+            )
+        else:
+            pass
     except (ConfigPathError, ValueError) as exc:
         # Unknown path, unwritable path, two sources disagreeing at one
         # precedence, or a value the schema refuses. Every one of these
         # carries a message written to be read; a traceback would bury it
         # under the merge internals.
         raise typer.BadParameter(str(exc)) from exc
-    if current_platform.is_cpu():
-        merged_config = apply_engine_writes(
-            merged_config,
-            cpu_stage_env_writes(
-                stage_gpus=explicit_stage_gpus(cli_patches),
-                mem_fraction_static_stages=mem_fraction_static_stages(
-                    config_manager.source_patches.merge(cli_patches)
-                ),
-            ),
-        )
-    else:
-        pass
     if colocate:
         validate_colocate_config(merged_config)
     else:

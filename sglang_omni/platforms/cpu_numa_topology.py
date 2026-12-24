@@ -101,17 +101,6 @@ def numa_nodes() -> dict[int, str]:
     }
 
 
-def nodes_of_cpus(cpus: set[int]) -> set[int] | None:
-    """NUMA nodes any of the CPUs sit on, SMT siblings included; None with a warning when lscpu cannot be read."""
-    try:
-        return {node for cpu, _, _, node in read_lscpu() if cpu in cpus}
-    except RuntimeError as exc:
-        logger.warning(
-            f"Could not read the NUMA topology ({exc}); the nodes of the bound CPUs are unknown."
-        )
-        return None
-
-
 def read_numa_nodes(consequence: str) -> dict[int, str] | None:
     """The NUMA topology, or None with a warning naming what is skipped when lscpu cannot be read."""
     try:
@@ -135,8 +124,22 @@ def bound_cpus(env: Mapping[str, str]) -> set[int] | None:
     return cpus or None
 
 
-def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
-    """Node range this process may allocate from; None when it is unbound or the topology cannot be read.
+def allowed_memory_nodes() -> set[int] | None:
+    """Return the kernel's memory cpuset, independent of CPU affinity."""
+    try:
+        with open("/proc/self/status", encoding="utf-8") as status:
+            for line in status:
+                if line.startswith("Mems_allowed_list:"):
+                    return parse_cpu_list(line.partition(":")[2])
+                else:
+                    pass
+    except (OSError, ValueError) as exc:
+        logger.warning(f"Could not read Mems_allowed_list: {exc}")
+    return None
+
+
+def binding_range(env: Mapping[str, str] | None = None) -> list[int] | None:
+    """Node range implied by the CPU binding, before applying the memory cpuset.
 
     SGLang binds an inclusive node range, which may contain memory-only nodes but also gaps in the node IDs.
     """
@@ -150,23 +153,40 @@ def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
         return None
     else:
         pass
+    return cpu_binding_nodes(cpus)[1]
+
+
+def cpu_binding_nodes(cpus: set[int]) -> tuple[set[int], list[int] | None]:
+    """Return the CPUs' nodes and the inclusive range used by native membind."""
     try:
         node_of_cpu = {cpu: node for cpu, _, _, node in read_lscpu()}
     except (RuntimeError, OSError) as exc:
         logger.warning(f"Could not read the NUMA topology ({exc}).")
-        return None
+        return set(), None
     # The topology lists the CPUs the launcher may use, so bind entries outside it are skipped.
     visible_cpus = cpus & node_of_cpu.keys()
     if not visible_cpus:
-        return None
+        return set(), None
     else:
         pass
     first_node = node_of_cpu[min(visible_cpus)]
     last_node = node_of_cpu[max(visible_cpus)]
     nodes = range(min(first_node, last_node), max(first_node, last_node) + 1)
-    return [
+    existing = [
         node for node in nodes if os.path.isdir(f"/sys/devices/system/node/node{node}")
-    ] or None
+    ]
+    return {node_of_cpu[cpu] for cpu in visible_cpus}, existing or None
+
+
+def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
+    """Allowed memory nodes used for a worker with a known CPU binding."""
+    nodes = binding_range(env)
+    if not nodes:
+        return None
+    else:
+        pass
+    allowed = allowed_memory_nodes()
+    return sorted(allowed) if allowed else nodes
 
 
 def node_core_count() -> int | None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+from contextlib import nullcontext
 from types import ModuleType
 
 import torch
@@ -66,10 +67,19 @@ def apply_bound_affinity() -> None:
         os.sched_setaffinity(0, spawned_cpus)
 
 
-def spans_one_node(cpus: set[int]) -> bool:
-    """Whether the CPUs sit on a single NUMA node; False when the topology cannot be read."""
-    nodes = cpu_numa_topology.nodes_of_cpus(cpus)
-    return nodes is not None and len(nodes) <= 1
+class CpuAffinityOnly(torch.overrides.TorchFunctionMode):
+    """Keep the worker's inherited affinity without asking libnuma to bind forbidden memory."""
+
+    def __init__(self, thread_count: int) -> None:
+        super().__init__()
+        self.thread_count = thread_count
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        if func is torch.ops.sgl_kernel.init_cpu_threads_env:
+            torch.set_num_threads(self.thread_count)
+            return ""
+        else:
+            return func(*args, **(kwargs or {}))
 
 
 def install_binding_hook(sglang_bootstrap: ModuleType) -> bool:
@@ -120,18 +130,28 @@ def install_binding_hook(sglang_bootstrap: ModuleType) -> bool:
         # It also derives the memory nodes from the list, so a list spanning nodes is kept whole rather than losing nodes.
         threads = os.environ.get("OMP_NUM_THREADS", "")
         pinned = sorted(cpus)
-        if threads.isdigit() and spans_one_node(cpus):
+        cpu_nodes, binding_nodes = cpu_numa_topology.cpu_binding_nodes(cpus)
+        if threads.isdigit() and len(cpu_nodes) == 1:
             pinned = pinned[: max(1, int(threads))]
         else:
             pass
-        original(
-            local_omp_cpuid=(
-                ",".join(map(str, pinned))
-                if isinstance(local_omp_cpuid, str)
-                else pinned
-            ),
-            dist_init_method=dist_init_method,
-        )
+        allowed = cpu_numa_topology.allowed_memory_nodes()
+        if allowed and not allowed.issuperset(binding_nodes or cpu_nodes):
+            logger.info(
+                f"Keeping CPU affinity on nodes {sorted(cpu_nodes)} with memory restricted by Mems_allowed_list {sorted(allowed)}."
+            )
+            binding = CpuAffinityOnly(len(pinned))
+        else:
+            binding = nullcontext()
+        with binding:
+            original(
+                local_omp_cpuid=(
+                    ",".join(map(str, pinned))
+                    if isinstance(local_omp_cpuid, str)
+                    else pinned
+                ),
+                dist_init_method=dist_init_method,
+            )
         if torch.get_num_threads() != len(pinned):
             logger.warning(
                 f"SGLang left {torch.get_num_threads()} compute threads for {len(pinned)} pinned CPUs."

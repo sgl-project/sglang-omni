@@ -429,27 +429,48 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         return available_bytes
 
     def profile_available_bytes_from_numa_nodes(self) -> int | None:
-        """CPU counterpart of the colocated GPU budget, over the NUMA nodes the process is bound to.
+        """CPU counterpart of the colocated GPU budget, over the allowed memory nodes.
 
-        Total memory is that of the strictly bound nodes. The budget fraction is the stage's
+        Total memory is that of the allowed nodes. The budget fraction is the stage's
         total_gpu_memory_fraction or, by default, the static memory fraction divided by the
-        processes the launcher pinned to the node. The memory already used is what this process
-        holds on those nodes. The result is also capped by this worker's share of the nodes'
+        number of KV workers. The memory already used is what this process
+        holds on those nodes. The result is also capped by this worker's share of each node's
         free memory after the non-static slack, and takes the minimum across
         tensor-parallel ranks so they size the same pool. Returns None on every rank when any
         tensor-parallel rank is not bound to nodes.
         """
         nodes = cpu_numa_topology.bound_nodes()
-        total_memory = cpu_numa_memory.bound_node_total_bytes(nodes) if nodes else None
         # The ranks agree first, or a bound rank waits in a sizing reduction an unbound peer skips.
-        if self.min_across_tp_ranks(0 if total_memory is None else 1) == 0:
+        if self.min_across_tp_ranks(0 if nodes is None else 1) == 0:
             return None
         else:
             pass
-        fraction = node_share = process_memory = node_free_bytes = None
+        fraction = node_share = process_memory = node_free_bytes = total_memory = None
 
         def sized_bytes() -> int:
-            nonlocal fraction, node_share, process_memory, node_free_bytes
+            nonlocal fraction, node_share, process_memory, node_free_bytes, total_memory
+            if not cpu_numa_topology.allowed_memory_nodes():
+                raise RuntimeError("Cannot read the allowed NUMA memory nodes.")
+            else:
+                pass
+            meminfo_by_node = {
+                node: cpu_numa_memory.read_node_meminfo_kibibytes(node)
+                for node in nodes
+            }
+            if any(
+                meminfo is None or "MemTotal" not in meminfo
+                for meminfo in meminfo_by_node.values()
+            ):
+                raise RuntimeError("Cannot read NUMA node total memory.")
+            else:
+                pass
+            total_memory = (
+                sum(meminfo["MemTotal"] for meminfo in meminfo_by_node.values()) * 1024
+            )
+            if not total_memory:
+                raise RuntimeError("Cannot read NUMA node total memory.")
+            else:
+                pass
             # The static fraction leaves the activation and runtime reserve SGLang sizes for the node.
             node_share = cpu_numa_memory.node_memory_share()
             fraction = (
@@ -458,35 +479,50 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 else node_share * get_schedule().mem_fraction_static
             )
             process_memory = cpu_numa_memory.process_node_bytes(nodes)
-            node_free_bytes = cpu_numa_memory.bound_node_free_bytes(nodes)
+            node_free = [
+                (
+                    (meminfo["MemFree"] + meminfo.get("Inactive(file)", 0)) * 1024
+                    if "MemFree" in meminfo
+                    else None
+                )
+                for meminfo in meminfo_by_node.values()
+            ]
+            node_free_bytes = (
+                sum(node_free) if all(free is not None for free in node_free) else None
+            )
             available_bytes = calculate_stage_budget_available_bytes(
                 total_memory_bytes=total_memory,
                 accounted_memory_bytes=process_memory,
                 memory_fraction=fraction,
                 accounted_memory_label="process_used",
             )
-            # Strict membind fails past what the nodes can hand out now, whatever the budget says.
+            # Pages may concentrate on any one allowed node, even when membind was requested.
             if node_free_bytes is not None:
-                # A declared stage fraction already leaves the reserve out; otherwise keep SGLang's own.
-                non_static_slack_bytes = (
-                    0
-                    if self.total_gpu_memory_fraction is not None
-                    else int(total_memory * (1 - get_schedule().mem_fraction_static))
-                )
-                available_bytes = min(
-                    available_bytes,
-                    int((node_free_bytes - non_static_slack_bytes) * node_share),
-                )
-                if available_bytes <= 0:
-                    raise RuntimeError(
-                        "NUMA nodes leave no KV-cache headroom: "
-                        f"free={format_bytes_gib(node_free_bytes)}, "
-                        f"non_static_slack={format_bytes_gib(non_static_slack_bytes)}"
+                for node, free in zip(nodes, node_free):
+                    node_total = meminfo_by_node[node]["MemTotal"] * 1024
+                    if not node_total:
+                        raise RuntimeError(f"Cannot read NUMA node {node} memory.")
+                    else:
+                        pass
+                    non_static_slack_bytes = (
+                        0
+                        if self.total_gpu_memory_fraction is not None
+                        else int(node_total * (1 - get_schedule().mem_fraction_static))
                     )
-                else:
-                    pass
+                    available_bytes = min(
+                        available_bytes,
+                        int((free - non_static_slack_bytes) * node_share),
+                    )
+                    if available_bytes <= 0:
+                        raise RuntimeError(
+                            "NUMA nodes leave no KV-cache headroom: "
+                            f"node={node}, free={format_bytes_gib(free)}, "
+                            f"non_static_slack={format_bytes_gib(non_static_slack_bytes)}"
+                        )
+                    else:
+                        pass
             else:
-                pass
+                raise RuntimeError("Cannot read NUMA node free memory.")
             cgroup_available_bytes = self.cgroup_budget_bytes(
                 cpu_numa_memory.process_resident_bytes()
             )

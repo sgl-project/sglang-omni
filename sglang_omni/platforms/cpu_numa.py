@@ -15,12 +15,12 @@ from collections.abc import Mapping, Sequence
 from sglang.srt.utils import get_cpu_ids_by_node
 
 from sglang_omni.config.schema import parse_replica_instance_name
+from sglang_omni.platforms import cpu_numa_topology
 from sglang_omni.platforms.cpu_numa_memory import KV_WORKER_COUNT_ENV, NODE_SHARE_ENV
 from sglang_omni.platforms.cpu_numa_topology import (
     EFFECTIVE_THREADS_BIND_ENV,
     NUMA_MAP_ENV,
     THREADS_BIND_ENV,
-    bound_nodes,
     parse_numa_map,
     read_numa_nodes,
 )
@@ -242,8 +242,10 @@ class NumaPlacementPlan:
         )
 
     def claim_explicit_nodes(self, process_name: str, env: Mapping[str, str]) -> None:
-        """Count the nodes a user-set bind list binds memory to, so auto placement does not stack other workers on them."""
-        covered = bound_nodes({**env, **self.effective_bind_env(process_name, env)})
+        """Reserve the CPU binding independently of the container's memory cpuset."""
+        covered = cpu_numa_topology.binding_range(
+            {**env, **self.effective_bind_env(process_name, env)}
+        )
         if not covered:
             return
         else:
@@ -279,14 +281,9 @@ class NumaPlacementPlan:
             effective_env = self.effective_bind_env(process_name, source_env)
             resolved_env = {**source_env, **effective_env}
             self.claim_explicit_nodes(process_name, resolved_env)
-            nodes = bound_nodes(resolved_env)
             return {
                 **effective_env,
-                **(
-                    self.memory_share_env(process_name, nodes)
-                    if nodes
-                    else self.kv_worker_count_env()
-                ),
+                **self.memory_share_env(process_name),
             }
         else:
             pass
@@ -307,7 +304,7 @@ class NumaPlacementPlan:
         )
         return {
             THREADS_BIND_ENV: self.node_cpus_of(process_name, node, topology[node]),
-            **self.memory_share_env(process_name, [node]),
+            **self.memory_share_env(process_name),
         }
 
     def node_cpus_of(self, process_name: str, node: int, node_cpus: str) -> str:
@@ -360,32 +357,16 @@ class NumaPlacementPlan:
         else:
             return {}
 
-    def memory_share_env(
-        self, process_name: str, nodes: Sequence[int]
-    ) -> dict[str, str]:
-        """The node share and KV-worker count of a process bound to *nodes*.
-
-        Only KV workers size a pool against the node, so the share is 1 / the KV workers on its most crowded node; every process counts when none is marked.
-        """
+    def memory_share_env(self, process_name: str) -> dict[str, str]:
+        """Split every allowed node among all KV workers that can allocate there."""
         with self.lock:
-            sizing_processes = [
-                name
-                for name in self.nodes_by_process_name
-                if not self.kv_process_names or name in self.kv_process_names
-            ]
-            processes_on_node = max(
-                max(
-                    sum(
-                        node in self.nodes_by_process_name[name]
-                        for name in sizing_processes
-                    )
-                    for node in nodes
-                ),
-                1,
-            )
+            nodes = self.nodes_by_process_name.get(process_name)
+            if not nodes:
+                return self.kv_worker_count_env()
+            else:
+                pass
+            count = len(self.kv_process_names) or len(self.nodes_by_process_name)
         return {
-            NODE_SHARE_ENV: f"{(1_000_000 // processes_on_node) / 1_000_000:.6f}",
-            KV_WORKER_COUNT_ENV: str(
-                len(self.kv_process_names) or len(sizing_processes)
-            ),
+            NODE_SHARE_ENV: f"{(1_000_000 // count) / 1_000_000:.6f}",
+            KV_WORKER_COUNT_ENV: str(count),
         }

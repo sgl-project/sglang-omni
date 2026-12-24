@@ -29,32 +29,6 @@ def read_node_meminfo_kibibytes(node: int) -> dict[str, int] | None:
     return fields_kibibytes
 
 
-def bound_node_total_bytes(nodes: list[int]) -> int | None:
-    """Total memory of the nodes, the CPU counterpart of a GPU's total memory; None when a node cannot be read."""
-    total_kibibytes = 0
-    for node in nodes:
-        meminfo = read_node_meminfo_kibibytes(node)
-        if meminfo is None or "MemTotal" not in meminfo:
-            return None
-        else:
-            pass
-        total_kibibytes += meminfo["MemTotal"]
-    return total_kibibytes * 1024 if total_kibibytes else None
-
-
-def bound_node_free_bytes(nodes: list[int]) -> int | None:
-    """Memory the nodes can still hand out: MemFree plus inactive file cache, which the kernel reclaims on demand; None when a node cannot be read."""
-    free_kibibytes = 0
-    for node in nodes:
-        meminfo = read_node_meminfo_kibibytes(node)
-        if meminfo is None or "MemFree" not in meminfo:
-            return None
-        else:
-            pass
-        free_kibibytes += meminfo["MemFree"] + meminfo.get("Inactive(file)", 0)
-    return free_kibibytes * 1024
-
-
 def process_node_bytes(nodes: list[int]) -> int:
     """Bytes this process holds on the nodes, from numa_maps; falls back to its RSS."""
     node_prefixes = tuple(f"N{node}=" for node in nodes)
@@ -95,7 +69,7 @@ def process_resident_bytes() -> int:
 
 
 def node_memory_share(env: Mapping[str, str] | None = None) -> float:
-    """Share of the bound nodes' memory this process may use, 1 / the KV workers pinned to its node; 1 when the launcher did not set it."""
+    """Share of each allowed node for this KV worker; 1 when the launcher did not set it."""
     raw = (env if env is not None else os.environ).get(NODE_SHARE_ENV)
     if raw is None:
         return 1.0

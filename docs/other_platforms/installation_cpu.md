@@ -154,6 +154,8 @@ workers (the processes with an SGLang engine), before the other stages, so start
 order does not decide who shares. A warning is logged when two KV workers end
 up on the same node, since they then split its cores.
 
+CPU and memory restrictions are independent. With `--cpuset-cpus=0-3,40-43 --cpuset-mems=0`, workers can use both CPU groups, but all KV workers share the memory budget of node 0. If any node in the native memory binding range is outside `Mems_allowed_list`, the worker keeps its CPU affinity and thread count without native per-thread pinning or memory migration.
+
 `SGLANG_OMNI_CPU_NUMA_MAP` pins stages to nodes, using the node ids `lscpu`
 reports:
 
@@ -179,7 +181,7 @@ A `--<stage>.gpu` flag on the command line also names NUMA nodes on CPU, so
 ranks to nodes 0 and 1 and the talker to node 2. A stage that
 `SGLANG_OMNI_CPU_NUMA_MAP` names, in the environment or a stage `env`, keeps the
 map's entry. Preset and YAML `gpu` values are not read this way, so the
-automatic placement still applies to them.
+automatic placement still applies to them. The CLI node ids do not change the GPU topology of stages sharing a process.
 
 Worker processes that hold a KV cache and land on the same node split its cores
 between them, so their engines never pin the same cores. Each such engine runs
@@ -189,7 +191,7 @@ quota divided by the number of KV workers, so light workers do not shrink it.
 Other workers on the node keep the whole node.
 
 Setting `SGLANG_CPU_OMP_THREADS_BIND` yourself overrides the placement for that
-worker, which still shares its nodes' memory with the other workers bound there.
+worker, which still shares the allowed memory nodes with the other KV workers.
 The OMP thread count of each worker is capped to the size of its bound CPU set,
 restricted to the CPUs the launcher may use, and to its share of the container
 CPU quota. A bind list that spans several nodes is applied whole, so
@@ -200,15 +202,19 @@ For an AR worker, `SGLANG_CPU_OMP_THREADS_BIND=all` keeps SGLang's default CPU g
 ## KV cache memory
 
 Unless you set its `engine.mem_fraction_static`, each AR stage (for example the thinker and the
-talker) sizes its KV cache from the NUMA nodes it is bound to, the way the GPU
-path sizes it from a colocated GPU: node memory × the stage's static fraction ×
-the process's share of the node, minus what the process already holds there.
-The share is 1 / the KV workers pinned to the node; a worker without an
-SGLang engine does not shrink it. For a worker you bind
-yourself, it is 1 / the most crowded node of the range SGLang binds its memory
-to (every node between the first and the last bound CPU), and that whole range
-counts as used when other workers are placed. The result is also capped by the
-worker's share of the node's free memory after the non-static reserve, so KV workers on the same node do not each claim the whole free pool. This cap also applies when a stage declares a `gpu_memory_fraction` (without a separate non-static reserve); workers starting sequentially may size conservatively. The cap is a snapshot, not an atomic reservation: external allocations or workers with overlapping multi-node bindings can still exhaust a node. When a cgroup memory limit applies, the container is one pool that every
+talker) sizes its KV cache from the allowed NUMA memory nodes: their total memory ×
+the stage's static fraction × the process's share, minus what the process already
+holds there. The share is 1 / the number of KV workers; a worker without an
+SGLang engine does not shrink it. The budget assumes every KV worker may allocate
+on any node in `Mems_allowed_list`, even when native memory binding was requested:
+container restrictions can prevent binding, and allocations need not be evenly
+distributed. The result is capped by the worker's share of **each** allowed node's
+free memory after the non-static reserve. This conservative cap can substantially
+reduce KV capacity on multi-node hosts. It also applies when a stage declares a
+`gpu_memory_fraction` (without a separate non-static reserve); workers starting
+sequentially may size conservatively. The cap is a snapshot, not an atomic
+reservation, so subsequent external allocations can still exhaust a node.
+When a cgroup memory limit applies, the container is one pool that every
 worker draws on: the limit × the static fraction, minus everything the container
 already holds (reclaimable inactive file cache excluded), divided among the KV workers (the processes with an SGLang engine).
 With nested limits, the smallest of these budgets over the cgroup and its limited ancestors applies.

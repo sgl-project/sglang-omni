@@ -10,20 +10,28 @@ import subprocess
 import sys
 from types import SimpleNamespace
 from typing import ClassVar
+from unittest.mock import Mock, mock_open
 
 import pytest
 import sglang.srt.distributed.bootstrap as sglang_bootstrap
+import torch
+from typer.testing import CliRunner
 
-from sglang_omni.cli import serve
+from sglang_omni.cli import app, serve
 from sglang_omni.config import PipelineConfig
+from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.patch import (
     ConfigPatch,
     ConfigPatchSet,
     ConfigSource,
     SourceKind,
 )
+from sglang_omni.config.placement import build_stage_placement_plan
 from sglang_omni.config.schema import EngineStageConfig, StageConfig
+from sglang_omni.config.topology import build_process_groups
 from sglang_omni.model_runner import sglang_model_runner as runner
+from sglang_omni.models.qwen3_omni.config import Qwen3OmniSpeechPipelineConfig
+from sglang_omni.models.voxtral_tts.config import VoxtralTTSPipelineConfig
 from sglang_omni.pipeline import mp_runner, stage_workers
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, StageWorkerProcessSpec
 from sglang_omni.platforms import (
@@ -37,6 +45,13 @@ from sglang_omni.utils import cpu as cpu_utils
 
 _BIND = cpu_numa.THREADS_BIND_ENV
 _MAP = cpu_numa.NUMA_MAP_ENV
+
+
+@pytest.fixture(autouse=True)
+def memory_status(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    status = mock_open(read_data="Mems_allowed_list:\t0-5\n")
+    monkeypatch.setattr(cpu_numa_topology, "open", status, raising=False)
+    return status
 
 
 @pytest.fixture
@@ -885,9 +900,10 @@ def test_planning_places_tp_groups_then_kv_workers_before_light_stages(
 
 
 def test_bound_nodes_cover_the_strict_bind_range(nodes) -> None:
-    assert cpu_numa_topology.bound_nodes({_BIND: nodes[1]}) == [1]
+    assert cpu_numa_topology.binding_range({_BIND: nodes[1]}) == [1]
     # The bind covers nodes 0 and 2; SGLang's membind range also takes node 1.
-    assert cpu_numa_topology.bound_nodes({_BIND: "0-4,20-24"}) == [0, 1, 2]
+    assert cpu_numa_topology.binding_range({_BIND: "0-4,20-24"}) == [0, 1, 2]
+    assert cpu_numa_topology.bound_nodes({_BIND: nodes[1]}) == list(range(6))
     assert cpu_numa_topology.bound_nodes({}) is None
 
 
@@ -901,7 +917,99 @@ def test_bound_nodes_distinguishes_sparse_and_memory_only_nodes(
     node_dirs = {f"/sys/devices/system/node/node{i}" for i in existing}
     monkeypatch.setattr(os.path, "isdir", node_dirs.__contains__)
 
-    assert cpu_numa_topology.bound_nodes({_BIND: "0,20"}) == (existing or None)
+    assert cpu_numa_topology.binding_range({_BIND: "0,20"}) == (existing or None)
+
+
+def test_memory_cpuset_limits_memory_not_placement(nodes, memory_status) -> None:
+    memory_status.side_effect = mock_open(read_data="Mems_allowed_list:\t1,3\n")
+    platform = CPUOmniPlatform()
+    assert cpu_numa_topology.bound_nodes({_BIND: "0,20"}) == [1, 3]
+    bind_process(platform, "explicit", ["a"], {_BIND: "0,20"})
+    auto = bind_process(platform, "auto", ["b"], {})
+    assert auto[_BIND] == nodes[3]
+    assert auto[cpu_numa_memory.NODE_SHARE_ENV] == "0.500000"
+    shared = bind_process(platform, "shared", ["c"], {_MAP: "c=1"})
+    assert shared[cpu_numa_memory.NODE_SHARE_ENV] == "0.333333"
+
+
+def test_partial_memory_cpuset_counts_remote_peers(nodes, memory_status) -> None:
+    memory_status.side_effect = mock_open(read_data="Mems_allowed_list:\t0,2\n")
+    platform = CPUOmniPlatform()
+    mixed = {_BIND: "0,10"}
+    bind_process(platform, "mixed", ["a"], mixed)
+    peer = bind_process(platform, "peer", ["b"], {_MAP: "b=2"})
+    assert cpu_numa_topology.bound_nodes(mixed) == [0, 2]
+    assert cpu_numa_topology.bound_nodes(peer) == [0, 2]
+    assert peer[cpu_numa_memory.NODE_SHARE_ENV] == "0.500000"
+    updated = bind_process(platform, "mixed", ["a"], mixed)
+    assert updated[cpu_numa_memory.NODE_SHARE_ENV] == "0.500000"
+
+
+def test_disjoint_cpu_bindings_share_allowed_memory(nodes, memory_status) -> None:
+    memory_status.side_effect = mock_open(read_data="Mems_allowed_list:\t0,2\n")
+    platform = CPUOmniPlatform()
+    bind_process(platform, "a", ["a"], {_MAP: "a=0"})
+    second = bind_process(platform, "b", ["b"], {_MAP: "b=2"})
+    first = bind_process(platform, "a", ["a"], {_MAP: "a=0"})
+
+    for env in (first, second):
+        assert cpu_numa_topology.bound_nodes(env) == [0, 2]
+        assert env[cpu_numa_memory.NODE_SHARE_ENV] == "0.500000"
+
+
+def test_unresolved_kv_worker_counts_toward_node_share() -> None:
+    plan = cpu_numa.NumaPlacementPlan(kv_process_names=frozenset({"a", "b"}))
+    plan.nodes_by_process_name["a"] = [0]
+
+    assert plan.memory_share_env("a")[cpu_numa_memory.NODE_SHARE_ENV] == "0.500000"
+
+
+@pytest.mark.parametrize("remote", [{}, {_BIND: "10-19"}, {_MAP: "b=1"}])
+def test_remote_cpus_share_local_memory(nodes, memory_status, remote) -> None:
+    memory_status.side_effect = mock_open(read_data="Mems_allowed_list:\t0\n")
+    platform = CPUOmniPlatform()
+    bind_process(platform, "a", ["a"], {})
+    second = {**remote, **bind_process(platform, "b", ["b"], remote)}
+    first = bind_process(platform, "a", ["a"], {})
+    assert first[_BIND] == nodes[0]
+    assert second[_BIND] == nodes[1]
+    for env in (first, second):
+        assert cpu_numa_topology.bound_nodes(env) == [0]
+        assert env[cpu_numa_memory.NODE_SHARE_ENV] == "0.500000"
+
+
+@pytest.mark.parametrize(
+    ("binding", "allowed", "threads"),
+    [("10-19", "0", 4), ("0,10", "0,2", 2), ("0,20", "0,2", 2)],
+)
+def test_remote_worker_skips_only_native_membind(
+    nodes, memory_status, monkeypatch, binding, allowed, threads
+) -> None:
+    memory_status.side_effect = mock_open(read_data=f"Mems_allowed_list:\t{allowed}\n")
+    mock_allowed_cpus(monkeypatch, cpu_utils.parse_cpu_list(binding))
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    set_threads = Mock()
+    monkeypatch.setattr(torch, "set_num_threads", set_threads)
+    # Use an operator available even on test hosts without the CPU extension.
+    monkeypatch.setattr(
+        torch.ops.sgl_kernel,
+        "init_cpu_threads_env",
+        torch.ops.aten.numel,
+        raising=False,
+    )
+    initialized = Mock()
+
+    def bootstrap_threads(*, local_omp_cpuid: str, dist_init_method: str) -> None:
+        torch.ops.sgl_kernel.init_cpu_threads_env(local_omp_cpuid)
+        initialized(dist_init_method)
+
+    bootstrap = SimpleNamespace(_init_cpu_threads_env=bootstrap_threads)
+    cpu_numa_worker.install_binding_hook(bootstrap)
+    bootstrap._init_cpu_threads_env(  # noqa: leading-underscore  # upstream name
+        local_omp_cpuid=binding, dist_init_method="test"
+    )
+    set_threads.assert_called_once_with(threads)
+    initialized.assert_called_once_with("test")
 
 
 def test_process_node_bytes_counts_only_the_bound_nodes(monkeypatch) -> None:
@@ -951,9 +1059,7 @@ def test_node_share_does_not_round_up_with_six_workers() -> None:
     planner.nodes_by_process_name = {f"worker{i}": [0] for i in range(6)}
     planner.kv_process_names = set(planner.nodes_by_process_name)
 
-    share = float(
-        planner.memory_share_env("worker0", [0])[cpu_numa_memory.NODE_SHARE_ENV]
-    )
+    share = float(planner.memory_share_env("worker0")[cpu_numa_memory.NODE_SHARE_ENV])
 
     assert 0 < share * 6 <= 1
 
@@ -1085,14 +1191,32 @@ def numa_budget_gib(
     reductions: list | None = None,
     bound: bool = True,
     peer_bound: bool = True,
+    node_stats_gib: dict[int, tuple[int, int]] | None = None,
+    inactive_file_gib: dict[int, int] | None = None,
+    unreadable: str | None = None,
 ) -> float | None:
     gib = 1 << 30
+    gib_in_kibibytes = gib // 1024
+    stats = node_stats_gib or {3: (node_total_gib, node_free_gib)}
+    inactive_file_gib = inactive_file_gib or {}
     monkeypatch.setattr(
-        cpu_numa_topology, "bound_nodes", lambda: [3] if bound else None
+        cpu_numa_topology, "bound_nodes", lambda: list(stats) if bound else None
     )
-    monkeypatch.setattr(
-        cpu_numa_memory, "bound_node_total_bytes", lambda _n: node_total_gib * gib
-    )
+
+    def node_meminfo(node: int) -> dict[str, int]:
+        total, free = stats[node]
+        inactive = inactive_file_gib.get(node, 0)
+        return {
+            **({"MemTotal": total * gib_in_kibibytes} if unreadable != "total" else {}),
+            **(
+                {"MemFree": (free - inactive) * gib_in_kibibytes}
+                if unreadable != "free"
+                else {}
+            ),
+            "Inactive(file)": inactive * gib_in_kibibytes,
+        }
+
+    monkeypatch.setattr(cpu_numa_memory, "read_node_meminfo_kibibytes", node_meminfo)
     monkeypatch.setattr(
         cpu_numa_memory, "process_node_bytes", lambda _n: process_node_gib * gib
     )
@@ -1100,9 +1224,6 @@ def numa_budget_gib(
         cpu_numa_memory, "process_resident_bytes", lambda: resident_gib * gib
     )
     monkeypatch.setattr(cpu_numa_memory, "node_memory_share", lambda: share)
-    monkeypatch.setattr(
-        cpu_numa_memory, "bound_node_free_bytes", lambda _n: node_free_gib * gib
-    )
     monkeypatch.setattr(
         runner, "get_schedule", lambda: SimpleNamespace(mem_fraction_static=0.9)
     )
@@ -1242,6 +1363,47 @@ def numa_budget_gib(
 )
 def test_numa_budget(monkeypatch, kwargs, expected_gib) -> None:
     assert numa_budget_gib(monkeypatch, **kwargs) == pytest.approx(expected_gib)
+
+
+def test_numa_budget_caps_each_possible_allocation_node(monkeypatch) -> None:
+    # Either worker may allocate entirely on node 2, even if its CPUs are on node 0.
+    budget = numa_budget_gib(
+        monkeypatch,
+        node_free_gib=0,
+        node_stats_gib={0: (100, 90), 2: (100, 35)},
+        process_node_gib=20,
+        share=0.5,
+    )
+    assert budget == pytest.approx(12.5)
+
+
+def test_numa_budget_counts_reclaimable_inactive_file_cache(monkeypatch) -> None:
+    assert numa_budget_gib(
+        monkeypatch, node_free_gib=100, inactive_file_gib={3: 20}, share=1.0
+    ) == pytest.approx(75)
+
+
+@pytest.mark.parametrize("unreadable", ["allowed", "total", "free"])
+def test_numa_budget_fails_closed_when_node_memory_is_unreadable(
+    monkeypatch, memory_status, unreadable
+) -> None:
+    if unreadable == "allowed":
+        memory_status.side_effect = mock_open(read_data="")
+    else:
+        pass
+    reductions: list = []
+
+    with pytest.raises(RuntimeError, match="Cannot read"):
+        numa_budget_gib(
+            monkeypatch,
+            node_free_gib=200,
+            share=0.5,
+            peer_budget_gib=80,
+            reductions=reductions,
+            unreadable=unreadable,
+        )
+
+    assert reductions == [0]
 
 
 @pytest.mark.parametrize(
@@ -1654,12 +1816,13 @@ def test_all_engine_binding_is_counted_for_placement_and_budget(
 
     assert _BIND not in default_env
     assert cpu_numa_topology.bound_cpus(actual_default_env) is None
-    assert cpu_numa_topology.bound_nodes(actual_default_env) == [default_node]
+    assert cpu_numa_topology.binding_range(actual_default_env) == [default_node]
+    assert cpu_numa_topology.bound_nodes(actual_default_env) == list(range(6))
     auto_node = (
         default_node if overlap else next(n for n in range(4) if n != default_node)
     )
     assert auto_env[_BIND] == nodes[auto_node]
-    expected_share = 0.5 if overlap else 1.0
+    expected_share = 0.5
     assert float(default_env[cpu_numa_memory.NODE_SHARE_ENV]) == expected_share
     assert float(auto_env[cpu_numa_memory.NODE_SHARE_ENV]) == expected_share
 
@@ -1690,7 +1853,8 @@ def test_all_engine_accounts_for_existing_worker_affinity(nodes, monkeypatch) ->
     assert platform.numa_plan.nodes_by_process_name["default"] == [2]
     with stage_workers.patched_spawn_env(default):
         assert cpu_numa_topology.bound_cpus(os.environ) is None
-        assert cpu_numa_topology.bound_nodes() == [2]
+        assert cpu_numa_topology.binding_range() == [2]
+        assert cpu_numa_topology.bound_nodes() == list(range(6))
         assert float(os.environ[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
         with stage_workers.spawn_affinity(default):
             pass
@@ -1729,7 +1893,7 @@ def test_all_tp_ranks_share_the_effective_node_budget(nodes, monkeypatch) -> Non
         env = platform.get_process_placement_env(
             spec.process_name, spec.stage_specs, env={_BIND: "all"}
         )
-        assert cpu_numa_topology.bound_nodes({_BIND: "all", **env}) == [0]
+        assert cpu_numa_topology.binding_range({_BIND: "all", **env}) == [0]
         assert float(env[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
 
 
@@ -1755,8 +1919,9 @@ def test_all_tp_ranks_resolve_their_own_affinity(nodes, monkeypatch) -> None:
         env = platform.get_process_placement_env(
             spec.process_name, spec.stage_specs, env={_BIND: "all"}
         )
-        assert cpu_numa_topology.bound_nodes({_BIND: "all", **env}) == [rank]
-        assert float(env[cpu_numa_memory.NODE_SHARE_ENV]) == 1.0
+        assert cpu_numa_topology.binding_range({_BIND: "all", **env}) == [rank]
+        assert cpu_numa_topology.bound_nodes({_BIND: "all", **env}) == list(range(6))
+        assert float(env[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
 
 
 def test_all_engine_binding_counts_every_node_in_the_bind_range(
@@ -1782,7 +1947,7 @@ def test_all_engine_binding_counts_every_node_in_the_bind_range(
         "auto", auto.stage_specs, env={_MAP: "auto=1"}
     )
 
-    assert cpu_numa_topology.bound_nodes({_BIND: "all", **default_env}) == [0, 1, 2]
+    assert cpu_numa_topology.binding_range({_BIND: "all", **default_env}) == [0, 1, 2]
     assert auto_env[_BIND] == nodes[1]
     assert float(default_env[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
     assert float(auto_env[cpu_numa_memory.NODE_SHARE_ENV]) == 0.5
@@ -1790,7 +1955,6 @@ def test_all_engine_binding_counts_every_node_in_the_bind_range(
 
 def test_explicit_bind_gets_the_share_of_its_node(nodes, monkeypatch) -> None:
     monkeypatch.delenv(_MAP, raising=False)
-    monkeypatch.setattr(cpu_numa, "bound_nodes", lambda _env=None: [0])
     env = {_BIND: "0-3"}
     plan = cpu_numa.NumaPlacementPlan()
     for name in ("a", "b"):
@@ -1826,7 +1990,7 @@ def test_bound_nodes_skips_cpus_the_topology_hides_and_orders_the_nodes(
         lambda: [(4, 0, 0, 2), (5, 0, 0, 2), (7, 0, 0, 1)],
     )
 
-    assert cpu_numa_topology.bound_nodes() == [1, 2]
+    assert cpu_numa_topology.binding_range() == [1, 2]
 
     monkeypatch.setenv(_BIND, "20-30")
 
@@ -1883,16 +2047,45 @@ def test_cgroup_v1_memory_mounted_at_the_cgroup_root_is_read(tmp_path) -> None:
     ) == [(100, 60)]
 
 
-def test_serve_reads_the_stage_gpus_the_command_line_sets() -> None:
-    patches = ConfigPatchSet()
-    for path, value in (("stages.thinker.gpu", [0, 1]), ("stages.talker_ar.gpu", 2)):
-        patches.add(
-            ConfigPatch.create(
-                path,
-                value,
-                ConfigSource(SourceKind.CLI_DOTTED, "extra CLI args"),
-                root=PipelineConfig,
-            )
-        )
-
-    assert serve.explicit_stage_gpus(patches) == {"thinker": [0, 1], "talker_ar": 2}
+@pytest.mark.parametrize(
+    ("preset", "arguments", "stage_nodes"),
+    [
+        (
+            VoxtralTTSPipelineConfig,
+            ["--tts_generation.gpu", "1"],
+            {"tts_generation": "1"},
+        ),
+        (
+            Qwen3OmniSpeechPipelineConfig,
+            [
+                "--thinker.tp_size",
+                "2",
+                "--thinker.gpu",
+                "[1, 2]",
+                "--talker_ar.gpu",
+                "3",
+            ],
+            {"thinker": "1+2", "talker_ar": "3"},
+        ),
+    ],
+)
+def test_cpu_cli_nodes_do_not_change_shared_gpu_topology(
+    monkeypatch, preset, arguments, stage_nodes
+) -> None:
+    manager = ConfigManager(preset(model_path="test"))
+    monkeypatch.setattr(
+        ConfigManager, "from_model_path", lambda *args, **kwargs: manager
+    )
+    monkeypatch.setattr(serve, "current_platform", CPUOmniPlatform())
+    launch = Mock()
+    monkeypatch.setattr(serve, "launch_server", launch)
+    result = CliRunner().invoke(app, ["serve", "--model-path", "test", *arguments])
+    assert result.exit_code == 0, (result.output, result.exception)
+    config = launch.call_args.args[0]
+    groups = build_process_groups(config.stages, build_stage_placement_plan(config))
+    for name, expected in stage_nodes.items():
+        assert config.stage_named(name).env[cpu_numa.STAGE_NODES_ENV] == expected
+    if preset is VoxtralTTSPipelineConfig:
+        assert len(groups) == 1 and groups[0].gpu_id == 0
+    else:
+        assert config.stage_named("thinker").gpu == [0, 1]
