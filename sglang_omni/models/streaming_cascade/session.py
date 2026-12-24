@@ -157,7 +157,7 @@ class ComponentSession:
         await self.apply_pending()
 
     async def configure(self, chunk: TimedChunk) -> None:
-        settings = (self.pending_settings or self.settings).apply_session(
+        settings = (self.pending_settings or self.settings).apply(
             {k: v for k, v in chunk.payload.items() if k != "type"}
         )
         current = self.settings.node(self.name).component
@@ -174,16 +174,7 @@ class ComponentSession:
             )
         else:
             pass
-        if (
-            current != updated
-            and self.pending_settings is None
-            and current.kind == updated.kind
-            and self.component.reconfigure(updated)
-        ):
-            # note (BKtensor): a component that takes the options in place keeps its work, so the update also lands while the user speaks.
-            self.component.place(settings, self.name)
-            self.settings = settings
-        elif current != updated and self.is_speaking:
+        if current != updated and self.is_speaking:
             raise ValueError(
                 f"cannot replace {self.name!r} while speech is in progress"
             )
@@ -276,7 +267,7 @@ class ComponentHooks(SessionHooks):
         async def create() -> None:
             self.sessions[session_identity] = ComponentSession(
                 self.name,
-                self.settings.apply_session(dict(request.params)),
+                self.settings.apply(dict(request.params)),
                 cast(
                     TentativeBargeInContext | None,
                     request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY),
