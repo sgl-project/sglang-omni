@@ -79,7 +79,11 @@ class ScreenPrefill(FramePrefill):
     # in between, and the step then still shares what comes before that line.
     head: str = ""
 
-    def bodies(self, shot: bytes) -> list[dict]:
+    async def bodies(self, shot: bytes, task: str = "") -> list[dict]:
+        # Note (Jiaxin Deng): with the help step 0 gets on this page; words that ask to hold come too late for a prefill.
+        self.camera.draw_help, self.camera.hold_help = await self.camera.offers(
+            task or self.head
+        )
         # Note (Jiaxin Deng): sglang may keep its state just past the shared text, where no other text can reuse it;
         # a second request with a different ending makes it keep one before that.
         return [
@@ -182,6 +186,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     thinking: str = ""
     # Whether the current step used the reply its prefill drafted; None when drafting is off.
     used_draft: bool | None = None
+    draw_help = hold_help = ""
+    # Whether the last reply ended at its token limit.
+    cut_off = False
     # The number of the last screenshot in --dump-dir; 0 outside a run, as in the warm-up.
     dump_index: int = field(default=0, init=False)
     # Total rounds and clicks per round, set before may_act opens, even on speculative runs.
@@ -612,7 +619,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.unnoted[left_page] = left_label
                 started = time.perf_counter()
                 prefilled = (
-                    await self.screen.claim(self.screen.bodies(shot)[1])
+                    await self.screen.claim((await self.screen.bodies(shot, task))[1])
                     if step == 0 and self.screen
                     else (
                         await self.prefill.claim(
@@ -879,12 +886,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         aim = self.pixel(action) if "x" in action else None
                         if (
                             not DESKTOP
-                            and action["action"] in ("click", "double_click")
+                            and action["action"]
+                            in ("click", "double_click", "long_press")
                             and "x" in action
                         ):
                             # Note (Jiaxin Deng): DeepSeek often lands just beside what it names (the li around a link, the
                             # message box above Send).
                             await self.snap(action)
+                        if action["action"] == "draw":
+                            action["path"] = await self.drawing_path(
+                                client, task, action["element"]
+                            )
                         action_id += 1
                         pixel = self.pixel(action) if "x" in action else None
                         desktop_point = (
@@ -1033,6 +1045,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "click",
                                 "double_click",
                                 "drag",
+                                "draw",
+                                "long_press",
                             )
                             needs_settle = clicked
                             if MACOS and action["action"] != "wait":

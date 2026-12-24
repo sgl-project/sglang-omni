@@ -84,6 +84,11 @@ DICTATION_OFF = re.compile(
 )
 
 
+def match_dictation_start(text: str) -> re.Match[str] | None:
+    """Match on a copy whose character offsets still index the original text."""
+    return DICTATION_ON.match(text.replace("\u00a0", " "))
+
+
 def only_vocabulary(text: str) -> bool:
     """True for a transcript that is only names from the vocabulary prompt, which the ASR model reads back for short noise."""
     terms = {term.strip().casefold() for term in VOCABULARY.split(",") if term.strip()}

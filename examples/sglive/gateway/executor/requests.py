@@ -34,14 +34,18 @@ LineImages = str | tuple[str, str, str]
 
 
 def line_body(
-    model: str, image: LineImages, text: str, system: str = SYSTEM_PROMPT
+    model: str,
+    image: LineImages,
+    text: str,
+    system: str = SYSTEM_PROMPT,
+    max_tokens: int = LINE_MAX_TOKENS,
 ) -> dict:
     """The request of one line-style step."""
     images = [image] if isinstance(image, str) else image
     return {
         "model": model,
         "temperature": 0,
-        "max_tokens": LINE_MAX_TOKENS,
+        "max_tokens": max_tokens,
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": system},

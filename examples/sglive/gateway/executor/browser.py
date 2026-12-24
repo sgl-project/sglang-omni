@@ -10,9 +10,15 @@ from contextlib import asynccontextmanager, contextmanager
 
 import httpx
 from gateway.executor.options import DESKTOP, MACOS, NOTES, STYLE
-from gateway.executor.page_scripts import FOCUSED_FIELD_JS, MARK_JS, OWN_NAMES_JS
+from gateway.executor.page_scripts import (
+    FOCUSED_FIELD_JS,
+    MARK_JS,
+    ON_AREA_JS,
+    OWN_NAMES_JS,
+    STROKES_JS,
+)
 from gateway.executor.prefill import PREFILL, PREFILL_AT_S, FramePrefill
-from gateway.executor.prompts import MAX_HOLD_MS
+from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.screen import (
     FIELD_NOTE,
     OPEN_NOTE,
@@ -236,6 +242,47 @@ class BrowserActions:
             # The click may have started a navigation; the new page has no mark to clear or place.
             pass
 
+    @asynccontextmanager
+    async def button_down(self) -> AsyncIterator[None]:
+        """Keeps the mouse button down where the mouse is, and releases it however the block ends."""
+        try:
+            await self.page.mouse.down()
+            yield
+        except asyncio.CancelledError:
+            # Sent but not waited for, as a page busy in a script must not hold up the stop.
+            asyncio.gather(self.page.mouse.up(), return_exceptions=True)
+            raise
+        except PlaywrightError:
+            await self.page.mouse.up()
+            raise
+        await self.page.mouse.up()
+
+    async def draw(self, path: str) -> None:
+        strokes = await self.page.evaluate(STROKES_JS, path)
+        width, height = self.image_size
+        if not strokes:
+            raise PlaywrightError(
+                "the path has no line to draw or was too long, so nothing was drawn; draw fewer things at a time"
+            )
+        if not all(
+            0 <= x <= width and 0 <= y <= height
+            for stroke in strokes
+            for x, y in stroke
+        ):
+            raise PlaywrightError(
+                f"the path leaves the screenshot, which is {width} wide and {height} high, so nothing was drawn"
+            )
+        # Note (Jiaxin Deng): a small closed stroke on a button is a click on it, so no stroke may start on one.
+        if not await self.page.evaluate(ON_AREA_JS, [stroke[0] for stroke in strokes]):
+            raise PlaywrightError(
+                "a line starts on a button or outside the drawing area, so nothing was drawn"
+            )
+        for start, *points in strokes:
+            await self.page.mouse.move(*start)
+            async with self.button_down():
+                for point in points:
+                    await self.page.mouse.move(*point)
+
     async def execute(self, action: dict) -> None:
         kind = action["action"]
         if CLICK_MARK:
@@ -275,20 +322,19 @@ class BrowserActions:
                 step_x = 4 if end_x >= start_x else -4
                 step_y = 4 if end_y >= start_y else -4
                 await self.page.mouse.move(start_x, start_y)
-                try:
-                    await self.page.mouse.down()
+                async with self.button_down():
                     await self.page.mouse.move(
                         start_x + step_x, start_y + step_y, steps=2
                     )
                     await self.page.mouse.move(end_x, end_y, steps=16)
-                except asyncio.CancelledError:
-                    # Sent but not waited for, as a page busy in a script must not hold up the stop.
-                    asyncio.gather(self.page.mouse.up(), return_exceptions=True)
-                    raise
-                except PlaywrightError:
-                    await self.page.mouse.up()
-                    raise
-                await self.page.mouse.up()
+        elif kind == "draw":
+            await self.draw(action["path"])
+        elif kind == "long_press":
+            if not 0 < action["ms"] <= MAX_MOUSE_HOLD_MS:
+                raise PlaywrightError(f"hold takes 1 to {MAX_MOUSE_HOLD_MS} ms")
+            await self.page.mouse.move(*self.pixel(action))
+            async with self.button_down():
+                await asyncio.sleep(action["ms"] / 1000)
         elif kind == "type":
             if not DESKTOP:
                 await self.page.keyboard.press("ControlOrMeta+a")
