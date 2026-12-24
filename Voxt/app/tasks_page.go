@@ -16,6 +16,7 @@ type tasksActions interface {
 	// The draft.
 	reviewNewTask()
 	editTaskDraft(to string)
+	leaveTaskDraft()
 	sendTask()
 	talkToTask(id string)
 	taskMicrophone()

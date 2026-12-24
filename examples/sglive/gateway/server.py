@@ -19,7 +19,7 @@ from gateway.executor.options import DESKTOP, MACOS, VIEWPORT
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
 from gateway.session.gateway import HTTP_LIMITS, Gateway, ModelClient
-from gateway.session.options import ASR_URL, FRONT_WS, ROOT, VOCABULARY
+from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCABULARY
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
@@ -45,12 +45,17 @@ gateway = Gateway()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    if NATIVE_CLIENT and FRONT_WS:
+    if NATIVE_CLIENT and TTS_BASE_URL:
+        raise RuntimeError(
+            "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
+        )
+    elif NATIVE_CLIENT and FRONT_WS:
         raise RuntimeError(
             "Native audio playback is unsupported; use --front-ws off with --native-client."
         )
-    if gateway.http.is_closed:
+    elif gateway.http.is_closed:
         gateway.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
+        gateway.tts = gateway.build_tts()
     else:
         pass
     gateway.ready_models = ()
@@ -351,6 +356,14 @@ async def client_socket(socket: WebSocket) -> None:
                     gateway.pending.cancel()
                     gateway.pending = None
                 gateway.release()
+            else:
+                pass
+            if gateway.tts is not None:
+                await gateway.tts.cancel(
+                    "disconnect", emit_stop=False, record_interruption=False
+                )
+            else:
+                pass
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.memory.reset()
             # Nor may its speech still being transcribed be carried into the next client's first utterance.
