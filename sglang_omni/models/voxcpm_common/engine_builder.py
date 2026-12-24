@@ -262,6 +262,9 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
                 self.vae.optimize_for_inference(
                     cast_decoder_bf16=self.variant == "voxcpm2"
                 )
+            elif device.startswith("xpu"):
+                # Folding weight_norm keeps the decoded samples and drops the per-call weight recomputation, over half of an XPU window decode.
+                self.vae.optimize_for_inference()
             else:
                 pass
             if self.variant == "voxcpm2":
