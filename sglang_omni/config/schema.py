@@ -851,6 +851,14 @@ class PipelineConfig(BaseModel):
     service_startup_policy: Literal["sequential", "gpu_aware"] = "sequential"
     "Whether services may start concurrently when their GPU resources are disjoint."
 
+    @field_validator("realtime_listening_event_grace_s", mode="before")
+    @classmethod
+    def validate_listening_event_grace(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("realtime_listening_event_grace_s must be a number")
+        else:
+            return value
+
     def model_dump(self, **kwargs: Unpack[ModelDumpOptions]) -> dict[str, object]:
         """Dump with each stage serialized by its runtime class.
 

@@ -172,6 +172,13 @@ def invoke_serve(
             (60, 30),
             None,
         ),
+        (
+            DuplexPipelineConfig,
+            {},
+            ["--realtime-listening-event-enabled"],
+            (60, 300),
+            1,
+        ),
     ],
 )
 def test_timeout_configuration_reaches_served_capabilities(
@@ -230,6 +237,7 @@ def test_timeout_configuration_reaches_served_capabilities(
             assert "listening_event_grace_s" not in limits
         else:
             assert limits["is_listening_event_enabled"] is True
+            assert type(limits["listening_event_grace_s"]) in (int, float)
             assert limits["listening_event_grace_s"] == listening_grace_seconds
         assert limits["max_output_bytes"] == deployment_limits.max_output_bytes
         assert limits["cleanup_timeout_s"] == deployment_limits.cleanup_timeout_s
@@ -458,6 +466,38 @@ def test_pipeline_rejects_invalid_timeouts(
     )
     with pytest.raises(ValueError, match=field_name):
         ConfigManager.from_file(str(config_file))
+
+
+@pytest.mark.parametrize("grace_seconds", [True, False])
+def test_boolean_listening_grace_is_rejected(grace_seconds: bool) -> None:
+    """True scheduled a one-second timer but appeared as a boolean in granted limits."""
+    with pytest.raises(ValueError, match="listening_event_grace_s"):
+        RuntimeLimits(
+            is_listening_event_enabled=True, listening_event_grace_s=grace_seconds
+        )
+    with pytest.raises(ValueError, match="realtime_listening_event_grace_s"):
+        DuplexPipelineConfig(
+            model_path="test", realtime_listening_event_grace_s=grace_seconds
+        )
+
+
+@pytest.mark.parametrize("grace_seconds", [True, False])
+def test_boolean_listening_grace_fails_before_pipeline_start(
+    grace_seconds: bool,
+) -> None:
+    """Python overrides used to let True reach pipeline startup as a grace period."""
+    with (
+        patch(
+            "sglang_omni.serve.launcher.MultiProcessPipelineRunner",
+            side_effect=AssertionError("pipeline started with a boolean grace period"),
+        ),
+        pytest.raises(ValueError, match="listening_event_grace_s"),
+    ):
+        launch_server(
+            DuplexPipelineConfig(model_path="test"),
+            enable_realtime=True,
+            realtime_listening_event_grace_s=grace_seconds,
+        )
 
 
 def test_false_is_not_a_positive_idle_timeout() -> None:

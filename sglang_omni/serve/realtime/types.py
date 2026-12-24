@@ -102,7 +102,9 @@ class RuntimeLimits:
     listening_event_grace_s: float = DEFAULT_LISTENING_EVENT_GRACE_S
 
     def __post_init__(self) -> None:
-        if any(
+        if isinstance(self.listening_event_grace_s, bool):
+            raise ValueError("listening_event_grace_s must be a number")
+        elif any(
             not math.isfinite(limit) or limit <= 0
             for limit_name, limit in asdict(self).items()
             if limit_name != "is_listening_event_enabled"

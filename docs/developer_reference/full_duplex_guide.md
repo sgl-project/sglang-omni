@@ -612,9 +612,10 @@ Clients connect to `/v1/realtime` over WebSocket. They send 16 kHz mono PCM16 au
 
 1. After `session.created`, send `session.update` and wait for `session.updated`.
 2. Send audio with `input_audio_buffer.append` at the pace it is captured; replies arrive while you send.
-3. When the audio ends, send `sglang.input_audio.end`, wait for `sglang.input_audio.drained`, then send `session.close`. With MiniCPM-o natural finish, follow [Let MiniCPM-o finish a reply](#let-minicpm-o-finish-a-reply) before closing.
+3. When the audio ends, send `sglang.input_audio.end` and wait for `sglang.input_audio.drained`.
+4. If you are waiting for `sglang.turn.listening` or a late reply, keep the WebSocket open and continue reading after `sglang.input_audio.drained`. With MiniCPM-o natural finish, follow [Let MiniCPM-o finish a reply](#let-minicpm-o-finish-a-reply). Send `session.close` when you are done.
 
-After `sglang.input_audio.drained`, a server configured to emit `sglang.turn.listening` can report that the session has yet to start its first response. A reply can still begin later, including while MiniCPM-o processes its natural-finish tail. The listening event leaves the idle deadline in place.
+`sglang.turn.listening` means no response had started when the server queued the event. It does not extend the idle deadline. You can still receive `response.created` later, including during MiniCPM-o's natural-finish tail.
 
 When the session ends, the server closes the WebSocket with one of these codes:
 
@@ -629,7 +630,11 @@ The server closes a session with `session_capacity_exhausted` when its next unit
 
 If a session has no input and no output for `realtime_idle_timeout_s`, the server closes it with `idle_timeout`. The pipeline configuration defaults to 300 seconds for native sessions and 6 hours for audio Session graphs, including the streaming cascade. WebSocket pings do not count as activity. Set `realtime_idle_timeout_s` in the pipeline YAML or override it with `--realtime-idle-timeout-s`. The server also waits for the first `session.update` up to `realtime_session_update_timeout_s` (default 60 seconds), which can be overridden with `--realtime-session-update-timeout-s`. The server does not offer WebSocket compression (permessage-deflate) unless the pipeline YAML sets `ws_per_message_deflate: true`.
 
-Set `realtime_listening_event_enabled: true` in the pipeline YAML or pass `--realtime-listening-event-enabled` to enable the event. Use `--no-realtime-listening-event` to disable it for a launch. An open session that has never started a response emits the event once after `realtime_listening_event_grace_s` seconds from drain (default 1, CLI override `--realtime-listening-event-grace-s`). The event repeats the drain's `accepted_end_ms` and `consumed_ms`, echoes the input end's `client_event_id`, and reports elapsed time from input end in `since_end_ms`.
+`sglang.turn.listening` is off by default. Set `realtime_listening_event_enabled: true` in the pipeline YAML or pass `--realtime-listening-event-enabled` to enable it. Use `--no-realtime-listening-event` to disable it for a launch.
+
+The grace period starts when the server queues `sglang.input_audio.drained` and lasts `realtime_listening_event_grace_s` seconds (default 1, CLI override `--realtime-listening-event-grace-s`). After that period the server emits `sglang.turn.listening` at most once per session, only if no response has ever started. Session closure, an idle timeout or a full output queue can prevent delivery.
+
+The event repeats the drain's `accepted_end_ms` and `consumed_ms`, echoes the input end's `client_event_id`, and reports elapsed time from input end in `since_end_ms`.
 
 For a Python client, see `warmup` in `playground/realtime/app.py`.
 
