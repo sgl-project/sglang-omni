@@ -81,7 +81,7 @@ public enum PressRules {
             via = ScreenVia.mouse
         }
         var labels: [String] = []
-        for text in [listed.control.name] + pressedLabels(found, in: tree) where !text.isEmpty && !labels.contains(text) {
+        for text in [fullLabel(element, in: tree)] + pressedLabels(found, in: tree) where !text.isEmpty && !labels.contains(text) {
             labels.append(text)
         }
         return .success(PressFound(labels: labels, point: point, via: via))
@@ -146,13 +146,13 @@ public enum PressRules {
     /// The labels of an element and of the pressed control around it: a page
     /// can answer with the text or the icon in a button.
     static func pressedLabels<T: PressTree>(_ element: T.Element, in tree: T) -> [String] {
-        var labels = [label(element, in: tree)]
+        var labels = [fullLabel(element, in: tree)]
         var next: T.Element? = element
         for _ in 0..<maxDepth {
             guard let e = next else { break }
             let kind = role(e, in: tree)
             if pressedRoles.contains(kind) {
-                labels.append(label(e, in: tree))
+                labels.append(fullLabel(e, in: tree))
                 break
             }
             if pageRoles.contains(kind) { break }
@@ -162,6 +162,12 @@ public enum PressRules {
     }
 
     private static func role<T: ScreenTree>(_ element: T.Element, in tree: T) -> String { tree.string(element, "AXRole") ?? "" }
+
+    // Note (Jiaxin Deng): the app judges the risk from these, and a word like
+    // "Delete" can stand after what a look shows of a long name.
+    private static func fullLabel<T: ScreenTree>(_ element: T.Element, in tree: T) -> String {
+        ScreenRules.label(element, role: role(element, in: tree), subrole: tree.string(element, "AXSubrole") ?? "", in: tree, limit: .max)
+    }
 
     private static func label<T: ScreenTree>(_ element: T.Element, in tree: T) -> String {
         ScreenRules.label(element, role: role(element, in: tree), subrole: tree.string(element, "AXSubrole") ?? "", in: tree)

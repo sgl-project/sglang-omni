@@ -70,6 +70,12 @@ final class ScreenPressTests: XCTestCase {
         XCTAssertEqual(try? find("send", hit: "row", in: page).get().via, ScreenVia.ax, "an app may answer with the group around it")
     }
 
+    func testAllOfALongNameIsJudged() {
+        let start = String(repeating: "a", count: ScreenRules.maxName), long = start + " Delete"
+        XCTAssertEqual(try? find("send", name: start, hit: "send", in: edit("send") { $0.name = long }).get().labels, [long])
+        XCTAssertEqual(try? find("send", hit: "text", in: edit("text") { $0.name = long }).get().labels, ["Send", long])
+    }
+
     func testAControlThatIsCovered() {
         XCTAssertEqual(find("send", hit: "other", in: page), .failure(.covered))
         XCTAssertEqual(find("send", hit: nil, in: page), .failure(.covered))

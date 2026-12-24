@@ -171,9 +171,10 @@ public enum ScreenRules {
     }
 
     /// The name an element shows, "" for none.
-    static func label<T: ScreenTree>(_ element: T.Element, role: String, subrole: String, in tree: T) -> String {
+    static func label<T: ScreenTree>(_ element: T.Element, role: String, subrole: String, in tree: T,
+                                     limit: Int = maxName) -> String {
         for attribute in ["AXTitle", "AXDescription", "AXPlaceholderValue"] {
-            let name = oneLine(tree.string(element, attribute) ?? "", limit: maxName)
+            let name = oneLine(tree.string(element, attribute) ?? "", limit: limit)
             if !name.isEmpty { return name }
         }
         return subroleNames[subrole] ?? unnamed[role] ?? ""

@@ -166,10 +166,11 @@ final class Server: @unchecked Sendable {
 
     /// Before any exit: the mouse button that a press holds, a paste's
     /// clipboard restore still to come (at most 500 ms), the output's
-    /// mutes, the recordings.
+    /// mutes, the recordings, the browsers' pages.
     func exiting(_ why: String) {
         acts.gate.close()
         beforeExit(textio.restores, cancelCaptures: { capture.cancelAll(); speech.cancelAll() }, undoOutput: { output.undo(why) })
+        front.releaseAllAccessibility()
     }
 
     func handle(id: String, method: String, _ msg: Incoming, clock: RequestClock) {
