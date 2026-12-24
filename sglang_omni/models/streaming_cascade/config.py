@@ -736,6 +736,7 @@ class ComponentGraphConfig(BaseModel):
             unit_ms=unit_ms,
             controls=controls,
             hot_settings=hot_settings,
+            settings_check=self.apply_session,
             sampling_parameters=(
                 tuple(SAMPLING_FIELDS) if "sampling" in hot_settings else ()
             ),

@@ -157,10 +157,21 @@ class SophonReply(Replier):
         self.emit: ChunkEmitter | None = None
         # The output of a draft, until the policy releases its turn
         self.held: dict[int, list[TimedChunk]] = {}
+        # The newest turn the policy has released. A long request travels in pieces and can arrive after its release.
+        self.released_turn = -1
+
+    def hold(self, chunk: TimedChunk) -> None:
+        """Holds the output of a draft whose turn is not released yet."""
+        assert chunk.turn is not None
+        if chunk.payload.get("draft") and chunk.turn > self.released_turn:
+            self.held[chunk.turn] = []
+        else:
+            pass
 
     async def control(self, event: TimedChunk) -> None:
         if control_type(event) == RELEASE:
-            assert self.emit is not None
+            assert self.emit is not None and event.turn is not None
+            self.released_turn = max(self.released_turn, event.turn)
             for chunk in self.held.pop(event.turn, []):
                 self.emit(chunk)
         elif control_type(event) == INTERRUPT:
@@ -192,10 +203,7 @@ class SophonReply(Replier):
                 and chunk.turn not in replies.interrupted
             ):
                 await replies.finish()
-                if chunk.payload.get("draft"):
-                    self.held[chunk.turn] = []
-                else:
-                    pass
+                self.hold(chunk)
                 replies.start(chunk.turn, self.speak(chunk, self.out))
             else:
                 pass
