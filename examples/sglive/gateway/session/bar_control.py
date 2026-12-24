@@ -152,7 +152,7 @@ class BarControl:
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
             had_speech = bool(self.speech)
-            self.speech.clear()
+            self.drop_speech()
             self.preroll.clear()
             self.carried = self.pending_audio = b""
             self.carried_bytes = 0

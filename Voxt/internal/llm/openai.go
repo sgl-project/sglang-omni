@@ -254,7 +254,9 @@ relax:
 	defer resp.Body.Close()
 	var out Response
 	if stream {
-		out, err = o.readStream(ctx, resp.Body, req.OnDelta, req.Timeout)
+		n, _ := sent["n"].(int)
+		jsonN, _ := sent["n"].(float64) // Extra Body numbers decode as float64.
+		out, err = o.readStream(ctx, resp.Body, req.OnDelta, req.Timeout, n > 1 || jsonN > 1)
 	} else {
 		out, err = o.readOne(ctx, resp.Body, req.Timeout)
 	}
@@ -408,7 +410,7 @@ func (o *OpenAI) readOne(ctx context.Context, body io.Reader, timeout time.Durat
 	return out, nil
 }
 
-func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(string), timeout time.Duration) (Response, error) {
+func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(string), timeout time.Duration, multipleChoices bool) (Response, error) {
 	switch {
 	case o.responsesAPI():
 		return o.readResponseStream(ctx, body, onDelta, timeout)
@@ -460,7 +462,7 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 			out.Usage = r.Usage.usage()
 		}
 		for _, c := range r.Choices {
-			if c.Index != 0 {
+			if multipleChoices && c.Index != 0 {
 				continue
 			}
 			if c.Delta != nil && c.Delta.Content != nil && *c.Delta.Content != "" {

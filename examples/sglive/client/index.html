@@ -223,6 +223,8 @@ function describe(action = {}) {
     case "enter": return "按 Return 确认";
     case "scroll": return `滚动屏幕${action.direction ? `（${action.direction}）` : ""}`;
     case "drag": return `拖动${target}`;
+    case "draw": return "用画笔绘制";
+    case "long_press": return `长按${target}`;
     case "open_app": return `打开 ${action.name || name || "应用"}`;
     case "switch_tab": return `切换至第 ${action.index || "指定"} 个标签页`;
     case "goto":
