@@ -5767,6 +5767,9 @@ def test_background_guard_uses_display_relative_control_bounds(
         ("A- button", "A\u2212", "A+"),
         ("C# button", "C#", "C++"),
         ("+5 button", "+5", "-5"),
+        ("Add #3 button", "+ Add #3", "+ Add #4"),
+        ("+ Add #3 button", "+ Add #3", "- Add #3"),
+        ("+ C+ button", "+ C+", "+ C++ >"),
     ],
 )
 def test_named_click_tells_names_with_the_same_letters_apart(
@@ -5818,6 +5821,11 @@ def test_named_click_tells_names_with_the_same_letters_apart(
         ("Sign in button", "Sign-in"),
         ("the Green button.", "Green"),
         ("\uff0b button", "+"),
+        ("Add #3 button", "+ Add #3"),
+        ("+ Add #3", "Add #3"),
+        ("Page #2", "Page #2 >"),
+        ("Word", "Word\u2122"),
+        ("Word\u2122 button", "Word"),
     ],
 )
 def test_named_click_ignores_symbols_that_only_one_name_has(
