@@ -1593,6 +1593,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.title = AsyncMock(return_value="Google Chrome — New Tab")
         page.apps_on_other_screens = MagicMock(return_value=[])
         page.buttons_within = MagicMock(return_value=[])
+        page.security_switch = MagicMock(return_value=None)
 
         async def record_act(
             fence,

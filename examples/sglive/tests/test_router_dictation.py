@@ -177,6 +177,7 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
             self.wait_for_load_state = AsyncMock()
             self.evaluate = AsyncMock(return_value=["Text editor", False, False])
             self.buttons_within, self.frames = Mock(return_value=[]), []
+            self.security_switch = Mock(return_value=None)
 
         @property
         def url(self) -> str:
