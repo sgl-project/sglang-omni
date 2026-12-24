@@ -52,6 +52,36 @@ class Listener(Protocol):
     def stop(self) -> None: ...
 
 
+class ShutdownHandler(Protocol):
+    def __call__(self, failed: bool = False, /) -> None: ...
+
+
+shutdown_server: ShutdownHandler | None = None
+
+
+def request_shutdown(failed: bool = False) -> None:
+    """Ask the hosting ASGI server to stop after a native-only session ends."""
+    if shutdown_server is not None:
+        shutdown_server(failed)
+    else:
+        pass
+
+
+def watch_native_client(task: asyncio.Task[None]) -> asyncio.Task[None]:
+    """Stop the gateway server if the sole native client ends or fails."""
+
+    def on_done(finished: asyncio.Task[None]) -> None:
+        if finished.cancelled():
+            return
+        exc = finished.exception()
+        if exc is not None:
+            print(f"Native desktop session ended: {exc}", file=sys.stderr)
+        request_shutdown(failed=exc is not None)
+
+    task.add_done_callback(on_done)
+    return task
+
+
 async def cancel_task(task: asyncio.Task[None] | None) -> None:
     if task is not None:
         task.cancel()
@@ -116,8 +146,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 else None
             )
             native_client = (
-                asyncio.create_task(
-                    NativeDesktopClient(settings.native_client_url).run()
+                watch_native_client(
+                    asyncio.create_task(
+                        NativeDesktopClient(settings.native_client_url).run()
+                    )
                 )
                 if NATIVE_CLIENT
                 else None
