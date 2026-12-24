@@ -1,5 +1,7 @@
 """Desktop panel command messages and click-through safety."""
 
+from __future__ import annotations
+
 import asyncio
 import io
 import json
@@ -8,13 +10,53 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway import bar, server
-from gateway.bar import BarProcess
-from gateway.server import Gateway
+from gateway.bar import state as bar
+from gateway.bar.state import BarProcess
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session.gateway import Gateway
+from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 
 if sys.platform == "darwin":
-    from gateway import bar_macos, macos, macos_input
+    from gateway.bar import macos as bar_macos
+    from gateway.desktop import macos, macos_input
+
+    class IsolatedPasteboardTextView(bar_macos.AppKit.NSTextView):
+        pasteboard: bar_macos.AppKit.NSPasteboard | None = None
+
+        def copy_(self, sender: bar_macos.AppKit.NSObject | None) -> None:
+            assert self.pasteboard is not None
+            self.pasteboard.clearContents()
+            self.writeSelectionToPasteboard_types_(
+                self.pasteboard, self.writablePasteboardTypes()
+            )
+
+        def cut_(self, sender: bar_macos.AppKit.NSObject | None) -> None:
+            assert self.pasteboard is not None
+            self.pasteboard.clearContents()
+            if self.writeSelectionToPasteboard_types_(
+                self.pasteboard, self.writablePasteboardTypes()
+            ):
+                self.delete_(sender)
+            else:
+                pass
+
+        def paste_(self, sender: bar_macos.AppKit.NSObject | None) -> None:
+            assert self.pasteboard is not None
+            self.readSelectionFromPasteboard_type_(
+                self.pasteboard, bar_macos.AppKit.NSPasteboardTypeString
+            )
+
+    class FieldEditorDelegate(bar_macos.AppKit.NSObject):
+        field_editor: IsolatedPasteboardTextView | None = None
+
+        def windowWillReturnFieldEditor_toObject_(
+            self,
+            window: bar_macos.AppKit.NSWindow,
+            client: bar_macos.AppKit.NSObject,
+        ) -> IsolatedPasteboardTextView | None:
+            return self.field_editor
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS controls")
@@ -131,7 +173,7 @@ def test_unfinished_lock_releases_matching_id(
 def test_native_mic_reports_browser_state_and_end_closes_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(server, "DESKTOP", True)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
 
     async def run() -> None:
         gateway = Gateway()
@@ -171,7 +213,7 @@ def test_native_mic_reports_browser_state_and_end_closes_client(
 def test_muting_discards_partial_voice_without_canceling_active_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(server, "DESKTOP", True)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
 
     async def run() -> None:
         gateway = Gateway()
@@ -267,8 +309,8 @@ def test_pointer_waits_for_ack_and_rechecks_target(
 
 
 def test_child_exit_restores_web_controls(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(server, "DESKTOP", True)
-    monkeypatch.setattr(server, "MACOS", True)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
+    patch_all(monkeypatch, "session", "MACOS", True)
 
     async def run() -> None:
         gateway = Gateway()
@@ -304,7 +346,7 @@ def test_child_exit_restores_web_controls(monkeypatch: pytest.MonkeyPatch) -> No
 def test_native_typed_commands_and_control_clicks_preserve_pending_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(server, "DESKTOP", True)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
 
     async def run() -> None:
         gateway = Gateway()
@@ -460,3 +502,338 @@ def test_hit_inspection_waits_only_for_overlapping_panel_and_rechecks_gate(
         assert click.call_args.args[:3] == (500, 600, False)
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer gate")
+@pytest.mark.parametrize("with_panel", [False, True])
+@pytest.mark.parametrize(
+    "action, expected_hits",
+    [
+        ({"action": "click", "x": 1200, "y": 500}, (None,)),
+        ({"action": "double_click", "x": 500, "y": -5}, (None,)),
+        (
+            {"action": "drag", "x": 500, "y": 500, "to_x": 1200, "to_y": 500},
+            (None, None),
+        ),
+        (
+            {"action": "drag", "x": 500, "y": 500, "to_x": 500, "to_y": 1001},
+            (None, None),
+        ),
+        (
+            {"action": "drag", "x": 1200, "y": 500, "to_x": 500, "to_y": 500},
+            (None, None),
+        ),
+        (
+            {"action": "drag", "x": -10, "y": 500, "to_x": 1200, "to_y": 500},
+            (None, None),
+        ),
+    ],
+)
+def test_off_grid_actions_skip_panel_lock_and_hit_tests_until_act(
+    monkeypatch: pytest.MonkeyPatch,
+    with_panel: bool,
+    action: dict,
+    expected_hits: tuple[None, ...],
+) -> None:
+    async def run() -> None:
+        page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.monitor = Mock(generation=1)
+        panel = Mock(lock_pointer=AsyncMock(return_value=7), process=Mock(pid=42))
+        page.pointer_bar = panel if with_panel else None
+        page.check = Mock()
+        page.focus = Mock(return_value=9)
+        target = macos.Target(7, 9, (0, 0, 1470, 956), 1, (0, 0, 1470, 956), 1)
+        ax_hit = Mock(return_value="Delete")
+        click = AsyncMock()
+        drag = AsyncMock()
+        monkeypatch.setattr(macos.ax, "hit", ax_hit)
+        monkeypatch.setattr(macos.ax, "pressed_labels", lambda element: [element])
+        monkeypatch.setattr(
+            macos, "window_frames", lambda *args, **kwargs: [(0, 0, 1470, 956)]
+        )
+        monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+        monkeypatch.setattr(macos, "click", click)
+        monkeypatch.setattr(macos, "drag", drag)
+
+        hits = await page.action_hits(target, action)
+        assert hits == expected_hits
+        panel.lock_pointer.assert_not_awaited()
+        ax_hit.assert_not_called()
+
+        with pytest.raises(PlaywrightError, match="Click outside the captured display"):
+            await page.act(target, action, expected_hits=hits)
+        panel.lock_pointer.assert_not_awaited()
+        ax_hit.assert_not_called()
+        click.assert_not_awaited()
+        drag.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer gate")
+def test_scroll_panel_overlap_checks_pointer_location_and_missing_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.pointer_bar = Mock(process=Mock(pid=42))
+    target = macos.Target(7, 9, (0, 0, 1470, 956), 1, (0, 0, 1470, 956), 1)
+    monkeypatch.setattr(
+        macos, "window_frames", lambda *args, **kwargs: [(0, 0, 200, 100)]
+    )
+    monkeypatch.setattr(macos.Q, "CGEventCreate", lambda _: None)
+    assert page.panel_overlaps(target, {"action": "scroll", "dy": 120}) is False
+
+    monkeypatch.setattr(macos.Q, "CGEventCreate", lambda _: object())
+    monkeypatch.setattr(macos.Q, "CGEventGetLocation", lambda _: (50.0, 50.0))
+    assert page.panel_overlaps(target, {"action": "scroll", "dy": 120}) is True
+    monkeypatch.setattr(macos.Q, "CGEventGetLocation", lambda _: (500.0, 500.0))
+    assert page.panel_overlaps(target, {"action": "scroll", "dy": 120}) is False
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer gate")
+def test_click_with_extra_off_grid_drag_keys_still_guards_panel_and_hits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.monitor = Mock(generation=1)
+        hidden = False
+
+        async def lock() -> int:
+            nonlocal hidden
+            hidden = True
+            return 7
+
+        def unlock(pointer_id: int) -> None:
+            nonlocal hidden
+            hidden = False
+
+        def frames(
+            pid: int, *, on_screen_only: bool = True
+        ) -> list[tuple[int, int, int, int]]:
+            return [] if on_screen_only and hidden else [(0, 0, 1470, 956)]
+
+        panel = Mock(
+            lock_pointer=AsyncMock(side_effect=lock),
+            unlock_pointer=Mock(side_effect=unlock),
+            process=Mock(pid=42),
+        )
+        page.pointer_bar = panel
+        page.check = Mock()
+        page.focus = Mock(return_value=9)
+        target = macos.Target(7, 9, (0, 0, 1470, 956), 1, (0, 0, 1470, 956), 1)
+        action = {"action": "click", "x": 500, "y": 500, "to_x": 1200, "to_y": -10}
+        ax_hit = Mock(return_value="Delete")
+        monkeypatch.setattr(macos.ax, "hit", ax_hit)
+        monkeypatch.setattr(macos.ax, "pressed_labels", lambda element: [element])
+        monkeypatch.setattr(macos, "window_frames", frames)
+        monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+
+        assert page.panel_overlaps(target, action) is True
+        hits = await page.action_hits(target, action)
+        assert hits == (("Delete", "Delete"),)
+        panel.lock_pointer.assert_awaited_once()
+        ax_hit.assert_called_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer gate")
+@pytest.mark.parametrize(
+    "action, rect",
+    [
+        ({"action": "click", "x": 1150, "y": 500}, (1000.0, 400.0, 1800.0, 600.0)),
+        ({"action": "click", "x": -50, "y": 500}, (-200.0, 400.0, 400.0, 600.0)),
+        ({"action": "click", "x": 500, "y": 1050}, (600.0, 700.0, 900.0, 1200.0)),
+        ({"action": "click", "x": 500, "y": -50}, (600.0, -200.0, 900.0, 300.0)),
+    ],
+)
+def test_listed_place_ignores_off_grid_point_over_edge_straddling_control(
+    action: dict, rect: tuple[float, float, float, float]
+) -> None:
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    target = macos.Target(7, 9, (0, 0, 1470, 956), 1, (0, 0, 1470, 956), 1)
+    runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
+    # Control centered inside the display whose bounds extend past the display edge.
+    runner.table = [{"name": "Wide", "rect": rect}]
+    assert runner.listed_place(action, target) is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS controls")
+def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = bar_macos.AppKit.NSApplication.sharedApplication()
+    app.setActivationPolicy_(bar_macos.AppKit.NSApplicationActivationPolicyAccessory)
+    panel = (
+        bar_macos.FloatingPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            ((-1000.0, -1000.0), (340.0, 44.0)),
+            bar_macos.AppKit.NSWindowStyleMaskBorderless
+            | bar_macos.AppKit.NSWindowStyleMaskNonactivatingPanel,
+            bar_macos.AppKit.NSBackingStoreBuffered,
+            False,
+        )
+    )
+    events: list[str] = []
+    monkeypatch.setattr(
+        bar_macos,
+        "send_command",
+        lambda command: events.append(f"command:{command}"),
+    )
+    try:
+        field = bar_macos.AppKit.NSTextField.alloc().initWithFrame_(
+            ((0.0, 0.0), (300.0, 24.0))
+        )
+        controls = bar_macos.BarControls.alloc().init()
+        controls.cancel_editing = lambda: events.append("cancel_editing")
+        field.setDelegate_(controls)
+        panel.contentView().addSubview_(field)
+        panel.editing = True
+        panel.makeKeyWindow()
+        panel.makeFirstResponder_(field)
+        editor = field.currentEditor()
+        assert editor is not None
+
+        editor.doCommandBySelector_("cancelOperation:")
+        assert events == ["command:stop", "cancel_editing"]
+
+        editor.doCommandBySelector_("moveLeft:")
+        assert events == ["command:stop", "cancel_editing"]
+
+        assert (
+            controls.control_textView_doCommandBySelector_(
+                field, editor, b"cancelOperation:"
+            )
+            is True
+        )
+        assert events == [
+            "command:stop",
+            "cancel_editing",
+            "command:stop",
+            "cancel_editing",
+        ]
+    finally:
+        panel.close()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS controls")
+def test_macos_input_panel_handles_standard_edit_shortcuts() -> None:
+    app = bar_macos.AppKit.NSApplication.sharedApplication()
+    app.setActivationPolicy_(bar_macos.AppKit.NSApplicationActivationPolicyAccessory)
+    panel = (
+        bar_macos.FloatingPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            ((-1000.0, -1000.0), (340.0, 44.0)),
+            bar_macos.AppKit.NSWindowStyleMaskBorderless
+            | bar_macos.AppKit.NSWindowStyleMaskNonactivatingPanel,
+            bar_macos.AppKit.NSBackingStoreBuffered,
+            False,
+        )
+    )
+
+    def key_event(chars: str, flags: int) -> bar_macos.AppKit.NSEvent:
+        return bar_macos.AppKit.NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+            bar_macos.AppKit.NSEventTypeKeyDown,
+            (0.0, 0.0),
+            flags,
+            0.0,
+            panel.windowNumber(),
+            None,
+            chars,
+            chars,
+            False,
+            0,
+        )
+
+    pasteboard = bar_macos.AppKit.NSPasteboard.pasteboardWithUniqueName()
+    custom_editor = IsolatedPasteboardTextView.alloc().initWithFrame_(
+        ((0.0, 0.0), (300.0, 24.0))
+    )
+    custom_editor.setFieldEditor_(True)
+    custom_editor.setAllowsUndo_(True)
+    custom_editor.pasteboard = pasteboard
+    delegate = FieldEditorDelegate.alloc().init()
+    delegate.field_editor = custom_editor
+
+    try:
+        panel.setDelegate_(delegate)
+        field = bar_macos.AppKit.NSTextField.alloc().initWithFrame_(
+            ((0.0, 0.0), (300.0, 24.0))
+        )
+        panel.contentView().addSubview_(field)
+        panel.editing = True
+        panel.makeKeyWindow()
+        panel.makeFirstResponder_(field)
+        editor = field.currentEditor()
+        assert editor is custom_editor
+
+        command = bar_macos.AppKit.NSEventModifierFlagCommand
+        command_shift = command | bar_macos.AppKit.NSEventModifierFlagShift
+
+        assert panel.performKeyEquivalent_(key_event("z", command)) is False
+
+        editor.insertText_("hello world")
+        assert panel.performKeyEquivalent_(key_event("a", command)) is True
+        assert (editor.selectedRange().location, editor.selectedRange().length) == (
+            0,
+            11,
+        )
+
+        assert panel.performKeyEquivalent_(key_event("c", command)) is True
+        assert (
+            pasteboard.stringForType_(bar_macos.AppKit.NSPasteboardTypeString)
+            == "hello world"
+        )
+
+        pasteboard.clearContents()
+        assert panel.performKeyEquivalent_(key_event("x", command)) is True
+        assert str(field.stringValue()) == ""
+        assert (
+            pasteboard.stringForType_(bar_macos.AppKit.NSPasteboardTypeString)
+            == "hello world"
+        )
+
+        assert panel.performKeyEquivalent_(key_event("v", command)) is True
+        assert str(field.stringValue()) == "hello world"
+
+        assert panel.performKeyEquivalent_(key_event("z", command)) is True
+        assert str(field.stringValue()) == ""
+
+        assert panel.performKeyEquivalent_(key_event("Z", command_shift)) is True
+        assert str(field.stringValue()) == "hello world"
+
+        editor.setSelectedRange_((0, 0))
+        assert (
+            panel.performKeyEquivalent_(
+                key_event("A", command | bar_macos.AppKit.NSEventModifierFlagCapsLock)
+            )
+            is True
+        )
+        assert (editor.selectedRange().location, editor.selectedRange().length) == (
+            0,
+            11,
+        )
+
+        editor.setSelectedRange_((0, 0))
+        assert (
+            panel.performKeyEquivalent_(
+                key_event("a", command | bar_macos.AppKit.NSEventModifierFlagOption)
+            )
+            is False
+        )
+        assert (editor.selectedRange().location, editor.selectedRange().length) == (
+            0,
+            0,
+        )
+
+        panel.editing = False
+        assert panel.performKeyEquivalent_(key_event("a", command)) is False
+        assert (editor.selectedRange().location, editor.selectedRange().length) == (
+            0,
+            0,
+        )
+    finally:
+        panel.setDelegate_(None)
+        custom_editor.pasteboard = None
+        delegate.field_editor = None
+        panel.close()
+        pasteboard.releaseGlobally()

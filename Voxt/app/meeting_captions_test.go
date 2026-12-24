@@ -1,7 +1,6 @@
 package main
 
 import (
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,8 +17,9 @@ import (
 
 func TestPresentationStartsWithCaptions(t *testing.T) {
 	const raw = "um welcome everyone"
-	chat := &fakeChat{text: `{"text":"Welcome, everyone!","translation":"欢迎大家！"}`}
+	chat := &fakeChat{text: "欢迎大家！", texts: []string{"Welcome, everyone!", "欢迎大家！"}}
 	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
+		p.Features.Transcribe.Cleanup = true
 		m := &p.Features.Meeting
 		m.Mode, m.TranslateTarget = "captions", "zh-Hans"
 		m.NoFinalPass, m.NoAutoSummary, m.Collapsed = true, true, true
@@ -135,7 +135,7 @@ func TestCaptionBarIsTheCardBar(t *testing.T) {
 	card := s
 	card.Presenting = false
 	plain := buildMeetingOverlayViewState(translator, card, false, 0)
-	if state.ModeTitle != plain.ModeTitle || !reflect.DeepEqual(state.Modes, plain.Modes) || state.TargetTitle != "→ English" {
+	if state.ModeTitle != "Subtitles" || plain.ModeTitle != "Recording" || len(state.Modes) != 3 || !state.Modes[1].Selected || state.TargetTitle != "→ English" {
 		t.Fatalf("captions' bar %q %+v %q, the card's %q %+v", state.ModeTitle, state.Modes, state.TargetTitle, plain.ModeTitle, plain.Modes)
 	}
 	if state.ProblemText != "" {
@@ -227,7 +227,7 @@ func TestStartMeetingIsUnchangedByCaptions(t *testing.T) {
 // They are the meeting's other view: the card turns them on and off.
 func TestModeMenuSwitchesTheMeetingsView(t *testing.T) {
 	const raw = "um welcome everyone"
-	chat := &fakeChat{text: `{"text":"Welcome, everyone!","translation":"欢迎大家！"}`}
+	chat := &fakeChat{text: "欢迎大家！", texts: []string{"Welcome, everyone!", "欢迎大家！"}}
 	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
 		m := &p.Features.Meeting
 		m.Mode, m.TranslateTarget = "recording", "zh-Hans"
@@ -240,12 +240,30 @@ func TestModeMenuSwitchesTheMeetingsView(t *testing.T) {
 	}
 	s.meetingSetModeID("captions")
 	s.pump("captions", func() bool { return s.meetSnap.Presenting && len(s.meetOvView.Rows) > 0 })
-	s.meetingSetModeID("translate")
+	if s.meetSnap.Translate != "" {
+		t.Fatal("switching views turned translation on")
+	}
+	s.meetingSetTargetID("on")
+	s.pump("automatic subtitles", func() bool {
+		return s.meetSnap.AutomaticTarget && s.meetOvView.Targets[0].ID == "auto" && s.meetOvView.Targets[0].Selected
+	})
+	if got := s.prefs.Features.Meeting.TranslateTarget; got != "zh-Hans" {
+		t.Fatalf("automatic action overwrote saved target: %q", got)
+	}
+	s.meetingSetTargetID("auto")
+	s.pump("automatic off", func() bool { return s.meetSnap.Translate == "" })
+	s.meetingSetTargetID("zh-Hans")
+	s.pump("bilingual subtitles", func() bool { return s.meetSnap.Presenting && s.meetSnap.Translate == "zh-Hans" })
+	s.meetingSetModeID("meeting")
 	s.pump("live translation", func() bool {
 		return !s.meetSnap.Presenting && s.meetSnap.Mode == meeting.ModeMeeting && s.meetSnap.Translate == "zh-Hans"
 	})
-	s.meetingSetModeID("meeting")
+	s.meetingSetTargetID("zh-Hans")
 	s.pump("the meeting", func() bool { return s.meetSnap.Translate == "" && meetingModeOf(s.meetSnap) == meeting.ModeMeeting })
+	s.meetingSetTargetID("on")
+	s.pump("automatic meeting", func() bool { return s.meetSnap.AutomaticTarget })
+	s.meetingSetTargetID("off")
+	s.pump("translation off", func() bool { return s.meetSnap.Translate == "" })
 	s.meetingFinish()
 	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }
@@ -461,10 +479,8 @@ func TestCaptionBandSameLinesSameHeight(t *testing.T) {
 	}
 }
 
-// 12-16: Subtitles read "system audio only" and looked like Meeting, and
-// Live translation hid in More. The mode menu offers the four views, the
-// band's bar the same menu.
-func TestModeMenuOffersTheFourViews(t *testing.T) {
+// Translation lives in its own menu and never replaces the mode label.
+func TestModeMenuSeparatesTranslation(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	snap := meeting.Snapshot{State: meeting.StateRecording, Mode: meeting.ModeMeeting, Translate: "zh-Hans"}
 	var titles []string
@@ -475,11 +491,11 @@ func TestModeMenuOffersTheFourViews(t *testing.T) {
 			selected = option.ID
 		}
 	}
-	if want := []string{"Meeting", "Live translation", "Subtitles", "Recording"}; !slices.Equal(titles, want) || selected != "translate" {
+	if want := []string{"Meeting", "Subtitles", "Recording"}; !slices.Equal(titles, want) || selected != "meeting" {
 		t.Fatalf("modes %q, %q selected", titles, selected)
 	}
-	// 12-16: Live translation picked, the capsule still read Meeting.
-	if title := buildMeetingOverlayViewState(translator, snap, false, 0).ModeTitle; title != "Live translation" {
+	// The active view stays visible while translating.
+	if title := buildMeetingOverlayViewState(translator, snap, false, 0).ModeTitle; title != "Meeting" {
 		t.Fatalf("the mode capsule reads %q", title)
 	}
 	host, err := loadMeetingDemoHost("testdata/meeting")
@@ -488,14 +504,14 @@ func TestModeMenuOffersTheFourViews(t *testing.T) {
 	}
 	selectMeetingDemoFixture(t, host, "en/state-recording-meeting")
 	tester := newMeetingDemoTester(t, host)
-	if err := tester.ClickControl("Meeting mode"); err != nil {
+	if err := tester.ClickControl("Translate into"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tester)
 	if err := tester.Click("Live translation"); err != nil {
 		t.Fatalf("%v (texts %q)", err, tester.Texts())
 	}
-	if want := []string{"toggleMeetingMenu 1", "meetingSetModeID translate"}; !slices.Equal(host.calls, want) {
+	if want := []string{"toggleMeetingMenu 3", "meetingSetTargetID on"}; !slices.Equal(host.calls, want) {
 		t.Fatalf("calls %q, want %q", host.calls, want)
 	}
 	a, _, _ := newTestApp(t)
@@ -567,4 +583,46 @@ func TestSubtitlesSavedBeforeCaptionsStaySystemOnly(t *testing.T) {
 	if view.CaptureModeSelected != "System audio only" {
 		t.Fatalf("Settings shows %q", view.CaptureModeSelected)
 	}
+}
+
+func TestMeetingTargetReopensAtSelectedLanguage(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{ID: "pin", State: meeting.StateRecording, Mode: meeting.ModeMeeting}
+	a.meetOvUI.collapsed = false
+	a.syncMeetingOverlay()
+	tt := ui.NewTester(a.meetingOverlayView, 800, 360)
+	frames(tt)
+	click := func(name string) {
+		t.Helper()
+		if err := tt.ClickControl(name); err != nil {
+			t.Fatal(err)
+		}
+		frames(tt)
+	}
+	click("Translate into")
+	before, found := tt.Find("Live translation")
+	tt.Scroll(180, 160, 0, 270)
+	frames(tt)
+	after, visible := tt.Find("Live translation")
+	if !found || !visible || after.Y != before.Y {
+		t.Fatal("translation action moved with the list")
+	}
+	if a.meetOvUI.targetScroll.Y <= 0 {
+		t.Fatal("menu did not scroll")
+	}
+	click("Portuguese")
+	a.meetSnap.Translate = "pt"
+	click("Translate into")
+	check := func(on bool) {
+		t.Helper()
+		top := a.meetOvView.Targets[0]
+		if top.ID != "pt" || top.Selected != on || a.meetOvUI.targetScroll.Y != 0 {
+			t.Fatalf("top %+v scroll %v", top, a.meetOvUI.targetScroll.Y)
+		}
+	}
+	check(true)
+	click("Portuguese")
+	a.meetSnap.Translate = ""
+	click("Translate into")
+	check(false)
 }

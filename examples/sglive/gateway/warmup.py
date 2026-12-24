@@ -4,22 +4,33 @@ from __future__ import annotations
 
 import asyncio
 import io
-import ipaddress
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from urllib.parse import urlsplit
 
 import httpx
-from gateway.executor import VIEWPORT, Executor, FramePrefill, Tabs
-from gateway.listen_ahead import never, no_events
+from gateway.executor.executor import Executor
+from gateway.executor.options import VIEWPORT
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.requests import is_own_server
+from gateway.executor.tabs import Tabs
 from gateway.router import route_request
+from gateway.session.listen_ahead import never, no_events
 from PIL import Image
 
 # Note (Jiaxin Deng): a hybrid model's cache keeps a state only where two prompts part, so the two of a pair part right after what every request shares: the router's at the session, the executor's at the screenshot.
 REQUESTS = ("Nothing to do yet.", "Still nothing to do.")
+TYPED = [
+    line
+    for request in REQUESTS
+    for line in (f'User: "{request}"', f"  you: type_text {request}")
+]
+# Note (Yihao Quan): a running dictation has a prompt of its own, so it gets a pair of its own. A session keeps its newest lines and can begin with either kind.
+SESSIONS = ([], TYPED[:1], TYPED[:2], TYPED[1:])
 SECOND_OF_SILENCE = bytes(2 * 16000)
 YIELD_CHECK_S = 0.05
+MODEL_ORDER = ("router", "executor", "asr")
 
 
 class NoScreen(Tabs):
@@ -28,21 +39,17 @@ class NoScreen(Tabs):
     async def describe(self) -> str:
         return ""
 
-
-def is_own_server(url: str) -> bool:
-    """Whether the address is a loopback or private one; anything else may be a hosted endpoint that charges for each request."""
-    host = urlsplit(url).hostname
-    try:
-        return host == "localhost" or not ipaddress.ip_address(host).is_global
-    except ValueError:
-        return False
+    async def describe_for_executor(self) -> str:
+        return ""
 
 
 async def is_warmable(server: Executor) -> bool:
     if server.claude or not is_own_server(server.base_url):
         return False
     else:
-        prefill = FramePrefill(server.base_url, server.http, server.key_variable)
+        prefill = FramePrefill(
+            server.base_url, server.http, server.emit, server.key_variable
+        )
     try:
         return not await prefill.busy()
     except httpx.TransportError:
@@ -50,7 +57,11 @@ async def is_warmable(server: Executor) -> bool:
         return True
 
 
-async def warm_models(gateway, vocabulary: str) -> str:
+async def warm_models(
+    gateway,
+    vocabulary: str,
+    on_ready: Callable[[str], Awaitable[None]] | None = None,
+) -> str:
     router = gateway.make_executor(False, no_events, never)
     vision = gateway.make_executor(True, no_events, never)
     vision.tabs = NoScreen([])
@@ -61,7 +72,7 @@ async def warm_models(gateway, vocabulary: str) -> str:
     if routes:
         router_report = "warm"
         try:
-            for request, session in zip(REQUESTS, ([], [f'User: "{REQUESTS[0]}"'])):
+            for request, session in zip(REQUESTS * 2, SESSIONS):
                 with suppress(ValueError):
                     await route_request(
                         gateway.http,
@@ -75,6 +86,9 @@ async def warm_models(gateway, vocabulary: str) -> str:
                     )
         except httpx.HTTPError as exc:
             router_report = f"failed with {exc!r}"
+        else:
+            if on_ready is not None:
+                await on_ready("router")
     else:
         pass
     if looks:
@@ -92,16 +106,25 @@ async def warm_models(gateway, vocabulary: str) -> str:
                         pass
         except httpx.HTTPError as exc:
             executor_report = f"failed with {exc!r}"
+        else:
+            if on_ready is not None:
+                await on_ready("executor")
     else:
         pass
     return f"router {router_report}, executor {executor_report}"
 
 
-async def warm_speech(gateway, asr_url: str) -> str:
+async def warm_speech(
+    gateway,
+    asr_url: str,
+    on_ready: Callable[[str], Awaitable[None]] | None = None,
+) -> str:
     if is_own_server(asr_url):
         # Note (Jiaxin Deng): a sample of its own, so that a cold server does not count in the latency of the user's speech.
         gateway.samples["warm_up_asr_ms"] = []
         await gateway.transcribe(SECOND_OF_SILENCE, sample="warm_up_asr_ms")
+        if on_ready is not None:
+            await on_ready("asr")
         return "speech recognition warm"
     else:
         return "speech recognition skipped"
@@ -110,9 +133,22 @@ async def warm_speech(gateway, asr_url: str) -> str:
 async def warm_up(gateway, asr_url: str, vocabulary: str) -> None:
     """Performs nothing, ends as soon as the user has a request, and prints one line."""
     started = time.perf_counter()
+    ready: set[str] = set()
+
+    async def on_ready(name: str) -> None:
+        ready.add(name)
+        gateway.ready_models = tuple(model for model in MODEL_ORDER if model in ready)
+        await gateway.broadcast(
+            {"type": "models_ready", "models": list(gateway.ready_models)}
+        )
+
     warming = {
-        "router and executor": asyncio.create_task(warm_models(gateway, vocabulary)),
-        "speech recognition": asyncio.create_task(warm_speech(gateway, asr_url)),
+        "router and executor": asyncio.create_task(
+            warm_models(gateway, vocabulary, on_ready)
+        ),
+        "speech recognition": asyncio.create_task(
+            warm_speech(gateway, asr_url, on_ready)
+        ),
     }
     try:
         while not all(task.done() for task in warming.values()) and not (

@@ -1,14 +1,21 @@
 """Keys held down for a time, alone and together, in a real page."""
 
 import asyncio
+import json
 import time
 from unittest.mock import AsyncMock
 
 import pytest
-from gateway import executor, server
-from gateway.bar import describe
-from gateway.executor import Executor, Tabs, parse_action
+from gateway.bar.state import describe
+from gateway.executor import actions
+from gateway.executor import browser as executor_browser
+from gateway.executor import options, prompts
+from gateway.executor.actions import parse_action
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session.gateway import Gateway
 from gateway.tool_calls import ToolCall
+from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
@@ -25,9 +32,9 @@ def on_page(check, allow: bool = True) -> None:
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            page = await browser.new_page(viewport=executor.VIEWPORT)
+            page = await browser.new_page(viewport=options.VIEWPORT)
             await page.set_content(PAGE)
-            gateway = server.Gateway()
+            gateway = Gateway()
             gateway.tabs, gateway.broadcast = Tabs([page]), AsyncMock()
             gateway.executor = Executor(
                 "", "local", gateway.tabs, AsyncMock(), AsyncMock(return_value=allow)
@@ -50,8 +57,8 @@ def script(monkeypatch: pytest.MonkeyPatch, *replies: str) -> list[str]:
         yield replies[len(texts) - 1]
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
-    monkeypatch.setattr(executor, "STYLE", "line")
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
     return texts
 
 
@@ -87,6 +94,7 @@ def test_the_page_sees_the_keys_down_together_for_the_time(
         ("space", [" "]),
         ("enter", ["Enter"]),
         ("ctrl+shift", ["Control", "Shift"]),
+        ("esc", ["Escape"]),
     ],
 )
 def test_other_ways_to_write_a_key_hold_it(
@@ -218,21 +226,38 @@ def test_a_risky_hold_asks_first(keys: str, focus: str | None, asks: bool) -> No
     on_page(check, allow=False)
 
 
+@pytest.mark.parametrize("keys", ["Space + d", "Space ", " Enter"])
+def test_spaces_around_a_held_key_do_not_skip_the_question(keys: str) -> None:
+    """A tool call can write the keys with spaces, which the Mac strips before it presses Send."""
+    call = ToolCall(
+        function={"name": "hold", "arguments": json.dumps({"key": keys, "ms": 500})}
+    )
+
+    async def check(page, gateway) -> None:
+        await page.focus("#send")
+        action = call.action(actions.EXECUTOR_PARAMETERS)
+        assert await gateway.executor.allowed(action, None) is False
+
+    on_page(check, allow=False)
+
+
 def test_the_browser_prompt_explains_hold_last() -> None:
     # In the command list it made Qwen3.8-27B fail ordinary tasks, such as submitting a filled form.
-    *commands, last = executor.BROWSER_LINES.splitlines()
+    *commands, last = prompts.BROWSER_LINES.splitlines()
     assert "hold ArrowRight+d 800" in last
     assert not any(line.startswith("hold ") for line in commands)
 
 
 def test_only_the_exact_form_is_a_command(monkeypatch: pytest.MonkeyPatch) -> None:
     for line in ("hold d 800", "hold ArrowRight+d 800", "hold Shift+ArrowUp 800 ms"):
-        assert executor.is_command(line)
+        assert actions.is_command(line)
     for line in ("hold on 5", "hold the key", "hold ArrowRight 0.8", "hold d"):
-        assert not executor.is_command(line)
-    # The desktop prompt does not offer it and its keyboards cannot hold a key.
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    assert not executor.is_command("hold d 800")
+        assert not actions.is_command(line)
+    # The Windows prompt does not offer it and its keyboard cannot hold a key.
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    assert not actions.is_command("hold d 800")
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    assert actions.is_command("hold d 800")
 
 
 def test_the_tool_call_is_the_same_action() -> None:
@@ -241,6 +266,6 @@ def test_the_tool_call_is_the_same_action() -> None:
     )
     text = "<function=hold><parameter=key>ArrowRight+d</parameter><parameter=ms>800</parameter></function>"
     action = parse_action("hold ArrowRight+d 800")
-    assert call.action(executor.EXECUTOR_PARAMETERS) == action
-    assert executor.parse_tool_call(text) == action
+    assert call.action(actions.EXECUTOR_PARAMETERS) == action
+    assert actions.parse_tool_call(text, actions.EXECUTOR_PARAMETERS) == action
     assert describe(action) == "hold ArrowRight+d 800 ms"

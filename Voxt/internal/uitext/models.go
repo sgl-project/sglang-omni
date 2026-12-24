@@ -72,6 +72,9 @@ func ModelErrorTextFor(translator *i18n.Translator, err error) (msg, more string
 	if errors.Is(err, dictation.ErrNoLanguage) {
 		return translator.T("macOS cannot recognise your main language on this Mac. Add it in System Settings → Keyboard → Dictation, or choose another speech model."), more
 	}
+	if errors.Is(err, asr.ErrNoGPU) {
+		return translator.T("This computer has no graphics card the local speech models can run on. On Windows they need an NVIDIA GeForce RTX 20 series or newer, with a current driver."), more
+	}
 	var ae *asr.Error
 	if errors.As(err, &ae) {
 		switch remote := RemoteSpeech(err); {

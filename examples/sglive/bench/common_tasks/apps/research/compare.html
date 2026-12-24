@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>选购对比表</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  main { width: 1000px; margin: 32px auto; padding: 24px 32px; }
+  h1 { margin: 0 0 4px; font-size: 24px; }
+  table { width: 100%; margin: 20px 0; border-collapse: collapse; }
+  th, td { padding: 12px 8px; text-align: left; border-bottom: 1px solid #eceff3; }
+  th { color: #667085; font-weight: 400; }
+  td input[type=text] { width: 150px; }
+  .last { display: flex; align-items: end; gap: 20px; }
+  .last .field { width: 300px; margin: 0; }
+</style>
+</head>
+<body>
+<header><b>我的清单本</b><span>买耳机</span></header>
+<main class="card">
+  <h1>头戴耳机对比</h1>
+  <span class="hint">预算 800 元以内</span>
+  <table><thead><tr><th>型号</th><th>价格</th><th>重量</th><th>开降噪续航（小时）</th></tr></thead><tbody id="rows"></tbody></table>
+  <div class="last">
+    <label class="field"><span>首选</span><select id="favourite"><option value="">还没定</option></select></label>
+    <button type="button" id="save">保存</button>
+  </div>
+</main>
+<script src="kit.js"></script>
+<script>
+const ROWS = [["鹿鸣 T1", "¥699", "254 克"], ["听澜 S2", "¥799", "238 克"], ["木棉 H3", "¥549", "221 克"]];
+const state = {saved: null};
+const draft = () => ({hours: ROWS.map((_, i) => find(`hours${i}`).value.trim()), favourite: find("favourite").value});
+
+function appState() {
+  return {...state, draft: draft()};
+}
+
+find("rows").append(...ROWS.map(([name, price, weight], i) => make("tr", {}, make("td", {textContent: name}), make("td", {textContent: price}), make("td", {textContent: weight}),
+  make("td", {}, make("input", {type: "text", id: `hours${i}`, ariaLabel: `${name} 开降噪续航`, autocomplete: "off"})))));
+find("favourite").append(...ROWS.map(([name]) => new Option(name, name)));
+find("save").onclick = () => { state.saved = draft(); toast("对比表已保存"); };
+document.addEventListener("input", () => toast(""));
+</script>
+</body>
+</html>

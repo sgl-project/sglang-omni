@@ -3,11 +3,14 @@ name: Playground Test
 on:
   pull_request:
     # A pull request that changes only the MLX path is tested by Mac CI and Voxt CI.
-    paths-ignore:
-      - "sglang_omni_mlx/**"
-      - "Voxt/**"
-      - ".github/workflows/mac-ci.yaml"
-      - ".github/workflows/voxt*.yaml"
+    paths:
+      - "**"
+      - "!sglang_omni_mlx/**"
+      - "!Voxt/**"
+      - "!.github/workflows/mac-ci.yaml"
+      - "!.github/workflows/voxt*.yaml"
+      # The gateway plays these recordings too.
+      - "Voxt/internal/sglive/testdata/**"
   workflow_dispatch:
 
 concurrency:
@@ -47,8 +50,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Test SGLive request ids
+      - name: Test SGLive request ids, calls to the client and stops
         working-directory: examples/sglive
         run: |
           pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic pytest
-          python -m pytest tests/test_request_ids.py
+          # Note (Jiaxin Deng): test_confirm_guards.py and test_release_on_stop.py are left out, because without
+          # Playwright's Chromium, which this job does not install, they skip and would look tested.
+          python -m pytest -rs tests/test_request_ids.py tests/test_client_screen.py \
+            tests/test_client_risk.py tests/test_gateway_stop.py tests/test_desktop_stop.py
