@@ -51,6 +51,7 @@ DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank[ \t]+you)"
 # note (CruxZhou): After a separator, a dot can start a word or number such as .NET or .5.
 DICTATION_START_PUNCTUATION = r"(?!(?<=[^\w.])\.[A-Za-z0-9_])[，,。.!！:：;；]"
 DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
+DICTATION_NAME = rf"(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?"
 # An English phrase counts only as a sentence of its own, so "Start dictation is the first button" and "press the button
 # to stop dictation" stay ordinary text. Comma-separated courtesies are only stripped at a sentence end so opening
 # dictated words like "please, don't forget." stay intact.
@@ -60,7 +61,7 @@ DICTATION_ON = re.compile(
     rf"(?:(?:\s|{DICTATION_START_PUNCTUATION})*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?(?={DICTATION_SEPARATOR}*$))?"
     rf"(?:\s|{DICTATION_START_PUNCTUATION})*"
     rf"|(?:{DICTATION_LEAD_WORDS}{DICTATION_SEPARATOR}+)*"
-    rf"(?:(?:start|begin|enter|turn on){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:start|begin){DICTATION_SPACE}dictating)"
+    rf"(?:(?:start|begin|enter|turn on|enable){DICTATION_SPACE}{DICTATION_NAME}|turn{DICTATION_SPACE}{DICTATION_NAME}{DICTATION_SPACE}on|{DICTATION_NAME}{DICTATION_SPACE}on|(?:start|begin){DICTATION_SPACE}dictating)"
     rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
     rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
     rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
@@ -78,7 +79,7 @@ DICTATION_OFF = re.compile(
     rf"(?:{DICTATION_SEPARATOR}*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?)?"
     r"""[^\w?？"'“”‘’「」『』]*$"""
     rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.){DICTATION_LEAD_WORDS}{DICTATION_PAUSE}){{0,3}}"
-    rf"(?:(?:stop|end|finish|exit|leave|turn off){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating)"
+    rf"(?:(?:stop|end|finish|exit|leave|turn off|disable){DICTATION_SPACE}{DICTATION_NAME}|turn{DICTATION_SPACE}{DICTATION_NAME}{DICTATION_SPACE}off|{DICTATION_NAME}{DICTATION_SPACE}off|(?:stop|end|finish){DICTATION_SPACE}dictating|(?:i['’]m{DICTATION_SPACE}|i{DICTATION_SPACE}am{DICTATION_SPACE})?done{DICTATION_SPACE}(?:dictating|with{DICTATION_SPACE}{DICTATION_NAME}))"
     rf"""(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？"'“”‘’「」『』]*$""",
     re.IGNORECASE,
 )

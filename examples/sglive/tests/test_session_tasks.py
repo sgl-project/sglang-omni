@@ -564,6 +564,16 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("How do I start dictation?", None),
         ("Open the page about how to start dictation.", None),
         ("Restart dictation", None),
+        ("Turn dictation on.", ""),
+        ("Turn dictation on. Buy milk", "Buy milk"),
+        ("Turn dictation on: buy milk", "buy milk"),
+        ("Turn dictation mode on.", ""),
+        ("Please turn dictation mode on: buy milk", "buy milk"),
+        ("Turn dictation on in Settings.", None),
+        ("Dictation on.", ""),
+        ("Okay, dictation mode on. Buy milk.", "Buy milk."),
+        ("Enable dictation, please.", ""),
+        ("Dictation on Monday is free.", None),
     ],
 )
 def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
@@ -654,6 +664,18 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("Did you finish dictating?", None),
         ("Press the button to end dictating.", None),
         ("Finish dictating is the last step.", None),
+        ("Turn dictation off.", ""),
+        ("Meeting at three. Turn dictation off.", "Meeting at three."),
+        ("Turn dictation mode off.", ""),
+        ("Show me how to turn dictation off.", None),
+        ("Buy milk. Dictation off.", "Buy milk."),
+        ("Dictation mode off, thanks.", ""),
+        ("Meeting at three. Disable dictation.", "Meeting at three."),
+        ("Okay, I am done dictating.", ""),
+        ("Buy milk. I’m done dictating.", "Buy milk."),
+        ("That is all. Done with dictation.", "That is all."),
+        ("Dictation off is the default.", None),
+        ("I’m done dictating when the light turns green.", None),
     ],
 )
 def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
@@ -669,6 +691,8 @@ def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
         ("Start dictation.", "Stop dictation."),
         ("Hey, start dictation.", "Stop dictation, thank\tyou."),
         ("Can you start dictation.", "Let's stop dictation, please."),
+        ("Dictation on.", "I'm done dictating."),
+        ("Turn dictation on.", "Turn dictation off."),
     ],
 )
 def test_english_dictation_types_what_comes_between_the_two_phrases(
