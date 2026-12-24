@@ -194,7 +194,9 @@ def add_convnext_branch(
     """hidden_states (B, T, C) plus the block's branch, convolved from extended_states, the same frames after any number of earlier ones."""
     batch_size, frame_count, channel_count = hidden_states.shape
     normalized = torch.empty_like(hidden_states)
-    depthwise_norm_kernel[(batch_size, triton.cdiv(frame_count, CONVNEXT_BLOCK_FRAMES))](
+    depthwise_norm_kernel[
+        (batch_size, triton.cdiv(frame_count, CONVNEXT_BLOCK_FRAMES))
+    ](
         extended_states,
         block.dwconv.weight,
         block.dwconv.bias,

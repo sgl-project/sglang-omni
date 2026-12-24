@@ -19,6 +19,10 @@ from sglang_omni.models.zonos3.components.codec import (
     HEAD_FRAMES_PER_CODE_FRAME,
     Zonos3CodecDecoder,
 )
+from sglang_omni.models.zonos3.components.codec_decoder_kernels import (
+    convnext_stack,
+    convnext_stack_with_history,
+)
 from sglang_omni.models.zonos3.components.istft_head import (
     ISTFT_FFT_SIZES,
     ISTFT_HOP_SAMPLES,
@@ -111,6 +115,53 @@ def test_block_resampling_on_cuda_matches_the_cpu(
     expected = external_waveform(reference, torch.device("cpu"))
     actual = external_waveform(reference, torch.device("cuda"))
     torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=1e-6)
+
+
+@pytest.mark.accelerator
+@torch.inference_mode()
+def test_convnext_history_continues_each_stream_of_a_padded_batch() -> None:
+    require_cuda()
+    torch.manual_seed(42)
+    channel_count = 32
+    pad_slot = 3
+    blocks = torch.nn.Sequential(
+        *[codec_layers.ConvNeXtBlock(channel_count, 64) for _ in range(2)]
+    )
+    states = torch.randn(2, channel_count, 13)
+    # The portable path of the whole clips, every operation in float32.
+    expected = convnext_stack(blocks, states)
+    blocks.cuda()
+    histories = torch.zeros(
+        2, 4, codec_layers.CONVNEXT_KERNEL_SIZE - 1, channel_count, device="cuda"
+    )
+    slots = [2, 0]
+    starts = [0, 0]
+    # Each stream's real frames in three passes of eight-frame rows; the third row is padding.
+    for valid_counts in [(8, 5), (3, 8), (2, 0)]:
+        batch = torch.full((3, channel_count, 8), 7.0)
+        for row, valid_count in enumerate(valid_counts):
+            batch[row, :, :valid_count] = states[
+                row, :, starts[row] : starts[row] + valid_count
+            ]
+        actual = convnext_stack_with_history(
+            list(blocks),
+            batch.cuda(),
+            histories,
+            torch.tensor([*slots, pad_slot], device="cuda"),
+            torch.tensor([*valid_counts, 0], device="cuda"),
+            pad_slot=pad_slot,
+        ).cpu()
+        for row, valid_count in enumerate(valid_counts):
+            stop = starts[row] + valid_count
+            torch.testing.assert_close(
+                actual[row, :valid_count],
+                expected[row, starts[row] : stop],
+                rtol=0,
+                atol=5e-3,
+            )
+            starts[row] = stop
+    assert starts == [13, 13]
+    assert not histories[:, [1, pad_slot]].count_nonzero()
 
 
 @pytest.mark.parametrize("captures_synthesis", [True, False])

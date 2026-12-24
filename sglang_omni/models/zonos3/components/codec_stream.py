@@ -278,9 +278,7 @@ class Zonos3DecoderSlots:
                 hidden_states = hidden_states.to(stage.input_proj.weight.dtype)
             else:
                 hidden_states = patch_up(hidden_states, STAGE_PATCH_SIZE)
-            hidden_states = stage.input_proj(
-                hidden_states.transpose(1, 2)
-            ).contiguous()
+            hidden_states = stage.input_proj(hidden_states.transpose(1, 2)).contiguous()
             row_count, frame_count, model_dimension = hidden_states.shape
             first_positions = seen_frame_counts * STAGE_PATCH_SIZE**stage_index
             positions = first_positions[:, None] + torch.arange(

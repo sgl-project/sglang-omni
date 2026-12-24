@@ -269,7 +269,7 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
     def encode_one(self, reference: ReferenceAudio) -> torch.Tensor:
         """Host codes. On CUDA the lanes are prepared on the worker's stream and encoded on the encoder's own, neither of which is the engine's stream, which is never synchronized. Other devices prepare them on the host.
 
-        On CUDA the references whose workers wait while one batch encodes form the next one: whichever waiting worker finds the encoder idle encodes the queued references that fit, in arrival order, so a lone reference encodes at once.
+        On CUDA the references whose workers wait while one batch encodes form the next one: whichever waiting worker finds the encoder idle encodes the oldest queued reference with the nearest in length that fit, so a lone reference encodes at once.
         """
         device = self.encoder.input_conv.weight.device
         if device.type != "cuda":
