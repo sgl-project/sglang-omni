@@ -140,8 +140,8 @@ SMALL_BATCH_EXPERT_KERNEL_CONFIG = {
     "num_stages": 4,
 }
 SMALL_BATCH_EXPERT_MAX_TOKENS = 64
-# note (XXXXRT666): searched on one H200 at 8 to 1024 tokens; every tile here gives bitwise the outputs of the small-batch tile. Above 64 tokens the experts took sglang's generic table, 69 to 79 us per call at 128 to 1024 prefill tokens against 51 to 68 us with these tiles, and three pipeline stages beat four by 3 to 9 % at 8 to 64 decode tokens.
-H200_EXPERT_KERNEL_CONFIGS = (
+# note (XXXXRT666): searched on one H200 at 8 to 1024 tokens; every tile here gives bitwise the outputs of the small-batch tile. Above 64 tokens the experts took sglang's generic table, 69 to 79 us per call at 128 to 1024 prefill tokens against 51 to 68 us with these tiles, and three pipeline stages beat four by 3 to 9 % at 8 to 64 decode tokens. One H100 gained 1 to 4 % at 8 to 64 tokens, 6 to 10 % at 128 to 256 and 11 % at 1024.
+HOPPER_EXPERT_KERNEL_CONFIGS = (
     (256, {**SMALL_BATCH_EXPERT_KERNEL_CONFIG, "num_stages": 3}),
     (
         768,
@@ -395,10 +395,10 @@ class Zonos3LatentMoE(nn.Module):
         self.expert_kernel_configs: tuple[
             tuple[int | None, dict[str, int] | None], ...
         ] = (
-            H200_EXPERT_KERNEL_CONFIGS
+            HOPPER_EXPERT_KERNEL_CONFIGS
             if self.small_batch_config is SMALL_BATCH_EXPERT_KERNEL_CONFIG
             and current_platform.is_cuda()
-            and "H200" in torch.cuda.get_device_name()
+            and any(name in torch.cuda.get_device_name() for name in ("H100", "H200"))
             else (
                 (SMALL_BATCH_EXPERT_MAX_TOKENS, self.small_batch_config),
                 (None, None),
