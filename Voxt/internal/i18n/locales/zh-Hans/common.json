@@ -1,5 +1,6 @@
 {
   "Task model": "任务模型",
+  "Paused": "已暂停",
   "Could not open the backup folder.": "无法打开备份文件夹。",
   "%.1f s": "%.1f 秒",
   "%d hour ago": "%d 小时前",

@@ -84,7 +84,6 @@
   "Could not correct the transcript: %v": "无法校对转录稿：%v",
   "Meeting mode": "会议模式",
   "Others": "对方",
-  "Paused": "已暂停",
   "A meeting is already recording.": "已经有一场会议在录了。",
   "Could not change the meeting mode: %v": "没能切换会议模式：%v",
   "Could not discard the meeting: %v": "没能丢弃这场会议：%v",

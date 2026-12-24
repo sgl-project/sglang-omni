@@ -7,7 +7,7 @@ import ctypes
 import time
 from collections import deque
 from collections.abc import Iterator
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import AppKit
 import ApplicationServices as AX
@@ -91,6 +91,7 @@ class Control(TypedDict):
     rect: Rectangle
     element: AXUIElementRef
     state: str
+    in_page: NotRequired[bool]
 
 
 def attribute(
@@ -257,6 +258,7 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                         name=name,
                         element=element,
                         state=state,
+                        in_page=in_page,
                         rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                     )
                 )
@@ -331,9 +333,15 @@ def is_empty_layer(element: AXUIElementRef, control: AXUIElementRef) -> bool:
 
 
 def press_control(
-    control: Control, x: float, y: float, double: bool, held: bool = False
+    control: Control,
+    x: float,
+    y: float,
+    double: bool,
+    held: bool = False,
+    *,
+    chromium: bool = False,
 ) -> bool:
-    """Check the control and press it. False when it needs a mouse click: it has no press action, or a key is held."""
+    """Check the control and press it. False when the caller should use the pointer."""
     element = control["element"]
     chain = []
     actual = hit(x, y)
@@ -373,6 +381,22 @@ def press_control(
             else "nothing readable"
         )
         raise ControlMoved(f"Control is covered by {cover}; look again")
+    # In a fresh Chromium page AXPress can return success without sending a DOM click.
+    # Choose the pointer before pressing. Retrying an uncertain press could submit twice.
+    if (
+        chromium
+        and direct
+        and control.get("in_page")
+        and control["role"] == "button"
+        and (
+            not chain
+            or (
+                len(chain) == 1
+                and attribute(chain[0], "AXRole") in ("AXStaticText", "AXImage")
+            )
+        )
+    ):
+        return False
     if held and not double:
         # An accessibility press cannot carry a held key. A click on the label of a web control does.
         return False
