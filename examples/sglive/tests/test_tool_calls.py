@@ -344,6 +344,37 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(after, expected)
 
+    async def test_openai_hosted_model_drops_sglang_extensions(self) -> None:
+        """A gpt-* vision model gets no chat_template_kwargs or continuous_usage_stats: OpenAI's hosted
+        Chat Completions API rejects both as unrecognized fields. Another model keeps them.
+        """
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            bodies.append(body)
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        for model in ("gpt-4o", "test"):
+            agent = Executor(
+                "https://api.openai.com/v1",
+                model,
+                Tabs([AsyncMock()]),
+                AsyncMock(),
+                AsyncMock(),
+            )
+            transport = httpx.MockTransport(respond)
+            async with httpx.AsyncClient(transport=transport) as client:
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+        openai_body, other_body = bodies
+        self.assertNotIn("chat_template_kwargs", openai_body)
+        self.assertNotIn(
+            "continuous_usage_stats", openai_body.get("stream_options", {})
+        )
+        self.assertIn("include_usage", openai_body.get("stream_options", {}))
+        self.assertIn("chat_template_kwargs", other_body)
+        self.assertIn("continuous_usage_stats", other_body.get("stream_options", {}))
+
     async def test_router_reasoning_effort(self) -> None:
         """--executor-reasoning reaches the routing request; unset, that request is unchanged."""
         bodies = []

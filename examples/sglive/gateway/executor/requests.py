@@ -22,6 +22,13 @@ def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
+def uses_sglang_extensions(model: str) -> bool:
+    """Whether this model's server is sglang/vLLM-style and accepts its Chat Completions extensions, as
+    opposed to OpenAI's hosted API, which rejects unrecognized fields outright."""
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    return not name.startswith("gpt-")
+
+
 def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     if reasoning:
@@ -29,6 +36,12 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
+    elif not uses_sglang_extensions(body["model"]):
+        body.pop("chat_template_kwargs", None)
+    if not uses_sglang_extensions(body["model"]) and isinstance(
+        body.get("stream_options"), dict
+    ):
+        body["stream_options"].pop("continuous_usage_stats", None)
     return body
 
 
