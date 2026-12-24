@@ -90,9 +90,24 @@ public enum PressRules {
     /// Whether every label found now was among those the app judged.
     public static func judged(_ now: [String], by then: [String]) -> Bool { Set(now).isSubset(of: then) }
 
-    /// Chromium first answers a hit test with the whole page and a moment
-    /// later with what is there.
-    public static func isPage<T: ScreenTree>(_ element: T.Element, in tree: T) -> Bool {
+    /// What is at a point of a Chromium window, or nil while the answers
+    /// change. wait lets some time pass, and is false when it is over.
+    ///
+    // Note (Jiaxin Deng): Chromium answers a hit test with the result of an earlier one, and only then asks the page
+    // (CachingAsyncHitTest). So the first answer can be a button that a dialog covers by now.
+    public static func settled<T: PressTree>(in tree: T, hit: () -> T.Element?, wait: () -> Bool) -> T.Element? {
+        _ = hit()
+        var last: T.Element?
+        while wait() {
+            let now = hit()
+            if let last, let now, tree.same(last, now), !isPage(now, in: tree) { return now }
+            last = now
+        }
+        return nil
+    }
+
+    /// Chromium can answer with the whole page before it knows what is there.
+    static func isPage<T: ScreenTree>(_ element: T.Element, in tree: T) -> Bool {
         pageRoles.contains(role(element, in: tree))
     }
 
