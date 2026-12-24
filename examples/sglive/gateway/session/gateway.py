@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import WebSocket
+from gateway import front_hooks
 from gateway.bar.state import BarProcess
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
@@ -135,6 +136,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.consumed_speech_reason: str | None = None
         self.speech_event = asyncio.Event()
         self.mic_ms = 0.0
+        self.hooks = front_hooks.load(self)
         self.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
         self.connecting: asyncio.Task[None] | None = None
         self.speech: list[bytes] = []
@@ -343,6 +345,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 await self.report_delegate_output(
                     self.delegate_call_id, event.get("answer") or "Done."
                 )
+        await self.hooks.on_executor_event(event)
         if event["type"] != "frame":
             await self.broadcast(event)
 
@@ -408,7 +411,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             )
         if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
-        if self.front:
+        if self.front and self.hooks.cancel_on_stop:
             if self.front_response_id is None:
                 self.cancel_pending = reason != "superseded"
             else:
@@ -422,6 +425,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 else f"Task stopped ({reason})."
             )
             await self.send_delegate_output(cancelled_call_id, outcome)
+        await self.hooks.on_stop(reason)
         await self.broadcast(
             {
                 "type": "stopped",

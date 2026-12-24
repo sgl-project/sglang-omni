@@ -657,6 +657,80 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(asyncio.gather(task, reply), 2)
         self.assertEqual(self.results()["c2"]["say"], "名字已经填好了。")
 
+    async def test_words_after_an_approval_undo_it_when_the_microphone_is_turned_off(
+        self,
+    ) -> None:
+        task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        for _ in range(2):
+            await self.gateway.on_mic(bytes(4096))
+        reply = await self.call("c2", "answer_confirmation", {"approve": True})
+        # "confirm", a short pause, then "no, wait", and the microphone is turned off before any silence.
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        await asyncio.sleep(3 * sophon.UTTERANCE_POLL_S)
+        await self.gateway.receive_mic_state(
+            {"active": False, "pending": False, "message": ""}
+        )
+        await asyncio.wait_for(reply, 2)
+        self.assertFalse(self.gateway.pending_confirm.done())
+        self.assertEqual(self.results()["c2"]["output"], sophon.SPOKE_ON["zh"])
+        self.gateway.pending_confirm.set_result(False)
+        await asyncio.wait_for(task, 2)
+
+    async def test_stop_blocks_replacement_while_browser_is_busy(self) -> None:
+        """A replacement search started after Stop while the browser was still stopping its load."""
+        first_running = asyncio.Event()
+        first_cleaning_up = asyncio.Event()
+        browser_stopping = asyncio.Event()
+        browser_ready = asyncio.Event()
+        gateway = self.gateway
+        started: list[str | None] = []
+
+        class BusyBrowser(FakeExecutor):
+            async def run(self, task: str) -> None:
+                started.append(gateway.task_text)
+                if len(started) == 1:
+                    first_running.set()
+                    try:
+                        await self.stopped.wait()
+                    finally:
+                        first_cleaning_up.set()
+                        await browser_stopping.wait()
+                else:
+                    await super().run(task)
+
+            async def stop_loading(self) -> None:
+                browser_stopping.set()
+                await browser_ready.wait()
+
+        async def search(call_id: str, instruction: str) -> None:
+            await self.hooks.on_call(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "call_id": call_id,
+                    "name": "computer_task",
+                    "arguments": {"instruction": instruction},
+                }
+            )
+
+        with patch.object(routing, "Executor", BusyBrowser):
+            async with asyncio.timeout(2), asyncio.TaskGroup() as calls:
+                try:
+                    calls.create_task(search("c1", "search SGLang"))
+                    await first_running.wait()
+                    replacement = calls.create_task(search("c2", "search vLLM"))
+                    await first_cleaning_up.wait()
+                    button = calls.create_task(gateway.stop("button"))
+                    await browser_stopping.wait()
+                    await replacement
+                    self.assertFalse(button.done())
+                finally:
+                    browser_stopping.set()
+                    browser_ready.set()
+
+        self.assertEqual(started, ["search SGLang"])
+        self.assertEqual(self.results()["c2"]["output"], sophon.STOPPED_BEFORE_START)
+
     async def test_a_fast_action_and_an_error_reach_the_waiting_confirmation(
         self,
     ) -> None:

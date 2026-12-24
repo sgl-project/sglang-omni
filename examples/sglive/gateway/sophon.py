@@ -457,8 +457,6 @@ class SophonFront(FrontHooks):
         # The voice's response being received, and the one a stop cut off: its remaining audio is not played.
         self.response_id: str | None = None
         self.muted_response: str | None = None
-        # Counts the stops that end a task for good (not the one a new task makes of the task it replaces).
-        self.stops = 0
         # What Sophon said, as (time, text) pieces: an outcome that only repeats it (or the request) is not said again.
         self.voice_log: collections.deque[tuple[float, str]] = collections.deque(
             maxlen=400
@@ -648,7 +646,6 @@ class SophonFront(FrontHooks):
 
     async def on_stop(self, reason: str) -> None:
         if reason != "superseded":
-            self.stops += 1
             # A confirmation that waits for the stopped step's outcome is told that it was stopped.
             waiter, self.outcome_waiter = self.outcome_waiter, None
             if waiter and not waiter.done():
@@ -764,11 +761,14 @@ class SophonFront(FrontHooks):
             # The user has only paused: "confirm" may be followed by "no, wait". The approval waits for the end of the
             # utterance and does not count if words came after the call.
             called_at = self.called_at
+            spoke_on = False
             while not self.utterance_closed.is_set() and gateway.speech:
+                # Voice after a call made in a pause: the user went on. Seen here too, because a microphone turned off drops the utterance without the silence that ends it.
+                spoke_on = spoke_on or (self.decided and gateway.silence_s == 0)
                 await asyncio.sleep(UTTERANCE_POLL_S)
             # The utterance also ends without its silence when the microphone is turned off: its words were said.
             self.utterance_closed.set()
-            if not self.decided or self.called_at != called_at:
+            if spoke_on or not self.decided or self.called_at != called_at:
                 return SPOKE_ON[self.task_lang], None
             elif not (gateway.pending_confirm and not gateway.pending_confirm.done()):
                 return NO_CONFIRMATION, NO_CONFIRMATION
@@ -830,9 +830,10 @@ class SophonFront(FrontHooks):
         if self.running():
             # The task this one replaces is stopped first. begin_task then takes over without waiting, so the
             # gateway's pending slot is never this task's while the microphone can cancel or finish it.
-            stops = self.stops
+            # The gateway counts a stop that ends a task for good as soon as it is asked for, before the browser has stopped loading.
+            stops = gateway.stop_generation
             await gateway.stop("superseded", self.last_speech_end)
-            if self.stops != stops:
+            if gateway.stop_generation != stops:
                 # The user stopped everything while the old task was unwinding: the new one does not start.
                 await self.send(tool_result(call_id, STOPPED_BEFORE_START))
                 return
