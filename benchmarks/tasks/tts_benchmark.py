@@ -13,6 +13,11 @@ from pathlib import Path
 
 from pydantic import JsonValue
 
+from benchmarks.benchmarker.cache import (
+    CacheSnapshot,
+    cache_delta,
+    observe_repeat_cache,
+)
 from benchmarks.benchmarker.data import FinishReason
 from benchmarks.benchmarker.fingerprint import collect_server_identity
 from benchmarks.benchmarker.options import RunOptions
@@ -490,6 +495,7 @@ class TtsSeedttsTask:
                 point_dir = output_dir / (
                     name if repeat_count == 1 else f"{name}_r{repeat}"
                 )
+                snapshots: list[CacheSnapshot | None] = []
                 if mixture is not None:
                     results = json.loads((point_dir / "speed_results.json").read_text())
                 elif name == "overshoot":
@@ -510,17 +516,24 @@ class TtsSeedttsTask:
                         )["per_request"],
                     }
                 else:
-                    results = await self.generate(
-                        benchmark,
-                        loaded,
-                        options,
-                        model=model,
-                        concurrency=concurrency,
-                        output_dir=point_dir,
-                    )
+                    async with observe_repeat_cache(options.base_url) as snapshots:
+                        results = await self.generate(
+                            benchmark,
+                            loaded,
+                            options,
+                            model=model,
+                            concurrency=concurrency,
+                            output_dir=point_dir,
+                        )
                 result, records = speech_repeat(
                     results, repeat=repeat, output_dir=point_dir
                 )
+                if len(snapshots) == 2:
+                    result.cache_stats, result.prefix_cache_stats = cache_delta(
+                        *snapshots
+                    )
+                else:
+                    pass
                 if mixture is not None:
                     # note (wilsonzheng0327): a failed request stops its mixture client, in or outside the measured window.
                     result.failed = max(

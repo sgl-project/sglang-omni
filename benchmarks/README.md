@@ -281,6 +281,12 @@ record per request) to `--output-dir`, and exits 1 when a measured request
 failed or was rejected at capacity. A row whose reference cannot be scored is
 counted as `skipped` and does not change the exit code.
 
+The default `--cache shared` preserves existing server caches across loads and repeats. `--cache warm` also sends all measured inputs once at each concurrency level before the timed repeats. Neither mode clears the cache.
+
+`--cache cold` starts a fresh managed server for the first repeat and calls `POST /flush_cache` before each subsequent repeat, remote repeat, and optional profiling pass. Use a dedicated server because this can evict other clients' data. Set `SGLANG_OMNI_ADMIN_KEY` if required. A remote cold run stops if the client cannot confirm the flush. With `--serve-config`, the client can restart the managed server after a recoverable failure such as an unavailable endpoint.
+
+Each measured repeat in `results.json` reports counter changes during timed dispatch. `cache_stats` lists hits, misses, merged requests and evictions by stage, rank, role, scope and cache ID. `prefix_cache_stats` reports new and cached tokens per stage and rank. The cached share is the fraction of tokens served from the prefix cache during that repeat. Missing or reset counters and shares with no tokens are `null`.
+
 Add `--stream` to exercise the transcription SSE path and report text TTFT and
 inter-chunk latency while retaining the terminal transcript for WER:
 
