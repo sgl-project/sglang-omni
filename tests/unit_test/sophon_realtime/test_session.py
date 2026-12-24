@@ -382,6 +382,53 @@ def profile_settings():
     ).component_graph()
 
 
+def test_a_draft_that_arrives_after_its_release_is_not_held() -> None:
+    """A long request goes to the speaker in pieces and can arrive after the release that was sent at once."""
+
+    async def scenario() -> None:
+        speaker = SophonReply(SophonReplyConfig(base_url=BASE_URL))
+        out: list[TimedChunk] = []
+        speaker.emit = out.append
+
+        def draft(turn: int) -> TimedChunk:
+            return TimedChunk(
+                TEXT,
+                0,
+                0,
+                0,
+                {"messages": [], "draft": True},
+                format=MESSAGES,
+                turn=turn,
+            )
+
+        try:
+            await speaker.control(control_chunk(RELEASE, turn=1))
+            speaker.hold(draft(1))
+            assert speaker.held == {}
+            said = control_chunk(TURN_DONE, turn=1)
+            speaker.out(said)
+            assert out == [said]
+            # The draft of the next turn is held as before, until its own release.
+            speaker.hold(draft(2))
+            speaker.out(control_chunk(TURN_DONE, turn=2))
+            assert len(out) == 1
+            await speaker.control(control_chunk(RELEASE, turn=2))
+            assert len(out) == 2
+        finally:
+            await speaker.close()
+
+    asyncio.run(scenario())
+
+
+def test_the_session_settings_check_refuses_what_a_node_would() -> None:
+    check = profile_settings().ports(40).settings_check
+    assert check is not None
+    check({"nodes": {"policy": {"fallback_s": 1.5}}})
+    for options in ({"fallbacks": 1.5}, {"fallback_s": -1}):
+        with pytest.raises(ValueError):
+            check({"nodes": {"policy": options}})
+
+
 def test_a_session_update_reaches_the_policy_while_the_user_speaks() -> None:
     """The policy reads the user's audio, so the user is always speaking to it; an update of its options lands in place instead of failing the session."""
 

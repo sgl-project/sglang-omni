@@ -407,6 +407,20 @@ class SessionBridge(InteractionAdapter):
             if (name in params, params.get(name))
             != (name in self.params, self.params.get(name))
         }
+        if changed and self.ports.settings_check is not None:
+            try:
+                self.ports.settings_check(
+                    {
+                        name: value
+                        for name, value in changed.items()
+                        if value is not None
+                    }
+                )
+            except ValueError as error:
+                # note (BKtensor): Settings a node would refuse are answered here; sent on, they would end the Session.
+                raise ProtocolError("invalid_value", str(error), "session") from error
+        else:
+            pass
         if changed:
             await self.append_control({"type": CONFIGURE, **changed})
         else:
