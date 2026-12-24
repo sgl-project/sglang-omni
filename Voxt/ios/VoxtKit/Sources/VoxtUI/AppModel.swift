@@ -211,6 +211,11 @@ public final class AppModel: ObservableObject {
     @Published public var pendingProvisioningProfile: VoxtProvisioningProfile?
     /// Active organization name when configured via MDM Managed App Configuration or a setup profile.
     @Published public private(set) var activeManagedOrganization: String?
+    /// Active MDM mutability lock policy (`.unmanaged` on personal devices).
+    @Published public private(set) var activeManagedPolicy: ManagedPolicy = .unmanaged
+    private var applyingManagedConfiguration = false
+    private var lastAppliedManagedProfile: VoxtProvisioningProfile?
+    private var managedDefaultsObserver: NSObjectProtocol?
     /// Pending `.voxtlibrary` file waiting for user confirmation in `LibraryImportSheet`.
     @Published public var pendingLibrary: Library?
     /// Filename of the pending `.voxtlibrary` file (e.g., `Voxt-Mac-settings.voxtlibrary`).
@@ -646,6 +651,15 @@ public final class AppModel: ObservableObject {
         syncKnownDictionaryTerms()
         syncExperimentalKeyboardMicConfig()
         applyManagedConfigurationIfPresent()
+        managedDefaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleManagedDefaultsDidChange()
+            }
+        }
         if cloudSync != nil {
             iCloudObserver = NotificationCenter.default.addObserver(
                 forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
@@ -661,6 +675,9 @@ public final class AppModel: ObservableObject {
 
     deinit {
         backgroundANEUnloadTask?.cancel()
+        if let managedDefaultsObserver {
+            NotificationCenter.default.removeObserver(managedDefaultsObserver)
+        }
         if let iCloudObserver {
             NotificationCenter.default.removeObserver(iCloudObserver)
         }
@@ -949,11 +966,47 @@ public final class AppModel: ObservableObject {
 
     // MARK: - Zero-Server MDM & Setup Link Provisioning
 
+    /// Returns true when the given scope is currently locked by an active MDM policy.
+    public func isScopeLocked(_ scope: ManagedPolicyScope) -> Bool {
+        !applyingManagedConfiguration && activeManagedPolicy.isLocked(scope)
+    }
+
+    /// Standard native footer text naming the managing organization, or `nil` on unmanaged devices.
+    public var managedOrganizationNotice: String? {
+        guard activeManagedPolicy.isManaged else { return nil }
+        if let org = activeManagedPolicy.organization, !org.isEmpty {
+            return L("Managed by %@", org)
+        }
+        return L("Managed by your organization")
+    }
+
+    private func handleManagedDefaultsDidChange() {
+        let current = VoxtProvisioningProfile.fromManagedDefaults(defaults)
+        if current == lastAppliedManagedProfile { return }
+        applyManagedConfigurationIfPresent()
+    }
+
     /// Applies Apple MDM Managed App Configuration (`com.apple.configuration.managed`)
-    /// idempotently if present in `defaults`. No-op for unmanaged personal devices.
+    /// idempotently if present in `defaults`, including credentials, policy locks, and
+    /// onboarding skip for setup-free deployments. Resets locks if MDM removes the payload.
     public func applyManagedConfigurationIfPresent() {
-        guard let profile = VoxtProvisioningProfile.fromManagedDefaults(defaults) else { return }
+        guard let profile = VoxtProvisioningProfile.fromManagedDefaults(defaults) else {
+            if activeManagedPolicy.isManaged || lastAppliedManagedProfile != nil {
+                activeManagedPolicy = .unmanaged
+                activeManagedOrganization = nil
+                lastAppliedManagedProfile = nil
+            }
+            return
+        }
+        applyingManagedConfiguration = true
+        defer { applyingManagedConfiguration = false }
+        activeManagedPolicy = profile.resolvedManagedPolicy()
         applyProvisioningProfile(profile, source: "mdm")
+        if profile.isSetupFreeReady, !onboarding.isDone {
+            onboarding.finish()
+            onboarding.save(to: defaults)
+        }
+        lastAppliedManagedProfile = profile
     }
 
     /// Confirms and applies the staged `voxt://setup` provisioning profile.
@@ -968,53 +1021,112 @@ public final class AppModel: ObservableObject {
         pendingProvisioningProfile = nil
     }
 
-    /// Idempotently applies a validated non-secret provisioning profile without overwriting
-    /// existing user credentials or duplicating accounts, dictionary terms, or MCP servers.
+    /// Idempotently applies a validated provisioning profile. Secrets, policy locks, and
+    /// non-OAuth MCP tokens are accepted ONLY when `source == "mdm"`.
     public func applyProvisioningProfile(_ profile: VoxtProvisioningProfile, source: String) {
-        guard let valid = profile.validated() else { return }
+        let isMDM = source == "mdm"
+        guard let valid = profile.validated(allowSecretsAndPolicy: isMDM) else { return }
+        let wasApplying = applyingManagedConfiguration
+        if isMDM { applyingManagedConfiguration = true }
+        defer { applyingManagedConfiguration = wasApplying }
+
         if let org = valid.organization {
             activeManagedOrganization = org
         }
 
         if let baseURL = valid.llmBaseURL {
             let label = valid.llmProviderName ?? valid.organization ?? "Gateway"
+            let keyToSave = isMDM ? valid.llmAPIKey : nil
             if var existing = settings.providerAccounts.first(where: { $0.llmBaseURL == baseURL }) {
                 if existing.label.isEmpty { existing.label = label }
-                _ = saveProviderAccount(existing, apiKey: nil)
+                _ = saveProviderAccount(existing, apiKey: keyToSave)
+                if let modelID = valid.llmModel, !modelID.isEmpty {
+                    setCustomPrimaryModelID(modelID, for: existing.id)
+                }
                 activateLanguageModel(account: existing, model: valid.llmModel ?? settings.languageModel.model)
             } else {
                 let created = createCustomOpenAICompatibleAccount(
                     label: label,
                     llmBaseURL: baseURL,
+                    apiKey: keyToSave ?? "",
                     supportsSpeech: false,
                     supportsLanguage: true
                 ).account
+                if let modelID = valid.llmModel, !modelID.isEmpty {
+                    setCustomPrimaryModelID(modelID, for: created.id)
+                }
                 activateLanguageModel(account: created, model: valid.llmModel ?? "")
             }
         } else if let presetID = valid.llmPreset {
             settings.languageModel.preset = presetID
-            if let model = valid.llmModel {
-                settings.languageModel.model = model
+            if let modelID = valid.llmModel {
+                settings.languageModel.model = modelID
             }
-        } else if let model = valid.llmModel {
-            settings.languageModel.model = model
+            if isMDM, let key = valid.llmAPIKey, !key.isEmpty {
+                if let entry = AIProviderCatalog.entry(id: presetID) {
+                    if let existing = settings.providerAccounts.first(where: { $0.providerID == presetID }) {
+                        _ = saveProviderAccount(existing, apiKey: key)
+                    } else {
+                        _ = createProviderAccount(for: entry, label: valid.llmProviderName ?? "", apiKey: key)
+                    }
+                } else {
+                    _ = saveKey(key, for: KeyAccount.languageModel(presetID))
+                }
+            }
+            settings.transcribe.cleanup = true
+        } else if let modelID = valid.llmModel {
+            settings.languageModel.model = modelID
         }
 
         if valid.enforceLocalSpeech == true {
             settings.speech.engine = (valid.speechEngine == "local") ? .local : .onDevice
-        } else if let sEngine = valid.speechEngine {
-            switch sEngine {
-            case "onDevice": settings.speech.engine = .onDevice
-            case "local": settings.speech.engine = .local
-            case "remote": settings.speech.engine = .remote
-            default: break
+        } else {
+            if let sPreset = valid.speechPreset, !sPreset.isEmpty {
+                settings.speech.engine = .remote
+                settings.speech.preset = sPreset
+                if let sURL = valid.speechBaseURL {
+                    settings.speech.endpoint = sURL
+                }
+                if let sModel = valid.speechModel {
+                    settings.speech.model = sModel
+                }
+                settings.upsertSavedSpeechService(
+                    SavedProviderProfile(
+                        id: sPreset,
+                        endpoint: valid.speechBaseURL ?? settings.speech.endpoint,
+                        model: valid.speechModel ?? settings.speech.model
+                    ),
+                    activate: true
+                )
+                if isMDM, let sKey = valid.speechAPIKey, !sKey.isEmpty {
+                    _ = saveKey(sKey, for: KeyAccount.speech(sPreset))
+                }
+            } else {
+                if let sEngine = valid.speechEngine {
+                    switch sEngine {
+                    case "onDevice": settings.speech.engine = .onDevice
+                    case "local": settings.speech.engine = .local
+                    case "remote": settings.speech.engine = .remote
+                    default: break
+                    }
+                }
+                if let sURL = valid.speechBaseURL {
+                    settings.speech.endpoint = sURL
+                }
+                if let sModel = valid.speechModel {
+                    settings.speech.model = sModel
+                }
             }
         }
-        if let sURL = valid.speechBaseURL, valid.enforceLocalSpeech != true {
-            settings.speech.endpoint = sURL
+
+        if let lang = valid.mainLanguage, !lang.isEmpty {
+            settings.general.mainLanguage = lang
         }
-        if let sModel = valid.speechModel, valid.enforceLocalSpeech != true {
-            settings.speech.model = sModel
+        if let prompt = valid.transcribeSystemPrompt {
+            settings.developer.transcribeSystemPromptOverride = prompt
+        }
+        if let prompt = valid.translateSystemPrompt {
+            settings.developer.translateSystemPromptOverride = prompt
         }
 
         if valid.disableICloudSync == true {
@@ -1033,10 +1145,38 @@ public final class AppModel: ObservableObject {
 
         if let servers = valid.mcpServers, !servers.isEmpty {
             for srv in servers {
-                let exists = settings.connectors.contains {
+                let resolvedAuthMode: KotoMCPAuthMode = {
+                    guard isMDM else { return .oauth }
+                    switch srv.authMode {
+                    case "bearerToken": return .bearerToken
+                    case "customHeader": return .customHeader
+                    case "none": return .none
+                    default: return .oauth
+                    }
+                }()
+                let headerName = srv.authHeaderName ?? "Authorization"
+                let token = isMDM ? (srv.authToken ?? "") : ""
+                let readyWithoutLogin = isMDM && (resolvedAuthMode == .none || (!token.isEmpty && (resolvedAuthMode == .bearerToken || resolvedAuthMode == .customHeader)))
+
+                if var existing = settings.connectors.first(where: {
                     $0.endpoint.caseInsensitiveCompare(srv.url) == .orderedSame
+                }) {
+                    if isMDM {
+                        existing.name = srv.name
+                        existing.authMode = resolvedAuthMode
+                        existing.customHeaderName = headerName
+                        if !token.isEmpty {
+                            saveManagedConnectorToken(token, for: existing.id)
+                        }
+                        if readyWithoutLogin {
+                            existing.connected = true
+                            existing.needsReconnect = false
+                        }
+                        upsertConnector(existing)
+                    }
+                    continue
                 }
-                guard !exists else { continue }
+
                 let slug = srv.name
                     .lowercased()
                     .filter { $0.isLetter || $0.isNumber || $0 == "-" }
@@ -1046,15 +1186,19 @@ public final class AppModel: ObservableObject {
                     kind: "custom",
                     name: srv.name,
                     endpoint: srv.url,
-                    authMode: .oauth,
-                    customHeaderName: "Authorization",
-                    connected: false
+                    authMode: resolvedAuthMode,
+                    customHeaderName: headerName,
+                    connected: readyWithoutLogin
                 )
+                if !token.isEmpty {
+                    saveManagedConnectorToken(token, for: id)
+                }
                 upsertConnector(config)
             }
         }
 
         saveNow()
+        syncExperimentalKeyboardMicConfig()
         DiagnosticsLog.shared.record(.app, "provisioning.applied", fields: ["source": source])
     }
 
@@ -1201,6 +1345,7 @@ public final class AppModel: ObservableObject {
 
     /// Toggles iCloud sync for API keys (iCloud Keychain) and non-secret settings (iCloud KVS).
     public func setICloudSyncEnabled(_ enabled: Bool) {
+        guard !isScopeLocked(.iCloudSync) else { return }
         guard iCloudSyncEnabled != enabled else { return }
         iCloudSyncEnabled = enabled
         defaults.set(enabled, forKey: ICloudSettingsSync.enabledDefaultsKey)
@@ -1563,6 +1708,7 @@ public final class AppModel: ObservableObject {
     /// diagnostic logs, AND lifetime cumulative `voiceInsights` milestones.
     /// Keeps model settings, dictionary, and API keys intact.
     public func resetAllData() {
+        guard !isScopeLocked(.resetData) else { return }
         let unsentIDs = Set(unsent.map(\.id))
         _ = try? historyStore.clear()
         try? historyStore.resetLifetimeStats()
@@ -4055,6 +4201,12 @@ public final class AppModel: ObservableObject {
 
     /// Confirms and applies the pending `.voxtlibrary` file.
     public func confirmLibrary() {
+        if isScopeLocked(.importExport) {
+            pendingLibrary = nil
+            pendingLibraryFilename = nil
+            libraryMessage = L("Disabled by your organization's policy.")
+            return
+        }
         guard let library = pendingLibrary else { return }
         pendingLibrary = nil
         pendingLibraryFilename = nil
@@ -4075,6 +4227,9 @@ public final class AppModel: ObservableObject {
     /// Exports this device's settings, dictionary, snippets (and optionally API keys) as a
     /// `.voxtlibrary` file that can set up Voxt on a Mac or another iPhone.
     public func exportLibrary(includeKeys: Bool = false) async throws -> URL {
+        guard !isScopeLocked(.importExport) else {
+            throw CoreError(code: CoreError.config, message: L("Disabled by your organization's policy."))
+        }
         guard !exportingLibrary else {
             throw CoreError(code: CoreError.config, message: L("An export is already running."))
         }
@@ -4086,7 +4241,8 @@ public final class AppModel: ObservableObject {
         let day = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
         let url = dir.appendingPathComponent("Voxt-iPhone-settings-\(day).voxtlibrary")
         var library = settings.library
-        if includeKeys {
+        let effectiveIncludeKeys = includeKeys && !isScopeLocked(.providers)
+        if effectiveIncludeKeys {
             library.keys = Dictionary(
                 uniqueKeysWithValues: Self.libraryAccounts(settings).compactMap { account in
                     keys.key(account).flatMap { $0.isEmpty ? nil : (account, $0) }

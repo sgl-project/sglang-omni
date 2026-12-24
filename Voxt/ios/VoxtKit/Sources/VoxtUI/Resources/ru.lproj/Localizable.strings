@@ -999,3 +999,7 @@
 "Apply configuration?" = "Применить конфигурацию?";
 "Apply" = "Применить";
 "Enter a model ID or add one in Manage models." = "Введите ID модели или добавьте её в разделе «Управление моделями».";
+"Managed by %@" = "Управляется организацией %@";
+"Managed by your organization" = "Управляется вашей организацией";
+"Configured by your organization" = "Настроено вашей организацией";
+"Disabled by your organization's policy." = "Отключено политикой вашей организации.";

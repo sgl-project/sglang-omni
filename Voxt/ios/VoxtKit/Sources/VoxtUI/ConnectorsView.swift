@@ -111,7 +111,7 @@ struct ConnectorsView: View {
                 }
             }
 
-            if VoxtConnectorDirectory.isRemoteURL(trimmedQuery) {
+            if VoxtConnectorDirectory.isRemoteURL(trimmedQuery) && !model.isScopeLocked(.mcpServers) {
                 Section {
                     Button {
                         prefillCustomEndpoint = trimmedQuery
@@ -162,37 +162,47 @@ struct ConnectorsView: View {
                         .accessibilityIdentifier("connectors.row.\(config.id)")
                     }
                     .onDelete { offsets in
+                        guard !model.isScopeLocked(.mcpServers) else { return }
                         let items = filteredCustomConnectors
                         for idx in offsets where items.indices.contains(idx) {
                             model.removeOrDisconnectConnector(id: items[idx].id)
                         }
                     }
+                    .deleteDisabled(model.isScopeLocked(.mcpServers))
                 }
             } header: {
                 VoxtSectionHeader(L("App directory"))
                     .textCase(nil)
+            } footer: {
+                if model.isScopeLocked(.mcpServers), let notice = model.managedOrganizationNotice {
+                    Text(notice)
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
             }
 
-            Section {
-                Button {
-                    prefillCustomEndpoint = VoxtConnectorDirectory.isRemoteURL(trimmedQuery) ? trimmedQuery : ""
-                    showingAddCustom = true
-                } label: {
-                    HStack(spacing: VoxtSpacing.sp3) {
-                        VoxtIconBadge("plus", size: 32, cornerRadius: 8, bordered: true)
-                        Text(L("Add custom service (MCP)…"))
-                            .voxtText(.body)
+            if !model.isScopeLocked(.mcpServers) {
+                Section {
+                    Button {
+                        prefillCustomEndpoint = VoxtConnectorDirectory.isRemoteURL(trimmedQuery) ? trimmedQuery : ""
+                        showingAddCustom = true
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp3) {
+                            VoxtIconBadge("plus", size: 32, cornerRadius: 8, bordered: true)
+                            Text(L("Add custom service (MCP)…"))
+                                .voxtText(.body)
+                        }
+                        .foregroundStyle(theme.colors.textPrimary.color)
                     }
-                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .accessibilityIdentifier("connectors.addCustom")
+                } header: {
+                    VoxtSectionHeader(L("Other"))
+                        .textCase(nil)
+                } footer: {
+                    Text(L("Credentials stay in your iPhone Keychain and can be disconnected anytime."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
-                .accessibilityIdentifier("connectors.addCustom")
-            } header: {
-                VoxtSectionHeader(L("Other"))
-                    .textCase(nil)
-            } footer: {
-                Text(L("Credentials stay in your iPhone Keychain and can be disconnected anytime."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
             }
         }
         .voxtGroupedSurface()
@@ -454,18 +464,26 @@ struct ConnectorDetailView: View {
                             Text(L("Custom header")).tag(KotoMCPAuthMode.customHeader)
                         }
                         .pickerStyle(.segmented)
+                        .disabled(model.isScopeLocked(.mcpServers))
 
                         if selectedAuthMode == .customHeader {
                             TextField(L("Header name"), text: $customHeaderInput)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                                 .font(.system(size: 13, design: .monospaced))
+                                .disabled(model.isScopeLocked(.mcpServers))
                         }
 
-                        SecureField(L("Paste access token"), text: $tokenInput)
+                        SecureField(
+                            model.isScopeLocked(.mcpServers)
+                                ? L("Configured by your organization")
+                                : L("Paste access token"),
+                            text: $tokenInput
+                        )
                             .noAutoCap()
                             .autocorrectionDisabled()
                             .font(.system(size: 13))
+                            .disabled(model.isScopeLocked(.mcpServers))
 
                         Button {
                             connectWithToken()
@@ -473,7 +491,7 @@ struct ConnectorDetailView: View {
                             Text(L("Save"))
                         }
                         .buttonStyle(.voxt(.secondary, size: .compact, fullWidth: true))
-                        .disabled(busy || tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(model.isScopeLocked(.mcpServers) || busy || tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     .padding(.vertical, 4)
                 }
@@ -517,7 +535,14 @@ struct ConnectorDetailView: View {
                             .voxtText(.body)
                             .foregroundStyle(Color.red.opacity(busy ? 0.36 : 1.0))
                     }
-                    .disabled(busy)
+                    .opacity(model.isScopeLocked(.mcpServers) ? 0.36 : 1.0)
+                    .disabled(busy || model.isScopeLocked(.mcpServers))
+                } footer: {
+                    if model.isScopeLocked(.mcpServers), let notice = model.managedOrganizationNotice {
+                        Text(notice)
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
                 }
             }
         }

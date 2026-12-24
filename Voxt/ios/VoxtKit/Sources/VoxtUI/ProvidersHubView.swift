@@ -125,11 +125,13 @@ struct ProvidersHubView: View {
                         .accessibilityIdentifier("providers.configured.\(account.id)")
                     }
                     .onDelete { offsets in
+                        guard !model.isScopeLocked(.providers) else { return }
                         let items = filteredConfiguredAccounts
                         for idx in offsets where items.indices.contains(idx) {
                             model.removeProviderAccount(id: items[idx].id)
                         }
                     }
+                    .deleteDisabled(model.isScopeLocked(.providers))
                 }
             } header: {
                 VoxtSectionHeader(
@@ -138,28 +140,36 @@ struct ProvidersHubView: View {
                         : "\(L("Cloud")) (\(filteredConfiguredAccounts.count))"
                 )
                 .textCase(nil)
+            } footer: {
+                if model.isScopeLocked(.providers), let notice = model.managedOrganizationNotice {
+                    Text(notice)
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
             }
 
-            // 3. Single clear bottom action: + Add provider account
-            Section {
-                Button {
-                    VoxtHaptics.lightImpact()
-                    showingCatalogSheet = true
-                } label: {
-                    HStack(spacing: VoxtSpacing.sp2) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13.5, weight: .semibold))
-                        Text(L("Add provider account"))
+            // 3. Single clear bottom action: + Add provider account (hidden when locked by MDM)
+            if !model.isScopeLocked(.providers) {
+                Section {
+                    Button {
+                        VoxtHaptics.lightImpact()
+                        showingCatalogSheet = true
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp2) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text(L("Add provider account"))
+                        }
                     }
+                    .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                    .listRowInsets(EdgeInsets(top: 6, leading: 2, bottom: 6, trailing: 2))
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("providers.add")
+                } footer: {
+                    Text(L("Add multiple accounts for the same provider (e.g. Personal / Work). Save a key once to share it across Speech and Language models."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
-                .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
-                .listRowInsets(EdgeInsets(top: 6, leading: 2, bottom: 6, trailing: 2))
-                .listRowBackground(Color.clear)
-                .accessibilityIdentifier("providers.add")
-            } footer: {
-                Text(L("Add multiple accounts for the same provider (e.g. Personal / Work). Save a key once to share it across Speech and Language models."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
             }
         }
         .voxtGroupedSurface()
@@ -762,6 +772,10 @@ struct ProviderAccountDetailView: View {
         return entry?.displayName ?? L("Custom (OpenAI-compatible)")
     }
 
+    private var providersLocked: Bool {
+        model.isScopeLocked(.providers)
+    }
+
     var body: some View {
         Form {
             Section {
@@ -790,6 +804,7 @@ struct ProviderAccountDetailView: View {
                     isCustom ? L("Name (e.g. Company Gateway)") : L("Account label (optional, e.g. Personal / Work)"),
                     text: $label
                 )
+                .disabled(providersLocked)
 
                 if supportsDualRegion {
                     Picker(L("Region"), selection: $selectedRegion) {
@@ -814,19 +829,24 @@ struct ProviderAccountDetailView: View {
                         .noAutoCap()
                         .autocorrectionDisabled()
                         .urlKeyboard()
+                        .disabled(providersLocked)
                     if supportsLanguage {
                         TextField(L("Model ID (e.g. gpt-4.1-mini)"), text: $defaultModelID)
                             .noAutoCap()
                             .autocorrectionDisabled()
+                            .disabled(providersLocked)
                             .accessibilityIdentifier("provider.detail.modelID")
                     }
                     Toggle(L("Language models"), isOn: $supportsLanguage)
+                        .disabled(providersLocked)
                     Toggle(L("Speech models"), isOn: $supportsSpeech)
+                        .disabled(providersLocked)
                     if supportsSpeech {
                         TextField(L("Speech endpoint (optional, defaults to Base URL)"), text: $speechEndpoint)
                             .noAutoCap()
                             .autocorrectionDisabled()
                             .urlKeyboard()
+                            .disabled(providersLocked)
                     }
                 }
 
@@ -869,9 +889,15 @@ struct ProviderAccountDetailView: View {
                         }
                         .padding(.vertical, 4)
                     }
-                    SecureField(isCustom ? L("API key (optional)") : L("API key"), text: $apiKey)
+                    SecureField(
+                        providersLocked
+                            ? L("Configured by your organization")
+                            : (isCustom ? L("API key (optional)") : L("API key")),
+                        text: $apiKey
+                    )
                         .noAutoCap()
                         .autocorrectionDisabled()
+                        .disabled(providersLocked)
                         .accessibilityIdentifier("provider.detail.apiKey")
                 } else {
                     Text(L("Runs locally — no API key required."))
@@ -906,7 +932,7 @@ struct ProviderAccountDetailView: View {
                         save()
                     }
                     .buttonStyle(.voxt(.primary, size: .compact))
-                    .disabled(isCustom && llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(providersLocked || (isCustom && llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     .accessibilityIdentifier("provider.detail.save")
 
                     if liveAccount != nil {
@@ -985,7 +1011,7 @@ struct ProviderAccountDetailView: View {
                 }
 
                 Section {
-                    if let entry {
+                    if let entry, !providersLocked {
                         Button {
                             addAnotherEntry = entry
                         } label: {
@@ -1000,6 +1026,13 @@ struct ProviderAccountDetailView: View {
 
                     Button(L("Remove provider"), role: .destructive) {
                         confirmRemove = true
+                    }
+                    .disabled(providersLocked)
+                } footer: {
+                    if providersLocked, let notice = model.managedOrganizationNotice {
+                        Text(notice)
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
                     }
                 }
             }
@@ -1020,7 +1053,7 @@ struct ProviderAccountDetailView: View {
                     appID = existing.appID
                     supportsSpeech = existing.supportsSpeech
                     supportsLanguage = existing.supportsLanguage
-                    apiKey = model.accountKey(for: existing)
+                    apiKey = providersLocked ? "" : model.accountKey(for: existing)
                     if existing.providerID == "custom" {
                         let resolvedModel = model.resolvedTestLanguageModelID(for: existing)
                         defaultModelID = resolvedModel
@@ -1223,7 +1256,8 @@ struct ProviderAccountDetailView: View {
         testing = true
         statusMessage = nil
         defer { testing = false }
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draftKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = (providersLocked && draftKey.isEmpty) ? model.accountKey(for: account) : draftKey
         let cleanLLMURL = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanSpeechURL = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAppID = appID.trimmingCharacters(in: .whitespacesAndNewlines)

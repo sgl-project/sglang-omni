@@ -174,6 +174,7 @@ struct SettingsView: View {
                     }
 
                     if matches(L("Speech models"), model.speechDisplayName, "asr", "whisper", "soniox", "语音") {
+                        let locked = model.isScopeLocked(.speechModel)
                         Button {
                             VoxtHaptics.selection()
                             showingSpeechPicker = true
@@ -183,17 +184,19 @@ struct SettingsView: View {
                                     title: L("Speech models"),
                                     value: model.speechDisplayName
                                 )
-                                Image(systemName: "chevron.up.chevron.down")
+                                Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(theme.colors.textMuted.color)
                             }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(locked)
                         .accessibilityIdentifier("settings.speechModels")
                     }
 
                     if matches(L("Language models"), llmShortValue, "llm", "cleanup", "语言", "润色") {
+                        let locked = model.isScopeLocked(.languageModel)
                         Button {
                             VoxtHaptics.selection()
                             showingLanguagePicker = true
@@ -203,18 +206,26 @@ struct SettingsView: View {
                                     title: L("Language models"),
                                     value: llmShortValue
                                 )
-                                Image(systemName: "chevron.up.chevron.down")
+                                Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(theme.colors.textMuted.color)
                             }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(locked)
                         .accessibilityIdentifier("settings.languageModels")
                     }
                 } header: {
                     VoxtSectionHeader(L("Models"))
                         .textCase(nil)
+                } footer: {
+                    if (model.isScopeLocked(.providers) || model.isScopeLocked(.speechModel) || model.isScopeLocked(.languageModel)),
+                       let notice = model.managedOrganizationNotice {
+                        Text(notice)
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
                 }
             }
 
@@ -509,6 +520,7 @@ struct DeveloperSettings: View {
                             : L("Overridden")
                     )
                 }
+                .disabled(model.isScopeLocked(.prompts))
 
                 NavigationLink {
                     DeveloperPromptOverrideView(
@@ -525,14 +537,22 @@ struct DeveloperSettings: View {
                             : L("Overridden")
                     )
                 }
+                .disabled(model.isScopeLocked(.prompts))
             } header: {
                 VoxtSectionHeader(L("Built-in system prompts"))
                     .textCase(nil)
             } footer: {
-                Text(L("Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
+                if model.isScopeLocked(.prompts), let notice = model.managedOrganizationNotice {
+                    Text(notice)
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(L("Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Section {
@@ -549,6 +569,7 @@ struct DeveloperSettings: View {
                         title: resetDone ? L("Defaults restored") : L("Reset developer options to defaults")
                     )
                 }
+                .disabled(model.isScopeLocked(.prompts))
                 .accessibilityIdentifier("developer.reset")
             }
         }

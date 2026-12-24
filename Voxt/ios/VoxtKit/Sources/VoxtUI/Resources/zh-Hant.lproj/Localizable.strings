@@ -999,3 +999,7 @@
 "Apply configuration?" = "要套用此設定嗎？";
 "Apply" = "套用";
 "Enter a model ID or add one in Manage models." = "請填寫模型 ID，或在「管理模型」中新增。";
+"Managed by %@" = "由 %@ 管理";
+"Managed by your organization" = "由你的組織管理";
+"Configured by your organization" = "已由你的組織設定";
+"Disabled by your organization's policy." = "已被你所在組織的政策停用。";

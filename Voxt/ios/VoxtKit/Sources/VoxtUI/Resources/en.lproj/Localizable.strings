@@ -1005,3 +1005,7 @@
 "Apply configuration?" = "Apply configuration?";
 "Apply" = "Apply";
 "Enter a model ID or add one in Manage models." = "Enter a model ID or add one in Manage models.";
+"Managed by %@" = "Managed by %@";
+"Managed by your organization" = "Managed by your organization";
+"Configured by your organization" = "Configured by your organization";
+"Disabled by your organization's policy." = "Disabled by your organization's policy.";

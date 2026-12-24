@@ -389,6 +389,7 @@ extension AppModel {
     }
 
     public func upsertConnector(_ config: KotoMCPServerConfig) {
+        guard !isScopeLocked(.mcpServers) else { return }
         if let idx = settings.connectors.firstIndex(where: { $0.id == config.id }) {
             settings.connectors[idx] = config
         } else {
@@ -401,6 +402,7 @@ extension AppModel {
     }
 
     public func removeOrDisconnectConnector(id: String) {
+        guard !isScopeLocked(.mcpServers) else { return }
         _ = saveKey("", for: KeyAccount.mcp(id))
         pendingMCPSessions.removeValue(forKey: id)
         if let idx = settings.connectors.firstIndex(where: { $0.id == id }) {
@@ -424,6 +426,9 @@ extension AppModel {
         customHeaderName: String,
         token: String
     ) async throws -> KotoMCPServerConfig {
+        guard !isScopeLocked(.mcpServers) else {
+            throw ConnectorSendError.serverError(L("Disabled by your organization's policy."))
+        }
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanURL = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = "custom-\(UUID().uuidString.prefix(8).lowercased())"
@@ -1021,6 +1026,10 @@ extension AppModel {
         if let status = saveKey(str, for: KeyAccount.mcp(id)) {
             throw ConnectorSendError.serverError(L("Couldn't save key (%d).", Int(status)))
         }
+    }
+
+    func saveManagedConnectorToken(_ token: String, for id: String) {
+        try? saveConnectorToken(token, for: id)
     }
 
     private func saveConnectorToken(_ token: String, for id: String) throws {

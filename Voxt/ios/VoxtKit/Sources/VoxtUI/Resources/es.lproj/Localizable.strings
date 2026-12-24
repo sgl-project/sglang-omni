@@ -999,3 +999,7 @@
 "Apply configuration?" = "¿Aplicar configuración?";
 "Apply" = "Aplicar";
 "Enter a model ID or add one in Manage models." = "Introduce un ID de modelo o añádelo en Gestionar modelos.";
+"Managed by %@" = "Gestionado por %@";
+"Managed by your organization" = "Gestionado por tu organización";
+"Configured by your organization" = "Configurado por tu organización";
+"Disabled by your organization's policy." = "Desactivado por la política de tu organización.";

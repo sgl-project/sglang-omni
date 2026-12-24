@@ -236,6 +236,7 @@ extension AppModel {
     /// `savedLanguageModels` / `savedSpeechServices` for backward-compatible pipeline execution.
     @discardableResult
     public func saveProviderAccount(_ account: ProviderAccount, apiKey: String? = nil) -> OSStatus? {
+        guard !isScopeLocked(.providers) else { return nil }
         var updated = account
         let llmSlot = llmSlotID(for: updated)
         let speechSlot = speechSlotID(for: updated)
@@ -401,6 +402,7 @@ extension AppModel {
 
     /// Removes a configured provider account and clears its Keychain credential(s).
     public func removeProviderAccount(id: String) {
+        guard !isScopeLocked(.providers) else { return }
         guard let account = configuredProviderAccounts.first(where: { $0.id == id }) else { return }
         if let llmSlot = llmSlotID(for: account) {
             _ = saveKey("", for: KeyAccount.languageModel(llmSlot))
@@ -734,6 +736,7 @@ extension AppModel {
     }
 
     public func activateSpeechModel(account: ProviderAccount, model modelID: String) {
+        guard !isScopeLocked(.speechModel) else { return }
         guard let speechSlot = speechSlotID(for: account) else { return }
         let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
         let effectiveEP = account.speechEndpoint.isEmpty && account.providerID == "custom"
@@ -756,6 +759,7 @@ extension AppModel {
     }
 
     public func activateLanguageModel(account: ProviderAccount, model modelID: String) {
+        guard !isScopeLocked(.languageModel) else { return }
         guard let llmSlot = llmSlotID(for: account) else { return }
         let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
         let profile = SavedProviderProfile(
@@ -782,6 +786,7 @@ extension AppModel {
     }
 
     public func activateLocalSpeech(_ engine: SpeechEngineKind) {
+        guard !isScopeLocked(.speechModel) else { return }
         settings.speech.engine = engine
         let key = "local::\(engine.rawValue)"
         recordRecentSpeechModel(key)

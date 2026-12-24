@@ -999,3 +999,7 @@
 "Apply configuration?" = "設定を適用しますか？";
 "Apply" = "適用";
 "Enter a model ID or add one in Manage models." = "モデル ID を入力するか、「モデルを管理」で追加してください。";
+"Managed by %@" = "%@ によって管理されています";
+"Managed by your organization" = "組織によって管理されています";
+"Configured by your organization" = "組織によって設定済み";
+"Disabled by your organization's policy." = "組織のポリシーにより無効化されています。";

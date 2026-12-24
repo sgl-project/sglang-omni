@@ -160,6 +160,10 @@ struct OnboardingOAuthAndProvisioningTests {
             "OpenAI, Anthropic, custom gateway",
             "Apply configuration?",
             "Apply",
+            "Managed by %@",
+            "Managed by your organization",
+            "Configured by your organization",
+            "Disabled by your organization's policy.",
         ]
         for locale in ["en", "zh-Hans"] {
             let path = URL(fileURLWithPath: #filePath)
@@ -172,6 +176,254 @@ struct OnboardingOAuthAndProvisioningTests {
                 #expect(dict[key]?.isEmpty == false, "Missing l10n key '\(key)' in \(locale).lproj/Localizable.strings")
             }
         }
+    }
+
+    @MainActor
+    @Test func setupFreeMDMProvisionsCredentialsPromptsMCPAndSkipsOnboarding() {
+        let dir = scratchDirectory()
+        let suite = "voxt.mdm.setupfree.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let keys = MemoryKeyStore()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let managed: [String: Any] = [
+            "organization": "Acme Enterprise",
+            "llmProviderName": "Acme AI",
+            "llmBaseURL": "https://gateway.acme.example/v1",
+            "llmModel": "gpt-4.1-mini",
+            "llmAPIKey": "sk-mdm-llm-secret",
+            "speechPreset": "openai",
+            "speechBaseURL": "https://asr.acme.example/v1",
+            "speechModel": "gpt-4o-mini-transcribe",
+            "speechAPIKey": "sk-mdm-asr-secret",
+            "mainLanguage": "zh",
+            "transcribeSystemPrompt": "Follow Acme tone.",
+            "translateSystemPrompt": "Translate crisply.",
+            "mcpServers": [
+                [
+                    "name": "Acme Wiki",
+                    "url": "https://mcp.acme.example/wiki",
+                    "authMode": "bearerToken",
+                    "authToken": "tok-acme-wiki",
+                ],
+                [
+                    "name": "Acme Internal",
+                    "url": "https://mcp.acme.example/internal",
+                    "authMode": "customHeader",
+                    "authHeaderName": "X-Acme-Token",
+                    "authToken": "tok-acme-header",
+                ],
+                [
+                    "name": "Acme Public",
+                    "url": "https://mcp.acme.example/public",
+                    "authMode": "none",
+                ],
+            ],
+        ]
+        defaults.set(managed, forKey: VoxtProvisioningProfile.managedDefaultsKey)
+
+        let model = AppModel(
+            core: FakeCore(),
+            keys: keys,
+            recorder: FakeRecorder(),
+            directory: dir,
+            defaults: defaults,
+            microphoneAllowed: { true }
+        )
+
+        #expect(model.onboarding.isDone == true)
+        #expect(model.activeManagedPolicy.isManaged == true)
+        #expect(model.activeManagedPolicy.organization == "Acme Enterprise")
+        #expect(model.settings.transcribe.cleanup == true)
+        #expect(model.settings.general.mainLanguage == "zh")
+        #expect(model.settings.developer.transcribeSystemPromptOverride == "Follow Acme tone.")
+        #expect(model.settings.developer.translateSystemPromptOverride == "Translate crisply.")
+
+        let gw = model.configuredProviderAccounts.first { $0.llmBaseURL == "https://gateway.acme.example/v1" }
+        #expect(gw != nil)
+        if let gw {
+            #expect(keys.key(KeyAccount.languageModel(gw.id)) == "sk-mdm-llm-secret")
+        }
+        #expect(model.settings.speech.engine == .remote)
+        #expect(model.settings.speech.preset == "openai")
+        #expect(model.settings.speech.model == "gpt-4o-mini-transcribe")
+        #expect(keys.key(KeyAccount.speech("openai")) == "sk-mdm-asr-secret")
+
+        let wiki = model.settings.connectors.first { $0.endpoint == "https://mcp.acme.example/wiki" }
+        #expect(wiki?.authMode == .bearerToken)
+        #expect(wiki?.connected == true)
+        if let wiki {
+            let rawSecret = keys.key(KeyAccount.mcp(wiki.id)) ?? ""
+            #expect(rawSecret.contains("tok-acme-wiki"))
+        }
+        let internalMCP = model.settings.connectors.first { $0.endpoint == "https://mcp.acme.example/internal" }
+        #expect(internalMCP?.authMode == .customHeader)
+        #expect(internalMCP?.customHeaderName == "X-Acme-Token")
+        #expect(internalMCP?.connected == true)
+        let publicMCP = model.settings.connectors.first { $0.endpoint == "https://mcp.acme.example/public" }
+        #expect(publicMCP?.authMode.rawValue == "none")
+        #expect(publicMCP?.connected == true)
+    }
+
+    @Test func setupURLRejectsSecretsAndPolicyLocks() {
+        let withLLMKey = VoxtProvisioningProfile(llmBaseURL: "https://gw.example/v1", llmAPIKey: "sk-nope")
+        #expect(withLLMKey.validated(allowSecretsAndPolicy: false) == nil)
+        #expect(withLLMKey.encodeSetupURL() == nil)
+
+        let withSpeechKey = VoxtProvisioningProfile(speechPreset: "openai", speechAPIKey: "sk-nope")
+        #expect(withSpeechKey.encodeSetupURL() == nil)
+
+        let withMCPToken = VoxtProvisioningProfile(
+            mcpServers: [ProvisionedMCPServer(name: "Docs", url: "https://mcp.example/docs", authMode: "bearerToken", authToken: "tok-nope")]
+        )
+        #expect(withMCPToken.encodeSetupURL() == nil)
+
+        let withLocks = VoxtProvisioningProfile(llmBaseURL: "https://gw.example/v1", lockedScopes: ["providers"])
+        #expect(withLocks.encodeSetupURL() == nil)
+
+        let withEditable = VoxtProvisioningProfile(llmBaseURL: "https://gw.example/v1", editableScopes: ["dictionary"])
+        #expect(withEditable.encodeSetupURL() == nil)
+
+        let withSkipOnboarding = VoxtProvisioningProfile(llmBaseURL: "https://gw.example/v1", skipOnboarding: true)
+        #expect(withSkipOnboarding.encodeSetupURL() == nil)
+
+        // Raw base64url crafted link containing secrets must be rejected by parseSetupURL.
+        let evilJSON = #"{"llmBaseURL":"https://gw.example/v1","llmAPIKey":"sk-leak"}"#
+        let b64 = Data(evilJSON.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let url = URL(string: "voxt://setup?data=\(b64)")!
+        #expect(VoxtProvisioningProfile.parseSetupURL(url) == nil)
+    }
+
+    @Test func policyScopeResolutionSupportsLockedAllEditableAndImplicitLocks() {
+        let explicit = VoxtProvisioningProfile(
+            organization: "Org",
+            lockedScopes: ["providers", "mcpServers"]
+        ).resolvedManagedPolicy()
+        #expect(explicit.isLocked(.providers))
+        #expect(explicit.isLocked(.mcpServers))
+        #expect(!explicit.isLocked(.dictionary))
+        #expect(!explicit.isLocked(.languageModel))
+
+        let all = VoxtProvisioningProfile(lockedScopes: ["all"]).resolvedManagedPolicy()
+        for scope in ManagedPolicyScope.allCases {
+            #expect(all.isLocked(scope))
+        }
+
+        let allowList = VoxtProvisioningProfile(
+            lockedScopes: ["languageModel"],
+            editableScopes: ["dictionary", "languageModel"]
+        ).resolvedManagedPolicy()
+        #expect(!allowList.isLocked(.dictionary))
+        #expect(allowList.isLocked(.languageModel))
+        #expect(allowList.isLocked(.providers))
+        #expect(allowList.isLocked(.resetData))
+
+        let implicit = VoxtProvisioningProfile(
+            enforceLocalSpeech: true,
+            disableICloudSync: true
+        ).resolvedManagedPolicy()
+        #expect(implicit.isLocked(.speechModel))
+        #expect(implicit.isLocked(.iCloudSync))
+        #expect(!implicit.isLocked(.dictionary))
+    }
+
+    @MainActor
+    @Test func policyGuardsEnforceLocksProtectKeysAndUpdateLive() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.mdm.guards.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let keys = MemoryKeyStore()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+            AppModel.removeExports()
+        }
+
+        let initialManaged: [String: Any] = [
+            "organization": "LockCorp",
+            "llmBaseURL": "https://gw.lockcorp.example/v1",
+            "llmModel": "gpt-4.1-mini",
+            "llmAPIKey": "sk-lockcorp-secret",
+            "enforceLocalSpeech": true,
+            "disableICloudSync": true,
+            "lockedScopes": ["providers", "mcpServers", "languageModel", "resetData"],
+            "mcpServers": [
+                ["name": "Corp MCP", "url": "https://mcp.lockcorp.example/api", "authMode": "none"]
+            ],
+        ]
+        defaults.set(initialManaged, forKey: VoxtProvisioningProfile.managedDefaultsKey)
+
+        let model = AppModel(
+            core: FakeCore(),
+            keys: keys,
+            recorder: FakeRecorder(),
+            directory: dir,
+            defaults: defaults,
+            microphoneAllowed: { true }
+        )
+
+        #expect(model.isScopeLocked(.providers))
+        #expect(model.isScopeLocked(.mcpServers))
+        #expect(model.isScopeLocked(.languageModel))
+        #expect(model.isScopeLocked(.speechModel))
+        #expect(model.isScopeLocked(.iCloudSync))
+        #expect(model.isScopeLocked(.resetData))
+        #expect(!model.isScopeLocked(.dictionary))
+
+        // Blocked provider mutations.
+        let countBefore = model.configuredProviderAccounts.count
+        let gwID = model.configuredProviderAccounts.first!.id
+        model.removeProviderAccount(id: gwID)
+        #expect(model.configuredProviderAccounts.count == countBefore)
+
+        // Blocked iCloud sync & reset.
+        model.setICloudSyncEnabled(true)
+        #expect(model.iCloudSyncEnabled == false)
+        _ = try model.historyStore.add(HistoryEntry(feature: .transcribe, speech: "Keep me", result: "Keep me"))
+        #expect(model.historyStore.recent(10).count == 1)
+        model.resetAllData()
+        #expect(model.historyStore.recent(10).count == 1)
+
+        // Blocked MCP mutations.
+        let mcpCount = model.settings.connectors.count
+        if let corpID = model.settings.connectors.first?.id {
+            model.removeOrDisconnectConnector(id: corpID)
+        }
+        #expect(model.settings.connectors.count == mcpCount)
+
+        // Live MDM update relaxes locks.
+        let relaxed: [String: Any] = [
+            "organization": "LockCorp",
+            "llmBaseURL": "https://gw.lockcorp.example/v1",
+            "llmModel": "gpt-4.1-mini",
+            "lockedScopes": ["iCloudSync"],
+        ]
+        defaults.set(relaxed, forKey: VoxtProvisioningProfile.managedDefaultsKey)
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(model.isScopeLocked(.iCloudSync))
+        #expect(!model.isScopeLocked(.providers))
+        #expect(!model.isScopeLocked(.mcpServers))
+    }
+
+    @MainActor
+    @Test func unmanagedDeviceRemainsFullyUnlocked() {
+        let (model, dir, defaults, suite) = makeIsolatedModel()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        #expect(model.activeManagedPolicy == .unmanaged)
+        for scope in ManagedPolicyScope.allCases {
+            #expect(!model.isScopeLocked(scope))
+        }
+        #expect(model.managedOrganizationNotice == nil)
     }
 
     @MainActor
