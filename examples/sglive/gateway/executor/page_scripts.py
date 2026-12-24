@@ -103,7 +103,8 @@ LAYOUT_JS = (
 # other control of the screenshot has taken its place. A control that stayed while its own text or its row's changed
 # is another row of a list updated in place. Once eased, right after a skip or after the reply's own actions, a change
 # of digits alone is a clock or a count. A parent that only stands for a row is taken less strictly: digits may always
-# change in it, and once eased any of its text.
+# change in it, and once eased any of its text. On the look after a skip, a row whose text only grew at its end is a reply
+# that is still being written.
 # A control a click could reach goes before one that only lies there, such as a row its list has cut off.
 # What is drawn over a control, such as an icon over the end of a field, or where there is no control, is in place if the
 # click lands on the element that was there, with the same text but for digits.
@@ -124,7 +125,10 @@ IN_PLACE_JS = (
     "const drawn=new Map(all().filter(e=>!was.has(e)).map(e=>[text(e),e]));"
     "const same=live(c)&&text(c)===old?[c]:all().filter(e=>was.get(e)!==old&&text(e)===old);"
     "const digits=()=>bare(text(c))===bare(old),named=()=>own(c)===name||(eased&&bare(own(c))===bare(name));"
-    "const kept=()=>named()&&(c.closest(ROWS)?eased&&digits():eased||digits());"
+    # The text of the row without the control's own.
+    "const rest=(t,n)=>t.slice(n.length+1).replace(n.slice(c.tagName.length),'').replace(/\\s/g,'');"
+    "const grown=()=>again&&rest(old,name)&&rest(text(c),own(c)).startsWith(rest(old,name));"
+    "const kept=()=>named()&&(c.closest(ROWS)?eased&&(digits()||grown()):eased||digits());"
     "const now=same.length||!live(c)||!kept()?same:[c];"
     "if(!now.length)return (live(c)&&[aim,land].some(p=>on(rect(c),...p)))||layout.some(([e,r,t])=>!on(r,...aim)&&"
     "(live(e)||drawn.has(t))&&[aim,land].some(p=>on(rect(live(e)?e:drawn.get(t)),...p)))?false:null;"

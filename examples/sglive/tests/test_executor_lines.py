@@ -1211,6 +1211,40 @@ def test_a_row_that_tells_the_time_is_pressed_on_the_next_look(
     run_script(monkeypatch, ["click 50 190\n"] * 2 + ["done"], check, REUSED)
 
 
+STREAMING = """<body style="margin:0"><ul style="margin:0;padding:0"><li style="height:300px;position:relative">
+<p id=reply style="margin:0 0 0 300px">The answer</p> <button style="position:absolute;left:0;top:100px;width:200px;height:100px"
+onclick="window.pressed = reply.textContent">Stop</button></li></ul></body>"""
+
+
+@pytest.mark.parametrize(
+    "replies, pressed",
+    [
+        (["The answer is", "The answer is long", "The answer is long."], True),
+        # The row shows another item each time: the button is that item's.
+        (["Another item", "A third item", "The last item"], False),
+    ],
+    ids=["grows", "replaced"],
+)
+def test_a_button_in_a_row_whose_text_is_streaming_is_pressed_on_the_next_look(
+    monkeypatch: pytest.MonkeyPatch, replies: list[str], pressed: bool
+) -> None:
+    original, left = Executor.step_text, iter(replies)
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        # The text of the row changes after every screenshot.
+        if reply := next(left, None):
+            await self.page.evaluate("t => { reply.textContent = t }", reply)
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert bool(await page.evaluate("window.pressed")) is pressed
+        assert "SKIPPED" in texts[1]
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, ["click 78 200 Stop\n"] * 2 + ["done"], check, STREAMING)
+
+
 def test_a_row_of_a_list_that_shows_another_number_is_another_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
