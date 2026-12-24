@@ -59,6 +59,12 @@ class Desktop:
     actions: list[str] = field(default_factory=list)
     monitor: Mock = field(default_factory=lambda: Mock(generation=0))
 
+    def presses_checkout(self, hit) -> bool:
+        return False
+
+    def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
+        return []
+
     def foreground(self) -> int:
         return self.window
 
@@ -3292,6 +3298,201 @@ def test_a_click_on_the_text_in_a_risky_button_asks_first(
 
     assert asyncio.run(run()) != asks
     assert confirm.await_count == asks
+
+
+CHECKOUT_TREE = {
+    "text in Start": ("AXStaticText", "", "Start"),
+    "Start": ("AXButton", "Start", "form"),
+    "Back": ("AXButton", "Back", "form"),
+    "Terms": ("AXLink", "Terms", "form"),
+    "field": ("AXTextField", "Email", "form"),
+    "radio": ("AXRadioButton", "Express", "form"),
+    "dropdown": ("AXPopUpButton", "Country", "form"),
+    "text": ("AXStaticText", "You have 10 minutes", "form"),
+    "form": ("AXGroup", "Your tickets", "page"),
+    "page": ("AXWebArea", "Tickets", "window"),
+    "Reload": ("AXButton", "Reload this page", "window"),
+    "window": ("AXWindow", "Tickets", None),
+}
+
+
+def show_page(monkeypatch: pytest.MonkeyPatch, url: str | None) -> None:
+    keys = {"AXRole": 0, "AXTitle": 1, "AXParent": 2}
+
+    def attribute(element: str, name: str) -> str | None:
+        if name == "AXURL":
+            return url if element == "page" else None
+        return CHECKOUT_TREE[element][keys[name]] if name in keys else None
+
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "url,point,asks",
+    [
+        ("https://checkout.stubhub.com/start", "Start", True),
+        ("https://checkout.stubhub.com/start", "text in Start", True),
+        *(
+            ("https://checkout.stubhub.com/start", point, False)
+            for point in (
+                "Back",
+                "Terms",
+                "field",
+                "radio",
+                "dropdown",
+                "text",
+                "form",
+                "page",
+                "Reload",  # the browser's own button
+            )
+        ),
+        ("https://www.stubhub.com/event/1", "Start", False),
+        (None, "Start", False),
+    ],
+)
+@pytest.mark.parametrize("kind", ["click", "enter"])
+def test_a_button_of_a_checkout_page_asks_first(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str | None,
+    point: str,
+    asks: bool,
+    kind: str,
+) -> None:
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    show_page(monkeypatch, url)
+    monkeypatch.setattr(ax, "hit", lambda x, y: point)
+    focused = point if kind == "enter" else None
+    monkeypatch.setattr(ax, "focus", lambda pid: focused)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> bool:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        action = {"action": kind} | ({"x": 5, "y": 5} if kind == "click" else {})
+        return await runner.allowed(action, target, focused)
+
+    assert asyncio.run(run()) != asks
+    assert confirm.await_count == asks
+    if asks:
+        question = confirm.await_args.args[0]
+        assert (question["target"], question["checkout"]) == ("Start", True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("name,asks", [("Start", True), ("Back", False)])
+def test_a_listed_checkout_button_asks_when_the_hit_is_the_group_around_it(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, name: str, asks: bool
+) -> None:
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    show_page(monkeypatch, "https://checkout.stubhub.com/start")
+    monkeypatch.setattr(ax, "hit", lambda x, y: "form")
+    monkeypatch.setattr(ax, "focus", lambda pid: None)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> bool:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        action = {"action": "click"}
+        entry = {"role": "button", "name": name, "element": name, "rect": (0, 0, 9, 9)}
+        runner.resolve_control(action, entry, target)
+        return await runner.allowed(action, target, entry=entry)
+
+    assert asyncio.run(run()) != asks
+    assert confirm.await_count == asks
+    if asks:
+        assert confirm.await_args.args[0]["target"] == name
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("groups", [1, 2, 99])
+@pytest.mark.parametrize(
+    "url,name,asks",
+    [
+        ("https://checkout.stubhub.com/start", "Start", True),
+        ("https://checkout.stubhub.com/start", "Back", False),
+        ("https://www.stubhub.com/event/1", "Start", False),
+    ],
+)
+def test_a_checkout_button_clicked_by_position_asks_when_the_hit_is_the_group_around_it(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    groups: int,
+    url: str,
+    name: str,
+    asks: bool,
+) -> None:
+    """The hit test answers with the group this many times, then with the button."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    show_page(monkeypatch, url)
+    answers = iter(["form"] * groups)
+    monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, name))
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> bool:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        runner.table = [
+            {"role": "button", "name": name, "element": name, "rect": (0, 0, 9, 9)},
+            {
+                "role": "button",
+                "name": "Next",
+                "element": "Start",
+                "rect": (9, 0, 20, 9),
+            },
+        ]
+        return await runner.allowed({"action": "click", "x": 50, "y": 50}, target)
+
+    assert asyncio.run(run()) != asks
+    assert confirm.await_count == asks
+    if asks:
+        assert confirm.await_args.args[0]["target"] == name
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "url,then,pressed",
+    [
+        ("https://checkout.stubhub.com/start", "Start", False),
+        ("https://checkout.stubhub.com/start", "Back", True),
+        ("https://www.stubhub.com/event/1", "Start", True),
+    ],
+)
+def test_a_checkout_button_found_only_at_the_press_is_not_pressed(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, url: str, then: str, pressed: bool
+) -> None:
+    """Chromium's first guess can be the group around the button, which was not asked about."""
+    page, target, log = quartz_page
+    page.pointer_bar = None
+    show_page(monkeypatch, url)
+    answers = iter(["form"])
+    monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, then))
+    click = {"action": "click", "x": 500, "y": 500}
+
+    async def run() -> None:
+        hits = await page.action_hits(target, click)
+        await page.act(target, click, expected_hits=hits)
+
+    if pressed:
+        asyncio.run(run())
+    else:
+        with pytest.raises(PlaywrightError, match="Action target changed"):
+            asyncio.run(run())
+    assert ("down" in log) is pressed
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

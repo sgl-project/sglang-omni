@@ -29,7 +29,13 @@ from gateway.desktop.macos_input import (
     type_characters,
     window_frames,
 )
-from gateway.executor.actions import RISKY, presses_focused, split_shortcut
+from gateway.executor.actions import (
+    LEAVES,
+    RISKY,
+    is_checkout,
+    presses_focused,
+    split_shortcut,
+)
 from gateway.executor.browser import check_hold_time
 from playwright.async_api import Error as PlaywrightError
 
@@ -551,6 +557,34 @@ class DesktopPage:
         risky = (text for text in labels if RISKY.search(text))
         return element, next(risky, labels[0] if labels else "")
 
+    @staticmethod
+    def presses_checkout(hit: tuple[AX.AXUIElementRef, str]) -> bool:
+        """Whether a hit presses a button of a checkout page, other than one that leaves it."""
+        button = ax.pressed_button(hit[0])
+        return (
+            button is not None
+            and not LEAVES.search(ax.label(button))
+            and any(map(is_checkout, ax.page_urls(button)))
+        )
+
+    @staticmethod
+    def buttons_within(
+        target: Target, action: dict, hits: tuple, controls: Sequence[ax.Control]
+    ) -> list[tuple[AX.AXUIElementRef, str]]:
+        """The listed buttons at a clicked point that lie inside the element the hit test answered with."""
+        if action["action"] not in ("click", "double_click") or not on_grid(action):
+            return []
+        found = []
+        for control in controls:
+            if control["role"] == "button" and hits and hits[0]:
+                x, y = target.point(action["x"], action["y"])
+                left, top, right, bottom = control["rect"]
+                x, y = x - target.display[0], y - target.display[1]
+                if left <= x < right and top <= y < bottom:
+                    if ax.contains(hits[0][0], control["element"]):
+                        found.append((control["element"], control["name"]))
+        return found
+
     def check(self, target: Target) -> None:
         if (
             not Q.CGEventTapIsEnabled(self.monitor.tap)
@@ -740,7 +774,7 @@ class DesktopPage:
 
     def same_hits(self, target: Target, before: tuple, after: tuple) -> bool:
         """In Chromium, a button and the text in it are the same target. A page and a control in it are not, and
-        neither is a risky control that the check before did not see.
+        neither is a risky control, or a button of a checkout page, that the check before did not see.
         """
 
         def is_same(a, b) -> bool:
@@ -749,6 +783,8 @@ class DesktopPage:
             if not (a and b) or self.is_page(a) or self.is_page(b):
                 return False
             if RISKY.search(b[1]) and not RISKY.search(a[1]):
+                return False
+            if self.presses_checkout(b) and not self.presses_checkout(a):
                 return False
             return ax.contains(a[0], b[0]) or ax.contains(b[0], a[0])
 
