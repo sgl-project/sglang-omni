@@ -251,3 +251,10 @@ SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"
 TEXT_INPUTS = (
     "input:not([type=checkbox]):not([type=radio]):not([type=reset]):not([type=button])"
 )
+# The email addresses in the text fields next to a button: those in the smallest part of the page that has the button and a field.
+ADDRESSES_JS = (
+    f"e=>{{const s='{TEXT_INPUTS}:not([type=submit]):not([type=password])';"
+    "let n=e;while(n&&!n.querySelector(s))n=n.parentElement;"
+    "return [...n?.querySelectorAll(s)||[]].filter(f=>f.checkVisibility())"
+    '.flatMap(f=>f.value.match(/[^\\s,;<>"]+@[^\\s,;<>"]+/g)||[])}'
+)
