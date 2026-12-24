@@ -46,10 +46,15 @@ struct SettingsView: View {
             || matches(L("Vocabulary"), L("Dictionary"), L("Snippets"), L("Terms"), L("Speech context"), L("Cleanup rules"))
     }
 
+    internal static func showsAISection(query: String) -> Bool {
+        matches(query: query, [L("Providers"), L("Apple Speech"), L("On-Device ANE"), L("On-device"), "openai", "chatgpt", "provider", "api", "key", "ane", "提供方", "本机", "登录"])
+            || matches(query: query, [L("Speech models"), "asr", "whisper", "soniox", "语音"])
+            || matches(query: query, [L("Language models"), "llm", "cleanup", "语言", "润色"])
+    }
+
     private var showAISection: Bool {
-        matches(L("Providers"), L("On-device"), "openai", "chatgpt", "provider", "api", "key", "提供方", "本机", "登录")
-            || matches(L("Speech models"), model.speechDisplayName, "asr", "whisper", "soniox", "语音")
-            || matches(L("Language models"), llmShortValue, "llm", "cleanup", "语言", "润色")
+        Self.showsAISection(query: query)
+            || matches(model.speechDisplayName, llmShortValue)
     }
 
     private var showIntegrationsSection: Bool {

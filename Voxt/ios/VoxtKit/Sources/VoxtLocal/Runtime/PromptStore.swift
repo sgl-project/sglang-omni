@@ -16,7 +16,7 @@ struct PromptStore {
             let a = try? fm.attributesOfItem(atPath: root.appendingPathComponent(p).path)
             return "\(p) \(a?[.size] ?? 0) \((a?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
         }
-        model = (files + [ProcessInfo.processInfo.operatingSystemVersionString]).joined(separator: "\n")
+        model = (files + [LocalInstall.osBuild()]).joined(separator: "\n")
     }
 
     private func file(_ prompt: [Int32]) -> URL {
@@ -31,6 +31,7 @@ struct PromptStore {
         let url = file(prompt), fd = open(url.path, O_RDONLY)
         guard fd >= 0 else { return false }
         defer { close(fd) }
+        _ = fcntl(fd, F_NOCACHE, 1)
         var whole = true
         let did = try? decoder.history(prompt.count, filling: true) { p in
             whole = whole && Foundation.read(fd, p.baseAddress!, p.count) == p.count
@@ -49,6 +50,7 @@ struct PromptStore {
             guard fm.createFile(atPath: part.path, contents: nil) else { return }
             let out = try FileHandle(forWritingTo: part)
             defer { try? out.close() }
+            _ = fcntl(out.fileDescriptor, F_NOCACHE, 1)
             guard try decoder.history(prompt.count, filling: false, { try out.write(contentsOf: UnsafeRawBufferPointer($0)) }) else {
                 return try fm.removeItem(at: part)
             }

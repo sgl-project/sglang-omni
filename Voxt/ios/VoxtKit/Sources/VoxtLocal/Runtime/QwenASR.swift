@@ -35,6 +35,49 @@ final class QwenASR {
         return (c, s)
     }()
 
+    private static let assetCacheLock = NSLock()
+    nonisolated(unsafe) private static var filtersCache: [String: (size: UInt64, mtime: TimeInterval, values: [Float])] = [:]
+    nonisolated(unsafe) private static var vocabCache: [String: (size: UInt64, mtime: TimeInterval, values: [Data])] = [:]
+
+    private static func fileStamp(_ url: URL) -> (size: UInt64, mtime: TimeInterval) {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+        let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return (size, mtime)
+    }
+
+    private static func cachedFilters(at url: URL) throws -> [Float] {
+        let stamp = fileStamp(url)
+        if stamp.size > 0, let hit = assetCacheLock.withLock({ filtersCache[url.path] }),
+           hit.size == stamp.size, hit.mtime == stamp.mtime {
+            return hit.values
+        }
+        let f = try Data(contentsOf: url)
+        let values = f.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        if stamp.size > 0 {
+            assetCacheLock.withLock { filtersCache[url.path] = (stamp.size, stamp.mtime, values) }
+        }
+        return values
+    }
+
+    private static func cachedVocab(at url: URL) throws -> [Data] {
+        let stamp = fileStamp(url)
+        if stamp.size > 0, let hit = assetCacheLock.withLock({ vocabCache[url.path] }),
+           hit.size == stamp.size, hit.mtime == stamp.mtime {
+            return hit.values
+        }
+        let v = try Data(contentsOf: url)
+        let values: [Data] = v.withUnsafeBytes { raw in
+            let u = raw.bindMemory(to: UInt32.self)
+            let n = Int(u[0]), base = 4 * (n + 2)
+            return (0..<n).map { i in v.subdata(in: (base + Int(u[1 + i]))..<(base + Int(u[2 + i]))) }
+        }
+        if stamp.size > 0 {
+            assetCacheLock.withLock { vocabCache[url.path] = (stamp.size, stamp.mtime, values) }
+        }
+        return values
+    }
+
     init(models: URL, assets: URL, units: MLComputeUnits = .cpuAndNeuralEngine) throws {
         let t0 = Date()
         if Self.usesCoreAI(models) {
@@ -44,15 +87,9 @@ final class QwenASR {
             CoreMLDecoder.trace?("load enc.mlmodelc main \(Int(Date().timeIntervalSince(t0) * 1000)) ms")  // MEM-02
             decoder = try CoreMLDecoder(models: models, theta: 1_000_000, units: units)
         }
-        let f = try Data(contentsOf: assets.appendingPathComponent("mel_filters.f32"))
-        filters = f.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        filters = try Self.cachedFilters(at: assets.appendingPathComponent("mel_filters.f32"))
         embed = try EmbedTable(assets, hidden: decoder.hidden)
-        let v = try Data(contentsOf: assets.appendingPathComponent("vocab.bin"))
-        vocab = v.withUnsafeBytes { raw in
-            let u = raw.bindMemory(to: UInt32.self)
-            let n = Int(u[0]), base = 4 * (n + 2)
-            return (0..<n).map { i in v.subdata(in: (base + Int(u[1 + i]))..<(base + Int(u[2 + i]))) }
-        }
+        vocab = try Self.cachedVocab(at: assets.appendingPathComponent("vocab.bin"))
         let p = try JSONSerialization.jsonObject(with: Data(contentsOf: assets.appendingPathComponent("prompt.json"))) as! [String: Any]
         prefix = p["prefix"] as! [Int]; suffix = p["suffix"] as! [Int]
         eos = Set(p["eos"] as! [Int]); asrText = p["asr_text"] as! Int
@@ -88,12 +125,18 @@ final class QwenASR {
             for t in 0..<frames { vDSP_vmul(p.baseAddress! + t * Self.hop, 1, window, 1, f.baseAddress! + t * Self.nFFT, 1, vDSP_Length(Self.nFFT)) }
         } }
         var re = [Float](repeating: 0, count: frames * Self.bins), im = re
-        vDSP_mmul(fr, 1, cosT, 1, &re, 1, vDSP_Length(frames), vDSP_Length(Self.bins), vDSP_Length(Self.nFFT))
-        vDSP_mmul(fr, 1, sinT, 1, &im, 1, vDSP_Length(frames), vDSP_Length(Self.bins), vDSP_Length(Self.nFFT))
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+                    Int32(frames), Int32(Self.bins), Int32(Self.nFFT),
+                    1.0, fr, Int32(Self.nFFT), cosT, Int32(Self.bins), 0.0, &re, Int32(Self.bins))
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+                    Int32(frames), Int32(Self.bins), Int32(Self.nFFT),
+                    1.0, fr, Int32(Self.nFFT), sinT, Int32(Self.bins), 0.0, &im, Int32(Self.bins))
         var power = [Float](repeating: 0, count: frames * Self.bins)
         vDSP_vmma(re, 1, re, 1, im, 1, im, 1, &power, 1, vDSP_Length(power.count))  // re*re + im*im
         var m = [Float](repeating: 0, count: frames * Self.nMel)  // [frames x nMel]
-        vDSP_mmul(power, 1, filters, 1, &m, 1, vDSP_Length(frames), vDSP_Length(Self.nMel), vDSP_Length(Self.bins))
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+                    Int32(frames), Int32(Self.nMel), Int32(Self.bins),
+                    1.0, power, Int32(Self.bins), filters, Int32(Self.nMel), 0.0, &m, Int32(Self.nMel))
         let len = vDSP_Length(m.count)
         var top: Float = -.infinity, floor: Float = 1e-10, four: Float = 4, quarter: Float = 0.25, count = Int32(m.count)
         m.withUnsafeMutableBufferPointer { b in

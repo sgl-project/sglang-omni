@@ -385,8 +385,14 @@ public enum TelemetryAnalytics {
     public static func currentBatterySample() -> (percent: Int?, charging: Bool) {
         #if os(iOS)
         let device = UIDevice.current
-        if !device.isBatteryMonitoringEnabled {
+        let wasEnabled = device.isBatteryMonitoringEnabled
+        if !wasEnabled {
             device.isBatteryMonitoringEnabled = true
+        }
+        defer {
+            if !wasEnabled {
+                device.isBatteryMonitoringEnabled = false
+            }
         }
         let level = device.batteryLevel
         let pct = level >= 0 ? Int((level * 100.0).rounded()) : nil

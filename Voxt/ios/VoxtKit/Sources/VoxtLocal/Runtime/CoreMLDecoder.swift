@@ -41,6 +41,9 @@ final class CoreMLDecoder: CleanDecoder {
     let q: Int  // tokens per prefill call
     let hidden: Int
     let theta: Double
+    private let ropeCos: [Float16]
+    private let ropeSin: [Float16]
+    private var argmaxScratch: [Float] = []
     private var states: [MLState]?  // nil: make fresh ones from whichever function runs next
     var failLoads = 0  // tests: make the next n model loads throw
     /// The logits of the last call, when its head outputs them (nil after a `tokens` head). C6 reads the comma's.
@@ -81,8 +84,28 @@ final class CoreMLDecoder: CleanDecoder {
         q = ins["hidden_states"]!.multiArrayConstraint!.shape[1].intValue
         hidden = ins["hidden_states"]!.multiArrayConstraint!.shape[2].intValue
         self.theta = theta
+        let (rc, rs) = Self.makeRopeTable(maxLen: maxLen, headDim: Self.headDim, theta: theta)
+        ropeCos = rc
+        ropeSin = rs
         self.dec = dec
         self.pre = pre
+    }
+
+    static func makeRopeTable(maxLen: Int, headDim hd: Int, theta: Double) -> (cos: [Float16], sin: [Float16]) {
+        let half = hd / 2
+        var rc = [Float16](repeating: 0, count: maxLen * hd)
+        var rs = [Float16](repeating: 0, count: maxLen * hd)
+        let inv = (0..<half).map { 1 / pow(theta, Double(2 * $0) / Double(hd)) }
+        for pos in 0..<maxLen {
+            let base = pos * hd
+            for d in 0..<half {
+                let a = Double(pos) * inv[d]
+                let c = Float16(cos(a)), s = Float16(sin(a))
+                rc[base + d] = c; rc[base + d + half] = c
+                rs[base + d] = s; rs[base + d + half] = s
+            }
+        }
+        return (rc, rs)
     }
 
     /// The chunk files `<prefix><a>-<b><suffix>` in layer order; throws unless they start at layer 0 and join up, with b
@@ -123,7 +146,8 @@ final class CoreMLDecoder: CleanDecoder {
     /// The six inputs of one call: q slots from position `start`, h holding the real rows and the rest padding.
     /// Rows of the mask and the rotary angles are written in blocks; `inputsAreTheRowByRowOnes` keeps them equal to
     /// the element-by-element version they replace (D1: that version cost 12-24 ms per 64-row call).
-    static func inputs(_ h: ArraySlice<[Float16]>, start: Int, q: Int, hidden: Int, maxLen: Int, theta: Double) throws
+    static func inputs(_ h: ArraySlice<[Float16]>, start: Int, q: Int, hidden: Int, maxLen: Int, theta: Double,
+                       ropeCos: [Float16]? = nil, ropeSin: [Float16]? = nil) throws
         -> (MLMultiArray, MLMultiArray, MLMultiArray, MLMultiArray, MLMultiArray, MLMultiArray) {
         let hd = headDim
         let hs = try f16([1, q, hidden]), cs = try f16([1, q, hd]), sn = try f16([1, q, hd])
@@ -131,16 +155,31 @@ final class CoreMLDecoder: CleanDecoder {
         let hp = hs.dataPointer.bindMemory(to: Float16.self, capacity: hs.count)
         let cp = cs.dataPointer.bindMemory(to: Float16.self, capacity: cs.count), sp = sn.dataPointer.bindMemory(to: Float16.self, capacity: sn.count)
         let ap = am.dataPointer.bindMemory(to: Float16.self, capacity: am.count), upp = up.dataPointer.bindMemory(to: Float16.self, capacity: up.count)
-        let inv = (0..<hd / 2).map { 1 / pow(theta, Double(2 * $0) / Double(hd)) }
-        for (j, row) in h.enumerated() {
-            let pos = start + j
-            row.withUnsafeBufferPointer { (hp + j * hidden).update(from: $0.baseAddress!, count: hidden) }
-            for d in 0..<hd / 2 {
-                let a = Double(pos) * inv[d], c = Float16(cos(a)), n = Float16(sin(a))
-                cp[j * hd + d] = c; cp[j * hd + d + hd / 2] = c; sp[j * hd + d] = n; sp[j * hd + d + hd / 2] = n
+        if let ropeCos, let ropeSin {
+            ropeCos.withUnsafeBufferPointer { rc in
+                ropeSin.withUnsafeBufferPointer { rs in
+                    for (j, row) in h.enumerated() {
+                        let pos = start + j
+                        row.withUnsafeBufferPointer { (hp + j * hidden).update(from: $0.baseAddress!, count: hidden) }
+                        (cp + j * hd).update(from: rc.baseAddress! + pos * hd, count: hd)
+                        (sp + j * hd).update(from: rs.baseAddress! + pos * hd, count: hd)
+                        (ap + j * maxLen + pos + 1).update(repeating: -1e4, count: maxLen - pos - 1)  // 0...pos stay 0 (f16 zero-fills)
+                        upp[pos * q + j] = 1
+                    }
+                }
             }
-            (ap + j * maxLen + pos + 1).update(repeating: -1e4, count: maxLen - pos - 1)  // 0...pos stay 0 (f16 zero-fills)
-            upp[pos * q + j] = 1
+        } else {
+            let inv = (0..<hd / 2).map { 1 / pow(theta, Double(2 * $0) / Double(hd)) }
+            for (j, row) in h.enumerated() {
+                let pos = start + j
+                row.withUnsafeBufferPointer { (hp + j * hidden).update(from: $0.baseAddress!, count: hidden) }
+                for d in 0..<hd / 2 {
+                    let a = Double(pos) * inv[d], c = Float16(cos(a)), n = Float16(sin(a))
+                    cp[j * hd + d] = c; cp[j * hd + d + hd / 2] = c; sp[j * hd + d] = n; sp[j * hd + d + hd / 2] = n
+                }
+                (ap + j * maxLen + pos + 1).update(repeating: -1e4, count: maxLen - pos - 1)  // 0...pos stay 0 (f16 zero-fills)
+                upp[pos * q + j] = 1
+            }
         }
         for j in h.count..<q { (ap + j * maxLen + 1).update(repeating: -1e4, count: maxLen - 1) }  // padding rows attend to slot 0
         sel.dataPointer.bindMemory(to: Float16.self, capacity: q)[h.count - 1] = 1
@@ -210,7 +249,8 @@ final class CoreMLDecoder: CleanDecoder {
 
     /// The greedy token after the last row of `h`, or with `all` after every row.
     private func stepInPool(_ models: [MLModel], _ h: ArraySlice<[Float16]>, start: Int, q: Int, all: Bool) throws -> [Int] {
-        let (hs, cs, sn, am, up, sel) = try Self.inputs(h, start: start, q: q, hidden: hidden, maxLen: maxLen, theta: theta)
+        let (hs, cs, sn, am, up, sel) = try Self.inputs(h, start: start, q: q, hidden: hidden, maxLen: maxLen, theta: theta,
+                                                        ropeCos: ropeCos, ropeSin: ropeSin)
         var feeds: [String: MLMultiArray] = ["hidden_states": hs, "position_cos": cs, "position_sin": sn, "attention_mask": am, "update_mask": up]
         var out: MLFeatureProvider?
         if states == nil { states = models.map { $0.makeState() } }
@@ -227,20 +267,28 @@ final class CoreMLDecoder: CleanDecoder {
         guard !all else { throw Self.fail("this head outputs one row's logits, not every row's token") }
         let logits = out!.featureValue(for: "logits")!.multiArrayValue!
         let lp = logits.dataPointer.bindMemory(to: Float16.self, capacity: logits.count)
-        return [Self.argmax(lp, logits.count)]
+        return [Self.argmax(lp, logits.count, scratch: &argmaxScratch)]
     }
 
     /// RES-01: the index of the largest value (the first on ties). A scalar Float16 loop over the 151,936-entry vocabulary
     /// took about 9 ms per decode call, 37% of the ASR's decode time; widening to Float and vDSP takes well under 1 ms.
     static func argmax(_ p: UnsafePointer<Float16>, _ n: Int) -> Int {
-        var f = [Float](repeating: 0, count: n)
-        f.withUnsafeMutableBufferPointer { o in
+        var scratch = [Float](repeating: 0, count: n)
+        return argmax(p, n, scratch: &scratch)
+    }
+
+    /// Instance-buffer variant avoiding per-step heap allocation of the 608 KB float scratch array.
+    static func argmax(_ p: UnsafePointer<Float16>, _ n: Int, scratch: inout [Float]) -> Int {
+        if scratch.count < n {
+            scratch = [Float](repeating: 0, count: n)
+        }
+        var value: Float = 0, index: vDSP_Length = 0
+        scratch.withUnsafeMutableBufferPointer { o in
             var src = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: p), height: 1, width: vImagePixelCount(n), rowBytes: n * 2)
             var dst = vImage_Buffer(data: o.baseAddress!, height: 1, width: vImagePixelCount(n), rowBytes: n * 4)
             vImageConvert_Planar16FtoPlanarF(&src, &dst, 0)
+            vDSP_maxvi(o.baseAddress!, 1, &value, &index, vDSP_Length(n))
         }
-        var value: Float = 0, index: vDSP_Length = 0
-        vDSP_maxvi(f, 1, &value, &index, vDSP_Length(n))
         return Int(index)
     }
 }

@@ -17,6 +17,8 @@ final class CoreAIDecoder: CleanDecoder {
     private let lengths: [Int]  // history positions a call can read, ascending; the last is maxLen
     private let sizes: [Int]  // rows per call, ascending; those above q return no tokens
     private let theta: Double, headDim: Int
+    private let ropeCos: [Float16], ropeSin: [Float16]
+    private var argmaxScratch: [Float] = []
     private let masks: [Buffer]  // one for each of `lengths`
     private var histories: [[Buffer]]  // for each of `lengths`, the history at that size once it was needed; only `length` holds data
     private var length = 0
@@ -107,6 +109,9 @@ final class CoreAIDecoder: CleanDecoder {
         maxLen = full
         hidden = entries[least]!.x.shape[1]
         headDim = entries[least]!.cos.shape[1]
+        let (rc, rs) = CoreMLDecoder.makeRopeTable(maxLen: full, headDim: headDim, theta: theta)
+        ropeCos = rc
+        ropeSin = rs
         histories[0] = try history[0].map { try Buffer($0, $1) }
     }
 
@@ -190,7 +195,7 @@ final class CoreAIDecoder: CleanDecoder {
         try Self.blocking { try await head.run() }
         let l = entries[sizes[0]]!.logits!
         last = (l, 0)
-        return CoreMLDecoder.argmax(l.p, l.shape[1])
+        return CoreMLDecoder.argmax(l.p, l.shape[1], scratch: &argmaxScratch)
     }
 
     func decode(_ row: [Float16], pos: Int) throws -> Int { try verify([row][...], start: pos)[0] }
@@ -208,11 +213,15 @@ final class CoreAIDecoder: CleanDecoder {
         e.x.clear()
         let across = e.x.strides[1]
         for (j, row) in rows.enumerated() { for c in 0..<hidden { e.x.p[c * across + j] = row[c] } }
-        for j in 0..<t {
-            for d in 0..<headDim / 2 {
-                let a = Double(start + j) / pow(theta, Double(2 * d) / Double(headDim)), at = j * e.cos.strides[0] + d
-                let c = Float16(Foundation.cos(a)), s = Float16(Foundation.sin(a))
-                e.cos.p[at] = c; e.cos.p[at + headDim / 2] = c; e.sin.p[at] = s; e.sin.p[at + headDim / 2] = s
+        ropeCos.withUnsafeBufferPointer { rc in
+            ropeSin.withUnsafeBufferPointer { rs in
+                let cosStride = e.cos.strides[0]
+                let sinStride = e.sin.strides[0]
+                for j in 0..<t {
+                    let pos = min(start + j, maxLen - 1)
+                    (e.cos.p + j * cosStride).update(from: rc.baseAddress! + pos * headDim, count: headDim)
+                    (e.sin.p + j * sinStride).update(from: rs.baseAddress! + pos * headDim, count: headDim)
+                }
             }
         }
         try resize(keeping: start, end: start + rows.count)
@@ -227,7 +236,7 @@ final class CoreAIDecoder: CleanDecoder {
         }
         last = e.logits.map { ($0, rows.count - 1) }
         guard let l = e.logits else { return [] }
-        return ((all ? 0 : rows.count - 1)..<rows.count).map { CoreMLDecoder.argmax(l.p + $0 * l.strides[0], l.shape[1]) }
+        return ((all ? 0 : rows.count - 1)..<rows.count).map { CoreMLDecoder.argmax(l.p + $0 * l.strides[0], l.shape[1], scratch: &argmaxScratch) }
     }
 
     func lastLogits(_ ids: [Int]) -> [Float]? {

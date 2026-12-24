@@ -53,8 +53,14 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
     private static func currentBatterySample() -> (percent: Int?, charging: Bool) {
         let device = UIDevice.current
-        if !device.isBatteryMonitoringEnabled {
+        let wasEnabled = device.isBatteryMonitoringEnabled
+        if !wasEnabled {
             device.isBatteryMonitoringEnabled = true
+        }
+        defer {
+            if !wasEnabled {
+                device.isBatteryMonitoringEnabled = false
+            }
         }
         let level = device.batteryLevel
         let pct = level >= 0 ? Int((level * 100.0).rounded()) : nil
@@ -151,7 +157,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
     init(channel: DictationChannel?, hostView: UIView?) {
         self.channel = channel
-        self.capture = WebKitAudioCapture(hostView: hostView) { [weak channel] stage, detail in
+        self.capture = WebKitAudioCapture(hostView: hostView, channel: channel) { [weak channel] stage, detail in
             channel?.appendKeyboardDiagnostic(event: "kb.webkit.\(stage)", detail: detail)
         }
         // Never synchronously instantiate WKWebView inside UIInputViewController.viewDidLoad():
@@ -285,6 +291,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             if let streamer = KeyboardRealtimeStreamer(
                 config: config,
                 apiKey: speechKey,
+                urlSession: Self.ephemeralSession,
                 onPartial: { [weak self] text, isCompleted in
                     Task { @MainActor in
                         self?.handleLivePartial(text, isCompleted: isCompleted)
@@ -496,7 +503,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 )
                 guard !Task.isCancelled else { return }
                 let finalText = Self.applyTranscribeFormatting(res.text, feature: feature, config: config)
-                let llmMs = Self.elapsedMs(since: llmStart)
+                let reportedLlmMs: Int? = (res.status == "ok" || res.status.hasPrefix("err:")) ? Self.elapsedMs(since: llmStart) : nil
                 let totalStopMs = Self.elapsedMs(since: stopAt)
                 let endBat = await MainActor.run { Self.currentBatterySample() }
                 let endResident = Self.currentResidentMB()
@@ -511,6 +518,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 }()
                 let thermal = Self.currentThermalState()
                 let warningText = res.status.hasPrefix("err:") ? String(res.status.dropFirst(4)) : ""
+                let llmRan = (reportedLlmMs != nil)
                 let historyItem = PendingKeyboardHistoryItem(
                     date: Date(),
                     feature: feature,
@@ -519,9 +527,9 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     warning: warningText,
                     seconds: Double(rawDurMs) / 1000.0,
                     totalMs: totalStopMs,
-                    llmMs: llmMs,
+                    llmMs: reportedLlmMs,
                     speechProvider: Self.speechProviderLabel(for: config),
-                    llmProvider: Self.llmProviderLabel(for: config, feature: feature),
+                    llmProvider: llmRan ? Self.llmProviderLabel(for: config, feature: feature) : "",
                     memoryMode: "remote",
                     batteryBeforePct: batBefore.percent,
                     batteryAfterPct: endBat.percent,
@@ -538,7 +546,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     feature: feature,
                     audioDurationMs: rawDurMs,
                     totalMs: totalStopMs,
-                    llmMs: llmMs,
+                    llmMs: reportedLlmMs,
                     success: true,
                     startBatteryPct: batBefore.percent,
                     startBatteryCharging: batBefore.charging,
@@ -546,7 +554,12 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     endBatteryPct: endBat.percent,
                     endBatteryCharging: endBat.charging
                 )
-                channelRef?.appendPendingHistory(historyItem, pcm16: config.archiveAudio ? pcm16 : nil)
+                // Strictly write-before-onComplete for dismiss durability; O(1) move from active spool when no carriedPrefix.
+                channelRef?.appendPendingHistory(
+                    historyItem,
+                    pcm16: config.archiveAudio ? pcm16 : nil,
+                    archiveActiveSpool: config.archiveAudio
+                )
                 await MainActor.run { onComplete(.success(finalText)) }
             }
             return true
@@ -657,22 +670,21 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 activeStreamer?.cancel()
             }
 
+            var deferredStatsTask: Task<PCM16Stats, Never>?
             if realtimeResolved {
                 rawTranscript = streamedResult
-                let stats = Self.analyzePCM16(pcm16, sampleRate: 16_000)
-                audioStats = stats
-                channelRef?.appendKeyboardDiagnostic(
-                    event: "kb.webkit.audio",
-                    detail: "\(stats.summary) rawMs=\(rawDurMs) startMs=\(startDelayMs) gainDB=+0.0 hpf=stream\(hasResumedPrefix ? " resumed=true" : "")"
-                )
+                // Overlap acoustic stats with LLM call; awaited strictly BEFORE appendPendingHistory & onComplete.
+                deferredStatsTask = Task.detached(priority: .utility) {
+                    Self.analyzePCM16(pcm16, sampleRate: 16_000)
+                }
             } else {
                 try Task.checkCancellation()
-                // Full-buffer 100 Hz high-pass filter + acoustic analysis + soft normalization
+                // Full-buffer 100 Hz high-pass filter + single-pass acoustic analysis & soft normalization
                 // runs strictly off @MainActor and ONLY when batch upload is actually needed.
                 let filteredPCM = PCM16HighPassFilter.filter(pcm16, sampleRate: 16_000, cutoffHz: 100)
                 let stats = Self.analyzePCM16(filteredPCM, sampleRate: 16_000)
                 audioStats = stats
-                let (normalizedPCM, appliedGainDB) = Self.normalizePCM16(filteredPCM, sampleRate: 16_000)
+                let (normalizedPCM, appliedGainDB) = Self.normalizePCM16(filteredPCM, sampleRate: 16_000, precomputed: stats)
                 gainDB = appliedGainDB
                 channelRef?.appendKeyboardDiagnostic(
                     event: "kb.webkit.audio",
@@ -759,12 +771,22 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
             cleaned = Self.applyTranscribeFormatting(cleaned, feature: feature, config: config)
             let llmMs = Self.elapsedMs(since: llmStart)
+            let llmRan = (llmStatus == "ok" || llmStatus.hasPrefix("err:"))
+            let reportedLlmMs: Int? = llmRan ? llmMs : nil
             let totalStopMs = Self.elapsedMs(since: stopAt)
             try Task.checkCancellation()
 
+            if let deferredStatsTask {
+                let stats = await deferredStatsTask.value
+                audioStats = stats
+                channelRef?.appendKeyboardDiagnostic(
+                    event: "kb.webkit.audio",
+                    detail: "\(stats.summary) rawMs=\(rawDurMs) startMs=\(startDelayMs) gainDB=+0.0 hpf=stream\(hasResumedPrefix ? " resumed=true" : "")"
+                )
+            }
             channelRef?.appendKeyboardDiagnostic(
                 event: "kb.webkit.timing",
-                detail: "path=\(path) codec=\(audioCodec) wsMs=\(wsMs) turns=\(turns) headStart=\(headStart) stopToAudioMs=\(stopToAudioMs) wavKB=\(uploadKB) asrMs=\(asrMs) llmMs=\(llmMs) llmStatus=\(llmStatus) llmModel=\(resolvedModel) totalStopMs=\(totalStopMs)"
+                detail: "path=\(path) codec=\(audioCodec) wsMs=\(wsMs) turns=\(turns) headStart=\(headStart) stopToAudioMs=\(stopToAudioMs) wavKB=\(uploadKB) asrMs=\(asrMs) llmMs=\(reportedLlmMs ?? 0) llmStatus=\(llmStatus) llmModel=\(resolvedModel) totalStopMs=\(totalStopMs)"
             )
             if config.includeDiagnosticsText {
                 let rawPreview = transcript.replacingOccurrences(of: "\n", with: " ").prefix(180)
@@ -798,9 +820,9 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 speechLevelDB: audioStats?.p90SpeechDB,
                 totalMs: totalStopMs,
                 asrMs: asrMs,
-                llmMs: llmMs,
+                llmMs: reportedLlmMs,
                 speechProvider: Self.speechProviderLabel(for: config),
-                llmProvider: Self.llmProviderLabel(for: config, feature: feature),
+                llmProvider: llmRan ? Self.llmProviderLabel(for: config, feature: feature) : "",
                 memoryMode: "remote",
                 batteryBeforePct: startBatteryPct,
                 batteryAfterPct: endBat.percent,
@@ -818,7 +840,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 audioDurationMs: rawDurMs,
                 totalMs: totalStopMs,
                 asrMs: asrMs,
-                llmMs: llmMs,
+                llmMs: reportedLlmMs,
                 success: true,
                 startBatteryPct: startBatteryPct,
                 startBatteryCharging: startBatteryCharging,
@@ -826,7 +848,12 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 endBatteryPct: endBat.percent,
                 endBatteryCharging: endBat.charging
             )
-            channelRef?.appendPendingHistory(historyItem, pcm16: config.archiveAudio ? pcm16 : nil)
+            // Strictly write-before-onComplete for dismiss durability; O(1) move from active spool when no carriedPrefix.
+            channelRef?.appendPendingHistory(
+                historyItem,
+                pcm16: config.archiveAudio ? pcm16 : nil,
+                archiveActiveSpool: config.archiveAudio && !hasResumedPrefix
+            )
 
             await MainActor.run { onComplete(.success(cleaned)) }
         } catch is CancellationError {
@@ -1242,12 +1269,16 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         }
         guard !urls.isEmpty else { return }
         warmupTask = Task.detached(priority: .utility) {
-            // Warm `ephemeralSession` (the EXACT session pool used by `UniversalLLMExecutor`
-            // and `transcribe`), avoiding a +500 ms cold TLS handshake after Stop.
-            for url in urls {
-                var req = URLRequest(url: url, timeoutInterval: 4)
-                req.httpMethod = "HEAD"
-                _ = try? await Self.ephemeralSession.data(for: req)
+            // Warm `ephemeralSession` (the EXACT session pool used by `UniversalLLMExecutor`,
+            // `KeyboardRealtimeStreamer`, and `transcribe`) concurrently to save cold TLS wait.
+            await withTaskGroup(of: Void.self) { group in
+                for url in urls {
+                    group.addTask {
+                        var req = URLRequest(url: url, timeoutInterval: 4)
+                        req.httpMethod = "HEAD"
+                        _ = try? await Self.ephemeralSession.data(for: req)
+                    }
+                }
             }
         }
     }
@@ -1411,56 +1442,20 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     private struct PCM16Stats: Sendable {
         let p10FloorDB: Double?
         let p90SpeechDB: Double?
+        let maxAbs: Double
         let summary: String
     }
 
     nonisolated private static func analyzePCM16(_ pcm16: Data, sampleRate: Int) -> PCM16Stats {
         let totalSamples = pcm16.count / 2
         guard totalSamples > 0, sampleRate > 0 else {
-            return PCM16Stats(p10FloorDB: nil, p90SpeechDB: nil, summary: "samples=0")
+            return PCM16Stats(p10FloorDB: nil, p90SpeechDB: nil, maxAbs: 0, summary: "samples=0")
         }
         let frameSamples = max(sampleRate / 50, 1) // 20 ms
         let frameCount = max(totalSamples / frameSamples, 1)
         var frameDBs: [Double] = []
         frameDBs.reserveCapacity(frameCount)
         var clipped = 0
-        pcm16.withUnsafeBytes { raw in
-            let ptr = raw.bindMemory(to: Int16.self)
-            for f in 0..<frameCount {
-                let s = f * frameSamples
-                let e = min(s + frameSamples, totalSamples)
-                var sq = 0.0
-                for i in s..<e {
-                    let v = Double(Int16(littleEndian: ptr[i])) / 32768.0
-                    sq += v * v
-                    if abs(v) >= 0.99 { clipped += 1 }
-                }
-                let r = sqrt(sq / Double(max(e - s, 1)))
-                frameDBs.append(r > 0 ? max(20.0 * log10(r), -120.0) : -120.0)
-            }
-        }
-        let sorted = frameDBs.sorted()
-        let p10 = sorted[min(max(Int((Double(sorted.count - 1) * 0.10).rounded()), 0), sorted.count - 1)]
-        let p90 = sorted[min(max(Int((Double(sorted.count - 1) * 0.90).rounded()), 0), sorted.count - 1)]
-        let snr = max(0.0, p90 - p10)
-        return PCM16Stats(
-            p10FloorDB: p10,
-            p90SpeechDB: p90,
-            summary: String(format: "p10FloorDB=%.1f p90SpeechDB=%.1f estSNRDB=%.1f clipped=%d", p10, p90, snr, clipped)
-        )
-    }
-
-    // MARK: - Non-Destructive Soft Gain Normalization & WAV Encoding
-
-    /// Safely lifts quiet WebKit captures (e.g. -46 dBFS) toward -20 dBFS without ever
-    /// trimming/chopping speech frames or clipping peaks (hard ceiling -3 dBFS).
-    nonisolated private static func normalizePCM16(_ pcm16: Data, sampleRate: Int) -> (Data, Double) {
-        let totalSamples = pcm16.count / 2
-        guard totalSamples > 0, sampleRate > 0 else { return (pcm16, 0) }
-        let frameSamples = max(sampleRate / 50, 1)
-        let frameCount = max(totalSamples / frameSamples, 1)
-        var frameDBs: [Double] = []
-        frameDBs.reserveCapacity(frameCount)
         var maxAbs = 0.0
         pcm16.withUnsafeBytes { raw in
             let ptr = raw.bindMemory(to: Int16.self)
@@ -1473,16 +1468,34 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     sq += v * v
                     let a = abs(v)
                     if a > maxAbs { maxAbs = a }
+                    if a >= 0.99 { clipped += 1 }
                 }
                 let r = sqrt(sq / Double(max(e - s, 1)))
                 frameDBs.append(r > 0 ? max(20.0 * log10(r), -120.0) : -120.0)
             }
         }
-        guard maxAbs > 1e-6 else { return (pcm16, 0) }
         let sorted = frameDBs.sorted()
         let p10 = sorted[min(max(Int((Double(sorted.count - 1) * 0.10).rounded()), 0), sorted.count - 1)]
         let p90 = sorted[min(max(Int((Double(sorted.count - 1) * 0.90).rounded()), 0), sorted.count - 1)]
-        let peakDB = 20.0 * log10(maxAbs)
+        let snr = max(0.0, p90 - p10)
+        return PCM16Stats(
+            p10FloorDB: p10,
+            p90SpeechDB: p90,
+            maxAbs: maxAbs,
+            summary: String(format: "p10FloorDB=%.1f p90SpeechDB=%.1f estSNRDB=%.1f clipped=%d", p10, p90, snr, clipped)
+        )
+    }
+
+    // MARK: - Non-Destructive Soft Gain Normalization & WAV Encoding
+
+    /// Safely lifts quiet WebKit captures (e.g. -46 dBFS) toward -20 dBFS without ever
+    /// trimming/chopping speech frames or clipping peaks (hard ceiling -3 dBFS).
+    nonisolated private static func normalizePCM16(_ pcm16: Data, sampleRate: Int, precomputed: PCM16Stats? = nil) -> (Data, Double) {
+        let totalSamples = pcm16.count / 2
+        guard totalSamples > 0, sampleRate > 0 else { return (pcm16, 0) }
+        let stats = precomputed ?? analyzePCM16(pcm16, sampleRate: sampleRate)
+        guard stats.maxAbs > 1e-6, let p10 = stats.p10FloorDB, let p90 = stats.p90SpeechDB else { return (pcm16, 0) }
+        let peakDB = 20.0 * log10(stats.maxAbs)
         // Only boost quiet captures when noise floor is safe (< -40 dBFS) and speech is below -22 dBFS.
         guard p10 < -40.0, p90 > -58.0, p90 < -22.0 else { return (pcm16, 0) }
         let desired = -20.0 - p90
@@ -1818,6 +1831,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let isMiniMax = langHeader != nil
         let boundary = "VoxtBoundary-\(UUID().uuidString)"
         var body = Data()
+        body.reserveCapacity(audio.count + 2048)
         func addField(_ name: String, _ value: String) {
             body.append(contentsOf: "--\(boundary)\r\n".utf8)
             body.append(contentsOf: "Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8)
@@ -2143,7 +2157,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         var req = URLRequest(url: url, timeoutInterval: 5)
         req.httpMethod = "DELETE"
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+        Self.ephemeralSession.dataTask(with: req) { _, _, _ in }.resume()
     }
 
     nonisolated private static func maybeProcessLLM(

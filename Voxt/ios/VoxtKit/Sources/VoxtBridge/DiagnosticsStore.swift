@@ -65,6 +65,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
         public let memoryMode: String
         public let idleUnloadSec: Int?
         public let detail: String?
+        public let energyMJ: Int?
 
         private enum CodingKeys: String, CodingKey {
             case id, timestamp, source, stage, speechProvider, llmProvider
@@ -72,7 +73,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
             case success, errorCategory
             case batteryBeforePct, batteryAfterPct, batteryDeltaPct, batteryCharging
             case residentMB, peakResidentMB, thermalState
-            case modelLoadMs, wasColdLoad, wasCompiled, memoryMode, idleUnloadSec, detail
+            case modelLoadMs, wasColdLoad, wasCompiled, memoryMode, idleUnloadSec, detail, energyMJ
         }
 
         public init(
@@ -101,7 +102,8 @@ public final class DiagnosticsStore: @unchecked Sendable {
             wasCompiled: Bool = false,
             memoryMode: String = "",
             idleUnloadSec: Int? = nil,
-            detail: String? = nil
+            detail: String? = nil,
+            energyMJ: Int? = nil
         ) {
             self.id = id
             self.timestamp = timestamp
@@ -129,6 +131,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
             self.memoryMode = memoryMode
             self.idleUnloadSec = idleUnloadSec
             self.detail = detail
+            self.energyMJ = energyMJ
         }
 
         public init(from decoder: Decoder) throws {
@@ -159,6 +162,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
             memoryMode = try c.decodeIfPresent(String.self, forKey: .memoryMode) ?? ""
             idleUnloadSec = try c.decodeIfPresent(Int.self, forKey: .idleUnloadSec)
             detail = try c.decodeIfPresent(String.self, forKey: .detail)
+            energyMJ = try c.decodeIfPresent(Int.self, forKey: .energyMJ)
         }
     }
 
@@ -199,6 +203,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
             );
             CREATE INDEX IF NOT EXISTS idx_diag_ts ON diag_events(ts);
             CREATE INDEX IF NOT EXISTS idx_diag_source_ts ON diag_events(source, ts);
+            CREATE INDEX IF NOT EXISTS idx_diag_source_seq ON diag_events(source, seq DESC);
             CREATE TABLE IF NOT EXISTS telemetry_runs (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 id TEXT NOT NULL,
@@ -226,7 +231,8 @@ public final class DiagnosticsStore: @unchecked Sendable {
                 was_compiled INTEGER NOT NULL DEFAULT 0,
                 memory_mode TEXT NOT NULL DEFAULT '',
                 idle_unload_sec INTEGER,
-                detail TEXT
+                detail TEXT,
+                energy_mj INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON telemetry_runs(ts);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_telemetry_id ON telemetry_runs(id);
@@ -253,6 +259,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
             ("memory_mode", "ALTER TABLE telemetry_runs ADD COLUMN memory_mode TEXT NOT NULL DEFAULT '';"),
             ("idle_unload_sec", "ALTER TABLE telemetry_runs ADD COLUMN idle_unload_sec INTEGER;"),
             ("detail", "ALTER TABLE telemetry_runs ADD COLUMN detail TEXT;"),
+            ("energy_mj", "ALTER TABLE telemetry_runs ADD COLUMN energy_mj INTEGER;"),
         ]
         for (col, sql) in migrations where !existing.contains(col) {
             try? execLocked(sql)
@@ -458,8 +465,8 @@ public final class DiagnosticsStore: @unchecked Sendable {
                 success, error_category,
                 battery_before, battery_after, battery_delta, battery_charging,
                 resident_mb, peak_mb, thermal_state,
-                model_load_ms, was_cold_load, was_compiled, memory_mode, idle_unload_sec, detail
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                model_load_ms, was_cold_load, was_compiled, memory_mode, idle_unload_sec, detail, energy_mj
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
         defer { sqlite3_finalize(stmt) }
@@ -500,6 +507,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
         sqlite3_bind_text(stmt, 24, run.memoryMode, -1, Self.transientDestructor)
         bindInt(25, run.idleUnloadSec)
         bindOptText(26, run.detail)
+        bindInt(27, run.energyMJ)
         _ = sqlite3_step(stmt)
 
         telemetryInsertsSincePrune += 1
@@ -544,7 +552,7 @@ public final class DiagnosticsStore: @unchecked Sendable {
                    success, error_category,
                    battery_before, battery_after, battery_delta, battery_charging,
                    resident_mb, peak_mb, thermal_state,
-                   model_load_ms, was_cold_load, was_compiled, memory_mode, idle_unload_sec, detail
+                   model_load_ms, was_cold_load, was_compiled, memory_mode, idle_unload_sec, detail, energy_mj
             FROM (
                 SELECT * FROM telemetry_runs
                 \(whereSQL)
@@ -602,7 +610,8 @@ public final class DiagnosticsStore: @unchecked Sendable {
                 wasCompiled: sqlite3_column_int64(stmt, 22) != 0,
                 memoryMode: colText(23) ?? "",
                 idleUnloadSec: colInt(24),
-                detail: colText(25)
+                detail: colText(25),
+                energyMJ: colInt(26)
             ))
         }
         return rows

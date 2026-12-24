@@ -1137,6 +1137,7 @@ public final class DictationChannel: @unchecked Sendable {
     private var lastLiveActivityCommandID = 0
     private let spoolQueue = DispatchQueue(label: "voxt.dictation.activeSpool", qos: .utility)
     private var activeSpoolHandle: FileHandle?
+    private var diagEnabledCache: (mtime: Date?, enabled: Bool)?
     public static let minimumRescuablePCMBytes = 16_000 // 0.5 s @ 16 kHz mono PCM16
 
     public init(directory: URL, name: String) {
@@ -1309,13 +1310,28 @@ public final class DictationChannel: @unchecked Sendable {
     /// process records its own errors/fallbacks into the shared App Group ring buffer.
     public func setDiagnosticsEnabled(_ enabled: Bool) throws {
         try write(DiagnosticsFlag(enabled: enabled), to: diagEnabledURL)
+        lock.lock()
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: diagEnabledURL.path)[.modificationDate]) as? Date
+        diagEnabledCache = (mtime, enabled)
+        lock.unlock()
         if !enabled {
             clearKeyboardDiagnostics()
         }
     }
 
     public func isDiagnosticsEnabled() -> Bool {
-        read(DiagnosticsFlag.self, from: diagEnabledURL)?.enabled ?? true
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: diagEnabledURL.path)[.modificationDate]) as? Date
+        lock.lock()
+        if let cached = diagEnabledCache, cached.mtime == mtime {
+            lock.unlock()
+            return cached.enabled
+        }
+        lock.unlock()
+        let enabled = read(DiagnosticsFlag.self, from: diagEnabledURL)?.enabled ?? true
+        lock.lock()
+        diagEnabledCache = (mtime, enabled)
+        lock.unlock()
+        return enabled
     }
 
     /// Writes a structured local performance run from the keyboard extension process
@@ -1360,6 +1376,14 @@ public final class DictationChannel: @unchecked Sendable {
             entries.removeFirst(entries.count - 120)
         }
         try? write(entries, to: keyboardDiagURL)
+    }
+
+    /// Returns the total number of diagnostic events recorded by the keyboard extension without decoding JSON rows.
+    public func keyboardDiagnosticCount() -> Int {
+        if let store = resolvedDiagnosticsStore() {
+            return store.count(source: "keyboard")
+        }
+        return keyboardDiagnostics().count
     }
 
     /// Reads diagnostic events recorded by the keyboard extension process.
@@ -1676,6 +1700,13 @@ public final class DictationChannel: @unchecked Sendable {
         }
     }
 
+    /// Flushes any pending spool writes synchronously on `spoolQueue` (used by tests).
+    public func flushActiveInKeyboardSpool() {
+        spoolQueue.sync {
+            try? activeSpoolHandle?.synchronize()
+        }
+    }
+
     /// Appends a 16 kHz mono PCM16 chunk to the active App Group spool file.
     public func appendActiveInKeyboardSpool(_ pcm16: Data) {
         guard !pcm16.isEmpty else { return }
@@ -1832,15 +1863,36 @@ public final class DictationChannel: @unchecked Sendable {
 
     /// Queues a completed in-keyboard dictation (with optional 16 kHz mono PCM16 audio)
     /// in the shared App Group so the main app imports it into History.
-    public func appendPendingHistory(_ item: PendingKeyboardHistoryItem, pcm16: Data? = nil) {
-        lock.lock()
+    public func appendPendingHistory(_ item: PendingKeyboardHistoryItem, pcm16: Data? = nil, archiveActiveSpool: Bool = false) {
         var entry = item
         #if os(iOS)
         let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
         #else
         let options: Data.WritingOptions = .atomic
         #endif
-        if let pcm16, !pcm16.isEmpty {
+        var archivedFromSpool = false
+        if archiveActiveSpool {
+            let fileName = "\(entry.id.uuidString).pcm"
+            let audioURL = pendingHistoryAudioDir.appendingPathComponent(fileName)
+            spoolQueue.sync {
+                try? self.activeSpoolHandle?.close()
+                self.activeSpoolHandle = nil
+                guard FileManager.default.fileExists(atPath: self.activeSpoolAudioURL.path) else { return }
+                do {
+                    try FileManager.default.createDirectory(at: self.pendingHistoryAudioDir, withIntermediateDirectories: true)
+                    try? FileManager.default.removeItem(at: audioURL)
+                    try FileManager.default.moveItem(at: self.activeSpoolAudioURL, to: audioURL)
+                    archivedFromSpool = true
+                } catch {
+                    archivedFromSpool = false
+                }
+            }
+            if archivedFromSpool {
+                entry.audioFileName = fileName
+            }
+        }
+        lock.lock()
+        if !archivedFromSpool, let pcm16, !pcm16.isEmpty {
             let fileName = "\(entry.id.uuidString).pcm"
             do {
                 try FileManager.default.createDirectory(at: pendingHistoryAudioDir, withIntermediateDirectories: true)

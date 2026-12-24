@@ -159,18 +159,20 @@ public final class AppModel: ObservableObject {
             if settings.speech != oldValue.speech
                 || settings.languageModel != oldValue.languageModel
                 || settings.general != oldValue.general
-                || settings.transcribe != oldValue.transcribe
-                || settings.translate != oldValue.translate
-                || settings.dictionary != oldValue.dictionary
+                || settings.transcribe.cleanup != oldValue.transcribe.cleanup
+                || settings.transcribe.structure != oldValue.transcribe.structure
+                || settings.transcribe.omitTrailingPeriod != oldValue.transcribe.omitTrailingPeriod
+                || settings.transcribe.chineseSpacing != oldValue.transcribe.chineseSpacing
+                || settings.translate.targetLanguage != oldValue.translate.targetLanguage
+                || settings.translate.cleanup != oldValue.translate.cleanup
                 || settings.diagnostics != oldValue.diagnostics
                 || settings.developer.experimentalInKeyboardMic != oldValue.developer.experimentalInKeyboardMic
                 || settings.developer.liveStreamingEnabled != oldValue.developer.liveStreamingEnabled
                 || settings.developer.speculativeHeadStartEnabled != oldValue.developer.speculativeHeadStartEnabled
-                || settings.developer.predictedOutputsEnabled != oldValue.developer.predictedOutputsEnabled
-                || settings.developer.transcribeSystemPromptOverride != oldValue.developer.transcribeSystemPromptOverride
-                || settings.developer.translateSystemPromptOverride != oldValue.developer.translateSystemPromptOverride {
+                || settings.developer.predictedOutputsEnabled != oldValue.developer.predictedOutputsEnabled {
                 syncExperimentalKeyboardMicConfig()
             }
+            settingsDirty = true
             scheduleSave()
         }
     }
@@ -371,6 +373,7 @@ public final class AppModel: ObservableObject {
     /// The session that retries takes from History.
     let retrying: VoiceSession
     private var pendingSave: Task<Void, Never>?
+    private var settingsDirty = false
     private let saveDelay: Duration
 
     /// What the local models can do now, as their loader last said (LocalEngines.readiness).
@@ -407,9 +410,6 @@ public final class AppModel: ObservableObject {
                 liveActivityDriver: VoxtLiveActivityDriving? = nil,
                 microphoneAllowed: @escaping @Sendable () async -> Bool) {
         self.aneModelManager = aneModelManager ?? Qwen3ASRANEModelManager()
-        #if os(iOS)
-        UIDevice.current.isBatteryMonitoringEnabled = true
-        #endif
         self.saveDelay = saveDelay
         let rotationBridge = self.codexRotationBridge
         var wiredCore = core
@@ -606,8 +606,11 @@ public final class AppModel: ObservableObject {
                 default:
                     recordingActive = false
                 }
-                self.dictation?.setMainAppRecording(recordingActive)
-                self.channel?.setMainAppRecording(recordingActive)
+                if let dictation = self.dictation {
+                    dictation.setMainAppRecording(recordingActive)
+                } else {
+                    self.channel?.setMainAppRecording(recordingActive)
+                }
             }
             .store(in: &liveActivityCancellables)
         LocalEngines.dictating = { [weak self] in self?.dictating ?? false }
@@ -805,6 +808,10 @@ public final class AppModel: ObservableObject {
                 if had17B {
                     LocalEngines.recordModelUnload(reason: "background", provider: "Qwen3-ASR 1.7B (ANE)")
                 }
+                if LocalEngines.readiness.loadedASR != nil || LocalEngines.readiness.loadedCleanup != nil {
+                    LocalEngines.makeRoom()
+                    LocalEngines.recordModelUnload(reason: "background")
+                }
             }
         }
     }
@@ -992,6 +999,9 @@ public final class AppModel: ObservableObject {
             return
         }
         if VoxtProvisioningProfile.isSetupURL(url) {
+            guard !isScopeLocked(.importExport) && !(activeManagedPolicy.isManaged && !activeManagedPolicy.lockedScopes.isEmpty) else {
+                return
+            }
             pendingProvisioningProfile = VoxtProvisioningProfile.parseSetupURL(url)
             return
         }
@@ -1102,7 +1112,14 @@ public final class AppModel: ObservableObject {
     /// non-OAuth MCP tokens are accepted ONLY when `source == "mdm"`.
     public func applyProvisioningProfile(_ profile: VoxtProvisioningProfile, source: String) {
         let isMDM = source == "mdm"
+        if !isMDM && (isScopeLocked(.importExport) || (activeManagedPolicy.isManaged && !activeManagedPolicy.lockedScopes.isEmpty)) {
+            DiagnosticsLog.shared.record(.app, "provisioning.blocked_by_mdm", fields: ["source": source])
+            return
+        }
         guard let valid = profile.validated(allowSecretsAndPolicy: isMDM) else { return }
+        if isMDM {
+            activeManagedPolicy = valid.resolvedManagedPolicy()
+        }
         let wasApplying = applyingManagedConfiguration
         if isMDM { applyingManagedConfiguration = true }
         defer { applyingManagedConfiguration = wasApplying }
@@ -1482,15 +1499,20 @@ public final class AppModel: ObservableObject {
     /// Turns the keyboard's session off and disables auto-ready on future
     /// foreground launches until the user enables it again.
     public func turnOffKeyboard() {
+        keyboardWokenForNoiseCancel = false
         settings.keyboard.ready = false
         dictation?.end()
     }
 
     /// Writes the settings now (the app leaving the screen) instead of
-    /// when typing pauses.
+    /// when typing pauses. Always persists even if callers updated Keychain or
+    /// want an immediate sync flush.
     public func saveNow() {
         pendingSave?.cancel()
         pendingSave = nil
+        settingsDirty = false
+        syncKnownDictionaryTerms()
+        syncExperimentalKeyboardMicConfig()
         _ = try? settingsStore.save(settings) // kept in memory when the disk refuses; saved again on the next change
         guard !isApplyingCloudUpdate else { return }
         let now = Date()
@@ -1528,6 +1550,13 @@ public final class AppModel: ObservableObject {
     /// is written once typing pauses (saveDelay), and at once when the app
     /// leaves the screen (VoxtApp). A change in the last moment before the
     /// process is killed outright can be lost.
+    /// Saves only when settings were mutated since the last write (avoids redundant
+    /// disk & iCloud pushes on `.inactive`/`.background` transitions).
+    public func saveIfDirty() {
+        guard settingsDirty else { return }
+        saveNow()
+    }
+
     private func scheduleSave() {
         pendingSave?.cancel()
         let delay = saveDelay
@@ -2066,7 +2095,7 @@ public final class AppModel: ObservableObject {
     }
 
     var totalDiagnosticEventCount: Int {
-        DiagnosticsLog.shared.count + (channel?.keyboardDiagnostics().count ?? 0)
+        DiagnosticsLog.shared.count + (channel?.keyboardDiagnosticCount() ?? 0)
     }
 
     /// Re-runs speech recognition + language model processing on a history entry's saved audio
@@ -2089,6 +2118,9 @@ public final class AppModel: ObservableObject {
             switch speechOverride {
             case .local(let localEngine):
                 snapshot.speech.engine = localEngine
+                if localEngine == .onDevice {
+                    snapshot.speech.localModel = .appleSpeech
+                }
             case .remote(let accountID, let modelID):
                 if let account = configuredSpeechAccounts.first(where: { $0.id == accountID }),
                    let speechSlot = speechSlotID(for: account) {
@@ -2148,6 +2180,8 @@ public final class AppModel: ObservableObject {
                         model: modelID
                     )
                     snapshot.transcribe.cleanup = true
+                    snapshot.speech.localCleanup = false
+                    snapshot.speech.useCloudCleanupWithLocalASR = true
                     snapshot.upsertSavedLanguageModel(profile, activate: true)
                 }
             }
@@ -3011,8 +3045,9 @@ public final class AppModel: ObservableObject {
         let llmStart = ContinuousClock.now
         let answer = try await core.process(request)
         persistRotatedLanguageModelKey(answer.rotatedKey, preset: snapshot.languageModel.preset)
-        let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
-                        + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+        let retryLLMRan = (targetFeature != .transcribe || snapshot.transcribe.cleanup)
+        let llmMs: Int? = retryLLMRan ? Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                        + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000) : nil
         let speechLabel: String = {
             if snapshot.speech.engine == .onDevice {
                 return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
@@ -3029,11 +3064,11 @@ public final class AppModel: ObservableObject {
             ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
             : nil
         let metrics = HistoryPerformanceMetrics(
-            totalMs: asrMs + llmMs,
+            totalMs: asrMs + (llmMs ?? 0),
             asrMs: asrMs,
             llmMs: llmMs,
             speechEngine: speechLabel,
-            llmProvider: llmLabel,
+            llmProvider: retryLLMRan ? llmLabel : "",
             path: "retry",
             tokPerSec: aneRun?.tokPerSec,
             rtf: aneRun?.rtf,
@@ -3268,10 +3303,13 @@ public final class AppModel: ObservableObject {
             keys: keys
         )
         let llmStart = ContinuousClock.now
-        let answer = try await core.process(request)
+        let answer = try await LocalSwitchCore.$speech.withValue(snapshot.speech) {
+            try await core.process(request)
+        }
         persistRotatedLanguageModelKey(answer.rotatedKey, preset: snapshot.languageModel.preset)
-        let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
-                        + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+        let rerunLLMRan = (feature != .transcribe || snapshot.transcribe.cleanup)
+        let llmMs: Int? = rerunLLMRan ? Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                        + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000) : nil
         let speechLabel: String = {
             if snapshot.speech.engine == .onDevice {
                 return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
@@ -3288,11 +3326,11 @@ public final class AppModel: ObservableObject {
             ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
             : nil
         let metrics = HistoryPerformanceMetrics(
-            totalMs: (asrMs ?? 0) + llmMs,
+            totalMs: (asrMs ?? 0) + (llmMs ?? 0),
             asrMs: asrMs,
             llmMs: llmMs,
             speechEngine: asrMs != nil ? speechLabel : entry.metrics?.speechEngine,
-            llmProvider: llmLabel,
+            llmProvider: rerunLLMRan ? llmLabel : "",
             path: asrMs != nil ? "rerun" : "llm_rerun",
             tokPerSec: aneRun?.tokPerSec,
             rtf: aneRun?.rtf,
@@ -3705,6 +3743,7 @@ public final class AppModel: ObservableObject {
     /// and causes CoreAudio/WebKit hardware contention on iOS.
     var shouldHoldBackgroundDictationHost: Bool {
         guard settings.keyboard.ready else { return false }
+        if keyboardWokenForNoiseCancel { return true }
         return !experimentalMicSupportsStandaloneCapture
     }
 

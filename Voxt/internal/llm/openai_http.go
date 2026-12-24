@@ -82,6 +82,7 @@ func (o *OpenAI) send(ctx context.Context, url string, body any, model string, t
 		// A signed-in token the server refuses may just be stale: one fresh
 		// one, one more try.
 		if resp.StatusCode == http.StatusUnauthorized && o.tokens != nil && attempt == 0 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
 			resp.Body.Close()
 			stale = token
 			continue

@@ -979,6 +979,9 @@ final class KeyboardModelStructureObserver: ObservableObject {
             model.$isHoldToTalkActive.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$dictionarySuggestion.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$learnedDictionaryTerm.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$waitingMessage.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$showPausedWhileClosedPill.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$compileNeededModel.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
         ]
 
         Publishers.MergeMany(structural)
@@ -1047,13 +1050,13 @@ private struct KeyboardHeroOrbHalo: View {
         Circle()
             .strokeBorder(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
             .frame(width: 96, height: 96)
-            .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : (inviteBreath && !reduceMotion ? 1.07 : 0.99))
-            .opacity(activeChoosing ? 0.9 : (inviteBreath && !reduceMotion ? 0.35 : 0.72))
+            .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : 1.0)
+            .opacity(activeChoosing ? 0.9 : 0.72)
             .animation(
                 activeChoosing
                     ? VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion)
-                    : VoxtMotion.resolved(.easeInOut(duration: 2.6).repeatForever(autoreverses: true), reduceMotion: reduceMotion),
-                value: activeChoosing ? Double(level) : (inviteBreath ? 1.0 : 0.0)
+                    : nil,
+                value: activeChoosing ? Double(level) : 0.0
             )
             .onReceive(model.$status) { status in
                 guard activeChoosing else { return }

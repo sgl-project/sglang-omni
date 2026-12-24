@@ -134,12 +134,19 @@ extension AppModel {
         public let recognitionChoice: LocalRecognitionChoice?
     }
 
-    /// Unified decimal file size formatter (`860 MB`, `2.3 GB`, `904 MB`, `3.3 GB`).
-    public static func decimalSize(_ bytes: Int64) -> String {
+    private static let decimalSizeLock = NSLock()
+    nonisolated(unsafe) private static let decimalSizeFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         formatter.allowsNonnumericFormatting = false
-        return formatter.string(fromByteCount: bytes)
+        return formatter
+    }()
+
+    /// Unified decimal file size formatter (`860 MB`, `2.3 GB`, `904 MB`, `3.3 GB`).
+    public static func decimalSize(_ bytes: Int64) -> String {
+        decimalSizeLock.withLock {
+            decimalSizeFormatter.string(fromByteCount: bytes)
+        }
     }
 
     public func isLocalModelFolderInstalled(_ folder: String) -> Bool {

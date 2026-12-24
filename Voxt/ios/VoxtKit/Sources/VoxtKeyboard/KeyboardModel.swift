@@ -240,6 +240,7 @@ public final class KeyboardModel: ObservableObject {
     private static let languageRefreshInterval: TimeInterval = 5
     private var lastPhase: DictationState.Phase?
     private var lastLanguageCheck = Date.distantPast
+    private var lastAppearedWriteAt = Date.distantPast
 
     public init(
         channel: DictationChannel?,
@@ -295,7 +296,10 @@ public final class KeyboardModel: ObservableObject {
     public func appear() {
         onScreen = true
         let now = Date()
-        try? channel?.keyboardAppeared(at: now)
+        if now.timeIntervalSince(lastAppearedWriteAt) >= 0.25 {
+            lastAppearedWriteAt = now
+            try? channel?.keyboardAppeared(at: now)
+        }
         if usingInKeyboardBackend && inKeyboardProcessing {
             show(.processing(translating: choice == .translate))
         } else if input.isReadyForInput, let pending = consumePendingInKeyboardResult() {
@@ -364,8 +368,11 @@ public final class KeyboardModel: ObservableObject {
         let poll = self.poll
         polling = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: poll)
-                guard let self, !Task.isCancelled else { return }
+                guard let self else { return }
+                let isBusy = self.stage != nil || self.inKeyboardProcessing
+                let interval: Duration = (poll >= .seconds(1) && !isBusy) ? max(poll, .seconds(3)) : poll
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled else { return }
                 self.follow()
             }
         }
@@ -376,6 +383,7 @@ public final class KeyboardModel: ObservableObject {
     /// screen-lock background recording), so returning to the keyboard resumes seamlessly.
     public func disappear() {
         onScreen = false
+        lastAppearedWriteAt = .distantPast
         pendingReturnCheck = true
         observation = nil
         polling?.cancel()

@@ -174,10 +174,17 @@ struct VoiceInsightsCard: View {
         return lines.joined(separator: "\n")
     }
 
-    static func formattedNumber(_ n: Int) -> String {
+    private static let numberFormatterLock = NSLock()
+    nonisolated(unsafe) private static let decimalNumberFormatter: NumberFormatter = {
         let fmt = NumberFormatter()
         fmt.numberStyle = .decimal
-        return fmt.string(from: NSNumber(value: n)) ?? "\(n)"
+        return fmt
+    }()
+
+    static func formattedNumber(_ n: Int) -> String {
+        numberFormatterLock.withLock {
+            decimalNumberFormatter.string(from: NSNumber(value: n)) ?? "\(n)"
+        }
     }
 
     /// Formats total spoken words/characters with an explicit unit in CJK locales (`22,179 字`)

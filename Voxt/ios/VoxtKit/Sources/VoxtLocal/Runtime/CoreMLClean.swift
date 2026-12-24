@@ -31,6 +31,26 @@ final class CoreMLClean {
     /// The answer ends at its closing tag, whose last tokens are known: asking the model for them takes 1 to 3 more calls.
     var closesTag = true
 
+    private static let tokenizerCacheLock = NSLock()
+    nonisolated(unsafe) private static var tokenizerCache: [String: (size: UInt64, mtime: TimeInterval, tokenizer: Tokenizer)] = [:]
+
+    private static func cachedTokenizer(gguf: String) throws -> Tokenizer {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: gguf)
+        let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+        let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        if size > 0, let hit = tokenizerCacheLock.withLock({ tokenizerCache[gguf] }),
+           hit.size == size, hit.mtime == mtime {
+            return hit.tokenizer
+        }
+        let built = try Tokenizer(gguf: gguf)
+        if size > 0 {
+            tokenizerCacheLock.withLock {
+                tokenizerCache[gguf] = (size: size, mtime: mtime, tokenizer: built)
+            }
+        }
+        return built
+    }
+
     init(models: URL, gguf: String, reusePrefix: Bool = false, mode: CoreMLDecoder.Load = .both, draftK: Int = 0,
          decoder given: (any CleanDecoder)? = nil, loaded: @escaping (Double) -> Void = { _ in }) throws {
         decoder = try given ?? Self.decoder(models, mode: mode, loaded: loaded)
@@ -39,7 +59,7 @@ final class CoreMLClean {
         self.draftK = min(draftK, decoder.q - 1)  // a call also reads the token before the drafts
         embed = try EmbedTable(models, hidden: decoder.hidden)
         let t0 = Date()
-        tokenizer = try Tokenizer(gguf: gguf)
+        tokenizer = try Self.cachedTokenizer(gguf: gguf)
         CoreMLDecoder.trace?("vocab \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
         guard embed.count == tokenizer.count else {
             throw LlamaClean.fail("the embeddings have \(embed.count) rows, the vocabulary \(tokenizer.count)")
@@ -126,10 +146,22 @@ final class CoreMLClean {
         }
     }
 
+    private var cachedPromptTokens: (system: String, fixed: [Int32], shared: [Int32])?
+
+    private func promptTokens(_ system: String) -> (fixed: [Int32], shared: [Int32]) {
+        if let hit = cachedPromptTokens, hit.system == system {
+            return (hit.fixed, hit.shared)
+        }
+        let a = LlamaClean.fixedPrompt(tokenizer, system)
+        let b = tokenizer.encode(LlamaClean.chat(system: system, user: "<"), special: true)
+        let s = Array(a[..<LlamaClean.reusable(cached: a, toks: b, fixed: a)])
+        cachedPromptTokens = (system, a, s)
+        return (a, s)
+    }
+
     /// The part of the fixed prompt that every request with this system text starts with.
     private func shared(_ system: String) -> [Int32] {
-        let a = LlamaClean.fixedPrompt(tokenizer, system), b = tokenizer.encode(LlamaClean.chat(system: system, user: "<"), special: true)
-        return Array(a[..<LlamaClean.reusable(cached: a, toks: b, fixed: a)])
+        promptTokens(system).shared
     }
     private func keepPrompt(_ system: String) {
         guard let prompts, !line else { return }
@@ -151,7 +183,7 @@ final class CoreMLClean {
     func warm(system: String, cancelled: () -> Bool) throws {
         guard reusePrefix, !line else { return }
         if cached.isEmpty { readPrompt(system) }
-        do { try Self.warm(decoder, LlamaClean.fixedPrompt(tokenizer, system), cached: &cached, row: row, cancelled: cancelled) }
+        do { try Self.warm(decoder, promptTokens(system).fixed, cached: &cached, row: row, cancelled: cancelled) }
         catch { cached = []; decoder.reset(); throw error }
     }
     static func warm(_ decoder: any CleanDecoder, _ fixed: [Int32], cached: inout [Int32], row: (Int32) -> [Float16], cancelled: () -> Bool) throws {
@@ -166,7 +198,7 @@ final class CoreMLClean {
     private func run(system: String, user: String, maxTokens: Int, cancelled: () -> Bool) throws -> LlamaClean.Result {
         let own = line ? LinePrompt.make(user) : nil
         let maxTokens = own.map { min(maxTokens, LinePrompt.limit(tokenizer.encode($0.transcript, special: false).count)) } ?? maxTokens
-        let fixed = own.map { tokenizer.encode($0.fixed, special: false) } ?? LlamaClean.fixedPrompt(tokenizer, system)
+        let fixed = own.map { tokenizer.encode($0.fixed, special: false) } ?? promptTokens(system).fixed
         let toks = own.map { fixed + tokenizer.encode($0.last, special: false) }
             ?? tokenizer.encode(LlamaClean.chat(system: system, user: user), special: true)
         let n = toks.count

@@ -1379,6 +1379,8 @@ extension AppModel {
             model: modelID
         )
         settings.transcribe.cleanup = true
+        settings.speech.localCleanup = false
+        settings.speech.useCloudCleanupWithLocalASR = true
         settings.upsertSavedLanguageModel(profile, activate: true)
         recordRecentLanguageModel(Self.modelRefKey(accountID: account.id, modelID: modelID))
         saveNow()
@@ -1397,6 +1399,9 @@ extension AppModel {
     public func activateLocalSpeech(_ engine: SpeechEngineKind) {
         guard !isScopeLocked(.speechModel) else { return }
         settings.speech.engine = engine
+        if engine == .onDevice {
+            settings.speech.localModel = .appleSpeech
+        }
         let key = "local::\(engine.rawValue)"
         recordRecentSpeechModel(key)
         saveNow()

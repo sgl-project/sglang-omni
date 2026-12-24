@@ -35,6 +35,7 @@ struct HistoryView: View {
     @State private var showExportSheet = false
     @State private var showInsightsSheet = false
     @State private var search = ""
+    @State private var searchTask: Task<Void, Never>?
     @State private var filter: Feature?
     @State private var summariesOnly = false
     @State private var createdArtifact: HistoryArtifact? = nil
@@ -547,8 +548,22 @@ struct HistoryView: View {
             consumePendingCombinedArtifact()
         }
         .onChange(of: search) { _, newValue in
-            model.queryHistory(feature: filter, search: newValue)
-            model.querySummaries(search: newValue)
+            searchTask?.cancel()
+            let currentFilter = filter
+            let currentSummariesOnly = summariesOnly
+            searchTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                if currentSummariesOnly {
+                    model.querySummaries(search: newValue)
+                } else {
+                    model.queryHistory(feature: currentFilter, search: newValue)
+                }
+            }
+        }
+        .onDisappear {
+            searchTask?.cancel()
+            searchTask = nil
         }
         .onChange(of: filter) { _, newValue in
             selectedIDs.removeAll()
@@ -2287,15 +2302,32 @@ public enum HistoryTimeFormat {
         let day = comps.day ?? 1
         if (comps.year ?? nowYear) == nowYear {
             let locale = AppLocalization.locale(for: resolvedLanguage)
-            let formatter = DateFormatter()
-            formatter.calendar = calendar
-            formatter.timeZone = calendar.timeZone
-            formatter.locale = locale
-            formatter.dateFormat = DateFormatter.dateFormat(fromTemplate: "MMMd", options: 0, locale: locale) ?? "MMM d"
-            let datePart = formatter.string(from: date)
+            let datePart = Self.monthDayString(date, locale: locale, calendar: calendar)
             return "\(datePart) \(hhmm)"
         }
         return String(format: "%04d/%02d/%02d", comps.year ?? nowYear, month, day)
+    }
+
+    private static let monthDayLock = NSLock()
+    nonisolated(unsafe) private static var monthDayFormatters: [String: DateFormatter] = [:]
+
+    private static func monthDayString(_ date: Date, locale: Locale, calendar: Calendar) -> String {
+        let key = "\(locale.identifier)|\(calendar.identifier)|\(calendar.timeZone.identifier)"
+        return monthDayLock.withLock {
+            let formatter: DateFormatter
+            if let cached = monthDayFormatters[key] {
+                formatter = cached
+            } else {
+                let created = DateFormatter()
+                created.calendar = calendar
+                created.timeZone = calendar.timeZone
+                created.locale = locale
+                created.dateFormat = DateFormatter.dateFormat(fromTemplate: "MMMd", options: 0, locale: locale) ?? "MMM d"
+                monthDayFormatters[key] = created
+                formatter = created
+            }
+            return formatter.string(from: date)
+        }
     }
 
     private static func legacyLanguageTag(forChinese flag: Bool) -> String {

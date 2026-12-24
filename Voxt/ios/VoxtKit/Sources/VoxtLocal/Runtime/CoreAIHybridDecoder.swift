@@ -15,6 +15,9 @@ final class CoreAIHybridDecoder: CleanDecoder {
     let canVerify = true
     private typealias Buffer = CoreAIDecoder.Buffer
     private let theta = 10_000_000.0
+    private let ropeDim: Int
+    private let ropeCos: [Float16], ropeSin: [Float16]
+    private var argmaxScratch: [Float] = []
     private let mask: Buffer
     private let kv: [Buffer], rec: [Buffer], conv: [Buffer]
     private var chains: [Int: Entry] = [:]
@@ -108,6 +111,11 @@ final class CoreAIHybridDecoder: CleanDecoder {
         (self.mask, self.kv, self.rec, self.conv) = (mask, kv, rec, conv)
         maxLen = mask.shape[1]
         hidden = x.shape[1]
+        let dim = bulk.io["cos"]!.shape[1]
+        ropeDim = dim
+        let (rc, rs) = CoreMLDecoder.makeRopeTable(maxLen: maxLen, headDim: dim, theta: theta)
+        ropeCos = rc
+        ropeSin = rs
     }
 
     /// The head also returns each row's scale (pm, ps), which greedy decoding does not read.
@@ -182,7 +190,7 @@ final class CoreAIHybridDecoder: CleanDecoder {
         last.x.clear()
         for c in 0..<hidden { last.x.p[c * last.x.strides[1]] = bulk.y.p[c * bulk.y.strides[1] + n - 1] }
         try run([last.step])
-        return CoreMLDecoder.argmax(last.logits.p, last.logits.shape[1])
+        return CoreMLDecoder.argmax(last.logits.p, last.logits.shape[1], scratch: &argmaxScratch)
     }
 
     /// One call over at most q rows, which stay out of the state; the token after each row.
@@ -191,7 +199,7 @@ final class CoreAIHybridDecoder: CleanDecoder {
         fill(e, new)
         try run(e.steps)
         pending = e; tried = new
-        return new.indices.map { CoreMLDecoder.argmax(e.y.p + $0 * e.y.strides[0], e.y.shape[1]) }
+        return new.indices.map { CoreMLDecoder.argmax(e.y.p + $0 * e.y.strides[0], e.y.shape[1], scratch: &argmaxScratch) }
     }
 
     /// Adds the last call's rows that were right, all that `tried` still holds, to the state.
@@ -234,11 +242,15 @@ final class CoreAIHybridDecoder: CleanDecoder {
         let x = e.io["x"]!, cos = e.io["cos"]!, sin = e.io["sin"]!, dim = cos.shape[1], start = rows.count
         x.clear()
         for (j, row) in new.enumerated() { for c in 0..<hidden { x.p[c * x.strides[1] + j] = row[c] } }
-        for j in 0..<cos.shape[0] {
-            for d in 0..<dim / 2 {
-                let a = Double(start + j) / pow(theta, Double(2 * d) / Double(dim)), at = j * cos.strides[0] + d
-                let c = Float16(Foundation.cos(a)), s = Float16(Foundation.sin(a))
-                cos.p[at] = c; cos.p[at + dim / 2] = c; sin.p[at] = s; sin.p[at + dim / 2] = s
+        ropeCos.withUnsafeBufferPointer { rc in
+            ropeSin.withUnsafeBufferPointer { rs in
+                let cosStride = cos.strides[0]
+                let sinStride = sin.strides[0]
+                for j in 0..<cos.shape[0] {
+                    let pos = min(start + j, maxLen - 1)
+                    (cos.p + j * cosStride).update(from: rc.baseAddress! + pos * ropeDim, count: dim)
+                    (sin.p + j * sinStride).update(from: rs.baseAddress! + pos * ropeDim, count: dim)
+                }
             }
         }
         mask.p.update(repeating: 0, count: start)

@@ -170,7 +170,9 @@ public final class ModelLoad: @unchecked Sendable {
 
     private func log(failed: Bool) {
         let ms = Int(Date().timeIntervalSince(started) * 1000)
-        let didCompile = compiled
+        // Avoid walking e5bundlecache on fast warm loads (compiledBefore && < Self.again):
+        // only check disk timestamps when a compile could actually have occurred.
+        let didCompile = (compiledBefore && ms < Int(Self.again * 1000)) ? false : compiled
         let resident = TelemetryAnalytics.currentResidentMB()
         let thermal = TelemetryAnalytics.currentThermalState()
         DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(

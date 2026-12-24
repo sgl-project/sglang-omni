@@ -175,10 +175,10 @@ final class WebKitAudioCapture: NSObject {
 
     private static let handlerName = "voxtAudio"
 
-    init(hostView: UIView?, onDiagnostic: (@MainActor (String, String) -> Void)? = nil) {
+    init(hostView: UIView?, channel: DictationChannel? = nil, onDiagnostic: (@MainActor (String, String) -> Void)? = nil) {
         self.hostView = hostView
         self.onDiagnostic = onDiagnostic
-        self.sharedChannel = DictationChannel.shared()
+        self.sharedChannel = channel ?? DictationChannel.shared()
         super.init()
     }
 

@@ -393,8 +393,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var model = ""
         /// Optional App ID for speech services that use one (e.g. Doubao).
         public var appID = ""
-        /// Engine .local: the local model cleans up the text once it is ready; off types what was recognised.
+        /// Engine .local: the local model cleans up the text once it is ready; off types what was recognised
+        /// unless `useCloudCleanupWithLocalASR` explicitly opted into cloud cleanup.
         public var localCleanup = true
+        /// Engine .local with `localCleanup == false`: explicitly route cleanup to the chosen cloud LLM
+        /// instead of returning raw recognition-only text. Keeps legacy `localCleanup == false` offline by default.
+        public var useCloudCleanupWithLocalASR = false
         /// Engine .local: which model recognises.
         public var localRecognition = LocalRecognitionChoice.qwen3_06B
         /// Which local model does it.
@@ -421,7 +425,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
         /// The on-device model that cleans up this feature's text, nil when the chosen language model does (LocalSwitchCore).
         func localCleanupName(for feature: Feature) -> String? {
-            engine == .local && feature == .transcribe ? (localCleanup ? localCleanupModel.name : "none") : nil
+            guard engine == .local, feature == .transcribe else { return nil }
+            if localCleanup { return localCleanupModel.name }
+            return useCloudCleanupWithLocalASR ? nil : "none"
         }
 
         /// Effective local model even if an in-memory caller still sets legacy `engine = .localANE`.
@@ -440,7 +446,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup, localRecognition, localCleanupModel, localANEProviderAdded, localMemory
+            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup, useCloudCleanupWithLocalASR, localRecognition, localCleanupModel, localANEProviderAdded, localMemory
         }
 
         public init(from decoder: Decoder) throws {
@@ -461,6 +467,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
             self.appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? ""
             self.localCleanup = try c.decodeIfPresent(Bool.self, forKey: .localCleanup) ?? true
+            self.useCloudCleanupWithLocalASR = try c.decodeIfPresent(Bool.self, forKey: .useCloudCleanupWithLocalASR) ?? false
             // a model this build does not know (settings synced from a newer one) reads as the default
             self.localRecognition = try c.decodeIfPresent(String.self, forKey: .localRecognition).flatMap(LocalRecognitionChoice.init) ?? .qwen3_06B
             self.localCleanupModel = try c.decodeIfPresent(String.self, forKey: .localCleanupModel).flatMap(LocalCleanupChoice.init) ?? .qwen3_4B

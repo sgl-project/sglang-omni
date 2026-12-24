@@ -42,6 +42,7 @@ public final class TakeLog: @unchecked Sendable {
     private let lock = NSLock()
     /// Dedicated serial utility queue so `@MainActor` callers never block on formatting or FileHandle disk I/O.
     private let ioQueue = DispatchQueue(label: "voxt.takelog.io", qos: .utility)
+    private let isoFormatter = ISO8601DateFormatter()
     /// The take being recorded. Under lock.
     private var fields: [String: Any]?
     private var phase: (name: String, start: Usage, peakMB: Int)?
@@ -154,12 +155,17 @@ public final class TakeLog: @unchecked Sendable {
                 guard let begin else { return }
                 fields = begin()
                 let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-                t.schedule(deadline: .now() + 0.2, repeating: 0.2)
+                let interval: TimeInterval = (name == "record") ? 1.0 : 0.2
+                t.schedule(deadline: .now() + interval, repeating: interval)
                 t.setEventHandler { [weak self] in self?.sample() }
                 t.resume()
                 sampler = t
             }
             guard phase?.name != name else { return }
+            if let t = sampler {
+                let interval: TimeInterval = (name == "record") ? 1.0 : 0.2
+                t.schedule(deadline: .now() + interval, repeating: interval)
+            }
             closePhase()
             let u = Usage.now()
             phase = (name, u, u.footprintMB)
@@ -213,7 +219,7 @@ public final class TakeLog: @unchecked Sendable {
         let maxBytes = self.maxBytes
         ioQueue.async {
             var enriched = base
-            enriched["at"] = ISO8601DateFormatter().string(from: Date())
+            enriched["at"] = self.isoFormatter.string(from: Date())
             guard var data = try? JSONSerialization.data(withJSONObject: enriched, options: .sortedKeys) else { return }
             data.append(10)
             if let h = try? FileHandle(forWritingTo: file) {

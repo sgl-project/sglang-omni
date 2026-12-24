@@ -909,6 +909,7 @@ public final class DiagnosticsLog: @unchecked Sendable {
         crashArtifacts: [DiagnosticsCrashArtifact] = [],
         extraAudioFiles: [AudioSnapshotReference] = [],
         recentHistoryEntries: [HistoryEntry] = [],
+        takeLogURL: URL? = nil,
         preferZip: Bool = true,
         anonymize: Bool = false,
         now: Date = Date(),
@@ -1065,6 +1066,12 @@ public final class DiagnosticsLog: @unchecked Sendable {
             telemetryEncoder.dateEncodingStrategy = .iso8601
             if let telemetryData = try? telemetryEncoder.encode(telemetryPayload) {
                 entries.append(("performance_metrics.json", telemetryData))
+            }
+            if cfg.enabled {
+                let resolvedTakeLogURL = takeLogURL ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dictations.jsonl")
+                if let resolvedTakeLogURL, let takeLogData = try? Data(contentsOf: resolvedTakeLogURL), !takeLogData.isEmpty {
+                    entries.append(("dictations.jsonl", takeLogData))
+                }
             }
             if let systemSnapshot, let sysData = try? encoder.encode(systemSnapshot) {
                 entries.append(("system.json", sysData))

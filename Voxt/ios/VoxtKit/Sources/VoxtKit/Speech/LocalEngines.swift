@@ -694,7 +694,12 @@ public struct LocalSwitchCore: CoreService {
 
     public func process(_ request: ProcessRequest) async throws -> ProcessResult {
         let s = Self.speech ?? settings().speech
-        guard request.task == "transcribe", s.engine == .local else { return try await base.process(request) }
+        // Keep dictation strictly on-device unless the user explicitly opted into a cloud language
+        // model with local ASR (`useCloudCleanupWithLocalASR == true && localCleanup == false`).
+        // Legacy `localCleanup == false` stays strictly offline `raw_only`.
+        guard request.task == "transcribe", s.engine == .local, !(s.useCloudCleanupWithLocalASR && !s.localCleanup && request.feature.cleanup) else {
+            return try await base.process(request)
+        }
         defer { LocalEngines.takeEnded() }  // M2: a memory warning during the take lets go of the models now
         let loaded = try await LocalEngines.shared(s).value
         defer { loaded.ended?() }

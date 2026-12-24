@@ -923,9 +923,10 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     }
 
     /// Presets empirically verified to accept 32 kbps Apple hardware AAC (`.m4a`) uploads
-    /// cleanly with 6-8x smaller payloads and 0 accuracy degradation.
+    /// cleanly with 6-8x smaller payloads and 0 accuracy degradation (matches `speech_presets.json`).
     private static let m4aBatchPresets: Set<String> = [
         "openai", "siliconflow", "openrouter", "soniox", "minimax", "moss", "stepfun", "zhipu",
+        "groq", "mistral", "fireworks",
     ]
 
     public static func shouldCompressToM4A(preset: String, durationSeconds: Double) -> Bool {
@@ -939,11 +940,10 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
         let trimmedRecording = AudioTrimmer.trimSilence(input.recording)
         let url: URL
         if Self.shouldCompressToM4A(preset: preset, durationSeconds: trimmedRecording.duration) {
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            let m4aURL = scratch.appendingPathComponent("\(UUID().uuidString).m4a")
             let pcm16 = WAV.encodePCM16(trimmedRecording.samples[...])
-            if let m4a = AudioCompressor.compressPCM16ToM4A(pcm16: pcm16) {
-                try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-                let m4aURL = scratch.appendingPathComponent("\(UUID().uuidString).m4a")
-                try m4a.write(to: m4aURL, options: .atomic)
+            if AudioCompressor.compressPCM16ToM4AFile(pcm16: pcm16, to: m4aURL) {
                 url = m4aURL
             } else {
                 url = try trimmedRecording.write(to: scratch)

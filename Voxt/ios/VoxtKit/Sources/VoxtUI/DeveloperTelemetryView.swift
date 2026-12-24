@@ -141,7 +141,7 @@ struct DeveloperTelemetryView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { reload() }
         }
-        .onChange(of: model.history.count) { _, _ in reload() }
+        .onChange(of: model.historyTotalCount) { _, _ in reload() }
         .refreshable { reload() }
     }
 

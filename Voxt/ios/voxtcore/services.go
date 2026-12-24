@@ -106,6 +106,9 @@ func openBackendWithRotation(p Provider, client *http.Client) (*llm.OpenAI, func
 	case providers.MissingKey:
 		return nil, nil, lacks(FieldKey, "needs an API key")
 	}
+	if preset.API == llm.APIMessages {
+		setup.Generation.PromptCache = true
+	}
 	backend, err := providers.NewLLM(setup, p.Key, client)
 	return backend, nil, err
 }

@@ -367,7 +367,7 @@ func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, v
 	hp := NewHighPass(rate, p.HighPassHz)
 	filtered := hp.Process(pcm)
 
-	preFloorDB, preSpeechDB, _, activeRatio := estimateSpeechAndFloorWithRatio(filtered, rate)
+	preFloorDB, preSpeechDB, prePkDB, activeRatio := estimateSpeechAndFloorWithRatio(filtered, rate)
 	_, _, preSNRDB := gtcrn.EstimateFloorAndSNRDB(filtered)
 
 	work := filtered
@@ -397,9 +397,15 @@ func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, v
 		}
 	}
 
-	postFloorDB, speechDB, pkDB, postActiveRatio := estimateSpeechAndFloorWithRatio(work, rate)
-	if postActiveRatio > activeRatio {
-		activeRatio = postActiveRatio
+	var postFloorDB, speechDB, pkDB float64
+	if denoiseBypassed {
+		postFloorDB, speechDB, pkDB = preFloorDB, preSpeechDB, prePkDB
+	} else {
+		var postActiveRatio float64
+		postFloorDB, speechDB, pkDB, postActiveRatio = estimateSpeechAndFloorWithRatio(work, rate)
+		if postActiveRatio > activeRatio {
+			activeRatio = postActiveRatio
+		}
 	}
 	vadSuppressed := false
 	// When GTCRN ran on a noisy signal, cross-check the full w=1.0 VAD sidechain:
@@ -470,7 +476,10 @@ func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, v
 	for i := range n {
 		put(out, i, lim.do(sample(work, i)*g))
 	}
-	_, _, postSNRDB := gtcrn.EstimateFloorAndSNRDB(out)
+	postSNRDB := preSNRDB
+	if !denoiseBypassed || gainDB != 0 || lim.n > 0 {
+		_, _, postSNRDB = gtcrn.EstimateFloorAndSNRDB(out)
+	}
 	audioMs := 0
 	if rate > 0 {
 		audioMs = n * 1000 / rate

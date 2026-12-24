@@ -460,6 +460,9 @@ extension AppModel {
     /// Runs 1-tap RFC 9728 / 8414 / 7591 OAuth 2.1 + PKCE loopback login for any connector.
     @discardableResult
     public func connectConnectorOAuth(id: String) async throws -> KotoMCPServerConfig {
+        guard !isScopeLocked(.mcpServers) else {
+            throw CoreError(code: CoreError.config, message: managedOrganizationNotice ?? L("This setting is managed by your organization and cannot be changed."))
+        }
         guard var config = connector(id: id) else {
             throw ConnectorSendError.notConnected(id)
         }
@@ -522,6 +525,9 @@ extension AppModel {
     /// Manual fallback when user pastes the redirect URL or code for an MCP OAuth flow.
     @discardableResult
     public func exchangeConnectorOAuthCallback(id: String, input: String) async throws -> KotoMCPServerConfig {
+        guard !isScopeLocked(.mcpServers) else {
+            throw CoreError(code: CoreError.config, message: managedOrganizationNotice ?? L("This setting is managed by your organization and cannot be changed."))
+        }
         guard var config = connector(id: id) else {
             throw ConnectorSendError.notConnected(id)
         }
@@ -553,6 +559,9 @@ extension AppModel {
         authMode: KotoMCPAuthMode,
         customHeaderName: String
     ) async throws -> KotoMCPServerConfig {
+        guard !isScopeLocked(.mcpServers) else {
+            throw CoreError(code: CoreError.config, message: managedOrganizationNotice ?? L("This setting is managed by your organization and cannot be changed."))
+        }
         guard var config = connector(id: id) else {
             throw ConnectorSendError.notConnected(id)
         }

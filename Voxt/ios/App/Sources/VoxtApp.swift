@@ -84,7 +84,7 @@ struct VoxtApp: App {
                 }
             } else {
                 model.keyboardJustWoken = false
-                model.saveNow() // settings typed just before leaving
+                model.saveIfDirty() // settings typed just before leaving
                 if phase == .background {
                     model.noteScenePhaseBackground()
                 }
