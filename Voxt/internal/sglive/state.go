@@ -111,7 +111,8 @@ func (t *Turn) started() bool {
 
 // Resumes are the requests whose words are still to be done, for a turn that
 // broke off: the newest that started, then the follow-ups that answered its
-// question or were not decided. Those that the gateway ignored are not.
+// question or were not decided. Those that the gateway ignored are not, nor is
+// one that is over while a follow-up waits.
 func (t *Turn) Resumes() []string {
 	started, first := t.started(), 0
 	for i, r := range t.requests {
@@ -124,6 +125,11 @@ func (t *Turn) Resumes() []string {
 		follows := i > first && started && (r.outcome == nil || r.outcome.Type == "question_answered")
 		if i == first || follows {
 			ids = append(ids, r.id)
+		}
+	}
+	if len(ids) > 1 {
+		if end := t.requests[first].outcome; end != nil && (end.Type == "done" || end.Type == "declined") {
+			return ids[1:]
 		}
 	}
 	return ids

@@ -95,7 +95,7 @@ func (a *app) sgliveNoRepeat(item *taskItem) bool {
 	}
 	asked := item.asked()
 	if asked.did == nil {
-		return asked.field == ""
+		return false // an earlier run of Voxt: Resume sends words that Voxt never types
 	}
 	return asked.did.typed.Load() > 0 || asked.did.dictates.Load() && asked.field == ""
 }

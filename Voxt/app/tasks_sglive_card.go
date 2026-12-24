@@ -172,7 +172,7 @@ func sgliveProblem(translator *i18n.Translator, reason harness.Reason) string {
 	case reasonSGLiveScreen:
 		return translator.T("SGLive could not read or use the screen.")
 	case reasonSGLiveMoved:
-		return translator.T("You left the app where you spoke, so SGLive did nothing there. Go back to it, then try again.")
+		return translator.T("Another app or a system dialog is in front, so SGLive did nothing. Go back to the app where you spoke, then try again.")
 	}
 	return translator.T("SGLive could not do this request.")
 }

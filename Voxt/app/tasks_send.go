@@ -144,10 +144,12 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 	bound := a.task(item.id) != nil
 	sleeping := item.sleeping
 	// The gateway acts in the app in front, and the click on Send left VoxtNew there.
-	// The first look goes only to the app where the user spoke, which need not be the one that takes the text.
 	back := home
 	if back.PID == 0 || isSelf(back) {
 		back = target
+	} else if back != target && a.sgliveTypes != nil && a.sgliveTypes() {
+		// Note (Jiaxin Deng): a look goes to home and dictated text to target. Each brings its own app back from VoxtNew.
+		back = proto.App{}
 	}
 	front := item.sglive && a.tasks.sendingDraft != "" && back.PID != 0 && !isSelf(back) && frontmostPID() == os.Getpid()
 	a.async(func() {

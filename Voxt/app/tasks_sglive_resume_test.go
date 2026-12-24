@@ -5,7 +5,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,6 +143,8 @@ func TestSGLiveCardMicrophoneBeginsInTheAppInFront(t *testing.T) {
 	textEdit := helpertest.Apps["com.apple.TextEdit"]
 	first := append(lookAndCall(t, 2), cameTo(`{"result":"done"}`)...)
 	lines := slices.Concat(first, []string{`> {"app":"` + textEdit.Name + `","id":"r2","text":"` + sendThe + `","type":"text"}`,
+		`< {"request": "r2", "type": "task", "route": "look"}`, `< {"request": "r2", "type": "call", "call_id": "c3", "name": "look", "arguments": {}}`,
+		`> {"type":"call_result","call_id":"c3","output":{"error":"Another app is in front than the one the user spoke in"}}`, // the pretend helper stays in Slack
 		`< {"request": "r2", "type": "done", "status": "completed", "answer": "Again."}`, `< {"type": "ended", "request": "r2"}`})
 	a, item := speakToSGLive(t, sglivetest.Serve(t, lines), sendThe)
 	a.pump("the first request", func() bool { return item.snap.Result == "Over." })
@@ -158,16 +159,16 @@ func TestSGLiveCardMicrophoneBeginsInTheAppInFront(t *testing.T) {
 	a.pump("the draft", func() bool { return strings.TrimSpace(a.tasksUI.draft) != "" && !a.sess.State.Live() })
 	front, activate := frontmostPID, activateTarget
 	t.Cleanup(func() { frontmostPID, activateTarget = front, activate })
-	var back atomic.Int64
-	frontmostPID = os.Getpid // the click on Send left Voxt in front
-	activateTarget = func(pid int) (bool, time.Duration) { back.Store(int64(pid)); return true, 0 }
+	back := make(chan int, 9)
+	frontmostPID, a.front = os.Getpid, *selfFront() // the click on Send left Voxt in front
+	activateTarget = func(pid int) (bool, time.Duration) { back <- pid; return true, 0 }
 	a.sendTask()
 	a.pump("the second request", func() bool { return item.snap.Result == "Again." })
 	if item.did.home != textEdit || item.target != spoke || spoke.PID == textEdit.PID {
 		t.Errorf("it begins in %+v, and its text goes to %+v", item.did.home, item.target)
 	}
-	if back.Load() != int64(textEdit.PID) {
-		t.Errorf("brought back %d, want TextEdit", back.Load())
+	if len(back) != 1 || <-back != textEdit.PID { // and not the app of the text, where Voxt would not look
+		t.Error("the look did not bring back TextEdit alone")
 	}
 }
 

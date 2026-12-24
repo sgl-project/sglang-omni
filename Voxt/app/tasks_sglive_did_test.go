@@ -99,7 +99,7 @@ func TestSGLiveNeverRepeatsADictation(t *testing.T) {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
-	if !a.sgliveNoRepeat(&taskItem{sglive: true}) || a.sgliveNoRepeat(&taskItem{}) {
+	if a.sgliveNoRepeat(&taskItem{sglive: true}) || a.sgliveNoRepeat(&taskItem{}) {
 		t.Error("a task of an earlier run of Voxt")
 	}
 	own := &sgliveScreen{a: a, item: &taskItem{}, did: &sgliveDid{}, own: true}

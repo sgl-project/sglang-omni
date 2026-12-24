@@ -42,12 +42,12 @@ func TestSGLiveLooksOnlyWhereTheUserSpoke(t *testing.T) {
 }
 
 // sayWhyItLeft checks that the card tells the user, in their language, that
-// they left the app they spoke in.
+// another app or a dialog is in front.
 func sayWhyItLeft(t *testing.T, a *sessionApp, item *taskItem) {
 	t.Helper()
 	i18n.SetLocale("zh-Hans")
 	defer i18n.SetLocale("en")
-	if problem := sgliveCard(a, item).Problem; problem == nil || problem.Text != "你离开了说话时所在的 App，SGLive 没有在那里执行任何操作。请回到那个 App 再重试。" {
+	if problem := sgliveCard(a, item).Problem; problem == nil || problem.Text != "现在最前面是别的 App 或系统弹窗，所以 SGLive 没有执行任何操作。请回到说话时所在的 App 再重试。" {
 		t.Errorf("the card says %+v", problem)
 	}
 }

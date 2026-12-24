@@ -255,7 +255,7 @@ func pressed(got proto.ScreenActResult, err error) sglive.Result {
 	return sglive.Result{Result: got.Result, Message: got.Message}
 }
 
-// anotherApp reports whether err says that the user left the app they spoke in.
+// anotherApp reports whether err says that the app the user spoke in is not in front.
 func anotherApp(err error) bool {
 	var refused *proto.Error
 	if !errors.As(err, &refused) {
