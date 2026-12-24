@@ -78,6 +78,55 @@ func TestParseStrictAndFormat(t *testing.T) {
 	}
 }
 
+func TestLegacyParseFormatRoundTripsThroughParseStrict(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  []byte
+	}{
+		{
+			name: "missing version enabled features and legacy fields",
+			raw: []byte(`{
+				"legacyRoot": true,
+				"groups": [
+					{"id": "g-legacy", "name": "  Legacy  ", "prompt": "Old prompt", "apps": [{"bundleId": " com.example.app "}, {"bundleId": "COM.EXAMPLE.APP"}], "urls": ["github.com", "https://github.com/"], "legacyFlag": 1},
+					{"id": "", "name": "Dropped without id"}
+				]
+			}`),
+		},
+		{
+			name: "empty legacy document",
+			raw:  []byte(""),
+		},
+		{
+			name: "empty object legacy document",
+			raw:  []byte(`{}`),
+		},
+		{
+			name: "disabled group with empty features",
+			raw:  []byte(`{"version":1,"groups":[{"id":"g-off","name":"Off","enabled":false,"features":{}}]}`),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := Parse(tc.raw)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			formatted, err := Format(parsed)
+			if err != nil {
+				t.Fatalf("Format: %v", err)
+			}
+			strict, err := ParseStrict(formatted)
+			if err != nil {
+				t.Fatalf("ParseStrict(Format(Parse(...))): %v\nJSON:\n%s", err, formatted)
+			}
+			if !reflect.DeepEqual(strict, parsed) {
+				t.Fatalf("round-trip mismatch:\ngot  %+v\nwant %+v", strict, parsed)
+			}
+		})
+	}
+}
+
 func TestParseStrictFailures(t *testing.T) {
 	cases := []struct {
 		name string
@@ -97,16 +146,32 @@ func TestParseStrictFailures(t *testing.T) {
 		{"unknown group field", []byte(`{"version":1,"groups":[{"id":"g-1","auto_key":"Return"}]}`), "unknown field"},
 		{"unknown app field", []byte(`{"version":1,"groups":[{"id":"g-1","apps":[{"bundle_id":"com.x"}]}]}`), "unknown field"},
 		{"unsupported version", []byte(`{"version":2,"groups":[]}`), "version"},
-		{"missing group id", []byte(`{"version":1,"groups":[{"name":"No ID"}]}`), "id"},
-		{"whitespace group id", []byte(`{"version":1,"groups":[{"id":" g-1 "}]}`), "id"},
-		{"duplicate group id", []byte(`{"version":1,"groups":[{"id":"g-1"},{"id":"g-1"}]}`), "duplicate"},
-		{"blank bundle id", []byte(`{"version":1,"groups":[{"id":"g-1","apps":[{"bundleId":" "}]}]}`), "bundleId"},
-		{"bundle id with space", []byte(`{"version":1,"groups":[{"id":"g-1","apps":[{"bundleId":"com.bad app"}]}]}`), "bundleId"},
-		{"bundle id with slash", []byte(`{"version":1,"groups":[{"id":"g-1","apps":[{"bundleId":"com.bad/app"}]}]}`), "bundleId"},
-		{"invalid url pattern", []byte(`{"version":1,"groups":[{"id":"g-1","urls":["not a site"]}]}`), "website rule"},
-		{"invalid auto key", []byte(`{"version":1,"groups":[{"id":"g-1","autoKey":"Mouse4"}]}`), "autoKey"},
-		{"unknown auto key", []byte(`{"version":1,"groups":[{"id":"g-1","autoKey":"BogusKey"}]}`), "autoKey"},
-		{"unknown transcribeCleanup", []byte(`{"version":1,"groups":[{"id":"g-1","transcribeCleanup":"true"}]}`), "transcribeCleanup"},
+		{"null version", []byte(`{"version":null,"groups":[]}`), "version"},
+		{"string version", []byte(`{"version":"1","groups":[]}`), "version"},
+		{"missing group id", []byte(`{"version":1,"groups":[{"name":"No ID","enabled":true,"features":{}}]}`), "id"},
+		{"null group element", []byte(`{"version":1,"groups":[null]}`), "id"},
+		{"whitespace group id", []byte(`{"version":1,"groups":[{"id":" g-1 ","enabled":true,"features":{}}]}`), "id"},
+		{"slash group id", []byte(`{"version":1,"groups":[{"id":"work/slack","enabled":true,"features":{}}]}`), "id"},
+		{"backslash group id", []byte(`{"version":1,"groups":[{"id":"work\\slack","enabled":true,"features":{}}]}`), "id"},
+		{"dot group id", []byte(`{"version":1,"groups":[{"id":".","enabled":true,"features":{}}]}`), "id"},
+		{"dotdot group id", []byte(`{"version":1,"groups":[{"id":"..","enabled":true,"features":{}}]}`), "id"},
+		{"newline group id", []byte(`{"version":1,"groups":[{"id":"g-1\nline","enabled":true,"features":{}}]}`), "id"},
+		{"nul group id", []byte(`{"version":1,"groups":[{"id":"g-1\u0000nul","enabled":true,"features":{}}]}`), "id"},
+		{"overlong group id", []byte(`{"version":1,"groups":[{"id":"` + strings.Repeat("a", 251) + `","enabled":true,"features":{}}]}`), "id"},
+		{"duplicate group id", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{}},{"id":"g-1","enabled":true,"features":{}}]}`), "duplicate"},
+		{"missing enabled", []byte(`{"version":1,"groups":[{"id":"g-1","features":{"transcribe":true}}]}`), "enabled"},
+		{"null enabled", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":null,"features":{"transcribe":true}}]}`), "enabled"},
+		{"missing features", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":true}]}`), "features"},
+		{"null features", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":null}]}`), "features"},
+		{"null feature flag", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{"transcribe":null,"translate":false,"rewrite":true}}]}`), "features.transcribe"},
+		{"partial group patch", []byte(`{"version":1,"groups":[{"id":"g-chat","prompt":"new"}]}`), "enabled"},
+		{"blank bundle id", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{},"apps":[{"bundleId":" "}]}]}`), "bundleId"},
+		{"bundle id with space", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{},"apps":[{"bundleId":"com.bad app"}]}]}`), "bundleId"},
+		{"bundle id with slash", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{},"apps":[{"bundleId":"com.bad/app"}]}]}`), "bundleId"},
+		{"invalid url pattern", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{},"urls":["not a site"]}]}`), "website rule"},
+		{"invalid auto key", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{},"autoKey":"Mouse4"}]}`), "autoKey"},
+		{"unknown auto key", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{},"autoKey":"BogusKey"}]}`), "autoKey"},
+		{"unknown transcribeCleanup", []byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{},"transcribeCleanup":"true"}]}`), "transcribeCleanup"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

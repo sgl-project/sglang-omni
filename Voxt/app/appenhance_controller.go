@@ -232,6 +232,8 @@ func (a *app) deleteAppEnhancementGroup(id string) {
 	rules.Groups = slices.DeleteFunc(rules.Groups, func(group appctx.Group) bool { return group.ID == id })
 	a.setRules(rules)
 	a.aeUI.sel, a.aeUI.editFor = "", ""
+	a.aeUI.urlIn, a.aeUI.urlErr = "", ""
+	a.aeUI.keyCustom, a.aeUI.keyText, a.aeUI.keyErr = false, "", ""
 	a.toast(i18n.T("Rule deleted"))
 }
 

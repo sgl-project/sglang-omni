@@ -21,8 +21,8 @@ const appEnhancementUsage = `usage:
   Voxt app-enhancement rules
   Voxt app-enhancement rules set [--merge] FILE
 rules prints the App enhancement rules as JSON; rules set replaces them
-with FILE (--merge updates matching group IDs and adds new ones, keeping
-other groups).`
+with FILE (--merge replaces matching group IDs whole and adds new ones,
+keeping other groups).`
 
 func runAppEnhancementCLI(args []string) int {
 	return appEnhancementCLI(args, os.Stdout, os.Stderr, filepath.Join(filepath.Dir(historySocketPath()), appctxapi.SocketName), openAppEnhancementFile)

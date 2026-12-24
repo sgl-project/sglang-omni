@@ -35,8 +35,10 @@ const urlTimeout = 800 * time.Millisecond
 // ruleBook is the groups as sessions read them: a copy, swapped whole.
 // Goroutine-safe.
 type ruleBook struct {
-	mu    sync.Mutex
-	rules appctx.Rules
+	mu       sync.Mutex
+	rules    appctx.Rules
+	gen      uint64
+	savedGen uint64
 	// saveMu orders the writes to the store: each writes the newest rules.
 	saveMu sync.Mutex
 }
@@ -47,9 +49,16 @@ func (b *ruleBook) get() appctx.Rules {
 	return b.rules
 }
 
+func (b *ruleBook) generation() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.gen
+}
+
 func (b *ruleBook) set(r appctx.Rules) {
 	b.mu.Lock()
 	b.rules = cloneRules(r)
+	b.gen++
 	b.mu.Unlock()
 }
 
@@ -61,7 +70,13 @@ func (b *ruleBook) save(ctx context.Context, docs store.Documents) error {
 	if err != nil {
 		return err
 	}
-	return docs.Put(ctx, appctx.Key, data)
+	if err := docs.Put(ctx, appctx.Key, data); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	b.savedGen++
+	b.mu.Unlock()
+	return nil
 }
 
 // cloneRules copies the groups and their lists.
@@ -107,10 +122,14 @@ type appEnhanceState struct {
 	aePrev        aePreview
 	aeSaveSeq     int
 	aeSavePending bool
-	aeCache       appEnhancementModelCache
-	aeUI          appEnhancementLocalUI
-	aeDraft       *appRuleDraft // the rule in the sheet, nil while it is closed
-	aeCatalog     appEnhancementCatalog
+	// aeSaveAfter, when non-nil (tests only), replaces time.AfterFunc for the
+	// debounced store write so tests can drive the delayed-save branch without
+	// a window.
+	aeSaveAfter func(time.Duration, func())
+	aeCache     appEnhancementModelCache
+	aeUI        appEnhancementLocalUI
+	aeDraft     *appRuleDraft // the rule in the sheet, nil while it is closed
+	aeCatalog   appEnhancementCatalog
 	// treesSent is the app.configure last sent (its bundle ids), so the
 	// same list is not sent twice; "" after a helper (re)start.
 	treesSent string
@@ -148,21 +167,31 @@ func (a *app) setRules(r appctx.Rules) {
 		a.async(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if err := book.save(ctx, docs); err != nil {
-				a.post(func() { a.toast(errText(err)) })
-			}
+			err := book.save(ctx, docs)
+			a.post(func() {
+				if err != nil {
+					a.toast(errText(err))
+					return
+				}
+				if a.aeSaveSeq == seq {
+					a.aeSavePending = false
+					a.aeErr = ""
+				}
+			})
 		})
 	}
-	if a.win == nil {
-		a.aeSavePending = false
+	a.aeSavePending = true
+	if a.win == nil && a.aeSaveAfter == nil {
 		save()
 		return
 	}
-	a.aeSavePending = true
-	time.AfterFunc(400*time.Millisecond, func() {
+	after := a.aeSaveAfter
+	if after == nil {
+		after = func(d time.Duration, fn func()) { time.AfterFunc(d, fn) }
+	}
+	after(400*time.Millisecond, func() {
 		a.post(func() {
 			if a.aeSaveSeq == seq {
-				a.aeSavePending = false
 				save()
 			}
 		})

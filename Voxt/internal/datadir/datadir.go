@@ -28,6 +28,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -398,19 +399,24 @@ func finishMove(ctx context.Context, def string, mv PendingMove) {
 	log.Printf("data folder: moved from %s to %s", mv.From, mv.To)
 }
 
-// RemoveExcept empties a data folder but for its location files.
-func RemoveExcept(dir string) error {
+// RemoveExcept empties a data folder but for its location files and any
+// extra top-level names in keep.
+func RemoveExcept(dir string, keep ...string) error {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	var first error
 	for _, e := range ents {
-		switch e.Name() {
+		name := e.Name()
+		switch name {
 		case LocationFile, MoveFile, ResetFile:
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil && first == nil {
+		if slices.Contains(keep, name) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil && first == nil {
 			first = err
 		}
 	}

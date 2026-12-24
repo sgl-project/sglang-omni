@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -173,22 +172,38 @@ func (g Group) Normalized() Group {
 		g.TranscribeCleanup = CleanupDefault
 	}
 	var apps []App
-	for _, a := range g.Apps {
-		a.BundleID = strings.TrimSpace(a.BundleID)
-		a.Name = strings.TrimSpace(a.Name)
-		if a.BundleID == "" || slices.ContainsFunc(apps, func(b App) bool { return strings.EqualFold(b.BundleID, a.BundleID) }) {
-			continue
+	if len(g.Apps) > 0 {
+		seenApps := make(map[string]struct{}, len(g.Apps))
+		for _, a := range g.Apps {
+			a.BundleID = strings.TrimSpace(a.BundleID)
+			a.Name = strings.TrimSpace(a.Name)
+			if a.BundleID == "" {
+				continue
+			}
+			key := strings.ToLower(a.BundleID)
+			if _, dup := seenApps[key]; dup {
+				continue
+			}
+			seenApps[key] = struct{}{}
+			apps = append(apps, a)
 		}
-		apps = append(apps, a)
 	}
 	g.Apps = apps
 	var urls []string
-	for _, u := range g.URLs {
-		u = strings.TrimSpace(u)
-		if u == "" || slices.ContainsFunc(urls, func(v string) bool { return CanonicalPattern(v) == CanonicalPattern(u) }) {
-			continue
+	if len(g.URLs) > 0 {
+		seenURLs := make(map[string]struct{}, len(g.URLs))
+		for _, u := range g.URLs {
+			u = strings.TrimSpace(u)
+			if u == "" {
+				continue
+			}
+			key := CanonicalPattern(u)
+			if _, dup := seenURLs[key]; dup {
+				continue
+			}
+			seenURLs[key] = struct{}{}
+			urls = append(urls, u)
 		}
-		urls = append(urls, u)
 	}
 	g.URLs = urls
 	return g

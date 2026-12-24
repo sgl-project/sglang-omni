@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
@@ -53,24 +54,36 @@ func (a *app) closeAppEnhancementSocket() {
 	}
 }
 
-// appEnhancementEditing reports whether the App enhancement page holds an
-// unsaved edit or open draft that a command-line update would overwrite.
+// appEnhancementEditing reports whether the App enhancement page or the
+// language model debug page holds an unsaved edit or open draft that a
+// command-line update would overwrite.
 func (a *app) appEnhancementEditing() bool {
 	if a.aeSavePending {
 		return true
 	}
-	if strings.TrimSpace(a.aeUI.urlIn) != "" || a.aeUI.keyCustom || a.aeUI.delAsk {
+	if a.llmDbg.filledGroup != "" && a.llmDbg.prompt != a.llmDbg.filledPrompt {
+		return true
+	}
+	if len(a.aeRules.Groups) == 0 {
+		return false
+	}
+	if a.aeUI.delAsk {
 		return true
 	}
 	if a.aeUI.appsOpen && strings.TrimSpace(a.aeUI.bundleIn) != "" {
 		return true
 	}
-	if a.aeUI.editFor != "" {
-		if g, ok := a.aeRules.Group(a.aeUI.editFor); ok && (strings.TrimSpace(a.aeUI.name) != g.Name || a.aeUI.prompt != g.Prompt) {
-			return true
-		}
+	if a.aeUI.editFor == "" {
+		return strings.TrimSpace(a.aeUI.urlIn) != "" || a.aeUI.keyCustom
 	}
-	return false
+	g, ok := a.aeRules.Group(a.aeUI.editFor)
+	if !ok {
+		return false
+	}
+	if strings.TrimSpace(a.aeUI.urlIn) != "" || a.aeUI.keyCustom {
+		return true
+	}
+	return strings.TrimSpace(a.aeUI.name) != g.Name || a.aeUI.prompt != g.Prompt
 }
 
 // rulesForCommand reads the current App enhancement rules on the main
@@ -107,6 +120,7 @@ func (a *app) setRulesForCommand(ctx context.Context, data []byte, merge bool) (
 	type precheck struct {
 		base    appctx.Rules
 		baseSeq int
+		baseGen uint64
 		err     error
 	}
 	editingErr := errors.New("App enhancement is being edited in Voxt; finish the edit there, then run the command again")
@@ -126,7 +140,7 @@ func (a *app) setRulesForCommand(ctx context.Context, data []byte, merge bool) (
 			preCh <- precheck{err: fmt.Errorf("cannot merge App enhancement rules: existing rules could not be read (%s)", a.aeErr)}
 			return
 		}
-		preCh <- precheck{base: cloneRules(a.aeRules), baseSeq: a.aeSaveSeq}
+		preCh <- precheck{base: cloneRules(a.aeRules), baseSeq: a.aeSaveSeq, baseGen: a.aeBook.generation()}
 	})
 	var pre precheck
 	select {
@@ -145,6 +159,13 @@ func (a *app) setRulesForCommand(ctx context.Context, data []byte, merge bool) (
 		next = merged
 		res = appctxapi.SetResult{Groups: len(next.Groups), Added: added, Updated: updated, Merged: true}
 	}
+	formatted, err := appctx.Format(next)
+	if err != nil {
+		return appctxapi.SetResult{}, err
+	}
+	if len(formatted) > appctxapi.MaxBytes {
+		return appctxapi.SetResult{}, errors.New("appctx: the resulting rules exceed the 1 MB limit")
+	}
 	raw, err := next.Marshal()
 	if err != nil {
 		return appctxapi.SetResult{}, err
@@ -153,44 +174,145 @@ func (a *app) setRulesForCommand(ctx context.Context, data []byte, merge bool) (
 	book, docs := a.aeBook, a.lib.store.Documents()
 	saveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	var writtenSavedGen uint64
 	book.saveMu.Lock()
 	book.mu.Lock()
-	stale := !reflect.DeepEqual(cloneRules(pre.base), cloneRules(book.rules))
+	stale := book.gen != pre.baseGen || !reflect.DeepEqual(cloneRules(pre.base), cloneRules(book.rules))
+	book.mu.Unlock()
 	if !stale {
 		err = docs.Put(saveCtx, appctx.Key, raw)
 		if err == nil {
-			book.rules = cloneRules(next)
+			book.mu.Lock()
+			book.savedGen++
+			writtenSavedGen = book.savedGen
+			book.mu.Unlock()
 		}
 	}
-	book.mu.Unlock()
 	book.saveMu.Unlock()
 	if stale {
+		a.post(func() {
+			a.logs.Append(core.LogEntry{
+				Time:    time.Now(),
+				Level:   core.SeverityWarning,
+				Source:  appEnhanceSource,
+				Message: "App enhancement rules were not saved for the command line: they were edited while saving",
+			})
+		})
 		return appctxapi.SetResult{}, editingErr
 	}
 	if err != nil {
 		return appctxapi.SetResult{}, err
 	}
 
-	done := make(chan struct{}, 1)
-	a.post(func() {
-		if a.aeSaveSeq == pre.baseSeq {
-			a.aeRules = cloneRules(next)
-			a.aeSaveSeq++
-			a.aeCache.valid = false
-			a.aeUI.editFor = ""
-			a.aeErr = ""
+	// rollback ensures the store never retains a rejected CLI write when no
+	// newer store write has superseded writtenSavedGen.
+	rollback := func() error {
+		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer rollbackCancel()
+		book.saveMu.Lock()
+		book.mu.Lock()
+		if book.savedGen != writtenSavedGen {
+			book.mu.Unlock()
+			book.saveMu.Unlock()
+			return nil
 		}
+		restore := cloneRules(book.rules)
+		book.mu.Unlock()
+		rawRestore, rbErr := restore.Marshal()
+		if rbErr == nil {
+			rbErr = docs.Put(rollbackCtx, appctx.Key, rawRestore)
+		}
+		if rbErr == nil {
+			book.mu.Lock()
+			book.savedGen++
+			book.mu.Unlock()
+		}
+		book.saveMu.Unlock()
+		if rbErr != nil {
+			log.Printf("app enhancement rollback save: %v", rbErr)
+			a.post(func() {
+				a.aeSavePending = true
+				a.logs.Append(core.LogEntry{
+					Time:    time.Now(),
+					Level:   core.SeverityWarning,
+					Source:  appEnhanceSource,
+					Message: "App enhancement rules rollback failed after edit conflict",
+				})
+			})
+		}
+		return rbErr
+	}
+
+	const (
+		commitPending int32 = iota
+		commitDone
+		commitCanceled
+	)
+	type commitResult struct {
+		conflict bool
+	}
+	done := make(chan commitResult, 1)
+	var state atomic.Int32
+	a.post(func() {
+		if !state.CompareAndSwap(commitPending, commitDone) {
+			return
+		}
+		book.mu.Lock()
+		conflict := a.aeSaveSeq != pre.baseSeq || a.appEnhancementEditing() ||
+			book.gen != pre.baseGen || !reflect.DeepEqual(cloneRules(pre.base), cloneRules(book.rules))
+		if !conflict {
+			book.rules = cloneRules(next)
+			book.gen++
+		}
+		book.mu.Unlock()
+		if conflict {
+			a.logs.Append(core.LogEntry{
+				Time:    time.Now(),
+				Level:   core.SeverityWarning,
+				Source:  appEnhanceSource,
+				Message: "App enhancement rules were not saved for the command line: they were edited while saving",
+			})
+			done <- commitResult{conflict: true}
+			return
+		}
+		if a.llmDbg.filledGroup != "" {
+			a.llmDbg.filled, a.llmDbg.filledGroup, a.llmDbg.filledPrompt = "", "", ""
+		}
+		a.aeRules = cloneRules(next)
+		a.aeSaveSeq++
+		a.aeCache.valid = false
+		a.aeUI.editFor = ""
+		a.aeErr = ""
 		msg := fmt.Sprintf("saved App enhancement rules for the command line: %d groups, %d bytes", len(next.Groups), len(raw))
 		if res.Merged {
 			msg = fmt.Sprintf("merged App enhancement rules for the command line: %d added, %d updated, %d groups total, %d bytes", res.Added, res.Updated, len(next.Groups), len(raw))
 		}
 		a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityInfo, Source: appEnhanceSource, Message: msg})
-		done <- struct{}{}
+		done <- commitResult{}
 	})
 	select {
-	case <-done:
+	case out := <-done:
+		if out.conflict {
+			if rbErr := rollback(); rbErr != nil {
+				return appctxapi.SetResult{}, fmt.Errorf("%w; restoring stored rules failed: %v", editingErr, rbErr)
+			}
+			return appctxapi.SetResult{}, editingErr
+		}
 		return res, nil
 	case <-ctx.Done():
-		return appctxapi.SetResult{}, ctx.Err()
+		if state.CompareAndSwap(commitPending, commitCanceled) {
+			if rbErr := rollback(); rbErr != nil {
+				return appctxapi.SetResult{}, fmt.Errorf("%w; restoring stored rules failed: %v", ctx.Err(), rbErr)
+			}
+			return appctxapi.SetResult{}, ctx.Err()
+		}
+		out := <-done
+		if out.conflict {
+			if rbErr := rollback(); rbErr != nil {
+				return appctxapi.SetResult{}, fmt.Errorf("%w; restoring stored rules failed: %v", editingErr, rbErr)
+			}
+			return appctxapi.SetResult{}, editingErr
+		}
+		return res, nil
 	}
 }

@@ -92,7 +92,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 
 func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithTimeout(ctx, clientWait)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() }) // closing conn unblocks reads on shutdown
 	defer stop()

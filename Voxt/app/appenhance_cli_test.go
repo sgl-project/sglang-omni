@@ -364,7 +364,6 @@ func TestCommandLeavesAppEnhancementEditAlone(t *testing.T) {
 		}
 	}
 
-	checkRefused("pending debounced save", func() { a.aeSavePending = true }, func() { a.aeSavePending = false })
 	checkRefused("website draft input", func() { a.aeUI.urlIn = "slack.com" }, func() { a.aeUI.urlIn = "" })
 	checkRefused("custom autoKey draft", func() { a.aeUI.keyCustom = true }, func() { a.aeUI.keyCustom = false })
 	checkRefused("add apps bundle draft", func() { a.aeUI.appsOpen, a.aeUI.bundleIn = true, "com.example.draft" }, func() { a.aeUI.appsOpen, a.aeUI.bundleIn = false, "" })
@@ -391,13 +390,31 @@ func TestCommandLeavesAppEnhancementEditAlone(t *testing.T) {
 		t.Errorf("replace recovery with aeErr: err=%v aeErr=%q", err, a.aeErr)
 	}
 
+	// Partial group JSON is refused on --merge so missing enabled/features cannot
+	// silently disable an existing group or wipe its fields.
+	for _, partial := range [][]byte{
+		[]byte(`{"version":1,"groups":[{"id":"g-chat","prompt":"Partial patch"}]}`),
+		[]byte(`{"version":1,"groups":[{"id":"g-chat","enabled":true,"prompt":"Missing features"}]}`),
+		[]byte(`{"version":1,"groups":[{"id":"g-chat","enabled":null,"features":{"transcribe":true}}]}`),
+		[]byte(`{"version":1,"groups":[{"id":"g-chat","enabled":true,"features":null}]}`),
+	} {
+		if _, err := a.setRulesForCommand(ctx, partial, true); err == nil {
+			t.Errorf("partial merge %q was accepted", partial)
+		}
+		for label, got := range map[string]appctx.Rules{"page": a.aeRules, "book": a.aeBook.get(), "store": storedRules(t, a)} {
+			if len(got.Groups) != 1 || got.Groups[0].ID != "g-chat" || !got.Groups[0].Enabled || got.Groups[0].Name != "Saved" || got.Groups[0].Prompt != "Saved prompt" || !got.Groups[0].Features.Transcribe || !got.Groups[0].Features.Rewrite {
+				t.Errorf("%s changed after partial merge %q: %+v", label, partial, got.Groups)
+			}
+		}
+	}
+
 	// Invalid inputs are refused without changing existing rules.
 	for _, bad := range [][]byte{
 		[]byte("bad \xff bytes"),
 		[]byte("{"),
-		[]byte(`{"version":1,"groups":[{"id":"g-1","urls":["not a site"]}]}`),
-		[]byte(`{"version":1,"groups":[{"id":"g-1","autoKey":"Mouse4"}]}`),
-		[]byte(`{"version":1,"groups":[{"id":"g-1","unknownField":1}]}`),
+		[]byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{},"urls":["not a site"]}]}`),
+		[]byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{},"autoKey":"Mouse4"}]}`),
+		[]byte(`{"version":1,"groups":[{"id":"g-1","enabled":true,"features":{},"unknownField":1}]}`),
 	} {
 		if _, err := a.setRulesForCommand(ctx, bad, false); err == nil {
 			t.Errorf("invalid input %q was accepted", bad)
