@@ -88,6 +88,9 @@ class PendingCallOutput:
     output: str
     completion: asyncio.Future[None]
 
+    def is_cancelled(self) -> bool:
+        return self.completion.cancelled()
+
     def finish(self, error: ProtocolError | None = None) -> None:
         if self.completion.cancelled():
             return
@@ -102,10 +105,14 @@ class PendingTextInjection:
     before_unit_index: int
     role: Literal["user", "system"]
     text: str
-    completion: asyncio.Future[None]
+    event_id: str | None = None
+    completion: asyncio.Future[None] | None = None
+
+    def is_cancelled(self) -> bool:
+        return self.completion is not None and self.completion.cancelled()
 
     def finish(self, error: ProtocolError | None = None) -> None:
-        if self.completion.cancelled():
+        if self.completion is None or self.completion.cancelled():
             return
         elif error is not None:
             self.completion.set_exception(error)
@@ -572,6 +579,13 @@ class SessionRuntime:
         async with self.command_lock:
             self.require_open()
             assert self.adapter is not None
+            kept_inputs: deque[PendingCallOutput | PendingTextInjection] = deque()
+            for pending_input in self.pending_ordered_inputs:
+                if isinstance(pending_input, PendingTextInjection):
+                    pending_input.finish()
+                else:
+                    kept_inputs.append(pending_input)
+            self.pending_ordered_inputs = kept_inputs
             await self.adapter.cancel()
             self.mark_activity()
 
@@ -605,23 +619,39 @@ class SessionRuntime:
                 self.input_ready.set()
         await pending_output.completion
 
-    async def create_item(self, role: Literal["user", "system"], text: str) -> None:
+    async def create_item(
+        self,
+        role: Literal["user", "system"],
+        text: str,
+        *,
+        wait: bool = True,
+        event_id: str | None = None,
+    ) -> None:
         """Inject a text message into the open session at the current audio boundary."""
         async with self.command_lock:
             self.require_open()
             assert self.adapter is not None
-            if self.is_input_ended:
+            if not self.capabilities.supports_text_injection:
+                raise ProtocolError("not_supported", "text injection is not supported")
+            elif self.is_input_ended:
                 raise ProtocolError("invalid_state", "audio input has ended")
             else:
+                completion = (
+                    asyncio.get_running_loop().create_future() if wait else None
+                )
                 pending_injection = PendingTextInjection(
                     before_unit_index=self.audio_boundary(include_queued=True),
                     role=role,
                     text=text,
-                    completion=asyncio.get_running_loop().create_future(),
+                    event_id=event_id,
+                    completion=completion,
                 )
                 self.pending_ordered_inputs.append(pending_injection)
                 self.input_ready.set()
-        await pending_injection.completion
+        if completion is not None:
+            await completion
+        else:
+            pass
 
     async def commit(self) -> None:
         """End the user's turn where the client says it ends, after the audio appended before it."""
@@ -840,7 +870,7 @@ class SessionRuntime:
                     )
                     while (
                         self.pending_ordered_inputs
-                        and self.pending_ordered_inputs[0].completion.cancelled()
+                        and self.pending_ordered_inputs[0].is_cancelled()
                     ):
                         self.pending_ordered_inputs.popleft()
                     if self.state != "OPEN":
@@ -848,7 +878,7 @@ class SessionRuntime:
                     elif self.pending_ordered_inputs and self.pending_ordered_inputs[
                         0
                     ].before_unit_index <= self.audio_boundary(include_queued=False):
-                        pending_input = self.pending_ordered_inputs[0]
+                        pending_input = self.pending_ordered_inputs.popleft()
                         unit = None
                     elif (
                         not self.is_input_ended
@@ -888,10 +918,25 @@ class SessionRuntime:
                                         pending_input.role, pending_input.text
                                     )
                             except ProtocolError as exc:
-                                pending_input.finish(exc)
+                                if pending_input.completion is None:
+                                    self.notify(
+                                        Failure(
+                                            exc.code,
+                                            str(exc),
+                                            False,
+                                            pending_input.event_id,
+                                            exc.param,
+                                        )
+                                    )
+                                else:
+                                    pending_input.finish(exc)
+                            except BaseException:
+                                pending_input.finish(
+                                    ProtocolError("invalid_state", "session is closing")
+                                )
+                                raise
                             else:
                                 pending_input.finish()
-                            self.pending_ordered_inputs.popleft()
                     finally:
                         self.is_unit_in_flight = False
                     self.mark_activity()

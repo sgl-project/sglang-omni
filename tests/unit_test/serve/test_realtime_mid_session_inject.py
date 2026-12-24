@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 
 import pytest
 from fastapi.testclient import TestClient
@@ -304,3 +305,107 @@ async def test_runtime_delivers_queued_create_item_before_eos() -> None:
 
     assert events[:2] == ["audio:0:eos=False", "text:system:Final note"]
     assert events[-1].endswith("eos=True")
+
+
+def test_websocket_cancel_is_not_blocked_by_queued_create_item() -> None:
+    events: list[str] = []
+
+    class BlockingAdapter(InteractionAdapter):
+        def __init__(self) -> None:
+            self.release_unit_0: asyncio.Event | None = None
+
+        async def open(
+            self, session_id: str, config: SessionConfiguration, emit: OutputSink
+        ) -> None:
+            self.release_unit_0 = asyncio.Event()
+
+        async def process(self, unit: Unit) -> int:
+            events.append(f"audio:{unit.index}")
+            if unit.index == 0:
+                assert self.release_unit_0 is not None
+                await self.release_unit_0.wait()
+            else:
+                pass
+            return unit.real_samples
+
+        async def create_item(self, role: str, text: str) -> None:
+            events.append(f"text:{role}:{text}")
+
+        async def cancel(self) -> None:
+            events.append("cancel")
+            if self.release_unit_0 is not None:
+                self.release_unit_0.set()
+            else:
+                pass
+
+        async def close(self) -> None:
+            if self.release_unit_0 is not None:
+                self.release_unit_0.set()
+            else:
+                pass
+
+    capabilities = Capabilities(supports_text_injection=True)
+    app = create_app(
+        Client(HealthCoordinator(is_running=True)),
+        model_name=MODEL_NAME,
+        realtime_deployment=RealtimeDeployment(
+            capabilities,
+            BlockingAdapter,
+            limits=RuntimeLimits(),
+        ),
+    )
+    unit_b64 = base64.b64encode(
+        b"\x00\x01" * (capabilities.native_unit_bytes // 2)
+    ).decode()
+
+    with TestClient(app).websocket_connect("/v1/realtime") as websocket:
+        assert websocket.receive_json()["type"] == "session.created"
+        websocket.send_json(
+            {"event_id": "evt-open", "type": "session.update", "session": {}}
+        )
+        assert websocket.receive_json()["type"] == "session.updated"
+
+        # Unit 0 blocks in adapter.process(); unit 1 is queued behind it.
+        websocket.send_json(
+            {
+                "event_id": "evt-a0",
+                "type": "input_audio_buffer.append",
+                "audio": unit_b64,
+                "sglang": {"seq": 0},
+            }
+        )
+        assert websocket.receive_json()["type"] == "sglang.input_audio.accepted"
+        websocket.send_json(
+            {
+                "event_id": "evt-a1",
+                "type": "input_audio_buffer.append",
+                "audio": unit_b64,
+                "sglang": {"seq": 1},
+            }
+        )
+        assert websocket.receive_json()["type"] == "sglang.input_audio.accepted"
+
+        # Queue text injection, then immediately send response.cancel.
+        # If create_item blocked the reader, response.cancel would deadlock waiting for unit 0.
+        websocket.send_json(
+            {
+                "event_id": "evt-inject",
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "system",
+                    "content": [{"type": "input_text", "text": "Confirm Submit?"}],
+                },
+            }
+        )
+        websocket.send_json({"event_id": "evt-cancel", "type": "response.cancel"})
+        websocket.send_json({"event_id": "evt-close", "type": "session.close"})
+        while True:
+            msg = websocket.receive_json()
+            if msg["type"] == "session.closed":
+                break
+            else:
+                pass
+
+    assert "cancel" in events
+    assert "text:system:Confirm Submit?" not in events

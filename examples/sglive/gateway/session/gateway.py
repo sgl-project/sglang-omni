@@ -72,6 +72,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.tabs = None
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
+        self.task_generation = 0
         self.pending: asyncio.Task | None = None
         self.pending_text: str | None = None
         self.pending_request: str | None = None
@@ -245,6 +246,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
     async def stop(self, reason: str, since: float | None = None) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         started = time.perf_counter()
+        stop_task_gen = self.task_generation
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
         if reason == "superseded":
@@ -288,7 +290,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.record(EventKind.INTERRUPTION, reason)
         if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
-        if self.front:
+        if self.front and self.task_generation == stop_task_gen:
             if self.front_response_id is None:
                 self.cancel_pending = reason != "superseded"
             else:

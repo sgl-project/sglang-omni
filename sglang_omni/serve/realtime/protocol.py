@@ -276,7 +276,9 @@ class SharedRealtimeSession:
                 await self.runtime.answer_call(event.item.call_id, event.item.output)
             else:
                 text = "\n".join(part.text for part in event.item.content)
-                await self.runtime.create_item(event.item.role, text)
+                await self.runtime.create_item(
+                    event.item.role, text, wait=False, event_id=event.event_id
+                )
         elif event.type == "sglang.input_audio.end":
             await self.runtime.end(event.event_id)
         elif event.type == "session.close":

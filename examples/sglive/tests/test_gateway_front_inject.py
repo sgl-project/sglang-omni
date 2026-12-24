@@ -134,3 +134,42 @@ async def test_ask_confirm_cancellation_during_front_inject_clears_pending_confi
         await confirm_task
 
     assert gw.pending_confirm is None
+
+
+@pytest.mark.asyncio
+async def test_stale_stop_skips_response_cancel_after_newer_task_begins() -> None:
+    from gateway.server import Gateway
+
+    gw = Gateway()
+    front = FakeFront()
+    gw.front = front
+    gw.front_supports_inject = True
+    gw.broadcast = lambda event: asyncio.sleep(0)
+
+    stop_loading_started = asyncio.Event()
+    release_stop_loading = asyncio.Event()
+
+    class SlowStoppingExecutor:
+        def __init__(self) -> None:
+            self.stopped = asyncio.Event()
+            self.may_act = asyncio.Event()
+
+        async def stop_loading(self) -> None:
+            stop_loading_started.set()
+            await release_stop_loading.wait()
+
+    gw.executor = SlowStoppingExecutor()
+    stop_task = asyncio.create_task(gw.stop("voice"))
+    await asyncio.wait_for(stop_loading_started.wait(), timeout=2)
+
+    # A newer task begins and injects its context while the older stop() is still waiting on stop_loading().
+    gw.pending = asyncio.current_task()
+    await gw.begin_task("open settings", since=None, vision=False)
+    assert len(front.sent) == 1
+    assert front.sent[0]["type"] == "conversation.item.create"
+
+    release_stop_loading.set()
+    await stop_task
+
+    # The stale stop() must not send response.cancel and wipe out the newer task's injection.
+    assert [msg["type"] for msg in front.sent] == ["conversation.item.create"]
