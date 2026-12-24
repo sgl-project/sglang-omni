@@ -161,6 +161,9 @@ type Snapshot struct {
 	// Note: started by the note shortcut (StartRequest.Note); the result
 	// went to Config.Notes, or to the card when saving it failed.
 	Note bool
+	// Task: started by the task shortcut (StartRequest.Task); Result is the
+	// task's text, which the app keeps until the user sends it.
+	Task bool
 	// HoldBinding is the binding whose long press started the session
 	// (its release stops it); "" for none.
 	HoldBinding string
@@ -200,9 +203,14 @@ type Snapshot struct {
 	// dictionary's aliases replaced), from Composing on; "" when nothing
 	// was said (a selection to translate).
 	Spoken string
+	// Polishing: Rewrite's spoken instruction goes through Transcribe's
+	// clean-up first and Raw is still as heard (wall 162). PolishFailed:
+	// that clean-up failed, so the instruction went as heard.
+	Polishing, PolishFailed bool
 	// Selection is the selected text read when the shortcut fired
 	// (Translate, Rewrite; "" for none), SelectionVia how ("ax", "copy").
 	Selection, SelectionVia string
+	TaskField               string // The helper’s temporary destination for a task answer, even at a caret.
 	// ReadingSelection: the selection is still being read from the app in
 	// front, which may get a ⌘C, so VoxtNew must not come in front yet.
 	ReadingSelection bool
@@ -318,10 +326,13 @@ type Services struct {
 	LLM     LLM
 	LLMInfo Model
 	// Fallback is Translate's fallback model, or with the Language models
-	// page's switch another language model, asked once when LLM fails;
-	// nil: none.
+	// page's switch another language model, asked when LLM fails; nil:
+	// none.
 	Fallback     LLM
 	FallbackInfo Model
+	// NextFallback opens the model after Fallback, for when Fallback fails
+	// too; a nil LLM: none is left, or ctx ended. nil: Fallback is the last.
+	NextFallback func(ctx context.Context) (LLM, Model)
 	// VAD is the voice activity model (Silero) that finds the speech in
 	// the recording; nil: the energy detector of internal/vad does, as it
 	// does when the model fails (vad_model.go).
@@ -365,7 +376,7 @@ const (
 	DefaultReadTimeout = 2 * time.Second
 	// DefaultRewriteReadTimeout and rewriteCopyMS: a long selection's
 	// read, and its ⌘C landing on the clipboard (the helper's default
-	// 300 ms), in Rewrite (#3644: long selections failed).
+	// 300 ms), in Rewrite and a task (#3644: long selections failed).
 	DefaultRewriteReadTimeout = 6 * time.Second
 	rewriteCopyMS             = 1500
 	DefaultDeliverTimeout     = 5 * time.Second
@@ -374,12 +385,19 @@ const (
 	DefaultEndWordPause       = time.Second // Voxt 1.x's silence after the end word
 )
 
+// aside reports whether the result goes elsewhere than where the cursor
+// is: to the notes or the tasks.
+func (q StartRequest) aside() bool { return q.Note || q.Task }
+
 // StartRequest starts a session.
 type StartRequest struct {
 	Kind Kind
 	// Target is the app in front (hotkey.event's front, else the last
 	// app.activated).
 	Target proto.App
+	// SelectionSource is the app whose selection Rewrite reads when it
+	// differs from Target, such as Continue in another app. Zero uses Target.
+	SelectionSource proto.App
 	// HoldBinding: a long press of this binding started it.
 	HoldBinding string
 	// Try: from a page's Try area; nothing is inserted and nothing kept
@@ -389,6 +407,10 @@ type StartRequest struct {
 	// (Config.Notes), not inserted; like a try, it keeps no history entry
 	// (Voxt 1.x's note sessions).
 	Note bool
+	// Task: a Transcribe session whose result is a task's text
+	// (Snapshot.Result), not inserted. Its history entry stays, so that
+	// text not sent yet survives a quit.
+	Task bool
 	// At is when the shortcut fired (zero: now).
 	At time.Time
 	// Text starts Translate or Rewrite with its input, without recording

@@ -8,7 +8,7 @@ Run from the repository root with the sglang-omni venv active:
     python -m benchmarks.duplex.fdb judge --run-name smoke
     python -m benchmarks.duplex.fdb aggregate --run-name smoke
 
-`generate --all-stages` runs asr, judge and aggregate after it, so the four
+generate --all-stages runs asr, judge and aggregate after it, so the four
 lines above become one.
 
 Each dataset has its own selection options; a count of 0 leaves it out.

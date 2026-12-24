@@ -48,3 +48,33 @@ def seeded_exponential_noise(
                 seeds, output_lengths, salt=salt, column_count=column_count
             ).log()
         ).float()
+
+
+def seeded_verify_noise(
+    seeds: torch.Tensor, positions: torch.Tensor, *, draft_count: int, vocab_size: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """A seeded verify's acceptance uniforms [rows, draft_count] and residual Exp(1) draws [rows, vocab_size], fixed by each row's seed and position."""
+    if seeds.device.type == "cuda":
+        exponential_noise, uniform_noise = draw_seeded_noise(
+            seeds,
+            positions,
+            exponential_columns=vocab_size,
+            exponential_salt=RESIDUAL_NOISE_SEED_SALT,
+            acceptance_columns=draft_count,
+            acceptance_salt=ACCEPTANCE_NOISE_SEED_SALT,
+        )
+    else:
+        uniform_noise = (
+            seeded_uniform_noise(
+                seeds,
+                positions,
+                salt=ACCEPTANCE_NOISE_SEED_SALT,
+                column_count=draft_count,
+            )
+            .float()
+            .clamp_max(LARGEST_FLOAT32_BELOW_ONE)
+        )
+        exponential_noise = seeded_exponential_noise(
+            seeds, positions, salt=RESIDUAL_NOISE_SEED_SALT, column_count=vocab_size
+        )
+    return uniform_noise, exponential_noise

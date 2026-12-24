@@ -36,6 +36,10 @@ func moduleRoot(t *testing.T) (dir, module string) {
 	}
 }
 
+// appDir is the app's directory from the module root: package main, the
+// executable. Every other package is under internal/.
+const appDir = "app"
+
 // goFile is a Go file of the module: its path from the module root (with
 // slashes) and its contents.
 type goFile struct {
@@ -119,4 +123,14 @@ func goFiles(t *testing.T) []goFile {
 		t.Fatalf("found %d Go files under %s: is it the module?", len(files), root)
 	}
 	return files
+}
+
+// TestNoGoFilesAtTheRoot: the app's Go files are in app/, so that the
+// module's directory on GitHub shows its README without a long file list.
+func TestNoGoFilesAtTheRoot(t *testing.T) {
+	for _, f := range goFiles(t) {
+		if f.dir() == "." {
+			t.Errorf("%s is at the module root: the app's files are in %s/ (git mv %s %s/)", f.path, appDir, f.path, appDir)
+		}
+	}
 }

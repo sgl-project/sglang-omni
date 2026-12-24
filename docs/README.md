@@ -26,6 +26,8 @@ bash serve.sh
 PORT=8080 make serve
 ```
 
+- Preview on GitHub: the Docs Preview workflow deploys each Docs Check build of a qualifying PR to `https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/` and posts a comment on the PR with the link and, for every page whose rendered text changed, a side-by-side diff against the base under `_diff/`. A PR qualifies when it carries `documentation` (the labeler adds it to docs-only PRs) and its author is a repository owner, member or collaborator, when it carries an authorized `approved-to-run-ci` label, or when a maintainer runs `/preview-docs`. A PR that leaves `docs/` unchanged builds no preview. The preview is refreshed on every push and removed when the PR closes or stops qualifying.
+
 ## Style
 
 - Prefer **Markdown** for cookbooks and usage guides. Use notebooks only when the example must be executed in docs CI.
@@ -38,6 +40,7 @@ PORT=8080 make serve
 - Use one H1 per Markdown page and headings no deeper than H3. Headings inside fenced code blocks do not count.
 - Name Markdown files with lowercase ASCII letters, digits, and underscores, such as `model_v2.md`. Directory names are unrestricted. `docs/README.md` is the only filename exception.
 - List each Markdown page in a Sphinx toctree, either in `index.rst` or in the relevant RST or MyST page. Use paths relative to the containing page or start with `/` to resolve from `docs/`. Toctrees accept explicit titles and glob patterns. See `TOCTREE_EXEMPTIONS` in [the checker](../scripts/check_doc_style.py) for pages exempt from this rule.
+- Categorize every new page under `docs/developer_reference/` into one of the four existing H2 section toctrees in `docs/developer_reference/sections/` (`architecture_and_runtime.md`, `model_and_feature_guides.md`, `benchmarks_and_profiling.md`, or `contributing_and_ci.md`). Do not add articles directly under `:caption: Developer Reference` in `docs/index.rst` or create additional section files under `docs/developer_reference/sections/`. Enforced by the `doc-style` hook ([checker](../scripts/check_doc_style.py)).
 - Give every opening code fence a language or format, such as `python`, `bash`, `text`, or `mermaid`. Close every fence.
 - Keep emoji out of prose, inline code, and URLs. Text presentation is allowed. Only top-level fenced code blocks indented by at most three spaces are exempt from the emoji check.
 
