@@ -4,10 +4,19 @@ Realtime1-Mini answers spoken questions over the `/v1/realtime` WebSocket. By de
 
 ## Install and download checkpoints
 
-On Ascend, follow the [NPU installation guide](../other_platforms/installation_npu.md#install-sglang-omni) and run `uv pip install hydra-core`. On other Linux systems, [install SGLang-Omni from source](../get_started/installation.md#from-source). Use a checkout that contains `examples/fish_realtime/session.yaml`. Activate the same environment in each terminal and run the commands from the repository root. You need access to all three Hugging Face repositories.
+Use a checkout that contains `examples/fish_realtime/session.yaml`. Activate the same environment in each terminal and run the commands from the repository root. You need access to all three Hugging Face repositories.
+
+On Ascend, follow the [NPU installation guide](../other_platforms/installation_npu.md#install-sglang-omni). Install the two Descript packages separately because `descript-audiotools` pins `protobuf<3.20`, which conflicts with SGLang.
 
 ```bash
-uv pip install "descript-audiotools==0.7.2" "descript-audio-codec==1.0.0" aiohttp
+python -m pip install --no-deps descript-audiotools==0.7.2 descript-audio-codec==1.0.0
+python -m pip install aiohttp argbind einops ffmpy flatten-dict hydra-core importlib-resources \
+  julius markdown2 matplotlib pyloudnorm pystoi randomname rich tensorboard torch-stoi
+```
+
+On other Linux systems, [install SGLang-Omni from source](../get_started/installation.md#from-source) and run `uv pip install "descript-audiotools==0.7.2" "descript-audio-codec==1.0.0" aiohttp`.
+
+```bash
 hf download fishaudio/realtime1-mini-atd --revision 86d58f08907d3c9f304eff936109f586516fb2d2 --local-dir checkpoints/realtime1-mini-atd
 hf download fishaudio/realtime1-mini-thinker --revision ef956067ef3ec89fc59d9391719b5472854d8a59 --local-dir checkpoints/realtime1-mini-thinker
 hf download fishaudio/s2-pro --revision 1de9996b6be38b745688de084d87a5633f714e4e --local-dir checkpoints/s2-pro
@@ -84,9 +93,11 @@ CUDA_VISIBLE_DEVICES=1 HF_HUB_OFFLINE=1 sgl-omni serve \
 
 ### Option C — two Ascend NPUs (64 GiB each)
 
+Tested on two Ascend910_9362 NPUs with CANN 9.1.0 and SGLang 1.0.0.
+
 Expose the same two NPUs as logical devices 0 and 1 in each terminal. Start the Thinker first with both NPUs free. Wait for `/v1/models` on port 8003 to return HTTP 200 before starting S2-Pro.
 
-On CANN 9.1.0, unset `PER_STREAM_QUEUE` for Thinker graph capture and use BF16 recurrent state instead of the FP32 default to match the update kernel.
+Unset `PER_STREAM_QUEUE` for Thinker graph capture and use BF16 recurrent state instead of the FP32 default to match the update kernel.
 
 ```bash
 # Thinker on both NPUs
