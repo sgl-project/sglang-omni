@@ -93,18 +93,17 @@ func TestCommandWaitsForDebouncedAppEnhancementSave(t *testing.T) {
 		t.Fatalf("store after unblocked CLI write: %+v", stored.Groups)
 	}
 
-	// If a debounced UI save fails in the store, aeSavePending stays true so
-	// subsequent CLI writes cannot overwrite the unpersisted UI edit.
+	// A failed save blocks CLI writes without leaving an edit pending.
 	a.aeUI.name = "Unsaved on disk"
 	a.setAppEnhancementGroupName("g-cmd", "Unsaved on disk")
 	frames(tt)
 	a.lib.close()
 	pending[len(pending)-1]()
-	if !a.aeSavePending {
-		t.Fatal("failed debounced save cleared aeSavePending")
+	if a.aeSavePending || a.aeSaveErr == "" {
+		t.Fatalf("failed save: pending=%v err=%q", a.aeSavePending, a.aeSaveErr)
 	}
-	if _, err := a.setRulesForCommand(ctx, savedJSON, false); err == nil || !strings.Contains(err.Error(), "being edited") {
-		t.Fatalf("CLI write after failed UI save: err = %v, want being edited refusal", err)
+	if _, err := a.setRulesForCommand(ctx, savedJSON, false); err == nil || !strings.Contains(err.Error(), "last App enhancement save") {
+		t.Fatalf("CLI write after failed UI save: err = %v, want last save failure", err)
 	}
 }
 
@@ -315,7 +314,7 @@ func TestCommandRefusesConcurrentAppEnhancementEdit(t *testing.T) {
 		}
 	})
 
-	t.Run("rollback store failure propagates error and keeps aeSavePending set", func(t *testing.T) {
+	t.Run("rollback store failure propagates error and blocks subsequent writes", func(t *testing.T) {
 		a, _, tt := aeTester(t)
 		ctx := context.Background()
 		if _, err := a.setRulesForCommand(ctx, savedJSON, false); err != nil {
@@ -340,8 +339,12 @@ func TestCommandRefusesConcurrentAppEnhancementEdit(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "being edited") || !strings.Contains(err.Error(), "restoring stored rules failed") {
 			t.Fatalf("setRulesForCommand err = %v, want rollback failure propagated", err)
 		}
-		if !a.aeSavePending {
-			t.Fatal("aeSavePending = false after failed rollback, want true")
+		if a.aeSavePending || a.aeSaveErr == "" {
+			t.Fatalf("failed rollback: pending=%v err=%q", a.aeSavePending, a.aeSaveErr)
+		}
+		a.aeUI.urlIn = ""
+		if _, err := a.setRulesForCommand(ctx, incomingJSON, false); err == nil || !strings.Contains(err.Error(), "last App enhancement save") {
+			t.Fatalf("CLI write after failed rollback: err = %v, want last save failure", err)
 		}
 	})
 
@@ -402,7 +405,7 @@ func TestCommandRespectsLLMDebugDraftAndLastGroupDeleteAndLimits(t *testing.T) {
 	savedJSON := []byte(`{"version":1,"groups":[{"id":"g-chat","name":"Saved","enabled":true,"prompt":"Saved prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
 	updatedJSON := []byte(`{"version":1,"groups":[{"id":"g-chat","name":"Updated","enabled":true,"prompt":"CLI prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
 
-	t.Run("LLM debug unsaved group prompt blocks CLI and saving keeps page drafts", func(t *testing.T) {
+	t.Run("LLM debug draft survives CLI updates and saving keeps page drafts", func(t *testing.T) {
 		a, _, tt := aeTester(t)
 		if _, err := a.setRulesForCommand(ctx, savedJSON, false); err != nil {
 			t.Fatal(err)
@@ -421,12 +424,14 @@ func TestCommandRespectsLLMDebugDraftAndLastGroupDeleteAndLimits(t *testing.T) {
 		}
 		a.llmDbg.preset = groupPreset.title
 		a.llmDbg.filled = groupPreset.title
-		a.llmDbg.filledGroup = groupPreset.group
-		a.llmDbg.filledPrompt = "Saved prompt"
 		a.llmDbg.prompt = "Unsaved LLM debug draft"
 
-		if _, err := a.setRulesForCommand(ctx, updatedJSON, false); err == nil || !strings.Contains(err.Error(), "being edited") {
-			t.Fatalf("with unsaved LLM debug draft: err = %v, want being edited refusal", err)
+		if _, err := a.setRulesForCommand(ctx, updatedJSON, false); err != nil {
+			t.Fatal(err)
+		}
+		frames(tt)
+		if a.llmDbg.prompt != "Unsaved LLM debug draft" || a.llmDbg.filled != groupPreset.title {
+			t.Fatalf("CLI changed LLM debug draft: prompt=%q filled=%q", a.llmDbg.prompt, a.llmDbg.filled)
 		}
 
 		// Saving the prompt from LLM debug keeps other App enhancement page
@@ -439,21 +444,15 @@ func TestCommandRespectsLLMDebugDraftAndLastGroupDeleteAndLimits(t *testing.T) {
 			t.Fatalf("useLLMDebugPrompt lost drafts or failed to sync prompt: urlIn=%q keyCustom=%v prompt=%q", a.aeUI.urlIn, a.aeUI.keyCustom, a.aeUI.prompt)
 		}
 
-		// Once those unrelated drafts are cleared, CLI is unblocked (stale
-		// aeUI.prompt does not linger) and llmDbg baseline resets for reload.
+		// Clearing unrelated drafts unblocks CLI writes.
 		a.aeUI.urlIn, a.aeUI.keyCustom = "", false
 		if _, err := a.setRulesForCommand(ctx, updatedJSON, false); err != nil {
 			t.Fatalf("after useLLMDebugPrompt: err = %v, want nil", err)
-		}
-		if a.llmDbg.filled != "" || a.llmDbg.filledGroup != "" {
-			t.Errorf("llmDbg baseline not cleared: filled=%q filledGroup=%q", a.llmDbg.filled, a.llmDbg.filledGroup)
 		}
 
 		// Visiting LLM debug without modifying the prompt, then saving a new
 		// prompt in App enhancement page must not trigger a false conflict.
 		a.llmDbg.filled = groupPreset.title
-		a.llmDbg.filledGroup = groupPreset.group
-		a.llmDbg.filledPrompt = "CLI prompt"
 		a.llmDbg.prompt = "CLI prompt"
 		frames(tt)
 		a.aeUI.prompt = "Edited on page"

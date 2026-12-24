@@ -122,6 +122,7 @@ type appEnhanceState struct {
 	aePrev        aePreview
 	aeSaveSeq     int
 	aeSavePending bool
+	aeSaveErr     string
 	// aeSaveAfter, when non-nil (tests only), replaces time.AfterFunc for the
 	// debounced store write so tests can drive the delayed-save branch without
 	// a window.
@@ -171,16 +172,22 @@ func (a *app) setRules(r appctx.Rules) {
 			a.post(func() {
 				if err != nil {
 					a.toast(errText(err))
+					if a.aeSaveSeq == seq {
+						a.aeSavePending = false
+						a.aeSaveErr = err.Error()
+					}
 					return
 				}
 				if a.aeSaveSeq == seq {
 					a.aeSavePending = false
+					a.aeSaveErr = ""
 					a.aeErr = ""
 				}
 			})
 		})
 	}
 	a.aeSavePending = true
+	a.aeSaveErr = ""
 	if a.win == nil && a.aeSaveAfter == nil {
 		save()
 		return

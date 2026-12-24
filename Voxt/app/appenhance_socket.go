@@ -54,14 +54,10 @@ func (a *app) closeAppEnhancementSocket() {
 	}
 }
 
-// appEnhancementEditing reports whether the App enhancement page or the
-// language model debug page holds an unsaved edit or open draft that a
-// command-line update would overwrite.
+// appEnhancementEditing reports whether the App enhancement page holds an
+// unsaved edit or open draft that a command-line update would overwrite.
 func (a *app) appEnhancementEditing() bool {
 	if a.aeSavePending {
-		return true
-	}
-	if a.llmDbg.filledGroup != "" && a.llmDbg.prompt != a.llmDbg.filledPrompt {
 		return true
 	}
 	if len(a.aeRules.Groups) == 0 {
@@ -124,6 +120,9 @@ func (a *app) setRulesForCommand(ctx context.Context, data []byte, merge bool) (
 		err     error
 	}
 	editingErr := errors.New("App enhancement is being edited in Voxt; finish the edit there, then run the command again")
+	lastSaveErr := func(msg string) error {
+		return fmt.Errorf("the last App enhancement save in Voxt failed (%s); save again in Voxt, then run the command again", msg)
+	}
 	preCh := make(chan precheck, 1)
 	a.post(func() {
 		if a.appEnhancementEditing() {
@@ -134,6 +133,12 @@ func (a *app) setRulesForCommand(ctx context.Context, data []byte, merge bool) (
 				Message: "App enhancement rules were not saved for the command line: they are being edited",
 			})
 			preCh <- precheck{err: editingErr}
+			return
+		}
+		if a.aeSaveErr != "" {
+			err := lastSaveErr(a.aeSaveErr)
+			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: appEnhanceSource, Message: err.Error()})
+			preCh <- precheck{err: err}
 			return
 		}
 		if merge && a.aeErr != "" {
@@ -231,7 +236,7 @@ func (a *app) setRulesForCommand(ctx context.Context, data []byte, merge bool) (
 		if rbErr != nil {
 			log.Printf("app enhancement rollback save: %v", rbErr)
 			a.post(func() {
-				a.aeSavePending = true
+				a.aeSaveErr = rbErr.Error()
 				a.logs.Append(core.LogEntry{
 					Time:    time.Now(),
 					Level:   core.SeverityWarning,
@@ -248,36 +253,35 @@ func (a *app) setRulesForCommand(ctx context.Context, data []byte, merge bool) (
 		commitDone
 		commitCanceled
 	)
-	type commitResult struct {
-		conflict bool
-	}
-	done := make(chan commitResult, 1)
+	done := make(chan error, 1)
 	var state atomic.Int32
 	a.post(func() {
 		if !state.CompareAndSwap(commitPending, commitDone) {
 			return
 		}
 		book.mu.Lock()
-		conflict := a.aeSaveSeq != pre.baseSeq || a.appEnhancementEditing() ||
-			book.gen != pre.baseGen || !reflect.DeepEqual(cloneRules(pre.base), cloneRules(book.rules))
-		if !conflict {
+		var conflict error
+		if a.aeSaveSeq != pre.baseSeq || a.appEnhancementEditing() ||
+			book.gen != pre.baseGen || !reflect.DeepEqual(cloneRules(pre.base), cloneRules(book.rules)) {
+			conflict = editingErr
+		} else if a.aeSaveErr != "" {
+			conflict = lastSaveErr(a.aeSaveErr)
+		} else {
 			book.rules = cloneRules(next)
 			book.gen++
 		}
 		book.mu.Unlock()
-		if conflict {
+		if conflict != nil {
 			a.logs.Append(core.LogEntry{
 				Time:    time.Now(),
 				Level:   core.SeverityWarning,
 				Source:  appEnhanceSource,
-				Message: "App enhancement rules were not saved for the command line: they were edited while saving",
+				Message: "App enhancement rules were not saved for the command line: " + conflict.Error(),
 			})
-			done <- commitResult{conflict: true}
+			done <- conflict
 			return
 		}
-		if a.llmDbg.filledGroup != "" {
-			a.llmDbg.filled, a.llmDbg.filledGroup, a.llmDbg.filledPrompt = "", "", ""
-		}
+		a.aeSaveErr = ""
 		a.aeRules = cloneRules(next)
 		a.aeSaveSeq++
 		a.aeCache.valid = false
@@ -288,17 +292,11 @@ func (a *app) setRulesForCommand(ctx context.Context, data []byte, merge bool) (
 			msg = fmt.Sprintf("merged App enhancement rules for the command line: %d added, %d updated, %d groups total, %d bytes", res.Added, res.Updated, len(next.Groups), len(raw))
 		}
 		a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityInfo, Source: appEnhanceSource, Message: msg})
-		done <- commitResult{}
+		done <- nil
 	})
+	var commitErr error
 	select {
-	case out := <-done:
-		if out.conflict {
-			if rbErr := rollback(); rbErr != nil {
-				return appctxapi.SetResult{}, fmt.Errorf("%w; restoring stored rules failed: %v", editingErr, rbErr)
-			}
-			return appctxapi.SetResult{}, editingErr
-		}
-		return res, nil
+	case commitErr = <-done:
 	case <-ctx.Done():
 		if state.CompareAndSwap(commitPending, commitCanceled) {
 			if rbErr := rollback(); rbErr != nil {
@@ -306,13 +304,13 @@ func (a *app) setRulesForCommand(ctx context.Context, data []byte, merge bool) (
 			}
 			return appctxapi.SetResult{}, ctx.Err()
 		}
-		out := <-done
-		if out.conflict {
-			if rbErr := rollback(); rbErr != nil {
-				return appctxapi.SetResult{}, fmt.Errorf("%w; restoring stored rules failed: %v", editingErr, rbErr)
-			}
-			return appctxapi.SetResult{}, editingErr
-		}
-		return res, nil
+		commitErr = <-done
 	}
+	if commitErr != nil {
+		if rbErr := rollback(); rbErr != nil {
+			return appctxapi.SetResult{}, fmt.Errorf("%w; restoring stored rules failed: %v", commitErr, rbErr)
+		}
+		return appctxapi.SetResult{}, commitErr
+	}
+	return res, nil
 }
