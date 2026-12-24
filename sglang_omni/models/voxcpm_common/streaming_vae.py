@@ -9,7 +9,7 @@ from typing import Literal
 import torch
 from torch import nn
 
-# note (abinzzz): Eight default windows of VoxCPM 1.5, 12 frames each. On an L40S, one call with sixteen took 1.5 times as long as two calls.
+# note (abinzzz): Sixteen default windows of VoxCPM 1.0 (6 frames each) or eight of 1.5 (12 frames each). With 16 streams on an L40S, a smaller limit slowed down 1.0 and a larger one 1.5.
 MAX_BATCH_FRAMES = 96
 
 
@@ -131,21 +131,21 @@ class BatchedStreamingVAEDecoder:
                         windows.append(latents[:, :, start_frame : frame + patch_size])
                     start_frame = max(0, latents.size(-1) - retained_length)
                     self.window_history[stream_id] = latents[:, :, start_frame:].clone()
-                # note (abinzzz): Padding all windows to one length would let one long prefix slow down every other stream.
-                positions_by_frames: dict[int, list[int]] = {}
-                for position, window in enumerate(windows):
-                    positions_by_frames.setdefault(window.size(-1), []).append(position)
+                # note (abinzzz): Windows are not padded to one length: zero frames in front would change the audio, and one long prefix would slow down every other stream.
+                indices_by_frames: dict[int, list[int]] = {}
+                for index, window in enumerate(windows):
+                    indices_by_frames.setdefault(window.size(-1), []).append(index)
                 audio_patches: dict[int, torch.Tensor] = {}
-                for window_frames, positions in positions_by_frames.items():
+                for window_frames, indices in indices_by_frames.items():
                     batch_size = max(1, MAX_BATCH_FRAMES // window_frames)
-                    for first_window in range(0, len(positions), batch_size):
-                        batch = positions[first_window : first_window + batch_size]
+                    for first_window in range(0, len(indices), batch_size):
+                        batch = indices[first_window : first_window + batch_size]
                         # note (abinzzz): A view would keep the whole decoded windows in memory until the last call.
                         audio = self.vae.decode(
-                            torch.cat([windows[position] for position in batch])
+                            torch.cat([windows[index] for index in batch])
                         )[:, :, -patch_size * audio_samples_per_latent :].clone()
                         audio_patches.update(zip(batch, audio))
-                outputs = [audio_patches[position] for position in range(len(windows))]
+                outputs = [audio_patches[index] for index in range(len(windows))]
                 return torch.cat(outputs, dim=-1).view(len(stream_ids), 1, -1)
             else:
                 return self.decode_active_streams(chunks, stream_ids)
