@@ -1645,6 +1645,63 @@ def test_windows_type_restores_only_its_own_clipboard(
     assert user32.CloseClipboard.call_count == 2
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize("cancelled", [False, True], ids=["completed", "cancelled"])
+def test_windows_type_waits_before_restoring_clipboard_on_cancel(
+    monkeypatch: pytest.MonkeyPatch, cancelled: bool
+) -> None:
+    """Cancelling a Windows paste keeps the pasted text on the clipboard for a grace period."""
+    events: list[str] = []
+    in_settle = asyncio.Event()
+
+    def fake_swap_clipboard(
+        text: str | None,
+        *,
+        exclude_from_history: bool = False,
+        expected_sequence: int | None = None,
+    ) -> str | None:
+        if exclude_from_history:
+            events.append(f"set:{text}")
+            return "copied by the user"
+        events.append(f"restore:{text}:{expected_sequence}")
+        return None
+
+    async def fake_sleep(delay: float) -> None:
+        events.append(f"sleep:{delay}")
+        if cancelled and delay == windows_desktop.SETTLE_S:
+            in_settle.set()
+            await asyncio.Event().wait()
+
+    controller = Mock()
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", lambda: controller)
+    monkeypatch.setattr(windows_desktop, "swap_clipboard", fake_swap_clipboard)
+    monkeypatch.setattr(
+        windows_desktop.user32, "GetClipboardSequenceNumber", lambda: 77
+    )
+    monkeypatch.setattr(windows_desktop.asyncio, "sleep", fake_sleep)
+
+    async def run() -> None:
+        desktop_keyboard = windows_desktop.DesktopKeyboard()
+        task = asyncio.create_task(desktop_keyboard.type("dictated"))
+        if cancelled:
+            await in_settle.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            await task
+
+    asyncio.run(run())
+
+    expected_events = [
+        "set:dictated",
+        f"sleep:{windows_desktop.SETTLE_S}",
+        *([f"sleep:{windows_desktop.PASTE_GRACE_S}"] if cancelled else []),
+        "restore:copied by the user:77",
+    ]
+    assert events == expected_events
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
 @pytest.mark.parametrize(
     "dx, dy, expected",
