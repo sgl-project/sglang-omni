@@ -13,7 +13,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from types import ModuleType
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 import torch
@@ -2028,11 +2028,15 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
                     for (request, _), wav in zip(group, wavs, strict=True):
                         results[request.index] = (wav, request.sample_rate)
 
-        if any(result is None for result in results):
-            raise RuntimeError("Fun-CosyVoice3 vocoder did not decode every request")
-        else:
-            pass
-        return [cast(tuple[torch.Tensor, int], result) for result in results]
+        decoded: list[tuple[torch.Tensor, int]] = []
+        for result in results:
+            if result is None:
+                raise RuntimeError(
+                    "Fun-CosyVoice3 vocoder did not decode every request"
+                )
+            else:
+                decoded.append(result)
+        return decoded
 
     async def decode_payload(self, payload: StagePayload) -> StagePayload:
         results = await self.decode_payloads([payload])
