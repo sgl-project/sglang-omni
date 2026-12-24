@@ -73,6 +73,8 @@ EVENT_MASK = sum(
     )
 )
 MARKER = int.from_bytes(b"SGLive", "big")
+# The mark on the keys Voxt posts itself, such as the Command+V of a paste. Voxt/helper names it InjectedEvent.marker.
+VOXT_MARKER = int.from_bytes(b"VOXT", "big")
 # The same pace as the Windows backend.
 HOVER_S = 0.15
 HOLD_S = 0.08
@@ -355,7 +357,9 @@ class InputMonitor:
         if kind in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
             self.generation += 1
             self.callback(True)
-        elif Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) != MARKER:
+        elif (
+            mark := Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData)
+        ) != MARKER:
             is_escape = (
                 kind == Q.kCGEventKeyDown
                 and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
@@ -396,6 +400,14 @@ class InputMonitor:
             # but no finger is on the trackpad, so the task goes on.
             if kind == Q.kCGEventScrollWheel and Q.CGEventGetIntegerValueField(
                 event, Q.kCGScrollWheelEventMomentumPhase
+            ):
+                return
+            # A key Voxt posts, such as the Command+V of a dictation, changes the screen, but the user did not take over.
+            if (
+                mark == VOXT_MARKER
+                and kind == Q.kCGEventKeyDown
+                and not is_escape
+                and not is_bar_input
             ):
                 return
             self.callback(is_escape, is_bar_input)

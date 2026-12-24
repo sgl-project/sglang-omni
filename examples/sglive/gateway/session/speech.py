@@ -93,13 +93,17 @@ class Speech:
             self.executor.may_act.clear()
 
     def release(self) -> None:
-        if (
-            self.executor
-            and not self.composing
-            and not self.speech
-            and not self.pending
-        ):
+        if self.speech or self.pending:
+            return
+        elif self.partials:
+            # note (XinhhD): When speech ends without a route, a late partial "stop" could hold the task again.
+            self.partials.reset()
+        else:
+            pass
+        if self.executor and not self.composing:
             self.executor.may_act.set()
+        else:
+            pass
 
     def open_screen(self) -> None:
         if (
