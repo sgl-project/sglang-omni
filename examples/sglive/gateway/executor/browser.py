@@ -6,7 +6,7 @@ import asyncio
 import os
 import time
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 
 import httpx
 from gateway.executor.options import DESKTOP, MACOS, NOTES, STYLE
@@ -96,6 +96,63 @@ async def released_on_cancel(page: Page) -> AsyncIterator[None]:
 def check_hold_time(milliseconds: int) -> None:
     if not 0 < milliseconds <= MAX_HOLD_MS:
         raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
+
+
+class WaitCapture:
+    """A single-attempt capture, with navigation tracked until handoff."""
+
+    def __init__(self, page: Page, tab_generation: int, permission: int):
+        self.page = page
+        self.tab_generation = tab_generation
+        self.permission = permission
+        self.revision = 0
+        self.capture_revision = -1
+        self.started_at = 0.0
+
+    @contextmanager
+    def track(self):
+        def navigated(frame):
+            if frame == self.page.main_frame:
+                self.revision += 1
+
+        self.page.on("framenavigated", navigated)
+        try:
+            yield
+        finally:
+            self.page.remove_listener("framenavigated", navigated)
+
+    async def capture(self, deadline: float) -> ScreenSample | None:
+        revision = self.revision
+        remaining_ms = (deadline - time.monotonic()) * 1000
+        if remaining_ms <= 0:
+            return None
+        try:
+            await self.page.wait_for_load_state(
+                "domcontentloaded", timeout=remaining_ms
+            )
+            started_at = time.monotonic()
+            remaining_ms = (deadline - started_at) * 1000
+            if remaining_ms <= 0 or self.revision != revision:
+                return None
+            jpeg = await self.page.screenshot(
+                type="jpeg", quality=70, timeout=remaining_ms
+            )
+        except PlaywrightError:
+            return None
+        if self.revision != revision:
+            return None
+        self.started_at, self.capture_revision = started_at, revision
+        return ScreenSample(jpeg)
+
+    def reusable(self, page: Page, tab_generation: int, permission: int) -> bool:
+        return (
+            page is self.page
+            and not page.is_closed()
+            and self.tab_generation == tab_generation
+            and self.permission == permission
+            and self.revision == self.capture_revision
+            and 0 <= time.monotonic() - self.started_at <= 0.1
+        )
 
 
 class BrowserActions:
@@ -294,7 +351,7 @@ class BrowserActions:
                 raise PlaywrightError(
                     f"no tab {action['index']}; {await self.tabs.describe()}"
                 )
-            self.tabs.index = action["index"] - 1
+            self.tabs.select(action["index"] - 1)
             await self.page.bring_to_front()
         else:
             raise ValueError(f"unknown action {kind}")
@@ -347,6 +404,8 @@ class BrowserActions:
         clicked_at: tuple[int, int] | None,
         last_batch: Sequence[tuple[int, int]],
         repetitions: int,
+        *,
+        observed_wait: bool = False,
     ) -> str:
         """no_effect's note, naming the focused text field when the no-effect click landed on it."""
         if self.load_stopped and history:
@@ -354,6 +413,8 @@ class BrowserActions:
         note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
+        if observed_wait and note == "NOTHING HAPPENED: it is your move":
+            note = ""
         if (
             note
             and clicked_at

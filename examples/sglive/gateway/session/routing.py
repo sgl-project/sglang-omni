@@ -533,7 +533,7 @@ class Routing:
                     raise ValueError(
                         f"no tab {action['index']}; {await self.tabs.describe()}"
                     )
-                self.tabs.index = action["index"] - 1
+                self.tabs.select(action["index"] - 1)
                 await self.tabs.page.bring_to_front()
             else:
                 raise ValueError(f"unknown route {kind}")
