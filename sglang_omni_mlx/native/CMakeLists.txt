@@ -84,6 +84,7 @@ add_library(common STATIC
   src/common/fastconformer.cpp
   src/common/form.cpp
   src/common/gpu_clock.cpp
+  src/common/gpu_turn_gate.cpp
   src/common/kaldi_fbank.cpp
   src/common/kv_cache.cpp
   src/common/layers.cpp
@@ -92,6 +93,7 @@ add_library(common STATIC
   src/common/previewed_realtime.cpp
   src/common/qwen3_decoder.cpp
   src/common/realtime_connection.cpp
+  src/common/realtime_duplex.cpp
   src/common/reference_audio.cpp
   src/common/sanm_encoder.cpp
   src/common/text.cpp
@@ -477,7 +479,8 @@ install(TARGETS music3_server music3_synthesize RUNTIME DESTINATION bin)
 # Note (Jiaxin Deng): Qwen3-TTS CustomVoice: qwen3_tts_server, with the CUDA
 # server's /v1/audio/speech API, and its parity tool; the talker and code
 # predictor reuse Qwen3's decoder.
-add_library(qwen3_tts STATIC src/qwen3_tts/qwen3_tts_codec.cpp src/qwen3_tts/qwen3_tts_model.cpp)
+add_library(qwen3_tts STATIC src/qwen3_tts/qwen3_tts_codec.cpp src/qwen3_tts/qwen3_tts_model.cpp
+  src/qwen3_tts/qwen3_tts_stream.cpp)
 target_link_libraries(qwen3_tts PUBLIC common)
 target_compile_options(qwen3_tts PRIVATE ${OMNI_WARNINGS} ${OMNI_NO_FP_CONTRACT})
 add_executable(qwen3_tts_server src/qwen3_tts/qwen3_tts_server.cpp)
@@ -694,7 +697,6 @@ add_library(amphionlive STATIC
   src/amphionlive/amphionlive_kernels.cpp
   src/amphionlive/amphionlive_thinker.cpp
   src/amphionlive/amphionlive_session.cpp
-  src/amphionlive/amphionlive_talker.cpp
   src/amphionlive/amphionlive_realtime.cpp)
 target_link_libraries(amphionlive PUBLIC omni_service silero_vad qwen3_tts)
 target_compile_options(amphionlive PRIVATE -Wall -Wextra)

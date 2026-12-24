@@ -12,10 +12,12 @@
 #include <vector>
 
 #include "amphionlive/amphionlive_session.h"
-#include "amphionlive/amphionlive_talker.h"
+#include "common/gpu_turn_gate.h"
 #include "common/realtime_connection.h"
+#include "common/realtime_duplex.h"
 #include "common/worker.h"
 #include "nlohmann/json.hpp"
+#include "qwen3_tts/qwen3_tts_stream.h"
 
 namespace amphionlive {
 
@@ -26,9 +28,9 @@ nlohmann::json Capabilities(int output_sample_rate,
 class AmphionLiveRealtimeSession : public omni_server::RealtimeConnection {
 public:
   AmphionLiveRealtimeSession(const AmphionLiveEngine &engine,
-                             const TalkerEngine &talker,
+                             const qwen3_tts::StreamingTtsEngine &talker,
                              omni_server::TranscriptionWorker &worker,
-                             GpuTurnGate *shared_gpu_gate,
+                             omni_common::GpuTurnGate *shared_gpu_gate,
                              std::atomic<bool> *active_session_flag,
                              Sender sender);
   ~AmphionLiveRealtimeSession() override;
@@ -46,14 +48,13 @@ private:
   void OpenResponse(std::optional<int> reply_id);
   void CloseResponse(const std::string &status, const std::string &reason,
                      const std::string &final_text);
-  void OnTalkerAudio(const TalkerAudioChunk &chunk);
+  void OnTalkerAudio(const qwen3_tts::StreamingAudioChunk &chunk);
 
   const AmphionLiveEngine &engine_;
-  const TalkerEngine &talker_engine_;
+  const qwen3_tts::StreamingTtsEngine &talker_engine_;
   omni_server::TranscriptionWorker &worker_;
-  GpuTurnGate *gpu_gate_ = nullptr;
-  std::atomic<bool> *active_session_flag_ = nullptr;
-  bool owns_session_slot_ = false;
+  omni_common::GpuTurnGate *gpu_gate_ = nullptr;
+  omni_server::SingleSessionSlot session_slot_;
 
   std::unique_ptr<AmphionLiveSession> session_;
 
@@ -83,7 +84,7 @@ private:
 
   // Declared LAST so its worker thread joins BEFORE response_mutex_, session_,
   // and callback-accessed state are destroyed.
-  std::unique_ptr<TalkerStream> talker_;
+  std::unique_ptr<qwen3_tts::StreamingTtsSession> talker_;
 };
 
 } // namespace amphionlive

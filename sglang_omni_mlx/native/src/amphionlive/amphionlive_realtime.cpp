@@ -2,6 +2,7 @@
 #include "amphionlive/amphionlive_realtime.h"
 
 #include <cmath>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 
@@ -9,32 +10,6 @@
 #include "common/http.h"
 
 namespace amphionlive {
-
-namespace {
-
-std::pair<std::string, std::string>
-NativeTerminalForReason(const std::string &reason) {
-  if (reason == "cut" || reason == "next_reply" || reason == "yield" ||
-      reason == "max_patches" || reason == "eos_drain_timeout") {
-    return {"incomplete", "max_output_tokens"};
-  }
-  return {"completed", "stop"};
-}
-
-// Safely extract an optional string field (treats missing or null as default;
-// throws std::invalid_argument if present with a non-string JSON type).
-std::string OptionalStringField(const nlohmann::json &obj, const char *key,
-                                const std::string &default_val) {
-  if (!obj.contains(key) || obj.at(key).is_null()) {
-    return default_val;
-  }
-  if (!obj.at(key).is_string()) {
-    throw std::invalid_argument(std::string(key) + " must be a string");
-  }
-  return obj.at(key).get<std::string>();
-}
-
-} // namespace
 
 nlohmann::json Capabilities(int output_sample_rate,
                             const std::string &talker_backend,
@@ -79,12 +54,14 @@ nlohmann::json Capabilities(int output_sample_rate,
 }
 
 AmphionLiveRealtimeSession::AmphionLiveRealtimeSession(
-    const AmphionLiveEngine &engine, const TalkerEngine &talker,
-    omni_server::TranscriptionWorker &worker, GpuTurnGate *shared_gpu_gate,
+    const AmphionLiveEngine &engine,
+    const qwen3_tts::StreamingTtsEngine &talker,
+    omni_server::TranscriptionWorker &worker,
+    omni_common::GpuTurnGate *shared_gpu_gate,
     std::atomic<bool> *active_session_flag, Sender sender)
     : RealtimeConnection(std::move(sender)), engine_(engine),
       talker_engine_(talker), worker_(worker), gpu_gate_(shared_gpu_gate),
-      active_session_flag_(active_session_flag) {
+      session_slot_(active_session_flag) {
   SendEvent("session.created", {{"session", {{"id", session_id()}}}});
 }
 
@@ -96,14 +73,11 @@ void AmphionLiveRealtimeSession::Close() {
     talker_->Interrupt(-1);
     talker_.reset();
   }
-  if (owns_session_slot_) {
+  if (session_slot_.owned()) {
     if (gpu_gate_) {
       gpu_gate_->ClearDeadline();
     }
-    if (active_session_flag_) {
-      active_session_flag_->store(false, std::memory_order_release);
-    }
-    owns_session_slot_ = false;
+    session_slot_.Release();
   }
 }
 
@@ -119,11 +93,7 @@ void AmphionLiveRealtimeSession::RunOnWorker(std::function<void()> fn) {
 
 void AmphionLiveRealtimeSession::SendEvent(const char *type,
                                            const nlohmann::json &fields) {
-  nlohmann::ordered_json event = {{"type", type}};
-  for (auto it = fields.begin(); it != fields.end(); ++it) {
-    event[it.key()] = it.value();
-  }
-  Send(std::move(event));
+  Send(omni_server::MakeRealtimeEvent(type, fields));
 }
 
 double AmphionLiveRealtimeSession::AcceptedEndMs() const {
@@ -137,14 +107,8 @@ double AmphionLiveRealtimeSession::PaddingMs() const {
 }
 
 void AmphionLiveRealtimeSession::SendUnitDone(double duration_ms) {
-  const std::string unit_id = "unit_" + std::to_string(unit_count_);
-  const double start_ms = static_cast<double>(unit_count_) * kFrameDurationMs;
-  ++unit_count_;
-  SendEvent("sglang.unit.done",
-            {{"unit_id", unit_id},
-             {"sglang",
-              {{"media_time",
-                {{"t_start_ms", start_ms}, {"duration_ms", duration_ms}}}}}});
+  Send(omni_server::MakeUnitDoneEvent(unit_count_++, kFrameDurationMs,
+                                      duration_ms));
 }
 
 void AmphionLiveRealtimeSession::OpenResponse(std::optional<int> reply_id) {
@@ -158,11 +122,7 @@ void AmphionLiveRealtimeSession::OpenResponse(std::optional<int> reply_id) {
   transcript_.clear();
   has_audio_ = false;
   pending_close_reply_id_.reset();
-  SendEvent("response.created", {{"response",
-                                  {{"id", response_id_},
-                                   {"object", "realtime.response"},
-                                   {"status", "in_progress"},
-                                   {"output", nlohmann::json::array()}}}});
+  Send(omni_server::MakeResponseCreatedEvent(response_id_));
 }
 
 void AmphionLiveRealtimeSession::CloseResponse(const std::string &status,
@@ -172,38 +132,24 @@ void AmphionLiveRealtimeSession::CloseResponse(const std::string &status,
     return;
   }
   const std::string text = final_text.empty() ? transcript_ : final_text;
-  const bool text_only = (talker_engine_.config().backend == "none");
+  const bool text_only = !talker_engine_.enabled();
   const nlohmann::json pos = {{"response_id", response_id_},
                               {"item_id", item_id_},
                               {"output_index", 0},
                               {"content_index", 0}};
   nlohmann::json td = pos;
-  nlohmann::json content = nlohmann::json::array();
   if (text_only) {
     td["text"] = text;
     SendEvent("response.output_text.done", td);
-    content.push_back({{"type", "output_text"}, {"text", text}});
   } else {
     td["transcript"] = text;
     SendEvent("response.output_audio_transcript.done", td);
     if (has_audio_) {
       SendEvent("response.output_audio.done", pos);
     }
-    content.push_back({{"type", "output_audio"}, {"transcript", text}});
   }
-  nlohmann::json output = nlohmann::json::array();
-  output.push_back({{"id", item_id_},
-                    {"object", "realtime.item"},
-                    {"type", "message"},
-                    {"role", "assistant"},
-                    {"content", content}});
-  SendEvent("response.done", {{"response",
-                               {{"id", response_id_},
-                                {"object", "realtime.response"},
-                                {"status", status},
-                                {"status_details", {{"reason", reason}}},
-                                {"output", output},
-                                {"usage", nullptr}}}});
+  Send(omni_server::MakeResponseDoneEvent(response_id_, item_id_, status,
+                                          reason, text, text_only));
   response_id_.clear();
   item_id_.clear();
   transcript_.clear();
@@ -211,7 +157,8 @@ void AmphionLiveRealtimeSession::CloseResponse(const std::string &status,
   pending_close_reply_id_.reset();
 }
 
-void AmphionLiveRealtimeSession::OnTalkerAudio(const TalkerAudioChunk &chunk) {
+void AmphionLiveRealtimeSession::OnTalkerAudio(
+    const qwen3_tts::StreamingAudioChunk &chunk) {
   if (cancel_->load()) {
     return;
   }
@@ -227,11 +174,8 @@ void AmphionLiveRealtimeSession::OnTalkerAudio(const TalkerAudioChunk &chunk) {
     const std::string b64 = omni_server::EncodeBase64(
         std::string(reinterpret_cast<const char *>(chunk.pcm16_bytes.data()),
                     chunk.pcm16_bytes.size()));
-    SendEvent("response.output_audio.delta", {{"response_id", response_id_},
-                                              {"item_id", item_id_},
-                                              {"output_index", 0},
-                                              {"content_index", 0},
-                                              {"delta", b64}});
+    Send(omni_server::MakeOutputDeltaEvent("response.output_audio.delta",
+                                           response_id_, item_id_, b64));
   }
   if (chunk.is_final && pending_close_reply_id_.has_value() &&
       *pending_close_reply_id_ == chunk.reply_id) {
@@ -242,9 +186,10 @@ void AmphionLiveRealtimeSession::OnTalkerAudio(const TalkerAudioChunk &chunk) {
 
 void AmphionLiveRealtimeSession::HandleFrameResult(const FrameResult &frame) {
   std::lock_guard<std::mutex> lk(response_mutex_);
-  const bool text_only = (talker_engine_.config().backend == "none");
+  const bool text_only = !talker_engine_.enabled();
   if (frame.previous_reply_finished && !response_id_.empty()) {
-    auto [st, rsn] = NativeTerminalForReason(frame.previous_reply_done_reason);
+    auto [st, rsn] =
+        omni_server::NativeTerminalForReason(frame.previous_reply_done_reason);
     CloseResponse(st, rsn, frame.previous_reply_text);
   }
   if (frame.reply_started) {
@@ -261,16 +206,17 @@ void AmphionLiveRealtimeSession::HandleFrameResult(const FrameResult &frame) {
       OpenResponse(frame.reply_id);
     }
     transcript_ += frame.reply_text_delta;
-    SendEvent(text_only ? "response.output_text.delta"
-                        : "response.output_audio_transcript.delta",
-              {{"response_id", response_id_},
-               {"item_id", item_id_},
-               {"output_index", 0},
-               {"content_index", 0},
-               {"delta", frame.reply_text_delta}});
+    Send(omni_server::MakeOutputDeltaEvent(
+        text_only ? "response.output_text.delta"
+                  : "response.output_audio_transcript.delta",
+        response_id_, item_id_, frame.reply_text_delta));
     if (talker_ && frame.reply_id.has_value()) {
       talker_->PushTextDelta(*frame.reply_id, frame.reply_text_delta);
     }
+  }
+  if (!frame.tool_call_error.empty()) {
+    std::cerr << "amphionlive: dropping tool call: " << frame.tool_call_error
+              << "\n";
   }
   for (const auto &tc : frame.tool_calls) {
     const bool standalone = response_id_.empty();
@@ -301,7 +247,7 @@ void AmphionLiveRealtimeSession::HandleFrameResult(const FrameResult &frame) {
       talker_->Interrupt(frame.reply_id.value_or(-1));
     }
     if (!response_id_.empty()) {
-      auto [st, rsn] = NativeTerminalForReason("yield");
+      auto [st, rsn] = omni_server::NativeTerminalForReason("yield");
       CloseResponse(st, rsn, frame.reply_text);
     }
   } else if (frame.reply_finished) {
@@ -313,14 +259,16 @@ void AmphionLiveRealtimeSession::HandleFrameResult(const FrameResult &frame) {
     if (has_live_talker && !talker_already_done) {
       talker_->FinishReply(*frame.reply_id);
       if (!response_id_.empty()) {
-        auto [st, rsn] = NativeTerminalForReason(frame.reply_done_reason);
+        auto [st, rsn] =
+            omni_server::NativeTerminalForReason(frame.reply_done_reason);
         pending_close_reply_id_ = *frame.reply_id;
         pending_close_status_ = st;
         pending_close_reason_ = rsn;
         pending_close_text_ = frame.reply_text;
       }
     } else if (!response_id_.empty()) {
-      auto [st, rsn] = NativeTerminalForReason(frame.reply_done_reason);
+      auto [st, rsn] =
+          omni_server::NativeTerminalForReason(frame.reply_done_reason);
       CloseResponse(st, rsn, frame.reply_text);
     }
   }
@@ -333,8 +281,8 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
   std::string type;
   std::string client_event_id;
   try {
-    type = OptionalStringField(message, "type", "");
-    client_event_id = OptionalStringField(message, "event_id", "");
+    type = omni_server::OptionalStringField(message, "type", "");
+    client_event_id = omni_server::OptionalStringField(message, "event_id", "");
   } catch (const std::exception &e) {
     SendError("invalid_request_error", "invalid_event", e.what());
     return true;
@@ -346,15 +294,10 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
                 "session.update is accepted once per session");
       return true;
     }
-    if (active_session_flag_ != nullptr && !owns_session_slot_) {
-      bool expected = false;
-      if (!active_session_flag_->compare_exchange_strong(
-              expected, true, std::memory_order_acq_rel)) {
-        SendError("invalid_request_error", "server_busy",
-                  "only one active realtime session is supported at a time");
-        return false;
-      }
-      owns_session_slot_ = true;
+    if (!session_slot_.TryAcquire()) {
+      SendError("invalid_request_error", "server_busy",
+                "only one active realtime session is supported at a time");
+      return false;
     }
 
     std::string mode = engine_.options().default_mode;
@@ -370,9 +313,10 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
           throw std::invalid_argument("session must be an object");
         }
         const auto &sess = message.at("session");
-        instructions = OptionalStringField(sess, "instructions", "");
-        mode = OptionalStringField(sess, "mode", mode);
-        lang = OptionalStringField(sess, "language", lang);
+        instructions =
+            omni_server::OptionalStringField(sess, "instructions", "");
+        mode = omni_server::OptionalStringField(sess, "mode", mode);
+        lang = omni_server::OptionalStringField(sess, "language", lang);
         error_code = "invalid_input_audio_format";
         const nlohmann::json req_fmt =
             sess.value(nlohmann::json::json_pointer("/audio/input/format"),
@@ -387,9 +331,9 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
             throw std::invalid_argument("session.sglang must be an object");
           }
           const auto &sg = sess.at("sglang");
-          mode = OptionalStringField(sg, "mode", mode);
-          lang = OptionalStringField(sg, "prompt_language", lang);
-          voice = OptionalStringField(sg, "voice", "");
+          mode = omni_server::OptionalStringField(sg, "mode", mode);
+          lang = omni_server::OptionalStringField(sg, "prompt_language", lang);
+          voice = omni_server::OptionalStringField(sg, "voice", "");
         }
       }
       if (mode != "qa" && mode != "delegation") {
@@ -398,8 +342,8 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
       if (lang != "en" && lang != "zh") {
         throw std::invalid_argument("language must be en or zh");
       }
-      if (!voice.empty() && talker_engine_.qwen3_tts() != nullptr) {
-        const auto &spks = talker_engine_.qwen3_tts()->speaker_ids();
+      if (!voice.empty() && talker_engine_.model() != nullptr) {
+        const auto &spks = talker_engine_.model()->speaker_ids();
         std::string lower = voice;
         for (char &c : lower) {
           c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -410,22 +354,21 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
         voice = lower;
       }
     } catch (const std::exception &e) {
-      if (owns_session_slot_ && active_session_flag_) {
-        active_session_flag_->store(false, std::memory_order_release);
-        owns_session_slot_ = false;
-      }
+      session_slot_.Release();
       SendError("invalid_request_error", error_code, e.what());
       return true;
     }
 
     try {
       RunOnWorker([&] {
-        GpuTurnGate::ThinkerGuard guard(gpu_gate_);
+        omni_common::GpuTurnGate::ForegroundGuard guard(gpu_gate_);
         session_ = std::make_unique<AmphionLiveSession>(engine_);
         (void)session_->Start(mode, lang, instructions);
-        talker_ = std::make_unique<TalkerStream>(
+        talker_ = std::make_unique<qwen3_tts::StreamingTtsSession>(
             talker_engine_,
-            [this](const TalkerAudioChunk &chunk) { OnTalkerAudio(chunk); },
+            [this](const qwen3_tts::StreamingAudioChunk &chunk) {
+              OnTalkerAudio(chunk);
+            },
             [this](bool speaking, int rid) {
               if (session_) {
                 session_->UpdateTalkerSpeaking(speaking, rid);
@@ -511,8 +454,8 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
         RunOnWorker([&] {
           const bool needs_gpu =
               gpu_gate_ && session_->WillSubBlockTriggerEncoder(sub_n);
-          GpuTurnGate::ThinkerGuard guard(needs_gpu ? gpu_gate_ : nullptr,
-                                          next_block_deadline_);
+          omni_common::GpuTurnGate::ForegroundGuard guard(
+              needs_gpu ? gpu_gate_ : nullptr, next_block_deadline_);
           session_->FeedAudioSubBlock(sub_ptr, sub_n);
         });
       } catch (const std::exception &) {
@@ -537,7 +480,7 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
           const auto next_dl = std::chrono::steady_clock::now() +
                                std::chrono::milliseconds(kFrameDurationMs);
           next_block_deadline_ = next_dl;
-          GpuTurnGate::ThinkerGuard guard(gpu_gate_, next_dl);
+          omni_common::GpuTurnGate::ForegroundGuard guard(gpu_gate_, next_dl);
           if (already_fed > 0) {
             if (already_fed < static_cast<size_t>(kFrameSamples)) {
               session_->FeedAudioSubBlock(block.data() + already_fed,
@@ -579,7 +522,7 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
     const auto &item = message.at("item");
     std::string item_type;
     try {
-      item_type = OptionalStringField(item, "type", "");
+      item_type = omni_server::OptionalStringField(item, "type", "");
     } catch (const std::exception &e) {
       SendError("invalid_request_error", "invalid_item", e.what());
       return true;
@@ -588,8 +531,8 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
       std::string call_id;
       std::string output;
       try {
-        call_id = OptionalStringField(item, "call_id", "");
-        output = OptionalStringField(item, "output", "");
+        call_id = omni_server::OptionalStringField(item, "call_id", "");
+        output = omni_server::OptionalStringField(item, "output", "");
       } catch (const std::exception &e) {
         SendError("invalid_request_error", "invalid_item", e.what());
         return true;
@@ -686,7 +629,7 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
         fed_to_perception_ = 0;
         FrameResult frame;
         RunOnWorker([&] {
-          GpuTurnGate::ThinkerGuard guard(gpu_gate_);
+          omni_common::GpuTurnGate::ForegroundGuard guard(gpu_gate_);
           if (already_fed > 0) {
             session_->FeedAudioSubBlock(pending_samples_.data() + already_fed,
                                         kFrameSamples -
@@ -704,7 +647,7 @@ bool AmphionLiveRealtimeSession::Handle(const nlohmann::json &message) {
       } else {
         FrameResult frame;
         RunOnWorker([&] {
-          GpuTurnGate::ThinkerGuard guard(gpu_gate_);
+          omni_common::GpuTurnGate::ForegroundGuard guard(gpu_gate_);
           frame = session_->FinishEos();
         });
         HandleFrameResult(frame);

@@ -19,13 +19,14 @@
 
 #include "amphionlive/amphionlive_config.h"
 #include "amphionlive/amphionlive_session.h"
-#include "amphionlive/amphionlive_talker.h"
 #include "common/audio.h"
+#include "common/gpu_turn_gate.h"
 #include "common/layers.h"
 #include "mlx/backend/metal/metal.h"
 #include "mlx/memory.h"
 #include "mlx/mlx.h"
 #include "nlohmann/json.hpp"
+#include "qwen3_tts/qwen3_tts_stream.h"
 
 namespace {
 
@@ -103,7 +104,7 @@ int main(int argc, char **argv) {
   std::filesystem::path dump_json;
 
   amphionlive::RuntimeOptions opts;
-  amphionlive::TalkerConfig talker_cfg;
+  qwen3_tts::StreamingTtsConfig talker_cfg;
   std::string instructions;
   int synthetic_frames = 60;
   int warmup_frames = 6;
@@ -169,7 +170,7 @@ int main(int argc, char **argv) {
     } else if (arg == "--talker-backend") {
       talker_cfg.backend = need_val();
     } else if (arg == "--talker-model-path") {
-      talker_cfg.qwen3_tts_dir = need_val();
+      talker_cfg.model_dir = need_val();
     } else if (arg == "--speaker") {
       talker_cfg.speaker = need_val();
     } else if (arg == "--output-sample-rate") {
@@ -206,7 +207,7 @@ int main(int argc, char **argv) {
   const auto cfg =
       amphionlive::AmphionLiveConfig::Load(model_path, encoder_path, vad_path);
   amphionlive::AmphionLiveEngine engine(cfg, opts);
-  amphionlive::TalkerEngine talker_engine(talker_cfg);
+  qwen3_tts::StreamingTtsEngine talker_engine(talker_cfg);
   const double load_ms = std::chrono::duration<double, std::milli>(
                              std::chrono::steady_clock::now() - t_load0)
                              .count();
@@ -274,13 +275,13 @@ int main(int argc, char **argv) {
   bool got_first_reply = false;
   double first_audio_after_reply_ms = -1.0;
 
-  amphionlive::GpuTurnGate gpu_gate;
-  amphionlive::GpuTurnGate *gate_ptr =
-      (talker_cfg.backend == "qwen3_tts") ? &gpu_gate : nullptr;
+  omni_common::GpuTurnGate gpu_gate;
+  omni_common::GpuTurnGate *gate_ptr =
+      talker_engine.enabled() ? &gpu_gate : nullptr;
 
-  amphionlive::TalkerStream talker_stream(
+  qwen3_tts::StreamingTtsSession talker_stream(
       talker_engine,
-      [&](const amphionlive::TalkerAudioChunk &chunk) {
+      [&](const qwen3_tts::StreamingAudioChunk &chunk) {
         std::lock_guard<std::mutex> lk(pcm_mutex);
         if (!chunk.pcm16_bytes.empty()) {
           if (got_first_reply && first_audio_after_reply_ms < 0.0) {
@@ -314,6 +315,29 @@ int main(int argc, char **argv) {
           ? (amphionlive::kInputSampleRate * subblock_ms / 1000)
           : 0;
 
+  auto dispatch_frame = [&](const amphionlive::FrameResult &fr) {
+    if (fr.reply_started && fr.reply_id.has_value()) {
+      if (!got_first_reply) {
+        got_first_reply = true;
+        first_reply_time = std::chrono::steady_clock::now();
+      }
+      talker_stream.StartReply(*fr.reply_id);
+    }
+    if (!fr.reply_text_delta.empty() && fr.reply_id.has_value()) {
+      talker_stream.PushTextDelta(*fr.reply_id, fr.reply_text_delta);
+    }
+    if (fr.yield_fired) {
+      ++yield_count;
+      talker_stream.Interrupt(fr.reply_id.value_or(-1));
+    }
+    if (fr.reply_finished) {
+      if (fr.reply_id.has_value() && !fr.yield_fired) {
+        talker_stream.FinishReply(*fr.reply_id);
+      }
+      replies.push_back(fr.reply_text);
+    }
+  };
+
   for (int b = 0; b < total_blocks; ++b) {
     const bool is_last = (b + 1 == total_blocks);
     const float *blk_ptr =
@@ -328,8 +352,6 @@ int main(int argc, char **argv) {
 
     amphionlive::FrameResult fr;
     if (sub_samples > 0) {
-      // Simulate real-time sub-block streaming (e.g. 20ms chunks): trigger
-      // Nemotron Perception early as soon as 256 samples arrive!
       int fed = 0;
       int sub_idx = 0;
       while (fed < amphionlive::kFrameSamples) {
@@ -345,63 +367,23 @@ int main(int argc, char **argv) {
         }
         const bool needs_gpu =
             gate_ptr && session.WillSubBlockTriggerEncoder(take);
-        amphionlive::GpuTurnGate::ThinkerGuard sub_guard(
+        omni_common::GpuTurnGate::ForegroundGuard sub_guard(
             needs_gpu ? gate_ptr : nullptr, block_release);
         session.FeedAudioSubBlock(blk_ptr + fed, take);
         fed += take;
         ++sub_idx;
       }
-      {
-        amphionlive::GpuTurnGate::ThinkerGuard guard(gate_ptr, next_release);
-        fr = session.StepBufferedBlock(blk_ptr, amphionlive::kFrameSamples,
-                                       is_last);
-        if (fr.reply_started && fr.reply_id.has_value()) {
-          if (!got_first_reply) {
-            got_first_reply = true;
-            first_reply_time = std::chrono::steady_clock::now();
-          }
-          talker_stream.StartReply(*fr.reply_id);
-        }
-        if (!fr.reply_text_delta.empty() && fr.reply_id.has_value()) {
-          talker_stream.PushTextDelta(*fr.reply_id, fr.reply_text_delta);
-        }
-        if (fr.yield_fired) {
-          ++yield_count;
-          talker_stream.Interrupt(fr.reply_id.value_or(-1));
-        }
-        if (fr.reply_finished) {
-          if (fr.reply_id.has_value() && !fr.yield_fired) {
-            talker_stream.FinishReply(*fr.reply_id);
-          }
-          replies.push_back(fr.reply_text);
-        }
-      }
+      omni_common::GpuTurnGate::ForegroundGuard guard(gate_ptr, next_release);
+      fr = session.StepBufferedBlock(blk_ptr, amphionlive::kFrameSamples,
+                                     is_last);
+      dispatch_frame(fr);
     } else {
       if (paced) {
         std::this_thread::sleep_until(block_release);
       }
-      amphionlive::GpuTurnGate::ThinkerGuard guard(gate_ptr, next_release);
+      omni_common::GpuTurnGate::ForegroundGuard guard(gate_ptr, next_release);
       fr = session.StepBlock(blk_ptr, amphionlive::kFrameSamples, is_last);
-      if (fr.reply_started && fr.reply_id.has_value()) {
-        if (!got_first_reply) {
-          got_first_reply = true;
-          first_reply_time = std::chrono::steady_clock::now();
-        }
-        talker_stream.StartReply(*fr.reply_id);
-      }
-      if (!fr.reply_text_delta.empty() && fr.reply_id.has_value()) {
-        talker_stream.PushTextDelta(*fr.reply_id, fr.reply_text_delta);
-      }
-      if (fr.yield_fired) {
-        ++yield_count;
-        talker_stream.Interrupt(fr.reply_id.value_or(-1));
-      }
-      if (fr.reply_finished) {
-        if (fr.reply_id.has_value() && !fr.yield_fired) {
-          talker_stream.FinishReply(*fr.reply_id);
-        }
-        replies.push_back(fr.reply_text);
-      }
+      dispatch_frame(fr);
     }
     if (fr.has_frame) {
       ++active_frames;

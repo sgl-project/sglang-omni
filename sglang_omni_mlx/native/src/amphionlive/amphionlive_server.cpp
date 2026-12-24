@@ -20,12 +20,13 @@
 #include "amphionlive/amphionlive_config.h"
 #include "amphionlive/amphionlive_realtime.h"
 #include "amphionlive/amphionlive_session.h"
-#include "amphionlive/amphionlive_talker.h"
 #include "civetweb.h"
 #include "common/asr_service.h"
+#include "common/gpu_turn_gate.h"
 #include "common/layers.h"
 #include "mlx/backend/metal/metal.h"
 #include "mlx/memory.h"
+#include "qwen3_tts/qwen3_tts_stream.h"
 
 namespace {
 
@@ -53,7 +54,7 @@ class AmphionLiveServedModel : public asr_service::ServedModel {
 public:
   AmphionLiveServedModel(const amphionlive::AmphionLiveConfig &cfg,
                          const amphionlive::RuntimeOptions &opts,
-                         const amphionlive::TalkerConfig &talker_cfg,
+                         const qwen3_tts::StreamingTtsConfig &talker_cfg,
                          int warmup_frames)
       : engine_(cfg, opts), talker_(talker_cfg),
         capabilities_(amphionlive::Capabilities(talker_.output_sample_rate(),
@@ -81,7 +82,7 @@ public:
 
   void ReleaseIdleMemory() override {
     // Do not call mx::synchronize()/mx::clear_cache() while a realtime session
-    // (and its background TalkerStream thread) is active on the default Metal
+    // (and its background StreamingTtsSession thread) is active on the default
     // stream; release memory only once all sessions are closed and joined.
     if (session_active_.load(std::memory_order_acquire)) {
       return;
@@ -97,8 +98,7 @@ public:
 
   void AddHandlers(mg_context *context,
                    omni_server::TranscriptionWorker &worker) override {
-    amphionlive::GpuTurnGate *gate =
-        (talker_.config().backend == "qwen3_tts") ? &gpu_gate_ : nullptr;
+    omni_common::GpuTurnGate *gate = talker_.enabled() ? &gpu_gate_ : nullptr;
     realtime_ = [this, &worker,
                  gate](omni_server::RealtimeConnection::Sender sender) {
       return std::make_shared<amphionlive::AmphionLiveRealtimeSession>(
@@ -111,8 +111,8 @@ public:
 
 private:
   amphionlive::AmphionLiveEngine engine_;
-  amphionlive::TalkerEngine talker_;
-  amphionlive::GpuTurnGate gpu_gate_;
+  qwen3_tts::StreamingTtsEngine talker_;
+  omni_common::GpuTurnGate gpu_gate_;
   std::atomic<bool> session_active_{false};
   std::string capabilities_;
   asr_service::RealtimeFactory realtime_;
@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
   std::filesystem::path vad_path;
   std::filesystem::path contract_path;
   amphionlive::RuntimeOptions opts;
-  amphionlive::TalkerConfig talker_cfg;
+  qwen3_tts::StreamingTtsConfig talker_cfg;
   int warmup_frames = 4;
 
   asr_service::ServedKind kind;
@@ -151,7 +151,7 @@ int main(int argc, char **argv) {
       {"--talker-backend",
        [&](const std::string &v) { talker_cfg.backend = v; }},
       {"--talker-model-path",
-       [&](const std::string &v) { talker_cfg.qwen3_tts_dir = v; }},
+       [&](const std::string &v) { talker_cfg.model_dir = v; }},
       {"--speaker", [&](const std::string &v) { talker_cfg.speaker = v; }},
       {"--output-sample-rate",
        [&](const std::string &v) {
@@ -178,7 +178,7 @@ int main(int argc, char **argv) {
     if (talker_cfg.backend != "none" && talker_cfg.backend != "qwen3_tts") {
       throw std::invalid_argument("--talker-backend must be none or qwen3_tts");
     }
-    if (talker_cfg.backend == "qwen3_tts" && talker_cfg.qwen3_tts_dir.empty()) {
+    if (talker_cfg.backend == "qwen3_tts" && talker_cfg.model_dir.empty()) {
       throw std::invalid_argument(
           "--talker-backend qwen3_tts requires --talker-model-path");
     }

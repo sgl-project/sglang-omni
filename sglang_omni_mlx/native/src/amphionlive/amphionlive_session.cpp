@@ -216,7 +216,24 @@ std::optional<ParsedToolCall> ParseToolCallXml(const std::string &raw,
   while (pos < params_body.size()) {
     const size_t next = params_body.find(p_open, pos);
     if (next == std::string::npos) {
-      if (!Trim(params_body.substr(pos)).empty()) {
+      const std::string remainder = Trim(params_body.substr(pos));
+      if (!remainder.empty()) {
+        // 4-bit lm_head quantization can occasionally drop the `<parameter=`
+        // prefix on delegate calls and emit `text>...</text>` or
+        // `text=...</text>`. Recover only that narrow pattern when no strict
+        // parameters were parsed.
+        const std::string text_close = "</text>";
+        if (call.arguments.empty() && fn_name == "delegate" &&
+            remainder.ends_with(text_close) &&
+            (remainder.starts_with("text>") ||
+             remainder.starts_with("text="))) {
+          const std::string value =
+              remainder.substr(5, remainder.size() - 5 - text_close.size());
+          if (!Trim(value).empty()) {
+            call.arguments["text"] = value;
+            break;
+          }
+        }
         if (error_out) {
           *error_out = "Invalid generated tool call: trailing text";
         }
@@ -353,21 +370,46 @@ std::string RenderSystemPromptText(const AmphionLiveConfig &config,
   const bool training = (config.prompt_profile == "training");
   std::string base_text;
   if (mode == "qa") {
-    base_text = (language == "zh")
-                    ? std::string(kQaPromptZh)
-                    : config.frontend_contract.value(
-                          "qa_system_prompt",
-                          std::string("You are a helpful voice assistant. You "
-                                      "talk with the user by voice and answer "
-                                      "their questions directly."));
-  } else if (language == "zh") {
-    base_text = training ? std::string(kTrainingCodingPromptZh)
-                         : std::string(kDelegationPromptZh);
-  } else if (!trimmed_inst.empty() || training) {
-    base_text = config.frontend_contract.value(
+    const std::string en_qa = config.frontend_contract.value(
+        "qa_system_prompt",
+        std::string("You are a helpful voice assistant. You talk with the user "
+                    "by voice and answer their questions directly."));
+    if (language == "zh") {
+      auto it = config.chinese_system_prompts.find(en_qa);
+      base_text = (it != config.chinese_system_prompts.end())
+                      ? it->second
+                      : std::string(kQaPromptZh);
+    } else {
+      base_text = en_qa;
+    }
+  } else if (training) {
+    const std::string en_sys = config.frontend_contract.value(
         "system_prompt", std::string(kDelegationPromptEn));
+    if (language == "zh") {
+      auto it = config.chinese_system_prompts.find(en_sys);
+      base_text = (it != config.chinese_system_prompts.end())
+                      ? it->second
+                      : std::string(kTrainingCodingPromptZh);
+    } else {
+      base_text = en_sys;
+    }
   } else {
-    base_text = std::string(kDelegationPromptEn);
+    // 9b_reproduction: use checkpoint's serving_delegation_prompts_v5_1.json
+    // when present (matches sglang_omni prompt_layout.py); for English with
+    // custom instructions, preserve contract.system_prompt as base.
+    if (language == "en" && !trimmed_inst.empty()) {
+      base_text = config.frontend_contract.value(
+          "system_prompt", std::string(kDelegationPromptEn));
+    } else {
+      auto it = config.delegation_prompts_v5_1.find(language);
+      if (it != config.delegation_prompts_v5_1.end() && !it->second.empty()) {
+        base_text = it->second;
+      } else if (language == "zh") {
+        base_text = std::string(kDelegationPromptZh);
+      } else {
+        base_text = std::string(kDelegationPromptEn);
+      }
+    }
   }
 
   std::string full_sys = base_text;
