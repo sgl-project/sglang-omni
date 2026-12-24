@@ -1893,6 +1893,56 @@ def test_macos_shortcut_supports_plus_and_numpad_enter(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_macos_shortcut_holds_shift_for_shifted_symbols(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Symbols typed with Shift, such as key ? and key *, used to raise and waste a step."""
+    quartz = macos_input.Q
+    sent = []
+    monkeypatch.setattr(quartz, "CGEventPost", lambda tap, event: sent.append(event))
+    shift = quartz.kCGEventFlagMaskShift
+    command = quartz.kCGEventFlagMaskCommand
+
+    shortcuts = [
+        (symbol, unshifted, shift)
+        for symbol, unshifted in zip(
+            '~!@#$%^&*()_{}|:"<>?', "\u00601234567890-[]\\;',./"
+        )
+    ] + [
+        ("Command+?", "/", command | shift),
+        ("Shift+?", "/", shift),
+        ("Command+Shift+{", "[", command | shift),
+        ("/", "/", 0),
+        ("Shift+/", "/", shift),
+        ("Command+,", ",", command),
+    ]
+    for shortcut, unshifted, expected_flags in shortcuts:
+        sent.clear()
+        macos_input.keypress(shortcut)
+        assert [quartz.CGEventGetType(event) for event in sent] == [
+            quartz.kCGEventKeyDown,
+            quartz.kCGEventKeyUp,
+        ]
+        assert [
+            quartz.CGEventGetIntegerValueField(event, quartz.kCGKeyboardEventKeycode)
+            for event in sent
+        ] == [macos_input.KEYS[unshifted]] * 2
+        # The key-up must not carry Shift: macOS would keep it held for the clicks that follow.
+        assert [quartz.CGEventGetFlags(event) for event in sent] == [expected_flags, 0]
+        assert all(
+            quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
+            == macos_input.MARKER
+            for event in sent
+        )
+
+    sent.clear()
+    for unknown in ("??", "\u20ac", "Command+\u00a7", "?+a"):
+        with pytest.raises(PlaywrightError, match="Unknown macOS shortcut"):
+            macos_input.keypress(unknown)
+    assert sent == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 @pytest.mark.parametrize(
     "key,settle",
     [
