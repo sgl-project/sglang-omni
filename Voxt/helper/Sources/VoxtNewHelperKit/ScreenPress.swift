@@ -197,8 +197,10 @@ public enum PressRules {
     /// Whether an event of the tap is the user's input for the app in front.
     /// ignore is Voxt's process, 0 for none; owner answers whose window
     /// takes a click where the event is.
-    public static func counts(_ type: CGEventType, userData: Int64, keyCode: UInt16, targetPid: Int, ignore: Int, owner: () -> Int?) -> Bool {
-        guard !InjectedEvent.isOurs(userData) else { return false }
+    /// momentum: the scroll phase after the fingers left the trackpad, else 0.
+    public static func counts(_ type: CGEventType, userData: Int64, keyCode: UInt16, targetPid: Int, momentum: Int64, ignore: Int, owner: () -> Int?) -> Bool {
+        // Note (Jiaxin Deng): a flick from before the act scrolls on for a second or two.
+        guard !InjectedEvent.isOurs(userData), type != .scrollWheel || momentum == 0 else { return false }
         switch type {
         case .keyDown:
             // Note (Jiaxin Deng): macOS sends the globe key's own key down as fn is released, and fn is how the user speaks to Voxt.

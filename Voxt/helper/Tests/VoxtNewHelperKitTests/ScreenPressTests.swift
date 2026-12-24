@@ -151,8 +151,8 @@ final class ScreenPressTests: XCTestCase {
     // MARK: The user's own input
 
     func testWhoseInputCounts() {
-        func counts(_ type: CGEventType, userData: Int64 = 0, key: UInt16 = 0, to target: Int = 5, ignore: Int = 9, over owner: Int? = 5) -> Bool {
-            PressRules.counts(type, userData: userData, keyCode: key, targetPid: target, ignore: ignore, owner: { owner })
+        func counts(_ type: CGEventType, userData: Int64 = 0, key: UInt16 = 0, to target: Int = 5, momentum: Int64 = 0, ignore: Int = 9, over owner: Int? = 5) -> Bool {
+            PressRules.counts(type, userData: userData, keyCode: key, targetPid: target, momentum: momentum, ignore: ignore, owner: { owner })
         }
         for type in [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel] {
             XCTAssertTrue(counts(type))
@@ -160,6 +160,8 @@ final class ScreenPressTests: XCTestCase {
             XCTAssertFalse(counts(type, over: 9), "on Voxt's window")
             XCTAssertFalse(counts(type, userData: InjectedEvent.marker), "the helper's own")
         }
+        XCTAssertFalse(counts(.scrollWheel, momentum: 2), "the rest of a flick from before")
+        XCTAssertTrue(counts(.leftMouseDown, momentum: 2), "another event has no such phase")
         XCTAssertTrue(counts(.keyDown))
         XCTAssertFalse(counts(.keyDown, to: 9), "typed into Voxt")
         XCTAssertFalse(counts(.keyDown, key: KeyCode.globe))

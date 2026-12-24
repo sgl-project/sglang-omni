@@ -116,7 +116,11 @@ final class Server: @unchecked Sendable {
     let mic: Mic
     let speech: SpeechJobs
     private let lock = NSLock()
-    private var ready = false
+    /// hello was answered. Under lock; a test sets it before its first line.
+    var ready = false
+
+    /// Where receive tells of lines that it drops; tests replace it.
+    var note: (String) -> Void = log
 
     /// Requests slower than this are logged on stderr with where they waited.
     static let slowMs = 250.0
@@ -140,21 +144,7 @@ final class Server: @unchecked Sendable {
     func serve() {
         let thread = Thread { [self] in
             while let line = readLine(strippingNewline: true) {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty { continue }
-                let clock = RequestClock()
-                let msg: Incoming
-                do {
-                    msg = try Incoming.decode(Data(trimmed.utf8))
-                } catch {
-                    log("bad line: \(trimmed.prefix(200))")
-                    continue
-                }
-                guard msg.kind == .request, let id = msg.id, let method = msg.method else {
-                    log("ignored a message that is not a request")
-                    continue
-                }
-                handle(id: id, method: method, msg, clock: clock)
+                receive(line)
             }
             log("stdin closed, exiting")
             exiting("the app went away")
@@ -162,6 +152,21 @@ final class Server: @unchecked Sendable {
         }
         thread.name = "voxtnew.stdin"
         thread.start()
+    }
+
+    /// Handles one line, on the reader thread.
+    func receive(_ line: String) {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return }
+        let clock = RequestClock()
+        // Note (Jiaxin Deng): a bad line can hold what the user types, so only its size is told.
+        guard let msg = try? Incoming.decode(Data(trimmed.utf8)) else {
+            return note("bad line of \(trimmed.utf8.count) bytes")
+        }
+        guard msg.kind == .request, let id = msg.id, let method = msg.method else {
+            return note("ignored a line of \(trimmed.utf8.count) bytes that is not a request")
+        }
+        handle(id: id, method: method, msg, clock: clock)
     }
 
     /// Before any exit: the mouse button that a press holds, a paste's
