@@ -100,6 +100,11 @@ async def released_on_cancel(page: Page) -> AsyncIterator[None]:
         raise
 
 
+def check_hold_time(milliseconds: int) -> None:
+    if not 0 < milliseconds <= MAX_HOLD_MS:
+        raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
+
+
 class WaitCapture:
     """A single-attempt capture, with navigation tracked until handoff."""
 
@@ -217,7 +222,7 @@ class BrowserActions:
         return await self.page.screenshot(type="jpeg", quality=70)
 
     async def enter_text(self, text: str) -> None:
-        if DESKTOP or "\n" not in text.rstrip():
+        if DESKTOP or not any(char in text for char in ("\n", "\r")):
             await self.page.keyboard.type(text)
         else:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
@@ -364,8 +369,7 @@ class BrowserActions:
             raise ValueError(f"unknown action {kind}")
 
     async def hold(self, keys: list[str], ms: int) -> None:
-        if not 0 < ms <= MAX_HOLD_MS:
-            raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
+        check_hold_time(ms)
         async with self.keys_down(keys):
             await asyncio.sleep(ms / 1000)
 
