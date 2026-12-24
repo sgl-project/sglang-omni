@@ -98,7 +98,7 @@ class Settings(BaseModel):
     )
     tts_barge_in: bool = option(True, "voice", "let speech interrupt a spoken reply")
     tts_barge_in_min_seconds: float = option(
-        1.0,
+        0.0,
         "voice",
         "seconds of continuous speech before a spoken reply is interrupted",
         ge=0,

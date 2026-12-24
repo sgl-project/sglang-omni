@@ -308,6 +308,7 @@ class Speech:
         elif not self.speech:
             self.preroll.append(pcm)
         else:
+            self.tts_barge_in_speech_seconds = 0.0
             self.speech.append(pcm)
             self.silence_s += seconds
             spoken_s = len(self.speech) * seconds - self.silence_s

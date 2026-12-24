@@ -55,7 +55,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 * `--vad-rms` (500): how loud a microphone chunk must be to count as speech. When the microphone has gone 12 s without a 0.6 s pause below it, usually because people talk nearby, speech must also be 8 times as loud as the quietest moments of those 12 s to start and 3 times to continue, so that the talkers do not hold the agent. One loud voice next to you, such as a video, and loud typing still count as your speech.
 * `--tts-barge-in` (on): let speech interrupt a spoken reply. Pass `--no-tts-barge-in`, or set `tts_barge_in: false` in YAML, to let a reply finish when the microphone picks up notification sounds or the reply itself. Stop and Esc still interrupt immediately, and a spoken stop phrase stops the task after its transcript is routed.
-* `--tts-barge-in-min-seconds` (1): with barge-in enabled, seconds of continuous speech required before a spoken reply is interrupted. A short notification sound can still produce a transcript, but it does not cut off the reply until it lasts this long. A shorter stop phrase still stops the task after its transcript is routed. Set it to 0 to restore immediate interruption; pressing Stop or Esc still interrupts immediately.
+* `--tts-barge-in-min-seconds` (0): with barge-in enabled, seconds of continuous speech required before a spoken reply is interrupted. A short notification sound can still produce a transcript, but it does not cut off the reply until it lasts this long. A shorter stop phrase still stops the task after its transcript is routed. Set it to about 1 to ignore short notification sounds; pressing Stop or Esc still interrupts immediately.
 
 ## Screen, logs and the rest
 
