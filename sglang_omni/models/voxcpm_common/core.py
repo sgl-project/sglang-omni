@@ -145,19 +145,11 @@ class MiniCPMLongRoPE(nn.Module):
             return
         else:
             pass
-        # The kernel widens each entry on load, so XPU reads the cached tables instead of adding float32 copies to every layer.
-        table_dtype = (
-            torch.float32 if self.cos_cached.is_cuda else self.cos_cached.dtype
+        self.register_buffer(
+            "fused_cos", self.cos_cached.detach().contiguous(), persistent=False
         )
         self.register_buffer(
-            "fused_cos",
-            self.cos_cached.detach().to(table_dtype).contiguous(),
-            persistent=False,
-        )
-        self.register_buffer(
-            "fused_sin",
-            self.sin_cached.detach().to(table_dtype).contiguous(),
-            persistent=False,
+            "fused_sin", self.sin_cached.detach().contiguous(), persistent=False
         )
 
     def forward(

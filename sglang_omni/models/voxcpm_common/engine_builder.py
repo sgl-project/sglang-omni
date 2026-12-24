@@ -263,7 +263,7 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
                     cast_decoder_bf16=self.variant == "voxcpm2"
                 )
             elif device.startswith("xpu"):
-                # Folding weight_norm keeps the decoded samples and drops the per-call weight recomputation, over half of an XPU window decode.
+                # note (siju-samuel): folding weight_norm stops XPU recomputing the AudioVAE weights on every decode.
                 self.vae.optimize_for_inference()
             else:
                 pass

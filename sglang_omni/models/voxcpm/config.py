@@ -22,7 +22,7 @@ class VoxCPMPipelineConfig(VoxCPMPipelineBase):
         "VoxCPMForConditionalGeneration",
         "VoxCPM1ForConditionalGeneration",
     )
-    # XPU loads kernel images and builds AudioVAE kernels for each streaming window width on first use.
+    # note (siju-samuel): XPU builds AudioVAE kernels for each streaming window width on first use.
     server_warmup_request_factory: ClassVar[str | None] = (
         "sglang_omni.models.voxcpm.config.build_server_warmup_request"
         if current_platform.is_xpu()

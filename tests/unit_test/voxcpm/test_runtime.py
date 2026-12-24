@@ -178,12 +178,23 @@ def test_whole_utterance_preserves_stream_and_trims_history(
 
 
 @pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("xpu", marks=pytest.mark.accelerator)]
+)
+@pytest.mark.parametrize(
     ("variant", "patch_size"), [("voxcpm", 2), ("voxcpm", 4), ("voxcpm2", 4)]
 )
 def test_one_patch_window_excludes_reference_from_offline_audio(
-    tokenizer: MagicMock, variant: str, patch_size: int, monkeypatch: pytest.MonkeyPatch
+    tokenizer: MagicMock,
+    variant: str,
+    patch_size: int,
+    device: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A zero-length history must not select the entire reference with a negative-zero slice."""
+    if device == "xpu" and not torch.xpu.is_available():
+        pytest.skip("XPU is required")
+    else:
+        pass
     model = nn.Linear(1, 1)
     model.model = SimpleNamespace(patch_size=patch_size, feat_dim=1)
     reference = torch.full((3, patch_size, 1), -1.0)
@@ -192,7 +203,7 @@ def test_one_patch_window_excludes_reference_from_offline_audio(
         "encode_reference",
         Mock(return_value=(reference, reference.flatten(0, 1))),
     )
-    vae = nn.Linear(1, 1)
+    vae = nn.Linear(1, 1, device=device)
     vae.out_sample_rate = 48000
     vae.decoder_chunk_size = 1
     vae.decode = nn.Identity()

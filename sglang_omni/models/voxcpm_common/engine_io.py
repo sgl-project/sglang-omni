@@ -592,13 +592,18 @@ def make_voxcpm_scheduler_adapters(
                 else:
                     prefix_samples = 0
                 device = next(vae.parameters()).device
-                # XPU builds convolution kernels for each new decode width, so pad to a shared width; the causal decoder keeps padding out of the earlier samples.
+                # note (siju-samuel): XPU builds conv kernels per decode width; the causal decoder keeps the padding out of earlier samples.
                 padding_frames = (
                     -latents.size(0) % XPU_DECODE_BUCKET_FRAMES
                     if device.type == "xpu"
                     else 0
                 )
-                latents = torch.nn.functional.pad(latents, (0, 0, 0, padding_frames))
+                if padding_frames > 0:
+                    latents = torch.nn.functional.pad(
+                        latents, (0, 0, 0, padding_frames)
+                    )
+                else:
+                    pass
                 decoded = vae.decode(latents.to(device).transpose(0, 1).unsqueeze(0))
                 kept_samples = decoded.numel() - padding_frames * vae.decoder_chunk_size
                 waveform = decoded.flatten()[prefix_samples:kept_samples].cpu()
