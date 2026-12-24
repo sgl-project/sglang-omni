@@ -42,6 +42,8 @@ public final class DictationHost: ObservableObject {
     public var waitingMessage: () -> String = { "" }
     /// The microphone was let go after idleTimeout: iOS suspends an app in the background soon after.
     public var onIdleEnd: () -> Void = {}
+    /// The keyboard came on screen while the session is on.
+    public var onKeyboardAppeared: () -> Void = {}
     /// How often the app tells the keyboard it is there, how long each beat
     /// counts, how long an idle held session stays open, and how long an
     /// unacknowledged answer stays on disk.
@@ -49,6 +51,8 @@ public final class DictationHost: ObservableObject {
     private let beatLife: TimeInterval = 10
     var idleTimeout: Duration = .seconds(300)
     var resultRetention: Duration = .seconds(15)
+    /// The longest recording for the keyboard: iOS may end the keyboard while it is away, and then nobody stops it.
+    var maxRecordingDuration: Duration = .seconds(600)
     /// Short backoff before retrying a transient non-permission `hold()` failure
     /// (e.g. a previous foreground app like Codex still releasing its audio session
     /// during the app-switch animation).
@@ -56,6 +60,7 @@ public final class DictationHost: ObservableObject {
 
     private var state: DictationState
     private var lastCommand: Int
+    private var lastAppeared: Date
     private var lastLevel = Date.distantPast
     private var resultPublishedAt: ContinuousClock.Instant?
     private var observation: DarwinObservation?
@@ -83,6 +88,7 @@ public final class DictationHost: ObservableObject {
         self.isExternalRecordingActive = isExternalRecordingActive
         // Commands and answers from before this launch are not run or typed again.
         lastCommand = channel.command()?.id ?? 0
+        lastAppeared = channel.appeared() ?? .distantPast
         state = DictationState(phase: .off, resultID: channel.state()?.resultID ?? 0, command: lastCommand)
         session.$state.sink { [weak self] in self?.sessionChanged($0) }.store(in: &watching)
         session.$level.sink { [weak self] in self?.levelChanged($0) }.store(in: &watching)
@@ -262,6 +268,10 @@ public final class DictationHost: ObservableObject {
         if !queuedHistory.isEmpty {
             onPendingHistory?(queuedHistory)
         }
+        if active, let at = channel.appeared(), at > lastAppeared {
+            lastAppeared = at
+            onKeyboardAppeared()
+        }
         var changed = false
         if !state.result.isEmpty && channel.acknowledgedResultID() >= state.resultID {
             state.result = ""
@@ -286,6 +296,8 @@ public final class DictationHost: ObservableObject {
             return
         }
         switch command.action {
+        case .start where command.expired(at: Date()):
+            DiagnosticsLog.shared.record(.keyboard, "keyboard.command.expired", fields: ["id": "\(command.id)"])
         case .start:
             if !session.isBusy && pendingStart == nil {
                 session.feature = .transcribe // until the stop names it
@@ -452,10 +464,13 @@ public final class DictationHost: ObservableObject {
         let beat = self.beat
         let idleTimeout = self.idleTimeout
         let resultRetention = self.resultRetention
+        let maxRecordingDuration = self.maxRecordingDuration
         heartbeat = Task { [weak self] in
             let clock = ContinuousClock()
             var idleSince = clock.now
             var seenCommand = self?.lastCommand ?? 0
+            var seenAppeared = self?.lastAppeared
+            var recordingSince: ContinuousClock.Instant?
             while !Task.isCancelled {
                 try? await Task.sleep(for: beat)
                 guard let self, !Task.isCancelled else { return }
@@ -468,9 +483,15 @@ public final class DictationHost: ObservableObject {
                     self.state.mainAppRecording = externalActive
                     self.channel.setMainAppRecording(externalActive)
                 }
-                if self.session.isBusy || externalActive || self.lastCommand != seenCommand {
+                recordingSince = self.session.state == .recording ? recordingSince ?? clock.now : nil
+                if let since = recordingSince, since.duration(to: clock.now) >= maxRecordingDuration {
+                    DiagnosticsLog.shared.record(.keyboard, "keyboard.host.recording_limit")
+                    self.session.cancel() // its audio stays in History
+                }
+                if self.session.isBusy || externalActive || self.lastCommand != seenCommand || self.lastAppeared != seenAppeared {
                     idleSince = clock.now
                     seenCommand = self.lastCommand
+                    seenAppeared = self.lastAppeared
                 } else if idleSince.duration(to: clock.now) >= idleTimeout {
                     self.end()
                     self.onIdleEnd()

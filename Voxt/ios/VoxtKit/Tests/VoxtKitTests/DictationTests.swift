@@ -559,7 +559,7 @@ final class FakeInput: TextInput {
     var documentIdentifier: UUID? { isReadyForInput ? id : nil }
     var documentContextBeforeInput: String? {
         guard isReadyForInput else { return nil }
-        return reportsContext ? (reportedBefore ?? String(text.prefix(selection?.lowerBound ?? caret))) : nil
+        return reportsContext ? (reportedBefore.map { text.isEmpty ? "" : $0 } ?? String(text.prefix(selection?.lowerBound ?? caret))) : nil
     }
     var documentContextAfterInput: String? {
         guard isReadyForInput else { return nil }
@@ -664,8 +664,8 @@ final class FakeInput: TextInput {
         #expect(s.model.status == .off)
         s.model.press()
         #expect(s.opened.urls == [DictationChannel.startURL] && !s.model.isRecording)
-        // A session whose heartbeat ran out is gone too.
-        s.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-1)))
+        // A session whose heartbeat ran out long ago is gone too.
+        s.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-31)))
         #expect(s.model.status == .off)
         s.model.press()
         #expect(s.opened.urls.count == 2 && s.channel!.command() == nil)
@@ -676,7 +676,7 @@ final class FakeInput: TextInput {
         #expect(s.model.status == .ready)
         s.model.press()
         #expect(s.model.stage == .choosing && s.model.status == .recording(0) && s.model.startedAt != nil)
-        #expect(s.channel!.command() == DictationCommand(id: 5, action: .start))
+        #expect(s.channel!.command()?.id == 5 && s.channel!.command()?.action == .start)
         s.model.refresh() // the app has not started yet: still shown as recording
         #expect(s.model.status == .recording(0))
         s.handled(.recording, level: 0.4)
@@ -779,7 +779,7 @@ final class FakeInput: TextInput {
         s.publish(Self.alive(.done, resultID: 1, result: "Again."))
         #expect(s.input.typed == ["Hello."])
         s.publish(Self.alive(.done, resultID: 2, result: "Again."))
-        #expect(s.input.typed == ["Hello.", "Again."])
+        #expect(s.input.typed == ["Hello.", " Again."]) // one space after English text
         s.publish(Self.alive(.done, resultID: 3, result: ""))
         #expect(s.input.typed.count == 2)
     }

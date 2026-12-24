@@ -182,7 +182,7 @@ public enum LocalEngines {
     nonisolated(unsafe) static var asrMemoryReleaseAt: TimeInterval?
     /// The ASR was let go for low memory within `memoryBackoff`: loading it back now would meet the same pressure, so
     /// only a press does (the keyboard appearing alone does not).
-    static var asrReleasedForMemoryLately: Bool {
+    public static var asrReleasedForMemoryLately: Bool {
         stateLock.withLock {
             current.asr == .released(.memory) && asrMemoryReleaseAt.map { ProcessInfo.processInfo.systemUptime - $0 < memoryBackoff } == true
         }

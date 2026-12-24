@@ -35,13 +35,18 @@ public struct DictationCommand: Codable, Equatable, Sendable {
     public var feature: DictationFeature?
     /// For retry and discard.
     public var take: UUID?
+    /// For start: past it the keyboard gave the press up, so the app does not record.
+    public var deadline: Date?
 
-    public init(id: Int, action: Action, feature: DictationFeature? = nil, take: UUID? = nil) {
+    public init(id: Int, action: Action, feature: DictationFeature? = nil, take: UUID? = nil, deadline: Date? = nil) {
         self.id = id
         self.action = action
         self.feature = feature
         self.take = take
+        self.deadline = deadline
     }
+
+    public func expired(at now: Date) -> Bool { deadline.map { $0 <= now } ?? false }
 }
 
 /// What the app tells the keyboard.
@@ -1106,6 +1111,17 @@ public final class DictationChannel: @unchecked Sendable {
     public func command() -> DictationCommand? {
         read(DictationCommand.self, from: commandURL)
     }
+
+    private var appearedURL: URL { directory.appendingPathComponent("appeared.json") }
+    private struct Appeared: Codable { var at: Date }
+
+    /// The keyboard came on screen: the app loads its local models back, so the press after it does not wait for them.
+    public func keyboardAppeared(at: Date = Date()) throws {
+        try write(Appeared(at: at), to: appearedURL)
+        post(.command)
+    }
+
+    public func appeared() -> Date? { read(Appeared.self, from: appearedURL)?.at }
 
     public func publish(_ state: DictationState) throws {
         try write(state, to: stateURL)
