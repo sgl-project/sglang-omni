@@ -7,6 +7,10 @@ import pytest
 
 from sglang_omni.models.arkasr import engine_builder
 from sglang_omni.models.arkasr.engine_builder import ArkasrEngineBuilder
+from sglang_omni.scheduling.stage_kv_budget import (
+    consume_stage_kv_cache_bytes,
+    stage_kv_cache_budget,
+)
 
 MAX_RUNNING_REQUESTS = 64
 CONTEXT_LENGTH = 3000 // 2 + 256 + 8
@@ -56,3 +60,31 @@ def test_cpu_engine_caps_the_kv_pool_at_a_full_context_per_running_request(
         }
     else:
         assert overrides == {"max_running_requests": MAX_RUNNING_REQUESTS}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "kv_cache_bytes", "expected_max_total_tokens"),
+    [
+        ({"max_running_requests": 8}, None, 8 * CONTEXT_LENGTH),
+        ({"max_running_requests": 8, "context_length": 4096}, None, 8 * 4096),
+        ({"max_running_requests": 64, "max_total_tokens": 32768}, None, 32768),
+        ({"max_running_requests": 64}, 2 * 1024**3, None),
+    ],
+)
+def test_cpu_kv_pool_cap_yields_to_operator_budgets(
+    monkeypatch: pytest.MonkeyPatch,
+    overrides: dict[str, object],
+    kv_cache_bytes: int | None,
+    expected_max_total_tokens: int | None,
+) -> None:
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: True)
+    builder = make_builder()
+
+    if kv_cache_bytes is None:
+        builder.adjust_overrides(overrides)
+    else:
+        with stage_kv_cache_budget("asr", kv_cache_bytes):
+            builder.adjust_overrides(overrides)
+            consume_stage_kv_cache_bytes()
+
+    assert overrides.get("max_total_tokens") == expected_max_total_tokens
