@@ -129,12 +129,10 @@ def matches_expected(
 def build_router_config(mode: str) -> dict[str, object]:
     desktop = mode in ("macos", "windows")
     macos = mode == "macos"
-    computer = "Mac" if macos else "Windows computer"
     tools = router.router_tools(desktop, macos)
     return {
         "DESKTOP": desktop,
         "MACOS": macos,
-        "COMPUTER": computer,
         "ROUTER_PROMPT": router.router_prompt(desktop, macos),
         "ROUTER_TOOLS": tools,
         "ROUTER_PARAMETERS": tool_parameters(tools),
@@ -261,6 +259,20 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "press_key",
             {"key": "Enter"},
         ),
+        RouteCase(
+            (),
+            "Active window: Safari",
+            "启动文本编辑",
+            "open_app",
+            {"name": ("TextEdit",)},
+        ),
+        RouteCase(
+            (),
+            "Active window: Finder — Documents",
+            "Launch Calculator.",
+            "open_app",
+            {"name": ("Calculator",)},
+        ),
     ],
     "windows": [
         RouteCase(
@@ -354,6 +366,20 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "look",
             {},
         ),
+        RouteCase(
+            (),
+            "Active window: Claude",
+            "启动记事本",
+            "open_app",
+            {"name": ("notepad",)},
+        ),
+        RouteCase(
+            (),
+            "Active window: Claude",
+            "把计算器打开",
+            "open_app",
+            {"name": ("calc",)},
+        ),
     ],
     "browser": [
         RouteCase(
@@ -432,6 +458,27 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "把日历那个标签页切到前台",
             "switch_tab",
             {"index": 2},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Mail (active)  [2] 2048",
+            "Press Escape.",
+            "press_key",
+            {"key": "Escape"},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Mail (active)  [2] 2048  [3] Calendar",
+            "Play 2048 for a while.",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] 2048 (active)  [2] Mail",
+            "Switch to the Mail tab and reply to Alice.",
+            "look",
+            {},
         ),
     ],
 }
