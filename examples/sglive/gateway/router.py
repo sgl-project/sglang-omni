@@ -149,18 +149,25 @@ DICTATE = re.compile(
 )
 # "写上明天见，然后保存" and "Type hello and press Enter" ask for a key after the text. The router model types the whole
 # sentence, with its thinking off, so these go straight to the agent that sees the screen.
+# The recognizer writes Command+S also as "command S" and "Command 加 S".
+SHORTCUT = (
+    r"(?:(?:command|cmd|control|ctrl|option|alt|shift)[\s+＋加-]*)+"
+    r"(?:[a-z0-9]|enter|return|回车)"
+)
 TYPE_THEN_ACT = re.compile(
     POLITE
-    + r"(?:再|接着|继续)?(?:打字|输入|键入|写[，,:：\s]|[写打记加](?:上|下|一?[句个])).+"
+    + r"(?:在[^，,。；;]{1,12}里面?)?(?:再|接着|继续)?(?:打字|输入|键入|写[，,:：\s]|[写打记加](?:上|下|一?[句个])).+"
     # A bare 再 or 并 before a send word is often part of the text: 写下请大家修改后再提交
     + r"(?:(?:[，,。；;\s]|然后|接着)(?:并且?)?再?(?:按(?:一下|下)?)?(?:发送|发出去|提交|保存|存一下|换行|回车|关掉|关闭)"
-    + r"|并且?(?:按(?:一下|下)?)?(?:保存|存一下|换行|回车|关掉|关闭))"
+    + r"|并且?(?:按(?:一下|下)?)?(?:保存|存一下|换行|回车|关掉|关闭)"
+    + rf"|(?:[，,。；;\s]|然后|接着)(?:并且?)?再?按(?:一下|下)?\s*{SHORTCUT}\s*键?\s*(?:来)?(?:发送|提交|保存|存一下|关掉|关闭)?)"
     + r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$",
-    re.DOTALL,
+    re.IGNORECASE | re.DOTALL,
 )
 ENGLISH_TYPE_THEN_ACT = re.compile(
     r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+\S.*(?:,|\band|\bthen)\s+"
     r"(?:(?:press|hit)\s+(?:the\s+)?(?:enter|return|send|submit|save)(?:\s+(?:key|button))?"
+    rf"|(?:press|hit)\s+{SHORTCUT}(?:\s+to\s+(?:save|send|submit|close)(?:\s+(?:it|this|the\s+(?:file|document|window|note|message)))?)?"
     r"|(?:save|send|submit|close)(?:\s+(?:it|this|(?:the|this)\s+(?:file|document|window|note|message)))?)"
     r"(?:\s+for\s+me)?[.!\s]*$",
     re.IGNORECASE | re.ASCII | re.DOTALL,
