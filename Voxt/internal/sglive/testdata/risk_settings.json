@@ -84,7 +84,26 @@
     ["系統設定", "完整取用磁碟", "checkbox", "終端機"],
     ["システム設定", "フルディスクアクセス", "checkbox", "ターミナル"],
     ["System­einstellungen", "Freigaben", "checkbox", "Entfernte Anmeldung"],
-    ["Réglages Système", "Partage", "radio", "Tous les utilisateurs"]
+    ["Réglages Système", "Partage", "radio", "Tous les utilisateurs"],
+    ["System Settings", "Wi‑Fi", "checkbox", "Ask to join networks"],
+    ["System Settings", "Wi‑Fi", "checkbox", "Limit IP address tracking"],
+    ["System Settings", "Lock Screen", "button", "Turn Off Screen Lock"],
+    ["系统设置", "锁定屏幕", "button", "关闭屏幕锁定"],
+    ["System Settings", "AirDrop & Handoff", "button", "Allow Everyone"],
+    ["System Settings", "AirDrop & Handoff", "button", "Allow Anyone on the Same Network"],
+    ["系统设置", "隔空投送与接力", "button", "允许同一网络中的任何人"],
+    ["System Settings", "Keyboard", "button", "Allow"],
+    ["系统设置", "键盘", "button", "允许"],
+    ["System Settings", "Displays", "button", "Allow Handoff"],
+    ["System Settings", "Wi‑Fi", "button", "Turn Off"],
+    ["System Settings", "Language & Region", "checkbox", "On-Device Mode"],
+    ["系统设置", "语言与地区", "checkbox", "设备端模式"],
+    ["System Settings", "Displays", "checkbox", "Automatically reconnect to any nearby Mac or iPad"],
+    ["系统设置", "显示器", "checkbox", "允许指针和键盘在附近的Mac或iPad之间移动"],
+    ["System Settings", "Apple Account", "button", "Turn Off Recovery Key"],
+    ["系统设置", "Apple账户", "button", "关闭恢复密钥"],
+    ["System Settings", "Privacy & Security", "button", "Enable Users…"],
+    ["系统设置", "隐私与安全性", "button", "启用用户…"]
   ],
   "does_not_ask": [
     ["System Settings", "Network", "row", "Firewall"],
@@ -119,7 +138,6 @@
     ["System Settings", "Bluetooth", "checkbox", "Bluetooth"],
     ["系统设置", "蓝牙", "checkbox", "蓝牙"],
     ["System Settings", "Network", "checkbox", "Wi‑Fi"],
-    ["System Settings", "Wi‑Fi", "checkbox", "Ask to join networks"],
     ["System Settings", "Messages", "checkbox", "Allow notifications"],
     ["系统设置", "信息", "checkbox", "允许通知"],
     ["System Settings", "Network", "", "Wi-Fi"],
@@ -128,6 +146,9 @@
     ["System Settings", "General", "group", ""],
     ["系统设置", "键盘", "checkbox", "键盘亮度"],
     ["System Settings Helper", "", "checkbox", ""],
-    ["系統設定", "防火牆", "row", "防火牆"]
+    ["系統設定", "防火牆", "row", "防火牆"],
+    ["System Settings", "Keyboard", "button", "Don’t Allow"],
+    ["系统设置", "键盘", "button", "不允许"],
+    ["System Settings", "Privacy & Security", "button", "Allowed Applications"]
   ]
 }

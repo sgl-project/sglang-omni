@@ -686,6 +686,10 @@ class DesktopPage:
         ]
         if entry is not None:
             return found
+        # Note (Jiaxin Deng): a list that was cut can have a row and not the switch in it.
+        judged = any(role in ("checkbox", "radio", "button") for role, _ in found)
+        if not judged and any(ax.holds_switch(row["element"]) for row in within):
+            found.append(("", [control["name"] for control in within]))
         for hit in hits:
             if hit is None:
                 found.append(("", []))
@@ -694,8 +698,8 @@ class DesktopPage:
             if self.is_page(hit):
                 if not within and presses_focused(action):
                     found.append(("", [hit[1]]))
-            elif role == "row" and ax.holds_switch(hit[0]):
-                if not any(kind in ("checkbox", "radio") for kind, _ in found):
+            elif role in ("row", "tabs") and ax.holds_switch(hit[0]):
+                if not judged:
                     found.append(("", [hit[1]]))
             elif role:
                 found.append(

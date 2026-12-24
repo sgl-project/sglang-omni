@@ -18,13 +18,13 @@ SETTINGS_APP = re.compile(
     r"|Ρυθμίσεις συστήματος|Системні параметри|Системные настройки|הגדרות המערכת|إعدادات النظام"
     r"|सिस्टम सेटिंग|การตั้งค่าระบบ"
 )
-# The name of a switch, or the title of a page whose buttons Allow and Turn Off count.
+# The name of a switch, or the title of a page whose button Turn On counts.
 SECURITY = re.compile(
     r"firewall|filevault|remote (?:login|management|desktop|apple ?events|application scripting)"
     r"|(?:file|screen|media|music|printer|scanner|internet|bluetooth|disc|cd|web|windows) sharing|content caching"
-    r"|incoming connections|stealth mode|lockdown|full disk access|guest|administer this computer|reset password|airplay receiver|dictation"
+    r"|incoming connections|stealth mode|lockdown|full disk access|guest|administer this computer|reset password|airplay receiver|dictation|on-device mode|nearby mac or ipad"
     r"|防火墙|文件保险箱|远程(?:登录|管理|桌面|Apple事件|应用程序脚本)|(?:文件|屏幕|媒体|音乐|打印机|扫描仪|互联网|蓝牙|光盘|CD|网站|Windows)共享"
-    r"|内容缓存|传入连接|隐身模式|锁定模式|完全磁盘访问|磁盘进行完全访问|客人|管理这台电脑|重设密码|隔空播放接收器|听写"
+    r"|内容缓存|传入连接|隐身模式|锁定模式|完全磁盘访问|磁盘进行完全访问|客人|管理这台电脑|重设密码|隔空播放接收器|听写|设备端模式|附近的Mac或iPad"
     r"|^(?:sharing|require password|privacy|security|privacy & security|accessibility|input monitoring|automation|app management|device control and data access"
     r"|screen (?:& system audio )?recording|files & folders|developer tools|camera|microphone|location services|local network"
     r"|contacts|calendars|reminders|photos|speech recognition|media & apple music|motion & fitness"
@@ -36,7 +36,7 @@ SECURITY = re.compile(
 # No switch there protects or shares the Mac, but for one that SECURITY names.
 HARMLESS_PAGE = re.compile(
     r"^(?:appearance|displays|desktop & dock|wallpaper|screen saver|sound|keyboard|trackpad|mouse|game controllers|notifications"
-    r"|menu bar|control center|battery|date & time|language & region|wi[-‑]fi"
+    r"|menu bar|control center|battery|date & time|language & region"
     r"|外观|显示器|桌面与程序坞|墙纸|屏幕保护程序|声音|键盘|触控板|鼠标|游戏控制器|通知|菜单栏|控制中心|电池|日期与时间|语言与地区)$",
     re.IGNORECASE,
 )
@@ -44,14 +44,14 @@ HARMLESS_PAGE = re.compile(
 HARMLESS_SWITCH = re.compile(
     r"^(?:wi[-‑]fi|bluetooth|蓝牙|allow notifications|允许通知)$", re.IGNORECASE
 )
-# A button in place of a switch, as FileVault and Lockdown Mode have.
+# A button in place of a switch, as FileVault has, or one that lets somebody in.
 TURNS = re.compile(
-    r"^(?:turn (?:on|off)(?:…|\.\.\.| lockdown mode| encryption| filevault| & restart)|(?:open|allow) anyway|allow from anywhere"
-    r"|(?:打开|关闭)(?:…|锁定模式|加密|并重新启动|并重启)|仍要打开|仍然允许|允许任何来源)$",
+    r"^(?:turn off|turn on(?:…|\.\.\.| lockdown mode| encryption| filevault| & restart)$|allow(?:[^a-z]|$)|open anyway|enable users?(?:…|\.\.\.))"
+    r"|^(?:关闭.|打开(?:…|锁定模式|加密|并重新启动|并重启)$|允许|仍然允许|仍要打开|启用用户)",
     re.IGNORECASE,
 )
 # Not on a page of something else: in Chinese it is also Open and Close.
-BARE_TURNS = re.compile(r"^(?:turn (?:on|off)|allow|打开|关闭|允许)$", re.IGNORECASE)
+BARE_TURNS = re.compile(r"^(?:turn on|打开|关闭)$", re.IGNORECASE)
 
 
 def changes_security(

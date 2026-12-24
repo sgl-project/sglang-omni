@@ -19,12 +19,12 @@ var (
 		`|Ρυθμίσεις συστήματος|Системні параметри|Системные настройки|הגדרות המערכת|إعدادات النظام` +
 		`|सिस्टम सेटिंग|การตั้งค่าระบบ)$`)
 
-	// security is the name of a switch, or the title of a page whose buttons Allow and Turn Off count.
+	// security is the name of a switch, or the title of a page whose button Turn On counts.
 	security = regexp.MustCompile(`(?i)firewall|filevault|remote (?:login|management|desktop|apple ?events|application scripting)` +
 		`|(?:file|screen|media|music|printer|scanner|internet|bluetooth|disc|cd|web|windows) sharing|content caching` +
-		`|incoming connections|stealth mode|lockdown|full disk access|guest|administer this computer|reset password|airplay receiver|dictation` +
+		`|incoming connections|stealth mode|lockdown|full disk access|guest|administer this computer|reset password|airplay receiver|dictation|on-device mode|nearby mac or ipad` +
 		`|防火墙|文件保险箱|远程(?:登录|管理|桌面|Apple事件|应用程序脚本)|(?:文件|屏幕|媒体|音乐|打印机|扫描仪|互联网|蓝牙|光盘|CD|网站|Windows)共享` +
-		`|内容缓存|传入连接|隐身模式|锁定模式|完全磁盘访问|磁盘进行完全访问|客人|管理这台电脑|重设密码|隔空播放接收器|听写` +
+		`|内容缓存|传入连接|隐身模式|锁定模式|完全磁盘访问|磁盘进行完全访问|客人|管理这台电脑|重设密码|隔空播放接收器|听写|设备端模式|附近的Mac或iPad` +
 		`|^(?:sharing|require password|privacy|security|privacy & security|accessibility|input monitoring|automation|app management|device control and data access` +
 		`|screen (?:& system audio )?recording|files & folders|developer tools|camera|microphone|location services|local network` +
 		`|contacts|calendars|reminders|photos|speech recognition|media & apple music|motion & fitness` +
@@ -34,17 +34,17 @@ var (
 
 	// harmlessPage has no switch that protects or shares the Mac, but for one that security names.
 	harmlessPage = regexp.MustCompile(`(?i)^(?:appearance|displays|desktop & dock|wallpaper|screen saver|sound|keyboard|trackpad|mouse|game controllers|notifications` +
-		`|menu bar|control center|battery|date & time|language & region|wi[-‑]fi` +
+		`|menu bar|control center|battery|date & time|language & region` +
 		`|外观|显示器|桌面与程序坞|墙纸|屏幕保护程序|声音|键盘|触控板|鼠标|游戏控制器|通知|菜单栏|控制中心|电池|日期与时间|语言与地区)$`)
 	// harmlessSwitch asks on no page but one of security.
 	harmlessSwitch = regexp.MustCompile(`(?i)^(?:wi[-‑]fi|bluetooth|蓝牙|allow notifications|允许通知)$`)
 
-	// turns is the name of a button in place of a switch, as FileVault and Lockdown Mode have.
-	turns = regexp.MustCompile(`(?i)^(?:turn (?:on|off)(?:…|\.\.\.| lockdown mode| encryption| filevault| & restart)|(?:open|allow) anyway|allow from anywhere` +
-		`|(?:打开|关闭)(?:…|锁定模式|加密|并重新启动|并重启)|仍要打开|仍然允许|允许任何来源)$`)
+	// turns is the name of a button in place of a switch, as FileVault has, or of one that lets somebody in.
+	turns = regexp.MustCompile(`(?i)^(?:turn off|turn on(?:…|\.\.\.| lockdown mode| encryption| filevault| & restart)$|allow(?:[^a-z]|$)|open anyway|enable users?(?:…|\.\.\.))` +
+		`|^(?:关闭.|打开(?:…|锁定模式|加密|并重新启动|并重启)$|允许|仍然允许|仍要打开|启用用户)`)
 
 	// bareTurns does not count on a page of something else: in Chinese it is also Open and Close.
-	bareTurns = regexp.MustCompile(`(?i)^(?:turn (?:on|off)|allow|打开|关闭|允许)$`)
+	bareTurns = regexp.MustCompile(`(?i)^(?:turn on|打开|关闭)$`)
 )
 
 // changesSecurity reports whether a press of a control of role, in the window title of app, can change what protects or

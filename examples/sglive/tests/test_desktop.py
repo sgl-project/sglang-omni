@@ -3818,6 +3818,9 @@ SETTINGS_TREE = {
     "unnamed switch": ("AXCheckBox", "", "group", None),
     "beside": ("AXStaticText", "Firewall", "group", None),
     "label": ("AXStaticText", "About", "group", None),
+    "tabs": ("AXTabGroup", "", "window", None),
+    "group in the tabs": ("AXGroup", "", "tabs", None),
+    "switch in the tabs": ("AXCheckBox", "", "group in the tabs", None),
     "options": ("AXButton", "Options…", "group", None),
     "turn off": ("AXButton", "Turn Off…", "group", None),
     "menu": ("AXPopUpButton", "", "group", "format"),
@@ -3923,6 +3926,9 @@ def settings_page(quartz_page, monkeypatch: pytest.MonkeyPatch):
         (None, "the page", None, "the page (Network)"),  # nobody could read it
         ("group", "the page", None, "the page (Network)"),  # a switch is in it
         ("label", "the page", None, None),
+        ("tabs", "the item", None, "the item (Network)"),
+        ("group in the tabs", "the item", None, "the item (Network)"),
+        ("group", "the item", "row of an app", "Terminal (Network)"),  # a cut list
     ],
 )
 @pytest.mark.parametrize("app", ["System Settings", "Notes"])
