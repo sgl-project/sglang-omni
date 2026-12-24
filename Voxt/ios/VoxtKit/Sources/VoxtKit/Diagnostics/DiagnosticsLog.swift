@@ -290,6 +290,7 @@ public final class DiagnosticsLog: @unchecked Sendable {
     private let maxEvents: Int
     private let lock = NSLock()
     private var config = DiagnosticsConfig()
+    private var hasConfigured = false
     private var buffer: [DiagnosticsEvent] = []
     private var telemetryBuffer: [DiagnosticsStore.TelemetryRun] = []
     private var store: DiagnosticsStore?
@@ -317,23 +318,26 @@ public final class DiagnosticsLog: @unchecked Sendable {
     }
 
     public func setConfig(_ newConfig: DiagnosticsConfig) {
-        let (shouldPurgeAudio, activeStore): (Bool, DiagnosticsStore?) = lock.withLock {
+        let (shouldPurgeAudio, activeStore, shouldPurgeTakeLog): (Bool, DiagnosticsStore?, Bool) = lock.withLock {
             let wasEnabled = config.enabled
             let hadAudio = config.includeAudioDiagnostics
+            let wasConfigured = hasConfigured
+            hasConfigured = true
             config = newConfig
-            if wasEnabled && !newConfig.enabled {
+            let turnedOff = wasConfigured && wasEnabled && !newConfig.enabled
+            if turnedOff {
                 buffer.removeAll(keepingCapacity: false)
                 telemetryBuffer.removeAll(keepingCapacity: false)
             }
-            let shouldPurgeAudio = (wasEnabled && !newConfig.enabled) || (hadAudio && !newConfig.includeAudioDiagnostics)
-            return (shouldPurgeAudio, wasEnabled && !newConfig.enabled ? store : nil)
+            let shouldPurgeAudio = turnedOff || (hadAudio && !newConfig.includeAudioDiagnostics)
+            return (shouldPurgeAudio, turnedOff ? store : nil, turnedOff)
         }
         activeStore?.clear(source: "app")
         activeStore?.clearTelemetryRuns()
         if shouldPurgeAudio {
             removeAudioComparisonFiles()
         }
-        if self === DiagnosticsLog.shared && !newConfig.enabled {
+        if shouldPurgeTakeLog && self === DiagnosticsLog.shared {
             TakeLog.shared?.clearFiles()
         }
     }
@@ -1060,7 +1064,7 @@ public final class DiagnosticsLog: @unchecked Sendable {
             telemetryEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             telemetryEncoder.dateEncodingStrategy = .iso8601
             if let telemetryData = try? telemetryEncoder.encode(telemetryPayload) {
-                entries.append(("telemetry_metrics.json", telemetryData))
+                entries.append(("performance_metrics.json", telemetryData))
             }
             if let systemSnapshot, let sysData = try? encoder.encode(systemSnapshot) {
                 entries.append(("system.json", sysData))

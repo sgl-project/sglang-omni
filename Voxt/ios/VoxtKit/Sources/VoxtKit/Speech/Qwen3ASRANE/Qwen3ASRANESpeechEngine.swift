@@ -13,13 +13,25 @@ public struct Qwen3ASRANERunSummary: Equatable, Sendable {
     public let tokPerSec: Double?
     public let rtf: Double?
     public let ttftMs: Int?
+    public let loadMs: Int?
+    public let wasColdLoad: Bool
 
-    public init(path: String, chunks: Int, tokPerSec: Double?, rtf: Double?, ttftMs: Int?) {
+    public init(
+        path: String,
+        chunks: Int,
+        tokPerSec: Double?,
+        rtf: Double?,
+        ttftMs: Int?,
+        loadMs: Int? = nil,
+        wasColdLoad: Bool = false
+    ) {
         self.path = path
         self.chunks = chunks
         self.tokPerSec = tokPerSec
         self.rtf = rtf
         self.ttftMs = ttftMs
+        self.loadMs = loadMs
+        self.wasColdLoad = wasColdLoad
     }
 }
 
@@ -540,7 +552,9 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
                     chunks: chunks,
                     tokPerSec: tokPerSec,
                     rtf: rtf,
-                    ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil
+                    ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil,
+                    loadMs: totalLoadMs > 0 ? Int(totalLoadMs.rounded()) : nil,
+                    wasColdLoad: anyColdLoad
                 ))
                 Task { @MainActor in
                     let batteryAfter = Self.sampleBatteryState()
@@ -730,7 +744,9 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
             chunks: ranChunks,
             tokPerSec: batchTokPerSec,
             rtf: batchRTF,
-            ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil
+            ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil,
+            loadMs: totalLoadMs > 0 ? Int(totalLoadMs.rounded()) : nil,
+            wasColdLoad: anyColdLoad
         ))
         store.markCompiled()
         guard !joined.isEmpty else {

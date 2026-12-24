@@ -309,4 +309,27 @@ import Testing
         let pickerText = try Self.read(Self.uiSourcesURL().appendingPathComponent("ModelPickerSheet.swift"))
         #expect(pickerText.contains("discoverModelsForAccount"), "ProviderModelCatalogView must support live model refresh")
     }
+
+    @Test func evalLocalPerformancePipelinesAndHonestReporting() throws {
+        let kbDirectText = try Self.read(Self.iosURL().appendingPathComponent("App/Keyboard/ExperimentalWebKit/KeyboardDirectPipeline.swift"))
+        #expect(kbDirectText.contains("recordKeyboardTelemetryRun"), "KeyboardDirectPipeline must persist performance runs via DictationChannel")
+
+        let perfViewText = try Self.read(Self.uiSourcesURL().appendingPathComponent("DeveloperTelemetryView.swift"))
+        #expect(perfViewText.contains("ingestPendingKeyboardHistory()"), "DeveloperTelemetryView must ingest pending keyboard history before querying")
+        #expect(perfViewText.contains("scenePhase"), "DeveloperTelemetryView must auto-refresh when returning to foreground")
+
+        let modelLoadText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtKit/Speech/ModelLoad.swift"))
+        #expect(modelLoadText.contains("recordTelemetryRun"), "ModelLoad must record local model compile/load runs")
+
+        let crashRecorderText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtKit/Diagnostics/VoxtCrashRecorder.swift"))
+        #expect(crashRecorderText.contains("didReceive(_ payloads: [MXMetricPayload])"), "VoxtCrashRecorder must persist MetricKit MXMetricPayload")
+
+        let sessionText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtKit/Session/VoiceSession.swift"))
+        #expect(
+            sessionText.contains("uses17B || settings.speech.engine == .local")
+                && sessionText.contains("uses17B || snapshot.speech.engine == .local"),
+            "VoiceSession must attach Go DSP chunk cleaner for both 1.7B and local 0.6B"
+        )
+        #expect(sessionText.contains("let llmRan: Bool"), "VoiceSession must gate llmMs on LLM actually running")
+    }
 }

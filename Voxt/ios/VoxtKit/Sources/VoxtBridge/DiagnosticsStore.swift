@@ -59,6 +59,21 @@ public final class DiagnosticsStore: @unchecked Sendable {
         public let residentMB: Double?
         public let peakResidentMB: Double?
         public let thermalState: String
+        public let modelLoadMs: Int?
+        public let wasColdLoad: Bool
+        public let wasCompiled: Bool
+        public let memoryMode: String
+        public let idleUnloadSec: Int?
+        public let detail: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case id, timestamp, source, stage, speechProvider, llmProvider
+            case audioDurationMs, totalMs, dspMs, asrMs, llmMs
+            case success, errorCategory
+            case batteryBeforePct, batteryAfterPct, batteryDeltaPct, batteryCharging
+            case residentMB, peakResidentMB, thermalState
+            case modelLoadMs, wasColdLoad, wasCompiled, memoryMode, idleUnloadSec, detail
+        }
 
         public init(
             id: UUID = UUID(),
@@ -80,7 +95,13 @@ public final class DiagnosticsStore: @unchecked Sendable {
             batteryCharging: Bool = false,
             residentMB: Double? = nil,
             peakResidentMB: Double? = nil,
-            thermalState: String = "nominal"
+            thermalState: String = "nominal",
+            modelLoadMs: Int? = nil,
+            wasColdLoad: Bool = false,
+            wasCompiled: Bool = false,
+            memoryMode: String = "",
+            idleUnloadSec: Int? = nil,
+            detail: String? = nil
         ) {
             self.id = id
             self.timestamp = timestamp
@@ -102,6 +123,42 @@ public final class DiagnosticsStore: @unchecked Sendable {
             self.residentMB = residentMB
             self.peakResidentMB = peakResidentMB
             self.thermalState = thermalState
+            self.modelLoadMs = modelLoadMs
+            self.wasColdLoad = wasColdLoad
+            self.wasCompiled = wasCompiled
+            self.memoryMode = memoryMode
+            self.idleUnloadSec = idleUnloadSec
+            self.detail = detail
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+            timestamp = try c.decodeIfPresent(Date.self, forKey: .timestamp) ?? Date()
+            source = try c.decodeIfPresent(String.self, forKey: .source) ?? "app"
+            stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? "utterance"
+            speechProvider = try c.decodeIfPresent(String.self, forKey: .speechProvider) ?? ""
+            llmProvider = try c.decodeIfPresent(String.self, forKey: .llmProvider) ?? ""
+            audioDurationMs = try c.decodeIfPresent(Int.self, forKey: .audioDurationMs)
+            totalMs = try c.decodeIfPresent(Int.self, forKey: .totalMs)
+            dspMs = try c.decodeIfPresent(Int.self, forKey: .dspMs)
+            asrMs = try c.decodeIfPresent(Int.self, forKey: .asrMs)
+            llmMs = try c.decodeIfPresent(Int.self, forKey: .llmMs)
+            success = try c.decodeIfPresent(Bool.self, forKey: .success) ?? true
+            errorCategory = try c.decodeIfPresent(String.self, forKey: .errorCategory)
+            batteryBeforePct = try c.decodeIfPresent(Int.self, forKey: .batteryBeforePct)
+            batteryAfterPct = try c.decodeIfPresent(Int.self, forKey: .batteryAfterPct)
+            batteryDeltaPct = try c.decodeIfPresent(Double.self, forKey: .batteryDeltaPct)
+            batteryCharging = try c.decodeIfPresent(Bool.self, forKey: .batteryCharging) ?? false
+            residentMB = try c.decodeIfPresent(Double.self, forKey: .residentMB)
+            peakResidentMB = try c.decodeIfPresent(Double.self, forKey: .peakResidentMB)
+            thermalState = try c.decodeIfPresent(String.self, forKey: .thermalState) ?? "nominal"
+            modelLoadMs = try c.decodeIfPresent(Int.self, forKey: .modelLoadMs)
+            wasColdLoad = try c.decodeIfPresent(Bool.self, forKey: .wasColdLoad) ?? false
+            wasCompiled = try c.decodeIfPresent(Bool.self, forKey: .wasCompiled) ?? false
+            memoryMode = try c.decodeIfPresent(String.self, forKey: .memoryMode) ?? ""
+            idleUnloadSec = try c.decodeIfPresent(Int.self, forKey: .idleUnloadSec)
+            detail = try c.decodeIfPresent(String.self, forKey: .detail)
         }
     }
 
@@ -163,10 +220,44 @@ public final class DiagnosticsStore: @unchecked Sendable {
                 battery_charging INTEGER NOT NULL,
                 resident_mb REAL,
                 peak_mb REAL,
-                thermal_state TEXT NOT NULL
+                thermal_state TEXT NOT NULL,
+                model_load_ms INTEGER,
+                was_cold_load INTEGER NOT NULL DEFAULT 0,
+                was_compiled INTEGER NOT NULL DEFAULT 0,
+                memory_mode TEXT NOT NULL DEFAULT '',
+                idle_unload_sec INTEGER,
+                detail TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON telemetry_runs(ts);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_telemetry_id ON telemetry_runs(id);
             """)
+        migrateTelemetrySchemaLocked()
+    }
+
+    private func migrateTelemetrySchemaLocked() {
+        guard let db else { return }
+        var existing = Set<String>()
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "PRAGMA table_info(telemetry_runs);", -1, &stmt, nil) == SQLITE_OK, let stmt {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let ptr = sqlite3_column_text(stmt, 1) {
+                    existing.insert(String(cString: ptr))
+                }
+            }
+        }
+        let migrations: [(String, String)] = [
+            ("model_load_ms", "ALTER TABLE telemetry_runs ADD COLUMN model_load_ms INTEGER;"),
+            ("was_cold_load", "ALTER TABLE telemetry_runs ADD COLUMN was_cold_load INTEGER NOT NULL DEFAULT 0;"),
+            ("was_compiled", "ALTER TABLE telemetry_runs ADD COLUMN was_compiled INTEGER NOT NULL DEFAULT 0;"),
+            ("memory_mode", "ALTER TABLE telemetry_runs ADD COLUMN memory_mode TEXT NOT NULL DEFAULT '';"),
+            ("idle_unload_sec", "ALTER TABLE telemetry_runs ADD COLUMN idle_unload_sec INTEGER;"),
+            ("detail", "ALTER TABLE telemetry_runs ADD COLUMN detail TEXT;"),
+        ]
+        for (col, sql) in migrations where !existing.contains(col) {
+            try? execLocked(sql)
+        }
+        try? execLocked("CREATE UNIQUE INDEX IF NOT EXISTS idx_telemetry_id ON telemetry_runs(id);")
     }
 
     deinit {
@@ -361,13 +452,14 @@ public final class DiagnosticsStore: @unchecked Sendable {
 
         var stmt: OpaquePointer?
         let sql = """
-            INSERT INTO telemetry_runs (
+            INSERT OR IGNORE INTO telemetry_runs (
                 id, ts, source, stage, speech_provider, llm_provider,
                 audio_ms, total_ms, dsp_ms, asr_ms, llm_ms,
                 success, error_category,
                 battery_before, battery_after, battery_delta, battery_charging,
-                resident_mb, peak_mb, thermal_state
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                resident_mb, peak_mb, thermal_state,
+                model_load_ms, was_cold_load, was_compiled, memory_mode, idle_unload_sec, detail
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
         defer { sqlite3_finalize(stmt) }
@@ -402,6 +494,12 @@ public final class DiagnosticsStore: @unchecked Sendable {
         bindDouble(18, run.residentMB)
         bindDouble(19, run.peakResidentMB)
         sqlite3_bind_text(stmt, 20, run.thermalState, -1, Self.transientDestructor)
+        bindInt(21, run.modelLoadMs)
+        sqlite3_bind_int64(stmt, 22, run.wasColdLoad ? 1 : 0)
+        sqlite3_bind_int64(stmt, 23, run.wasCompiled ? 1 : 0)
+        sqlite3_bind_text(stmt, 24, run.memoryMode, -1, Self.transientDestructor)
+        bindInt(25, run.idleUnloadSec)
+        bindOptText(26, run.detail)
         _ = sqlite3_step(stmt)
 
         telemetryInsertsSincePrune += 1
@@ -445,7 +543,8 @@ public final class DiagnosticsStore: @unchecked Sendable {
                    audio_ms, total_ms, dsp_ms, asr_ms, llm_ms,
                    success, error_category,
                    battery_before, battery_after, battery_delta, battery_charging,
-                   resident_mb, peak_mb, thermal_state
+                   resident_mb, peak_mb, thermal_state,
+                   model_load_ms, was_cold_load, was_compiled, memory_mode, idle_unload_sec, detail
             FROM (
                 SELECT * FROM telemetry_runs
                 \(whereSQL)
@@ -497,7 +596,13 @@ public final class DiagnosticsStore: @unchecked Sendable {
                 batteryCharging: sqlite3_column_int64(stmt, 16) != 0,
                 residentMB: colDouble(17),
                 peakResidentMB: colDouble(18),
-                thermalState: colText(19) ?? "nominal"
+                thermalState: colText(19) ?? "nominal",
+                modelLoadMs: colInt(20),
+                wasColdLoad: sqlite3_column_int64(stmt, 21) != 0,
+                wasCompiled: sqlite3_column_int64(stmt, 22) != 0,
+                memoryMode: colText(23) ?? "",
+                idleUnloadSec: colInt(24),
+                detail: colText(25)
             ))
         }
         return rows

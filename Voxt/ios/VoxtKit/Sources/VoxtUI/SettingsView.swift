@@ -722,7 +722,7 @@ struct DiagnosticsSettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle(L("Local diagnostics & telemetry"), isOn: $model.settings.diagnostics.enabled)
+                Toggle(L("Local diagnostics & performance"), isOn: $model.settings.diagnostics.enabled)
                     .accessibilityIdentifier("diagnostics.enabled")
             } footer: {
                 Text(L("Records timings, error codes, memory, and battery impact locally (< 3 MB, 7-day window)—never your text, prompts, or audio unless opted in."))
@@ -736,7 +736,7 @@ struct DiagnosticsSettings: View {
                         DeveloperTelemetryView(model: model)
                     } label: {
                         VoxtSettingRow(
-                            title: L("Telemetry & Performance"),
+                            title: L("On-device performance"),
                             subtitle: L("Latency, error rates, memory, and battery impact")
                         )
                     }

@@ -136,10 +136,10 @@ struct KeyboardSettings: View {
                                             .voxtText(.body)
                                             .foregroundStyle(theme.colors.textPrimary.color)
                                         HStack(spacing: 5) {
-                                            Image(systemName: "exclamationmark.triangle")
+                                            Image(systemName: "info.circle")
                                                 .font(.system(size: 11.5, weight: .semibold))
                                                 .foregroundStyle(theme.colors.textSecondary.color)
-                                            Text(L("Unavailable with %@", model.speechDisplayName))
+                                            Text(L("Requires remote speech (%@)", model.speechDisplayName))
                                                 .voxtText(.footnote)
                                                 .foregroundStyle(theme.colors.textSecondary.color)
                                         }

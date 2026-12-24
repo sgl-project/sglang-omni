@@ -30,6 +30,6 @@ if [[ "$(uname -s)" == "Darwin" && -f "$REPO_DIR/Voxt/ios/build/macos/libvoxtcor
   (
     cd "$REPO_DIR/Voxt/ios/VoxtKit"
     VOXT_LOCAL="${VOXT_LOCAL:-1}" swift test --no-parallel \
-      --filter "LocalizationTests|ScreenQualityEvalTests|ModelRegistryConsistencyEvalTests|ProductPrinciplesEvalTests"
+      --filter "LocalizationTests|ScreenQualityEvalTests|ModelRegistryConsistencyEvalTests|ProductPrinciplesEvalTests|TelemetryAnalyticsTests"
   )
 fi

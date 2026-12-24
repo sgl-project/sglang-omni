@@ -1901,7 +1901,7 @@ private struct HistoryPerformanceCard: View {
             ) {
                 tile(label: "DSP", value: metrics.dspMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? L("Off"))
                 tile(label: "ASR", value: metrics.asrMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? "—")
-                tile(label: "LLM", value: metrics.llmMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? "—")
+                tile(label: "LLM", value: metrics.llmMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? L("Off"))
                 tile(label: L("Total"), value: HistoryPerformanceFormatter.formatDuration(ms: metrics.totalMs), emphasized: true)
             }
 

@@ -167,6 +167,8 @@ public struct SessionEnvironment: Sendable {
     public var headStartPauseDuration: Duration = .milliseconds(350)
     /// Privacy-tiered diagnostics logger (no-op when disabled).
     public var diagnostics: DiagnosticsLog = .shared
+    /// Performance run source label (`"app"` or `"keyboard_host"`).
+    public var telemetrySource: String = "app"
     /// Optional hook to keep the device screen awake during foreground recording and processing
     /// (prevents 30 s Low Power Mode auto-lock in the main app; nil for background sessions).
     public var setScreenAwake: (@MainActor @Sendable (Bool) -> Void)?
@@ -301,7 +303,7 @@ public struct SessionEnvironment: Sendable {
             case .localANE:
                 return makeANEEngine()
             case .local:
-                if settings.speech.uses17B { Self.attachANEChunkCleaner(core: core) }
+                if settings.speech.uses17B || settings.speech.engine == .local { Self.attachANEChunkCleaner(core: core) }
                 return LocalEngines.speech(settings.speech)
             case .remote:
                 let canonicalPreset = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
@@ -1827,7 +1829,7 @@ public final class VoiceSession: ObservableObject {
               let streamingEngine = env.speech(snapshot, env.keys) as? StreamingSpeechEngine else {
             return
         }
-        if snapshot.speech.uses17B {
+        if snapshot.speech.uses17B || snapshot.speech.engine == .local {
             let recorder = env.recorder
             let captureProfile = env.captureProfile
             SessionEnvironment.attachANEChunkCleaner(core: env.core) {
@@ -2204,26 +2206,75 @@ public final class VoiceSession: ObservableObject {
             }
             let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
                             + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
-            env.diagnostics.record(.llm, "llm.done", durationMs: llmMs, fields: [
+            let uses08B = settings.speech.engine == .local
+                && settings.speech.localCleanup
+                && settings.speech.localCleanupModel == .qwen35_08B
+            let promptMode: String = {
+                guard settings.speech.engine == .local else { return "remote" }
+                if !settings.speech.localCleanup { return "none" }
+                return uses08B ? "line_fixed_no_rules" : "instruct"
+            }()
+            let hasCustomRules = !settings.transcribe.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || settings.transcribe.structure
+            let customRulesDropped = uses08B && hasCustomRules
+            var llmFields: [String: String] = [
                 "preset": settings.languageModel.preset,
                 "headStart": usedHeadStart ? "hit" : "miss",
                 "degraded": answer.degraded == true ? "true" : "false",
                 "speech": text,
                 "result": answer.text,
                 "prompt": request.feature.prompt ?? "",
-            ])
+                "promptMode": promptMode,
+                "customRulesDropped": customRulesDropped ? "true" : "false",
+            ]
+            if let localSource = answer.local?.source {
+                llmFields["localSource"] = localSource
+            }
+            if let localSkip = answer.local?.skip {
+                llmFields["localSkip"] = String(describing: localSkip)
+            }
+            let llmRan: Bool = {
+                if feature != .transcribe { return true }
+                if !settings.transcribe.cleanup || shouldAutoSummarize { return false }
+                if settings.speech.engine == .local {
+                    guard settings.speech.localCleanup else { return false }
+                    if let src = answer.local?.source, ["not_called", "raw_only", "not_attached"].contains(src) {
+                        return false
+                    }
+                }
+                return true
+            }()
+            let reportedLlmMs: Int? = llmRan ? llmMs : nil
+            llmFields["llmRan"] = llmRan ? "true" : "false"
+            env.diagnostics.record(.llm, "llm.done", durationMs: reportedLlmMs, fields: llmFields)
+            let localRunDetail: String? = {
+                guard settings.speech.engine == .local else { return nil }
+                var parts = [
+                    "promptMode=\(promptMode)",
+                    "customRulesDropped=\(customRulesDropped ? "true" : "false")",
+                ]
+                if let localSource = answer.local?.source {
+                    parts.append("localSource=\(localSource)")
+                }
+                if let localSkip = answer.local?.skip {
+                    parts.append("localSkip=\(localSkip)")
+                }
+                return parts.joined(separator: " ")
+            }()
             let stopToDoneMs: Int
             if let stopClock {
                 stopToDoneMs = Int(stopClock.duration(to: ContinuousClock.now).components.seconds * 1000
                                    + stopClock.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
                 var summary: [String: String] = [
                     "path": path,
-                    "llmMs": "\(llmMs)",
                     "stopToDoneMs": "\(stopToDoneMs)",
                     "headStart": usedHeadStart ? "hit" : "miss",
                     "inChars": "\(text.count)",
                     "outChars": "\(answer.text.count)",
                 ]
+                if let reportedLlmMs {
+                    summary["llmMs"] = "\(reportedLlmMs)"
+                }
                 if let asrMs {
                     summary["asrMs"] = "\(asrMs)"
                 }
@@ -2232,7 +2283,7 @@ public final class VoiceSession: ObservableObject {
                 }
                 env.diagnostics.record(.session, "session.summary", durationMs: stopToDoneMs, fields: summary)
             } else {
-                stopToDoneMs = (dspMs ?? 0) + (asrMs ?? 0) + llmMs
+                stopToDoneMs = (dspMs ?? 0) + (asrMs ?? 0) + (reportedLlmMs ?? 0)
             }
             let aneRun: Qwen3ASRANERunSummary? = settings.speech.uses17B
                 ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
@@ -2250,13 +2301,14 @@ public final class VoiceSession: ObservableObject {
                 let label = settings.activeLanguageModelProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
                 return label.isEmpty ? settings.languageModel.preset : label
             }()
+            let reportedLlmProvider: String = llmRan ? llmLabel : ""
             let entryMetrics = HistoryPerformanceMetrics(
                 totalMs: stopToDoneMs,
                 dspMs: dspMs,
                 asrMs: asrMs,
-                llmMs: llmMs,
+                llmMs: reportedLlmMs,
                 speechEngine: speechLabel,
-                llmProvider: llmLabel,
+                llmProvider: reportedLlmProvider,
                 path: path,
                 headStart: usedHeadStart ? "hit" : "miss",
                 tokPerSec: aneRun?.tokPerSec,
@@ -2275,15 +2327,15 @@ public final class VoiceSession: ObservableObject {
                 return value > 0 ? value : nil
             }()
             env.diagnostics.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
-                source: "app",
+                source: env.telemetrySource,
                 stage: "utterance",
                 speechProvider: speechLabel,
-                llmProvider: llmLabel,
+                llmProvider: reportedLlmProvider,
                 audioDurationMs: Int((latestRecordingSeconds ?? 0) * 1000.0),
                 totalMs: stopToDoneMs,
                 dspMs: dspMs,
                 asrMs: asrMs,
-                llmMs: llmMs,
+                llmMs: reportedLlmMs,
                 success: true,
                 batteryBeforePct: telemetryStartBatteryPct,
                 batteryAfterPct: endBat.percent,
@@ -2291,7 +2343,12 @@ public final class VoiceSession: ObservableObject {
                 batteryCharging: telemetryStartBatteryCharging || endBat.charging,
                 residentMB: endResident,
                 peakResidentMB: peakMB,
-                thermalState: TelemetryAnalytics.currentThermalState()
+                thermalState: TelemetryAnalytics.currentThermalState(),
+                modelLoadMs: aneRun?.loadMs,
+                wasColdLoad: aneRun?.wasColdLoad ?? false,
+                memoryMode: Self.telemetryMemoryMode(for: settings.speech),
+                idleUnloadSec: Self.telemetryIdleUnloadSec(for: settings.speech),
+                detail: localRunDetail
             ))
             result = answer.text
             title = answer.title ?? ""
@@ -2396,7 +2453,7 @@ public final class VoiceSession: ObservableObject {
             return value > 0 ? value : nil
         }()
         env.diagnostics.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
-            source: "app",
+            source: env.telemetrySource,
             stage: "utterance",
             speechProvider: speechLabel,
             llmProvider: llmLabel,
@@ -2409,11 +2466,32 @@ public final class VoiceSession: ObservableObject {
             batteryCharging: telemetryStartBatteryCharging || endBat.charging,
             residentMB: endResident,
             peakResidentMB: peakMB,
-            thermalState: TelemetryAnalytics.currentThermalState()
+            thermalState: TelemetryAnalytics.currentThermalState(),
+            memoryMode: Self.telemetryMemoryMode(for: snap.speech),
+            idleUnloadSec: Self.telemetryIdleUnloadSec(for: snap.speech)
         ))
         keepTake(.failed, problem: problem)
         elapsedRecordedSeconds = 0
         state = .failed(problem)
+    }
+
+    private static func telemetryMemoryMode(for speech: AppSettings.Speech) -> String {
+        if speech.engine == .local {
+            if !speech.localCleanup { return "single_asr" }
+            return speech.memoryMode == .turns ? "turns" : "together"
+        }
+        if speech.engine == .onDevice && speech.effectiveLocalModel == .qwen3ASR17BANE {
+            return "single_asr"
+        }
+        return "remote"
+    }
+
+    private static func telemetryIdleUnloadSec(for speech: AppSettings.Speech) -> Int? {
+        let usesANE = speech.engine == .local || (speech.engine == .onDevice && speech.effectiveLocalModel == .qwen3ASR17BANE)
+        guard usesANE else { return nil }
+        return Int(Qwen3ASRANEDeviceCapability.recommendedIdleUnloadSeconds(
+            physicalMemoryGB: Qwen3ASRANEModelStore.physicalMemoryGB()
+        ).rounded())
     }
 
     /// Records a delivered answer in the history. Returns true when saved to disk.

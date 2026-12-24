@@ -32,6 +32,19 @@ REQUIRED_SCREENS = [
     "HistoryView",
     "ConnectorsView",
     "OnboardingView",
+    "DeveloperTelemetryView",
+]
+
+BANNED_TELEMETRY_WORDS = [
+    "telemetry",
+    "遥测",
+    "遙測",
+    "テレメトリ",
+    "텔레메트리",
+    "télémétrie",
+    "telemetrie",
+    "телеметр",
+    "टेलीमेट्री",
 ]
 
 REQUIRED_AGENTS_ANCHORS = [
@@ -121,6 +134,51 @@ def main() -> int:
     compare_py = (ios_dir / "scripts/compare-diag-zips.py").read_text(encoding="utf-8")
     if "MAX_ANE_LOAD_MS" not in compare_py or "MAX_ANE_MEM_PEAK_MB" not in compare_py:
         errors.append("compare-diag-zips.py missing ANE redline constants")
+
+    # Producer-to-consumer sibling pipeline checks (mechanical enforcement of AGENTS.md Invariant #9).
+    sibling_checks = [
+        ("VoxtKit/Sources/VoxtKit/Session/VoiceSession.swift", "recordTelemetryRun"),
+        ("App/Keyboard/ExperimentalWebKit/KeyboardDirectPipeline.swift", "recordKeyboardTelemetryRun"),
+        ("VoxtKit/Sources/VoxtKit/Speech/ModelLoad.swift", "recordTelemetryRun"),
+        ("VoxtKit/Sources/VoxtKit/Speech/Qwen3ASRANE/Qwen3ASRANESpeechEngine.swift", "recordTelemetryRun"),
+        ("VoxtKit/Sources/VoxtUI/DeveloperTelemetryView.swift", "ingestPendingKeyboardHistory"),
+        ("VoxtKit/Sources/VoxtUI/DeveloperTelemetryView.swift", "scenePhase"),
+        ("VoxtKit/Sources/VoxtKit/Diagnostics/VoxtCrashRecorder.swift", "MXMetricPayload"),
+    ]
+    for rel, needle in sibling_checks:
+        p = ios_dir / rel
+        if not p.is_file() or needle not in p.read_text(encoding="utf-8"):
+            errors.append(f"Sibling pipeline check failed: Voxt/ios/{rel} missing '{needle}'")
+
+    # Anti-hollow-test gate: TelemetryAnalyticsTests must exercise real producers and legacy migration.
+    perf_tests = ios_dir / "VoxtKit/Tests/VoxtKitTests/TelemetryAnalyticsTests.swift"
+    if not perf_tests.is_file():
+        errors.append("Missing TelemetryAnalyticsTests.swift")
+    else:
+        pt_txt = perf_tests.read_text(encoding="utf-8")
+        for token in ["VoiceSession(", "DictationChannel(", "AppModel(", "CREATE TABLE telemetry_runs"]:
+            if token not in pt_txt:
+                errors.append(f"Anti-hollow-test gate: TelemetryAnalyticsTests.swift missing real E2E marker '{token}'")
+
+    # Pre-commit hook parity gate: every commit must run TelemetryAnalyticsTests E2E suite.
+    pre_commit = ios_dir / "scripts/githooks/pre-commit"
+    if pre_commit.is_file() and "TelemetryAnalyticsTests" not in pre_commit.read_text(encoding="utf-8"):
+        errors.append("Pre-commit hook missing TelemetryAnalyticsTests in fast test filter")
+
+    # No-upload-implying copy gate across all 10 Localizable.strings files.
+    import re
+    line_re = re.compile(r'^"((?:\\.|[^"\\])*)"\s*=\s*"((?:\\.|[^"\\])*)";\s*$')
+    res_dir = ios_dir / "VoxtKit/Sources/VoxtUI/Resources"
+    for strings_file in sorted(res_dir.glob("*.lproj/Localizable.strings")):
+        loc = strings_file.parent.name
+        for lineno, line in enumerate(strings_file.read_text(encoding="utf-8").splitlines(), 1):
+            m = line_re.match(line.strip())
+            if not m:
+                continue
+            val_lower = m.group(2).lower()
+            for word in BANNED_TELEMETRY_WORDS:
+                if word in val_lower:
+                    errors.append(f"Copy gate: {loc}/Localizable.strings:{lineno} contains upload-implying term '{word}'")
 
     try:
         changed = subprocess.check_output(

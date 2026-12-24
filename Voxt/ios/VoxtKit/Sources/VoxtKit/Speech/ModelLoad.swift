@@ -1,4 +1,5 @@
 import Foundation
+import VoxtBridge
 
 /// A local model as the user chose it: its name in messages, and the storage its compile takes.
 public protocol LocalModelChoice: Sendable {
@@ -168,8 +169,27 @@ public final class ModelLoad: @unchecked Sendable {
     }
 
     private func log(failed: Bool) {
+        let ms = Int(Date().timeIntervalSince(started) * 1000)
+        let didCompile = compiled
+        let resident = TelemetryAnalytics.currentResidentMB()
+        let thermal = TelemetryAnalytics.currentThermalState()
+        DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+            source: "app",
+            stage: didCompile ? "ane_compile" : "model_load",
+            speechProvider: choice.name,
+            totalMs: ms,
+            success: !failed,
+            errorCategory: failed ? (didCompile ? "ane_compile" : "model_load") : nil,
+            residentMB: resident,
+            peakResidentMB: resident,
+            thermalState: thermal,
+            modelLoadMs: ms,
+            wasColdLoad: true,
+            wasCompiled: didCompile,
+            detail: "retried=\(retried ? 1 : 0) freeMB=\(free.map { String($0 >> 20) } ?? "unknown")"
+        ))
         guard let log = TakeLog.shared else { return }
-        var values = ["ms": Int(Date().timeIntervalSince(started) * 1000), "compiled": compiled ? 1 : 0, "retried": retried ? 1 : 0, "failed": failed ? 1 : 0]
+        var values = ["ms": ms, "compiled": didCompile ? 1 : 0, "retried": retried ? 1 : 0, "failed": failed ? 1 : 0]
         values["freeMB"] = free.map { Int($0 >> 20) }
         values["withPurgeableMB"] = withPurgeable.map { Int($0 >> 20) }
         log.event("load.\(choice.rawValue)", values)

@@ -101,6 +101,9 @@ public struct TelemetrySummary: Codable, Equatable, Sendable {
     public let totalUnpluggedBatteryDrainPct: Double
     public let maxPeakMB: Double?
     public let thermalCounts: [String: Int]
+    public let avgModelLoadMs: Int?
+    public let coldLoadCount: Int
+    public let utteranceGapCounts: [String: Int]
     public let stageBreakdown: [TelemetryStageMetrics]
     public let providerBreakdown: [TelemetryProviderMetrics]
     public let buckets: [TelemetryTimeBucket]
@@ -139,6 +142,33 @@ public enum TelemetryAnalytics {
         var thermalCounts: [String: Int] = [:]
         for run in scoped {
             thermalCounts[run.thermalState, default: 0] += 1
+        }
+
+        let loadDurations = scoped.compactMap(\.modelLoadMs).filter { $0 >= 0 }
+        let coldLoadCount = scoped.filter(\.wasColdLoad).count
+        let utteranceTimestamps = scoped
+            .filter { $0.stage == "utterance" }
+            .map(\.timestamp)
+            .sorted()
+        var utteranceGapCounts: [String: Int] = [:]
+        if utteranceTimestamps.count >= 2 {
+            for idx in 1..<utteranceTimestamps.count {
+                let gap = utteranceTimestamps[idx].timeIntervalSince(utteranceTimestamps[idx - 1])
+                guard gap >= 0 else { continue }
+                let bucket: String
+                if gap < 30 {
+                    bucket = "<30s"
+                } else if gap < 60 {
+                    bucket = "30-60s"
+                } else if gap < 300 {
+                    bucket = "1-5m"
+                } else if gap < 600 {
+                    bucket = "5-10m"
+                } else {
+                    bucket = ">10m"
+                }
+                utteranceGapCounts[bucket, default: 0] += 1
+            }
         }
 
         // Per-stage breakdown
@@ -300,6 +330,9 @@ public enum TelemetryAnalytics {
             totalUnpluggedBatteryDrainPct: totalDrain,
             maxPeakMB: maxPeak,
             thermalCounts: thermalCounts,
+            avgModelLoadMs: averageInt(loadDurations),
+            coldLoadCount: coldLoadCount,
+            utteranceGapCounts: utteranceGapCounts,
             stageBreakdown: stageBreakdown,
             providerBreakdown: providerBreakdown,
             buckets: buckets
@@ -388,5 +421,65 @@ public enum TelemetryAnalytics {
         case .critical: return "critical"
         @unknown default: return "unknown"
         }
+    }
+
+    public static func recordInterruptedBackgroundRun(_ snap: VoxtCrashRecorder.BackgroundResidencySnapshot) {
+        DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+            timestamp: snap.savedAt,
+            source: "app",
+            stage: "bg_jetsam",
+            speechProvider: snap.loadedModels.isEmpty ? "background" : snap.loadedModels,
+            success: false,
+            errorCategory: "bg_jetsam",
+            residentMB: snap.residentMB,
+            peakResidentMB: snap.residentMB,
+            thermalState: currentThermalState(),
+            memoryMode: snap.memoryMode,
+            idleUnloadSec: snap.idleUnloadSec,
+            detail: snap.loadedModels
+        ))
+    }
+
+    public static func captureBackgroundResidency(
+        dictationActive: Bool,
+        loadedModels: [String],
+        memoryMode: String,
+        idleUnloadSec: Int?
+    ) {
+        VoxtCrashRecorder.shared.markBackgroundResidency(
+            dictationActive: dictationActive,
+            loadedModels: loadedModels.joined(separator: ","),
+            residentMB: currentResidentMB() ?? 0,
+            memoryMode: memoryMode,
+            idleUnloadSec: idleUnloadSec
+        )
+    }
+
+    public static func recordPendingKeyboardRun(_ item: PendingKeyboardHistoryItem, failedError: String? = nil) {
+        guard let totalMs = item.totalMs else { return }
+        DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+            id: item.id,
+            timestamp: item.date,
+            source: "keyboard_direct",
+            stage: "utterance",
+            speechProvider: item.speechProvider ?? "",
+            llmProvider: item.llmProvider ?? "",
+            audioDurationMs: Int((item.seconds * 1000.0).rounded()),
+            totalMs: totalMs,
+            dspMs: item.dspMs,
+            asrMs: item.asrMs,
+            llmMs: item.llmMs,
+            success: failedError == nil,
+            errorCategory: failedError == nil ? nil : (item.errorCategory ?? "asr"),
+            batteryBeforePct: item.batteryBeforePct,
+            batteryAfterPct: item.batteryAfterPct,
+            batteryDeltaPct: item.batteryDeltaPct,
+            batteryCharging: item.batteryCharging ?? false,
+            residentMB: item.residentMB,
+            peakResidentMB: item.peakResidentMB,
+            thermalState: item.thermalState ?? "nominal",
+            memoryMode: item.memoryMode ?? "remote",
+            detail: failedError.map { String($0.prefix(120)) }
+        ))
     }
 }

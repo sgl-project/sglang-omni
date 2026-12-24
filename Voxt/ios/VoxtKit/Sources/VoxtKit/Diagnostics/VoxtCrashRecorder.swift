@@ -252,6 +252,77 @@ public final class VoxtCrashRecorder: NSObject, @unchecked Sendable {
         try? FileManager.default.removeItem(at: sentinel)
     }
 
+    public struct BackgroundResidencySnapshot: Codable, Equatable, Sendable {
+        public let savedAt: Date
+        public let dictationActive: Bool
+        public let loadedModels: String
+        public let residentMB: Double
+        public let memoryMode: String
+        public let idleUnloadSec: Int?
+
+        public init(
+            savedAt: Date = Date(),
+            dictationActive: Bool,
+            loadedModels: String,
+            residentMB: Double,
+            memoryMode: String,
+            idleUnloadSec: Int? = nil
+        ) {
+            self.savedAt = savedAt
+            self.dictationActive = dictationActive
+            self.loadedModels = loadedModels
+            self.residentMB = residentMB
+            self.memoryMode = memoryMode
+            self.idleUnloadSec = idleUnloadSec
+        }
+    }
+
+    public func markBackgroundResidency(
+        dictationActive: Bool,
+        loadedModels: String,
+        residentMB: Double,
+        memoryMode: String,
+        idleUnloadSec: Int? = nil,
+        now: Date = Date()
+    ) {
+        let dir = lock.withLock { directory }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let snap = BackgroundResidencySnapshot(
+            savedAt: now,
+            dictationActive: dictationActive,
+            loadedModels: loadedModels,
+            residentMB: residentMB,
+            memoryMode: memoryMode,
+            idleUnloadSec: idleUnloadSec
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(snap) {
+            let url = dir.appendingPathComponent("background-residency.json")
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    public func clearBackgroundResidency() {
+        let dir = lock.withLock { directory }
+        let url = dir.appendingPathComponent("background-residency.json")
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    public func consumeInterruptedBackgroundResidency() -> BackgroundResidencySnapshot? {
+        let dir = lock.withLock { directory }
+        let url = dir.appendingPathComponent("background-residency.json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let snap = try? decoder.decode(BackgroundResidencySnapshot.self, from: data),
+              snap.dictationActive else {
+            return nil
+        }
+        return snap
+    }
+
     public func recordUncaughtException(name: String, reason: String, stack: [String], now: Date = Date()) {
         let dir = lock.withLock { directory }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -323,6 +394,30 @@ public final class VoxtCrashRecorder: NSObject, @unchecked Sendable {
 
 #if canImport(MetricKit) && os(iOS)
 extension VoxtCrashRecorder: MXMetricManagerSubscriber {
+    public func didReceive(_ payloads: [MXMetricPayload]) {
+        guard !payloads.isEmpty else { return }
+        let dir = lock.withLock { directory }.appendingPathComponent("metrickit", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: Date())
+        for (idx, payload) in payloads.enumerated() {
+            let data = payload.jsonRepresentation()
+            let file = dir.appendingPathComponent("metrickit-metrics-\(stamp)-\(idx).json")
+            try? data.write(to: file, options: .atomic)
+        }
+        if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            let sorted = files
+                .filter { $0.lastPathComponent.hasPrefix("metrickit-metrics-") }
+                .sorted { $0.lastPathComponent > $1.lastPathComponent }
+            for stale in sorted.dropFirst(5) {
+                try? FileManager.default.removeItem(at: stale)
+            }
+        }
+    }
+
     public func didReceive(_ payloads: [MXDiagnosticPayload]) {
         guard !payloads.isEmpty else { return }
         let dir = lock.withLock { directory }.appendingPathComponent("metrickit", isDirectory: true)

@@ -10,6 +10,7 @@ struct DeveloperTelemetryView: View {
     @State private var selectedWindow: TelemetryTimeWindow = .hour24
     @State private var selectedMetric: ChartMetric = .latency
     @State private var summary: TelemetrySummary?
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.voxtTheme) private var theme
 
     private enum ChartMetric: String, CaseIterable, Identifiable {
@@ -40,7 +41,7 @@ struct DeveloperTelemetryView: View {
                 VoxtSectionHeader(L("Time window"))
                     .textCase(nil)
             } footer: {
-                Text(L("Battery drain counts unplugged runs only. Underlying runs are exported inside diagnostics ZIP as telemetry_metrics.json."))
+                Text(L("Battery drain counts unplugged runs only. Raw stats stay on this iPhone and export inside diagnostics ZIP as performance_metrics.json."))
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
@@ -50,6 +51,9 @@ struct DeveloperTelemetryView: View {
                 VoxtSettingRow(title: L("Avg / P95 latency"), value: latencyPair(avg: data.avgTotalMs, p95: data.p95TotalMs))
                 VoxtSettingRow(title: L("Error rate"), value: String(format: "%.1f%% (%d)", data.errorRate * 100.0, data.errorCount))
                 VoxtSettingRow(title: L("Unplugged battery drain"), value: String(format: "%.1f%%", data.totalUnpluggedBatteryDrainPct))
+                if let avgLoad = data.avgModelLoadMs {
+                    VoxtSettingRow(title: L("Model load"), value: "\(avgLoad) ms (\(data.coldLoadCount))")
+                }
                 if let maxPeak = data.maxPeakMB {
                     VoxtSettingRow(title: L("Peak RAM"), value: String(format: "%.0f MB", maxPeak))
                 }
@@ -60,7 +64,7 @@ struct DeveloperTelemetryView: View {
 
             Section {
                 if data.stageBreakdown.isEmpty {
-                    Text(L("No telemetry runs recorded in this window."))
+                    Text(L("No runs recorded in this window."))
                         .voxtText(.callout)
                         .foregroundStyle(theme.colors.textSecondary.color)
                 } else {
@@ -89,7 +93,7 @@ struct DeveloperTelemetryView: View {
 
             Section {
                 if data.providerBreakdown.isEmpty {
-                    Text(L("No telemetry runs recorded in this window."))
+                    Text(L("No runs recorded in this window."))
                         .voxtText(.callout)
                         .foregroundStyle(theme.colors.textSecondary.color)
                 } else {
@@ -129,11 +133,16 @@ struct DeveloperTelemetryView: View {
             }
         }
         .voxtGroupedSurface()
-        .navigationTitle(L("Telemetry & Performance"))
+        .navigationTitle(L("On-device performance"))
         .inlineTitle()
         .hideTabBarOnPush()
         .onAppear { reload() }
         .onChange(of: selectedWindow) { _, _ in reload() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { reload() }
+        }
+        .onChange(of: model.history.count) { _, _ in reload() }
+        .refreshable { reload() }
     }
 
     private var windowPicker: some View {
@@ -168,7 +177,7 @@ struct DeveloperTelemetryView: View {
         }
         let maxValue = max(values.max() ?? 0, 1)
         if data.totalRuns == 0 {
-            Text(L("No telemetry runs recorded in this window."))
+            Text(L("No runs recorded in this window."))
                 .voxtText(.caption)
                 .foregroundStyle(theme.colors.textSecondary.color)
                 .frame(maxWidth: .infinity, minHeight: 96, alignment: .center)
@@ -200,6 +209,7 @@ struct DeveloperTelemetryView: View {
     }
 
     private func reload() {
+        model.ingestPendingKeyboardHistory()
         summary = model.telemetrySummary(for: selectedWindow)
     }
 
@@ -231,6 +241,10 @@ struct DeveloperTelemetryView: View {
         case "asr": return L("Speech recognition")
         case "llm": return L("Language model")
         case "ane_compile": return L("ANE compile")
+        case "model_load": return L("Model load")
+        case "memory_warning": return L("Memory warning")
+        case "model_unload": return L("Model unload")
+        case "bg_jetsam": return L("Background Jetsam")
         case "utterance": return L("Total utterance")
         default: return stage
         }

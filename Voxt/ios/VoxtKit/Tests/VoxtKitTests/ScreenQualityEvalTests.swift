@@ -341,6 +341,7 @@ import AppKit
                                 ("HistoryView", AnyView(HistoryView(model: model))),
                                 ("ConnectorsView", AnyView(ConnectorsView(model: model))),
                                 ("OnboardingView", AnyView(OnboardingView(model: model, step: .welcome))),
+                                ("DeveloperTelemetryView", AnyView(DeveloperTelemetryView(model: model))),
                             ]
                             for (name, view) in others {
                                 let url = localAvailable && name == "VoiceView"

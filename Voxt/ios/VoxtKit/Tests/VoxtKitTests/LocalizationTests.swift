@@ -118,6 +118,20 @@ import VoxtBridge
         }
         for (module, _) in Self.modules {
             for locale in AppLocalization.supported {
+                let banned = [
+                    "telemetry", "遥测", "遙測", "テレメトリ", "텔레메트리",
+                    "télémétrie", "telemetrie", "телеметр", "टेलीमेट्री",
+                ]
+                for (key, value) in try Self.table(locale, in: module) {
+                    let lower = value.lowercased()
+                    for word in banned where lower.contains(word) {
+                        Issue.record("\(locale) (\(key)) must not use upload-implying term '\(word)': \(value)")
+                    }
+                }
+            }
+        }
+        for (module, _) in Self.modules {
+            for locale in AppLocalization.supported {
                 for (key, value) in try Self.table(locale, in: module) {
                     #expect(!value.contains("·"), "avoid middle-dot AI slop in \(module.lastPathComponent)/\(locale) (\(key)): \(value)")
                 }

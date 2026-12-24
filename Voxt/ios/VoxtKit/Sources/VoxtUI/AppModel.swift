@@ -474,6 +474,9 @@ public final class AppModel: ObservableObject {
         }
         DiagnosticsLog.shared.setConfig(loaded.diagnostics)
         try? channel?.setDiagnosticsEnabled(loaded.diagnostics.enabled)
+        if let killedBG = VoxtCrashRecorder.shared.consumeInterruptedBackgroundResidency() {
+            TelemetryAnalytics.recordInterruptedBackgroundRun(killedBG)
+        }
         try? channel?.setLanguage(loaded.general.language)
         // Fall back to Apple Speech if a restored backup selected Qwen3-ASR ANE on an unsupported device.
         if loaded.speech.engine == .onDevice,
@@ -524,7 +527,9 @@ public final class AppModel: ObservableObject {
         unsent = takes.takes()
         // The keyboard has a session of its own so its state is independent of the
         // Voice screen, while both share one MicRecorder (recording is exclusive).
-        let keyboard = VoiceSession(environment: env, settings: { loaded })
+        var keyboardEnv = env
+        keyboardEnv.telemetrySource = "keyboard_host"
+        let keyboard = VoiceSession(environment: keyboardEnv, settings: { loaded })
         let mainSession = session
         dictation = channel.map {
             DictationHost(
@@ -747,6 +752,7 @@ public final class AppModel: ObservableObject {
         VoxtProcessLifecycle.shared.isBackground = false
         backgroundANEUnloadTask?.cancel()
         backgroundANEUnloadTask = nil
+        VoxtCrashRecorder.shared.clearBackgroundResidency()
         VoxtCrashRecorder.shared.markActive()
         DiagnosticsLog.shared.record(.app, "app.foreground")
         if !didCleanupLiveActivityOrphans && !session.isBusy {
@@ -763,6 +769,30 @@ public final class AppModel: ObservableObject {
     public func noteScenePhaseBackground() {
         VoxtProcessLifecycle.shared.isBackground = true
         VoxtCrashRecorder.shared.markCleanBackground()
+        let loadedModels: [String] = [
+            LocalEngines.readiness.asr == .ready ? (LocalEngines.readiness.loadedASR?.name ?? "local_asr") : nil,
+            LocalEngines.readiness.cleanup == .ready ? (LocalEngines.readiness.loadedCleanup?.name ?? "local_cleanup") : nil,
+            aneModelManager.isLoadedInMemory ? "Qwen3-ASR 1.7B (ANE)" : nil,
+        ].compactMap { $0 }
+        let memMode: String = {
+            if settings.speech.engine == .local {
+                if !settings.speech.localCleanup { return "single_asr" }
+                return settings.speech.memoryMode == .turns ? "turns" : "together"
+            }
+            if settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE {
+                return "single_asr"
+            }
+            return "remote"
+        }()
+        let idleSec: Int? = (settings.speech.engine == .local || settings.speech.uses17B)
+            ? Int(Qwen3ASRANEDeviceCapability.recommendedIdleUnloadSeconds(physicalMemoryGB: Qwen3ASRANEModelStore.physicalMemoryGB()).rounded())
+            : nil
+        TelemetryAnalytics.captureBackgroundResidency(
+            dictationActive: dictation?.active == true || settings.keyboard.ready,
+            loadedModels: loadedModels,
+            memoryMode: memMode,
+            idleUnloadSec: idleSec
+        )
         DiagnosticsLog.shared.record(.app, "app.background")
         backgroundANEUnloadTask?.cancel()
         if !isAnyVoiceSessionBusy && dictation?.active != true {
@@ -770,7 +800,11 @@ public final class AppModel: ObservableObject {
             backgroundANEUnloadTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let self, !self.isAnyVoiceSessionBusy, self.dictation?.active != true else { return }
+                let had17B = self.aneModelManager.isLoadedInMemory
                 self.aneModelManager.unloadWeightsNow()
+                if had17B {
+                    LocalEngines.recordModelUnload(reason: "background", provider: "Qwen3-ASR 1.7B (ANE)")
+                }
             }
         }
     }
@@ -3581,6 +3615,7 @@ public final class AppModel: ObservableObject {
                 latestKeyboardPCM = pcm
             }
             if let failedErr = entry.item.failedError, !failedErr.isEmpty {
+                TelemetryAnalytics.recordPendingKeyboardRun(entry.item, failedError: failedErr)
                 if let pcm = entry.pcm16, !pcm.isEmpty {
                     _ = try? takes.savePCM16(
                         pcm,
@@ -3592,6 +3627,18 @@ public final class AppModel: ObservableObject {
                     addedFailed = true
                 }
                 continue
+            }
+            TelemetryAnalytics.recordPendingKeyboardRun(entry.item)
+            let entryMetrics: HistoryPerformanceMetrics? = entry.item.totalMs.map { totalMs in
+                HistoryPerformanceMetrics(
+                    totalMs: totalMs,
+                    dspMs: entry.item.dspMs,
+                    asrMs: entry.item.asrMs,
+                    llmMs: entry.item.llmMs,
+                    speechEngine: entry.item.speechProvider ?? "",
+                    llmProvider: entry.item.llmProvider ?? "",
+                    path: "keyboard_direct"
+                )
             }
             var audioID: UUID?
             if let pcm = entry.pcm16, !pcm.isEmpty {
@@ -3607,7 +3654,8 @@ public final class AppModel: ObservableObject {
                 seconds: entry.item.seconds,
                 audioID: audioID,
                 noiseFloorDB: entry.item.noiseFloorDB,
-                speechLevelDB: entry.item.speechLevelDB
+                speechLevelDB: entry.item.speechLevelDB,
+                metrics: entryMetrics
             ))
         }
         if let latestKeyboardPCM {

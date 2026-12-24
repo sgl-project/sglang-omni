@@ -454,7 +454,7 @@ struct DiagnosticsBundleTests {
             "config.json",
             "events.json",
             "eval_samples.json",
-            "telemetry_metrics.json",
+            "performance_metrics.json",
             "audio/raw.wav",
             "audio/cleaned.wav",
             "audio/20261213-163000-take.wav",

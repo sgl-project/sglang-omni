@@ -837,6 +837,30 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
     public var noiseFloorDB: Double?
     /// Measured 90th-percentile speech level (dBFS), for real whisper/quiet-speech insights.
     public var speechLevelDB: Double?
+    /// Optional per-run performance fields recorded by in-keyboard direct capture.
+    public var totalMs: Int?
+    public var dspMs: Int?
+    public var asrMs: Int?
+    public var llmMs: Int?
+    public var speechProvider: String?
+    public var llmProvider: String?
+    public var errorCategory: String?
+    public var memoryMode: String?
+    public var batteryBeforePct: Int?
+    public var batteryAfterPct: Int?
+    public var batteryDeltaPct: Double?
+    public var batteryCharging: Bool?
+    public var residentMB: Double?
+    public var peakResidentMB: Double?
+    public var thermalState: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, date, feature, speech, result, warning, seconds, audioFileName, failedError
+        case noiseFloorDB, speechLevelDB
+        case totalMs, dspMs, asrMs, llmMs, speechProvider, llmProvider, errorCategory, memoryMode
+        case batteryBeforePct, batteryAfterPct, batteryDeltaPct, batteryCharging
+        case residentMB, peakResidentMB, thermalState
+    }
 
     public init(
         id: UUID = UUID(),
@@ -849,7 +873,22 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         audioFileName: String? = nil,
         failedError: String? = nil,
         noiseFloorDB: Double? = nil,
-        speechLevelDB: Double? = nil
+        speechLevelDB: Double? = nil,
+        totalMs: Int? = nil,
+        dspMs: Int? = nil,
+        asrMs: Int? = nil,
+        llmMs: Int? = nil,
+        speechProvider: String? = nil,
+        llmProvider: String? = nil,
+        errorCategory: String? = nil,
+        memoryMode: String? = nil,
+        batteryBeforePct: Int? = nil,
+        batteryAfterPct: Int? = nil,
+        batteryDeltaPct: Double? = nil,
+        batteryCharging: Bool? = nil,
+        residentMB: Double? = nil,
+        peakResidentMB: Double? = nil,
+        thermalState: String? = nil
     ) {
         self.id = id
         self.date = date
@@ -862,6 +901,51 @@ public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
         self.failedError = failedError
         self.noiseFloorDB = noiseFloorDB
         self.speechLevelDB = speechLevelDB
+        self.totalMs = totalMs
+        self.dspMs = dspMs
+        self.asrMs = asrMs
+        self.llmMs = llmMs
+        self.speechProvider = speechProvider
+        self.llmProvider = llmProvider
+        self.errorCategory = errorCategory
+        self.memoryMode = memoryMode
+        self.batteryBeforePct = batteryBeforePct
+        self.batteryAfterPct = batteryAfterPct
+        self.batteryDeltaPct = batteryDeltaPct
+        self.batteryCharging = batteryCharging
+        self.residentMB = residentMB
+        self.peakResidentMB = peakResidentMB
+        self.thermalState = thermalState
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        date = try c.decode(Date.self, forKey: .date)
+        feature = try c.decode(DictationFeature.self, forKey: .feature)
+        speech = try c.decode(String.self, forKey: .speech)
+        result = try c.decode(String.self, forKey: .result)
+        warning = try c.decodeIfPresent(String.self, forKey: .warning) ?? ""
+        seconds = try c.decodeIfPresent(Double.self, forKey: .seconds) ?? 0
+        audioFileName = try c.decodeIfPresent(String.self, forKey: .audioFileName)
+        failedError = try c.decodeIfPresent(String.self, forKey: .failedError)
+        noiseFloorDB = try c.decodeIfPresent(Double.self, forKey: .noiseFloorDB)
+        speechLevelDB = try c.decodeIfPresent(Double.self, forKey: .speechLevelDB)
+        totalMs = try c.decodeIfPresent(Int.self, forKey: .totalMs)
+        dspMs = try c.decodeIfPresent(Int.self, forKey: .dspMs)
+        asrMs = try c.decodeIfPresent(Int.self, forKey: .asrMs)
+        llmMs = try c.decodeIfPresent(Int.self, forKey: .llmMs)
+        speechProvider = try c.decodeIfPresent(String.self, forKey: .speechProvider)
+        llmProvider = try c.decodeIfPresent(String.self, forKey: .llmProvider)
+        errorCategory = try c.decodeIfPresent(String.self, forKey: .errorCategory)
+        memoryMode = try c.decodeIfPresent(String.self, forKey: .memoryMode)
+        batteryBeforePct = try c.decodeIfPresent(Int.self, forKey: .batteryBeforePct)
+        batteryAfterPct = try c.decodeIfPresent(Int.self, forKey: .batteryAfterPct)
+        batteryDeltaPct = try c.decodeIfPresent(Double.self, forKey: .batteryDeltaPct)
+        batteryCharging = try c.decodeIfPresent(Bool.self, forKey: .batteryCharging)
+        residentMB = try c.decodeIfPresent(Double.self, forKey: .residentMB)
+        peakResidentMB = try c.decodeIfPresent(Double.self, forKey: .peakResidentMB)
+        thermalState = try c.decodeIfPresent(String.self, forKey: .thermalState)
     }
 }
 
@@ -1231,7 +1315,14 @@ public final class DictationChannel: @unchecked Sendable {
     }
 
     public func isDiagnosticsEnabled() -> Bool {
-        read(DiagnosticsFlag.self, from: diagEnabledURL)?.enabled ?? false
+        read(DiagnosticsFlag.self, from: diagEnabledURL)?.enabled ?? true
+    }
+
+    /// Writes a structured local performance run from the keyboard extension process
+    /// into the shared App Group SQLite store (`INSERT OR IGNORE` deduplicates by `id`).
+    public func recordKeyboardTelemetryRun(_ run: DiagnosticsStore.TelemetryRun) {
+        guard isDiagnosticsEnabled() else { return }
+        resolvedDiagnosticsStore()?.recordTelemetryRun(run)
     }
 
     /// Appends a diagnostic event from the keyboard extension process when Debug

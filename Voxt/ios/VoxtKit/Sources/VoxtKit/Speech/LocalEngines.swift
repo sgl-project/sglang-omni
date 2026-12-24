@@ -235,18 +235,55 @@ public enum LocalEngines {
     /// release waits for the end of its final processing (`takeEnded`). Off the caller's thread: the loader's lock is
     /// held through a model load, and the warning comes on the main thread.
     public static func memoryWarning(busy: Bool) {
-        TakeLog.shared?.event("memory.warning", ["availableMB": availableMemory() >> 20, "kept": keepsBoth ? 1 : 0])
+        let availMB = availableMemory() >> 20
+        let resident = TelemetryAnalytics.currentResidentMB()
+        TakeLog.shared?.event("memory.warning", ["availableMB": availMB, "kept": keepsBoth ? 1 : 0])
+        DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+            source: "app",
+            stage: "memory_warning",
+            speechProvider: readiness.loadedASR?.name ?? "local",
+            llmProvider: readiness.loadedCleanup?.name ?? "",
+            success: true,
+            residentMB: resident,
+            peakResidentMB: resident,
+            thermalState: TelemetryAnalytics.currentThermalState(),
+            memoryMode: keepsBoth ? "together" : (loadedMode == .turns ? "turns" : "single_asr"),
+            detail: "availMB=\(availMB) kept=\(keepsBoth ? 1 : 0) busy=\(busy ? 1 : 0)"
+        ))
         if keepsBoth { return }
         stateLock.withLock { relievePending = busy }
-        if !busy { DispatchQueue.global(qos: .userInitiated).async { relieveMemory?() } }
+        if !busy {
+            DispatchQueue.global(qos: .userInitiated).async {
+                relieveMemory?()
+                recordModelUnload(reason: "memory")
+            }
+        }
     }
     /// Off the caller's thread too: the take's end comes on the main thread, and letting go waits for a 4B call in flight.
     static func takeEnded() {
         // taking turns, the take's own 4B may bring the warning, and it goes with the take
         if stateLock.withLock({ defer { relievePending = false }; return relievePending && (loadedMode ?? recommendedMemory) == .together }) {
-            DispatchQueue.global(qos: .userInitiated).async { relieveMemory?() }
+            DispatchQueue.global(qos: .userInitiated).async {
+                relieveMemory?()
+                recordModelUnload(reason: "memory_deferred")
+            }
         }
         restartIdleTimer()
+    }
+
+    public static func recordModelUnload(reason: String, provider: String = "") {
+        let resident = TelemetryAnalytics.currentResidentMB()
+        DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+            source: "app",
+            stage: "model_unload",
+            speechProvider: provider.isEmpty ? (readiness.loadedASR?.name ?? "local") : provider,
+            llmProvider: readiness.loadedCleanup?.name ?? "",
+            success: true,
+            residentMB: resident,
+            thermalState: TelemetryAnalytics.currentThermalState(),
+            memoryMode: keepsBoth ? "together" : (loadedMode == .turns ? "turns" : "single_asr"),
+            detail: reason
+        ))
     }
 
     /// How long loaded models stay unused: 90 s, 5 or 10 minutes by the device's memory.
@@ -263,7 +300,14 @@ public enum LocalEngines {
         Task.detached {
             try? await Task.sleep(for: idleTime)
             guard still(), await !(dictating?() ?? false) else { return }  // the take's end starts another
-            DispatchQueue.global(qos: .utility).async { if unloadIdle?(still) == false, still() { restartIdleTimer() } }
+            DispatchQueue.global(qos: .utility).async {
+                let unloaded = unloadIdle?(still)
+                if unloaded == true {
+                    recordModelUnload(reason: "idle")
+                } else if unloaded == false, still() {
+                    restartIdleTimer()
+                }
+            }
         }
     }
 
