@@ -19,6 +19,7 @@ from gateway.executor.screen import (
     OPENING_NOTE,
     REPEATED_BATCHES,
     STOPPED_NOTE,
+    WAITED_NOTE,
     ScreenSample,
     looks_same,
     no_effect,
@@ -49,6 +50,13 @@ BROWSER_KEYS: dict[str, str] = {
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
+
+# The key a page expects for "add this one": on a Mac, Playwright's Control would be a right click.
+CLICK_KEYS = {
+    **dict.fromkeys(("control", "ctrl", "command", "cmd", "meta"), "ControlOrMeta"),
+    **dict.fromkeys(("alt", "option"), "Alt"),
+    "shift": "Shift",
+}
 
 
 def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
@@ -245,7 +253,12 @@ class BrowserActions:
                     pass
                 raise
         elif kind == "click":
-            await self.page.mouse.click(*self.pixel(action))
+            async with self.keys_down(
+                [CLICK_KEYS[key.lower()] for key in action["modifiers"].split("+")]
+                if "modifiers" in action
+                else []
+            ):
+                await self.page.mouse.click(*self.pixel(action))
             if CLICK_MARK:
                 await self.mark(self.pixel(action))
         elif kind == "double_click":
@@ -362,12 +375,22 @@ class BrowserActions:
 
     async def hold(self, keys: list[str], ms: int) -> None:
         check_hold_time(ms)
+        async with self.keys_down(keys):
+            await asyncio.sleep(ms / 1000)
+
+    @asynccontextmanager
+    async def keys_down(self, keys: list[str]) -> AsyncIterator[None]:
+        if not keys:
+            yield
+            return
+        elif DESKTOP:
+            raise PlaywrightError("Holding a key is not supported here")
         keyboard, down = self.page.keyboard, []
         try:
             for key in keys:
                 down.append(key)
                 await keyboard.down(key)
-            await asyncio.sleep(ms / 1000)
+            yield
         finally:
             # Sent but not waited for on a stop, as a page busy in a script must not hold it up.
             releases = asyncio.gather(
@@ -417,7 +440,7 @@ class BrowserActions:
         note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
-        if observed_wait and note == "NOTHING HAPPENED: it is your move":
+        if observed_wait and note == WAITED_NOTE:
             note = ""
         if (
             note
