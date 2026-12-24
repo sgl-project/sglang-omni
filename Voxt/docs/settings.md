@@ -384,6 +384,8 @@ to Pat. The saved name stays in the meeting.
 | `providers.llm` | array of providers | `[]` | one entry per language model service | Language models (one card per service set up) |
 | `providers.asr` | array of providers | `[]` | one entry per speech service | Speech models → online services |
 
+For [OpenAI Live Transcribe](https://developers.openai.com/api/docs/guides/realtime-transcription), open **Settings → Speech models → OpenAI Live Transcribe**, enter an OpenAI API key and keep the default WebSocket address and `gpt-live-transcribe` model. **Test connection** sends one second of silence. During dictation Voxt sends audio, the configured recognition prompt, the main language hint when set, the other languages selected for mixed speech and supported dictionary terms to this service. The preview updates while you speak. Stop to commit the recording and receive the final transcript. If the final fails, Voxt can insert the latest preview with a warning and keep the recording for retry. Cancel discards the draft but cannot retract audio already sent. The separate **OpenAI Transcribe** service continues to upload finished recordings to its configured HTTP endpoint.
+
 For [Meta Muse Voice](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Meta Muse Voice**, enter a Meta Model API key and keep the default address and model (`muse-voice-transcribe-1.0`). Click **Test connection**, then **Save**. Voxt streams live dictation and uploads saved recordings as WAV files. If dictionary hints are enabled, Voxt sends those terms to Meta with the audio. Muse ignores free-text recognition prompts.
 
 A provider is an object. Set the key on the page. Services that require a key fail their connection test without one.

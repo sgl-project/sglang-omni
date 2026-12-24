@@ -98,12 +98,18 @@ func StreamAll(ctx context.Context, s Streamer, req StreamRequest, pcm []byte, f
 
 // Recognize transcribes a whole recording with p, in one request when p
 // is a FileTranscriber and streaming it otherwise.
-func Recognize(ctx context.Context, p Provider, pcm []byte, lang string, hints []string, prompt string, f Feed) (Result, error) {
+func Recognize(ctx context.Context, p Provider, pcm []byte, req StreamRequest, f Feed) (Result, error) {
+	if req.SampleRate == 0 {
+		req.SampleRate = SampleRate
+	}
 	if ft, ok := p.(FileTranscriber); ok && p.Caps().File {
-		return ft.Transcribe(ctx, FileRequest{Audio: pcm, Format: "pcm", SampleRate: SampleRate, Lang: lang, Hints: hints, Prompt: prompt})
+		return ft.Transcribe(ctx, FileRequest{
+			Audio: pcm, Format: "pcm", SampleRate: req.SampleRate,
+			Lang: req.Lang, Hints: req.Hints, Prompt: req.Prompt,
+		})
 	}
 	if st, ok := p.(Streamer); ok {
-		return StreamAll(ctx, st, StreamRequest{SampleRate: SampleRate, Lang: lang, Hints: hints, Prompt: prompt}, pcm, f)
+		return StreamAll(ctx, st, req, pcm, f)
 	}
 	return Result{}, &Error{Kind: KindConfig, Detail: "the speech model neither takes a whole recording nor streams"}
 }

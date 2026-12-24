@@ -21,6 +21,8 @@ asr/muse asr
 asr/muse lang
 asr/openai asr
 asr/openai core
+asr/openailive asr
+asr/openailive lang
 compose lang
 compose snippet
 datadir settings
@@ -119,6 +121,7 @@ providers asr/gemini
 providers asr/mimo
 providers asr/muse
 providers asr/openai
+providers asr/openailive
 providers codexauth
 providers core
 providers llm

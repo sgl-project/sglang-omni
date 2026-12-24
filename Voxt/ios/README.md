@@ -40,7 +40,9 @@ ios/
 The session (`VoxtKit/Session/VoiceSession.swift`) is the iOS counterpart of `internal/session`: idle → recording → recognising → composing → done or failed. The speech engines are behind `SpeechEngine`:
 
 - **On this iPhone**: Apple's speech recognition (`SFSpeechRecognizer`), with "Only on this iPhone" on by default, so the audio never leaves the device; a language the iPhone cannot recognise offline fails with a message instead of going to Apple.
-- **Remote speech service**: built-in presets through the Go core (`OpenAI Transcribe`, `Aliyun Bailian ASR` including `qwen3-asr-flash-realtime`, `Doubao`, `Zhipu GLM-ASR`, `StepFun`, `Xiaomi MiMo`, `Google Gemini`, `Meta Muse Voice`), with connection testing.
+- **Remote speech service**: built-in presets through the Go core (`OpenAI Transcribe`, `OpenAI Live Transcribe`, `Aliyun Bailian ASR` including `qwen3-asr-flash-realtime`, `Doubao`, `Zhipu GLM-ASR`, `StepFun`, `Xiaomi MiMo`, `Google Gemini`, `Meta Muse Voice`), with connection testing.
+
+For live OpenAI dictation select **OpenAI Live Transcribe** in **Settings → Speech models → Remote speech service**, enter an OpenAI API key and leave the address and model at their defaults. Audio, the main language (the system language by default), other languages selected for mixed speech and active dictionary hints go to OpenAI while you speak. If streaming fails, Voxt can resend the recording to this same service and use a partial transcript if the retry also fails. Switching speech services resets the address and model fields. Keys are stored separately for each preset. The existing **OpenAI Transcribe** preset still uploads finished recordings.
 
 To use [Muse Voice Transcribe](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Remote speech service** and choose **Meta Muse Voice** under **Service**. Enter a Meta Model API key, leave the address and model blank for the defaults, and tap **Test connection**. Voxt sends audio and active dictionary terms to Meta when you use this service.
 

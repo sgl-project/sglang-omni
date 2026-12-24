@@ -197,12 +197,13 @@ public struct SpeechRequest: Codable, Equatable, Sendable {
     public var key: String?
     public var appID: String?
     public var language: String?
+    public var otherLanguages: [String]?
     public var prompt: String?
     public var terms: [Term]?
 
     public init(path: String, preset: String? = nil, endpoint: String? = nil, model: String? = nil,
-                key: String? = nil, appID: String? = nil, language: String? = nil, prompt: String? = nil,
-                terms: [Term]? = nil) {
+                key: String? = nil, appID: String? = nil, language: String? = nil,
+                otherLanguages: [String]? = nil, prompt: String? = nil, terms: [Term]? = nil) {
         self.path = path
         self.preset = preset
         self.endpoint = endpoint
@@ -210,6 +211,7 @@ public struct SpeechRequest: Codable, Equatable, Sendable {
         self.key = key
         self.appID = appID
         self.language = language
+        self.otherLanguages = otherLanguages
         self.prompt = prompt
         self.terms = terms
     }
@@ -365,6 +367,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
     public var key: String?
     public var appID: String?
     public var language: String?
+    public var otherLanguages: [String]?
     public var prompt: String?
     public var terms: [Term]?
 
@@ -375,6 +378,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
         key: String? = nil,
         appID: String? = nil,
         language: String? = nil,
+        otherLanguages: [String]? = nil,
         prompt: String? = nil,
         terms: [Term]? = nil
     ) {
@@ -384,6 +388,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
         self.key = key
         self.appID = appID
         self.language = language
+        self.otherLanguages = otherLanguages
         self.prompt = prompt
         self.terms = terms
     }

@@ -82,7 +82,7 @@ func (a *app) fileRecognizer(ctx context.Context, languageTag string) (fileasr.R
 		return nil, err
 	}
 	return func(ctx context.Context, pcm []byte) (string, error) {
-		res, err := asr.Recognize(ctx, prov, pcm, languageTag, nil, "", asr.Feed{})
+		res, err := asr.Recognize(ctx, prov, pcm, asr.StreamRequest{Lang: languageTag}, asr.Feed{})
 		return lang.RenderChineseScript(res.Text, languageTag), err
 	}, nil
 }

@@ -603,16 +603,18 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     public var model: String
     public var key: String?
     public var appID: String
+    public var otherLanguages: [String]?
     public var scratch: URL
 
     public init(core: CoreService, preset: String = "openai", endpoint: String, model: String, key: String?,
-                appID: String = "", scratch: URL = FileManager.default.temporaryDirectory) {
+                appID: String = "", otherLanguages: [String]? = nil, scratch: URL = FileManager.default.temporaryDirectory) {
         self.core = core
         self.preset = preset
         self.endpoint = endpoint
         self.model = model
         self.key = key
         self.appID = appID
+        self.otherLanguages = otherLanguages
         self.scratch = scratch
     }
 
@@ -627,6 +629,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             key: key,
             appID: appID.isEmpty ? nil : appID,
             language: input.language,
+            otherLanguages: otherLanguages,
             prompt: nil,
             terms: input.terms
         ))
@@ -645,6 +648,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             key: key,
             appID: appID.isEmpty ? nil : appID,
             language: language,
+            otherLanguages: otherLanguages,
             prompt: nil,
             terms: terms
         ))

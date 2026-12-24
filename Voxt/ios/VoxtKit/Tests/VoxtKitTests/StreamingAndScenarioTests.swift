@@ -193,6 +193,40 @@ struct StreamingAndScenarioTests {
         #expect(streamSession.cancelled)
     }
 
+    @MainActor
+    @Test(arguments: ["openai-live", "doubao"])
+    func mixedSpeechHintsSurviveRemoteRetryOnlyForMultilingualServices(preset: String) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-mixed-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // An empty final forces the same session through the WAV retry.
+        let core = StreamingTrackingCore(answer: "Done.", supportsRemoteStream: true)
+        let recorder = FakeRecorder()
+        recorder.seconds = 1
+        let env = SessionEnvironment(core: core, recorder: recorder, keys: MemoryKeyStore(),
+                                     history: HistoryStore(directory: dir),
+                                     speech: SessionEnvironment.speechEngine(core: core, scratch: dir),
+                                     microphoneAllowed: { true })
+        var settings = AppSettings()
+        settings.speech.engine = .remote
+        settings.speech.preset = preset
+        settings.general.mainLanguage = "zh"
+        settings.general.otherLanguages = ["en", "yue"]
+        let session = VoiceSession(environment: env, feature: .transcribe) { [settings] in settings }
+        await session.start()
+        #expect(await Self.waitUntil { core.streamRequest != nil })
+        session.stop()
+        #expect(await Self.waitUntil { session.state == .done || Self.isFailed(session.state) })
+        #expect(session.speech == "batch")
+        let live = try #require(core.streamRequest)
+        let retry = try #require(core.retryRequest)
+        #expect(live.language == (preset == "openai-live" ? "zh" : nil))
+        #expect(live.otherLanguages == (preset == "openai-live" ? ["en", "yue"] : nil))
+        #expect(retry.language == live.language)
+        #expect(retry.otherLanguages == live.otherLanguages)
+    }
+
     @Test func remoteSpeechEngineStreamsThroughCoreWhenProviderSupportsStreaming() async throws {
         let core = StreamingTrackingCore(answer: "", supportsRemoteStream: true, remoteStreamText: "remote realtime text")
         let engine = RemoteSpeechEngine(core: core, preset: "doubao", endpoint: "", model: "", key: "k", appID: "app")
@@ -434,6 +468,10 @@ private final class StreamingTrackingCore: CoreService, @unchecked Sendable {
     private let remoteStreamText: String
     private(set) var warmupCount = 0
     private(set) var streamPushedBytes = 0
+    private var started: StreamStartRequest?
+    private var retried: SpeechRequest?
+    var streamRequest: StreamStartRequest? { lock.withLock { started } }
+    var retryRequest: SpeechRequest? { lock.withLock { retried } }
 
     init(answer: String, supportsRemoteStream: Bool = false, remoteStreamText: String = "") {
         self.answer = answer
@@ -446,7 +484,8 @@ private final class StreamingTrackingCore: CoreService, @unchecked Sendable {
     }
 
     func transcribe(_ request: SpeechRequest) async throws -> SpeechResult {
-        SpeechResult(text: "batch", latencyMillis: 5)
+        lock.withLock { retried = request }
+        return SpeechResult(text: "batch", latencyMillis: 5)
     }
 
     func testProvider(_ provider: CoreProvider) async throws -> TestResult { TestResult(latencyMillis: 1) }
@@ -461,6 +500,7 @@ private final class StreamingTrackingCore: CoreService, @unchecked Sendable {
     }
 
     func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult {
+        lock.withLock { started = request }
         guard supportsRemoteStream else { return StreamStartResult(streaming: false) }
         return StreamStartResult(streaming: true, streamID: "s-test-1")
     }

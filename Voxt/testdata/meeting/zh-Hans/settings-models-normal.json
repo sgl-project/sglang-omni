@@ -551,6 +551,21 @@
                 "status_text": "未设置",
                 "key_text": "…",
                 "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "openai-live",
+                "account": "asr.openai-live",
+                "name": "OpenAI Live Transcribe",
+                "model": "gpt-live-transcribe",
+                "where": "远程",
+                "realtime": true,
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
               }
             ]
           }

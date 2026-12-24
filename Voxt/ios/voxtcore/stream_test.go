@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -288,5 +290,71 @@ func TestWarmupPreconnectsProviderEndpoint(t *testing.T) {
 	}
 	if !res.Warmed {
 		t.Fatalf("expected warmed=true, got %+v", res)
+	}
+}
+
+// The two OpenAI presets can coexist on the phone. Only the live one
+// opens a socket, and it must see the keyboard's language and dictionary.
+func TestOpenAILiveFromPhone(t *testing.T) {
+	var calls Calls
+	file := call[StreamStartResult](t, &calls, "", MethodStreamStart, StreamStartRequest{
+		Preset: "openai", Key: "file-key", Endpoint: "http://127.0.0.1:1/v1",
+	})
+	if file.Error != nil || file.Result.Streaming || file.Result.StreamID != "" {
+		t.Fatalf("file transcription started a stream: %+v", file)
+	}
+
+	endpoint := asrtest.WSServer(t, "/v1/realtime", func(c *asrtest.Conn) {
+		c.CheckOpenAISetup("", []string{"Voxt"}, []string{"zh", "en"})
+		if c.Req.Header.Get("Authorization") != "Bearer phone-key" {
+			t.Error("wrong phone key")
+		}
+		c.WriteText(asrtest.OpenAILiveSession)
+		var samples int
+		if !c.ReadOpenAIAudio(func(frame []byte) { samples += len(frame) / 2 }) {
+			return
+		}
+		if samples != 2400 {
+			t.Errorf("100 ms at 24 kHz: got %d samples", samples)
+		}
+		c.WriteText(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"phone","transcript":"打开 Voxt"}`)
+		c.WriteText(`{"type":"input_audio_buffer.committed","item_id":"phone"}`)
+	})
+	live := call[StreamStartResult](t, &calls, "", MethodStreamStart, StreamStartRequest{
+		Preset: "openai-live", Key: "phone-key", Endpoint: endpoint,
+		Language: "zh-Hans", OtherLanguages: []string{"en"}, Terms: []Term{{Term: "Voxt"}},
+	})
+	id := live.Result.StreamID
+	if live.Error != nil || !live.Result.Streaming || id == "" {
+		t.Fatalf("live: %+v", live)
+	}
+	defer calls.streamCancel(StreamCancelRequest{StreamID: id})
+
+	// The bridge counts original bytes, even when a push splits a PCM sample.
+	pcm := asr.Silence(100 * time.Millisecond)
+	for _, part := range [][]byte{pcm[:1], pcm[1:]} {
+		push := call[StreamPushResult](t, &calls, "", MethodStreamPush, StreamPushRequest{
+			StreamID: id, PCMBase64: base64.StdEncoding.EncodeToString(part),
+		})
+		if push.Error != nil || push.Result.BytesSent != len(part) {
+			t.Fatalf("push: %+v", push)
+		}
+	}
+	end := call[SpeechResult](t, &calls, "", MethodStreamFinish, StreamFinishRequest{StreamID: id})
+	if end.Error != nil || end.Result.Text != "打开 Voxt" || end.Result.Model != "gpt-live-transcribe" {
+		t.Fatalf("finish: %+v", end)
+	}
+
+	// After a dropped stream the phone retries the WAV via MethodTranscribe.
+	path := filepath.Join(t.TempDir(), "retry.wav")
+	if err := os.WriteFile(path, asr.WAV(pcm, asr.SampleRate), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	retry := call[SpeechResult](t, &calls, "", MethodTranscribe, SpeechRequest{
+		Path: path, Preset: "openai-live", Key: "phone-key", Endpoint: endpoint,
+		Language: "zh-Hans", OtherLanguages: []string{"en"}, Terms: []Term{{Term: "Voxt"}},
+	})
+	if retry.Error != nil || retry.Result.Text != end.Result.Text {
+		t.Fatalf("retry: %+v", retry)
 	}
 }
