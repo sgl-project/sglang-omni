@@ -262,6 +262,15 @@ SAY_APPROVED = {
 }  # the confirmed step is still running; its outcome is announced when it comes
 NO_CONFIRMATION = "现在没有需要确认的操作。"
 NOT_BOOLEAN = "approve 只能是 true 或 false，这次没有执行。请按用户的话重新调用。"
+# How often a held approval looks whether the utterance has ended
+UTTERANCE_POLL_S = 0.05
+# The outcome a stop gives the confirmation that waits for the stopped step
+STOPPED = "stopped"
+STOPPED_AFTER_APPROVAL = {
+    "zh": "用户确认之后任务被停下了，这一步没有做完。不要说它完成了。",
+    "en": "The task was stopped after the user confirmed, so the step did not complete. Do not say it was done.",
+}
+STOPPED_BEFORE_START = "用户已经叫停，这个任务没有开始。"
 # The user said more after the call that approved: the approval is not carried out.
 SPOKE_ON = {
     "zh": "用户在确认之后又说了话，这次确认没有执行，操作仍在等待确认。按用户后面说的话重新决定。",
@@ -448,6 +457,8 @@ class SophonFront(FrontHooks):
         # The voice's response being received, and the one a stop cut off: its remaining audio is not played.
         self.response_id: str | None = None
         self.muted_response: str | None = None
+        # Counts the stops that end a task for good (not the one a new task makes of the task it replaces).
+        self.stops = 0
         # What Sophon said, as (time, text) pieces: an outcome that only repeats it (or the request) is not said again.
         self.voice_log: collections.deque[tuple[float, str]] = collections.deque(
             maxlen=400
@@ -533,6 +544,9 @@ class SophonFront(FrontHooks):
     def on_front_lost(self) -> None:
         gateway = self.gateway
         self.ready_for = None
+        # What the lost session had queued is not played on: the new session would only queue behind it.
+        self.audio.clear()
+        self.response_id = self.muted_response = None
         if self.brain and gateway.executor and self.running():
             # Only the voice hears "stop" in this mode: the task waits until it is back. Words not yet decided on were
             # heard by the lost session only.
@@ -608,6 +622,11 @@ class SophonFront(FrontHooks):
             pass
         if not self.gateway.front:
             return
+        if event.get("dictation") and self.outcome_waiter is None:
+            # Dictated text is not a task to announce.
+            return
+        else:
+            pass
         if event["type"] in ("done", "declined") and not self.own_task:
             # A task the gateway started itself (typed, or routed in front mode) has no run_task to speak for it.
             await self.end_task(*self.task_outcome(), self.gateway.task_text or "")
@@ -629,6 +648,13 @@ class SophonFront(FrontHooks):
 
     async def on_stop(self, reason: str) -> None:
         if reason != "superseded":
+            self.stops += 1
+            # A confirmation that waits for the stopped step's outcome is told that it was stopped.
+            waiter, self.outcome_waiter = self.outcome_waiter, None
+            if waiter and not waiter.done():
+                waiter.set_result((STOPPED, False))
+            else:
+                pass
             # What the voice was saying when the task was stopped is not played on, and its reply ends here, so that
             # what is said about the stop is heard at once.
             self.muted_response = self.response_id
@@ -640,13 +666,23 @@ class SophonFront(FrontHooks):
         else:
             pass
 
+    async def on_task_error(self, message: str) -> None:
+        if not self.own_task:
+            # A task the gateway started itself failed with an error: no done event comes for it.
+            self.task_end, self.task_failed = "done", True
+            await self.end_task(
+                SAY_FAILED[self.task_lang], False, self.gateway.task_text or ""
+            )
+        else:
+            pass
+
     async def end_task(self, outcome: str | None, finished: bool, request: str) -> None:
         """A task ended: its outcome goes to the confirmation that waits for it, or is told to the voice and said."""
         waiter, self.outcome_waiter = self.outcome_waiter, None
         if waiter and not waiter.done():
             # The confirmation's tool result carries it (or, if None, nothing is said).
             waiter.set_result((outcome, finished))
-        elif outcome:
+        elif outcome and outcome is not STOPPED:
             await self.send(
                 self.notes.add(
                     f"执行器已完成：{outcome}"
@@ -728,7 +764,10 @@ class SophonFront(FrontHooks):
             # The user has only paused: "confirm" may be followed by "no, wait". The approval waits for the end of the
             # utterance and does not count if words came after the call.
             called_at = self.called_at
-            await self.utterance_closed.wait()
+            while not self.utterance_closed.is_set() and gateway.speech:
+                await asyncio.sleep(UTTERANCE_POLL_S)
+            # The utterance also ends without its silence when the microphone is turned off: its words were said.
+            self.utterance_closed.set()
             if not self.decided or self.called_at != called_at:
                 return SPOKE_ON[self.task_lang], None
             elif not (gateway.pending_confirm and not gateway.pending_confirm.done()):
@@ -746,20 +785,28 @@ class SophonFront(FrontHooks):
             return output, SAY_APPROVED[self.task_lang] if approve else None
         # The confirmed step is usually the last one and takes about a second: wait for it, so Sophon says the outcome
         # once, in its own words, instead of "submitting now" racing the announced result.
-        self.outcome_waiter = asyncio.get_running_loop().create_future()
+        waiter = self.outcome_waiter = asyncio.get_running_loop().create_future()
         gateway.release()
         try:
             outcome, finished = await asyncio.wait_for(
-                asyncio.shield(self.outcome_waiter), CONFIRM_WAIT_S
+                asyncio.shield(waiter), CONFIRM_WAIT_S
             )
         except asyncio.TimeoutError:
             outcome, finished = (
                 None,
                 False,
             )  # still running: the outcome is announced when it comes
-        self.outcome_waiter = None
-        if not outcome:
+        if self.outcome_waiter is waiter:
+            self.outcome_waiter = None
+        else:
+            pass
+        if outcome is STOPPED:
+            # The stop speaks for itself.
+            return STOPPED_AFTER_APPROVAL[self.task_lang], None
+        elif not outcome:
             return output, SAY_APPROVED[self.task_lang]
+        else:
+            pass
         prefix = APPROVED_DONE if finished else APPROVED_NOT_DONE
         spoken = announcement(
             outcome,
@@ -783,7 +830,14 @@ class SophonFront(FrontHooks):
         if self.running():
             # The task this one replaces is stopped first. begin_task then takes over without waiting, so the
             # gateway's pending slot is never this task's while the microphone can cancel or finish it.
+            stops = self.stops
             await gateway.stop("superseded", self.last_speech_end)
+            if self.stops != stops:
+                # The user stopped everything while the old task was unwinding: the new one does not start.
+                await self.send(tool_result(call_id, STOPPED_BEFORE_START))
+                return
+            else:
+                pass
         else:
             pass
         gateway.pending = asyncio.current_task()
@@ -818,9 +872,9 @@ class SophonFront(FrontHooks):
             await gateway.executor.run(task)
             outcome, finished = self.task_outcome()
         except asyncio.CancelledError:
-            outcome = (
-                None  # stopped or replaced: the stop or the new task speaks for itself
-            )
+            # Stopped or replaced: the stop or the new task speaks for itself, and a confirmation that waits for the
+            # outcome is told so.
+            outcome = STOPPED
             raise
         except Exception as exc:
             outcome = SAY_FAILED[self.task_lang]

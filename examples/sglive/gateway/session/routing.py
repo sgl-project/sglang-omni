@@ -194,10 +194,15 @@ class Routing:
                 if self.pending is not asyncio.current_task():
                     return
                 await final.wait()
+            message = f"{type(exc).__name__}: {exc}"
+            if self.task is asyncio.current_task():
+                await self.hooks.on_task_error(message)
+            else:
+                pass
             await self.broadcast(
                 {
                     "type": "error",
-                    "message": f"{type(exc).__name__}: {exc}",
+                    "message": message,
                     "terminal": (
                         self.task is asyncio.current_task()
                         or self.task is None
@@ -568,11 +573,11 @@ class Routing:
             }
         )
         # Fast actions already record their result in memory as an action.
-        await self.broadcast(
-            {
-                "type": "done",
-                "status": "completed",
-                "answer": "",
-                "dictation": self.dictating,
-            }
-        )
+        done = {
+            "type": "done",
+            "status": "completed",
+            "answer": "",
+            "dictation": self.dictating,
+        }
+        await self.hooks.on_executor_event(done)
+        await self.broadcast(done)

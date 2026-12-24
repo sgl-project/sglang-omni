@@ -601,6 +601,109 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.says()[-1], "The page crashed.")
             self.assertIn("没有完成", self.notes()[-1])
 
+    async def test_a_stop_while_a_task_is_replaced_keeps_the_new_one_from_starting(
+        self,
+    ) -> None:
+        FakeExecutor.block = True
+        first = await self.call("c1", "computer_task", {"instruction": "search SGLang"})
+        stop = self.gateway.stop
+
+        async def stop_twice(reason: str, since: float | None = None) -> None:
+            await stop(reason, since)
+            if reason == "superseded":
+                # The Stop button, pressed while the old task unwinds.
+                await stop("button")
+            else:
+                pass
+
+        with patch.object(self.gateway, "stop", stop_twice):
+            second = await self.call(
+                "c2", "computer_task", {"instruction": "search vLLM"}
+            )
+            await asyncio.wait_for(
+                asyncio.gather(first, second, return_exceptions=True), 2
+            )
+        self.assertFalse(self.hooks.running())
+        self.assertNotEqual(self.gateway.task_text, "search vLLM")
+        self.assertEqual(self.results()["c2"]["output"], sophon.STOPPED_BEFORE_START)
+
+    async def test_a_stop_after_an_approval_is_not_reported_as_still_running(
+        self,
+    ) -> None:
+        FakeExecutor.after_confirm = asyncio.Event()
+        task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
+        reply = await self.call("c2", "answer_confirmation", {"approve": True})
+        stop = await self.call("c3", "stop_task", {})
+        await asyncio.wait_for(
+            asyncio.gather(task, reply, stop, return_exceptions=True), 2
+        )
+        self.assertEqual(
+            self.results()["c2"]["output"], sophon.STOPPED_AFTER_APPROVAL["zh"]
+        )
+        self.assertIsNone(self.results()["c2"]["say"])
+        self.assertEqual(self.says()[-1], sophon.SAY_STOPPED["zh"])
+
+    async def test_an_approval_does_not_wait_on_a_microphone_turned_off(self) -> None:
+        task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        for _ in range(2):
+            await self.gateway.on_mic(bytes(4096))
+        reply = await self.call("c2", "answer_confirmation", {"approve": True})
+        self.assertFalse(self.gateway.pending_confirm.done())
+        # The microphone is turned off before the silence has ended the utterance.
+        await self.gateway.receive_mic_state(
+            {"active": False, "pending": False, "message": ""}
+        )
+        await asyncio.wait_for(asyncio.gather(task, reply), 2)
+        self.assertEqual(self.results()["c2"]["say"], "名字已经填好了。")
+
+    async def test_a_fast_action_and_an_error_reach_the_waiting_confirmation(
+        self,
+    ) -> None:
+        # A typed "press Enter" runs without the screenshot executor (Routing.fast): its done goes through the hooks.
+        self.gateway.executor = FakeExecutor(None, None, None, None, None)
+        self.gateway.executor.may_act.set()
+        self.gateway.task_target = (None, None)
+        seen: list[dict] = []
+        on_event = self.hooks.on_executor_event
+
+        async def record(event: dict) -> None:
+            seen.append(event)
+            await on_event(event)
+
+        with patch.object(self.hooks, "on_executor_event", record):
+            await self.gateway.fast({"action": "press_key", "key": "Enter"}, 0.0)
+        self.assertEqual(seen[-1]["type"], "done")
+        # The outcome of such a task goes to the confirmation that waits for it, whether it is done or an error.
+        for end, expected in (
+            (
+                lambda: self.hooks.on_executor_event(
+                    {"type": "done", "status": "completed", "answer": ""}
+                ),
+                sophon.SAY_DONE["en"],
+            ),
+            (
+                lambda: self.hooks.on_task_error("RuntimeError: page crashed"),
+                sophon.SAY_FAILED["en"],
+            ),
+        ):
+            self.sent.clear()
+            self.gateway.task = asyncio.create_task(asyncio.Event().wait())
+            self.addCleanup(self.gateway.task.cancel)
+            self.hooks.on_task("Press Enter", None)
+            self.gateway.pending_confirm = asyncio.get_running_loop().create_future()
+            reply = await self.call("c1", "answer_confirmation", {"approve": True})
+            await end()
+            await asyncio.wait_for(reply, 2)
+            self.assertTrue(self.results()["c1"]["output"].endswith(expected))
+            self.assertEqual(self.says(), [expected])
+
+    async def test_a_lost_voice_session_drops_its_queued_speech(self) -> None:
+        cleared: list[bool] = []
+        self.hooks.audio.clear = lambda: cleared.append(True)
+        self.lose_front()
+        self.assertEqual(cleared, [True])
+
 
 class FrontSessionTest(unittest.IsolatedAsyncioTestCase):
     """The gateway's front loop with the Sophon hooks, against a scripted front session."""

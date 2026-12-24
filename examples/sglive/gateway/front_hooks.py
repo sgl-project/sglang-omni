@@ -70,6 +70,9 @@ class FrontHooks:
     async def on_stop(self, reason: str) -> None:
         """The gateway stopped the task (reason as in the stopped event), before the page is told."""
 
+    async def on_task_error(self, message: str) -> None:
+        """A request ended with an error (the message of its error event), before the page is told."""
+
 
 def load(gateway) -> FrontHooks:
     """The hooks named by --front-hooks ("module:Class"), or the default."""
