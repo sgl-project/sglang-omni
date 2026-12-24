@@ -336,6 +336,8 @@ class Routing:
         if not await self.dictate(text, since, final, partial=partial):
             await self.broadcast({"type": "phase", "phase": "routing"})
             started = time.perf_counter()
+            self.request_target = self.input_target if DESKTOP else self.tabs.page.url
+            is_same_window = self.is_typed_window()
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
@@ -369,6 +371,7 @@ class Routing:
                     await self.tabs.describe(),
                     VOCABULARY,
                     EXECUTOR_REASONING,
+                    is_same_window,
                 )
                 draft = None
                 if self.listen_ahead:
@@ -412,6 +415,10 @@ class Routing:
                 previous_memory = deepcopy(self.memory) if look else None
                 self.memory.record(EventKind.INSTRUCTION, text)
                 request_number = self.memory.request_number
+                if route["action"] == "type_text":
+                    self.typed_target = self.request_target
+                else:
+                    pass
                 await self.broadcast(
                     {"type": "task", "text": text, "route": route["action"]}
                 )
@@ -564,11 +571,21 @@ class Routing:
             )
         finally:
             if leaving and self.dictating:
-                self.dictating = False
+                self.dictating, self.typed_target = False, None
                 await self.broadcast({"type": "dictation", "on": False})
             else:
                 pass
         return True
+
+    def is_typed_window(self) -> bool:
+        """Whether this request is about the window or web page that the last dictated sentence was typed into."""
+        typed, current = self.typed_target, self.request_target
+        if MACOS and typed:
+            # Every input changes the rest of a macOS target.
+            return (typed.pid, typed.window) == (current.pid, current.window)
+        else:
+            # The window is unknown when a client types the words.
+            return typed is not None and typed == current
 
     async def fast(self, action: dict, route_ms: float) -> None:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
