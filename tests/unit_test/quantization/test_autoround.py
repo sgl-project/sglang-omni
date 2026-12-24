@@ -434,3 +434,73 @@ class TestNormalizeCompressedTensorsNames:
         assert not re.match(
             target[3:], "code_predictor.model.layers.0.self_attn.qkv_proj"
         )
+
+
+class TestCompressedTensorsUnsupportedPatternsUnchanged:
+    """Regexes outside the supported stage-scoped shapes must not change."""
+
+    @pytest.mark.parametrize(
+        "architecture", ["Qwen3OmniThinkerForCausalLM", "Qwen3OmniTalker"]
+    )
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "re:talker.*",
+            "re:thinker.*",
+            r"re:thinker\.a\.x|talker\.b\.y",
+            r"re:(?:thinker|talker)\.model\..*",
+            r"re:.*mlp\.experts.*",
+            r"re:model\.layers\.\d+\.mlp\.experts\..*",
+            r"re:(?!model\.layers).*",
+            "re:thinker\\.(",
+            "Linear",
+            "lm_head",
+        ],
+    )
+    def test_pattern_preserved(self, architecture: str, entry: str) -> None:
+        quant_config = {
+            "quant_method": "compressed-tensors",
+            "config_groups": {"group_0": {"targets": [entry]}},
+            "ignore": [entry],
+        }
+        model_config = make_model_config(architecture, quant_config)
+
+        normalize_quant_config(model_config)
+
+        assert quant_config["config_groups"]["group_0"]["targets"] == [entry]
+        assert quant_config["ignore"] == [entry]
+
+    def test_localized_regexes_stay_valid(self) -> None:
+        entries = [
+            r"re:thinker\.model\..*",
+            r"re:.*thinker\.model\..*",
+            r"re:^thinker\.model\..*",
+            r"re:(?:thinker\.)?model\..*",
+            r"re:(?!(?:thinker\.)?model\.layers).*",
+        ]
+        quant_config = {
+            "quant_method": "compressed-tensors",
+            "config_groups": {"group_0": {"targets": list(entries)}},
+            "ignore": list(entries),
+        }
+        model_config = make_model_config("Qwen3OmniThinkerForCausalLM", quant_config)
+
+        normalize_quant_config(model_config)
+
+        for entry in quant_config["ignore"]:
+            re.compile(entry[3:])
+        assert all("thinker" not in entry for entry in quant_config["ignore"])
+
+    def test_non_omni_architecture_is_untouched(self) -> None:
+        entry = r"re:thinker\.model\..*"
+        quant_config = {
+            "quant_method": "compressed-tensors",
+            "config_groups": {"group_0": {"targets": [entry]}},
+            "ignore": ["thinker.lm_head"],
+        }
+        model_config = make_model_config("Qwen3MoeForCausalLM", quant_config)
+
+        normalize_quant_config(model_config)
+
+        assert quant_config["config_groups"]["group_0"]["targets"] == [entry]
+        assert quant_config["ignore"] == ["thinker.lm_head"]

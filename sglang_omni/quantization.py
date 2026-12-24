@@ -10,6 +10,7 @@ custom weight loaders.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
@@ -298,31 +299,83 @@ _CHECKPOINT_STAGE_PREFIXES: tuple[str, ...] = (
 _OTHER_STAGE = object()
 
 
-def localize_stage_regex(pattern: str, stage_prefix: str) -> object:
-    """Rewrite a checkpoint-namespace regex into the active stage's local names.
+def has_top_level_alternation(pattern: str) -> bool:
+    """True when the regex has a "|" outside every group and character class."""
+    depth = 0
+    in_class = False
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            index += 2
+            continue
+        elif in_class:
+            in_class = char != "]"
+        elif char == "[":
+            in_class = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "|" and depth == 0:
+            return True
+        else:
+            pass
+        index += 1
+    return False
 
-    Returns the rewritten pattern, the pattern unchanged when it is not scoped
-    to any stage, or _OTHER_STAGE when it can only match another stage.
+
+def is_valid_regex(pattern: str) -> bool:
+    try:
+        re.compile(pattern)
+    except re.error:
+        return False
+    else:
+        return True
+
+
+def localize_stage_regex(pattern: str, stage_prefix: str) -> object:
+    """Rewrite a supported stage-scoped regex into the active stage's names.
+
+    Only these shapes are rewritten, where P is a regex-escaped stage prefix
+    and a leading "^" is optional: "P<rest>", ".*P<rest>", "(?:P)?<rest>",
+    and a leading "(?!<one of those>).*" exclusion. Every other regex,
+    including unescaped prefixes, top-level alternations, and invalid
+    patterns, is returned unchanged so existing compressed-tensors
+    checkpoints keep their meaning. Returns _OTHER_STAGE when a supported
+    shape can only match another stage.
     """
+    if not is_valid_regex(pattern) or has_top_level_alternation(pattern):
+        return pattern
+    else:
+        pass
     anchor = "^" if pattern.startswith("^") else ""
     body = pattern[len(anchor) :]
     if body.startswith("(?!") and body.endswith(").*"):
-        inner = localize_stage_regex(body[3:-3], stage_prefix)
+        inner_pattern = body[3:-3]
+        inner = localize_stage_regex(inner_pattern, stage_prefix)
         if inner is _OTHER_STAGE:
             return anchor + ".*"
+        elif inner == inner_pattern:
+            return pattern
         else:
             return anchor + "(?!" + str(inner) + ").*"
     else:
         pass
     for prefix in _CHECKPOINT_STAGE_PREFIXES:
-        escaped = prefix.replace(".", r"\.")
-        for scoped in (escaped, ".*" + escaped, "(?:" + escaped + ")?", prefix):
+        escaped = re.escape(prefix)
+        for scoped in (escaped, ".*" + escaped, "(?:" + escaped + ")?"):
             if not body.startswith(scoped):
                 continue
+            else:
+                pass
+            rest = body[len(scoped) :]
+            if not rest or not is_valid_regex(rest):
+                return pattern
             elif prefix != stage_prefix:
                 return _OTHER_STAGE
             else:
-                return anchor + body[len(scoped) :]
+                return anchor + rest
     return pattern
 
 
