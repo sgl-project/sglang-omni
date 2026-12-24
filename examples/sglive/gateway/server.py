@@ -15,9 +15,10 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
-from gateway.executor.options import DESKTOP, MACOS, VIEWPORT
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
+from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.gateway import HTTP_LIMITS, Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCABULARY
 from gateway.warmup import warm_up
@@ -26,6 +27,8 @@ from playwright.async_api import async_playwright
 if MACOS:
     from gateway.desktop.macos import DesktopPage
     from gateway.desktop.macos_input import InputMonitor
+elif CLIENT:
+    pass
 elif DESKTOP and sys.platform == "win32":
     from gateway.desktop.windows import DesktopPage, on_physical_input
 elif DESKTOP:
@@ -61,6 +64,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pass
     gateway.ready_models = ()
     warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
+    if CLIENT:
+        gateway.tabs = Tabs([ClientScreen(gateway.broadcast)])
+        try:
+            yield
+        finally:
+            warming.cancel()
+            await asyncio.gather(warming, return_exceptions=True)
+            gateway.ready_models = ()
+            await gateway.stop("shutdown")
+            await gateway.close_front()
+            await gateway.http.aclose()
+        return
     if DESKTOP:
         loop = asyncio.get_running_loop()
 
@@ -245,7 +260,8 @@ async def client_socket(socket: WebSocket) -> None:
     sender = None
     try:
         await socket.accept()
-        ready = {"type": "ready", "screen": "desktop" if DESKTOP else "browser"}
+        screen = "client" if CLIENT else "desktop" if DESKTOP else "browser"
+        ready = {"type": "ready", "screen": screen}
         await socket.send_text(json.dumps(ready))
         sent_models: tuple[str, ...] = ()
         while gateway.ready_models and gateway.ready_models != sent_models:
@@ -304,6 +320,10 @@ async def client_socket(socket: WebSocket) -> None:
                 elif event["type"] == "question_response":
                     await gateway.answer_question(event.get("id"), event.get("text"))
                 elif event["type"] == "text":
+                    if CLIENT:
+                        gateway.tabs.page.app = str(event.get("app") or "")[
+                            :MAX_APP_CHARACTERS
+                        ]
                     gateway.start_text(event["text"], received, event.get("id"))
                 elif event["type"] == "composing":
                     if event.get("on") is True:
@@ -323,6 +343,10 @@ async def client_socket(socket: WebSocket) -> None:
                             pass
                     elif event.get("frames") is True:
                         gateway.without_frames.discard(socket)
+                    if CLIENT:
+                        gateway.tabs.page.ready = event.get("screen") is True
+                elif event["type"] == "call_result" and CLIENT:
+                    gateway.tabs.page.answer(event.get("call_id"), event.get("output"))
                 elif event["type"] == "goto" and not DESKTOP:
                     await gateway.tabs.page.goto(event["url"])
     except WebSocketDisconnect:
@@ -351,6 +375,8 @@ async def client_socket(socket: WebSocket) -> None:
             )
             await gateway.broadcast({"type": "session_state", "connected": False})
             gateway.set_composing(False)
+            if CLIENT:
+                gateway.tabs.page.ready = False
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
