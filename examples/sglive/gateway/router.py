@@ -300,6 +300,9 @@ KEYS: dict[str, str] = {
 ENGLISH_NEWLINE = re.compile(
     r"^(?:please\s+)?(?:new\s+line|newline)$", re.IGNORECASE | re.ASCII
 )
+NEW_LINE = re.compile(
+    r"换行|[换起下]一行|\b(?:new|next)\s?line\b", re.IGNORECASE | re.ASCII
+)
 ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
 ENGLISH_SELECT_ALL = re.compile(
     r"^(?:please\s+)?select\s+all$", re.IGNORECASE | re.ASCII
@@ -399,13 +402,11 @@ def instant(text: str) -> dict[str, str | int] | None:
 
 def is_dictating(log: list[str]) -> bool:
     """Whether the last request had its own words typed. Spoken new lines after it do not end the dictation."""
-    enter = {"action": "press_key", "key": "Enter"}
     while (
         len(log) > 1
         and log[-1].startswith("  you: press_key Enter")
-        # In a search box or a chat this one submits the words.
-        and "回车" not in log[-2]
-        and instant(log[-2][len('User: "') : -1]) == enter
+        # Any other Enter may have sent the words.
+        and NEW_LINE.search(log[-2])
     ):
         log = log[:-2]
     return (

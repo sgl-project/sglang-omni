@@ -131,6 +131,8 @@ LONG = "Buy milk. " * 30
         # The log keeps 200 characters of an action.
         ([f'User: "{LONG}"', f"  you: {f'type_text {LONG}'[:200]}"], True),
         (TYPED + ['User: "换行"', "  you: press_key Enter Text editor"] * 2, True),
+        (TYPED + ['User: "帮我换一行"', "  you: press_key Enter"], True),
+        (TYPED + ['User: "Go to the next line."', "  you: press_key Enter"], True),
         ([], False),
         (TYPED[:2], False),
         (['User: "new line"', "  you: press_key Enter"], False),
@@ -142,6 +144,7 @@ LONG = "Buy milk. " * 30
             False,
         ),
         (TYPED + ['User: "Undo"', "  you: press_key Control+z"], False),
+        (TYPED + ['User: "删掉这一行"', "  you: press_key Backspace"], False),
         (TYPED + ['User: "Open Paint."', "  you: open_app mspaint"], False),
         # A task typed the words, or the user has just left the dictation mode.
         (['User: "Fill in Kyoto."', "  you: type Kyoto"], False),
@@ -250,6 +253,11 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
             await say("Coffee for you?", "Who asked?")
             page.window = 3
             await say("Tea for you?", "Whose is it?")
+            # Another web page can have the same address.
+            other = Page()
+            other.window = 3
+            gateway.tabs = Tabs([other])
+            await say("How so?")
 
     asyncio.run(go())
     assert {
@@ -272,6 +280,7 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
         "Who asked?": True,
         "Tea for you?": False,
         "Whose is it?": False,
+        "How so?": desktop,
     }
     dictating, other = prompts["Who called?"], prompts["What does it cost?"]
     assert "a remark, thanks" in other and "a remark, thanks" not in dictating
