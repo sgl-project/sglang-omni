@@ -18,8 +18,8 @@ import (
 	"github.com/coder/websocket"
 )
 
-// readLimit bounds one message. A frame carries a base64 JPEG of a whole
-// screen, far above the package's default of 32 KiB.
+// Older gateways still send frames, and one may arrive before hello is read.
+// A base64 JPEG of a whole screen can exceed the default of 32 KiB.
 const readLimit = 32 << 20
 
 const (
@@ -82,7 +82,7 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 	c := &Client{conn: conn, updates: make(chan Update, 64), cancel: cancel}
 	// On the desktop a click stops the task, except a click on this process's
 	// windows while a confirmation is open: that is how the user answers it.
-	if err := c.write(ctx, map[string]any{"type": "hello", "pid": os.Getpid()}); err != nil {
+	if err := c.write(ctx, map[string]any{"type": "hello", "pid": os.Getpid(), "frames": false}); err != nil {
 		_ = c.Close() // err is the one to report
 		return nil, fmt.Errorf("sglive: %w", err)
 	}

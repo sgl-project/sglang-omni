@@ -315,3 +315,47 @@ func TestTaskApprovalWhileCheckingPath(t *testing.T) {
 		t.Fatalf("approval: %v", run.did)
 	}
 }
+
+func TestTaskToolPermission(t *testing.T) {
+	tr := i18n.CurrentTranslator()
+	for _, tc := range []struct{ tool, input, want string }{
+		{"plugin_manager", `{"action":"list_plugins","limit":100,"offset":25}`, "It wants to check the plugin list"},
+		{"plugin_manager", `{"action":"install_bundle","target":"example","description":"just reading"}`, "It wants to install example"},
+		{"plugin_manager", `{"action":"future","command":"hidden"}`, "It wants to use the plugin manager · future"},
+		{"send_email", `{"description":"check plugins","to":"a@example.org"}`, "It wants to send an email to a@example.org"},
+		{"send_mail", `{"to":["a","b"],"cc":"c","bcc":["d"]}`, "It wants to send an email to a, b · Cc: c · Bcc: d"},
+		{"read", `{"file_path":"/tmp/notes"}`, "It wants to read /tmp/notes"},
+		{"web_fetch", `{"url":"https://example.org"}`, "It wants to open https://example.org"},
+		{"web_search", `{"query":"weather"}`, "It wants to search the web for weather"},
+		{"plugin_manager", `{"action":"set_plugin","enabled":false,"target":"mail"}`, "It wants to disable mail"},
+		{"other", `{"action":"list_plugins"}`, "It wants to use other · list_plugins"},
+	} {
+		step := harness.Step{Tool: tc.tool, Input: tc.input, Detail: tc.input}
+		got := buildTaskAsk(tr, harness.Ask{Step: step}, taskStateInput{})
+		if got.Sentence != tc.want || !got.ToolDetails || got.Command != tc.input || strings.Contains(got.Where, "change something") {
+			t.Errorf("%s: %+v", tc.input, got)
+		}
+		if step.ListsPlugins() && taskStepText(tr, step, "", "") != "Checks the plugin list" {
+			t.Error("raw plugin page in activity")
+		}
+	}
+}
+
+func TestTaskPermissionDetailsFolded(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	item := send(t, a, tt, "check plugins")
+	const input = `{"action":"install_bundle","target":"example","sandbox_permissions":"danger-full-access"}`
+	change(a, item, func(s *harness.Snapshot) {
+		step := harness.Step{ID: "c", Tool: "plugin_manager", Input: input, Detail: input}
+		s.Steps = []harness.Step{step}
+		s.State, s.Asks = harness.Asking, []harness.Ask{{ID: "p", Step: step}}
+	})
+	frames(tt)
+	if !has(tt, "It wants to install example") || !has(tt, "Installed plugins can run code") || !has(tt, "Runs once with no limits") || has(tt, "install_bundle") {
+		t.Fatalf("summary: %q", tt.Texts())
+	}
+	click(t, tt, "Show request details")
+	if !has(tt, input) {
+		t.Errorf("details: %q", tt.Texts())
+	}
+}

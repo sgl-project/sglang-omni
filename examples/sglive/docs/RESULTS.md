@@ -55,7 +55,7 @@ confirmation, spoken change of plan and spoken stop, Wikipedia with a follow-up,
 
 ## Holo4-27B as the executor (one H200, gateway and browser on the node)
 
-`EXECUTOR_STYLE=tools` drives Hcompany/Holo4-27B (a GUI fine-tune of Qwen3.8-27B, weights CC BY-NC 4.0) the way its
+`--executor-style tools` drives Hcompany/Holo4-27B (a GUI fine-tune of Qwen3.8-27B, weights CC BY-NC 4.0) the way its
 documentation asks: function calling, screenshots in `<observation>` tags, a multi-turn history. Two deliberate
 deviations for speed: thinking is off (with thinking one step took 12 s) and one screenshot is kept instead of three.
 
@@ -185,7 +185,7 @@ Neither model batches calls in the function-call format, whatever the prompt say
 Same sequence, line format: a spoken revision while the send confirmation is pending declines the send and switches
 tab in 0.6 s; "换成只用右和上" mid-game changes the moves; "在正文后面再写一句谢谢" appends; "把主题改成月报" replaces.
 
-Real Windows desktop (DESKTOP=1), text requests, checked on a screenshot afterwards:
+Real Windows desktop (`--desktop`), text requests, checked on a screenshot afterwards:
 
 | request | path | time to action |
 |---|---|---|
@@ -202,7 +202,7 @@ the desktop (implemented, never exercised), the risky-action confirmation on the
 
 ## UI Automation control table on the desktop (2026-12-16)
 
-`gateway/uia.py` reads the named, enabled, on-screen controls of the foreground window (one cached `FindAll`, at most
+`gateway/desktop/uia.py` reads the named, enabled, on-screen controls of the foreground window (one cached `FindAll`, at most
 60 controls) and the executor lists them next to the screenshot; `click #N` lands on the control's own centre and the
 confirmation check reads the control's own name. Needs `comtypes`.
 
@@ -238,7 +238,7 @@ Three things went wrong or differently from the plan:
 
 ## Slay the Spire 2 with a Claude screenshot executor (2026-12-16)
 
-Routing stays on the self-served Qwen3.8-27B; only the screenshot executor changes (`VISION_MODEL`).
+Routing stays on the self-served Qwen3.8-27B; only the screenshot executor changes (`--vision-model`).
 
 Next-action bench (`bench/sts_steps.py`, 7 game states x 2 runs: play a card, 0 energy so end turn, enemy turn so
 wait, enemy just died, event choice, map node):
@@ -282,7 +282,7 @@ fast route, so it should not matter).
 
 ## Session memory replay (2026-12-17)
 
-`python -m bench.memory_replay` replays seeded synthetic sessions through the plain log tail and through the session memory (`gateway/memory.py`) at the same size limit, and builds the context before every request as the executor gets it. The log tail is the raw lines the gateway kept before, the newest that fit. No model is called and no GPU is used. A session mixes screen tasks of 1 to 20 actions (one in five interrupted), single key presses and dictation runs. Retention is the share of earlier, uninterrupted instructions that are still in the context, by how many requests back they were given.
+`python -m bench.memory_replay` replays seeded synthetic sessions through the plain log tail and through the session memory (`gateway/session/memory.py`) at the same size limit, and builds the context before every request as the executor gets it. The log tail is the raw lines the gateway kept before, the newest that fit. No model is called and no GPU is used. A session mixes screen tasks of 1 to 20 actions (one in five interrupted), single key presses and dictation runs. Retention is the share of earlier, uninterrupted instructions that are still in the context, by how many requests back they were given.
 
 200 sessions of 60 requests:
 

@@ -10,11 +10,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from gateway.bar import Bar
+from gateway.bar.state import Bar
 
 if sys.platform == "darwin":
     import AppKit
-    from gateway import bar_macos
+    from gateway.bar import macos as bar_macos
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit layout")
 

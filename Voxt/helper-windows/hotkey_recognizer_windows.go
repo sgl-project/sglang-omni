@@ -304,8 +304,27 @@ func modifierForVirtualKey(virtualKey uint16) (modifierMask, bool) {
 func (recognizer *hotkeyRecognizer) configure(config recognizerConfig) {
 	sameBindings := reflect.DeepEqual(config.bindings, recognizer.config.bindings) && reflect.DeepEqual(config.cancel, recognizer.config.cancel)
 	recognizer.config = config
-	if !sameBindings {
-		recognizer.reset()
+	if sameBindings {
+		return
+	}
+	// Starting a recording can add Return while the shortcut is still down:
+	// a long press that already fired keeps its release if its binding stays.
+	kept := func(fired *recognizedBinding) bool {
+		return fired != nil && slices.ContainsFunc(config.bindings, func(binding recognizedBinding) bool {
+			return reflect.DeepEqual(binding, *fired)
+		})
+	}
+	longFired, keyLongFired, keyDownAt := recognizer.longFired, recognizer.keyLongFired, recognizer.keyDownAt
+	recognizer.reset()
+	if kept(longFired) {
+		recognizer.longFired = longFired
+		recognizer.chordActive = true
+	}
+	for press, fired := range keyLongFired {
+		if kept(fired) {
+			recognizer.keyLongFired[press] = fired
+			recognizer.keyDownAt[press] = keyDownAt[press]
+		}
 	}
 }
 
