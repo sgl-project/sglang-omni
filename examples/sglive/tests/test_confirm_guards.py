@@ -518,6 +518,8 @@ def test_a_frame_that_does_not_answer_is_asked_about() -> None:
         "https://www.shop.com/checkout;jsessionid=1A2B",
         "https://www.shop.com/checkout.jsp;jsessionid=1A2B",
         "https://buy.stripe.com/test_1a2b",
+        "https://donate.stripe.com/test_1a2b",
+        "https://book.stripe.com/test_1a2b",
         "https://cashier.alipay.com/standard/lightpay.htm",
         "https://www.travel.com/packages/paris/checkout",
         "https://www.charity.org/support/payment",

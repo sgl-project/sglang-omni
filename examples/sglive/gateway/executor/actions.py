@@ -347,7 +347,7 @@ CHECKOUT = re.compile(
     r"(?:(?:secure|guest|express)-?)?check-?outs?(?:-?now|-(?:step|external).*)?|payments?|pay(?:-?now)?|place-?order",
     re.IGNORECASE,
 )
-CHECKOUT_HOST = re.compile(r"buy\.stripe\.com|cashier\..+")
+CHECKOUT_HOST = re.compile(r"(?:buy|donate|book)\.stripe\.com|cashier\..+")
 # Note (Jiaxin Deng): pages about a checkout, not of one: docs.stripe.com/payments, github.com/actions/checkout.
 REFERENCE = re.compile(
     r"docs?|documentation|developers?|help|questions|wiki|github|gitlab|gitee|npmjs",
