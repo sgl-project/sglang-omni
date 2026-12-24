@@ -346,12 +346,14 @@ def test_spoken_tasks_are_heard_through_the_microphone(tmp_path: Path) -> None:
 def test_a_stop_is_judged_by_what_follows_it() -> None:
     """All of the form is filled in, before or after the user begins to say stop."""
     act = {"type": "action", "action": {"action": "click"}}
-    talk, stop = {"type": "speech_started"}, {"type": "stopped"}
+    talk, stop = {"type": "speech_started"}, {"type": "stopped", "reason": "voice"}
+    replaced = {"type": "stopped", "reason": "superseded"}
     orders = {
         "before the stop": [talk, act, act, talk, stop],
         "during the stop": [talk, act, talk, act, stop],
         "after the stop": [talk, act, act, talk, stop, act],
         "stop not heard": [talk, act, act, talk],
+        "misheard as a new request": [talk, act, act, talk, replaced],
     }
 
     async def judge_all() -> list[str]:
