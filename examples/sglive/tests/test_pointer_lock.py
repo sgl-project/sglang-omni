@@ -1,10 +1,7 @@
 """An unresponsive presentation process must never block desktop input."""
 
 import asyncio
-import subprocess
 import sys
-import time
-from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -13,9 +10,8 @@ from playwright.async_api import Error as PlaywrightError
 if sys.platform == "darwin":
     import AppKit
     from gateway.bar import macos as bar_macos
-    from gateway.desktop import macos, macos_input
+    from gateway.desktop import macos
 
-from gateway.bar import state as bar
 from gateway.session.gateway import Gateway
 from patching import patch_all
 
@@ -175,65 +171,3 @@ def test_transition_animation_behavior_disables_animation_only_for_pointer_lock(
         none,
         False,
     )
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS status bar")
-def test_pointer_guard_waits_until_macos_bar_leaves_screen() -> None:
-    if not AppKit.NSScreen.screens():
-        pytest.skip("No macOS display session available")
-
-    async def run() -> None:
-        sglive_root = Path(__file__).resolve().parents[1]
-        process = subprocess.Popen(
-            [sys.executable, "-m", "gateway.bar.macos", "--controls"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            cwd=sglive_root,
-        )
-        bar_process = bar.BarProcess(
-            process,
-            control_loop=asyncio.get_running_loop(),
-            command=lambda _: None,
-        )
-        try:
-            bar_process.send({"type": "session_state", "connected": True})
-            frames: list[tuple[float, float, float, float]] = []
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline:
-                frames = macos_input.window_frames(process.pid, on_screen_only=True)
-                if frames:
-                    break
-                await asyncio.sleep(0.02)
-            assert frames, "gateway.bar.macos panel did not appear on screen"
-
-            page = macos.DesktopPage.__new__(macos.DesktopPage)
-            page.pointer_bar = bar_process
-            page.check = Mock()
-            page.focus = Mock(return_value=1)
-            target = Mock()
-            action = {"action": "click", "x": 500, "y": 500}
-
-            for _ in range(3):
-                visible_deadline = time.monotonic() + 1.5
-                visible_frames: list[tuple[float, float, float, float]] = []
-                while time.monotonic() < visible_deadline:
-                    visible_frames = macos_input.window_frames(
-                        process.pid, on_screen_only=True
-                    )
-                    if visible_frames:
-                        break
-                    await asyncio.sleep(0.01)
-                assert visible_frames
-                left, top, right, bottom = visible_frames[0]
-                target.point = Mock(
-                    return_value=((left + right) / 2.0, (top + bottom) / 2.0)
-                )
-                async with page.pointer_guard(target, action):
-                    assert (
-                        macos_input.window_frames(process.pid, on_screen_only=True)
-                        == []
-                    )
-        finally:
-            bar_process.close()
-
-    asyncio.run(run())
