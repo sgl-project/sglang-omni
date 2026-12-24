@@ -131,6 +131,9 @@ class Settings(BaseModel):
     native_capture_helper: str | None = option(
         None, "screen", "microphone program to use instead of the included one"
     )
+    native_mic_voice_processing: bool = option(
+        True, "voice", "echo cancellation for the included macOS microphone component"
+    )
 
     dump_dir: str | None = option(
         None,

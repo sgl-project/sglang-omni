@@ -49,6 +49,22 @@ def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) ->
     assert "--client-screen requires --executor-style line" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("file_value", "argument", "enabled"),
+    [
+        ("true", "--no-native-mic-voice-processing", False),
+        ("false", "--native-mic-voice-processing", True),
+    ],
+)
+def test_native_voice_processing_argument_overrides_the_file(
+    tmp_path: Path, file_value: str, argument: str, enabled: bool
+) -> None:
+    file = tmp_path / "sglive.yaml"
+    file.write_text(f"native_mic_voice_processing: {file_value}\n")
+    loaded = config.from_command_line(["--config", str(file), argument])
+    assert loaded.native_mic_voice_processing is enabled
+
+
 def test_tts_options_and_command_line_overrides(tmp_path: Path) -> None:
     file = tmp_path / "sglive.yaml"
     file.write_text(
@@ -152,9 +168,10 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         "import runpy, sys, uvicorn\n"
         "def run(app, **options):\n"
         "    from gateway.executor import executor\n"
-        "    print(app, options['port'], executor.MAX_STEPS)\n"
+        "    from gateway import native_client\n"
+        "    print(app, options['port'], executor.MAX_STEPS, native_client.NATIVE_MIC_VOICE_PROCESSING)\n"
         "uvicorn.run = run\n"
-        "sys.argv = ['gateway', '--port', '9000', '--max-steps', '7']\n"
+        "sys.argv = ['gateway', '--port', '9000', '--max-steps', '7', '--no-native-mic-voice-processing']\n"
         "runpy.run_module('gateway', run_name='__main__')\n"
     )
     shown = subprocess.run(
@@ -163,7 +180,12 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         capture_output=True,
         text=True,
     )
-    assert shown.stdout.split() == ["gateway.server:app", "9000", "7"], shown.stderr
+    assert shown.stdout.split() == [
+        "gateway.server:app",
+        "9000",
+        "7",
+        "False",
+    ], shown.stderr
 
 
 @pytest.mark.parametrize(

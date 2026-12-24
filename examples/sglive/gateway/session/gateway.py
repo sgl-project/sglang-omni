@@ -96,6 +96,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.screen: ScreenPrefill | None = None
         self.screen_task: asyncio.Task | None = None
         self.input_target = self.input_focus = None
+        # Where the request being routed and the last dictated sentence are typed.
+        self.request_target = self.typed_target = None
         self.confirmation_id = 0
         self.client_process_id: int | None = None
         self.fast_action_id = 0
@@ -308,7 +310,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if reason == "superseded":
             pending = None
         else:
-            self.dictating = False
+            self.dictating, self.typed_target = False, None
             pending, self.pending = self.pending, None
             self.pending_text = None
             self.utterance_final = None
