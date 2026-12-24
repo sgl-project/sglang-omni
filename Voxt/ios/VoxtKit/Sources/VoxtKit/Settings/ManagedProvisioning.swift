@@ -374,8 +374,11 @@ public struct VoxtProvisioningProfile: Codable, Equatable, Sendable {
     }
 
     /// Resolves effective mutability lock scopes for an Apple MDM managed profile.
+    /// Any locked scope automatically disables personal iCloud sync and settings import/export
+    /// unless explicitly exempted by the MDM administrator.
     public func resolvedManagedPolicy() -> ManagedPolicy {
         var locked: Set<ManagedPolicyScope> = []
+        let explicitlyAllowed = Set((editableScopes ?? []).compactMap(ManagedPolicyScope.init(rawValue:)))
         if let editableScopes {
             let allowed = Set(editableScopes.compactMap(ManagedPolicyScope.init(rawValue:)))
             locked = Set(ManagedPolicyScope.allCases).subtracting(allowed)
@@ -396,8 +399,44 @@ public struct VoxtProvisioningProfile: Codable, Equatable, Sendable {
         if disableICloudSync == true {
             locked.insert(.iCloudSync)
         }
+        if !locked.isEmpty {
+            if disableICloudSync != false && !explicitlyAllowed.contains(.iCloudSync) {
+                locked.insert(.iCloudSync)
+            }
+            if !explicitlyAllowed.contains(.importExport) {
+                locked.insert(.importExport)
+            }
+        }
         return ManagedPolicy(isManaged: true, organization: organization, lockedScopes: locked)
     }
+
+    /// Minimal Apple MDM Managed App Configuration plist template (`com.apple.configuration.managed`).
+    public static let sampleMDMPlistXML: String = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>organization</key>
+        <string>Example Corp</string>
+        <key>llmBaseURL</key>
+        <string>https://ai-gateway.example.com/v1</string>
+        <key>llmModel</key>
+        <string>gpt-4.1-mini</string>
+        <key>enforceLocalSpeech</key>
+        <false/>
+        <key>disableICloudSync</key>
+        <true/>
+        <key>lockedScopes</key>
+        <array>
+            <string>providers</string>
+            <string>languageModel</string>
+            <string>mcpServers</string>
+            <string>iCloudSync</string>
+            <string>importExport</string>
+        </array>
+    </dict>
+    </plist>
+    """
 
     /// True when MDM supplies enough configuration for a user to skip interactive setup.
     public var isSetupFreeReady: Bool {

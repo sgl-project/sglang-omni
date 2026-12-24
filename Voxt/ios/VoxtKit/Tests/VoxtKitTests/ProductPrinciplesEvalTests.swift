@@ -217,4 +217,41 @@ import Testing
             "HistoryView must gate performance card on hasSensitiveCapture, never bare diagnostics.enabled"
         )
     }
+
+    @Test func evalLocal06BRunsDSPAndMDMUIAndLocksAreCohesive() throws {
+        let localEnginesText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtKit/Speech/LocalEngines.swift"))
+        #expect(localEnginesText.contains("func setChunkCleaner("), "LocalEngines must expose setChunkCleaner for 0.6B Go DSP")
+        #expect(localEnginesText.contains("func currentChunkCleaner("), "LocalEngines must expose currentChunkCleaner for LocalStream")
+
+        let voiceSessionText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtKit/Session/VoiceSession.swift"))
+        #expect(voiceSessionText.contains("LocalEngines.setChunkCleaner("), "VoiceSession must attach Go DSP chunk cleaner to LocalEngines")
+
+        let localEngineText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtLocal/LocalEngine.swift"))
+        #expect(localEngineText.contains("var latestAudioReport: AudioCleanReport?"), "LocalStream must report DSP metrics via latestAudioReport")
+        #expect(localEngineText.contains("LocalEngines.currentChunkCleaner()"), "LocalStream must run the attached Go DSP cleaner")
+
+        let historyText = try Self.read(Self.uiSourcesURL().appendingPathComponent("HistoryView.swift"))
+        #expect(!historyText.contains(#"tile(label: "DSP", value: metrics.dspMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? "—")"#), "DSP tile must explain Off instead of bare dash")
+
+        let settingsText = try Self.read(Self.uiSourcesURL().appendingPathComponent("SettingsView.swift"))
+        #expect(settingsText.contains("OrganizationMDMView("), "SettingsView must expose Organization & MDM entry")
+
+        let appModelText = try Self.read(Self.uiSourcesURL().appendingPathComponent("AppModel.swift"))
+        let applyStart = try #require(appModelText.range(of: "public func applyLibrary("))
+        let applySlice = appModelText[applyStart.lowerBound..<appModelText.index(applyStart.lowerBound, offsetBy: 400)]
+        #expect(applySlice.contains("isScopeLocked(.importExport)"), "applyLibrary must enforce MDM importExport lock")
+
+        #expect(!localEngineText.contains("buildSystemPrompt(context: nil"), "LocalSpeechEngine must forward custom speech prompt context instead of hardcoding nil")
+        #expect(localEngineText.contains("func startStreaming(language: String?, languageHints: [String]?, terms: [Term], prompt: String?)"), "LocalSpeechEngine must implement the 4-arg startStreaming method")
+
+        let takeLogText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtKit/Diagnostics/TakeLog.swift"))
+        #expect(takeLogText.contains("DiagnosticsLog.shared.currentConfig().enabled"), "TakeLog must obey DiagnosticsConfig.enabled")
+        #expect(takeLogText.contains("func clearFiles()"), "TakeLog must support clearing JSONL files")
+
+        let diagLogText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtKit/Diagnostics/DiagnosticsLog.swift"))
+        #expect(diagLogText.contains("TakeLog.shared?.clearFiles()"), "DiagnosticsLog must purge TakeLog files on disable/clear")
+
+        let agentsText = try Self.read(Self.iosURL().appendingPathComponent("AGENTS.md"))
+        #expect(agentsText.contains("8. **Imported / external engine parity & single-owner governance**"), "AGENTS.md must codify Invariant #8")
+    }
 }

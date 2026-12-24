@@ -431,7 +431,8 @@ public final class AppModel: ObservableObject {
         self.updateHintStore = channel.map(AppUpdateHintStore.forChannel) ?? AppUpdateHintStore.shared()
         self.syncStatus = syncProvider == nil ? .localOnly : .idle(lastSynced: nil)
         let mdmProfile = VoxtProvisioningProfile.fromManagedDefaults(defaults)
-        let syncOn = (mdmProfile?.disableICloudSync == true)
+        let mdmLocksICloud = mdmProfile?.resolvedManagedPolicy().isLocked(.iCloudSync) == true
+        let syncOn = (mdmProfile?.disableICloudSync == true || mdmLocksICloud)
             ? false
             : (defaults.object(forKey: ICloudSettingsSync.enabledDefaultsKey) as? Bool ?? true)
         self.iCloudSyncEnabled = syncOn
@@ -1170,7 +1171,7 @@ public final class AppModel: ObservableObject {
             settings.developer.translateSystemPromptOverride = prompt
         }
 
-        if valid.disableICloudSync == true {
+        if valid.disableICloudSync == true || (isMDM && activeManagedPolicy.isLocked(.iCloudSync)) {
             defaults.set(false, forKey: ICloudSettingsSync.enabledDefaultsKey)
             setICloudSyncEnabled(false)
         }
@@ -1421,7 +1422,7 @@ public final class AppModel: ObservableObject {
 
     /// Pulls and merges the latest remote iCloud KVS payload into local settings.
     public func pullFromICloud() {
-        guard iCloudSyncEnabled, let remote = cloudSync?.readRemote() else { return }
+        guard iCloudSyncEnabled, !isScopeLocked(.iCloudSync), let remote = cloudSync?.readRemote() else { return }
         let localTS = (defaults.object(forKey: ICloudSettingsSync.localTimestampDefaultsKey) as? Date) ?? .distantPast
         let result = ICloudSettingsSync.mergeWithTombstones(
             local: settings,
@@ -1459,7 +1460,7 @@ public final class AppModel: ObservableObject {
         guard !isApplyingCloudUpdate else { return }
         let now = Date()
         defaults.set(now, forKey: ICloudSettingsSync.localTimestampDefaultsKey)
-        if iCloudSyncEnabled {
+        if iCloudSyncEnabled && !isScopeLocked(.iCloudSync) {
             cloudSync?.push(
                 settings,
                 updatedAt: now,
@@ -4120,6 +4121,10 @@ public final class AppModel: ObservableObject {
 
     /// Opens a `.voxtlibrary` file and queues it for user confirmation in `LibraryImportSheet`.
     public func openLibrary(_ url: URL) {
+        guard !isScopeLocked(.importExport) else {
+            libraryMessage = L("Disabled by your organization's policy.")
+            return
+        }
         readingLibraryTask?.cancel()
         readingLibrary = true
         let filename = url.lastPathComponent
@@ -4239,6 +4244,9 @@ public final class AppModel: ObservableObject {
     /// and merged settings push to iCloud KVS immediately.
     @discardableResult
     public func applyLibrary(_ library: Library) throws -> LibraryImport {
+        guard !isScopeLocked(.importExport) else {
+            throw CoreError(code: CoreError.config, message: L("Disabled by your organization's policy."))
+        }
         var next = settings
         var result = next.apply(library, hasKey: hasKey)
         pendingSave?.cancel()
@@ -4295,6 +4303,30 @@ public final class AppModel: ObservableObject {
     public func cancelLibrary() {
         pendingLibrary = nil
         pendingLibraryFilename = nil
+    }
+
+    /// Builds a non-secret `voxt://setup?data=...` link capturing shareable team settings.
+    public func generateShareableSetupURL() -> URL? {
+        let llmURL = settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let llmModel = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let speechURL = settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let speechModel = settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let terms = settings.dictionary.terms.map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let oauthServers: [ProvisionedMCPServer] = settings.connectors.compactMap { conn in
+            guard conn.kind == "custom", conn.authMode == .oauth, !conn.endpoint.isEmpty else { return nil }
+            return ProvisionedMCPServer(name: conn.name, url: conn.endpoint, authMode: "oauth")
+        }
+        let profile = VoxtProvisioningProfile(
+            llmBaseURL: llmURL.isEmpty ? nil : llmURL,
+            llmModel: llmModel.isEmpty ? nil : llmModel,
+            llmPreset: settings.languageModel.preset,
+            speechPreset: settings.speech.engine == .remote ? settings.speech.preset : nil,
+            speechBaseURL: speechURL.isEmpty ? nil : speechURL,
+            speechModel: speechModel.isEmpty ? nil : speechModel,
+            dictionaryTerms: terms.isEmpty ? nil : terms,
+            mcpServers: oauthServers.isEmpty ? nil : oauthServers
+        )
+        return profile.encodeSetupURL()
     }
 
     /// Exports this device's settings, dictionary, snippets (and optionally API keys) as a
@@ -4365,7 +4397,7 @@ public final class AppModel: ObservableObject {
     private func libraryImportSummary(_ result: LibraryImport) -> String {
         var lines = [L("Imported settings: %d dictionary terms and %d snippets updated.", result.terms, result.snippets)]
         if result.keys > 0 {
-            if iCloudSyncEnabled {
+            if iCloudSyncEnabled && !isScopeLocked(.iCloudSync) {
                 lines.append(L("Saved %d API key(s) to iCloud Keychain. Delete the exported file on your other device when done.", result.keys))
             } else {
                 lines.append(L("Saved %d API key(s) to this iPhone's Keychain. Delete the exported file on your other device when done.", result.keys))

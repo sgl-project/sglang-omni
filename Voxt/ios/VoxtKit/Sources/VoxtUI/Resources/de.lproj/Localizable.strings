@@ -38,7 +38,10 @@
 "1 provider" = "1 Anbieter";
 "1 snippet" = "1 Textbaustein";
 "1 term" = "1 Begriff";
+"1. Push App Configuration" = "1. App-Konfiguration verteilen";
 "1:1" = "1:1";
+"2. Define allowed scopes" = "2. Erlaubte Bereiche festlegen";
+"3. Keep work isolated" = "3. Arbeitsdaten trennen";
 "AI model ready" = "KI-Modell bereit";
 "ANE compile" = "ANE-Kompilierung";
 "API key (optional)" = "API-Schlüssel (optional)";
@@ -204,6 +207,7 @@
 "Compiling for ANE (first time takes ~1 min)…" = "Erste ANE-Kompilierung (ca. 1 Min.)…";
 "Compiling for ANE… (%d s)" = "Für ANE kompilieren… (%d s)";
 "Complete sign-in" = "Anmeldung abschließen";
+"Configure a custom endpoint, model, or dictionary term first." = "Richte zuerst einen Endpunkt, ein Modell oder einen Wörterbucheintrag ein.";
 "Configured by your organization" = "Von deiner Organisation konfiguriert";
 "Confirm delete all?" = "Alles löschen bestätigen?";
 "Connect %@" = "Mit %@ verbinden";
@@ -232,6 +236,8 @@
 "Copy built-in template" = "Integrierte Vorlage kopieren";
 "Copy compact log" = "Kompakt-Log kopieren";
 "Copy prompt" = "Prompt kopieren";
+"Copy sample MDM plist" = "MDM-plist-Beispiel kopieren";
+"Copy setup link (no secrets)" = "Setup-Link kopieren (ohne Schlüssel)";
 "Copy summary" = "Zusammenfassung kopieren";
 "Copy transcript" = "Transkript kopieren";
 "Copy" = "Kopieren";
@@ -284,6 +290,7 @@
 "Delete the whole history?" = "Gesamten Verlauf löschen?";
 "Delete this summary?" = "Diese Zusammenfassung löschen?";
 "Delete" = "Löschen";
+"Deploy a managed plist via Jamf, Intune, Kandji, or Apple Business Manager" = "Verteile eine verwaltete plist über Jamf, Intune, Kandji oder Apple Business Manager";
 "Describe your domain and language mix to help recognition." = "Beschreibe dein Fachgebiet und deinen Sprachmix für bessere Erkennung.";
 "Deselect all" = "Auswahl aufheben";
 "Desktop sync" = "Desktop-Sync";
@@ -478,10 +485,12 @@
 "Loading teams…" = "Teams werden geladen…";
 "Local diagnostics & telemetry" = "Lokale Diagnose & Telemetrie";
 "Local" = "Lokal";
+"Locked scopes" = "Gesperrte Bereiche";
 "Log call summaries and follow-ups to CRM" = "Gesprächszusammenfassungen im CRM erfassen";
 "Long recordings" = "Lange Aufnahmen";
 "Longest continuous thought: %d s" = "Längster Gedanke am Stück: %d s";
 "MCP tool" = "MCP-Werkzeug";
+"MDM deployment guide" = "MDM-Bereitstellungsanleitung";
 "Mac uses a local model (kept your current model)" = "Mac nutzt ein lokales Modell (aktuelles Modell behalten)";
 "Mac uses an on-device speech model (kept your current setting)" = "Mac nutzt ein lokales Spracherkennungsmodell (aktuelle Einstellung behalten)";
 "Mac uses sign-in LLM (kept your current model)" = "Mac nutzt Anmelde-LLM (aktuelles Modell behalten)";
@@ -489,7 +498,11 @@
 "Manage connected apps" = "Verbundene Apps verwalten";
 "Manage models" = "Modelle verwalten";
 "Managed by %@" = "Verwaltet von %@";
+"Managed by MDM" = "Per MDM verwaltet";
 "Managed by your organization" = "Von deiner Organisation verwaltet";
+"Managed configurations are pushed by your IT administrator. Locked settings cannot be exported, imported, or synced to personal iCloud." = "Verwaltete Einstellungen werden von deiner IT verteilt. Gesperrte Bereiche blockieren Export, Import und privates iCloud-Sync.";
+"Managed" = "Verwaltet";
+"Management status" = "Verwaltungsstatus";
 "Mark moment" = "Markieren";
 "Markdown (.md) — headings and metadata, great for notes." = "Markdown (.md) – Überschriften und Metadaten, ideal für Notizen.";
 "Marked moment" = "Markierter Moment";
@@ -600,6 +613,8 @@
 "Optional steering instruction…" = "Optionale Anweisung…";
 "Optional: When Meeting Focus turns off" = "Optional: Wenn Meeting-Fokus deaktiviert wird";
 "Optional: When Meeting Focus turns on" = "Optional: Wenn Meeting-Fokus aktiviert wird";
+"Organization & MDM" = "Organisation & MDM";
+"Organization" = "Organisation";
 "Original speech recognition text before cleanup" = "Ursprünglicher Text der Spracherkennung vor der Bereinigung";
 "Other languages I speak" = "Weitere Sprachen, die ich spreche";
 "Other" = "Andere";
@@ -625,7 +640,9 @@
 "Peak RAM" = "Spitzen-RAM";
 "Performance" = "Leistung";
 "Permanently reset everything?" = "Alles dauerhaft zurücksetzen?";
+"Personal (Not managed)" = "Privat (nicht verwaltet)";
 "Personal Automation trigger" = "Persönliche Automation als Auslöser";
+"Personal" = "Privat";
 "Pipeline" = "Pipeline";
 "Plain text (.txt) — simple readable text." = "Reiner Text (.txt) – einfacher, gut lesbarer Text.";
 "Play recording" = "Aufnahme abspielen";
@@ -633,6 +650,7 @@
 "Please provide a question to ask about the summary." = "Bitte gib eine Frage zur Zusammenfassung ein.";
 "Please provide text to process." = "Bitte gib Text zum Verarbeiten an.";
 "Polishing…" = "Wird verfeinert…";
+"Pre-fill endpoints, models, optional keys, and lock specific scopes" = "Endpunkte, Modelle und optionale Schlüssel vorbefüllen sowie Bereiche sperren";
 "Predicted outputs (OpenAI)" = "Predicted Outputs (OpenAI)";
 "Prepare background mic on launch" = "Hintergrundmikrofon beim Start vorbereiten";
 "Prepare now" = "Jetzt vorbereiten";
@@ -778,8 +796,10 @@
 "Set up later" = "Später einrichten";
 "Settings" = "Einstellungen";
 "Setup failed. Tap to retry." = "Fehler. Zum Wiederholen tippen.";
+"Setup links never include API keys, OAuth tokens, or policy locks. Recipients review and confirm before applying." = "Setup-Links enthalten niemals API-Schlüssel, OAuth-Tokens oder Sperren. Empfänger bestätigen vor dem Übernehmen.";
 "Share as text" = "Als Text teilen";
 "Share audio" = "Audio teilen";
+"Share current endpoints, models, dictionary terms, and OAuth apps" = "Aktuelle Endpunkte, Modelle, Wörterbucheinträge und OAuth-Apps teilen";
 "Share debug bundle (.zip)" = "Diagnosepaket teilen (.zip)";
 "Share debug sample (.zip)" = "Debug-Probe teilen (.zip)";
 "Share poster image" = "Posterbild teilen";
@@ -842,6 +862,7 @@
 "Start recording with Voxt" = "Aufnahme mit Voxt starten";
 "Start recording" = "Aufnahme starten";
 "Starts silently on Lock Screen or in background" = "Startet lautlos im Hintergrund oder Sperrbildschirm";
+"Status" = "Status";
 "Step %d of %d" = "Schritt %d von %d";
 "Stop recording" = "Aufnahme stoppen";
 "Stop" = "Stopp";
@@ -872,6 +893,7 @@
 "Tap the microphone on the Voxt keyboard and say anything." = "Tippe auf das Mikrofon der Voxt-Tastatur und sprich einfach los.";
 "Tap to allow so iOS registers microphone access" = "Zum Erlauben tippen, damit iOS den Mikrofonzugriff registriert";
 "Tap to see why or switch your speech model." = "Tippen, um den Grund zu sehen oder das Sprachmodell zu wechseln.";
+"Team setup link" = "Team-Setup-Link";
 "Telemetry & Performance" = "Telemetrie & Leistung";
 "Template language" = "Vorlagensprache";
 "Template" = "Vorlage";
@@ -1002,6 +1024,7 @@
 "Voxt keyboard is ready" = "Voxt-Tastatur ist bereit";
 "Voxt keyboard" = "Voxt-Tastatur";
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "Voxt benötigt Mikrofonzugriff, um dich zu hören, sowie vollen Tastaturzugriff, damit die Tastatur mit Voxt auf diesem iPhone kommunizieren kann.";
+"Voxt supports zero-server enterprise deployment via Apple MDM Managed App Configuration and user-confirmed setup links. Personal devices have no restrictions." = "Voxt unterstützt serverlose Bereitstellung per Apple MDM Managed App Configuration und bestätigten Setup-Links. Private Geräte bleiben frei.";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "Voxt nutzt dein Sprachmodell, um Füllwörter zu entfernen, die Zeichensetzung zu korrigieren und Texte zu verfeinern. Schlüssel werden Ende-zu-Ende-verschlüsselt über den iCloud-Schlüsselbund synchronisiert.";
 "Voxt writes" = "Voxt schreibt";
 "Voxt" = "Voxt";
@@ -1013,6 +1036,7 @@
 "What's Full Access?" = "Was ist voller Zugriff?";
 "What's new in this version" = "Neu in dieser Version";
 "What's new" = "Neuheiten";
+"When any scope is locked, personal iCloud sync and settings export/import turn off automatically" = "Sobald ein Bereich gesperrt ist, werden privates iCloud-Sync sowie Export und Import deaktiviert";
 "When non-empty, this replaces the entire built-in system prompt for both the app and keyboard." = "Wenn nicht leer, ersetzt dies den gesamten integrierten System-Prompt für App und Tastatur.";
 "When you dismiss your morning alarm or ask Siri over AirPods, hear what you committed to in the last 24 hours without looking at your phone. Skips cleanly when nothing was recorded." = "Wenn du morgens den Wecker ausschaltest oder Siri über AirPods fragst, hörst du deine Zusagen der letzten 24 Stunden ohne aufs iPhone zu schauen. Ohne Aufnahmen wird still übersprungen.";
 "When you say a trigger in Transcribe, Voxt puts in its text as you saved it." = "Wenn du beim Transkribieren einen Auslöser sagst, setzt Voxt den gesicherten Text unverändert ein.";

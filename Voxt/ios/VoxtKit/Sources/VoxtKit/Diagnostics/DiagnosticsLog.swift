@@ -333,6 +333,9 @@ public final class DiagnosticsLog: @unchecked Sendable {
         if shouldPurgeAudio {
             removeAudioComparisonFiles()
         }
+        if self === DiagnosticsLog.shared && !newConfig.enabled {
+            TakeLog.shared?.clearFiles()
+        }
     }
 
     public func recordTelemetryRun(_ run: DiagnosticsStore.TelemetryRun) {
@@ -490,6 +493,9 @@ public final class DiagnosticsLog: @unchecked Sendable {
         activeStore?.clear(source: "app")
         activeStore?.clearTelemetryRuns()
         removeAudioComparisonFiles()
+        if self === DiagnosticsLog.shared {
+            TakeLog.shared?.clearFiles()
+        }
     }
 
     /// Opt-in A/B audio snapshot paths (only populated when both `enabled` and

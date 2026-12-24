@@ -220,6 +220,14 @@ public enum LocalEngines {
     /// The user chose to keep both loaded (not the recommendation): a memory warning lets nothing go, since loading the
     /// second model can bring one by itself. iOS may then end the app. Set by the app when the settings change.
     nonisolated(unsafe) public static var keepsBoth = false
+    private static let cleanerLock = NSLock()
+    nonisolated(unsafe) private static var _chunkCleaner: Qwen3ASRANEStreamingSession.ChunkCleaner?
+    public static func setChunkCleaner(_ cleaner: Qwen3ASRANEStreamingSession.ChunkCleaner?) {
+        cleanerLock.withLock { _chunkCleaner = cleaner }
+    }
+    public static func currentChunkCleaner() -> Qwen3ASRANEStreamingSession.ChunkCleaner? {
+        cleanerLock.withLock { _chunkCleaner }
+    }
     /// Set by the loader (M2): lets go of the 4B, or with no 4B attached or loading, of every model.
     nonisolated(unsafe) public static var relieveMemory: (@Sendable () -> Void)?
     nonisolated(unsafe) private static var relievePending = false

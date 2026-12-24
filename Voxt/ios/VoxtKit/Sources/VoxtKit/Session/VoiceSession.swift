@@ -341,9 +341,9 @@ public struct SessionEnvironment: Sendable {
     }
 
     internal static func attachANEChunkCleaner(core: CoreService, profileProvider: (@Sendable () -> String)? = nil) {
-        Qwen3ASRANESpeechEngine.shared.setChunkCleaner(
-            makeANEChunkCleaner(core: core, profileProvider: profileProvider)
-        )
+        let cleaner = makeANEChunkCleaner(core: core, profileProvider: profileProvider)
+        Qwen3ASRANESpeechEngine.shared.setChunkCleaner(cleaner)
+        LocalEngines.setChunkCleaner(cleaner)
     }
 }
 

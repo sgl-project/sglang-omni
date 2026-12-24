@@ -204,6 +204,12 @@ struct SyncAndBackupSettings: View {
             } header: {
                 VoxtSectionHeader(L("Cloud sync"))
                     .textCase(nil)
+            } footer: {
+                if model.isScopeLocked(.iCloudSync), let notice = model.managedOrganizationNotice {
+                    Text(notice)
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
             }
 
             Section {

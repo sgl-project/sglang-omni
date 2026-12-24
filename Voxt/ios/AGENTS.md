@@ -35,6 +35,11 @@ If any link is missing, **do not build it** and **do not leave legacy UI behind*
    - Keyboard extension views must never pause animations on `@Environment(\.scenePhase) == .background` (extensions report `.background` while actively visible).
    - Every `StreamingSpeechSession` must implement `setPartialHandler` for preview-only live transcripts without replacing `finish()`.
    - Uncompiled local models must guide users directly to foreground compilation (picker prompt and keyboard deep link) instead of stalling in background compilation.
+8. **Imported / external engine parity & single-owner governance**:
+   - Every imported or external speech/LLM engine (`VoxtLocal`, `SpeechEngine`, `StreamingSpeechEngine`) must be audited across the full core-pipeline matrix before shipping: Go adaptive DSP front-end + `latestAudioReport`, `setPartialHandler` preview streaming, full `terms` + `prompt` context forwarding (never hardcoded `context: nil`), and honest UI timing labels.
+   - Every diagnostic/telemetry writer (`DiagnosticsLog`, `TakeLog`) must obey the single `DiagnosticsConfig.enabled` master switch and purge all local files/tables together on disable or clear.
+   - Every feature and destructive/export action must have exactly one canonical UI entry point (never duplicate telemetry links, export ZIP buttons, or clear actions across Settings pages).
+   - Any MDM policy that locks one or more scopes automatically locks and disables personal iCloud sync (`.iCloudSync`) and settings import/export (`.importExport`) unless explicitly exempted by the administrator.
 
 ## Mandatory 4-Step Feature Workflow
 

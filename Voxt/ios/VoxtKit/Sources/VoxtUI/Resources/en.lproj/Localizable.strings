@@ -38,7 +38,10 @@
 "1 provider" = "1 provider";
 "1 snippet" = "1 snippet";
 "1 term" = "1 term";
+"1. Push App Configuration" = "1. Push App Configuration";
 "1:1" = "1:1";
+"2. Define allowed scopes" = "2. Define allowed scopes";
+"3. Keep work isolated" = "3. Keep work isolated";
 "AI model ready" = "AI model ready";
 "ANE compile" = "ANE compile";
 "API key (optional)" = "API key (optional)";
@@ -204,6 +207,7 @@
 "Compiling for ANE (first time takes ~1 min)…" = "Compiling for ANE (first time takes ~1 min)…";
 "Compiling for ANE… (%d s)" = "Compiling for ANE… (%d s)";
 "Complete sign-in" = "Complete sign-in";
+"Configure a custom endpoint, model, or dictionary term first." = "Configure a custom endpoint, model, or dictionary term first.";
 "Configured by your organization" = "Configured by your organization";
 "Confirm delete all?" = "Confirm delete all?";
 "Connect %@" = "Connect %@";
@@ -232,6 +236,8 @@
 "Copy built-in template" = "Copy built-in template";
 "Copy compact log" = "Copy compact log";
 "Copy prompt" = "Copy prompt";
+"Copy sample MDM plist" = "Copy sample MDM plist";
+"Copy setup link (no secrets)" = "Copy setup link (no secrets)";
 "Copy summary" = "Copy summary";
 "Copy transcript" = "Copy transcript";
 "Copy" = "Copy";
@@ -284,6 +290,7 @@
 "Delete the whole history?" = "Delete the whole history?";
 "Delete this summary?" = "Delete this summary?";
 "Delete" = "Delete";
+"Deploy a managed plist via Jamf, Intune, Kandji, or Apple Business Manager" = "Deploy a managed plist via Jamf, Intune, Kandji, or Apple Business Manager";
 "Describe your domain and language mix to help recognition." = "Describe your domain and language mix to help recognition.";
 "Deselect all" = "Deselect all";
 "Desktop sync" = "Desktop sync";
@@ -478,10 +485,12 @@
 "Loading teams…" = "Loading teams…";
 "Local diagnostics & telemetry" = "Local diagnostics & telemetry";
 "Local" = "Local";
+"Locked scopes" = "Locked scopes";
 "Log call summaries and follow-ups to CRM" = "Log call summaries and follow-ups to CRM";
 "Long recordings" = "Long recordings";
 "Longest continuous thought: %d s" = "Longest continuous thought: %d s";
 "MCP tool" = "MCP tool";
+"MDM deployment guide" = "MDM deployment guide";
 "Mac uses a local model (kept your current model)" = "Mac uses a local model (kept your current model)";
 "Mac uses an on-device speech model (kept your current setting)" = "Mac uses an on-device speech model (kept your current setting)";
 "Mac uses sign-in LLM (kept your current model)" = "Mac uses sign-in LLM (kept your current model)";
@@ -489,7 +498,11 @@
 "Manage connected apps" = "Manage connected apps";
 "Manage models" = "Manage models";
 "Managed by %@" = "Managed by %@";
+"Managed by MDM" = "Managed by MDM";
 "Managed by your organization" = "Managed by your organization";
+"Managed configurations are pushed by your IT administrator. Locked settings cannot be exported, imported, or synced to personal iCloud." = "Managed configurations are pushed by your IT administrator. Locked settings cannot be exported, imported, or synced to personal iCloud.";
+"Managed" = "Managed";
+"Management status" = "Management status";
 "Mark moment" = "Mark moment";
 "Markdown (.md) — headings and metadata, great for notes." = "Markdown (.md) — headings and metadata, great for notes.";
 "Marked moment" = "Marked moment";
@@ -600,6 +613,8 @@
 "Optional steering instruction…" = "Optional steering instruction…";
 "Optional: When Meeting Focus turns off" = "Optional: When Meeting Focus turns off";
 "Optional: When Meeting Focus turns on" = "Optional: When Meeting Focus turns on";
+"Organization & MDM" = "Organization & MDM";
+"Organization" = "Organization";
 "Original speech recognition text before cleanup" = "Original speech recognition text before cleanup";
 "Other languages I speak" = "Other languages I speak";
 "Other" = "Other";
@@ -625,7 +640,9 @@
 "Peak RAM" = "Peak RAM";
 "Performance" = "Performance";
 "Permanently reset everything?" = "Permanently reset everything?";
+"Personal (Not managed)" = "Personal (Not managed)";
 "Personal Automation trigger" = "Personal Automation trigger";
+"Personal" = "Personal";
 "Pipeline" = "Pipeline";
 "Plain text (.txt) — simple readable text." = "Plain text (.txt) — simple readable text.";
 "Play recording" = "Play recording";
@@ -633,6 +650,7 @@
 "Please provide a question to ask about the summary." = "Please provide a question to ask about the summary.";
 "Please provide text to process." = "Please provide text to process.";
 "Polishing…" = "Polishing…";
+"Pre-fill endpoints, models, optional keys, and lock specific scopes" = "Pre-fill endpoints, models, optional keys, and lock specific scopes";
 "Predicted outputs (OpenAI)" = "Predicted outputs (OpenAI)";
 "Prepare background mic on launch" = "Prepare background mic on launch";
 "Prepare now" = "Prepare now";
@@ -778,8 +796,10 @@
 "Set up later" = "Set up later";
 "Settings" = "Settings";
 "Setup failed. Tap to retry." = "Setup failed. Tap to retry.";
+"Setup links never include API keys, OAuth tokens, or policy locks. Recipients review and confirm before applying." = "Setup links never include API keys, OAuth tokens, or policy locks. Recipients review and confirm before applying.";
 "Share as text" = "Share as text";
 "Share audio" = "Share audio";
+"Share current endpoints, models, dictionary terms, and OAuth apps" = "Share current endpoints, models, dictionary terms, and OAuth apps";
 "Share debug bundle (.zip)" = "Share debug bundle (.zip)";
 "Share debug sample (.zip)" = "Share debug sample (.zip)";
 "Share poster image" = "Share poster image";
@@ -842,6 +862,7 @@
 "Start recording with Voxt" = "Start recording with Voxt";
 "Start recording" = "Start recording";
 "Starts silently on Lock Screen or in background" = "Starts silently on Lock Screen or in background";
+"Status" = "Status";
 "Step %d of %d" = "Step %d of %d";
 "Stop recording" = "Stop recording";
 "Stop" = "Stop";
@@ -872,6 +893,7 @@
 "Tap the microphone on the Voxt keyboard and say anything." = "Tap the microphone on the Voxt keyboard and say anything.";
 "Tap to allow so iOS registers microphone access" = "Tap to allow so iOS registers microphone access";
 "Tap to see why or switch your speech model." = "Tap to see why or switch your speech model.";
+"Team setup link" = "Team setup link";
 "Telemetry & Performance" = "Telemetry & Performance";
 "Template language" = "Template language";
 "Template" = "Template";
@@ -1002,6 +1024,7 @@
 "Voxt keyboard is ready" = "Voxt keyboard is ready";
 "Voxt keyboard" = "Voxt keyboard";
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone.";
+"Voxt supports zero-server enterprise deployment via Apple MDM Managed App Configuration and user-confirmed setup links. Personal devices have no restrictions." = "Voxt supports zero-server enterprise deployment via Apple MDM Managed App Configuration and user-confirmed setup links. Personal devices have no restrictions.";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain.";
 "Voxt writes" = "Voxt writes";
 "Voxt" = "Voxt";
@@ -1013,6 +1036,7 @@
 "What's Full Access?" = "What's Full Access?";
 "What's new in this version" = "What's new in this version";
 "What's new" = "What's new";
+"When any scope is locked, personal iCloud sync and settings export/import turn off automatically" = "When any scope is locked, personal iCloud sync and settings export/import turn off automatically";
 "When non-empty, this replaces the entire built-in system prompt for both the app and keyboard." = "When non-empty, this replaces the entire built-in system prompt for both the app and keyboard.";
 "When you dismiss your morning alarm or ask Siri over AirPods, hear what you committed to in the last 24 hours without looking at your phone. Skips cleanly when nothing was recorded." = "When you dismiss your morning alarm or ask Siri over AirPods, hear what you committed to in the last 24 hours without looking at your phone. Skips cleanly when nothing was recorded.";
 "When you say a trigger in Transcribe, Voxt puts in its text as you saved it." = "When you say a trigger in Transcribe, Voxt puts in its text as you saved it.";

@@ -55,6 +55,7 @@ struct SettingsView: View {
     private var showIntegrationsSection: Bool {
         matches(L("Connected apps"), L("Notion"), L("Feishu"), "lark", "linear", "mcp", "connector", "连接", "应用", "飞书")
             || matches(L("Sync"), L("iCloud sync"), L("Import settings…"), L("Export settings…"), L("Reset all data…"), "icloud", "sync", "backup", "mac", "library", "reset", "同步", "备份", "重置")
+            || matches(L("Organization & MDM"), "mdm", "organization", "enterprise", "profile", "provision", "组织", "企业", "配置下发", "托管")
     }
 
     private var showDeveloperRow: Bool {
@@ -254,6 +255,20 @@ struct SettingsView: View {
                             )
                         }
                         .accessibilityIdentifier("settings.syncBackup")
+                    }
+
+                    if matches(L("Organization & MDM"), "mdm", "organization", "enterprise", "profile", "provision", "组织", "企业", "配置下发", "托管") {
+                        NavigationLink {
+                            OrganizationMDMView(model: model)
+                        } label: {
+                            VoxtSettingRow(
+                                title: L("Organization & MDM"),
+                                value: model.activeManagedPolicy.isManaged
+                                    ? (model.activeManagedOrganization ?? L("Managed"))
+                                    : L("Personal")
+                            )
+                        }
+                        .accessibilityIdentifier("settings.organizationMDM")
                     }
                 } header: {
                     VoxtSectionHeader(L("Data"))

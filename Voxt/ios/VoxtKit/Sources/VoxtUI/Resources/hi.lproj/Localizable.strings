@@ -38,7 +38,10 @@
 "1 provider" = "1 प्रदाता";
 "1 snippet" = "1 स्निपेट";
 "1 term" = "1 शब्द";
+"1. Push App Configuration" = "1. App Configuration पुश करें";
 "1:1" = "1:1";
+"2. Define allowed scopes" = "2. अनुमति प्राप्त दायरे तय करें";
+"3. Keep work isolated" = "3. कार्य सेटिंग्स अलग रखें";
 "AI model ready" = "AI मॉडल तैयार है";
 "ANE compile" = "ANE कंपाइल";
 "API key (optional)" = "API कुंजी (वैकल्पिक)";
@@ -204,6 +207,7 @@
 "Compiling for ANE (first time takes ~1 min)…" = "ANE के लिए पहली बार कंपाइल हो रहा है (~1 मिनट)…";
 "Compiling for ANE… (%d s)" = "ANE के लिए कंपाइल हो रहा है… (%d से.)";
 "Complete sign-in" = "साइन-इन पूरा करें";
+"Configure a custom endpoint, model, or dictionary term first." = "पहले एक कस्टम एंडपॉइंट, मॉडल या शब्दकोश शब्द कॉन्फ़िगर करें।";
 "Configured by your organization" = "आपके संगठन द्वारा कॉन्फ़िगर किया गया";
 "Confirm delete all?" = "सभी हटाने की पुष्टि करें?";
 "Connect %@" = "%@ कनेक्ट करें";
@@ -232,6 +236,8 @@
 "Copy built-in template" = "बिल्ट-इन टेम्पलेट कॉपी करें";
 "Copy compact log" = "संक्षिप्त लॉग कॉपी करें";
 "Copy prompt" = "प्रॉम्प्ट कॉपी करें";
+"Copy sample MDM plist" = "MDM plist उदाहरण कॉपी करें";
+"Copy setup link (no secrets)" = "सेटअप लिंक कॉपी करें (बिना कुंजी)";
 "Copy summary" = "सारांश कॉपी करें";
 "Copy transcript" = "प्रतिलेख कॉपी करें";
 "Copy" = "कॉपी करें";
@@ -284,6 +290,7 @@
 "Delete the whole history?" = "पूरा इतिहास हटाएँ?";
 "Delete this summary?" = "यह सारांश हटाएँ?";
 "Delete" = "हटाएँ";
+"Deploy a managed plist via Jamf, Intune, Kandji, or Apple Business Manager" = "Jamf, Intune, Kandji या Apple Business Manager से प्रबंधित plist तैनात करें";
 "Describe your domain and language mix to help recognition." = "बेहतर पहचान के लिए अपना कार्यक्षेत्र और भाषा मिश्रण बताएँ।";
 "Deselect all" = "सभी अचयनित करें";
 "Desktop sync" = "डेस्कटॉप सिंक";
@@ -478,10 +485,12 @@
 "Loading teams…" = "टीमें लोड हो रही हैं…";
 "Local diagnostics & telemetry" = "स्थानीय डायग्नोस्टिक्स और टेलीमेट्री";
 "Local" = "लोकल";
+"Locked scopes" = "लॉक किए गए दायरे";
 "Log call summaries and follow-ups to CRM" = "कॉल सारांश और फ़ॉलो-अप CRM में सहेजें";
 "Long recordings" = "लंबी रिकॉर्डिंग";
 "Longest continuous thought: %d s" = "सबसे लंबा निरंतर कथन: %d से.";
 "MCP tool" = "MCP टूल";
+"MDM deployment guide" = "MDM परिनियोजन मार्गदर्शिका";
 "Mac uses a local model (kept your current model)" = "Mac स्थानीय मॉडल उपयोग करता है (आपका मौजूदा मॉडल रखा गया)";
 "Mac uses an on-device speech model (kept your current setting)" = "Mac ऑन-डिवाइस वाक् पहचान मॉडल उपयोग करता है (आपकी मौजूदा सेटिंग रखी गई)";
 "Mac uses sign-in LLM (kept your current model)" = "Mac साइन-इन LLM उपयोग करता है (आपका मौजूदा मॉडल रखा गया)";
@@ -489,7 +498,11 @@
 "Manage connected apps" = "कनेक्टेड ऐप्स प्रबंधित करें";
 "Manage models" = "मॉडल प्रबंधित करें";
 "Managed by %@" = "%@ द्वारा प्रबंधित";
+"Managed by MDM" = "MDM द्वारा प्रबंधित";
 "Managed by your organization" = "आपके संगठन द्वारा प्रबंधित";
+"Managed configurations are pushed by your IT administrator. Locked settings cannot be exported, imported, or synced to personal iCloud." = "प्रबंधित कॉन्फ़िगरेशन आपके IT व्यवस्थापक द्वारा भेजा जाता है। लॉक होने पर एक्सपोर्ट, इम्पोर्ट और निजी iCloud सिंक बंद हो जाते हैं।";
+"Managed" = "प्रबंधित";
+"Management status" = "प्रबंधन स्थिति";
 "Mark moment" = "चिह्नित करें";
 "Markdown (.md) — headings and metadata, great for notes." = "Markdown (.md) — शीर्षक और मेटाडेटा के साथ, नोट्स के लिए उत्तम।";
 "Marked moment" = "चिह्नित क्षण";
@@ -600,6 +613,8 @@
 "Optional steering instruction…" = "वैकल्पिक निर्देश…";
 "Optional: When Meeting Focus turns off" = "वैकल्पिक: जब मीटिंग फ़ोकस बंद हो";
 "Optional: When Meeting Focus turns on" = "वैकल्पिक: जब मीटिंग फ़ोकस चालू हो";
+"Organization & MDM" = "संगठन और MDM";
+"Organization" = "संगठन";
 "Original speech recognition text before cleanup" = "सुधार से पहले का मूल वाक् पहचान टेक्स्ट";
 "Other languages I speak" = "अन्य भाषाएँ जो मैं बोलता हूँ";
 "Other" = "अन्य";
@@ -625,7 +640,9 @@
 "Peak RAM" = "पीक RAM";
 "Performance" = "प्रदर्शन";
 "Permanently reset everything?" = "क्या सब कुछ स्थायी रूप से रीसेट करें?";
+"Personal (Not managed)" = "व्यक्तिगत (प्रबंधित नहीं)";
 "Personal Automation trigger" = "पर्सनल ऑटोमेशन ट्रिगर";
+"Personal" = "व्यक्तिगत";
 "Pipeline" = "पाइपलाइन";
 "Plain text (.txt) — simple readable text." = "सादा टेक्स्ट (.txt) — सरल पठनीय टेक्स्ट।";
 "Play recording" = "रिकॉर्डिंग चलाएँ";
@@ -633,6 +650,7 @@
 "Please provide a question to ask about the summary." = "कृपया सारांश के बारे में कोई प्रश्न लिखें।";
 "Please provide text to process." = "कृपया प्रोसेस करने के लिए टेक्स्ट दें।";
 "Polishing…" = "सँवार रहे हैं…";
+"Pre-fill endpoints, models, optional keys, and lock specific scopes" = "एंडपॉइंट, मॉडल, वैकल्पिक कुंजियाँ पहले भरें और विशिष्ट दायरे लॉक करें";
 "Predicted outputs (OpenAI)" = "Predicted Outputs (OpenAI)";
 "Prepare background mic on launch" = "लॉन्च पर बैकग्राउंड माइक तैयार करें";
 "Prepare now" = "अभी तैयार करें";
@@ -778,8 +796,10 @@
 "Set up later" = "बाद में सेटअप करें";
 "Settings" = "सेटिंग";
 "Setup failed. Tap to retry." = "सेटअप विफल। पुनः प्रयास करें।";
+"Setup links never include API keys, OAuth tokens, or policy locks. Recipients review and confirm before applying." = "सेटअप लिंक में कभी भी API कुंजी, OAuth टोकन या पॉलिसी लॉक नहीं होते। लागू करने से पहले प्राप्तकर्ता पुष्टि करते हैं।";
 "Share as text" = "टेक्स्ट के रूप में शेयर करें";
 "Share audio" = "ऑडियो शेयर करें";
+"Share current endpoints, models, dictionary terms, and OAuth apps" = "वर्तमान एंडपॉइंट, मॉडल, शब्दकोश शब्द और OAuth ऐप्स साझा करें";
 "Share debug bundle (.zip)" = "डीबग बंडल शेयर करें (.zip)";
 "Share debug sample (.zip)" = "डीबग सैंपल शेयर करें (.zip)";
 "Share poster image" = "पोस्टर इमेज शेयर करें";
@@ -842,6 +862,7 @@
 "Start recording with Voxt" = "Voxt से रिकॉर्डिंग शुरू करें";
 "Start recording" = "रिकॉर्डिंग शुरू करें";
 "Starts silently on Lock Screen or in background" = "लॉक स्क्रीन या बैकग्राउंड में चुपचाप शुरू होता है";
+"Status" = "स्थिति";
 "Step %d of %d" = "चरण %d / %d";
 "Stop recording" = "रिकॉर्डिंग रोकें";
 "Stop" = "रोकें";
@@ -872,6 +893,7 @@
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt कीबोर्ड पर माइक्रोफ़ोन टैप करें और कुछ भी बोलें।";
 "Tap to allow so iOS registers microphone access" = "अनुमति देने के लिए टैप करें ताकि iOS माइक्रोफ़ोन ऐक्सेस दर्ज करे";
 "Tap to see why or switch your speech model." = "कारण देखने या स्पीच मॉडल बदलने के लिए टैप करें।";
+"Team setup link" = "टीम सेटअप लिंक";
 "Telemetry & Performance" = "टेलीमेट्री और प्रदर्शन";
 "Template language" = "टेम्पलेट भाषा";
 "Template" = "टेम्पलेट";
@@ -1002,6 +1024,7 @@
 "Voxt keyboard is ready" = "Voxt कीबोर्ड तैयार है";
 "Voxt keyboard" = "Voxt कीबोर्ड";
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "आपकी आवाज़ सुनने के लिए Voxt को माइक्रोफ़ोन ऐक्सेस चाहिए, और इस iPhone पर कीबोर्ड को Voxt से जोड़ने के लिए कीबोर्ड पूर्ण ऐक्सेस आवश्यक है।";
+"Voxt supports zero-server enterprise deployment via Apple MDM Managed App Configuration and user-confirmed setup links. Personal devices have no restrictions." = "Voxt Apple MDM और उपयोगकर्ता-पुष्ट सेटअप लिंक के माध्यम से ज़ीरो-सर्वर परिनियोजन का समर्थन करता है। व्यक्तिगत डिवाइस पर कोई प्रतिबंध नहीं है।";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "Voxt आपके भाषा मॉडल से अनावश्यक शब्द हटाता है, विराम-चिह्न सुधारता है और भाषा सँवारता है। कुंजियाँ iCloud कीचेन के ज़रिए एंड-टू-एंड एन्क्रिप्टेड सिंक होती हैं।";
 "Voxt writes" = "Voxt लिखता है";
 "Voxt" = "Voxt";
@@ -1013,6 +1036,7 @@
 "What's Full Access?" = "पूर्ण ऐक्सेस क्या है?";
 "What's new in this version" = "इस संस्करण में नया क्या है";
 "What's new" = "नया क्या है";
+"When any scope is locked, personal iCloud sync and settings export/import turn off automatically" = "किसी भी दायरे के लॉक होने पर निजी iCloud सिंक और सेटिंग्स इम्पोर्ट/एक्सपोर्ट स्वतः बंद हो जाते हैं";
 "When non-empty, this replaces the entire built-in system prompt for both the app and keyboard." = "खाली न होने पर, यह ऐप और कीबोर्ड दोनों के पूरे बिल्ट-इन सिस्टम प्रॉम्प्ट को बदल देता है।";
 "When you dismiss your morning alarm or ask Siri over AirPods, hear what you committed to in the last 24 hours without looking at your phone. Skips cleanly when nothing was recorded." = "सुबह अलार्म बंद करने या AirPods पर Siri से पूछने पर बिना फ़ोन देखे पिछले 24 घंटों के वादे सुनें। कोई रिकॉर्डिंग न होने पर चुपचाप आगे बढ़ जाता है।";
 "When you say a trigger in Transcribe, Voxt puts in its text as you saved it." = "जब आप ट्रांसक्राइब में कोई ट्रिगर बोलते हैं, तो Voxt आपका सहेजा हुआ टेक्स्ट हूबहू डाल देता है।";

@@ -38,7 +38,10 @@
 "1 provider" = "1 个提供方";
 "1 snippet" = "1 条短语";
 "1 term" = "1 个词条";
+"1. Push App Configuration" = "1. 推送 App Configuration";
 "1:1" = "一对一";
+"2. Define allowed scopes" = "2. 设定可修改范围";
+"3. Keep work isolated" = "3. 自动隔离工作配置";
 "AI model ready" = "AI 模型已就绪";
 "ANE compile" = "ANE 编译";
 "API key (optional)" = "API 密钥（可不填）";
@@ -204,6 +207,7 @@
 "Compiling for ANE (first time takes ~1 min)…" = "正在首次编译到 ANE（约需 1 分钟）…";
 "Compiling for ANE… (%d s)" = "正在编译到 ANE…（%d 秒）";
 "Complete sign-in" = "完成登录";
+"Configure a custom endpoint, model, or dictionary term first." = "请先配置自定义地址、模型或词库词条。";
 "Configured by your organization" = "已由你的组织配置";
 "Confirm delete all?" = "再次确认清空？";
 "Connect %@" = "连接 %@";
@@ -232,6 +236,8 @@
 "Copy built-in template" = "复制内置模板";
 "Copy compact log" = "仅复制精简日志";
 "Copy prompt" = "复制提问提示词";
+"Copy sample MDM plist" = "复制 MDM plist 示例";
+"Copy setup link (no secrets)" = "复制团队配置链接（不含密钥）";
 "Copy summary" = "复制总结";
 "Copy transcript" = "复制逐字稿";
 "Copy" = "复制";
@@ -284,6 +290,7 @@
 "Delete the whole history?" = "删除全部历史？";
 "Delete this summary?" = "删除这份总结？";
 "Delete" = "删除";
+"Deploy a managed plist via Jamf, Intune, Kandji, or Apple Business Manager" = "通过 Jamf、Intune、Kandji 或 Apple Business Manager 下发托管 plist";
 "Describe your domain and language mix to help recognition." = "简述你的领域和语言习惯，帮语音引擎听得更准";
 "Deselect all" = "取消全选";
 "Desktop sync" = "桌面端同步";
@@ -478,10 +485,12 @@
 "Loading teams…" = "正在加载团队…";
 "Local diagnostics & telemetry" = "本地诊断和遥测";
 "Local" = "本机";
+"Locked scopes" = "已锁定范围";
 "Log call summaries and follow-ups to CRM" = "将沟通总结和跟进记录保存到 CRM";
 "Long recordings" = "长录音";
 "Longest continuous thought: %d s" = "最长一口气连说 %d 秒";
 "MCP tool" = "写入工具";
+"MDM deployment guide" = "MDM 部署说明";
 "Mac uses a local model (kept your current model)" = "Mac 使用本地模型（已保留手机当前模型）";
 "Mac uses an on-device speech model (kept your current setting)" = "Mac 使用本地语音识别模型（已保留手机当前设置）";
 "Mac uses sign-in LLM (kept your current model)" = "Mac 使用账号登录模型（已保留手机当前模型）";
@@ -489,7 +498,11 @@
 "Manage connected apps" = "管理连接应用";
 "Manage models" = "管理模型";
 "Managed by %@" = "由 %@ 托管";
+"Managed by MDM" = "由 MDM 托管";
 "Managed by your organization" = "由你的组织托管";
+"Managed configurations are pushed by your IT administrator. Locked settings cannot be exported, imported, or synced to personal iCloud." = "托管配置由 IT 管理员下发。存在锁定项时，禁止导出、导入设置，也不会同步到个人 iCloud。";
+"Managed" = "已托管";
+"Management status" = "托管状态";
 "Mark moment" = "标记重点";
 "Markdown (.md) — headings and metadata, great for notes." = "Markdown (.md)：带标题和时间戳，适合笔记整理。";
 "Marked moment" = "重点标记";
@@ -600,6 +613,8 @@
 "Optional steering instruction…" = "补充要求，例如只关注技术和排期决策…";
 "Optional: When Meeting Focus turns off" = "可选：关闭「会议」专注模式时";
 "Optional: When Meeting Focus turns on" = "可选：开启「会议」专注模式时";
+"Organization & MDM" = "组织和 MDM 配置";
+"Organization" = "组织";
 "Original speech recognition text before cleanup" = "未经模型整理的语音识别原文";
 "Other languages I speak" = "我说的其他语言";
 "Other" = "其他";
@@ -625,7 +640,9 @@
 "Peak RAM" = "峰值内存";
 "Performance" = "性能耗时";
 "Permanently reset everything?" = "最后确认：彻底清零？";
+"Personal (Not managed)" = "个人设备（未托管）";
 "Personal Automation trigger" = "创建个人自动化触发器";
+"Personal" = "个人";
 "Pipeline" = "处理流程";
 "Plain text (.txt) — simple readable text." = "纯文本 (.txt) — 简洁易读。";
 "Play recording" = "播放录音";
@@ -633,6 +650,7 @@
 "Please provide a question to ask about the summary." = "请填写要针对总结提问的内容。";
 "Please provide text to process." = "请提供需要处理的文本。";
 "Polishing…" = "正在整理…";
+"Pre-fill endpoints, models, optional keys, and lock specific scopes" = "预填网关地址、模型和可选密钥，并按需锁定指定范围";
 "Predicted outputs (OpenAI)" = "预测加速（OpenAI）";
 "Prepare background mic on launch" = "打开 App 时自动准备后台收音";
 "Prepare now" = "立即准备";
@@ -778,8 +796,10 @@
 "Set up later" = "稍后配置";
 "Settings" = "设置";
 "Setup failed. Tap to retry." = "准备失败，轻点重试。";
+"Setup links never include API keys, OAuth tokens, or policy locks. Recipients review and confirm before applying." = "配置链接绝不包含 API 密钥、OAuth 令牌或策略锁。接收方确认后才会应用。";
 "Share as text" = "直接分享文字";
 "Share audio" = "分享音频";
+"Share current endpoints, models, dictionary terms, and OAuth apps" = "分享当前网关地址、模型、词库和 OAuth 应用配置";
 "Share debug bundle (.zip)" = "一键分享诊断包 (.zip)";
 "Share debug sample (.zip)" = "分享此条调试样本 (.zip)";
 "Share poster image" = "分享带二维码海报";
@@ -842,6 +862,7 @@
 "Start recording with Voxt" = "用 Voxt 录音";
 "Start recording" = "开始录音";
 "Starts silently on Lock Screen or in background" = "在锁屏或后台无感启动";
+"Status" = "状态";
 "Step %d of %d" = "第 %d 步，共 %d 步";
 "Stop recording" = "停止录音";
 "Stop" = "停止";
@@ -872,6 +893,7 @@
 "Tap the microphone on the Voxt keyboard and say anything." = "点按 Voxt 键盘上的麦克风，随便说一句试试。";
 "Tap to allow so iOS registers microphone access" = "点一下授权，让 Voxt 可以使用麦克风";
 "Tap to see why or switch your speech model." = "轻点查看原因或切换语音识别模型。";
+"Team setup link" = "团队配置链接";
 "Telemetry & Performance" = "遥测和性能分析";
 "Template language" = "模板语言";
 "Template" = "模板";
@@ -1002,6 +1024,7 @@
 "Voxt keyboard is ready" = "Voxt 键盘已就绪";
 "Voxt keyboard" = "Voxt 键盘";
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "Voxt 需要麦克风权限来听清你的声音，也需要键盘“允许完全访问”让键盘连接本机上的 Voxt。";
+"Voxt supports zero-server enterprise deployment via Apple MDM Managed App Configuration and user-confirmed setup links. Personal devices have no restrictions." = "Voxt 支持通过 Apple MDM Managed App Configuration 和用户确认的配置链接进行零服务端部署。个人设备不受任何限制。";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "Voxt 会用你的语言模型去掉口癖、补全标点并整理语句；密钥通过 iCloud 钥匙串端到端加密同步。";
 "Voxt writes" = "Voxt 整理结果";
 "Voxt" = "Voxt";
@@ -1013,6 +1036,7 @@
 "What's Full Access?" = "什么是“完全访问”？";
 "What's new in this version" = "本次更新内容";
 "What's new" = "查看更新内容";
+"When any scope is locked, personal iCloud sync and settings export/import turn off automatically" = "只要锁定任意范围，个人 iCloud 同步和设置导入导出就会自动关闭";
 "When non-empty, this replaces the entire built-in system prompt for both the app and keyboard." = "非空时将完整替换 App 和键盘端使用的内置系统提示词。";
 "When you dismiss your morning alarm or ask Siri over AirPods, hear what you committed to in the last 24 hours without looking at your phone. Skips cleanly when nothing was recorded." = "早上关闭闹钟或戴着 AirPods 问 Siri，不用看手机就能听见近 24 小时答应过的事和待办；没有新录音时会安静跳过。";
 "When you say a trigger in Transcribe, Voxt puts in its text as you saved it." = "转录时说出触发词，Voxt 会原样填入你保存的文本。";

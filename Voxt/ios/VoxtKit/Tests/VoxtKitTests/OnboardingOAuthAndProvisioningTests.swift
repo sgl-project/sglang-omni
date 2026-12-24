@@ -426,6 +426,92 @@ struct OnboardingOAuthAndProvisioningTests {
         #expect(model.managedOrganizationNotice == nil)
     }
 
+    @Test func mdmAnyLockImplicitlyLocksICloudSyncAndImportExport() {
+        let policy = VoxtProvisioningProfile(
+            organization: "Corp",
+            lockedScopes: ["providers"]
+        ).resolvedManagedPolicy()
+        #expect(policy.isLocked(.providers))
+        #expect(policy.isLocked(.iCloudSync))
+        #expect(policy.isLocked(.importExport))
+        #expect(!policy.isLocked(.dictionary))
+    }
+
+    @MainActor
+    @Test func mdmLockedDeviceBlocksICloudSyncImportAndExport() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.mdm.io.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let keys = MemoryKeyStore()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+            AppModel.removeExports()
+        }
+
+        let managed: [String: Any] = [
+            "organization": "StrictCorp",
+            "lockedScopes": ["providers"],
+        ]
+        defaults.set(managed, forKey: VoxtProvisioningProfile.managedDefaultsKey)
+
+        let model = AppModel(
+            core: FakeCore(),
+            keys: keys,
+            recorder: FakeRecorder(),
+            directory: dir,
+            defaults: defaults,
+            microphoneAllowed: { true }
+        )
+
+        #expect(model.isScopeLocked(.iCloudSync))
+        #expect(model.isScopeLocked(.importExport))
+        #expect(model.iCloudSyncEnabled == false)
+
+        do {
+            _ = try await model.exportLibrary(includeKeys: false)
+            Issue.record("Expected exportLibrary to throw when MDM locks importExport")
+        } catch {}
+
+        do {
+            _ = try model.applyLibrary(Library())
+            Issue.record("Expected applyLibrary to throw when MDM locks importExport")
+        } catch {}
+    }
+
+    @Test func setupURLEncoderStripsSecretsAndSamplePlistIsValid() throws {
+        let withSecret = VoxtProvisioningProfile(
+            organization: "Acme",
+            llmBaseURL: "https://gw.acme.example/v1",
+            llmModel: "gpt-4.1-mini",
+            llmAPIKey: "sk-must-not-leak",
+            lockedScopes: ["providers"]
+        )
+        #expect(withSecret.encodeSetupURL() == nil)
+
+        let clean = VoxtProvisioningProfile(
+            organization: "Acme",
+            llmBaseURL: "https://gw.acme.example/v1",
+            llmModel: "gpt-4.1-mini",
+            dictionaryTerms: ["Acme"]
+        )
+        let url = try #require(clean.encodeSetupURL())
+        let parsed = try #require(VoxtProvisioningProfile.parseSetupURL(url))
+        #expect(parsed.organization == "Acme")
+        #expect(parsed.llmBaseURL == "https://gw.acme.example/v1")
+        #expect(parsed.llmModel == "gpt-4.1-mini")
+        #expect(parsed.dictionaryTerms == ["Acme"])
+        #expect(parsed.llmAPIKey == nil)
+        #expect(parsed.lockedScopes == nil)
+        #expect(parsed.disableICloudSync == nil)
+
+        let plistXML = VoxtProvisioningProfile.sampleMDMPlistXML
+        #expect(plistXML.contains("<plist"))
+        #expect(plistXML.contains("organization"))
+        #expect(plistXML.contains("lockedScopes"))
+        #expect(plistXML.contains("disableICloudSync"))
+    }
+
     @MainActor
     private func makeIsolatedModel() -> (AppModel, URL, UserDefaults, String) {
         let dir = scratchDirectory()

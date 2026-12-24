@@ -38,7 +38,10 @@
 "1 provider" = "1 個のプロバイダー";
 "1 snippet" = "1 件のスニペット";
 "1 term" = "1 件の用語";
+"1. Push App Configuration" = "1. App Configuration を配布";
 "1:1" = "1対1";
+"2. Define allowed scopes" = "2. 変更可能な範囲を定義";
+"3. Keep work isolated" = "3. 業務設定を自動分離";
 "AI model ready" = "AI モデルの準備完了";
 "ANE compile" = "ANE コンパイル";
 "API key (optional)" = "API キー（任意）";
@@ -204,6 +207,7 @@
 "Compiling for ANE (first time takes ~1 min)…" = "ANE へ初回コンパイル中（約 1 分）…";
 "Compiling for ANE… (%d s)" = "ANE へコンパイル中…（%d 秒）";
 "Complete sign-in" = "サインインを完了";
+"Configure a custom endpoint, model, or dictionary term first." = "先にカスタムエンドポイント、モデル、または辞書用語を設定してください。";
 "Configured by your organization" = "組織によって設定済み";
 "Confirm delete all?" = "すべて削除してもよろしいですか？";
 "Connect %@" = "%@ に接続";
@@ -232,6 +236,8 @@
 "Copy built-in template" = "組み込みテンプレートをコピー";
 "Copy compact log" = "要約ログをコピー";
 "Copy prompt" = "プロンプトをコピー";
+"Copy sample MDM plist" = "MDM plist サンプルをコピー";
+"Copy setup link (no secrets)" = "セットアップリンクをコピー（キーなし）";
 "Copy summary" = "要約をコピー";
 "Copy transcript" = "文字起こしをコピー";
 "Copy" = "コピー";
@@ -284,6 +290,7 @@
 "Delete the whole history?" = "履歴をすべて削除しますか？";
 "Delete this summary?" = "この要約を削除しますか？";
 "Delete" = "削除";
+"Deploy a managed plist via Jamf, Intune, Kandji, or Apple Business Manager" = "Jamf、Intune、Kandji、Apple Business Manager から管理対象 plist を配布します";
 "Describe your domain and language mix to help recognition." = "専門分野やよく混ぜて使う言語を簡潔に書くと、認識精度が上がります。";
 "Deselect all" = "選択をすべて解除";
 "Desktop sync" = "デスクトップ同期";
@@ -478,10 +485,12 @@
 "Loading teams…" = "チームを読み込み中…";
 "Local diagnostics & telemetry" = "ローカル診断とテレメトリ";
 "Local" = "ローカル";
+"Locked scopes" = "ロック中の項目";
 "Log call summaries and follow-ups to CRM" = "通話要約とフォローアップを CRM に記録";
 "Long recordings" = "長時間録音";
 "Longest continuous thought: %d s" = "最長の連続発話：%d 秒";
 "MCP tool" = "MCP ツール";
+"MDM deployment guide" = "MDM 導入ガイド";
 "Mac uses a local model (kept your current model)" = "Mac はローカルモデルを使用（現在のモデルを維持）";
 "Mac uses an on-device speech model (kept your current setting)" = "Mac はオンデバイス音声認識モデルを使用（現在の設定を維持）";
 "Mac uses sign-in LLM (kept your current model)" = "Mac はサインイン型 LLM を使用（現在のモデルを維持）";
@@ -489,7 +498,11 @@
 "Manage connected apps" = "連携アプリを管理";
 "Manage models" = "モデルを管理";
 "Managed by %@" = "%@ によって管理されています";
+"Managed by MDM" = "MDM で管理中";
 "Managed by your organization" = "組織によって管理されています";
+"Managed configurations are pushed by your IT administrator. Locked settings cannot be exported, imported, or synced to personal iCloud." = "管理対象設定は IT 管理者から配布されます。ロック中は書き出し、読み込み、個人 iCloud 同期が無効になります。";
+"Managed" = "管理対象";
+"Management status" = "管理ステータス";
 "Mark moment" = "重要マーク";
 "Markdown (.md) — headings and metadata, great for notes." = "Markdown (.md) — 見出しとメタデータ付き。メモ整理に最適です。";
 "Marked moment" = "重要ポイント";
@@ -600,6 +613,8 @@
 "Optional steering instruction…" = "任意の指示（例：決定事項のみ抽出）…";
 "Optional: When Meeting Focus turns off" = "任意：会議集中モードがオフになったとき";
 "Optional: When Meeting Focus turns on" = "任意：会議集中モードがオンになったとき";
+"Organization & MDM" = "組織と MDM";
+"Organization" = "組織";
 "Original speech recognition text before cleanup" = "整形前の音声認識テキスト";
 "Other languages I speak" = "他に話す言語";
 "Other" = "その他";
@@ -625,7 +640,9 @@
 "Peak RAM" = "ピークメモリ";
 "Performance" = "パフォーマンス";
 "Permanently reset everything?" = "本当にすべてを完全にリセットしますか？";
+"Personal (Not managed)" = "個人デバイス（未管理）";
 "Personal Automation trigger" = "パーソナルオートメーションのトリガー";
+"Personal" = "個人";
 "Pipeline" = "パイプライン";
 "Plain text (.txt) — simple readable text." = "プレーンテキスト (.txt) — シンプルで読みやすい形式です。";
 "Play recording" = "録音を再生";
@@ -633,6 +650,7 @@
 "Please provide a question to ask about the summary." = "要約について質問する内容を入力してください。";
 "Please provide text to process." = "処理するテキストを指定してください。";
 "Polishing…" = "整形中…";
+"Pre-fill endpoints, models, optional keys, and lock specific scopes" = "エンドポイント、モデル、任意のキーを事前設定し、必要な範囲をロックできます";
 "Predicted outputs (OpenAI)" = "Predicted Outputs (OpenAI)";
 "Prepare background mic on launch" = "起動時にバックグラウンドマイクを準備";
 "Prepare now" = "今すぐ準備";
@@ -778,8 +796,10 @@
 "Set up later" = "あとで設定";
 "Settings" = "設定";
 "Setup failed. Tap to retry." = "準備に失敗しました。タップして再試行。";
+"Setup links never include API keys, OAuth tokens, or policy locks. Recipients review and confirm before applying." = "セットアップリンクに API キー、OAuth トークン、ポリシーロックは含まれません。受信者が確認してから適用されます。";
 "Share as text" = "テキストとして共有";
 "Share audio" = "音声を共有";
+"Share current endpoints, models, dictionary terms, and OAuth apps" = "現在のエンドポイント、モデル、辞書用語、OAuth アプリを共有";
 "Share debug bundle (.zip)" = "診断バンドル (.zip) を共有";
 "Share debug sample (.zip)" = "デバッグサンプル (.zip) を共有";
 "Share poster image" = "ポスター画像を共有";
@@ -842,6 +862,7 @@
 "Start recording with Voxt" = "Voxt で録音を開始";
 "Start recording" = "録音を開始";
 "Starts silently on Lock Screen or in background" = "ロック画面やバックグラウンドで静かに開始";
+"Status" = "状態";
 "Step %d of %d" = "ステップ %d / %d";
 "Stop recording" = "録音を停止";
 "Stop" = "停止";
@@ -872,6 +893,7 @@
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt キーボードのマイクをタップして、何か話してみてください。";
 "Tap to allow so iOS registers microphone access" = "タップして許可すると、iOS にマイク権限が登録されます";
 "Tap to see why or switch your speech model." = "タップして理由を確認、または音声モデルを切り替え。";
+"Team setup link" = "チーム設定リンク";
 "Telemetry & Performance" = "テレメトリとパフォーマンス";
 "Template language" = "テンプレートの言語";
 "Template" = "テンプレート";
@@ -1002,6 +1024,7 @@
 "Voxt keyboard is ready" = "Voxt キーボードの準備ができました";
 "Voxt keyboard" = "Voxt キーボード";
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "声を聞き取るためのマイク権限と、キーボードがこの iPhone 上の Voxt と連携するためのフルアクセスが必要です。";
+"Voxt supports zero-server enterprise deployment via Apple MDM Managed App Configuration and user-confirmed setup links. Personal devices have no restrictions." = "Voxt は Apple MDM の管理対象 App 構成と確認付きセットアップリンクによるサーバーレス導入に対応しています。個人利用に制限はありません。";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "言語モデルで言いよどみを取り除き、句読点や表現を整えます。API キーはエンドツーエンド暗号化で iCloud キーチェーンに同期されます。";
 "Voxt writes" = "Voxt の出力";
 "Voxt" = "Voxt";
@@ -1013,6 +1036,7 @@
 "What's Full Access?" = "フルアクセスとは？";
 "What's new in this version" = "このバージョンの新機能";
 "What's new" = "新機能";
+"When any scope is locked, personal iCloud sync and settings export/import turn off automatically" = "いずれかの範囲をロックすると、個人 iCloud 同期と設定の読み書きは自動で無効になります";
 "When non-empty, this replaces the entire built-in system prompt for both the app and keyboard." = "空欄でない場合、アプリとキーボード双方の組み込みシステムプロンプト全体を置き換えます。";
 "When you dismiss your morning alarm or ask Siri over AirPods, hear what you committed to in the last 24 hours without looking at your phone. Skips cleanly when nothing was recorded." = "朝の目覚ましを止めたときや AirPods で Siri に話しかけたとき、画面を見ずに直近 24 時間の約束を聞けます。録音がない日は静かにスキップします。";
 "When you say a trigger in Transcribe, Voxt puts in its text as you saved it." = "文字起こし中にトリガー語句を話すと、保存したテキストがそのまま入力されます。";

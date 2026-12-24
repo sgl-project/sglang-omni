@@ -36,6 +36,8 @@ public final class TakeLog: @unchecked Sendable {
         }
     }
 
+    /// Gate controlling whether `TakeLog` writes to disk; app instances follow `DiagnosticsLog.shared`.
+    public var isEnabled: @Sendable () -> Bool = { true }
     private let file: URL, facts: [String: Any], maxBytes: UInt64
     private let lock = NSLock()
     /// Dedicated serial utility queue so `@MainActor` callers never block on formatting or FileHandle disk I/O.
@@ -54,12 +56,14 @@ public final class TakeLog: @unchecked Sendable {
         // the memory iOS gives the app, which shows whether the larger limit is really in force
         let limit = Int(Double(LocalEngines.launchMemory) / 1_048_576 + Qwen3ASRANEMemory.residentFootprintMB())
         let profile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision").flatMap { try? Data(contentsOf: $0) }
-        return TakeLog(file: documents.appendingPathComponent("dictations.jsonl"), facts: [
+        let log = TakeLog(file: documents.appendingPathComponent("dictations.jsonl"), facts: [
             "build": info["CFBundleVersion"] as? String ?? "", "commit": info["VoxtBuildCommit"] as? String ?? "",
             "aneCompileMode": getenv(CoreAICompile.variable).map { String(cString: $0) } ?? "default",
             "memoryLimitMB": limit,
             "moreMemorySigned": profile?.range(of: Data("com.apple.developer.kernel.increased-memory-limit".utf8)) != nil,
         ])
+        log.isEnabled = { DiagnosticsLog.shared.currentConfig().enabled }
+        return log
     }
 
     /// The models of these settings and what runs each of them.
@@ -192,7 +196,18 @@ public final class TakeLog: @unchecked Sendable {
         ioQueue.sync {}
     }
 
+    /// Deletes current and rotated JSONL log files on the utility I/O queue.
+    public func clearFiles() {
+        let file = self.file
+        ioQueue.async {
+            let old = file.deletingPathExtension().appendingPathExtension("old.jsonl")
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: old)
+        }
+    }
+
     private func write(_ line: [String: Any]) {
+        guard isEnabled() else { return }
         let base = facts.merging(line) { $1 }
         let file = self.file
         let maxBytes = self.maxBytes

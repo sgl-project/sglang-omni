@@ -280,14 +280,18 @@ public struct LocalSpeechEngine: StreamingSpeechEngine {
 
     public func transcribe(_ input: SpeechInput) async throws -> String {
         let models = self.models
-        let prompt = Qwen3ASRANESpeechEngine.buildSystemPrompt(context: nil, terms: input.terms)
+        let prompt = Qwen3ASRANESpeechEngine.buildSystemPrompt(context: input.prompt, terms: input.terms)
         let r = try await models.run { try models.recognizer().transcribeLong(input.recording.samples, prompt: prompt) }
         guard r.hitEOS else { throw LocalSpeechError.cutBeforeEnd }
         return r.text
     }
 
     public func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
-        LocalStream(models: models, cleanup: cleanup, prompt: Qwen3ASRANESpeechEngine.buildSystemPrompt(context: nil, terms: terms))
+        try await startStreaming(language: language, languageHints: nil, terms: terms, prompt: nil)
+    }
+
+    public func startStreaming(language: String?, languageHints: [String]?, terms: [Term], prompt: String?) async throws -> (any StreamingSpeechSession)? {
+        LocalStream(models: models, cleanup: cleanup, prompt: Qwen3ASRANESpeechEngine.buildSystemPrompt(context: prompt, terms: terms))
     }
 }
 
@@ -297,6 +301,7 @@ public struct LocalSpeechEngine: StreamingSpeechEngine {
 /// no audio is dropped), and forwards display-only preview partials via
 /// `setPartialHandler` without ever replacing `finish()`.
 final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
+    private static let dspBatchSamples = 32_000  // 2.0 s @ 16 kHz for Go adaptive DSP
     let models: LocalModels
     /// The take may use the clean-up: off, no early draft or part clean-up runs.
     let cleanup: Bool
@@ -305,9 +310,17 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     private var seq = 0, earlyQueued = false, cancelled = false, finishing = false, cleaning = false, keeping = false
     private var onPartial: (@Sendable (String) -> Void)?
     private var lastPartial = ""
+    private var audioReport: AudioCleanReport?
+    private var totalDSPProcessMs: Double = 0
+    private var dspPending: [Float] = []
+    private var dspChain: Task<Void, Never>?
     /// A chunk the live session refused (out of order, or after the end): the take's transcript is not whole.
     private var lost: Error?
     private var id = 0  // the models' recording number, set on the queue before any other work of this stream
+
+    var latestAudioReport: AudioCleanReport? {
+        lock.withLock { audioReport }
+    }
 
     func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {
         lock.withLock { self.onPartial = onPartial }
@@ -377,14 +390,14 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
         }
     }
 
-    func append(_ samples: ArraySlice<Float>) async throws {
-        let chunk = Array(samples)
+    private func enqueueForASR(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
         let early = lock.withLock { () -> Bool in
             // queued under the lock, so the queue gets the chunks in seq order
             let s = seq
             seq += 1
             models.queue.async { [self] in
-                do { try live.append(chunk, seq: s) } catch { lock.withLock { lost = lost ?? error } }
+                do { try live.append(samples, seq: s) } catch { lock.withLock { lost = lost ?? error } }
             }
             defer { earlyQueued = true }
             return !earlyQueued
@@ -410,8 +423,57 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
         }
     }
 
+    private func enqueueCleaned(_ raw: [Float], flush: Bool) {
+        guard let cleaner = LocalEngines.currentChunkCleaner() else {
+            if !raw.isEmpty { enqueueForASR(raw) }
+            return
+        }
+        var batches: [[Float]] = []
+        lock.withLock {
+            if !raw.isEmpty { dspPending.append(contentsOf: raw) }
+            while dspPending.count >= Self.dspBatchSamples {
+                batches.append(Array(dspPending.prefix(Self.dspBatchSamples)))
+                dspPending.removeFirst(Self.dspBatchSamples)
+            }
+            if flush && !dspPending.isEmpty {
+                batches.append(dspPending)
+                dspPending.removeAll(keepingCapacity: false)
+            }
+        }
+        guard !batches.isEmpty else { return }
+        lock.withLock {
+            let previous = dspChain
+            let task = Task<Void, Never>(priority: .userInitiated) { [weak self] in
+                if let previous { await previous.value }
+                guard let self, !self.isCancelled else { return }
+                for batch in batches {
+                    guard !self.isCancelled else { return }
+                    let (cleaned, rep) = await cleaner(batch)
+                    if let rep {
+                        self.lock.withLock {
+                            self.totalDSPProcessMs += rep.processMs ?? 0
+                            var merged = rep
+                            merged.processMs = self.totalDSPProcessMs
+                            self.audioReport = merged
+                        }
+                    }
+                    guard !self.isCancelled else { return }
+                    self.enqueueForASR(cleaned.isEmpty ? batch : cleaned)
+                }
+            }
+            dspChain = task
+        }
+    }
+
+    func append(_ samples: ArraySlice<Float>) async throws {
+        enqueueCleaned(Array(samples), flush: false)
+    }
+
     func finish() async throws -> String {
         lock.withLock { finishing = true }
+        enqueueCleaned([], flush: true)
+        let chain = lock.withLock { dspChain }
+        await chain?.value
         let live = self.live
         let r = try await models.run { [self] in
             defer { models.close(self) }
@@ -423,7 +485,13 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     }
 
     func cancel() async {
-        lock.withLock { cancelled = true }
+        let chain = lock.withLock { () -> Task<Void, Never>? in
+            cancelled = true
+            dspPending.removeAll(keepingCapacity: false)
+            defer { dspChain = nil }
+            return dspChain
+        }
+        chain?.cancel()
         models.queue.async { [self] in live.cancel(); models.close(self); models.drop(id) }
     }
 }
