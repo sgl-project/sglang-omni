@@ -131,6 +131,23 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
 
 
+@pytest.fixture(autouse=True)
+def us_layout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shortcut with Command depends on the keyboard layout in use, which may differ on the Mac that runs the tests."""
+    if sys.platform == "darwin":
+        characters = {
+            key_code: name if len(name) == 1 else ""
+            for name, key_code in macos_input.KEYS.items()
+        }
+        monkeypatch.setattr(
+            macos_input,
+            "characters_with_command",
+            lambda key_codes, keyboard_type: characters,
+        )
+    else:
+        pass
+
+
 @pytest.fixture
 def desktop(monkeypatch: pytest.MonkeyPatch) -> Desktop:
     for module in ("session", "executor"):
