@@ -242,6 +242,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         screen_action_history_indices: list[int] = []
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
+        idle_waits = 0
         communication_history_count = 0
         previous_shot = None
         review = None
@@ -454,6 +455,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 ):
                     assert last_screen_history_index is not None
                     screen_action = history[last_screen_history_index]
+                    idle_waits = (
+                        idle_waits + 1 if note.startswith("NOTHING HAPPENED") else 0
+                    )
                     history[last_screen_history_index] += "   " + note
                     result_message = next(
                         (
@@ -483,6 +487,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     else:
                         pass
+                else:
+                    idle_waits = 0
                 self.load_stopped = False
                 if (
                     review_enabled
@@ -548,18 +554,37 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         screen_action_history_indices[-SMALL_CHANGE_REPEATS:]
                     )
                 )
-                if only_small or (
-                    len(recent_screen_actions) == 3
-                    and len(set(recent_screen_actions)) == 1
-                    and (
-                        STOPPED_NOTE in history_parts(recent_screen_actions[-1])[1]
-                        or (
-                            history_parts(recent_screen_actions[-1])[1].startswith(
-                                "NO EFFECT:"
-                            )
-                            and not (
-                                len(self.expected_clicks) == 1
-                                and self.metrics[-1].action["action"] == "click"
+                # Note (Wilson Zheng): after a click and a wait the note goes to the wait, so the click never reads NO EFFECT; one click was repeated 22 times.
+                rounds = [
+                    history_parts(history[index])[0]
+                    for index in screen_action_history_indices[-6:]
+                ]
+                waited_out = (
+                    idle_waits >= 3
+                    and rounds == rounds[-2:] * 3
+                    and self.metrics[-2].action["action"] == "click"
+                    and len(self.expected_clicks) != 1
+                )
+                if waited_out:
+                    recent_screen_actions = [rounds[-2]]
+                else:
+                    pass
+                if (
+                    waited_out
+                    or only_small
+                    or (
+                        len(recent_screen_actions) == 3
+                        and len(set(recent_screen_actions)) == 1
+                        and (
+                            STOPPED_NOTE in history_parts(recent_screen_actions[-1])[1]
+                            or (
+                                history_parts(recent_screen_actions[-1])[1].startswith(
+                                    "NO EFFECT:"
+                                )
+                                and not (
+                                    len(self.expected_clicks) == 1
+                                    and self.metrics[-1].action["action"] == "click"
+                                )
                             )
                         )
                     )

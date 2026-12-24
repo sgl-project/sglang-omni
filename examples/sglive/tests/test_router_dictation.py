@@ -5,7 +5,34 @@ import json
 
 import httpx
 import pytest
-from gateway.router import route_request
+from gateway import router
+
+
+@pytest.mark.parametrize(
+    ("text", "typed"),
+    [
+        ("输入框在哪里？", None),
+        ("输入框里填张三", None),
+        ("输入框填张三", None),
+        ("输入法切换到英文", None),
+        ("输入法切回中文", None),
+        ("输入法改为英文", None),
+        ("输入法怎么切换？", None),
+        ("输入法的设置在哪？", None),
+        ("输入法语单词 bonjour", "法语单词 bonjour"),
+        ("输入框架设计", "框架设计"),
+        ("输入，框在哪里？", "框在哪里？"),
+        ("写下输入法切换到英文", "输入法切换到英文"),
+    ],
+)
+def test_desktop_leaves_input_field_and_input_method_requests_to_the_router(
+    monkeypatch: pytest.MonkeyPatch, text: str, typed: str | None
+) -> None:
+    """The desktop typed 框在哪里？ when the user asked where the input field was."""
+    monkeypatch.setattr(router, "DESKTOP", True)
+    assert router.instant(text) == (
+        {"action": "type_text", "text": typed} if typed is not None else None
+    )
 
 
 def dictation(text: str, skip: str) -> dict:
@@ -24,7 +51,7 @@ def dictation(text: str, skip: str) -> dict:
 
     async def go() -> dict:
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
-            return await route_request(
+            return await router.route_request(
                 http, "http://model/v1", "model", text, [], "Active window: Notes", ""
             )
 
@@ -70,6 +97,9 @@ def test_leaves_out_the_instruction_words(text, skip, typed):
         ("记录显示昨天有雨", "记录显示"),
         ("记录显示昨天有雨", "记录"),
         ("记录表明设备正常。", "记录"),
+        ("输入框里的字太小了。", "输入"),
+        ("输入法切换到了英文。", "输入法"),
+        ("帮我输入法换成中文", "帮我输入"),
         ("TypeScript is useful.", "type"),
         ("Type hello", "Ty"),
     ],

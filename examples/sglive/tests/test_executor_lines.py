@@ -1623,6 +1623,38 @@ def test_a_dead_button_beside_a_clock_is_stuck_but_a_counter_is_not(
     run_script(monkeypatch, replies, check, html, events=events)
 
 
+@pytest.mark.parametrize(
+    "turn,counts,rounds",
+    [
+        ("click 420 420 Add\nwait", False, 3),
+        # A digit is too small a change for the note after a wait, but the clicks work.
+        ("click 420 420 Add\nwait", True, 6),
+        # Waiting for an opponent is not a loop.
+        ("wait", False, 6),
+    ],
+)
+def test_a_dead_click_followed_by_a_wait_is_stuck(
+    monkeypatch: pytest.MonkeyPatch, turn: str, counts: bool, rounds: int
+) -> None:
+    html = f"""<p style="position:absolute;left:40%;top:36%">Add</p><b id=count>0</b>
+    <script>window.clicks = 0; onclick = () => {{ clicks++; if ({str(counts).lower()}) count.textContent = clicks }}</script>"""
+
+    async def still(self) -> None:
+        pass
+
+    async def check(page, runner, answer, texts) -> None:
+        assert (
+            len([m for m in runner.metrics if m.action["action"] == "wait"]) == rounds
+        )
+        assert (events[-1].get("status") == "stuck") == (rounds == 3)
+        if rounds == 3:
+            assert events[-1]["answer"] == "Stuck: 'click 420 420 Add' has no effect."
+
+    events: list[dict] = []
+    monkeypatch.setattr(Executor, "wait_still", still)
+    run_script(monkeypatch, [turn] * 6 + ["done"], check, html, events=events)
+
+
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     data = io.BytesIO()
     Image.new("RGB", (64, 40)).save(data, "PNG")
