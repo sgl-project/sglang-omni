@@ -70,6 +70,9 @@ class Desktop:
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
         return []
 
+    def security_switch(self, target, action, hits, controls, entry) -> None:
+        return None
+
     def foreground(self) -> int:
         return self.window
 
@@ -4473,6 +4476,214 @@ def test_a_button_of_a_checkout_page_asks_first(
         question = confirm.await_args.args[0]
         name = "Email" if point == "field" else "Start"
         assert (question["target"], question["checkout"]) == (name, True)
+
+
+# Role, name, parent, and the text beside it that names it.
+SETTINGS_TREE = {
+    "switch": ("AXCheckBox", "", "group", "beside"),
+    "new switch": ("AXButton", "", "group", "beside"),
+    "unnamed switch": ("AXCheckBox", "", "group", None),
+    "beside": ("AXStaticText", "Firewall", "group", None),
+    "label": ("AXStaticText", "About", "group", None),
+    "tabs": ("AXTabGroup", "", "window", None),
+    "group in the tabs": ("AXGroup", "", "tabs", None),
+    "switch in the tabs": ("AXCheckBox", "", "group in the tabs", None),
+    "options": ("AXButton", "Options…", "group", None),
+    "turn off": ("AXButton", "Turn Off…", "group", None),
+    "menu": ("AXPopUpButton", "", "group", "format"),
+    "format": ("AXStaticText", "Format:", "group", None),
+    "group": ("AXGroup", "", "window", None),
+    "text in the row": ("AXStaticText", "Firewall", "row", None),
+    "row": ("AXRow", "Firewall", "group", None),
+    "cell": ("AXCell", "", "row of an app", None),
+    "row of an app": ("AXRow", "Terminal", "group", None),
+    "cancel": ("AXButton", "Cancel", "group", None),
+    "field": ("AXTextField", "Search", "group", None),
+    "switch in the cell": ("AXCheckBox", "Terminal", "cell", None),
+    "window": ("AXWindow", "Network", None, None),
+}
+
+
+@pytest.fixture
+def settings_page(quartz_page, monkeypatch: pytest.MonkeyPatch):
+    """Runs an action on SETTINGS_TREE, and returns the names that the user was asked about."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    keys = {"AXRole": 0, "AXTitle": 1, "AXParent": 2, "AXTitleUIElement": 3}
+
+    def ask(
+        action: dict,
+        point: str | None,
+        listed: str | None = None,
+        by_number: bool = False,
+        app: str = "System Settings",
+        title: str = "Network",
+        default: str | None = None,
+        bundle: str = "",
+    ) -> list[str]:
+        def attribute(element: str, name: str):
+            if name == "AXFocusedWindow":
+                return "window"
+            elif name == "AXDefaultButton":
+                return default
+            elif name == "AXSubrole":
+                return "AXSwitch" if element == "new switch" else None
+            elif name == "AXChildren":
+                return [e for e, node in SETTINGS_TREE.items() if node[2] == element]
+            elif (element, name) == ("window", "AXTitle"):
+                return title
+            else:
+                return SETTINGS_TREE[element][keys[name]] if name in keys else None
+
+        running = Mock(localizedName=lambda: app, bundleIdentifier=lambda: bundle)
+        monkeypatch.setattr(
+            macos.AppKit,
+            "NSRunningApplication",
+            Mock(runningApplicationWithProcessIdentifier_=lambda pid: running),
+        )
+        monkeypatch.setattr(ax, "attribute", attribute)
+        monkeypatch.setattr(ax, "hit", lambda x, y: point)
+        monkeypatch.setattr(ax, "focus", lambda pid: point)
+        monkeypatch.setattr(page, "foreground", lambda: target)
+        confirm = AsyncMock(return_value=True)
+
+        async def run() -> None:
+            runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+            runner.may_act.set()
+            entry = None
+            if listed:
+                entry = {
+                    "role": ax.ROLES[ax.role_of(listed)],
+                    "name": ax.label(listed),
+                    "element": listed,
+                    "rect": (0, 0, 9, 9),
+                }
+                runner.table = [entry]
+            entry = entry if by_number else None
+            assert await runner.allowed(dict(action), target, point, entry)
+            # The model is not told that a switch cannot be undone.
+            assert not runner.irreversible
+
+        asyncio.run(run())
+        return [call.args[0]["target"] for call in confirm.await_args_list]
+
+    return ask
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "point,said,listed,question",
+    [
+        ("switch", "", None, "Firewall"),
+        ("new switch", "", None, "Firewall"),  # macOS 27
+        ("unnamed switch", "the toggle", None, "the toggle (Network)"),
+        ("turn off", "", None, "Turn Off… (Network)"),
+        ("group", "", "switch", "Firewall"),
+        ("group", "Firewall", None, "Firewall"),  # nobody knows what is there
+        (None, "Firewall", None, "Firewall"),
+        ("options", "Firewall options", None, None),
+        ("menu", "", None, None),
+        ("text in the row", "Firewall", None, None),  # it opens the page
+        ("group", "Firewall", "row", None),
+        ("row of an app", "Firewall", None, "Terminal (Network)"),  # not listed
+        ("window", "Firewall", None, None),
+        (None, "Wi-Fi", None, None),
+        (None, "the page", None, "the page (Network)"),  # nobody could read it
+        ("group", "the page", None, "the page (Network)"),  # a switch is in it
+        ("label", "the page", None, None),
+        ("tabs", "the item", None, "the item (Network)"),
+        ("group in the tabs", "the item", None, "the item (Network)"),
+        ("group", "the item", "row of an app", "Terminal (Network)"),  # a cut list
+    ],
+)
+@pytest.mark.parametrize("app", ["System Settings", "Notes"])
+def test_a_security_switch_of_system_settings_asks_first(
+    settings_page,
+    point: str | None,
+    said: str,
+    listed: str | None,
+    question: str | None,
+    app: str,
+) -> None:
+    asked = [question] if question and app == "System Settings" else []
+    click = {"action": "click", "element": said, "x": 50, "y": 50}
+    assert settings_page(click, point, listed, app=app) == asked
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_system_settings_is_known_in_a_new_language(settings_page) -> None:
+    click = {"action": "click", "element": "", "x": 50, "y": 50}
+    bundle = "com.apple.systempreferences"
+    asked = settings_page(click, "switch", app="X", title="Y", bundle=bundle)
+    assert asked == ["Firewall"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_a_switch_without_any_name_asks(settings_page) -> None:
+    space = {"action": "key", "key": "Space"}
+    asked = settings_page(space, "unnamed switch", title="")
+    assert asked == ["a control without a name"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("point", ["window", "cancel", "field", None])
+@pytest.mark.parametrize(
+    "key,default,asked",
+    [
+        ("Return", "turn off", ["Turn Off… (Network)"]),
+        ("Return", "options", []),
+        ("Escape", "turn off", []),
+    ],
+)
+def test_return_asks_about_the_default_button(
+    settings_page, point: str | None, key: str, default: str, asked: list[str]
+) -> None:
+    press = {"action": "key", "key": key}
+    assert settings_page(press, point, default=default) == asked
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_the_text_beside_a_switch_is_not_its_label(settings_page) -> None:
+    """Every app would ask more: a switch of a photo app is named Delete originals after import."""
+    settings_page({"action": "scroll"}, "switch")  # it sets the tree
+    assert ax.switch_name("switch") == "Firewall"
+    assert ax.label("switch") == ""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("point", ["text in the row", "options", None, "switch"])
+@pytest.mark.parametrize("listed,asked", [("switch", ["Firewall"]), ("row", [])])
+def test_a_listed_switch_asks_wherever_it_moved(
+    settings_page, point: str | None, listed: str, asked: list[str]
+) -> None:
+    click = {"action": "click", "element": "Firewall", "x": 50, "y": 50}
+    assert settings_page(click, point, listed, by_number=True) == asked
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "point,action,asked",
+    [
+        ("switch in the cell", "click", ["Terminal (Contacts)"]),
+        ("cell", "click", ["the Terminal switch (Contacts)"]),
+        (None, "click", ["the Terminal switch (Contacts)"]),
+        ("window", "click", []),
+        ("window", "drag", []),
+        ("switch in the cell", "key", ["Terminal (Contacts)"]),
+        ("switch in the cell", "scroll", []),
+    ],
+)
+def test_every_switch_of_a_security_page_asks_first(
+    settings_page, point: str | None, action: str, asked: list[str]
+) -> None:
+    move = {"action": action, "element": "the Terminal switch", "x": 50, "y": 50}
+    if action == "drag":
+        move |= {"to_x": 60, "to_y": 50}
+    elif action == "key":
+        move = {"action": "key", "key": "Space"}
+    assert settings_page(move, point, title="Contacts") == asked
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

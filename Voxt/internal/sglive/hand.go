@@ -72,6 +72,7 @@ type Hand struct {
 	over      chan struct{}       // closes when it is over
 	patient   bool                // words do not cancel it: it looks, or waits for the user's yes
 	unsure    map[string][]string // by request: the risky controls that may have been pressed
+	looked    Look                // the newest one, without its picture
 }
 
 // Begin allows the acts of request, on screen.
