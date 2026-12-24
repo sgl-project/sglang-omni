@@ -236,10 +236,10 @@ class DesktopKeyboard:
         unknown = [name for name in names if name not in KEYS and len(name) != 1]
         if unknown:
             raise PlaywrightError(f"unknown key {unknown[0]!r}")
+        non_modifiers = [name for name in modifiers if name not in MODIFIERS]
+        if non_modifiers:
+            raise PlaywrightError(f"unknown modifier {non_modifiers[0]!r}")
         if modifiers and key_name == "+":
-            non_modifiers = [name for name in modifiers if name not in MODIFIERS]
-            if non_modifiers:
-                raise PlaywrightError(f"unknown modifier {non_modifiers[0]!r}")
             keys = [MODIFIERS[name] for name in modifiers]
             if keyboard.Key.shift not in keys:
                 keys.append(keyboard.Key.shift)
