@@ -265,6 +265,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertLess(
             events.index(interrupted), events.index({"type": "speech_started"})
         )
+        # The speculative step started with the request releases its page reads before the cancelled task ends, which
+        # takes more loop turns than the empty utterance on Python 3.11.
+        await asyncio.gather(pending, return_exceptions=True)
         self.assertTrue(pending.cancelled())
         self.page.keyboard.press.assert_not_awaited()
 
