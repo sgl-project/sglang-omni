@@ -17,7 +17,7 @@ const maxTyped = 10_000
 type Act struct {
 	Action  string `json:"action"`
 	Text    string `json:"text"`    // type
-	View    string `json:"view"`    // click: the look that Control is from
+	View    string `json:"view"`    // the look that the act was planned from; Control is from it
 	Control int    `json:"control"` // click: its number there, from 1
 	Element string `json:"element"` // click: what the model aims at, in its words
 }
@@ -159,6 +159,8 @@ func (h *Hand) Call(e Event, reply func(output any)) {
 		return
 	case e.Arguments.Action != "type":
 		refused.Message = "This client can only click and type dictated text yet."
+	case e.Arguments.View != "": // Type knows only where the user spoke
+		refused.Message = "This client cannot type into what a look showed yet."
 	case utf8.RuneCountInString(e.Arguments.Text) > maxTyped:
 		refused.Message = "The text is too long to type."
 	default:

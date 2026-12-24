@@ -27,6 +27,8 @@ func typing(request string) Event {
 func TestHandRefuses(t *testing.T) {
 	long := typing("a")
 	long.Arguments.Text = strings.Repeat("天", maxTyped+1)
+	planned := typing("a")
+	planned.Arguments.View = "v1"
 	for name, tc := range map[string]struct {
 		before func(*Hand)
 		call   Event
@@ -38,6 +40,7 @@ func TestHandRefuses(t *testing.T) {
 		"while the user speaks": {func(h *Hand) { h.Composing(true) }, typing("a"), "user_spoke"},
 		"another action":        {func(*Hand) {}, Event{Request: "a", Name: "act", Arguments: Act{Action: "scroll"}}, ""},
 		"too much text":         {func(*Hand) {}, long, ""},
+		"text for a look":       {func(*Hand) {}, planned, ""},
 	} {
 		var h Hand
 		h.Begin("a", nil) // a call that gets through panics
