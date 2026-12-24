@@ -88,12 +88,7 @@ extension AppModel {
                 }
             }
         }
-        // the user's pending choice, whether or not its files are all in Models: prepare them, switch if the ASR is ready
-        wantsLocal = downloader.switchesWhenReady && settings.speech.engine != .local && !downloader.isPaused
-        if wantsLocal { LocalEngines.preload(preparedSpeech, busy: dictating) }
-        switchWhenReady()
-        guard downloader.wasStarted, !modelsInstalled else { return }
-        // a paused download opens too, so the card can say how far it got and offer Resume
+        guard downloader.wasStarted, downloader.hasExplicitParts, !downloader.isPaused, !modelsInstalled else { return }
         downloader.start()
     }
 
@@ -127,34 +122,7 @@ extension AppModel {
         downloader.choose(settings.speech.localCleanupModel)
         downloader.selectSource(index: aneModelManager.mirror == .huggingFace ? 0 : 1)
         modelsInstalled = downloader.catalog.isInstalled(in: models)
-        if downloader.wasStarted, !modelsInstalled { downloader.start() }
-    }
-
-    /// "Use Voxt on this iPhone": downloaded and prepared without another tap; the engine in use stays until the local
-    /// ASR is ready, so a download that waits for room, the network or a resume never leaves the user without one.
-    func useLocalModels() {
-        guard !isScopeLocked(.speechModel) else { return }
-        wantsLocal = settings.speech.engine != .local
-        downloader?.resume()
-        LocalEngines.preload(preparedSpeech, busy: dictating)
-        switchWhenReady()
-    }
-
-    func switchWhenReady() {
-        guard !isScopeLocked(.speechModel) else { return }
-        guard wantsLocal, localReadiness.asr == .ready else { return }
-        wantsLocal = false
-        settings.speech.engine = .local
-    }
-
-    /// What the "Use Voxt on this iPhone" card shows; nil: nothing (or no local models in this build).
-    var localSetup: LocalSetup? {
-        guard LocalEngines.available else { return nil }
-        var speech = preparedSpeech
-        if download?.phase == .paused, !modelsInstalled { speech.engine = .local }  // a paused download offers Resume
-        return LocalSetup.make(download: download, installed: modelsInstalled, started: downloader?.wasStarted ?? false,
-                               shortfall: downloader?.shortfall ?? 0, readiness: localReadiness, speech: speech,
-                               acknowledged: setupAcknowledged)
+        if downloader.wasStarted, downloader.hasExplicitParts, !downloader.isPaused, !modelsInstalled { downloader.start() }
     }
 
     /// Unified disk-backed on-device speech model descriptor (prevents duplicate 1.7B rows and idle-unload disappearance).
@@ -560,30 +528,5 @@ extension AppModel {
             LocalEngines.makeRoom()
         }
         aneModelManager.precompile()
-    }
-
-    /// All local model download, resume, and management UI lives exclusively inside
-    /// `Settings → Providers → On-Device ANE → Manage models`, never on `VoiceView`.
-    var voiceSetup: LocalSetup? {
-        return nil
-    }
-
-    /// The clean-up's offer in Speech models, whichever cleanup is chosen: declining it once is not for good.
-    var cleanupOffer: LocalSetup? {
-        guard settings.speech.engine == .local, let download else { return nil }
-        return LocalSetup.cleanupOffer(download, installed: modelsInstalled, readiness: localReadiness)
-    }
-
-    func perform(_ action: LocalSetup.Action) {
-        switch action {
-        case .prepare:
-            // the clean-up's own offer (LocalSetup.make) comes after recognition; a first tap accepted recognition alone
-            if modelsInstalled || download?.phase == .ready, downloader?.addCleanup() == true { modelsInstalled = false }
-            useLocalModels()
-        case .pause: downloader?.pause()
-        case .resume, .retryDownload: useLocalModels()
-        case .retryModels: retryLocalModels()
-        case .dismiss: setupAcknowledged = true
-        }
     }
 }

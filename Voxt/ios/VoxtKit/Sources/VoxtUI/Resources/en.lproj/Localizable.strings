@@ -1,7 +1,6 @@
 "%.1f s" = "%.1f s";
 "%.1fx faster than mobile typing" = "%.1fx faster than mobile typing";
 "%@" = "%@";
-"%@ could not be prepared: %@" = "%@ could not be prepared: %@";
 "%@ is not connected." = "%@ is not connected.";
 "%@ of %@" = "%@ of %@";
 "%@ session expired. Reconnect to continue." = "%@ session expired. Reconnect to continue.";
@@ -167,7 +166,6 @@
 "Clean up speech" = "Clean up speech";
 "Cleaned text" = "Cleaned text";
 "Cleaning up with %@…" = "Cleaning up with %@…";
-"Cleanup" = "Cleanup";
 "Cleanup rules" = "Cleanup rules";
 "Clear" = "Clear";
 "Clear all history…" = "Clear all history…";
@@ -292,15 +290,11 @@
 "Done" = "Done";
 "Download" = "Download";
 "Download and manage tested ANE models" = "Download and manage tested ANE models";
-"Download and prepare" = "Download and prepare";
 "Download anyway" = "Download anyway";
 "Download source" = "Download source";
 "Download: %@" = "Download: %@";
 "Downloaded weights will be removed from this iPhone. You can add On-Device ANE again anytime." = "Downloaded weights will be removed from this iPhone. You can add On-Device ANE again anytime.";
-"Downloading" = "Downloading";
 "Downloads" = "Downloads";
-"Downloads are not available in this build." = "Downloads are not available in this build.";
-"Downloads over Wi-Fi only." = "Downloads over Wi-Fi only.";
 "Downloads use Hugging Face by default and never switch mirrors automatically." = "Downloads use Hugging Face by default and never switch mirrors automatically.";
 "Duration" = "Duration";
 "Dynamic Island controls" = "Dynamic Island controls";
@@ -316,7 +310,6 @@
 "English" = "English";
 "English & numbers" = "English & numbers";
 "English only" = "English only";
-"Enough free space." = "Enough free space.";
 "Enter Linear team key or ID" = "Enter Linear team key or ID";
 "Enter a model ID or add one in Manage models." = "Enter a model ID or add one in Manage models.";
 "Enter a valid speech service address in Settings → Speech models." = "Enter a valid speech service address in Settings → Speech models.";
@@ -371,7 +364,6 @@
 "Header name" = "Header name";
 "Heard as (comma-separated, optional)" = "Heard as (comma-separated, optional)";
 "Hi Karen," = "Hi Karen,";
-"Hide" = "Hide";
 "High memory warning" = "High memory warning";
 "History" = "History";
 "Hold the globe key and choose Voxt." = "Hold the globe key and choose Voxt.";
@@ -533,7 +525,6 @@
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "Not enough free storage to prepare %@. Free up %@ more, then try again.";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "Not enough free storage to prepare the speech model. Free up space, then try again.";
 "Not enough space: free up %@ more, then try again." = "Not enough space: free up %@ more, then try again.";
-"Not enough space: free up %@ more." = "Not enough space: free up %@ more.";
 "Not installed" = "Not installed";
 "Not loaded" = "Not loaded";
 "Not ready: %@" = "Not ready: %@";
@@ -552,7 +543,6 @@
 "On" = "On";
 "On-Device ANE" = "On-Device ANE";
 "On-device" = "On-device";
-"On-device models" = "On-device models";
 "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain." = "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain.";
 "One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed." = "One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed.";
 "One-off retries keep your default models unchanged." = "One-off retries keep your default models unchanged.";
@@ -621,7 +611,6 @@
 "Private document" = "Private document";
 "Private draft" = "Private draft";
 "Process Text with Voxt" = "Process Text with Voxt";
-"Progress" = "Progress";
 "Provider" = "Provider";
 "Provider sign-in expired or missing. Sign in again in Settings → Providers." = "Provider sign-in expired or missing. Sign in again in Settings → Providers.";
 "Providers" = "Providers";
@@ -650,10 +639,8 @@
 "Ready" = "Ready";
 "Ready to use" = "Ready to use";
 "Ready whenever you are" = "Ready whenever you are";
-"Ready: use the Voxt keyboard in any app." = "Ready: use the Voxt keyboard in any app.";
 "Recent" = "Recent";
 "Recognising speech…" = "Recognising speech…";
-"Recognition" = "Recognition";
 "Recognition only: cleanup waits while Low Power Mode is on." = "Recognition only: cleanup waits while Low Power Mode is on.";
 "Recognition only: cleanup waits while the iPhone is hot." = "Recognition only: cleanup waits while the iPhone is hot.";
 "Recognition only: the cleanup model was not loaded." = "Recognition only: the cleanup model was not loaded.";
@@ -820,8 +807,6 @@
 "Start recording with Voxt" = "Start recording with Voxt";
 "Starts silently on Lock Screen or in background" = "Starts silently on Lock Screen or in background";
 "Step %d of %d" = "Step %d of %d";
-"Step %d of 4: %@" = "Step %d of 4: %@";
-"Step %d of 4: %@, while the download continues" = "Step %d of 4: %@, while the download continues";
 "Stop" = "Stop";
 "Stop recording" = "Stop recording";
 "Stored only on this iPhone" = "Stored only on this iPhone";
@@ -867,7 +852,6 @@
 "Thanks" = "Thanks";
 "That's it. Use it in any app." = "That's it. Use it in any app.";
 "The answer stopped at the language model's length limit." = "The answer stopped at the language model's length limit.";
-"The cleanup has not started installing." = "The cleanup has not started installing.";
 "The connected app rejected the request." = "The connected app rejected the request.";
 "The download could not be saved: %@" = "The download could not be saved: %@";
 "The download does not match this build's model list. Try again later." = "The download does not match this build's model list. Try again later.";
@@ -892,7 +876,6 @@
 "Third-party trademarks" = "Third-party trademarks";
 "This build does not support the on-device neural model." = "This build does not support the on-device neural model.";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model.";
-"This iPhone gives Voxt little memory, so the cleanup is a trial here: iOS may close Voxt while it runs." = "This iPhone gives Voxt little memory, so the cleanup is a trial here: iOS may close Voxt while it runs.";
 "This key is shared automatically between Speech models and Language models." = "This key is shared automatically between Speech models and Language models.";
 "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept.";
 "This recording only" = "This recording only";
@@ -950,7 +933,6 @@
 "Updates every turn for this speaker." = "Updates every turn for this speaker.";
 "Use" = "Use";
 "Use Voxt anywhere" = "Use Voxt anywhere";
-"Use Voxt on this iPhone" = "Use Voxt on this iPhone";
 "Use an API key" = "Use an API key";
 "Use cellular data" = "Use cellular data";
 "Use the dictionary" = "Use the dictionary";
@@ -979,8 +961,6 @@
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone.";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain.";
 "Voxt writes" = "Voxt writes";
-"Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@." = "Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@.";
-"Voxt's speech recognition runs on this iPhone, with no API key. Download: %@." = "Voxt's speech recognition runs on this iPhone, with no API key. Download: %@.";
 "Waiting for Wi-Fi" = "Waiting for Wi-Fi";
 "Waiting for the network" = "Waiting for the network";
 "Weekly summary rollup to a connected app" = "Weekly summary rollup to a connected app";
@@ -999,8 +979,6 @@
 "Yesterday %@" = "Yesterday %@";
 "You are using %@ on this iPhone. iOS limits keyboard extensions to about 60 MB of memory, so on-device models can only run in the main app's background mic. Switch to a remote speech service to record directly in the keyboard." = "You are using %@ on this iPhone. iOS limits keyboard extensions to about 60 MB of memory, so on-device models can only run in the main app's background mic. Switch to a remote speech service to record directly in the keyboard.";
 "You are using Apple Speech. Direct in-keyboard recording currently only supports remote speech services, so Voxt uses the main app's background mic instead. Switch to a remote speech service to turn this on." = "You are using Apple Speech. Direct in-keyboard recording currently only supports remote speech services, so Voxt uses the main app's background mic instead. Switch to a remote speech service to turn this on.";
-"You can add cleanup with %@. Download: %@." = "You can add cleanup with %@. Download: %@.";
-"You can dictate; recordings are typed as recognised until the cleanup is ready." = "You can dictate; recordings are typed as recognised until the cleanup is ready.";
 "You do not have any Voxt recordings from today yet." = "You do not have any Voxt recordings from today yet.";
 "You say" = "You say";
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on.";

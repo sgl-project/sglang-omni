@@ -101,8 +101,10 @@ import Testing
         model.cleanUpDictation(with: .qwen3_4B)
         #expect(model.settings.speech.localCleanupModel == originalCleanupModel, "MDM .languageModel lock must block cleanUpDictation")
 
-        model.useLocalModels()
-        #expect(model.settings.speech.engine == originalEngine, "MDM .speechModel lock must block useLocalModels")
+        model.downloadLocalSpeechModel(.qwen3_06B)
+        #expect(model.settings.speech.engine == originalEngine, "MDM .speechModel lock must block downloadLocalSpeechModel")
+        model.loadLocalSpeechModelIntoRAM(.qwen3_06B)
+        #expect(model.settings.speech.engine == originalEngine, "MDM .speechModel lock must block loadLocalSpeechModelIntoRAM")
     }
 
     // MARK: - iCloud sync protects 1.7B ANE device choice (never clobbered by remote Apple Speech)

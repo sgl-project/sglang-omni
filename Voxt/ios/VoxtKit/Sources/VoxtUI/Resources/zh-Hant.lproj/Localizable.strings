@@ -1,7 +1,6 @@
 "%.1f s" = "%.1f 秒";
 "%.1fx faster than mobile typing" = "比手機打字快 %.1f 倍";
 "%@" = "%@ 字";
-"%@ could not be prepared: %@" = "無法準備 %@：%@";
 "%@ is not connected." = "%@ 尚未連線。";
 "%@ of %@" = "%@ / %@";
 "%@ session expired. Reconnect to continue." = "%@ 授權已過期，請重新連線後繼續。";
@@ -167,7 +166,6 @@
 "Clean up speech" = "整理語音";
 "Cleaned text" = "整理後文字";
 "Cleaning up with %@…" = "正在使用 %@ 整理…";
-"Cleanup" = "整理";
 "Cleanup rules" = "校對規則";
 "Clear" = "清除";
 "Clear all history…" = "清除全部歷史紀錄…";
@@ -292,15 +290,11 @@
 "Done" = "完成";
 "Download" = "下載";
 "Download and manage tested ANE models" = "下載並管理已測試的 ANE 模型";
-"Download and prepare" = "下載並準備";
 "Download anyway" = "仍然下載";
 "Download source" = "下載來源";
 "Download: %@" = "下載大小：%@";
 "Downloaded weights will be removed from this iPhone. You can add On-Device ANE again anytime." = "已下載的模型權重將從此 iPhone 移除。之後可隨時重新加入本機 ANE。";
-"Downloading" = "正在下載";
 "Downloads" = "下載";
-"Downloads are not available in this build." = "此版本不提供模型下載。";
-"Downloads over Wi-Fi only." = "僅透過 Wi-Fi 下載。";
 "Downloads use Hugging Face by default and never switch mirrors automatically." = "預設使用 Hugging Face 官方來源，不會自動切換鏡像。";
 "Duration" = "時長";
 "Dynamic Island controls" = "動態島控制";
@@ -316,7 +310,6 @@
 "English" = "英文";
 "English & numbers" = "英文和數字";
 "English only" = "僅英文";
-"Enough free space." = "可用空間足夠。";
 "Enter Linear team key or ID" = "填寫 Linear 團隊代碼或 ID";
 "Enter a model ID or add one in Manage models." = "請填寫模型 ID，或在「管理模型」中新增。";
 "Enter a valid speech service address in Settings → Speech models." = "請在「設定 → 語音辨識模型」中填寫有效的介面位址。";
@@ -371,7 +364,6 @@
 "Header name" = "標頭名稱";
 "Heard as (comma-separated, optional)" = "常被聽成（以逗號分隔，選填）";
 "Hi Karen," = "Karen 您好，";
-"Hide" = "隱藏";
 "High memory warning" = "高記憶體風險警告";
 "History" = "歷史";
 "Hold the globe key and choose Voxt." = "長按左下角地球鍵，並選擇 Voxt。";
@@ -533,7 +525,6 @@
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "儲存空間不足，無法準備 %@。請再釋出 %@，然後重試。";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "可用儲存空間不足，無法準備語音辨識模型。請釋出空間後重試。";
 "Not enough space: free up %@ more, then try again." = "儲存空間不足：再釋出 %@ 後重試。";
-"Not enough space: free up %@ more." = "儲存空間不足：還需再釋出 %@。";
 "Not installed" = "未安裝";
 "Not loaded" = "未載入";
 "Not ready: %@" = "尚未就緒：%@";
@@ -552,7 +543,6 @@
 "On" = "開啟";
 "On-Device ANE" = "本機 ANE";
 "On-device" = "本機引擎";
-"On-device models" = "本機模型";
 "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain." = "本機模型完全離線辨識；遠端服務僅接收你指定的音訊或文字，API 金鑰存放於 Apple 鑰匙圈。";
 "One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed." = "點一下即可分享單一 .zip（包含紀錄、設定、結構化評測資料與近期錄音），無須手動拷貝或挑選檔案。";
 "One-off retries keep your default models unchanged." = "單條重試不會改變你的全域預設模型設定。";
@@ -621,7 +611,6 @@
 "Private document" = "私人文件";
 "Private draft" = "私人草稿";
 "Process Text with Voxt" = "用 Voxt 處理文字";
-"Progress" = "進度";
 "Provider" = "模型提供方";
 "Provider sign-in expired or missing. Sign in again in Settings → Providers." = "模型提供方登入已過期或尚未登入，請前往「設定 → 模型提供方」重新登入。";
 "Providers" = "模型提供方";
@@ -650,10 +639,8 @@
 "Ready" = "已就緒";
 "Ready to use" = "已可使用";
 "Ready whenever you are" = "準備好隨時開說";
-"Ready: use the Voxt keyboard in any app." = "已就緒：可在任何 App 中使用 Voxt 鍵盤。";
 "Recent" = "最近使用";
 "Recognising speech…" = "正在辨識語音…";
-"Recognition" = "辨識";
 "Recognition only: cleanup waits while Low Power Mode is on." = "僅辨識結果：低耗電模式開啟時暫不整理。";
 "Recognition only: cleanup waits while the iPhone is hot." = "僅辨識結果：iPhone 過熱，暫不整理。";
 "Recognition only: the cleanup model was not loaded." = "僅辨識結果：整理模型未載入。";
@@ -820,8 +807,6 @@
 "Start recording with Voxt" = "用 Voxt 錄音";
 "Starts silently on Lock Screen or in background" = "在鎖定螢幕或背景無感啟動";
 "Step %d of %d" = "第 %d 步，共 %d 步";
-"Step %d of 4: %@" = "第 %d 步，共 4 步：%@";
-"Step %d of 4: %@, while the download continues" = "第 %d 步，共 4 步：%@，下載仍在繼續";
 "Stop" = "停止";
 "Stop recording" = "停止錄音";
 "Stored only on this iPhone" = "僅儲存在此 iPhone";
@@ -867,7 +852,6 @@
 "Thanks" = "謝謝";
 "That's it. Use it in any app." = "完成了，現在可以在任何 App 中使用。";
 "The answer stopped at the language model's length limit." = "回覆達到語言模型的長度上限而中斷。";
-"The cleanup has not started installing." = "整理模型尚未開始安裝。";
 "The connected app rejected the request." = "對方應用拒絕了本次請求。";
 "The download could not be saved: %@" = "無法儲存下載內容：%@";
 "The download does not match this build's model list. Try again later." = "下載內容與此版本的模型清單不符，請稍後重試。";
@@ -892,7 +876,6 @@
 "Third-party trademarks" = "第三方商標";
 "This build does not support the on-device neural model." = "目前版本暫不支援本機神經網路模型。";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "此 iPhone 無法離線辨識 %@。請關閉「僅限此 iPhone」，或選擇遠端語音辨識模型。";
-"This iPhone gives Voxt little memory, so the cleanup is a trial here: iOS may close Voxt while it runs." = "此 iPhone 可供 Voxt 使用的記憶體較少，因此整理功能在此為試用性質：執行時 iOS 可能會關閉 Voxt。";
 "This key is shared automatically between Speech models and Language models." = "此金鑰會在語音模型與語言模型之間自動共用。";
 "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "此操作將永久刪除全部轉錄紀錄、已儲存錄音、診斷紀錄與累計語音里程碑。模型設定與 API 金鑰會保留。";
 "This recording only" = "僅本段錄音";
@@ -950,7 +933,6 @@
 "Updates every turn for this speaker." = "會同步更新該發言人的全部發言。";
 "Use" = "使用";
 "Use Voxt anywhere" = "隨時隨地使用 Voxt";
-"Use Voxt on this iPhone" = "在本機使用 Voxt";
 "Use an API key" = "使用 API Key";
 "Use cellular data" = "使用行動數據";
 "Use the dictionary" = "使用詞典";
@@ -979,8 +961,6 @@
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "Voxt 需要麥克風權限來聆聽您的聲音，也需要鍵盤的「完整取用」才能讓鍵盤與此 iPhone 上的 Voxt 通訊。";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "Voxt 會透過您的語言模型移除贅字、補齊標點並潤飾語句。金鑰透過 iCloud 鑰匙圈端對端加密同步。";
 "Voxt writes" = "Voxt 寫出";
-"Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@." = "Voxt 的語音辨識與整理會在此 iPhone 上執行，無須 API 金鑰。下載量：%@。";
-"Voxt's speech recognition runs on this iPhone, with no API key. Download: %@." = "Voxt 的語音辨識會在此 iPhone 上執行，無須 API 金鑰。下載量：%@。";
 "Waiting for Wi-Fi" = "正在等待 Wi-Fi";
 "Waiting for the network" = "正在等待網路";
 "Weekly summary rollup to a connected app" = "每週自動合併多份總結並推送到連接應用";
@@ -999,8 +979,6 @@
 "Yesterday %@" = "昨天 %@";
 "You are using %@ on this iPhone. iOS limits keyboard extensions to about 60 MB of memory, so on-device models can only run in the main app's background mic. Switch to a remote speech service to record directly in the keyboard." = "目前使用的是本機模型（%@）。iOS 將鍵盤擴充功能記憶體限制在約 60 MB，無法在鍵盤內執行本機模型，只能由主 App 在背景收音。如需在鍵盤內直接錄音，請先切換至遠端語音辨識服務。";
 "You are using Apple Speech. Direct in-keyboard recording currently only supports remote speech services, so Voxt uses the main app's background mic instead. Switch to a remote speech service to turn this on." = "目前使用的是 Apple 語音辨識。鍵盤內直接錄音目前僅支援遠端語音辨識服務，使用 Apple 語音辨識時會自動改由主 App 在背景收音。如需開啟，請先切換至遠端語音辨識服務。";
-"You can add cleanup with %@. Download: %@." = "可加裝 %@ 使用整理功能。下載量：%@。";
-"You can dictate; recordings are typed as recognised until the cleanup is ready." = "現在可以聽寫；整理就緒前，輸入的文字會是辨識原文。";
 "You do not have any Voxt recordings from today yet." = "今天還沒有 Voxt 錄音。";
 "You say" = "您說";
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "目前的語音辨識服務（%@）暫不支援鍵盤內直接錄音。如需開啟，請切換至支援的遠端語音辨識服務。";

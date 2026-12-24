@@ -3,13 +3,19 @@
 
 Checks:
 1. All primary shipped screens are registered in ScreenQualityEvalTests.swift.
-2. Shortcut signing script uses retry + Release --require-sign and bundle audit checks AEA1.
-3. Redline constants in compare-diag-zips.py remain intact and non-loosened.
-4. Warns clearly whenever recent changes touch both VoxtUI/ and VoxtLocal/ (cross-layer audit cue).
+2. ProductPrinciplesEvalTests.swift exists and enforces core Voxt iOS principles.
+3. Voxt/ios/AGENTS.md preserves mandatory governance anchors.
+4. Committed git hooks (pre-commit, pre-push, post-merge) and install-hooks.sh exist and are executable.
+5. Developer entry points (test-kit.sh, build-core.sh, ios-gate.sh, App/project.yml) auto-install hooks.
+6. .github/workflows/mac-ci.yaml runs audit-gate-integrity.py and dual-mode VOXT_LOCAL=0/1 tests.
+7. Shortcut signing script uses retry + Release --require-sign and bundle audit checks AEA1.
+8. Redline constants in compare-diag-zips.py remain intact and non-loosened.
+9. Warns clearly whenever recent changes touch both VoxtUI/ and VoxtLocal/ (cross-layer audit cue).
 """
 
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -28,6 +34,26 @@ REQUIRED_SCREENS = [
     "OnboardingView",
 ]
 
+REQUIRED_AGENTS_ANCHORS = [
+    "## Product-Need Chain",
+    "## Merge Governance",
+    "## Non-Negotiable iOS Product & Architecture Invariants",
+]
+
+REQUIRED_EXECUTABLES = [
+    "scripts/install-hooks.sh",
+    "scripts/githooks/pre-commit",
+    "scripts/githooks/pre-push",
+    "scripts/githooks/post-merge",
+]
+
+REQUIRED_AUTO_INSTALLERS = [
+    "scripts/test-kit.sh",
+    "scripts/build-core.sh",
+    "scripts/ios-gate.sh",
+    "App/project.yml",
+]
+
 
 def main() -> int:
     ios_dir = pathlib.Path(__file__).resolve().parent.parent
@@ -42,6 +68,43 @@ def main() -> int:
         for screen in REQUIRED_SCREENS:
             if screen not in txt:
                 errors.append(f"Primary screen '{screen}' missing from ScreenQualityEvalTests.swift")
+
+    principles_eval = ios_dir / "VoxtKit/Tests/VoxtKitTests/ProductPrinciplesEvalTests.swift"
+    if not principles_eval.is_file():
+        errors.append("Missing ProductPrinciplesEvalTests.swift")
+
+    agents_md = ios_dir / "AGENTS.md"
+    if not agents_md.is_file():
+        errors.append("Missing Voxt/ios/AGENTS.md")
+    else:
+        agents_txt = agents_md.read_text(encoding="utf-8")
+        for anchor in REQUIRED_AGENTS_ANCHORS:
+            if anchor not in agents_txt:
+                errors.append(f"Voxt/ios/AGENTS.md missing required anchor: {anchor}")
+
+    for rel in REQUIRED_EXECUTABLES:
+        p = ios_dir / rel
+        if not p.is_file():
+            errors.append(f"Missing governance script: Voxt/ios/{rel}")
+        elif not os.access(p, os.X_OK):
+            errors.append(f"Governance script not executable: Voxt/ios/{rel}")
+
+    for rel in REQUIRED_AUTO_INSTALLERS:
+        p = ios_dir / rel
+        if not p.is_file():
+            errors.append(f"Missing hook auto-installer entry point: Voxt/ios/{rel}")
+        elif "install-hooks.sh" not in p.read_text(encoding="utf-8"):
+            errors.append(f"Voxt/ios/{rel} missing automatic install-hooks.sh call")
+
+    mac_ci = repo_dir / ".github/workflows/mac-ci.yaml"
+    if not mac_ci.is_file():
+        errors.append("Missing .github/workflows/mac-ci.yaml")
+    else:
+        ci_txt = mac_ci.read_text(encoding="utf-8")
+        if "audit-gate-integrity.py" not in ci_txt:
+            errors.append(".github/workflows/mac-ci.yaml missing audit-gate-integrity.py check")
+        if "VOXT_LOCAL=1" not in ci_txt or "VOXT_LOCAL=0" not in ci_txt:
+            errors.append(".github/workflows/mac-ci.yaml missing dual-mode VOXT_LOCAL=1 / VOXT_LOCAL=0 tests")
 
     gen_sc = (ios_dir / "scripts/generate-shortcuts.py").read_text(encoding="utf-8")
     if "range(1, 4)" not in gen_sc or "time.sleep" not in gen_sc:
@@ -80,7 +143,9 @@ def main() -> int:
             print(f"  - {e}", file=sys.stderr)
         return 1
 
-    print(f"GATE INTEGRITY PASS ({len(REQUIRED_SCREENS)} primary screens covered, AEA1 + retry + redlines intact)")
+    print(
+        f"GATE INTEGRITY PASS ({len(REQUIRED_SCREENS)} primary screens, AGENTS anchors, 3 git hooks, 4 auto-installers, dual-mode CI, AEA1 + retry + redlines intact)"
+    )
     return 0
 
 

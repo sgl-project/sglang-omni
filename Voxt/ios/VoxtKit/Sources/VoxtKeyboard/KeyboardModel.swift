@@ -1471,16 +1471,8 @@ public final class KeyboardModel: ObservableObject {
         if let replaced = insertion.replaced { input.insertText(replaced) }
     }
 
-    /// An English answer after English text ("failing." then "Can you") gets one space; Chinese, and English after
-    /// Chinese, go in as they are.
-    static func spaced(_ text: String, after before: String?) -> String {
-        func latin(_ c: Character?) -> Bool { c.map { $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false }
-        guard let last = before?.last, latin(text.first), latin(last) || ".,!?;:".contains(last) else { return text }
-        return " " + text
-    }
-
     private func insert(_ answer: String, at now: Field, allowRetryAndRecovery: Bool = true) {
-        let text = Self.spaced(answer, after: now.before)
+        let text = answer
         verifyInsertionTask?.cancel()
         verifyInsertionTask = nil
         input.insertText(text)

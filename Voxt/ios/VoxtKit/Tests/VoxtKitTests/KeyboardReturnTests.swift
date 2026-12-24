@@ -51,10 +51,13 @@ import Testing
         #expect(!h.host.active)
     }
 
-    @Test func anEnglishAnswerAfterEnglishTextGetsOneSpace() {
-        for (before, answer, after) in [("Tests are failing.", "Can you look?", "Tests are failing. Can you look?"),
-                                        ("Done ", "Next.", "Done Next."), ("测试没过。", "Can you look?", "测试没过。Can you look?"),
-                                        ("Done", "好的。", "Done好的。"), ("", "Hi.", "Hi.")] {
+    @Test func keyboardInsertionDoesNotSilentlyInjectSpaces() {
+        for (before, answer, after) in [("example.", "com", "example.com"),
+                                        ("Tests are failing.", "Can you look?", "Tests are failing.Can you look?"),
+                                        ("Done ", "Next.", "Done Next."),
+                                        ("测试没过。", "Can you look?", "测试没过。Can you look?"),
+                                        ("Done", "好的。", "Done好的。"),
+                                        ("", "Hi.", "Hi.")] {
             let k = Keyboard(state: KeyboardModelTests.alive(.ready))
             k.input.text = before
             k.input.caret = before.count

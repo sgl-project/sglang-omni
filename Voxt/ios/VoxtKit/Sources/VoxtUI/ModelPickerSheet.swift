@@ -787,15 +787,9 @@ struct ActiveSpeechPickerSheet: View {
                     Text(title)
                         .voxtText(.body)
                         .foregroundStyle(theme.colors.textPrimary.color)
-                    Group {
-                        if let choice {
-                            LocalFactsText(facts: choice.facts, note: LocalModelStatus.note(choice))
-                        } else {
-                            Text(subtitle)
-                        }
-                    }
-                    .voxtText(.caption)
-                    .foregroundStyle(theme.colors.textSecondary.color)
+                    Text(subtitle)
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
                 Spacer()
                 if selected {
@@ -1325,12 +1319,9 @@ struct ActiveLanguagePickerSheet: View {
                     Text(verbatim: choice.name)
                         .voxtText(.body)
                         .foregroundStyle(theme.colors.textPrimary.color)
-                    Group {
-                        LocalFactsText(facts: choice.facts, note: LocalModelStatus.note(choice))
-                        if !choice.runs() { Text(L("Not supported on this iPhone")) }
-                    }
-                    .voxtText(.caption)
-                    .foregroundStyle(theme.colors.textSecondary.color)
+                    Text(choice == .qwen35_08B ? L("Light cleanup") : L("Follows mid-sentence corrections"))
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
                 Spacer()
                 if model.activeLocalCleanup == choice {

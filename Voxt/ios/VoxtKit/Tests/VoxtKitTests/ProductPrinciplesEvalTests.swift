@@ -1,0 +1,143 @@
+import Foundation
+import Testing
+
+/// Permanent executable enforcement of `Voxt/ios/AGENTS.md` product principles,
+/// architecture boundaries, and mandatory git-hook governance.
+/// Runs inside `pre-commit`, `./Voxt/ios/scripts/ios-gate.sh`, and `mac-ci.yaml`.
+@Suite struct ProductPrinciplesEvalTests {
+    private static func repoRootURL() -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // VoxtKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // VoxtKit
+            .deletingLastPathComponent() // ios
+            .deletingLastPathComponent() // Voxt
+            .deletingLastPathComponent() // repo root
+    }
+
+    private static func iosURL() -> URL {
+        repoRootURL().appendingPathComponent("Voxt/ios")
+    }
+
+    private static func uiSourcesURL() -> URL {
+        iosURL().appendingPathComponent("VoxtKit/Sources/VoxtUI")
+    }
+
+    private static func read(_ url: URL) throws -> String {
+        try String(contentsOf: url, encoding: .utf8)
+    }
+
+    @Test func evalNoSilentHardcodedSpacingOutsideFormatter() throws {
+        let keyboardModel = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtKeyboard/KeyboardModel.swift"))
+        #expect(!keyboardModel.contains("func spaced("), "Keyboard insertion layer must never hardcode space injection outside TranscribeTextFormatter/textfmt")
+        #expect(!keyboardModel.contains("Self.spaced("), "Keyboard insertion layer must insert formatted text verbatim")
+    }
+
+    @Test func evalVoiceHomeAndPickersObeySingleResponsibility() throws {
+        let voiceText = try Self.read(Self.uiSourcesURL().appendingPathComponent("VoiceView.swift"))
+        #expect(!voiceText.contains("LocalSetupCard("), "VoiceView must never show local model download/setup cards")
+        #expect(!voiceText.contains("model.voiceSetup"), "VoiceView must never branch on voiceSetup")
+
+        let pickerText = try Self.read(Self.uiSourcesURL().appendingPathComponent("ModelPickerSheet.swift"))
+        #expect(!pickerText.contains("LocalFactsText("), "Pickers must use clean 1-line subtitles without marketing tags or download sizes")
+        #expect(!pickerText.contains("let choices = LocalCleanupChoice.allCases.filter"), "Pickers must only list installed local cleanup models")
+
+        let statusText = try Self.read(Self.uiSourcesURL().appendingPathComponent("LocalModelStatus.swift"))
+        #expect(!statusText.contains("struct LocalModelsSection"), "Dead LocalModelsSection must stay removed")
+        #expect(!statusText.contains("struct LocalFactsText"), "Dead LocalFactsText must stay removed")
+        #expect(!statusText.contains("struct LocalStageRow"), "Dead LocalStageRow must stay removed")
+
+        let localSetupText = try Self.read(Self.uiSourcesURL().appendingPathComponent("LocalSetupView.swift"))
+        #expect(!localSetupText.contains("struct LocalSetupCard"), "Dead LocalSetupCard must stay removed")
+
+        let localModelsText = try Self.read(Self.uiSourcesURL().appendingPathComponent("AppModel+LocalModels.swift"))
+        #expect(!localModelsText.contains("wantsLocal"), "Legacy auto-switching wantsLocal state machine must stay removed")
+        #expect(!localModelsText.contains("func useLocalModels("), "Legacy bundled useLocalModels must stay removed")
+        #expect(!localModelsText.contains("var cleanupOffer"), "Legacy cleanupOffer card state must stay removed")
+    }
+
+    @Test func evalNoSilentDisabledInKeyboardMicToggle() throws {
+        let keyboardText = try Self.read(Self.uiSourcesURL().appendingPathComponent("KeyboardViews.swift"))
+        #expect(!keyboardText.contains(".disabled(!model.canSupportInKeyboardMic)"), "Unavailable toggles must stay tappable and explain why")
+        #expect(keyboardText.contains("model.inKeyboardMicUnavailableMessage"))
+        #expect(keyboardText.contains("ActiveSpeechPickerSheet(model: model)"))
+    }
+
+    @Test func evalPerModelDownloadAndRuntimeVisibility() throws {
+        let settingsText = try Self.read(Self.uiSourcesURL().appendingPathComponent("SettingsView.swift"))
+        #expect(settingsText.contains("model.isDownloadingLocalParts(parts)"), "Downloads must be scoped strictly per model")
+        for token in [
+            "Compile & load",
+            "Load",
+            "Unload",
+            "Compiled, in RAM, %@",
+            "Compiled, not in RAM, %@",
+            "Not compiled, not in RAM, %@",
+        ] {
+            #expect(settingsText.contains(token), "LocalANEModelsView missing runtime state/control: \(token)")
+        }
+
+        let historyText = try Self.read(Self.uiSourcesURL().appendingPathComponent("HistoryView.swift"))
+        #expect(historyText.contains("model.retryStatusMessage"), "HistoryView retry spinners must show live stage status")
+        #expect(!historyText.contains("Processing with current models…"), "HistoryView must not use vague generic processing copy")
+
+        let aneStoreText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtKit/Speech/Qwen3ASRANE/Qwen3ASRANEModelStore.swift"))
+        #expect(aneStoreText.contains("autoFailoverMirrors: false"), "Downloaders must never silently auto-switch mirrors")
+    }
+
+    @Test func evalGovernanceHooksAndAgentsDocIntact() throws {
+        let agentsText = try Self.read(Self.iosURL().appendingPathComponent("AGENTS.md"))
+        for anchor in [
+            "## Product-Need Chain",
+            "## Merge Governance",
+            "## Non-Negotiable iOS Product & Architecture Invariants",
+            "./Voxt/ios/scripts/ios-gate.sh",
+            "pre-commit",
+            "pre-push",
+            "post-merge",
+        ] {
+            #expect(agentsText.contains(anchor), "Voxt/ios/AGENTS.md missing mandatory governance anchor: \(anchor)")
+        }
+
+        let fm = FileManager.default
+        let executablePaths = [
+            "scripts/install-hooks.sh",
+            "scripts/githooks/pre-commit",
+            "scripts/githooks/pre-push",
+            "scripts/githooks/post-merge",
+        ]
+        for rel in executablePaths {
+            let url = Self.iosURL().appendingPathComponent(rel)
+            #expect(fm.fileExists(atPath: url.path), "Missing governance script: \(rel)")
+            #expect(fm.isExecutableFile(atPath: url.path), "Governance script must be executable: \(rel)")
+        }
+    }
+
+    @Test func evalGovernanceDocsContainZeroPrivateInfo() throws {
+        let agentsText = try Self.read(Self.iosURL().appendingPathComponent("AGENTS.md"))
+        #expect(agentsText.contains("Public-repo privacy"), "Voxt/ios/AGENTS.md must document the Public-repo privacy invariant")
+
+        let docsToScan = [
+            "AGENTS.md",
+            "scripts/githooks/post-merge",
+            "scripts/install-hooks.sh",
+        ]
+        let forbiddenPatterns = [
+            ["/", "Users", "/"].joined(),
+            ["/", "Volumes", "/"].joined(),
+            ["Auth", "Key_"].joined(),
+            ["BEGIN ", "PRIVATE ", "KEY"].joined(),
+            ["@", "gmail.com"].joined(),
+            ["@users.noreply", ".github.com"].joined(),
+            ["-", "testflight"].joined(),
+            ["DEVELOPMENT", "_TEAM"].joined(),
+            ["sk-", "proj-"].joined(),
+        ]
+        for rel in docsToScan {
+            let text = try Self.read(Self.iosURL().appendingPathComponent(rel))
+            for pattern in forbiddenPatterns {
+                #expect(!text.contains(pattern), "Governance file \(rel) must not contain private marker: \(pattern)")
+            }
+        }
+    }
+}

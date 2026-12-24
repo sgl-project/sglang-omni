@@ -2,35 +2,7 @@ import SwiftUI
 import VoxtDesign
 import VoxtKit
 
-/// Where the local models are on their way to the first recording: a bar when the share done is known, the system's
-/// activity indicator otherwise (an hourglass with Reduce Motion), and the stage in words for VoiceOver.
-struct LocalStageRow: View {
-    let readiness: LocalReadiness
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.voxtTheme) private var theme
-
-    var body: some View {
-        if let stage = LocalModelStatus.stage(readiness) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    if stage.step == 4 {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.colors.ink.color)
-                    } else if stage.fraction == nil {
-                        if reduceMotion { Image(systemName: "hourglass") } else { ProgressView() }
-                    }
-                    Text(L("Step %d of 4: %@", stage.step, stage.text))
-                }
-                if let fraction = stage.fraction {
-                    ProgressView(value: fraction)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("speech.localStage")
-        }
-    }
-}
-
-/// Compact monochrome model row used in `OnDeviceModelsView` (no duplicate pickers, no footer walls, no status dots).
+/// Compact monochrome model row used in `LocalANEModelsView` (no duplicate pickers, no footer walls, no status dots).
 struct LocalModelRow: View {
     @Environment(\.voxtTheme) private var theme
     let title: String
@@ -96,60 +68,7 @@ struct LocalModelRow: View {
     }
 }
 
-/// Settings, On-device: concise status summary when needed (legacy compatibility helper).
-struct LocalModelsSection: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        if LocalEngines.available {
-            Section {
-                LocalSetupCard(model: model, offersCleanup: true)
-            } header: {
-                VoxtSectionHeader(L("On-device models")).textCase(nil)
-            } footer: {
-                Text(LocalModelStatus.preparation)
-                    .lineLimit(3)
-            }
-        }
-    }
-
-    private func option(_ name: String, runs: Bool) -> some View {
-        Text(verbatim: runs ? name : "\(name) (\(L("Not supported on this iPhone")))").selectionDisabled(!runs)
-    }
-}
-
-/// One local model in the same words everywhere: what it is good at, who it suits and its download.
-struct LocalFactsText: View {
-    @Environment(\.voxtTheme) private var theme
-    var name: String?
-    let facts: LocalModelFacts
-    let note: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: VoxtSpacing.sp1) {
-            if let name { Text(verbatim: name).bold() }
-            ViewThatFits(in: .horizontal) {  // large text: one tag below the other
-                HStack(spacing: VoxtSpacing.sp1) { tags }
-                VStack(alignment: .leading, spacing: VoxtSpacing.sp1) { tags }
-            }
-            Text(note)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var tags: some View {
-        ForEach(facts.tags, id: \.self) {
-            Text(LocalModelStatus.label($0))
-                .fontWeight(.medium)
-                .foregroundStyle(theme.colors.textPrimary.color)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(theme.colors.textPrimary.color.opacity(0.1)))  // cards and page alike, light and dark
-        }
-    }
-}
-
-/// The local models' state in words, for the settings and the download card.
+/// The local models' state in words, for settings and the keyboard.
 enum LocalModelStatus {
     struct Stage: Equatable {
         var step: Int

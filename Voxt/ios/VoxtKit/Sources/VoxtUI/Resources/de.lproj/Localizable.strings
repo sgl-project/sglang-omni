@@ -1,7 +1,6 @@
 "%.1f s" = "%.1f s";
 "%.1fx faster than mobile typing" = "%.1f× schneller als Tippen am Handy";
 "%@" = "%@";
-"%@ could not be prepared: %@" = "%@ konnte nicht vorbereitet werden: %@";
 "%@ is not connected." = "%@ ist nicht verbunden.";
 "%@ of %@" = "%@ von %@";
 "%@ session expired. Reconnect to continue." = "Die Sitzung für %@ ist abgelaufen. Verbinde dich erneut.";
@@ -167,7 +166,6 @@
 "Clean up speech" = "Sprache bereinigen";
 "Cleaned text" = "Bereinigter Text";
 "Cleaning up with %@…" = "Bereinigen mit %@…";
-"Cleanup" = "Bereinigung";
 "Cleanup rules" = "Bereinigungsregeln";
 "Clear" = "Leeren";
 "Clear all history…" = "Gesamten Verlauf löschen…";
@@ -292,15 +290,11 @@
 "Done" = "Fertig";
 "Download" = "Laden";
 "Download and manage tested ANE models" = "Getestete ANE-Modelle laden und verwalten";
-"Download and prepare" = "Laden und vorbereiten";
 "Download anyway" = "Trotzdem laden";
 "Download source" = "Download-Quelle";
 "Download: %@" = "Download: %@";
 "Downloaded weights will be removed from this iPhone. You can add On-Device ANE again anytime." = "Geladene Gewichte werden von diesem iPhone entfernt. Lokales ANE lässt sich jederzeit wieder hinzufügen.";
-"Downloading" = "Download läuft";
 "Downloads" = "Downloads";
-"Downloads are not available in this build." = "Downloads sind in diesem Build nicht verfügbar.";
-"Downloads over Wi-Fi only." = "Downloads nur über WLAN.";
 "Downloads use Hugging Face by default and never switch mirrors automatically." = "Downloads nutzen standardmäßig Hugging Face und wechseln nie automatisch auf Mirror-Server.";
 "Duration" = "Dauer";
 "Dynamic Island controls" = "Dynamic-Island-Steuerung";
@@ -316,7 +310,6 @@
 "English" = "Englisch";
 "English & numbers" = "Englisch und Zahlen";
 "English only" = "Nur Englisch";
-"Enough free space." = "Genügend freier Speicherplatz.";
 "Enter Linear team key or ID" = "Linear-Team-Schlüssel oder ID";
 "Enter a model ID or add one in Manage models." = "Gib eine Modell-ID ein oder füge unter „Modelle verwalten“ eine hinzu.";
 "Enter a valid speech service address in Settings → Speech models." = "Gib eine gültige Adresse unter Einstellungen → Spracherkennungsmodelle ein.";
@@ -371,7 +364,6 @@
 "Header name" = "Header-Name";
 "Heard as (comma-separated, optional)" = "Oft verstanden als (kommagetrennt, optional)";
 "Hi Karen," = "Hallo Karen,";
-"Hide" = "Ausblenden";
 "High memory warning" = "Warnung: Hoher Speicherbedarf";
 "History" = "Verlauf";
 "Hold the globe key and choose Voxt." = "Halte die Globustaste gedrückt und wähle Voxt.";
@@ -533,7 +525,6 @@
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "Nicht genügend freier Speicherplatz, um %@ vorzubereiten. Gib noch %@ frei und versuche es dann erneut.";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "Nicht genügend freier Speicherplatz, um das Spracherkennungsmodell vorzubereiten. Gib Speicherplatz frei und versuche es dann erneut.";
 "Not enough space: free up %@ more, then try again." = "Nicht genügend Speicherplatz: Gib noch %@ frei und versuche es dann erneut.";
-"Not enough space: free up %@ more." = "Nicht genügend Speicherplatz: Gib noch %@ frei.";
 "Not installed" = "Nicht installiert";
 "Not loaded" = "Nicht geladen";
 "Not ready: %@" = "Nicht bereit: %@";
@@ -552,7 +543,6 @@
 "On" = "Ein";
 "On-Device ANE" = "Lokales ANE";
 "On-device" = "Auf dem Gerät";
-"On-device models" = "Gerätemodelle";
 "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain." = "Lokale Modelle laufen offline. Externe Dienste erhalten nur Audio oder Text, den du dorthin leitest; API-Schlüssel bleiben im Apple-Schlüsselbund.";
 "One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed." = "Ein Tipp teilt eine einzelne .zip-Datei mit Logs, Einstellungen, strukturierten Eval-Daten und aktuellem Audio (falls aktiviert) – ohne manuelles Kopieren oder Auswählen.";
 "One-off retries keep your default models unchanged." = "Einmalige Wiederholungen ändern deine Standardmodelle nicht.";
@@ -621,7 +611,6 @@
 "Private document" = "Privates Dokument";
 "Private draft" = "Privater Entwurf";
 "Process Text with Voxt" = "Text mit Voxt verarbeiten";
-"Progress" = "Fortschritt";
 "Provider" = "Anbieter";
 "Provider sign-in expired or missing. Sign in again in Settings → Providers." = "Die Anbieter-Anmeldung ist abgelaufen oder fehlt. Melde dich unter Einstellungen → Anbieter erneut an.";
 "Providers" = "Anbieter";
@@ -650,10 +639,8 @@
 "Ready" = "Bereit";
 "Ready to use" = "Einsatzbereit";
 "Ready whenever you are" = "Bereit, wann immer du bist";
-"Ready: use the Voxt keyboard in any app." = "Bereit: Verwende die Voxt-Tastatur in jeder App.";
 "Recent" = "Zuletzt verwendet";
 "Recognising speech…" = "Sprache wird erkannt…";
-"Recognition" = "Erkennung";
 "Recognition only: cleanup waits while Low Power Mode is on." = "Nur Erkennung: Die Bereinigung wartet, solange der Stromsparmodus aktiviert ist.";
 "Recognition only: cleanup waits while the iPhone is hot." = "Nur Erkennung: Die Bereinigung wartet, solange das iPhone zu heiß ist.";
 "Recognition only: the cleanup model was not loaded." = "Nur Erkennung: Das Bereinigungsmodell wurde nicht geladen.";
@@ -820,8 +807,6 @@
 "Start recording with Voxt" = "Aufnahme mit Voxt starten";
 "Starts silently on Lock Screen or in background" = "Startet lautlos im Hintergrund oder Sperrbildschirm";
 "Step %d of %d" = "Schritt %d von %d";
-"Step %d of 4: %@" = "Schritt %d von 4: %@";
-"Step %d of 4: %@, while the download continues" = "Schritt %d von 4: %@, während der Download weiterläuft";
 "Stop" = "Stopp";
 "Stop recording" = "Aufnahme stoppen";
 "Stored only on this iPhone" = "Nur auf diesem iPhone gesichert";
@@ -867,7 +852,6 @@
 "Thanks" = "Vielen Dank";
 "That's it. Use it in any app." = "Das war’s. Nutze sie jetzt in jeder App.";
 "The answer stopped at the language model's length limit." = "Die Antwort wurde am Längenlimit des Sprachmodells beendet.";
-"The cleanup has not started installing." = "Die Installation der Bereinigung hat noch nicht begonnen.";
 "The connected app rejected the request." = "Die verbundene App hat die Anfrage abgelehnt.";
 "The download could not be saved: %@" = "Der Download konnte nicht gesichert werden: %@";
 "The download does not match this build's model list. Try again later." = "Der Download passt nicht zur Modellliste dieses Builds. Versuche es später erneut.";
@@ -892,7 +876,6 @@
 "Third-party trademarks" = "Marken Dritter";
 "This build does not support the on-device neural model." = "Dieser Build unterstützt das lokale neuronale Modell nicht.";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "Dieses iPhone kann %@ nicht offline erkennen. Deaktiviere „Nur auf diesem iPhone“ oder wähle ein externes Spracherkennungsmodell.";
-"This iPhone gives Voxt little memory, so the cleanup is a trial here: iOS may close Voxt while it runs." = "Voxt steht auf diesem iPhone wenig Arbeitsspeicher zur Verfügung, daher ist die Bereinigung hier ein Test: iOS kann Voxt währenddessen schließen.";
 "This key is shared automatically between Speech models and Language models." = "Dieser Schlüssel wird automatisch zwischen Spracherkennung und Sprachmodellen geteilt.";
 "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "Dies löscht dauerhaft alle Transkripte, gesicherten Audioaufnahmen, Diagnose-Logs und deine gesamten Sprach-Meilensteine. Modelleinstellungen und API-Schlüssel bleiben erhalten.";
 "This recording only" = "Nur diese Aufnahme";
@@ -950,7 +933,6 @@
 "Updates every turn for this speaker." = "Aktualisiert alle Beiträge dieses Sprechers.";
 "Use" = "Verwenden";
 "Use Voxt anywhere" = "Voxt überall nutzen";
-"Use Voxt on this iPhone" = "Voxt auf diesem iPhone verwenden";
 "Use an API key" = "API-Schlüssel verwenden";
 "Use cellular data" = "Mobile Daten verwenden";
 "Use the dictionary" = "Wörterbuch verwenden";
@@ -979,8 +961,6 @@
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "Voxt benötigt Mikrofonzugriff, um dich zu hören, sowie vollen Tastaturzugriff, damit die Tastatur mit Voxt auf diesem iPhone kommunizieren kann.";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "Voxt nutzt dein Sprachmodell, um Füllwörter zu entfernen, die Zeichensetzung zu korrigieren und Texte zu verfeinern. Schlüssel werden Ende-zu-Ende-verschlüsselt über den iCloud-Schlüsselbund synchronisiert.";
 "Voxt writes" = "Voxt schreibt";
-"Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@." = "Die Spracherkennung und Bereinigung von Voxt laufen ohne API-Schlüssel auf diesem iPhone. Download: %@.";
-"Voxt's speech recognition runs on this iPhone, with no API key. Download: %@." = "Die Spracherkennung von Voxt läuft ohne API-Schlüssel auf diesem iPhone. Download: %@.";
 "Waiting for Wi-Fi" = "Warten auf WLAN";
 "Waiting for the network" = "Warten auf das Netzwerk";
 "Weekly summary rollup to a connected app" = "Wochenübersicht gebündelt an verbundene App senden";
@@ -999,8 +979,6 @@
 "Yesterday %@" = "Gestern %@";
 "You are using %@ on this iPhone. iOS limits keyboard extensions to about 60 MB of memory, so on-device models can only run in the main app's background mic. Switch to a remote speech service to record directly in the keyboard." = "Du verwendest %@ auf diesem iPhone. iOS begrenzt Tastaturerweiterungen auf etwa 60 MB Arbeitsspeicher, sodass lokale Modelle nur über das Hintergrundmikrofon der Haupt-App laufen können. Wechsle zu einem Remote-Sprachdienst, um direkt in der Tastatur aufzunehmen.";
 "You are using Apple Speech. Direct in-keyboard recording currently only supports remote speech services, so Voxt uses the main app's background mic instead. Switch to a remote speech service to turn this on." = "Du verwendest Apple-Spracherkennung. Die direkte Aufnahme in der Tastatur unterstützt derzeit nur Remote-Sprachdienste; Voxt nutzt daher das Hintergrundmikrofon der Haupt-App. Wechsle zu einem Remote-Sprachdienst, um diese Option zu aktivieren.";
-"You can add cleanup with %@. Download: %@." = "Du kannst die Bereinigung mit %@ hinzufügen. Download: %@.";
-"You can dictate; recordings are typed as recognised until the cleanup is ready." = "Du kannst diktieren; bis die Bereinigung bereit ist, wird der erkannte Text der Aufnahmen eingefügt.";
 "You do not have any Voxt recordings from today yet." = "Heute gibt es noch keine Voxt-Aufnahmen.";
 "You say" = "Du sagst";
 "Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "Dein aktueller Sprachdienst (%@) unterstützt keine direkte Aufnahme in der Tastatur. Wechsle zu einem unterstützten Remote-Sprachdienst, um diese Option zu aktivieren.";

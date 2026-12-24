@@ -50,6 +50,7 @@ if [[ "$RELEASE_MODE" -eq 1 && "$ALLOW_MISSING_CORPUS" -eq 1 ]]; then
 fi
 
 IOS_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+"$IOS_DIR/scripts/install-hooks.sh" --quiet || true
 VOXT_DIR="$(cd "$IOS_DIR/.." && pwd)"
 REPO_DIR="$(cd "$VOXT_DIR/.." && pwd)"
 GIT_DIR="$(git -C "$REPO_DIR" rev-parse --git-dir)"

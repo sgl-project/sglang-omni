@@ -91,7 +91,6 @@ public final class AppModel: ObservableObject {
             guard settings != oldValue else { return }
             snapshot.current = settings
             if settings.speech.engine != oldValue.speech.engine {
-                wantsLocal = false  // an engine chosen, or the switch made: nothing waits to switch any more
                 if settings.speech.engine != .local, downloader?.wasStarted == true, downloader?.hasExplicitParts != true, !modelsInstalled {
                     // another engine chosen while the local models download: their choice; the pause keeps it across a relaunch
                     downloader?.pause()
@@ -376,18 +375,9 @@ public final class AppModel: ObservableObject {
     /// The download's version is in Models already: listed, and each file there with its size (read at launch and on a retry).
     var modelsInstalled = false
     var models: URL?
-    /// The user asked for the local models and chose no other engine since: the engine they use stays until the local
-    /// ASR is ready, then becomes .local (switchWhenReady). Saved with the download's settings: a relaunch goes on
-    /// waiting only for this choice, never because an earlier download is on disk.
-    /// The user tapped Done on the card's ready state (this run only).
-    @Published var setupAcknowledged = false
-    @Published var wantsLocal = false {
-        didSet { if wantsLocal != oldValue { downloader?.switchWhenReady(wantsLocal) } }
-    }
-    /// The speech settings the local models load for: the user's, with engine .local while they wait for them.
+    /// The speech settings the local models load for.
     var preparedSpeech: AppSettings.Speech {
         var s = settings.speech
-        if wantsLocal { s.engine = .local }
         // Single source of truth: disabling dictation cleanup suppresses local 4B/0.8B preload.
         if !settings.transcribe.cleanup {
             s.localCleanup = false
@@ -610,7 +600,6 @@ public final class AppModel: ObservableObject {
                 self?.localReadiness = LocalEngines.readiness
                 self?.screenAwakeCoordinator.setPreparingModels(LocalEngines.readiness.preparing)
                 self?.dictation?.localReadinessChanged()
-                self?.switchWhenReady()
             }
         }
         dictation?.onLearnedTerms = { [weak self] items in

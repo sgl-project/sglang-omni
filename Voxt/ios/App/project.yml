@@ -58,6 +58,10 @@ targets:
       - target: VoxtKeyboardExtension
       - target: VoxtLiveActivityExtension
     preBuildScripts:
+      - name: Install Voxt git hooks
+        script: |
+          "$SRCROOT/../scripts/install-hooks.sh" --quiet || true
+        basedOnDependencyAnalysis: false
       - name: Generate open-source licenses
         script: |
           export PATH="$PATH:/usr/local/go/bin:/opt/homebrew/bin:$HOME/go/bin"
