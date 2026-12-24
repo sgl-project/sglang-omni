@@ -20,7 +20,7 @@ import (
 const diarizeChunkMax = 2 * time.Minute
 
 // Allow a turn to finish without blocking queued dictation indefinitely.
-const independentGrace = time.Minute
+const independentGrace = 15 * time.Second
 
 // diarizeChunkMin is the least audio, in seconds, a chunk is halved into
 // when its answer ran past the token budget; a shorter one keeps its cut
