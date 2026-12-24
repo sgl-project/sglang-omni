@@ -329,7 +329,8 @@ class Routing:
         if not await self.dictate(text, since, final, partial=partial):
             await self.broadcast({"type": "phase", "phase": "routing"})
             started = time.perf_counter()
-            self.request_target = self.input_target if DESKTOP else self.tabs.page.url
+            page = self.tabs.page
+            self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en

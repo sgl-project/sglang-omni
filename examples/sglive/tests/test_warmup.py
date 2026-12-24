@@ -161,7 +161,7 @@ def test_the_first_request_finds_its_prompts_cached_and_an_untouched_page(
             # A dump holds the steps of requests, and the warm-up is none.
             assert not (tmp_path / "log.txt").exists()
             assert not gateway.memory.lines() and not gateway.samples["asr_ms"]
-            assert (len(models.routes), len(models.steps)) == (2, 2)
+            assert (len(models.routes), len(models.steps)) == (4, 2)
             upload = models.recordings[0]
             with wave.open(io.BytesIO(upload[upload.index(b"RIFF") :])) as wav:
                 assert wav.getnframes() == wav.getframerate() == speech.MIC_RATE
@@ -190,24 +190,39 @@ def test_both_routing_prompts_start_as_the_users_does(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
 ) -> None:
     """With a session of any content, a prompt has to share more than the two warm-up prompts share with each other."""
+    arguments = {"press_key": '{"key": "Enter"}', "dictate": '{"skip": ""}'}
 
     async def run() -> None:
         models = ModelServer()
         gateway = await make_gateway(monkeypatch, models)
         async with server.lifespan(server.app):
             await warm_up_line(capsys)
-            for text in ("Open the first result", "Now the second"):
+            # The session of the last sentence begins with what was typed, those before it with a request.
+            gateway.memory.recent_events = 5
+            for text, tool in (
+                ("Open the first result", "press_key"),
+                ("Now the second", "dictate"),
+                ("And the third", "dictate"),
+                ("Then the fourth", "dictate"),
+            ):
+                call = {"function": {"name": tool, "arguments": arguments[tool]}}
+                models.route = {"tool_calls": [call]}
                 gateway.start_text(text, 0.0)
                 await until(lambda: gateway.pending is None and gateway.task.done())
-        first, second, *users = models.routes
-        shared = os.path.commonprefix(
-            [body["messages"][1]["content"] for body in (first, second)]
-        )
-        assert shared and len(users) == 2
-        for body in users:
-            assert body["messages"][0] == first["messages"][0]
-            assert body["tools"] == first["tools"] == second["tools"]
-            assert body["messages"][1]["content"].startswith(shared)
+        warm, users = models.routes[:4], models.routes[4:]
+        assert len(users) == 4
+        assert "far:\n  you: " in users[3]["messages"][1]["content"]
+        # The last two are spoken while a dictation runs, which has a prompt of its own.
+        for (first, second), pair in ((warm[:2], users[:2]), (warm[2:], users[2:])):
+            shared = os.path.commonprefix(
+                [body["messages"][1]["content"] for body in (first, second)]
+            )
+            assert shared
+            for body in (second, *pair):
+                assert body["messages"][0] == first["messages"][0]
+                assert body["tools"] == first["tools"]
+                assert body["messages"][1]["content"].startswith(shared)
+        assert warm[0]["messages"][0] != warm[2]["messages"][0]
 
     asyncio.run(run())
 
@@ -279,7 +294,7 @@ def test_the_warm_up_does_not_outlive_the_gateway(
     [
         (LOCAL, "127.0.0.1", 0, 0),
         (OTHER, "127.0.0.1", 0, 2),
-        (OTHER, "127.0.0.2", 2, 0),
+        (OTHER, "127.0.0.2", 4, 0),
     ],
 )
 def test_an_unreachable_model_server_is_only_reported(
@@ -323,7 +338,7 @@ def test_a_reply_that_cannot_be_read_does_not_end_the_warm_up(
         await make_gateway(monkeypatch, models)
         async with server.lifespan(server.app):
             assert "failed" not in await warm_up_line(capsys)
-        assert (len(models.routes), len(models.steps)) == (2, 2)
+        assert (len(models.routes), len(models.steps)) == (4, 2)
         # The task comes before the screenshots here, so the two part at the task.
         first, second = (body["messages"] for body in models.steps)
         assert first[0] == second[0] and first[1] != second[1]
@@ -334,16 +349,16 @@ def test_a_reply_that_cannot_be_read_does_not_end_the_warm_up(
 @pytest.mark.parametrize(
     "url,vision_model,loads,routes,steps,recordings",
     [
-        ("http://localhost:28903/v1", "local", IDLE, 2, 2, 1),
-        ("http://10.0.0.7:28903/v1", "local", IDLE, 2, 2, 1),
+        ("http://localhost:28903/v1", "local", IDLE, 4, 2, 1),
+        ("http://10.0.0.7:28903/v1", "local", IDLE, 4, 2, 1),
         # Hosted endpoints charge for each request.
         ("https://api.example.com/v1", "local", IDLE, 0, 0, 0),
         ("https://8.8.8.8/v1", "local", IDLE, 0, 0, 0),
-        (LOCAL, "claude-sonnet-5-5", IDLE, 2, 0, 1),
+        (LOCAL, "claude-sonnet-5-5", IDLE, 4, 0, 1),
         # Another session's steps would wait for the warm-up.
         (LOCAL, "local", BUSY, 0, 0, 1),
         # A distant server reports its load too late, and so does localhost on Windows, where connecting takes 0.25 s.
-        (LOCAL, "local", None, 2, 2, 1),
+        (LOCAL, "local", None, 4, 2, 1),
     ],
 )
 def test_only_an_idle_server_of_ones_own_is_warmed(
@@ -560,7 +575,7 @@ def test_user_request_while_loading_does_not_claim_unanswered_models_ready(
                         await asyncio.Event().wait()
                     finally:
                         self.given_up.set()
-                elif not body.get("stream") and len(self.routes) >= 2:
+                elif not body.get("stream") and len(self.routes) >= 4:
                     await self.given_up.wait()
             return await super().respond(request)
 
