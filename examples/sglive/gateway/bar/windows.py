@@ -9,8 +9,8 @@ import time
 import tkinter
 from ctypes import wintypes
 
-from gateway.bar import BAR_HEIGHT, CARD_HEIGHT, GAP, WIDTH, Phase, start_reading
-from gateway.bar_image import BarFonts, draw_base, draw_wave
+from gateway.bar.image import BarFonts, draw_base, draw_wave
+from gateway.bar.state import BAR_HEIGHT, CARD_HEIGHT, GAP, WIDTH, Phase, start_reading
 from PIL import Image, ImageFont
 
 MARGIN = 12

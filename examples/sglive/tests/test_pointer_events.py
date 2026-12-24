@@ -6,8 +6,10 @@ import sys
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway import executor
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser, prompts
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from patching import patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -15,11 +17,11 @@ pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer 
 
 
 def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> None:
-    from gateway import macos
+    from gateway.desktop import macos
 
-    monkeypatch.setattr(executor, "MACOS", True)
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
     target = macos.Target(5, 6, (100, 200, 1100, 1000), 1, (100, 200, 1100, 1000), 0)
 
     async def run() -> None:
@@ -90,13 +92,13 @@ def test_a_scroll_at_a_place_on_a_moving_page(
     monkeypatch: pytest.MonkeyPatch, model: str
 ) -> None:
     """The model's coordinates reach the display and its history, and an animation under them holds nothing up."""
-    from gateway import macos
+    from gateway.desktop import macos
 
-    monkeypatch.setattr(executor, "MACOS", True)
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
     target = macos.Target(5, 6, (100, 200, 1100, 1000), 1, (100, 200, 1100, 1000), 0)
-    place = "960 512" if executor.uses_pixel_coordinates(model) else "750 500"
+    place = "960 512" if prompts.uses_pixel_coordinates(model) else "750 500"
     texts = []
 
     def shot(**kwargs) -> bytes:
@@ -141,7 +143,7 @@ def test_a_scroll_at_a_place_on_a_moving_page(
 def test_actual_pointer_and_accessibility_click(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from gateway import macos
+    from gateway.desktop import macos
 
     target = macos.Target(5, 6, (-1000, 0, 0, 800), 1, (-1000, 0, 0, 800), 0)
     page = macos.DesktopPage.__new__(macos.DesktopPage)
