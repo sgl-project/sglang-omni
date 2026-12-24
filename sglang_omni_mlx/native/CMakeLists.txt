@@ -24,15 +24,10 @@ endif()
 # Note (XXXXRT666): the version of the MLX commit scripts/build_runtime.sh pins;
 # MLX's version does not tell commits of its main branch apart.
 set(SGLANG_OMNI_MLX_VERSION 0.32.5)
-option(SGLANG_OMNI_MLX_ALLOW_NEWER "Allow MLX versions newer than pinned 0.32.5" OFF)
 if(NOT MLX_DIR OR NOT EXISTS "${MLX_DIR}/MLXConfig.cmake")
   message(FATAL_ERROR "Set MLX_DIR to <MLX ${SGLANG_OMNI_MLX_VERSION} install>/share/cmake/MLX: scripts/build_runtime.sh builds it")
 endif()
-if(SGLANG_OMNI_MLX_ALLOW_NEWER)
-  find_package(MLX ${SGLANG_OMNI_MLX_VERSION} CONFIG REQUIRED PATHS "${MLX_DIR}" NO_DEFAULT_PATH)
-else()
-  find_package(MLX ${SGLANG_OMNI_MLX_VERSION} EXACT CONFIG REQUIRED PATHS "${MLX_DIR}" NO_DEFAULT_PATH)
-endif()
+find_package(MLX ${SGLANG_OMNI_MLX_VERSION} EXACT CONFIG REQUIRED PATHS "${MLX_DIR}" NO_DEFAULT_PATH)
 
 # Note (Jiaxin Deng): civetweb and PCRE2 still declare pre-3.5 minimums.
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)

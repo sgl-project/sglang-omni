@@ -176,19 +176,18 @@ The native server differs from the CUDA server in that:
 - Pass `--idle-pause 1` to pause the Thinker after ~3 s of silence while keeping Silero VAD and Nemotron perception warm for immediate wake-up on speech or tool results (cuts 9B silent-listening GPU+RAM power on M5 from 5.08 W to 0.83 W).
 - Requests run one session at a time on unified memory.
 
-Measured on an Apple M5 (10-core GPU, 32 GiB unified memory, macOS 26.5.1) with `amphionlive_probe` on four spoken-dialogue clips (`barge_in_en` 158 frames with 2 replies and 1 barge-in yield, `delegation_en` 72 frames with a `delegate` tool call, `qa_en` 69 frames, `qa_zh` 75 frames), comparing Standard MLX (`MACOSX_DEPLOYMENT_TARGET=15.0`) and Metal 4 NAX (`MACOSX_DEPLOYMENT_TARGET=26.2`, MLX 0.34.0):
+Measured on an Apple M5 (10-core GPU, 32 GiB unified memory) with the pinned MLX 0.32.5 runtime (`scripts/build_runtime.sh`) and `amphionlive_probe` on spoken-dialogue clips (`barge_in_en`: 158 frames, 2 replies, 1 barge-in yield; `delegation_en`: 72 frames with a `delegate` tool call; `qa_en`: 69 frames):
 
 | Model and mode | Mean (ms) | p50 (ms) | p99 (ms) | Max (ms) | Miss >80 ms | Prefill (ms) | Peak MLX memory |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 9B-MLX-4bit baseline (Std MLX 15.0, FP32 enc, uncached) | 59.32 | 69.19 | 95.85 | 122.36 | 3/163 (1.84%) | — | 7.29 GiB |
-| 9B-MLX-4bit `barge_in_en` (Std MLX 15.0, 20 ms stream) | 30.15 | 40.86 | 54.15 | 58.15 | 0/158 (0.00%) | 144.8 | 5.57 GiB |
-| 9B-MLX-4bit `barge_in_en` (Metal 4 NAX 26.2, 20 ms stream) | 29.43 | 40.91 | 50.81 | 54.00 | 0/158 (0.00%) | 51.5 | 5.63 GiB |
-| 9B-MLX-4bit `qa_en` (Metal 4 NAX 26.2, 20 ms stream) | 25.25 | 39.51 | 46.08 | 49.38 | 0/69 (0.00%) | 50.7 | 5.63 GiB |
-| 9B-MLX-4bit `delegation_en` (Metal 4 NAX 26.2, 20 ms stream) | 31.94 | 39.42 | 206.05 | 578.71 | 1/72 (tool burst) | 248.2 | 5.68 GiB |
-| 9B-MLX-4bit + Qwen3-TTS-0.6B `barge_in_en` (80 ms paced, NAX) | 32.76 | 40.67 | 52.48 | 53.24 | 0/158 (0.00%) | 51.5 | 7.10 GiB |
-| 1.7B-MLX-4bit `barge_in_en` (Metal 4 NAX 26.2, 20 ms stream) | 8.92 | 12.21 | 14.74 | 16.96 | 0/158 (0.00%) | 12.9 | 1.72 GiB |
+| 9B-MLX-4bit baseline (FP32 enc, uncached) | 59.32 | 69.19 | 95.85 | 122.36 | 3/163 (1.84%) | — | 7.29 GiB |
+| 9B-MLX-4bit `barge_in_en` (20 ms sub-blocks) | 30.15 | 40.86 | 54.15 | 58.15 | 0/158 (0.00%) | 144.8 | 5.57 GiB |
+| 9B-MLX-4bit `qa_en` (20 ms sub-blocks) | 25.03 | 38.13 | 46.97 | 51.80 | 0/69 (0.00%) | 146.6 | 5.57 GiB |
+| 9B-MLX-4bit `delegation_en` (20 ms sub-blocks) | 32.97 | 38.27 | 221.64 | 615.01 | 1/72 (tool burst) | 928.6 | 5.64 GiB |
+| 9B-MLX-4bit + Qwen3-TTS-0.6B `barge_in_en` (paced, 20 ms) | 31.65 | 39.74 | 54.85 | 58.08 | 0/158 (0.00%) | 149.8 | 7.08 GiB |
+| 1.7B-MLX-4bit + Qwen3-TTS-0.6B `barge_in_en` (paced, 20 ms) | 11.83 | 12.01 | 27.33 | 30.07 | 0/158 (0.00%) | 33.2 | 3.24 GiB |
 
-Metal 4 NAX cuts `delegation_en` prompt prefill from 955.0 ms to 248.2 ms (3.85x) and `T=64` replay/tool-response prefill from 268.9 ms to 68.2 ms (3.94x) with exact output parity. With incremental dual-track streaming and the O(1) stateful causal vocoder, co-resident `Qwen3-TTS-0.6B` achieves 28–31 ms Talker TTFA from the first reply token on even-frame reply starts (`qa_zh` 28.2 ms, `barge_in_en` 29.7 ms, `delegation_en` 30.7 ms; 76–95 ms over live `/v1/realtime` WebSockets) while keeping 0% Thinker misses on `qa_en`, `qa_zh`, and `barge_in_en`.
+With incremental dual-track streaming and the O(1) stateful causal vocoder, co-resident `Qwen3-TTS-0.6B` achieves 22.5 ms Talker TTFA on 9B (`barge_in_en`) and 34.4 ms on 1.7B (76–101 ms over live `/v1/realtime` WebSockets) while keeping 0% Thinker misses on `qa_en` and `barge_in_en`. On newer MLX builds targeting Metal 4 NAX (macOS 26.2+), prompt prefill drops by ~3.9x (`delegation_en` 929 ms to 248 ms) while steady-state 80 ms frame decode changes little (~29.4 ms vs 30.2 ms mean).
 
 ## Citation
 
