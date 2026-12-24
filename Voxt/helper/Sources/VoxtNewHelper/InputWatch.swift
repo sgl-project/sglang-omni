@@ -94,6 +94,9 @@ private final class WatchTap: @unchecked Sendable {
                 ready.signal()
                 return
             }
+            // Note (Jiaxin Deng): macOS reports create()'s own disabling as tapDisabledByUserInput. Taken here, before the gate
+            // watches, it does not count as the user's input and end the request.
+            CFRunLoopRunInMode(.defaultMode, 0, false)
             CGEvent.tapEnable(tap: p, enable: true)
             ready.signal()
             CFRunLoopRun()
