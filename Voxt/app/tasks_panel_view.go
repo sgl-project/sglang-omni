@@ -311,6 +311,12 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 			actions.stopTask(draft.To)
 		}
 	})
+	// The buttons work on the draft too: a press on Send must not release the task.
+	focused, was := field.Focused() || foot.FocusWithin(), ui.Local(field, "focused", func() bool { return false })
+	if *was && !focused && !draft.Sending {
+		actions.leaveTaskDraft()
+	}
+	*was = focused
 }
 
 func taskStopButton(c *ui.Context) bool {
