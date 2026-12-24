@@ -131,6 +131,7 @@ LONG = "Buy milk. " * 30
         # The log keeps 200 characters of an action.
         ([f'User: "{LONG}"', f"  you: {f'type_text {LONG}'[:200]}"], True),
         (TYPED + ['User: "换行"', "  you: press_key Enter Text editor"] * 2, True),
+        (TYPED + ['User: "换行"', "  you: press_key Enter + Add item"], True),
         (TYPED + ['User: "帮我换一行"', "  you: press_key Enter"], True),
         (TYPED + ['User: "Go to the next line."', "  you: press_key Enter"], True),
         (TYPED + ['User: "Please start a new line."', "  you: press_key Enter"], True),
@@ -213,7 +214,7 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
         else:
             pass
         if words == "帮我换一行":
-            function = {"name": "press_key", "arguments": '{"key": "Return"}'}
+            function = {"name": "press_key", "arguments": '{"key": " Return "}'}
         elif words == "Thanks for your help.":
             function = {"name": "ignore", "arguments": "{}"}
         elif words in ("Coffee for you?", "Tea for you?"):

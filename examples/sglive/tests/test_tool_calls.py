@@ -526,13 +526,20 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(route, {"action": "type_text", "text": "Hello"})
 
     async def test_router_uses_one_name_for_standalone_enter(self) -> None:
-        """Return and lowercase enter reached the action log with different spellings."""
+        """Only a standalone Enter or Return may log as Enter followed by a focus label."""
         for key, expected in (
             ("Return", "Enter"),
             ("enter", "Enter"),
+            (" Return ", "Enter"),
+            ("\tEnTeR ", "Enter"),
             ("Shift+Enter", "Shift+Enter"),
             ("Control+Return", "Control+Return"),
             ("Enter+Tab", "Enter+Tab"),
+            ("Enter + Tab", "Enter+Tab"),
+            ("Enter   +Tab", "Enter+Tab"),
+            ("Shift+ ", "Shift+ "),
+            ("ctrl + +", "ctrl++"),
+            (" ", " "),
             ("a", "a"),
         ):
             function = {"name": "press_key", "arguments": json.dumps({"key": key})}

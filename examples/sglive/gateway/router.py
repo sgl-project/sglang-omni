@@ -8,6 +8,7 @@ import string
 
 import httpx
 from gateway.executor.actions import TOOL_CALL, parse_tool_call
+from gateway.executor.browser import shortcut_key_names
 from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
@@ -565,10 +566,12 @@ async def route_request(
         rest = (text[len(skip) :] if skip_instruction else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.
         return {"action": "type_text", "text": rest or text}
-    elif route["action"] == "press_key" and str(route["key"]).lower() in (
-        "enter",
-        "return",
-    ):
-        return {"action": "press_key", "key": "Enter"}
+    elif route["action"] == "press_key":
+        # note (CruxZhou): In the action log a space after Enter introduces the focused control's name.
+        shortcut = "+".join(shortcut_key_names(str(route["key"])))
+        return {
+            "action": "press_key",
+            "key": "Enter" if shortcut.lower() in ("enter", "return") else shortcut,
+        }
     else:
         return route
