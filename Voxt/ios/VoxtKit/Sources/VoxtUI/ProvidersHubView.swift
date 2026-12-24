@@ -1616,7 +1616,9 @@ struct AddProviderAccountSheet: View {
                     Section {
                         Picker(L("Provider"), selection: $selectedProviderID) {
                             Text(L("Custom (OpenAI-compatible)")).tag("custom")
-                            Text(verbatim: AIProviderCatalog.codexSignIn.displayName).tag("codex")
+                            if AppReleasePolicy.allowsUnofficialCodexSignIn {
+                                Text(verbatim: AIProviderCatalog.codexSignIn.displayName).tag("codex")
+                            }
                             ForEach(AIProviderCatalog.apiProviders) { entry in
                                 Text(verbatim: entry.displayName).tag(entry.id)
                             }

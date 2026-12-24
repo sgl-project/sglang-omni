@@ -67,5 +67,7 @@
 	<true/>
 	<key>VoxtAppGroup</key>
 	<string>$(VOXT_APP_GROUP)</string>
+	<key>VoxtDistributionChannel</key>
+	<string>$(VOXT_DISTRIBUTION_CHANNEL)</string>
 </dict>
 </plist>

@@ -288,7 +288,7 @@ struct SettingsView: View {
             if showAboutSection || showDeveloperSection {
                 Section {
                     if showAboutSection {
-                        if query.isEmpty || matches(L("Check for updates"), "update", "testflight", "更新", "检查更新", "版本") {
+                        if AppReleasePolicy.allowsExternalUpdateFeed && (query.isEmpty || matches(L("Check for updates"), "update", "testflight", "更新", "检查更新", "版本")) {
                             Button {
                                 VoxtHaptics.lightImpact()
                                 if model.availableAppUpdate != nil {

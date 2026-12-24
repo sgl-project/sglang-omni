@@ -3822,6 +3822,7 @@ public final class AppModel: ObservableObject {
     /// Throttled silent update check triggered when the Main App enters foreground.
     /// Offline or transient network failures are ignored silently.
     public func checkForAppUpdatesIfNeeded(now: Date = Date()) async {
+        guard AppReleasePolicy.allowsExternalUpdateFeed else { return }
         let dismissed = defaults.object(forKey: AppUpdateChecker.dismissedBuildDefaultsKey) as? Int
         let result = await updateChecker.check(manual: false, now: now, dismissedBuild: dismissed)
         switch result {
@@ -3836,6 +3837,7 @@ public final class AppModel: ObservableObject {
 
     /// Explicit user-triggered update check from Settings → About (bypasses throttle).
     public func checkForAppUpdatesNow(now: Date = Date(), presentSheetIfAvailable: Bool = true) async {
+        guard AppReleasePolicy.allowsExternalUpdateFeed else { return }
         appUpdateState = .checking
         let dismissed = defaults.object(forKey: AppUpdateChecker.dismissedBuildDefaultsKey) as? Int
         let result = await updateChecker.check(manual: true, now: now, dismissedBuild: dismissed)

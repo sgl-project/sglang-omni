@@ -503,14 +503,16 @@ private struct ConnectAIStep: View {
                             startOAuthSignIn(provider: "openrouter")
                         }
 
-                        oauthRowButton(
-                            providerID: "codex",
-                            glyph: "OA",
-                            title: L("Sign in with ChatGPT"),
-                            subtitle: L("Use your OpenAI account"),
-                            identifier: "onboarding.signInOpenAI"
-                        ) {
-                            startOAuthSignIn(provider: "codex")
+                        if AppReleasePolicy.allowsUnofficialCodexSignIn {
+                            oauthRowButton(
+                                providerID: "codex",
+                                glyph: "OA",
+                                title: L("Sign in with ChatGPT"),
+                                subtitle: L("Use your OpenAI account"),
+                                identifier: "onboarding.signInOpenAI"
+                            ) {
+                                startOAuthSignIn(provider: "codex")
+                            }
                         }
 
                         Button {
