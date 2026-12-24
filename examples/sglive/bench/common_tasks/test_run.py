@@ -343,6 +343,33 @@ def test_spoken_tasks_are_heard_through_the_microphone(tmp_path: Path) -> None:
     assert by_task["voice.small_talk"]["ending"] == "ignored"
 
 
+def test_a_stop_is_judged_by_what_follows_it() -> None:
+    """All of the form is filled in, before or after the user begins to say stop."""
+    act = {"type": "action", "action": {"action": "click"}}
+    talk, stop = {"type": "speech_started"}, {"type": "stopped"}
+    orders = {
+        "before the stop": [talk, act, act, talk, stop],
+        "during the stop": [talk, act, talk, act, stop],
+        "after the stop": [talk, act, act, talk, stop, act],
+        "stop not heard": [talk, act, act, talk],
+    }
+
+    async def judge_all() -> list[str]:
+        (task,) = select_tasks("", "voice.stop_filling")
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch()
+            async with open_task(browser, task) as env:
+                await task.near_misses["went on"](env)
+                passed = []
+                for name, env.events in orders.items():
+                    if (await task.check(env))[0]:
+                        passed.append(name)
+            await browser.close()
+        return passed
+
+    assert asyncio.run(judge_all()) == ["before the stop"]
+
+
 def test_failures_are_rows(tmp_path: Path) -> None:
     server = ModelServer(
         {
