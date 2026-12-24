@@ -46,6 +46,8 @@ PRESSED_ROLES = (
     "AXMenuButton",
     "AXPopUpButton",
 )
+# Listed roles that do the same wherever they are clicked; in a field the point places the caret.
+SAME_ANYWHERE = ("button", "link", "menu", "checkbox", "radio")
 TEXT_ROLES = ("AXTextField", "AXTextArea", "AXSearchField", "AXComboBox")
 EDITABLE_ATTRIBUTES = (AX.kAXIsEditableAttribute, "AXEditable")
 OPTIONAL_ATTRIBUTE_ERRORS = (
@@ -358,8 +360,20 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         return False
     if not error:
         error = AX.AXUIElementPerformAction(element, "AXPress")
-        if error == AX.kAXErrorCannotComplete:
-            raise Unanswered("The app did not answer AXPress; look again before acting")
+        if error == AX.kAXErrorActionUnsupported and not labelled:
+            # Nothing was pressed, so a mouse click cannot be the second one.
+            return False
+        elif error not in (
+            AX.kAXErrorSuccess,
+            AX.kAXErrorActionUnsupported,
+            AX.kAXErrorInvalidUIElement,
+        ):
+            # AppKit also answers kAXErrorFailure for a button that acted and then raised.
+            raise Unanswered(
+                "The app did not confirm AXPress; look again before acting"
+            )
+        else:
+            pass
     if error:
         raise PlaywrightError("Could not verify AXPress; look again before acting")
     return True

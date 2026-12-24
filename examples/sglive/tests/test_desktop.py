@@ -3328,6 +3328,131 @@ def test_a_click_hovers_and_holds_so_a_game_sees_it(quartz_page) -> None:
     assert log == ["move", macos_input.HOVER_S, "down", macos_input.HOLD_S, "up"]
 
 
+@pytest.fixture
+def app_control(monkeypatch: pytest.MonkeyPatch):
+    """One listed control of an app that acts on AXPress and then gives the answer a test sets."""
+    tree = {
+        "control": {"AXRole": "AXButton", "AXParent": "window"},
+        "text": {"AXRole": "AXStaticText", "AXParent": "control"},
+        "close": {"AXRole": "AXButton", "AXParent": "control"},
+        "window": {"AXRole": "AXWindow"},
+    }
+    app = {"at": "control", "answer": 0, "presses": 0}
+
+    def attribute(element, key):
+        return True if key == "AXEnabled" else tree[element].get(key)
+
+    def press(element, name) -> int:
+        app["presses"] += 1
+        return app["answer"]
+
+    monkeypatch.setattr(ax, "hit", lambda x, y: app["at"])
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(ax, "label", lambda element: app["name"])
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, ["AXPress"])
+    )
+    monkeypatch.setattr(ax.AX, "AXUIElementPerformAction", press)
+    return app
+
+
+def app_entry(role: str, name: str) -> ax.Control:
+    return ax.Control(
+        element="control", name=name, role=role, rect=(40, 40, 60, 60), state=""
+    )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("role,name", [("checkbox", "Wi-Fi"), ("button", "Send")])
+@pytest.mark.parametrize(
+    "answer,unsure",
+    [
+        ("kAXErrorSuccess", False),
+        ("kAXErrorCannotComplete", True),
+        # AppKit answers this when the button acted and then raised.
+        ("kAXErrorFailure", True),
+    ],
+)
+def test_a_press_that_may_have_reached_the_app_is_not_repeated_by_the_pointer(
+    quartz_page, app_control, role: str, name: str, answer: str, unsure: bool
+) -> None:
+    """A second press would switch Wi-Fi back or send the mail twice."""
+    page, target, log = quartz_page
+    app_control.update(name=name, answer=getattr(ax.AX, answer))
+    press = page.act(
+        target, {"action": "click", "x": 500, "y": 500}, app_entry(role, name)
+    )
+    if unsure:
+        with pytest.raises(executor_checks.Unanswered):
+            asyncio.run(press)
+    else:
+        assert asyncio.run(press)["execution_method"] == "accessibility"
+    assert (app_control["presses"], log) == (1, [])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("taken_over", [False, True])
+def test_a_press_the_control_does_not_support_uses_the_pointer_once(
+    quartz_page, app_control, monkeypatch: pytest.MonkeyPatch, taken_over: bool
+) -> None:
+    page, target, log = quartz_page
+    app_control.update(name="Send")
+
+    def refuse(element, name) -> int:
+        page.monitor.generation += taken_over
+        return ax.AX.kAXErrorActionUnsupported
+
+    monkeypatch.setattr(ax.AX, "AXUIElementPerformAction", refuse)
+    click = page.act(
+        target, {"action": "click", "x": 500, "y": 500}, app_entry("button", "Send")
+    )
+    if taken_over:
+        with pytest.raises(PlaywrightError, match="User took control"):
+            asyncio.run(click)
+        assert log == []
+    else:
+        assert asyncio.run(click)["execution_method"] == "pointer"
+        assert (log.count("down"), log.count("up")) == (1, 1)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "kind,role,at,element,method",
+    [
+        ("click", "button", "control", "Save", "accessibility"),
+        ("click", "button", "text", "the Save button", "accessibility"),
+        # The point says where the caret goes.
+        ("click", "field", "control", "Save", "pointer"),
+        ("double_click", "button", "control", "Save", "pointer"),
+        ("click", "button", "window", "Save", "pointer"),
+        # A button of its own inside the listed one, as in a browser tab.
+        ("click", "radio", "close", "Save", "pointer"),
+        ("click", "button", "control", "Print", "pointer"),
+    ],
+)
+def test_a_coordinate_click_on_a_listed_control_leaves_the_pointer_alone(
+    quartz_page,
+    app_control,
+    kind: str,
+    role: str,
+    at: str,
+    element: str,
+    method: str,
+) -> None:
+    page, target, log = quartz_page
+    app_control.update(name="Save", at=at)
+    observation = asyncio.run(
+        page.act(
+            target,
+            {"action": kind, "element": element, "x": 500, "y": 500},
+            listed_controls=[app_entry(role, "Save")],
+        )
+    )
+    assert observation["execution_method"] == method
+    assert app_control["presses"] == (method == "accessibility")
+    assert ("down" in log, "move" in log) == ((method == "pointer",) * 2)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_a_cancelled_click_releases_the_button(
     quartz_page, monkeypatch: pytest.MonkeyPatch
