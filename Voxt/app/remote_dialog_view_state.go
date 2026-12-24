@@ -156,7 +156,7 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		What:      translator.T("Recognised and selected text is sent to %s.", sv.name),
 		HasKeyURL: sv.keyURL != "", ShowAppID: sv.appID,
 		ModelOptions: remoteModelOptions(sv.models, d.served, d.model, otherModelFor(translator)), OtherModel: otherModelFor(translator),
-		RecognitionPrompt: d.kind == local.ASR,
+		RecognitionPrompt: d.kind == local.ASR && !sv.speech.NoPrompt,
 		Error:             d.err, ErrorMore: d.errMore, CanTest: !d.test.running && !d.saving && (!sv.signIn || input.ChatEmail != ""),
 		Test: buildRemoteTestViewState(translator, d.test), ShowRemove: d.exists, Saving: d.saving, Unsaved: input.Unsaved,
 		Form: remoteDialogFormStateOf(d),
