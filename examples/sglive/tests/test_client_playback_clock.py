@@ -110,6 +110,7 @@ class FakeAudioContext {
     this.currentTime = 0;
     this.closed = 0;
     this.starts = [];
+    this.buffers = [];
     this.disconnected = 0;
     this.destination = {};
     this.audioWorklet = { async addModule() {} };
@@ -122,11 +123,12 @@ class FakeAudioContext {
     return { connect() {}, disconnect: () => this.disconnected++ };
   }
   createBuffer(channels, length, sampleRate) {
-    const data = new Float32Array(length);
-    firstBuffer ??= data;
+    const samples = Array.from({ length: channels }, () => new Float32Array(length));
+    this.buffers.push(samples);
+    firstBuffer ??= samples[0];
     return {
       duration: length / sampleRate,
-      getChannelData: () => data,
+      getChannelData: index => samples[index],
     };
   }
   createBufferSource() {
@@ -206,6 +208,104 @@ const dispatchKey = (key) => {
   }
 };
 """
+
+TTS_SETUP_JS = (
+    PLAYBACK_SCENARIO_JS
+    + r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const speak = speechId => emit({ type: "tts_audio", speech_id: speechId, pcm: makePcmBase64(0.25) });
+"""
+)
+
+TTS_STEREO_JS = (
+    TTS_SETUP_JS
+    + r"""
+const samples = Buffer.alloc(8);
+[-32768, 16384, -8192, 32767].forEach((value, index) => samples.writeInt16LE(value, 2 * index));
+const stereo = { type: "tts_audio", speech_id: 1, pcm: samples.toString("base64"), sample_rate: 16000, channels: 2 };
+emit(stereo);
+emit(stereo);
+emit({ type: "tts_done", speech_id: 1 });
+assert.equal(contexts.length, 1);
+assert.equal(contexts[0].closed, 0);
+assert.equal(contexts[0].sampleRate, 16000);
+assert.deepEqual(contexts[0].starts, [0, 2 / 16000]);
+const [left, right] = contexts[0].buffers[0];
+assert.deepEqual([...left], [-1, -0.25]);
+assert.deepEqual([...right], [0.5, 32767 / 32768]);
+assert.equal(getElement("log").children.length, 0);
+
+sendAudio(0.5);
+sendAudio(0.25);
+assert.equal(contexts[0].closed, 1);
+assert.equal(contexts[1].sampleRate, 24000);
+assert.equal(contexts[1].buffers[0].length, 1);
+assert.deepEqual(contexts[1].starts, [0, 0.5]);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
+
+TTS_STOP_JS = (
+    TTS_SETUP_JS
+    + r"""
+speak(1);
+speak(1);
+emit({ type: "tts_stop", speech_id: 1, reason: "superseded" });
+assert.equal(contexts[0].closed, 1);
+speak(1);
+assert.equal(contexts.length, 1);
+speak(2);
+speak(1);
+assert.deepEqual(contexts[1].starts, [0]);
+getElement("stop").onclick();
+speak(2);
+assert.equal(contexts[1].closed, 1);
+assert.equal(contexts.length, 2);
+assert.deepEqual(sent, [{ type: "stop" }]);
+emit({ type: "tts_stop", speech_id: 3 });
+speak(3);
+assert.equal(contexts.length, 2);
+speak(4);
+assert.deepEqual(contexts[2].starts, [0]);
+emit({ type: "stopped", reason: "voice" });
+speak(4);
+assert.equal(contexts[2].closed, 1);
+assert.equal(contexts.length, 3);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
+
+TTS_BARGE_IN_JS = (
+    TTS_SETUP_JS
+    + r"""
+// Full-duplex front audio keeps playing on speech_started when TTS is off.
+sendAudio(0.5);
+emit({ type: "speech_started" });
+assert.equal(contexts.length, 1);
+assert.equal(contexts[0].closed, 0);
+sendAudio(0.25);
+assert.deepEqual(contexts[0].starts, [0, 0.5]);
+
+// TTS audio stops immediately on speech_started and drops late chunks.
+speak(1);
+speak(1);
+emit({ type: "speech_started" });
+assert.equal(contexts[0].closed, 1);
+speak(1);
+assert.equal(contexts.length, 1);
+assert.deepEqual(sent, []);
+speak(2);
+assert.deepEqual(contexts[1].starts, [0]);
+
+// Switching back to front_audio keeps front audio playing on speech_started.
+sendAudio(0.5);
+emit({ type: "speech_started" });
+assert.equal(contexts[1].closed, 0);
+assert.deepEqual(contexts[1].starts, [0, 0.25]);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
 
 LOCAL_STOP_JS = r"""
 // Cycle 1: initial playback semantics (immediate start, back-to-back queueing, jump forward after gap)
@@ -297,6 +397,27 @@ function makeStream(track = makeTrack()) { return { getTracks() { return [track]
 
 async function run() {
   activeWs.onopen();
+  const preview = getElement("preview");
+  const frame = { type: "frame", jpeg: "first", tabs: ["Mail"], active: 0 };
+  const screen = getElement("screen");
+  screen.naturalWidth = 1280;
+  screen.naturalHeight = 800;
+  emit(frame);
+  screen.onload();
+  assert.equal(screen.hidden, false);
+  assert.equal(getElement("tabs").children.length, 1);
+  preview.onclick();
+  assert.deepEqual(sent.pop(), { type: "hello", frames: false });
+  emit(frame);
+  screen.onload();
+  assert.equal(screen.hidden, true);
+  assert.equal(getElement("tabs").children.length, 0);
+  preview.onclick();
+  assert.deepEqual(sent.pop(), { type: "hello", frames: true });
+  emit({ ...frame, jpeg: "fresh" });
+  screen.onload();
+  assert.equal(screen.hidden, false);
+  assert.equal(screen.src, "data:image/jpeg;base64,fresh");
   emit({ type: "speech_started" });
   emit({ type: "user_text", text: "打开文档", partial: true });
   assert.equal(getElement("heard").textContent, "打开文档");
@@ -805,6 +926,124 @@ console.log(JSON.stringify({passed: true}));
 """
 
 
+NONTERMINAL_ERROR_CONFIRM_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({data: JSON.stringify(event)});
+const lastAction = () => {
+  const rows = getElement("activity").children;
+  assert.ok(rows.length > 0, "expected at least one action row");
+  const item = rows[rows.length - 1];
+  return {
+    status: item.children[1].dataset.status,
+    message: item.children[2].textContent,
+  };
+};
+
+// 1. Non-terminal error (terminal: false) preserves an open confirmation and waiting row.
+emit({type: "task", text: "发送邮件", route: "look"});
+emit({type: "action_started", action_id: 1, action: {action: "click", target: "发送"}});
+emit({type: "confirm_request", id: 7, desktop: false, action: {action: "click", target: "发送"}});
+assert.equal(getElement("confirm").style.display, "block");
+assert.equal(getElement("yes").hidden, false);
+assert.equal(lastAction().status, "waiting");
+
+emit({type: "error", terminal: false, message: "ConnectTimeout: ASR timeout"});
+assert.equal(getElement("confirm").style.display, "block");
+assert.equal(getElement("yes").hidden, false);
+assert.equal(getElement("taskState").dataset.state, "working");
+assert.equal(getElement("taskState").textContent, "等待你的确认");
+assert.match(getElement("taskResult").textContent, /ConnectTimeout: ASR timeout/);
+assert.equal(getElement("voiceState").textContent, "出现错误");
+assert.equal(lastAction().status, "waiting");
+assert.equal(lastAction().message, "");
+
+getElement("yes").onclick();
+assert.deepEqual(sent.pop(), {type: "confirm", id: 7, ok: true});
+assert.equal(getElement("confirm").style.display, "none");
+emit({type: "action", action_id: 1, status: "succeeded", action: {action: "click", target: "发送"}});
+assert.equal(lastAction().status, "succeeded");
+emit({type: "done", status: "completed", answer: "已发送"});
+
+// 2. Omitted-terminal front error preserves desktop confirmation and waiting row.
+emit({type: "task", text: "删除草稿", route: "look"});
+emit({type: "action_started", action_id: 2, action: {action: "click", target: "删除"}});
+emit({type: "confirm_request", id: 8, desktop: true, action: {action: "click", target: "删除"}});
+emit({type: "error", message: "front closed: ws closed"});
+assert.equal(getElement("confirm").style.display, "block");
+assert.equal(getElement("yes").hidden, true);
+assert.equal(getElement("taskState").textContent, "等待你的确认");
+assert.equal(lastAction().status, "waiting");
+emit({type: "declined"});
+assert.equal(getElement("confirm").style.display, "none");
+assert.equal(lastAction().status, "cancelled");
+assert.equal(getElement("taskState").dataset.state, "cancelled");
+
+// 3. Ordinary in-flight action survives both terminal: false and omitted-terminal errors.
+emit({type: "task", text: "打开页面", route: "look"});
+emit({type: "action_started", action_id: 3, action: {action: "click", target: "链接"}});
+emit({type: "error", terminal: false, message: "ConnectTimeout: ASR timeout"});
+assert.equal(lastAction().status, "pending");
+assert.equal(getElement("taskState").dataset.state, "working");
+emit({type: "error", message: "front: RuntimeError: stream closed"});
+assert.equal(lastAction().status, "pending");
+assert.equal(getElement("taskState").dataset.state, "working");
+emit({type: "action", action_id: 3, status: "succeeded", action: {action: "click", target: "链接"}});
+assert.equal(lastAction().status, "succeeded");
+emit({type: "done", status: "completed", answer: "已打开"});
+
+// 4. Terminal error still dismisses confirmation, fails the pending row, and ends the task.
+emit({type: "task", text: "提交表单", route: "look"});
+emit({type: "action_started", action_id: 4, action: {action: "click", target: "提交"}});
+emit({type: "confirm_request", id: 9, desktop: false, action: {action: "click", target: "提交"}});
+emit({type: "error", terminal: true, message: "RuntimeError: browser crashed"});
+assert.equal(getElement("confirm").style.display, "none");
+assert.equal(lastAction().status, "failed");
+assert.equal(lastAction().message, "RuntimeError: browser crashed");
+assert.equal(getElement("taskState").dataset.state, "failed");
+
+// 5. Standalone error while idle still reports failure.
+emit({type: "error", terminal: false, message: "ConnectTimeout: idle ASR"});
+assert.equal(getElement("taskState").dataset.state, "failed");
+assert.equal(getElement("taskState").textContent, "发生错误");
+emit({type: "error", message: "front: ConnectionError: offline"});
+assert.equal(getElement("taskState").dataset.state, "failed");
+assert.equal(getElement("taskState").textContent, "发生错误");
+
+console.log(JSON.stringify({passed: true}));
+"""
+
+
+LATE_JOIN_ERROR_CONFIRM_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({data: JSON.stringify(event)});
+const row = () => {
+  const item = getElement("activity").children[0];
+  return {
+    status: item.children[1].dataset.status,
+    message: item.children[2].textContent,
+  };
+};
+
+// Fresh client joining mid-task (no task event) preserves confirmation across non-terminal errors.
+emit({type: "action_started", action_id: 1, action: {action: "click", target: "付款"}});
+emit({type: "confirm_request", id: 10, desktop: false, action: {action: "click", target: "付款"}});
+emit({type: "error", terminal: false, message: "ConnectTimeout: ASR timeout"});
+emit({type: "error", message: "front closed: ws closed"});
+assert.equal(getElement("confirm").style.display, "block");
+assert.equal(row().status, "waiting");
+assert.equal(getElement("taskState").textContent, "等待你的确认");
+
+// A terminal error still dismisses confirmation and fails the waiting row.
+emit({type: "error", terminal: true, message: "RuntimeError: session crashed"});
+assert.equal(getElement("confirm").style.display, "none");
+assert.equal(row().status, "failed");
+assert.equal(row().message, "RuntimeError: session crashed");
+assert.equal(getElement("taskState").dataset.state, "failed");
+
+console.log(JSON.stringify({passed: true}));
+"""
+
+
 @unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
     def run_client_harness(self, scenario: str = PLAYBACK_SCENARIO_JS) -> dict:
@@ -830,10 +1069,31 @@ class ClientPlaybackClockTest(unittest.TestCase):
             self.run_client_harness(ERROR_SUBTITLE_SCENARIO_JS), {"passed": True}
         )
 
+    def test_nonterminal_errors_preserve_pending_confirmations_and_actions(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self.run_client_harness(NONTERMINAL_ERROR_CONFIRM_SCENARIO_JS),
+            {"passed": True},
+        )
+        self.assertEqual(
+            self.run_client_harness(LATE_JOIN_ERROR_CONFIRM_SCENARIO_JS),
+            {"passed": True},
+        )
+
     def test_model_subtitles_and_question_bound_replies(self) -> None:
         self.assertEqual(
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
         )
+
+    def test_tts_stereo_frames_and_front_audio_use_their_own_rates(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_STEREO_JS), {"passed": True})
+
+    def test_tts_discards_late_chunks_after_gateway_or_local_stop(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_STOP_JS), {"passed": True})
+
+    def test_speech_started_interrupts_playback_without_waiting_for_stop(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_BARGE_IN_JS), {"passed": True})
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
         result = self.run_client_harness(PLAYBACK_SCENARIO_JS + LOCAL_STOP_JS)
@@ -920,6 +1180,41 @@ console.log(JSON.stringify({passed: true}));
     def test_native_microphone_state_and_pending_cleanup(self) -> None:
         self.assertEqual(
             self.run_client_harness(MIC_CONTROL_SCENARIO_JS), {"passed": True}
+        )
+
+    def test_microphone_pause_clears_pending_speech_and_preserves_task(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+activeWs.onopen();
+emit({ type: "speech_started" });
+emit({ type: "speech_stopped" });
+assert.equal(getElement("voiceState").textContent, "正在识别语音…");
+emit({ type: "mic_state", active: false, pending: true });
+assert.equal(getElement("voiceState").textContent, "正在识别语音…");
+emit({ type: "mic_state", active: false, pending: false });
+assert.equal(getElement("voiceState").textContent, "已暂停监听");
+assert.equal(getElement("heard").textContent, "—");
+assert.equal(vm.runInNewContext("pendingSpeech", sandbox), false);
+
+emit({ type: "task", text: "Existing task", route: "look" });
+emit({ type: "speech_started" });
+emit({ type: "speech_stopped" });
+emit({ type: "mic_state", active: false, pending: false });
+assert.equal(getElement("voiceState").textContent, "已暂停监听");
+assert.equal(getElement("task").textContent, "Existing task");
+assert.equal(vm.runInNewContext("taskActive", sandbox), true);
+emit({ type: "user_text", text: "Committed request", partial: false });
+emit({ type: "task", text: "Committed request", route: "look" });
+assert.equal(getElement("voiceState").textContent, "指令已接收");
+assert.equal(getElement("task").textContent, "Committed request");
+assert.equal(vm.runInNewContext("taskActive", sandbox), true);
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
         )
 
     def test_native_fallback_keeps_browser_controls_and_microphone(self) -> None:

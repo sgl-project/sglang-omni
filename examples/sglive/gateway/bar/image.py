@@ -6,7 +6,7 @@ import math
 import unicodedata
 from dataclasses import dataclass
 
-from gateway.bar import (
+from gateway.bar.state import (
     BAR_HEIGHT,
     CARD_HEIGHT,
     CIRCLE,
