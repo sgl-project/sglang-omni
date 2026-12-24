@@ -644,7 +644,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                             throw error
                         }
                     }
-                    if self.lock.withLock({ self.cancelledLeases.remove(lease) != nil }) {
+                    guard self.record(lease: lease, onLevel: onLevel, onInterrupted: onInterrupted) else {
                         if !self.held && !wasOpenBeforeStart {
                             self.close()
                         } else if self.held && (!self.engine.isRunning || self.activeProfile != .closeFieldDictation) {
@@ -652,7 +652,6 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                         }
                         throw CancellationError()
                     }
-                    self.record(lease: lease, onLevel: onLevel, onInterrupted: onInterrupted)
                 })
             }
         }
@@ -707,14 +706,17 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         set { lock.withLock { pcm16Sink = newValue } }
     }
 
-    /// Starts keeping samples, with this recording's callbacks.
+    /// Starts keeping samples, with this recording's callbacks. False if the lease was cancelled first: checked under
+    /// the same lock, or a cancel in between left the microphone recording and the next start busy.
+    @discardableResult
     func record(
         lease: UUID = UUID(),
         onLevel: @escaping @Sendable (Float) -> Void,
         onInterrupted: @escaping @Sendable () -> Void
-    ) {
+    ) -> Bool {
         let startedAt = clock()
-        lock.withLock {
+        let started = lock.withLock {
+            guard cancelledLeases.remove(lease) == nil else { return false }
             sampleBlocks.removeAll(keepingCapacity: false)
             var first = ContiguousArray<Float>()
             first.reserveCapacity(Self.blockCapacity)
@@ -726,8 +728,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             lastLevelAt = nil
             activeRecordingLease = lease
             running = true
+            return true
         }
-        recordCurrentAudioRoute(event: "audio.route")
+        if started { recordCurrentAudioRoute(event: "audio.route") }
+        return started
     }
 
     /// On the queue: opens the session and the tap; a failure part way

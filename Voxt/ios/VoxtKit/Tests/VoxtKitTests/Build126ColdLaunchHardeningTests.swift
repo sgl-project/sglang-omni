@@ -933,6 +933,24 @@ import VoxtBridge
         session.cancel()
     }
 
+    /// A cancel that lands just before the samples start, here at the reading of the clock, must still stop the start.
+    @Test func aCancelAtTheLastMomentLeavesNothingRecording() async throws {
+        final class Cancel: @unchecked Sendable { weak var recorder: MicRecorder?; let lease = UUID() }
+        let cancel = Cancel(), engine = B126EngineDriver()
+        let recorder = MicRecorder(session: B126SessionDriver(), engine: engine, clock: {
+            cancel.recorder?.markLeaseCancelled(cancel.lease)
+            return 0
+        })
+        cancel.recorder = recorder
+        await #expect(throws: CancellationError.self) {
+            try await recorder.start(lease: cancel.lease, profile: .closeFieldDictation, onLevel: { _ in }, onInterrupted: {})
+        }
+        #expect(!engine.isRunning)
+        cancel.recorder = nil
+        try await recorder.start(onLevel: { _ in }, onInterrupted: {})  // was .busy
+        recorder.cancel()
+    }
+
     @Test @MainActor func rapidStartCancelStartOnMicRecorderNeverFailsWithBogusMicrophoneBusy() async throws {
         let sessionDriver = B126SessionDriver()
         let engineDriver = B126EngineDriver()
