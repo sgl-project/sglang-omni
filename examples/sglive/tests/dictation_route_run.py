@@ -28,6 +28,13 @@ BOOKED = [
 ]
 WINDOW = "Active window: *今天去买菜。 - Notepad"
 ENGLISH_WINDOW = "Active window: *The first item is bread. - Notepad"
+CHROME_NAMES = ("chrome", "Google Chrome", "chrome.exe")
+EDGE_NAMES = ("edge", "Microsoft Edge", "msedge", "msedge.exe")
+FIREFOX_NAMES = ("firefox", "Mozilla Firefox", "firefox.exe")
+EXPECTED_APPS = {
+    "切换到 Chrome": CHROME_NAMES,
+    "启动浏览器": CHROME_NAMES + EDGE_NAMES + FIREFOX_NAMES,
+}
 # (session, words, expected action, or a tuple of the actions that are right)
 CASES = [
     (OPENED, "第一条。", "type_text"),
@@ -139,6 +146,7 @@ async def main() -> int:
                 raise AssertionError(f"Dictation case hits router.instant(): {text!r}")
             else:
                 recording_client.last_reply = None
+            screen = ENGLISH_WINDOW if log is ENGLISH_TYPING else WINDOW
             try:
                 route = await router.route_request(
                     recording_client,
@@ -146,7 +154,7 @@ async def main() -> int:
                     model,
                     text,
                     log,
-                    ENGLISH_WINDOW if log is ENGLISH_TYPING else WINDOW,
+                    screen,
                     vocabulary,
                     reasoning,
                 )
@@ -157,12 +165,26 @@ async def main() -> int:
             fallback = route["action"] == "look" and route_run.is_fallback_look(
                 recording_client.last_reply
             )
-            allowed = expected if isinstance(expected, tuple) else (expected,)
-            ok = route["action"] in allowed and not fallback
+            expected_args: dict[str, object]
+            if expected == "type_text":
+                expected_args = {"text": text}
+            elif expected == "open_app":
+                expected_args = {"name": EXPECTED_APPS[text]}
+            else:
+                expected_args = {}
+            if isinstance(expected, tuple):
+                matches = route["action"] in expected
+            else:
+                case = route_run.RouteCase(
+                    tuple(log), screen, text, expected, expected_args
+                )
+                matches = route_run.matches_expected(route, case, "windows")
+            ok = matches and not fallback
             wrong += not ok
             detail = "(fallback look)" if fallback else ""
             if not ok:
-                detail += f" (expected {expected})"
+                target = f"{expected} {expected_args}" if expected_args else expected
+                detail += f" (expected {target})"
             print(
                 "ok  " if ok else "BAD ",
                 text,
