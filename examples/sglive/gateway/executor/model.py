@@ -82,7 +82,9 @@ def wait_after(error: Exception, lost_replies: int) -> float | None:
         return None
     elif response is None:
         return LOST_REPLY_WAITS_S[lost_replies]
-    elif response.status_code != 429 and response.status_code < 500:
+    elif response.status_code == 504 or (
+        response.status_code != 429 and response.status_code < 500
+    ):
         return None
     else:
         asked = response.headers.get("retry-after", "")

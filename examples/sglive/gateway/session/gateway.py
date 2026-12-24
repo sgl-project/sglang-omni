@@ -70,7 +70,8 @@ class ModelClient(httpx.AsyncClient):
             except (httpx.NetworkError, httpx.RemoteProtocolError):
                 pass
             else:
-                if response.status_code < 500:
+                # Note (Jiaxin Deng): a proxy sends a 504 after a long wait of its own, which the user would sit through again.
+                if response.status_code < 500 or response.status_code == 504:
                     return response
                 await response.aclose()
             await asyncio.sleep(pause_s)

@@ -100,6 +100,7 @@ def test_request_on_a_connection_the_server_just_closed_is_sent_again(
         ([503, 503, 503], 3, 503),
         ([429], 1, 429),
         ([400], 1, 400),
+        ([504], 1, 504),
     ],
     ids=[
         "busy once",
@@ -108,6 +109,7 @@ def test_request_on_a_connection_the_server_just_closed_is_sent_again(
         "down",
         "rate limit",
         "bad request",
+        "gateway timeout",
     ],
 )
 def test_request_the_server_failed_is_sent_again(

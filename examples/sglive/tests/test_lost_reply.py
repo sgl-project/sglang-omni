@@ -102,6 +102,8 @@ def test_only_lost_replies_in_a_row_end_the_task(
         # The user would think that it hangs.
         (429, {"retry-after": "3600"}, 0, None),
         (400, {}, 0, None),
+        # The proxy has already waited long.
+        (504, {}, 0, None),
     ],
 )
 def test_wait_follows_the_server(
