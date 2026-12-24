@@ -795,6 +795,13 @@ async function setMicActive(active, openedStream) {
       return;
     }
     mic = { stream, context: null, source: null, node: null };
+    for (const track of stream.getTracks()) {
+      track.addEventListener("ended", () => {
+        if (request === micRequest) {
+          releaseMic("麦克风已断开，请检查输入设备后重试。");
+        }
+      });
+    }
     const context = new AudioContext({ sampleRate: 16000 });
     mic.context = context;
     // A native click can request capture, but Web Audio may still require a click in the browser.
@@ -841,13 +848,6 @@ async function setMicActive(active, openedStream) {
       }
     };
     source.connect(node); node.connect(context.destination);
-    for (const track of stream.getTracks()) {
-      track.addEventListener("ended", () => {
-        if (request === micRequest) {
-          releaseMic("麦克风已断开，请检查输入设备后重试。");
-        }
-      });
-    }
     micOpening = false;
     // note (Haoling Pu): a microphone that did not open, for example because another program uses it, must not be asked for first on the next visit.
     if (wantedMicrophoneId) localStorage.microphone = wantedMicrophoneId;
