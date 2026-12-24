@@ -336,17 +336,29 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                 ok, subrole = optional_attribute(element, "AXSubrole")
                 if not ok:
                     continue
-            if not role or (enabled is not None and not enabled) or subrole == "AXSecureTextField":
+            if (
+                not role
+                or (enabled is not None and not enabled)
+                or subrole == "AXSecureTextField"
+            ):
                 continue
             # Unlabelled page rows and checkboxes must not crowd out the buttons.
-            get_label = explicit_label if in_page and raw_role in ("AXRow", "AXCheckBox") else label
-            details = read_attributes(element, "AXTitle", "AXPosition", "AXSize", "AXSelected")
+            get_label = (
+                explicit_label
+                if in_page and raw_role in ("AXRow", "AXCheckBox")
+                else label
+            )
+            details = read_attributes(
+                element, "AXTitle", "AXPosition", "AXSize", "AXSelected"
+            )
             if details is None:
                 name = get_label(element)
                 rect = bounds(element) if name else None
             else:
                 title, position, size, selected = details
-                name = " ".join(str(title).split())[:100] if title else get_label(element)
+                name = (
+                    " ".join(str(title).split())[:100] if title else get_label(element)
+                )
                 rect = rectangle(position, size) if name else None
             if rect is None:
                 continue
@@ -362,7 +374,11 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                     state = {1: " [checked]", 0: " [unchecked]"}.get(
                         attribute(element, "AXValue"), ""
                     )
-                elif (selected if details is not None else attribute(element, "AXSelected")):
+                elif (
+                    selected
+                    if details is not None
+                    else attribute(element, "AXSelected")
+                ):
                     # Note (Wilson Zheng): System Settings draws choices such as Light and Dark as buttons, and without this the model clicked the chosen one again.
                     state = " [selected]"
                 group = (
