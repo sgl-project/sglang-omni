@@ -179,6 +179,45 @@ func TestSGLiveStopBeforeItTypes(t *testing.T) {
 	}
 }
 
+// An answer that begins a new task lets its request act here, unless the user
+// pressed Stop before the gateway began it.
+func TestSGLiveAnswerThatBeginsATaskActsHere(t *testing.T) {
+	const words = "new task: " + dictateHere
+	began := `< {"request": "r2", "type": "user_text", "text": "` + words + `"}`
+	call := strings.ReplaceAll(calls(t)[len(calls(t))-1], `"r1"`, `"r2"`)
+	asked := []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"book the workshop","id":"r1"}`,
+		`< {"request": "r1", "type":"assistant_message","kind":"question","text":"Which day?","id":4}`,
+		`> {"type":"question_response","id":4,"request":"r2","text":"` + words + `"}`}
+	for name, tc := range map[string]struct {
+		more   []string
+		stop   bool
+		state  harness.State
+		pastes int
+	}{
+		"goes on": {[]string{began, `< {"type": "ended", "request": "r1"}`, call,
+			`> {"type":"call_result","call_id":"c1","output":{"result":"done","change":"seen","checked":"value"}}`,
+			`< {"request": "r2", "type":"done","answer":"Typed."}`, `< {"type": "ended", "request": "r2"}`}, false, harness.Waiting, 1},
+		"stopped": {[]string{`< {"type":"question_answered","id":4}`, `> {"type":"stop"}`, began, call,
+			`> {"type":"call_result","call_id":"c1","output":{"result":"refused","reason":"stopped","message":"The task was stopped."}}`,
+			`< {"type": "ended", "request": "r1"}`, `< {"type": "ended", "request": "r2"}`}, true, harness.Stopped, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, item := speakToSGLive(t, sglivetest.Serve(t, slices.Concat(asked, tc.more)), "book the workshop", holding(t, "今天天气不错"))
+			a.pump("the question", func() bool { return item.snap.State == harness.Asking })
+			ask := sgliveCard(a, item).Asks[0]
+			a.chooseTaskOption(item.id, ask.ID, ask.Questions[0].ID, words)
+			if tc.stop {
+				a.pump("the gateway has the answer", func() bool { return item.snap.State == harness.Working })
+				a.stopTask(item.id)
+			}
+			a.pump("the end", func() bool { return !item.snap.State.Busy() })
+			if got := pastes(t, a); len(got) != tc.pastes || item.snap.State != tc.state {
+				t.Fatalf("pasted %+v, state %s, %v", got, item.snap.State, item.snap.Err)
+			}
+		})
+	}
+}
+
 // A connection that breaks ends the action: nobody would hear what it came to.
 func TestSGLiveBreaksBeforeItTypes(t *testing.T) {
 	a, item := speakToSGLive(t, sglivetest.Serve(t, append(calls(t), sglivetest.Broken)), dictateHere)

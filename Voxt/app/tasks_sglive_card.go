@@ -15,6 +15,15 @@ import (
 
 // take moves the task on by one event of its requests. It needs link.mu.
 func (r *sgliveRun) take(e sglive.Event) {
+	if e.Type == "user_text" && r.turn.Begins(e) {
+		// Note (Jiaxin Deng): Try again sends these words, and without the new ones it would do the replaced task.
+		r.snap.Words = append(slices.Clip(r.snap.Words), e.Text)
+		if r.snap.State != harness.Stopping { // it can begin after the user pressed Stop
+			screen := r.replied
+			screen.run, screen.request = r, e.Request
+			r.link.hand.Begin(e.Request, &screen)
+		}
+	}
 	refused := r.turn.Refuses(e)
 	if !r.turn.Apply(e) {
 		return
@@ -59,6 +68,10 @@ func (r *sgliveRun) take(e sglive.Event) {
 func (r *sgliveRun) showAsk() {
 	open := r.turn.Ask
 	if r.snap.State == harness.Stopping {
+		return
+	}
+	if r.press.open() {
+		r.snap.State, r.snap.Asks = harness.Asking, []harness.Ask{r.press.ask}
 		return
 	}
 	if open.ID == 0 {

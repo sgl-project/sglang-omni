@@ -422,14 +422,46 @@ def test_new_task_cancels_old_question_without_clearing_new_owner(
     asyncio.run(run())
 
 
+def test_resuming_a_folded_task_keeps_its_clarification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later request to resume the report lost the user's choice of Friday."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            question = asyncio.create_task(
+                gateway.ask_user("Which day?", gateway.executor)
+            )
+            await asyncio.sleep(0)
+            await gateway.answer_question(gateway.question_id, "Friday")
+            assert await question == "Friday"
+            memory = gateway.memory
+            memory.record(EventKind.ACTION, "open report")
+            memory.record(EventKind.INTERRUPTION, "voice")
+            memory.record(EventKind.INSTRUCTION, "Fill the form")
+            for step in range(30):
+                memory.record(EventKind.ACTION, f"click field {step}")
+            assert not any("Friday" in line for line in memory.recent_lines())
+            prompt = gateway.look_task("Resume the report")
+            assert (
+                'User: "Prepare the report"\n'
+                "  conversation: Question: Which day?\n"
+                "  conversation: User reply: Friday\n"
+                "  (interrupted: voice after 1 action)\n"
+                'User: "Fill the form"'
+            ) in prompt
+
+    asyncio.run(run())
+
+
 def test_dialogue_memory_is_bounded_without_incrementing_or_interrupting_requests() -> (
     None
 ):
     memory = SessionMemory(recent_events=4, budget_characters=500)
     memory.record(EventKind.INSTRUCTION, "Prepare a report")
     for number in range(50):
-        memory.record(EventKind.DIALOGUE, f"Question: report date {number}?")
-        memory.record(EventKind.DIALOGUE, "User reply: Friday")
+        memory.record(EventKind.QUESTION, f"report date {number}?")
+        memory.record(EventKind.REPLY, "Friday")
     assert memory.request_number == 1
     assert len("\n".join(memory.lines())) <= 500
     assert not any("interrupted" in line for line in memory.lines())

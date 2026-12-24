@@ -42,6 +42,7 @@ from gateway.executor.requests import (
     data_url,
     executor_headers,
     line_body,
+    screen_upload,
     sse_payload,
     with_reasoning,
 )
@@ -200,12 +201,15 @@ class ModelCalls:
         action_text = ActionText()
         pending: dict[int, ToolCall] = {}
         calls_finished = False
-        async with client.stream(
-            "POST",
-            f"{self.base_url}/chat/completions",
-            json=self.request(body),
-            headers=executor_headers(self.key_variable),
-        ) as reply:
+        async with (
+            screen_upload(self.emit),
+            client.stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                json=self.request(body),
+                headers=executor_headers(self.key_variable),
+            ) as reply,
+        ):
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
                 payload = sse_payload(raw)
@@ -368,10 +372,8 @@ class ModelCalls:
                             if yielded == MAX_LINES:
                                 return
                         fenced = fenced or fence
-                        if (
-                            is_command(line)
-                            and line.strip().strip("`").split(" ", 1)[0] == "done"
-                        ):
+                        command = line.strip().strip("`").split(" ", 1)[0]
+                        if is_command(line) and command in ("done", "done.", "done。"):
                             # Note (Jiaxin Deng): done ends the step, so every later line belongs to its answer (a read-out
                             # paragraph); acting on the first line alone cut such answers short.
                             done = line
@@ -548,7 +550,10 @@ class ModelCalls:
             for attempt in range(3):
                 started = False
                 try:
-                    async with self.claude.messages.stream(**params) as stream:
+                    async with (
+                        screen_upload(self.emit),
+                        self.claude.messages.stream(**params) as stream,
+                    ):
                         async for delta in stream.text_stream:
                             started = True
                             yield delta
@@ -569,12 +574,15 @@ class ModelCalls:
                     yield content
             if draft:
                 return
-        async with client.stream(
-            "POST",
-            f"{self.base_url}/chat/completions",
-            json=body,
-            headers=executor_headers(self.key_variable),
-        ) as reply:
+        async with (
+            screen_upload(self.emit),
+            client.stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                json=body,
+                headers=executor_headers(self.key_variable),
+            ) as reply,
+        ):
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
                 for content in self.read_chunk(raw):

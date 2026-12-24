@@ -4,13 +4,18 @@ import asyncio
 import io
 import json
 import os
+import socket
+import subprocess
+import sys
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway import native_client, server
+from gateway import __main__ as gateway_main
+from gateway import config, native_client, server
 from gateway.native_client import NativeDesktopClient
 from gateway.session import bar_control
 from gateway.session.gateway import Gateway
+from gateway.session.options import ROOT
 from patching import patch_all
 from websockets.exceptions import ConnectionClosedError
 from websockets.frames import Close
@@ -554,3 +559,183 @@ def test_stop_capture_skips_helper_stop_ipc_when_capture_not_running(
             assert client.process is None and client.reader is None
 
     asyncio.run(run())
+
+
+def test_watch_native_client_requests_shutdown_on_return_or_error_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[bool] = []
+    monkeypatch.setattr(server, "shutdown_server", calls.append)
+
+    async def run() -> None:
+        async def finish() -> None:
+            return None
+
+        async def fail() -> None:
+            raise RuntimeError("The native desktop session could not connect")
+
+        async def hang() -> None:
+            await asyncio.Future()
+
+        normal = server.watch_native_client(asyncio.create_task(finish()))
+        await normal
+        await asyncio.sleep(0)
+        assert calls == [False]
+
+        broken = server.watch_native_client(asyncio.create_task(fail()))
+        with pytest.raises(RuntimeError, match="could not connect"):
+            await broken
+        await asyncio.sleep(0)
+        assert calls == [False, True]
+        assert "The native desktop session could not connect" in capsys.readouterr().err
+
+        cancelled = server.watch_native_client(asyncio.create_task(hang()))
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        await asyncio.sleep(0)
+        assert calls == [False, True]
+
+    asyncio.run(run())
+
+
+def free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+@pytest.mark.parametrize("trigger", ["end_button", "bar_exit", "connect_error"])
+def test_native_server_shuts_down_and_cleans_resources_when_session_ends(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    trigger: str,
+) -> None:
+    port = free_loopback_port()
+    test_settings = config.Settings(
+        host="127.0.0.1",
+        port=port,
+        desktop=True,
+        native_client=True,
+        status_bar=True,
+        front_ws="",
+        tts_base_url="",
+    )
+    gateway = Gateway()
+    monitor = Mock(ignored_process_id=None, stop=Mock())
+    page = Mock(
+        monitor=monitor,
+        pointer_bar=None,
+        hidden_process_id=None,
+        initial_pointer=Mock(return_value={}),
+    )
+    bar_process = Mock(pid=4242, poll=Mock(return_value=None))
+    pending_triggers: list[asyncio.Task[None]] = []
+
+    def on_bar_send(event: dict[str, object]) -> None:
+        if (
+            not pending_triggers
+            and event.get("type") == "session_state"
+            and event.get("connected") is True
+        ):
+            if trigger == "end_button":
+                pending_triggers.append(
+                    asyncio.create_task(gateway.handle_bar_command("end"))
+                )
+            elif trigger == "bar_exit":
+                pending_triggers.append(
+                    asyncio.create_task(gateway.handle_bar_exit(bar_process))
+                )
+
+    panel = Mock(
+        is_open=True,
+        process=bar_process,
+        send=Mock(side_effect=on_bar_send),
+        close=Mock(),
+    )
+
+    def fake_start_bar() -> None:
+        gateway.bar = panel
+
+    gateway.start_bar = fake_start_bar
+    monkeypatch.setattr(server, "gateway", gateway)
+    monkeypatch.setattr(server, "settings", test_settings)
+    monkeypatch.setattr(server, "CLIENT", False)
+    monkeypatch.setattr(server, "DESKTOP", True)
+    monkeypatch.setattr(server, "MACOS", True)
+    monkeypatch.setattr(server, "NATIVE_CLIENT", True)
+    monkeypatch.setattr(server, "STATUS_BAR", True)
+    monkeypatch.setattr(server, "FRONT_WS", "")
+    monkeypatch.setattr(server, "TTS_BASE_URL", "")
+    monkeypatch.setattr(server, "warm_up", AsyncMock())
+    monkeypatch.setattr(
+        server, "InputMonitor", Mock(return_value=monitor), raising=False
+    )
+    monkeypatch.setattr(server, "DesktopPage", Mock(return_value=page), raising=False)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
+    patch_all(monkeypatch, "session", "MACOS", True)
+    if trigger == "connect_error":
+        monkeypatch.setattr(
+            NativeDesktopClient,
+            "run",
+            AsyncMock(
+                side_effect=RuntimeError("The native desktop session could not connect")
+            ),
+        )
+
+    exit_code = gateway_main.run_native_server("127.0.0.1", port)
+    expected_code = 1 if trigger == "connect_error" else 0
+    assert exit_code == expected_code
+    assert server.shutdown_server is None
+    monitor.stop.assert_called_once()
+    panel.close.assert_called_once()
+    assert gateway.bar is None
+    assert gateway.http.is_closed
+    if trigger == "connect_error":
+        assert "The native desktop session could not connect" in capsys.readouterr().err
+    else:
+        assert len(pending_triggers) == 1
+
+
+def test_run_native_server_returns_startup_failure_when_uvicorn_does_not_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_server = Mock(started=False, should_exit=False, run=Mock())
+    monkeypatch.setattr(gateway_main.uvicorn, "Server", Mock(return_value=fake_server))
+    assert (
+        gateway_main.run_native_server("127.0.0.1", 8900)
+        == gateway_main.STARTUP_FAILURE
+    )
+    assert server.shutdown_server is None
+    fake_server.run.assert_called_once()
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("darwin", "win32"),
+    reason="--desktop requires macOS or Windows",
+)
+def test_entry_point_dispatches_native_client_after_loading_settings() -> None:
+    code = (
+        "import runpy, sys, uvicorn\n"
+        "class FakeServer:\n"
+        "    def __init__(self, cfg):\n"
+        "        self.cfg = cfg\n"
+        "        self.started = True\n"
+        "        self.should_exit = False\n"
+        "    def run(self):\n"
+        "        from gateway import server\n"
+        "        from gateway.executor import executor\n"
+        "        print(self.cfg.host, self.cfg.port, executor.MAX_STEPS, callable(server.shutdown_server))\n"
+        "        server.request_shutdown(failed=False)\n"
+        "uvicorn.Server = FakeServer\n"
+        "sys.argv = ['gateway', '--desktop', '--native-client', '--front-ws', 'off', '--port', '9000', '--max-steps', '7']\n"
+        "runpy.run_module('gateway', run_name='__main__')\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.split() == ["127.0.0.1", "9000", "7", "True"]

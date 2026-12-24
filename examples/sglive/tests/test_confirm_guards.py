@@ -782,6 +782,7 @@ def test_a_mark_on_a_line_that_presses_nothing_is_refused(line: str) -> None:
 
 def test_a_marked_action_ends_a_typed_text_but_a_sentence_does_not() -> None:
     assert is_command("ask click 640 400 Send", in_text=True)
-    assert is_command("ask enter", in_text=True)
+    for line in ("ask enter", "ask enter."):
+        assert is_command(line, in_text=True)
     for line in ("ask key customers for feedback", "ask open questions first"):
         assert not is_command(line, in_text=True)

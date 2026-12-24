@@ -93,13 +93,17 @@ class Speech:
             self.executor.may_act.clear()
 
     def release(self) -> None:
-        if (
-            self.executor
-            and not self.composing
-            and not self.speech
-            and not self.pending
-        ):
+        if self.speech or self.pending:
+            return
+        elif self.partials:
+            # note (XinhhD): When speech ends without a route, a late partial "stop" could hold the task again.
+            self.partials.reset()
+        else:
+            pass
+        if self.executor and not self.composing:
             self.executor.may_act.set()
+        else:
+            pass
 
     def open_screen(self) -> None:
         if (
@@ -115,7 +119,11 @@ class Speech:
             # Note (Jiaxin Deng): the same capture as step 0's, since only a frame equal to the byte is reused.
             camera = self.make_executor(True, self.on_executor_event)
             self.screen = ScreenPrefill(
-                camera.base_url, self.http, camera.key_variable, camera=camera
+                camera.base_url,
+                self.http,
+                camera.emit,
+                camera.key_variable,
+                camera=camera,
             )
 
     def pause_screen(self) -> None:

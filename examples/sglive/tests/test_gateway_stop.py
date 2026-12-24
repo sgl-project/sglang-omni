@@ -15,6 +15,7 @@ from gateway.executor.tabs import Tabs
 from gateway.session import front as session_front
 from gateway.session import phrases, routing, speech
 from gateway.session.gateway import Gateway
+from gateway.session.memory import EventKind
 from patching import patch_all, patched
 
 
@@ -163,6 +164,39 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(pending, return_exceptions=True)
         self.assertTrue(pending.cancelled())
         stop_loading.assert_not_awaited()
+
+    async def test_stop_marks_the_old_request_before_browser_cleanup(self) -> None:
+        """A request that finished during stop_loading was remembered as interrupted."""
+        gateway = self.gateway
+        gateway.memory.record(EventKind.INSTRUCTION, "Find flights to Paris")
+        gateway.task = asyncio.create_task(asyncio.Event().wait())
+        gateway.executor = gateway.make_executor(True, gateway.on_executor_event)
+        route = AsyncMock(return_value={"action": "look"})
+
+        async def next_request() -> bool:
+            gateway.start_text("Check the weather", 0.0)
+            await gateway.pending
+            return False
+
+        async def answer(task: str) -> str:
+            await gateway.on_executor_event({"type": "done", "answer": "Sunny"})
+            return "Sunny"
+
+        with (
+            patch.object(gateway.executor, "stop_loading", side_effect=next_request),
+            patch.object(routing, "route_request", route),
+            patch.object(routing.Executor, "run", side_effect=answer),
+        ):
+            await gateway.stop("button")
+
+        previous = ['User: "Find flights to Paris"', "  (interrupted: button)"]
+        self.assertEqual(route.await_args.args[4], previous)
+        expected = previous + ['User: "Check the weather"', "  you: done Sunny"]
+        self.assertEqual(gateway.memory.lines(), expected)
+        gateway.memory.record(EventKind.INSTRUCTION, "Fill the form")
+        for step in range(30):
+            gateway.memory.record(EventKind.ACTION, f"click field {step}")
+        self.assertEqual(gateway.memory.lines()[:4], expected)
 
     async def test_browser_dictation_ends_before_disconnect_cleanup(self) -> None:
         """A reconnect during browser cleanup could still inherit dictation mode."""
@@ -899,6 +933,58 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
         ):
             await server.client_socket(socket)
         self.assertEqual(self.gateway.carried + self.gateway.pending_audio, b"")
+
+
+@pytest.mark.parametrize("ending", ["empty", "error", "disconnect"])
+def test_late_partial_stop_cannot_pause_a_resumed_task(
+    ending: Literal["empty", "error", "disconnect"],
+) -> None:
+    """A late partial 'stop' held the executor again after speech ended without a route."""
+
+    async def run() -> None:
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def transcribe(pcm: bytes, sample: str = "asr_ms") -> str:
+            if sample == "partial_asr_ms":
+                started.set()
+                try:
+                    await resume.wait()
+                except asyncio.CancelledError:
+                    pass
+                return "stop"
+            elif ending == "error":
+                raise httpx.ReadTimeout("final transcription")
+            else:
+                return ""
+
+        with patched("session", "LISTEN_AHEAD", True):
+            gateway = Gateway()
+        await gateway.http.aclose()
+        gateway.broadcast = AsyncMock()
+        gateway.transcribe = transcribe
+        gateway.executor = gateway.make_executor(True, gateway.on_executor_event)
+        gateway.executor.may_act.set()
+        loud = array("h", [2000] * 2048).tobytes()
+        for _ in range(8):
+            await gateway.on_mic(loud)
+        await asyncio.wait_for(started.wait(), timeout=5)
+        partial = gateway.partials.job
+        assert not gateway.executor.may_act.is_set()
+        if ending == "disconnect":
+            socket = AsyncMock(headers={})
+            socket.receive.return_value = {"type": "websocket.disconnect"}
+            with patch.object(server, "gateway", gateway):
+                await server.client_socket(socket)
+        else:
+            for _ in range(5):
+                await gateway.on_mic(bytes(4096))
+            await asyncio.wait_for(gateway.pending, timeout=5)
+        assert gateway.executor.may_act.is_set()
+        resume.set()
+        await asyncio.wait_for(partial, timeout=5)
+        assert gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
 
 
 def test_a_trace_that_cannot_be_written_is_ignored(monkeypatch, tmp_path) -> None:

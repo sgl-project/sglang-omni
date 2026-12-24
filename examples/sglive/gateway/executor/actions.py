@@ -155,7 +155,7 @@ ASKABLE = (
 )
 # Stricter inside a typed text, where "ask key customers" is a line of the text.
 ASK_IN_TEXT = re.compile(
-    r"ask\s+(?:enter|key\s+\S+|(?:click|double|drag|hold|select)\s.*\d.*)"
+    r"ask\s+(?:enter[.。]?|key\s+\S+|(?:click|double|drag|hold|select)\s.*\d.*)"
 )
 
 
@@ -163,6 +163,10 @@ def is_command(line: str, in_text: bool = False) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
     cleaned = line.strip().strip("`").strip()
     kind, _, rest = cleaned.partition(" ")
+    if not rest and kind.endswith((".", "。")):
+        kind = kind[:-1]
+    else:
+        pass
     if kind == "ask":
         return bool(ASK_IN_TEXT.fullmatch(cleaned)) if in_text else is_command(rest)
     elif kind == "note":
@@ -227,6 +231,10 @@ def parse_action(line: str) -> dict:
     line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")
     rest = rest.strip()
+    if not rest and kind.endswith((".", "。")):
+        kind = kind[:-1]
+    else:
+        pass
     if kind in ("click", "double") and rest.startswith("#"):
         return {
             "action": {"click": "click", "double": "double_click"}[kind],
@@ -284,9 +292,10 @@ def parse_action(line: str) -> dict:
         x, y, dy = map(int, scroll_match.groups())
         return {"action": "scroll", "x": x, "y": y, "dy": dy}
     elif kind == "scroll":
-        return {"action": "scroll", "dy": int(SCROLL_DY_PREFIX.sub("", rest))}
+        rest = SCROLL_DY_PREFIX.sub("", rest)
+        return {"action": "scroll", "dy": int(re.sub(r"(?<=\w)[.。]$", "", rest))}
     elif kind == "tab":
-        return {"action": "tab", "index": int(rest)}
+        return {"action": "tab", "index": int(re.sub(r"(?<=\w)[.。]$", "", rest))}
     elif kind == "key":
         # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
         return {"action": "key", "key": re.sub(r"(?<=\w)[.。]$", "", rest)}
