@@ -392,7 +392,7 @@ class PageChecks:
         return await self.held(LAYOUT_JS)
 
     async def place(
-        self, layout: JSHandle | None, points: list, eased: bool
+        self, layout: JSHandle | None, points: list, again: bool, acted: bool
     ) -> bool | None:
         """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
         of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
@@ -401,7 +401,7 @@ class PageChecks:
             return None
         try:
             return await self.answered(
-                self.page.evaluate(IN_PLACE_JS, [layout, points, eased])
+                self.page.evaluate(IN_PLACE_JS, [layout, points, again or acted, again])
             )
         except PlaywrightError:
             # The layout went away with its page.
@@ -449,7 +449,7 @@ class PageChecks:
                     place = self.listed_place(action, target)
                 else:
                     place = await self.place(
-                        layout, list(zip([aim, *points[1:]], points)), again or acted
+                        layout, list(zip([aim, *points[1:]], points)), again, acted
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
