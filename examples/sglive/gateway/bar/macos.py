@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import queue
 import sys
 import time
@@ -20,8 +21,10 @@ from gateway.bar.subtitle import AgentSubtitleOverlay
 
 MARGIN = 12
 POLL_SECONDS = 0.05
+POINTER_HIDE_POLL_SECONDS = 0.005
 # Listing the windows on screen costs more than a redraw, so the screen in use is looked up less often.
 SCREEN_POLL_SECONDS = 0.5
+OVERLAY_WINDOW_NAMES = ("SGLive Agent Pointer", "SGLive Agent Subtitle")
 # The material alone turns light gray over a bright window, where the colored text is hard to read.
 GLASS_OPACITY = 0.95
 PANEL_GLASS = "#222527"
@@ -78,6 +81,98 @@ def confirmation_panel_frame(
 class PanelCallback(Protocol):
     def __call__(self) -> None:
         pass
+
+
+class ScreenVisibilityCheck(Protocol):
+    def __call__(self) -> bool:
+        pass
+
+
+class PointerAckSender(Protocol):
+    def __call__(self, ack_id: int) -> None:
+        pass
+
+
+def panel_is_on_screen(pid: int | None = None) -> bool:
+    """Whether WindowServer still lists an interactive window of this bar process on screen."""
+    owner = os.getpid() if pid is None else pid
+    windows = Quartz.CGWindowListCopyWindowInfo(
+        Quartz.kCGWindowListOptionOnScreenOnly,
+        Quartz.kCGNullWindowID,
+    )
+    return any(
+        window.get("kCGWindowOwnerPID") == owner
+        and window.get("kCGWindowName") not in OVERLAY_WINDOW_NAMES
+        for window in windows or []
+    )
+
+
+def transition_animation_behavior(
+    should_show: bool,
+    pointer_lock_id: int | None,
+    connected: bool,
+    hidden_for_pointer_lock: bool,
+    disconnected: bool,
+) -> tuple[int, bool]:
+    """Choose macOS window animation behavior and updated pointer-lock hide state."""
+    if should_show:
+        disable_animation = hidden_for_pointer_lock and not disconnected
+        return (
+            (
+                AppKit.NSWindowAnimationBehaviorNone
+                if disable_animation
+                else AppKit.NSWindowAnimationBehaviorDefault
+            ),
+            False,
+        )
+    else:
+        for_pointer_lock = pointer_lock_id is not None
+        return (
+            (
+                AppKit.NSWindowAnimationBehaviorNone
+                if for_pointer_lock
+                else AppKit.NSWindowAnimationBehaviorDefault
+            ),
+            for_pointer_lock and connected,
+        )
+
+
+class PointerAckGate:
+    """Delay pointer lock acknowledgements until WindowServer hides the panel."""
+
+    def __init__(
+        self,
+        is_on_screen: ScreenVisibilityCheck,
+        send_ack: PointerAckSender,
+    ) -> None:
+        self.is_on_screen = is_on_screen
+        self.send_ack = send_ack
+        self.pending_ids: list[int] = []
+        self.panel_visible = False
+
+    def record(self, ack_id: int) -> None:
+        if ack_id not in self.pending_ids:
+            self.pending_ids.append(ack_id)
+
+    def set_visible(self, visible: bool) -> None:
+        self.panel_visible = visible
+        if visible:
+            self.pending_ids.clear()
+
+    def flush(self) -> bool:
+        """Send pending acknowledgements once hidden off screen; return True while still waiting."""
+        if not self.pending_ids or self.panel_visible:
+            return False
+        if self.is_on_screen():
+            return True
+        ack_ids = list(self.pending_ids)
+        self.pending_ids.clear()
+        for ack_id in ack_ids:
+            self.send_ack(ack_id)
+        return False
+
+    def clear(self) -> None:
+        self.pending_ids.clear()
 
 
 SHORTCUT_MODIFIERS = (
@@ -671,6 +766,24 @@ def main() -> None:
     panel_visible = not has_controls
     if panel_visible:
         panel.orderFrontRegardless()
+    ack_gate = PointerAckGate(
+        panel_is_on_screen,
+        lambda ack_id: send_message({"type": "bar_ack", "id": ack_id}),
+    )
+    ack_gate.set_visible(panel_visible)
+    hidden_for_pointer_lock = False
+    ack_timer_scheduled = False
+
+    def schedule_ack_flush(timer: AppKit.NSTimer | None = None) -> None:
+        nonlocal ack_timer_scheduled
+        if timer is not None:
+            ack_timer_scheduled = False
+        if ack_gate.flush() and not ack_timer_scheduled:
+            ack_timer_scheduled = True
+            AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
+                POINTER_HIDE_POLL_SECONDS, False, schedule_ack_flush
+            )
+
     pointer = (
         AgentPointerOverlay(panel.collectionBehavior())
         if "--cursor" in sys.argv
@@ -681,8 +794,8 @@ def main() -> None:
     )
 
     def refresh(timer: AppKit.NSTimer) -> None:
-        nonlocal panel_visible, placed, tracked_screen, checked_at, current_view
-        nonlocal progress_until, assistant_revision
+        nonlocal panel_visible, hidden_for_pointer_lock, placed, tracked_screen
+        nonlocal checked_at, current_view, progress_until, assistant_revision
         now = time.monotonic()
         if has_controls and progress_until and now >= progress_until:
             progress_until = 0.0
@@ -715,12 +828,15 @@ def main() -> None:
                     placed = actual_origin.x, actual_origin.y
             if pointer is not None:
                 pointer.refresh_display()
+        got_controls_view = False
+        disconnected = False
         while True:
             try:
                 view = views.get_nowait()
             except queue.Empty:
                 break
             if view is None:
+                ack_gate.clear()
                 app.terminate_(None)
                 return
             if pointer is not None:
@@ -734,53 +850,81 @@ def main() -> None:
                 )
                 continue
 
+            got_controls_view = True
             current_view = view
             if view.assistant_revision != assistant_revision:
                 assistant_revision = view.assistant_revision
                 progress_until = (
                     now + PROGRESS_SECONDS if view.assistant_kind == "progress" else 0.0
                 )
+            if view.pointer_ack_id is not None:
+                ack_gate.record(view.pointer_ack_id)
+            elif view.pointer_lock_id is None:
+                ack_gate.clear()
+            if not view.connected:
+                disconnected = True
+
+        if has_controls and got_controls_view:
             resize_capsule(current_width())
-            panel.setIgnoresMouseEvents_(not view.interactive)
-            should_show = view.connected and view.interactive
+            panel.setIgnoresMouseEvents_(not current_view.interactive)
+            should_show = current_view.connected and current_view.interactive
             if should_show != panel_visible:
                 panel_visible = should_show
+                behavior, hidden_for_pointer_lock = transition_animation_behavior(
+                    panel_visible,
+                    current_view.pointer_lock_id,
+                    current_view.connected,
+                    hidden_for_pointer_lock,
+                    disconnected,
+                )
+                panel.setAnimationBehavior_(behavior)
                 if panel_visible:
                     panel.orderFrontRegardless()
                 else:
                     panel.orderOut_(None)
-            if view.pointer_ack_id is not None:
-                send_message({"type": "bar_ack", "id": view.pointer_ack_id})
-            end_button.setEnabled_(view.connected)
+            elif disconnected or not current_view.connected:
+                hidden_for_pointer_lock = False
+            ack_gate.set_visible(panel_visible)
+            schedule_ack_flush()
+            end_button.setEnabled_(current_view.connected)
             task_status = (
                 "等待确认"
-                if view.confirming
-                else ("等待回复" if view.question_id is not None else view.status)
+                if current_view.confirming
+                else (
+                    "等待回复"
+                    if current_view.question_id is not None
+                    else current_view.status
+                )
             )
-            if view.phase is Phase.HEARING and not view.confirming:
+            if current_view.phase is Phase.HEARING and not current_view.confirming:
                 task_status = "正在听取指令…"
-            elif view.phase is Phase.IDLE and view.mic_message and not view.mic_active:
-                task_status = view.mic_message
+            elif (
+                current_view.phase is Phase.IDLE
+                and current_view.mic_message
+                and not current_view.mic_active
+            ):
+                task_status = current_view.mic_message
             if (
-                view.phase is Phase.IDLE
-                and view.mic_active
+                current_view.phase is Phase.IDLE
+                and current_view.mic_active
                 and task_status == "等待指令"
             ):
                 task_status = "正在监听"
             style_button(status_button, task_status, PANEL_GLASS)
             status_button.setToolTip_(
-                f"{view.confirmation_action or view.assistant_text or task_status} · 点击输入指令，拖动背景移动"
+                f"{current_view.confirmation_action or current_view.assistant_text or task_status} · 点击输入指令，拖动背景移动"
             )
             status_button.setAccessibilityLabel_(task_status + "，点击输入指令")
             bar_outline.layer().setBorderColor_(
                 layer_color(
                     STATUS_TINTS.get(
-                        view.phase, TEAL if view.mic_active else PANEL_EDGE
+                        current_view.phase,
+                        TEAL if current_view.mic_active else PANEL_EDGE,
                     )
                 )
             )
             refresh_action()
-            if not view.connected:
+            if disconnected:
                 end_editing(False)
 
         if pointer is not None:
