@@ -554,7 +554,8 @@ enum Correction {
     /// a cue right after it takes it back too ("八句，等等，错了，是十六句"), so then there is no second clause.
     static func afterCue(_ s: String) -> [(String, String)] {
         let ns = s as NSString
-        func empty(_ c: String) -> Bool { AddedNumbers.has(#"^(?:嗯+|呃+|啊+|哦+|哎+|那个|就是|等等|等一下|我想想|不对|不是|错了|说错了?)+啊?$"#, c) }
+        // One character at a time: with "嗯+" inside the outer "+", a loop of 30 嗯 never finished.
+        func empty(_ c: String) -> Bool { AddedNumbers.has(#"^(?:嗯|呃|啊|哦|哎|那个|就是|等等|等一下|我想想|不对|不是|错了|说错了?)+$"#, c) }
         return AddedNumbers.re(#"不对|错了|说错了?"#).matches(in: s, range: NSRange(location: 0, length: ns.length)).compactMap { m in
             let c = ns.substring(from: NSMaxRange(m.range)).split(whereSeparator: { "，,。.！!？?；;、\n".contains($0) }).prefix(5)
                 .map { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
@@ -580,11 +581,11 @@ enum DigitRuns {
     static let word: [String: Character] = ["zero": "0", "oh": "0", "o": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
         "six": "6", "seven": "7", "eight": "8", "nine": "9", "零": "0", "〇": "0", "一": "1", "幺": "1", "二": "2", "两": "2", "三": "3",
         "四": "4", "五": "5", "六": "6", "七": "7", "八": "8", "九": "9"]
-    static let tok = try! NSRegularExpression(pattern: #"[a-z]+|[\x{4e00}-\x{9fff}]|\d"#)
+    static let tok = try! NSRegularExpression(pattern: #"[A-Za-z]+|[\x{4e00}-\x{9fff}]|\d"#)
     static let cue = try! NSRegularExpression(pattern: #"不对|不是|错了|等等|说错|我是说|\bno\b|\bwait\b|\bnot\b|\bsorry\b|\bactually\b|\bI mean\b"#, options: [.caseInsensitive])
     private static func tokens(_ s: String) -> [(String, Int, Int)] {
-        let l = s.lowercased() as NSString
-        return tok.matches(in: l as String, range: NSRange(location: 0, length: l.length)).map { (l.substring(with: $0.range), $0.range.location, NSMaxRange($0.range)) }
+        let ns = s as NSString  // matched before lowercasing: "İ" gets longer, and the ranges cut the original
+        return tok.matches(in: s, range: NSRange(location: 0, length: ns.length)).map { (ns.substring(with: $0.range).lowercased(), $0.range.location, NSMaxRange($0.range)) }
     }
     static func isDigit(_ t: String) -> Bool { t.count == 1 && t.first!.isASCII && t.first!.isNumber }
     static func runs(_ a: String, skipCorrected: Bool = false) -> [String] {
