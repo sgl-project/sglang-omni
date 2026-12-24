@@ -54,7 +54,7 @@
     <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
     <script src="../_static/js/sidebar_company_toggle.js?v=a607c0d6"></script>
     <script src="../_static/js/qwen3_omni_server_generator.js?v=d7738e8a"></script>
-    <script src="../_static/js/ming_omni_server_generator.js?v=7979a72f"></script>
+    <script src="../_static/js/ming_omni_server_generator.js?v=faabc35a"></script>
     <script src="../_static/js/voxt_anim.js?v=29b2ca9c"></script>
     <link rel="icon" href="../_static/logo.ico"/>
     <link rel="index" title="Index" href="../genindex.html" />
@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 24, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4733 at commit 79df3e154755. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4733 at commit 8f467e0dc0f5. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -331,6 +331,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/openmoss.html">OpenMOSS</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -1317,119 +1318,126 @@ curl<span class="w"> </span>--fail<span class="w"> </span>http://127.0.0.1:8000/
 <td><p>1</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-base-clone-motion</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-base-clone-xpu</span></code></p></td>
+<td><p>As <code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-base-clone</span></code></p></td>
+<td><p>As <code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-base-clone</span></code></p></td>
+<td><p>As <code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-base-clone</span></code></p></td>
+<td><p>3 Intel XPUs of 24 GB, one service per card (<a class="reference internal" href="../other_platforms/installation_xpu.html#streaming-cascade-turn-based-voice-agent-three-xpus"><span class="std std-ref">XPU guide</span></a>)</p></td>
+<td><p>Alignment worker on 8010, on the CPU</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-base-clone-motion</span></code></p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>Qwen3-4B-Instruct-2507 on 8000</p></td>
 <td><p>Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning <code class="docutils literal notranslate"><span class="pre">reference_zh.wav</span></code> in the <code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-base-clone</span></code> directory, with ELLSA 2 body and face motion (<code class="docutils literal notranslate"><span class="pre">motion</span></code>, stage <code class="docutils literal notranslate"><span class="pre">ellsa2_motion</span></code>)</p></td>
 <td><p>1</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool</span></code> (benchmark and CI)</p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool</span></code> (benchmark and CI)</p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>Inkling-2-Mini with DSpark on 8003, from <a class="reference internal" href="#inkling-2-mini-the-default-chat-model"><span class="std std-ref">a venv of its own</span></a>, its reasoning kept out of the speech, speaking through <code class="docutils literal notranslate"><span class="pre">tts_start</span></code> (speaking through a tool)</p></td>
 <td><p>Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning <code class="docutils literal notranslate"><span class="pre">voices/vivian.wav</span></code> with its transcript</p></td>
 <td><p>2: the language model on GPU 0, both speech models on GPU 1</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu</span></code> (voice demo)</p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu</span></code> (voice demo)</p></td>
 <td><p>As above</p></td>
 <td><p>As above</p></td>
 <td><p>As above</p></td>
 <td><p>1: every model on GPU 0, <a class="reference internal" href="#inkling-2-mini-on-one-gpu"><span class="std std-ref">the speech models started before the language model</span></a></p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk</span></code></p></td>
 <td><p>As above</p></td>
 <td><p>As above</p></td>
 <td><p>As above, with a <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> node running the speech_video stage, MuseTalk 1.5 in process, and publishing <code class="docutils literal notranslate"><span class="pre">jpeg_frame</span></code></p></td>
 <td><p>2, as above, the <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> stage on GPU 1</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu</span></code> (avatar demo)</p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu</span></code> (avatar demo)</p></td>
 <td><p>As above</p></td>
 <td><p>As above</p></td>
 <td><p>As above</p></td>
 <td><p>1: every model and the <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> stage on GPU 0, the speech models started before the language model</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead</span></code></p></td>
 <td><p>As above</p></td>
 <td><p>As above</p></td>
 <td><p>As above, with a <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> node running the flashhead stage, FlashHead Lite in process, and publishing <code class="docutils literal notranslate"><span class="pre">jpeg_frame</span></code></p></td>
 <td><p>2, as above, the <code class="docutils literal notranslate"><span class="pre">flashhead</span></code> stage on GPU 1</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool</span></code></p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>As <code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool</span></code></p></td>
 <td><p>Fish Audio Drama 3 on 8005, cloning <code class="docutils literal notranslate"><span class="pre">voices/vivian.wav</span></code> with its transcript (<a class="reference internal" href="#fish-audio-drama-3-as-the-speech-model"><span class="std std-ref">Drama 3 as the speech model</span></a>)</p></td>
 <td><p>2: the language model on GPU 0, both speech models on GPU 1</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool-musetalk</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool-musetalk</span></code></p></td>
 <td><p>As above</p></td>
 <td><p>As above</p></td>
 <td><p>As above, with the <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> node of <code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk</span></code></p></td>
 <td><p>2, as above, the <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> stage on GPU 1</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact</span></code></p></td>
 <td><p>As above</p></td>
 <td><p>As above</p></td>
 <td><p>As above, with a <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> node running the liveact stage, SoulX-LiveAct in process, and publishing <code class="docutils literal notranslate"><span class="pre">jpeg_frame</span></code></p></td>
 <td><p>4: as above, the <code class="docutils literal notranslate"><span class="pre">liveact</span></code> stage on GPUs 2 and 3</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-tts-tool</span></code> (rollback)</p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-tts-tool</span></code> (rollback)</p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>Qwen3.8-27B on 8003, thinking off, speaking through <code class="docutils literal notranslate"><span class="pre">tts_start</span></code> (speaking through a tool)</p></td>
 <td><p>Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning <code class="docutils literal notranslate"><span class="pre">voices/vivian.wav</span></code> with its transcript</p></td>
 <td><p>2: the language model on GPU 0, both speech models on GPU 1; one H200 with <a class="reference internal" href="#a-live-demo-of-the-reference-profile"><span class="std std-ref">other memory fractions</span></a></p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-screen</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-screen</span></code></p></td>
 <td><p>As above</p></td>
 <td><p>Qwen3.8-27B on 8003, thinking off, writing what the user should read between <code class="docutils literal notranslate"><span class="pre">&lt;screen&gt;</span></code> and <code class="docutils literal notranslate"><span class="pre">&lt;/screen&gt;</span></code></p></td>
 <td><p>As above</p></td>
 <td><p>2, as above</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-styles</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-styles</span></code></p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>Qwen3.8-27B on 8003, thinking off, starting every reply with a style tag such as <code class="docutils literal notranslate"><span class="pre">[calm]</span></code>, held to the styles by a <code class="docutils literal notranslate"><span class="pre">regex</span></code></p></td>
 <td><p>Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning <code class="docutils literal notranslate"><span class="pre">voices/vivian.wav</span></code>, or the Vivian recording of the reply’s style, with its transcript (speaking styles)</p></td>
 <td><p>2, as above</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-vivian</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-vivian</span></code></p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>Qwen3.8-27B on 8000, thinking off</p></td>
 <td><p>Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning <code class="docutils literal notranslate"><span class="pre">voices/vivian.wav</span></code> with its transcript</p></td>
 <td><p>2, as above</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-vivian-dflash</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-vivian-dflash</span></code></p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>Qwen3.8-27B with DFlash on 8000, thinking off</p></td>
 <td><p>As above</p></td>
 <td><p>2, as above</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-streaming-qwen3-tts-vivian</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-streaming-qwen3-tts-vivian</span></code></p></td>
 <td><p>Qwen3-ASR-1.7B on 8002 with <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code>, a partial transcript every 1000 ms of speech</p></td>
 <td><p>Qwen3.8-27B on 8000, thinking off</p></td>
 <td><p>As above</p></td>
 <td><p>2, as above</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">nemotron-qwen3-tts</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">nemotron-qwen3-tts</span></code></p></td>
 <td><p>Nemotron 3.5 streaming ASR on 8001</p></td>
 <td><p>Qwen3-4B-Instruct-2507 on 8000</p></td>
 <td><p>Qwen3-TTS-12Hz-0.6B-Base on 8004, cloning <code class="docutils literal notranslate"><span class="pre">reference.wav</span></code></p></td>
 <td><p>1</p></td>
 <td><p>Alignment worker on 8010; a recording at <code class="docutils literal notranslate"><span class="pre">reference.wav</span></code>, with <code class="docutils literal notranslate"><span class="pre">reference_text</span></code> set to its transcript</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">nemotron-stage-qwen3-tts</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">nemotron-stage-qwen3-tts</span></code></p></td>
 <td><p>Nemotron 3.5 ASR as the in-server <code class="docutils literal notranslate"><span class="pre">asr</span></code> stage on GPU 0</p></td>
 <td><p>Qwen3-4B-Instruct-2507 on 8000</p></td>
 <td><p>As above</p></td>
@@ -4973,7 +4981,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 22, 2026.
+  Last updated on Dec 24, 2026.
   <br/>
 </p>
   </div>

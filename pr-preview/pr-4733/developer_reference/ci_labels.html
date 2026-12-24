@@ -54,7 +54,7 @@
     <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
     <script src="../_static/js/sidebar_company_toggle.js?v=a607c0d6"></script>
     <script src="../_static/js/qwen3_omni_server_generator.js?v=d7738e8a"></script>
-    <script src="../_static/js/ming_omni_server_generator.js?v=7979a72f"></script>
+    <script src="../_static/js/ming_omni_server_generator.js?v=faabc35a"></script>
     <script src="../_static/js/voxt_anim.js?v=29b2ca9c"></script>
     <link rel="icon" href="../_static/logo.ico"/>
     <link rel="index" title="Index" href="../genindex.html" />
@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 24, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4733 at commit 79df3e154755. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4733 at commit 8f467e0dc0f5. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -331,6 +331,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/openmoss.html">OpenMOSS</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -1208,7 +1209,7 @@
 <h3>XPU CI<a class="headerlink" href="#xpu-ci" title="Link to this heading">#</a></h3>
 <p>XPU CI pulls or builds the Intel GPU image from <code class="docutils literal notranslate"><span class="pre">docker/xpu.Dockerfile</span></code> and runs the test modules listed in the <code class="docutils literal notranslate"><span class="pre">Run</span> <span class="pre">Unit</span> <span class="pre">Test</span></code> step of <code class="docutils literal notranslate"><span class="pre">.github/workflows/omni-xpu-ci.yaml</span></code>. Its tests run when the pull request touches a path in that workflow’s <code class="docutils literal notranslate"><span class="pre">xpu</span></code> filter.</p>
 <p>The stage label is <code class="docutils literal notranslate"><span class="pre">run-intel-xpu-ci</span></code>.</p>
-<p>With <code class="docutils literal notranslate"><span class="pre">run-intel-xpu-ci</span></code>, a model label also runs that model’s tests on the Intel GPU when <code class="docutils literal notranslate"><span class="pre">XPU_TEST_PATH_BY_MODEL_LABEL</span></code> in <code class="docutils literal notranslate"><span class="pre">.github/scripts/resolve_ci_labels.py</span></code> lists it. <code class="docutils literal notranslate"><span class="pre">run-qwen3-asr-1.7b</span></code> runs <code class="docutils literal notranslate"><span class="pre">tests/unit_test/qwen3_asr/</span></code>, <code class="docutils literal notranslate"><span class="pre">run-ark-asr-3b</span></code> runs <code class="docutils literal notranslate"><span class="pre">tests/unit_test/arkasr/</span></code> and <code class="docutils literal notranslate"><span class="pre">run-whisper-large-v3</span></code> runs <code class="docutils literal notranslate"><span class="pre">tests/unit_test/whisper_asr/</span></code>, so <code class="docutils literal notranslate"><span class="pre">/tag-and-rerun-ci</span> <span class="pre">intel-xpu</span> <span class="pre">qwen3-asr</span></code> tests Qwen3-ASR on H100 with SeedTTS ASR and on the Intel GPU with its unit tests, <code class="docutils literal notranslate"><span class="pre">/tag-and-rerun-ci</span> <span class="pre">intel-xpu</span> <span class="pre">ark-asr</span></code> does the same for ARK-ASR, including its encoder graph tests on the Intel GPU, and <code class="docutils literal notranslate"><span class="pre">/tag-and-rerun-ci</span> <span class="pre">intel-xpu</span> <span class="pre">whisper-asr</span></code> tests Whisper on H100 with SeedTTS ASR and runs its unit tests in XPU CI. Every Whisper test there is host-side: its device tests are CUDA-gated and skip on XPU, so until Whisper has XPU device tests, a green XPU check does not cover it on the Intel GPU. All three are SeedTTS ASR model labels, so a pull request carries one of them at a time, and tagging one replaces the other. A model label without <code class="docutils literal notranslate"><span class="pre">run-intel-xpu-ci</span></code> runs only its H100 jobs. A new entry also belongs in the workflow’s <code class="docutils literal notranslate"><span class="pre">xpu</span></code> filter, or a pull request that changes only that model’s tests skips XPU CI.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">run-intel-xpu-ci</span></code>, a model label also runs that model’s tests on the Intel GPU when <code class="docutils literal notranslate"><span class="pre">XPU_TEST_PATH_BY_MODEL_LABEL</span></code> in <code class="docutils literal notranslate"><span class="pre">.github/scripts/resolve_ci_labels.py</span></code> lists it. <code class="docutils literal notranslate"><span class="pre">run-qwen3-asr-1.7b</span></code> runs <code class="docutils literal notranslate"><span class="pre">tests/unit_test/qwen3_asr/</span></code>, <code class="docutils literal notranslate"><span class="pre">run-ark-asr-3b</span></code> runs <code class="docutils literal notranslate"><span class="pre">tests/unit_test/arkasr/</span></code> and <code class="docutils literal notranslate"><span class="pre">run-whisper-large-v3</span></code> runs <code class="docutils literal notranslate"><span class="pre">tests/unit_test/whisper_asr/</span></code>, so <code class="docutils literal notranslate"><span class="pre">/tag-and-rerun-ci</span> <span class="pre">intel-xpu</span> <span class="pre">qwen3-asr</span></code> tests Qwen3-ASR on H100 with SeedTTS ASR and on the Intel GPU with its unit tests, <code class="docutils literal notranslate"><span class="pre">/tag-and-rerun-ci</span> <span class="pre">intel-xpu</span> <span class="pre">ark-asr</span></code> does the same for ARK-ASR, including its encoder graph tests on the Intel GPU, and <code class="docutils literal notranslate"><span class="pre">/tag-and-rerun-ci</span> <span class="pre">intel-xpu</span> <span class="pre">whisper-asr</span></code> tests Whisper on H100 with SeedTTS ASR and runs its unit tests in XPU CI. Every Whisper test there is host-side: its device tests are CUDA-gated and skip on XPU, so until Whisper has XPU device tests, a green XPU check does not cover it on the Intel GPU. All three are SeedTTS ASR model labels, so a pull request carries one of them at a time, and tagging one replaces the other. <code class="docutils literal notranslate"><span class="pre">run-qwen3-tts-12hz-1.7b-base</span></code> and <code class="docutils literal notranslate"><span class="pre">run-qwen3-tts-12hz-1.7b-customvoice</span></code> both run <code class="docutils literal notranslate"><span class="pre">tests/unit_test/qwen3_tts/</span></code>, so <code class="docutils literal notranslate"><span class="pre">/tag-and-rerun-ci</span> <span class="pre">intel-xpu</span> <span class="pre">qwen3-tts</span></code> tests Qwen3-TTS Base on H100 with the TTS model jobs and on the Intel GPU with its unit tests, and <code class="docutils literal notranslate"><span class="pre">/tag-and-rerun-ci</span> <span class="pre">intel-xpu</span> <span class="pre">qwen3-tts-custom-voice</span></code> does the same for Qwen3-TTS CustomVoice. Both are TTS model labels, so a pull request carries one of them at a time, and tagging one replaces the other. Of the Qwen3-TTS device tests, the speaker encoder and incremental codec graph tests run on the Intel GPU; the rest need CUDA or an Ascend NPU and skip on XPU. A model label without <code class="docutils literal notranslate"><span class="pre">run-intel-xpu-ci</span></code> runs only its H100 jobs. A new entry also belongs in the workflow’s <code class="docutils literal notranslate"><span class="pre">xpu</span></code> filter, or a pull request that changes only that model’s tests skips XPU CI.</p>
 </section>
 <section id="npu-ci">
 <h3>NPU CI<a class="headerlink" href="#npu-ci" title="Link to this heading">#</a></h3>
@@ -1509,7 +1510,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 22, 2026.
+  Last updated on Dec 24, 2026.
   <br/>
 </p>
   </div>
