@@ -67,6 +67,11 @@ def finish_turn(raw: str, tools: list[dict], *, thinking: bool = True) -> Decisi
         pass
 
     text = raw.strip()
+    last = text.rfind("<")
+    if last >= 0 and "<tool_call>".startswith(text[last:]):
+        return Decision(reasoning)
+    else:
+        pass
     if not re.search(r"</?(?:think|tool|function|parameter)|<\|", text):
         return Decision(reasoning, text)
     else:

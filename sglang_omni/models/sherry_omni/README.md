@@ -1,9 +1,73 @@
-# SherryOmni 1.0: offline speech input
+# SherryOmni 1.0: native speech pipeline
 
 This experimental adapter takes a local fused BF16 snapshot and returns text
 or a single function call. FastConformer projects audio directly into Qwen4.
 There is no intermediate transcript. The scheduler sees the original audio
 token IDs for per-layer embeddings, even when a prefill chunk splits a clip.
+
+## Audio in and streamed audio out
+
+The native pipeline runs the Thinker in one process and the Talker and
+Code2Wav in another on the same GPU. The Talker waits for a complete
+decision, then projects the visible answer with the separate speech
+embedding table. Tool calls and empty turns skip synthesis. Audio arrives
+in five-frame blocks with 25 frames of left context and a final partial
+block. This is turn-based synthesis, not simultaneous text and speech decode.
+
+Run this as a Python file with `SHERRY_MODEL` pointing to a local fused
+BF16 snapshot and `SHERRY_WAV` to a 16 kHz mono WAV. The example counts
+samples without playing or saving them.
+
+```python
+import asyncio
+import base64
+import os
+from pathlib import Path
+
+from sglang_omni.models.sherry_omni.config import SherryOmniPipelineConfig
+from sglang_omni.models.sherry_omni.speech import pcm16
+from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
+from sglang_omni.proto.request import OmniRequest
+
+
+async def main():
+    config = SherryOmniPipelineConfig(model_path=os.environ["SHERRY_MODEL"])
+    runner = MultiProcessPipelineRunner(config)
+    wav = base64.b64encode(Path(os.environ["SHERRY_WAV"]).read_bytes()).decode()
+    part = {"type": "input_audio", "input_audio": {"format": "wav", "data": wav}}
+    request = OmniRequest(
+        [{"role": "user", "content": [part]}],
+        params={
+            "voice": "dave",
+            "stream": True,
+            "temperature": 0.0,
+            "max_new_tokens": 832,
+        },
+        metadata={"output_modalities": ["text", "audio"]},
+    )
+    try:
+        await runner.start(timeout=390)
+        async for event in runner.coordinator.stream("example", request):
+            if event.from_stage == "decode" and hasattr(event, "result"):
+                print(event.result["text"])
+            elif event.from_stage == "code2wav" and hasattr(event, "chunk"):
+                print(len(pcm16(event.chunk)) // 2, "samples at 24 kHz")
+    finally:
+        await runner.stop()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+The default voice is Dave. Other profiles are Alba, Bruno, Clara, Mateo
+and Piper. Use `params["tools"]` for function schemas. The `decode` result
+keeps `text`, `reasoning_content` and `tool_calls` separate. Validate the
+call in the application and return a matching tool result on a new turn.
+Very short labels can generate excessive audio; speech quality has not
+been evaluated by listeners.
+
+## Thinker only
 
 Run the following example in a dedicated process with SGLang 1.0.0,
 Transformers 5.19.0, librosa and soundfile. Set `SHERRY_MODEL` to the snapshot
@@ -53,10 +117,15 @@ payload = StagePayload(
 )
 engine = SherryEngine()
 scheduler = engine.build(
-    str(root), device="cuda", gpu_id=0, total_gpu_memory_fraction=0.82,
+    str(root),
+    device="cuda",
+    gpu_id=0,
+    total_gpu_memory_fraction=0.82,
     server_args_overrides={
-        "attention_backend": "triton", "moe_runner_backend": "triton",
-        "ple_offload_embedding": True, "max_total_tokens": 32768,
+        "attention_backend": "triton",
+        "moe_runner_backend": "triton",
+        "ple_offload_embedding": True,
+        "max_total_tokens": 32768,
     },
 )
 worker = threading.Thread(target=scheduler.start, daemon=True)
@@ -68,7 +137,9 @@ try:
         if event.type == "error":
             raise RuntimeError(event.data)
         if event.type == "result":
-            raw = tokenizer.decode(event.data.data["output_ids"], skip_special_tokens=False)
+            raw = tokenizer.decode(
+                event.data.data["output_ids"], skip_special_tokens=False
+            )
             decision = finish_turn(raw, tools)
             print(decision.tool_calls or decision.content)
             break
@@ -84,7 +155,7 @@ message with the matching `tool_call_id`. Render the next turn with
 `decision.speech_ids` an encoder from `speech_tokenizer/` with special
 tokens disabled. The method returns no IDs for a call or unfinished reasoning.
 
-This example does not register a serving pipeline or synthesize audio.
+This lower-level example runs the Thinker without the speech stages.
 Prefix reuse is disabled because a hit must restore recurrent state as well
 as attention keys and values. The builder temporarily substitutes the Qwen4
 registry entry during initialization. Do not initialize other models in
