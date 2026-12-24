@@ -19,6 +19,7 @@ from gateway.executor import requests as executor_requests
 from gateway.executor import screen
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
+from gateway.model_profiles import model_profile
 from gateway.router import route_request
 from gateway.session import options, routing
 from gateway.session.gateway import Gateway
@@ -1718,9 +1719,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             "deepseek-flash",
             "deepseek-ai/DeepSeek-V4",
         ):
-            self.assertTrue(prompts.uses_pixel_coordinates(model))
+            self.assertTrue(model_profile(model).pixel_coordinates)
         for model in ("Qwen/Qwen3.8-27B", "Hcompany/Holo4-27B", "test"):
-            self.assertFalse(prompts.uses_pixel_coordinates(model))
+            self.assertFalse(model_profile(model).pixel_coordinates)
 
         first = Image.new("RGB", (1280, 720), (255, 255, 255))
         second = first.copy()

@@ -46,6 +46,7 @@ from gateway.executor.screen import (
 from gateway.executor.tabs import Tabs
 from gateway.executor.targets import control_key
 from gateway.executor.wait import WaitPace
+from gateway.model_profiles import model_profile
 from gateway.remote import ClientLook, TakenOver, client_result
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page, async_playwright
@@ -204,7 +205,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     expected_clicks: tuple[tuple[int, int, str], ...] = field(default=(), init=False)
 
     def __post_init__(self) -> None:
-        if self.model.startswith("claude-"):
+        if model_profile(self.model).anthropic_api:
             self.claude = anthropic.AsyncAnthropic()
 
     @property

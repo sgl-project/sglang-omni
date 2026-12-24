@@ -15,6 +15,7 @@ from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.requests import executor_headers
+from gateway.model_profiles import model_profile
 from gateway.remote import client_result
 from gateway.router import (
     ENGLISH_NEWLINE,
@@ -155,7 +156,7 @@ class Routing:
                     timeout=CONNECT_TIMEOUT_S,
                 )
                 for url, model, key_variable in servers
-                if not is_own_server(url) and not model.startswith("claude-")
+                if not is_own_server(url) and not model_profile(model).anthropic_api
             ),
             return_exceptions=True,
         )
