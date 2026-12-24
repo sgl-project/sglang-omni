@@ -111,6 +111,34 @@ def test_dictation_check_uses_windows_tools_at_the_configured_endpoint(
     assert asyncio.run(dictation_route_run.main()) == 0
 
 
+@pytest.mark.parametrize(
+    "name, wrong", [("ignore", 0), ("dictate", 1), ("press_key", 1)]
+)
+def test_dictation_check_accepts_only_the_listed_actions(
+    monkeypatch: pytest.MonkeyPatch, name: str, wrong: int
+) -> None:
+    """Thanks after an English line may be ignored or looked at, never typed, and Notepad shows that line."""
+    case = (
+        dictation_route_run.ENGLISH_TYPING,
+        "谢谢你今天的帮忙。",
+        ("ignore", "look"),
+    )
+    monkeypatch.setattr(dictation_route_run, "CASES", [case])
+    arguments = {"dictate": {"skip": ""}, "press_key": {"key": "Enter"}}.get(name, {})
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        content = json.loads(request.content)["messages"][-1]["content"]
+        assert dictation_route_run.ENGLISH_WINDOW in content
+        call = {"function": {"name": name, "arguments": arguments}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    assert asyncio.run(dictation_route_run.main()) == wrong
+
+
 def test_matches_expected_checks_action_and_key_arguments() -> None:
     open_case = route_run.RouteCase(
         (), "Active window: Claude", "launch Slack", "open_app", {"name": ("Slack",)}
