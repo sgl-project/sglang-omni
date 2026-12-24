@@ -63,6 +63,28 @@ class EncodeAudioOptions(TypedDict, total=False):
     allow_format_fallback: bool
 
 
+def append_completion_text(parts: list[str], chunk: GenerateChunk) -> str | None:
+    """Collect the new text and return the same delta to streaming callers."""
+    text = chunk.text
+    if not text:
+        return text
+    elif (
+        parts
+        and chunk.modality == "text"
+        and chunk.finish_reason is not None
+        and not chunk.is_stream_delta
+    ):
+        # ASR and native chat can return the full transcript after emitting deltas.
+        text = text.removeprefix("".join(parts))
+    else:
+        pass
+    if text:
+        parts.append(text)
+        return text
+    else:
+        return None
+
+
 def stop_string_start(text: str, stop: list[str]) -> int | None:
     """Where the matched stop string starts: the first, in request order, in text."""
     for stop_string in stop:
@@ -215,7 +237,9 @@ class Client:
             async with aclosing(coordinator_stream):
                 async for msg in coordinator_stream:
                     if isinstance(msg, StreamMessage):
-                        yield self.stream_builder(req_id, msg)
+                        chunk = self.stream_builder(req_id, msg)
+                        chunk.is_stream_delta = True
+                        yield chunk
                     else:
                         yield self.result_builder(req_id, msg.result)
             return
@@ -261,10 +285,7 @@ class Client:
 
         async for chunk in self.generate(request, request_id=request_id):
             last_chunk = chunk
-            if chunk.text:
-                text_parts.append(chunk.text)
-            else:
-                pass
+            append_completion_text(text_parts, chunk)
             if isinstance(chunk, UMMGenerateChunk) and chunk.segment is not None:
                 if streamed_segments is None:
                     streamed_segments = []
@@ -400,7 +421,7 @@ class Client:
         Audio data is base64-encoded before yielding so that callers never
         need to touch numpy / raw bytes.
         """
-        streamed_text = ""
+        text_parts: list[str] = []
         stop_trimmer = (
             StreamedStopTrimmer(stop=request.sampling.stop)
             if request.sampling.stop
@@ -419,16 +440,7 @@ class Client:
                 else:
                     pass
 
-                text = chunk.text
-                if chunk.modality == "text" and text:
-                    if chunk.finish_reason is None:
-                        streamed_text += text
-                    elif streamed_text and text.startswith(streamed_text):
-                        text = text[len(streamed_text) :] or None
-                    else:
-                        pass
-                else:
-                    pass
+                text = append_completion_text(text_parts, chunk)
                 if (
                     stop_trimmer is not None
                     and chunk.modality == "text"
