@@ -111,6 +111,12 @@ def history_parts(line: str) -> tuple[str, str]:
     return action, feedback
 
 
+NOT_CONFIRMED = (
+    "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
+    "do it now. If this screenshot shows them all done, write done again"
+)
+
+
 def no_effect(
     sample: ScreenSample,
     previous: ScreenSample | None,
@@ -146,8 +152,8 @@ def no_effect(
         # Told that the change may not be from its action, it clicked 9 to 23 times.
         return (
             f"SMALL CHANGE: this changed only the area from {area}. "
-            "Look there: if the request is finished, write done. "
-            "If that area has nothing to do with your action, the action had no effect"
+            "Look there: if the request is finished, write only done, since a click line before it clicks again. "
+            "Your action already counts toward the request, unless that area has nothing to do with it: then it had no effect"
         )
     else:
         return "NO EFFECT: the screen did not change"

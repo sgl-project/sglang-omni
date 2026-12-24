@@ -36,6 +36,7 @@ from gateway.executor.prefill import FramePrefill
 from gateway.executor.prompts import NOTE_PLACE
 from gateway.executor.requests import data_url, line_body
 from gateway.executor.screen import (
+    NOT_CONFIRMED,
     SMALL_CHANGE_REPEATS,
     STOPPED_NOTE,
     ScreenSample,
@@ -253,7 +254,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         previous_shot = None
         review = None
         review_context = None
-        unconfirmed_done = False
+        unconfirmed_done = pending_done = False
         review_enabled = (
             REVIEW_REPEAT and STYLE == "line" and not self.claude and MAX_STEPS >= 3
         )
@@ -303,6 +304,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         clicked_at,
                         last_batch,
                         repetitions,
+                        pending_done,
                     )
                 if not DESKTOP:
                     self.tabs.follow()
@@ -458,6 +460,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         observed_wait_index is not None
                         and observed_wait_index == last_screen_history_index
                     ),
+                    pending_done=pending_done,
                 ):
                     assert last_screen_history_index is not None
                     screen_action = history[last_screen_history_index]
@@ -495,6 +498,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         pass
                 else:
                     idle_waits = 0
+                if pending_done and not note.startswith("SMALL CHANGE"):
+                    history.append(NOT_CONFIRMED)
+                    unconfirmed_done = True
+                    last_screen_history_index = len(history) - 1
+                pending_done = False
                 self.load_stopped = False
                 if (
                     review_enabled
@@ -851,14 +859,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and len(results) > communication_results
                         ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
-                            # again first; without this history line the model restarted the request.
-                            history.append(
-                                "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
-                                "do it now. If this screenshot shows them all done, write done again"
-                            )
-                            unconfirmed_done = True
+                            # again first; without a note in the history the model restarted the request.
+                            pending_done = True
                             guessed = action.get("answer") or guessed
-                            last_screen_history_index = len(history) - 1
                             break
                         if action["action"] == "done" and not action.get("answer"):
                             # Note (Jiaxin Deng): the answer often comes with the unconfirmed done and the confirming one is bare.

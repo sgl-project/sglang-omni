@@ -22,6 +22,7 @@ from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.requests import is_own_server
 from gateway.executor.screen import (
     FIELD_NOTE,
+    NOT_CONFIRMED,
     OPEN_NOTE,
     OPENING_NOTE,
     REPEATED_BATCHES,
@@ -504,11 +505,15 @@ class BrowserActions:
         repetitions: int,
         *,
         observed_wait: bool = False,
+        pending_done: bool = False,
     ) -> str:
         """no_effect's note, naming the focused text field when the no-effect click landed on it."""
         if self.load_stopped and history:
             return STOPPED_NOTE
         note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
+        # Note (Jiaxin Deng): a copy button changes nothing, so NO EFFECT after a click and done invites a second click.
+        if pending_done and not note.startswith("SMALL CHANGE"):
+            note = ""
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
         if observed_wait and note == WAITED_NOTE:
@@ -540,6 +545,7 @@ class BrowserActions:
         clicked_at: tuple[int, int] | None,
         last_batch: Sequence[tuple[int, int]] = (),
         repetitions: int = 0,
+        pending_done: bool = False,
     ) -> None:
         """Waits SETTLE_S after a pointer action or browser submission, prefilling an early frame meanwhile."""
         deadline = time.perf_counter() + SETTLE_S
@@ -552,8 +558,16 @@ class BrowserActions:
                 else ScreenSample(shot)
             )
             note = await self.screen_note(
-                sample, previous_shot, history, clicked_at, last_batch, repetitions
+                sample,
+                previous_shot,
+                history,
+                clicked_at,
+                last_batch,
+                repetitions,
+                pending_done=pending_done,
             )
-            seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
+            seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history[:]
+            if pending_done and not note.startswith("SMALL CHANGE"):
+                seen.append(NOT_CONFIRMED)
             self.prefill.warm(await self.step_request(task, seen, shot))
         await asyncio.sleep(max(0, deadline - time.perf_counter()))

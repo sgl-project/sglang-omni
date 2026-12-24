@@ -2074,6 +2074,31 @@ def test_a_counter_that_changes_is_not_said_to_have_had_no_effect(
     assert waited == (screen.WAITED_NOTE if note == "NO EFFECT" else "")
 
 
+@pytest.mark.parametrize(
+    "size,note,other",
+    [
+        (12, "SMALL CHANGE", "NOT CONFIRMED"),
+        (400, "NOT CONFIRMED", "SMALL CHANGE"),
+        (0, "NOT CONFIRMED", "NO EFFECT"),
+    ],
+)
+def test_a_done_after_a_click_leaves_the_click_its_small_change_note(
+    monkeypatch: pytest.MonkeyPatch, size: int, note: str, other: str
+) -> None:
+    html = f"""<div style="width:{size}px;height:{size}px"></div><script>
+    window.clicks = 0
+    onclick = () => {{ clicks++; document.querySelector("div").style.background = "black" }}</script>"""
+
+    async def check(page, runner, answer, texts):
+        assert await page.evaluate("clicks") == 1
+        assert answer == "clicked once"
+        assert note in texts[1] and other not in texts[1]
+
+    run_script(
+        monkeypatch, ["click 700 700 Pad\ndone clicked once", "done"], check, html
+    )
+
+
 @pytest.mark.parametrize("wanted", [8, 99])
 def test_a_dead_button_beside_a_clock_is_stuck_but_a_counter_is_not(
     monkeypatch: pytest.MonkeyPatch, wanted: int
