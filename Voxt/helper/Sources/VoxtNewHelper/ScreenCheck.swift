@@ -30,7 +30,7 @@ struct ScreenCheck: Sendable {
         let sample = ChangeRules.before(inFront: { inFront(target) }) {
             camera = ScreenCamera(target, hiding: pid_t(hide), within: Self.cameraMs)
             let picture = camera?.shoot(within: taken + Self.cameraMs - monotonicMs())
-            return ScreenSample(state: state(target, element, within: Self.stateMs), picture: picture)
+            return ScreenSample(state: state(target, element, since: nil, within: Self.stateMs), picture: picture)
         }
         return ScreenBefore(target: target, element: element, camera: camera, sample: sample, taken: taken)
     }
@@ -40,37 +40,36 @@ struct ScreenCheck: Sendable {
         front.cached?.pid == target.pid && ScreenLook.target(pid: target.pid) == target
     }
 
-    /// What changed since before, looked for during about limitMs. nil: not known, or goOn ended it. mouse: a mouse click made it.
-    func change(since before: ScreenBefore, near point: CGPoint?, mouse: Bool, within limitMs: Double = ChangeRules.clickMs,
+    /// What changed since before, looked for during about limitMs. nil: not known, or goOn ended it.
+    func change(since before: ScreenBefore, near point: CGPoint?, within limitMs: Double = ChangeRules.clickMs,
                 goOn: () -> Bool) -> ScreenChange? {
         let area = ChangeArea(display: before.target.display, window: before.target.bounds, point: point)
         let end = monotonicMs() + limitMs
-        func byItself(_ focus: AXUIElement) -> Bool {
-            guard mouse, let element = before.element else { return false }
-            let deadline = monotonicMs() + Self.stateMs
-            let reader = PressReader(goOn: { monotonicMs() < deadline })
-            return ChangeRules.takesFocus(focus, pressed: element, in: AXTree(read: { reader.attribute($0, $1) }))
-        }
-        return ChangeRules.watch(from: before.sample, in: area, limitMs: limitMs, same: { CFEqual($0, $1) }, byItself: byItself,
-                                 now: monotonicMs, goOn: goOn) {
+        return ChangeRules.watch(from: before.sample, in: area, limitMs: limitMs, same: { CFEqual($0, $1) }, now: monotonicMs, goOn: goOn) {
             usleep(10_000)
             func left() -> Double { max(Self.graceMs, end - monotonicMs()) }
             let picture = before.camera?.shoot(within: left())
-            return ScreenSample(state: state(before.target, before.element, within: left()), picture: picture)
+            return ScreenSample(state: state(before.target, before.element, since: before.sample.state?.focus, within: left()), picture: picture)
         }
     }
 
-    /// nil when the app did not answer in time, or its window is between two places.
-    private func state(_ target: ScreenTarget, _ element: AXUIElement?, within ms: Double) -> ScreenState<AXUIElement>? {
+    /// nil when the app did not answer in time, or its window is between two places. since: what had the focus before.
+    private func state(_ target: ScreenTarget, _ element: AXUIElement?, since old: AXUIElement?, within ms: Double) -> ScreenState<AXUIElement>? {
         let deadline = monotonicMs() + ms
         let reader = PressReader(goOn: { monotonicMs() < deadline })
         let tree = AXTree(read: { reader.attribute($0, $1) })
         guard let pid = front.cached?.pid, let shown = ScreenLook.target(pid: target.pid) else { return nil }
         let app = AXTree.app(pid_t(target.pid))
         let window = AXTree.timed(Browser.element(reader.attribute(app, kAXFocusedWindowAttribute)))
+        let focus = Browser.element(reader.attribute(app, kAXFocusedUIElementAttribute))
+        var follows = false
+        // Asked only of a focus that moved, as it can read every element around the control.
+        if let focus, let element, old.map({ !CFEqual($0, focus) }) ?? true {
+            follows = ChangeRules.takesFocus(focus, pressed: element, in: tree)
+        }
         let state = ScreenState(
             control: element.flatMap { ControlState($0, value: Self.text(reader.attribute($0, kAXValueAttribute)), in: tree) },
-            focus: Browser.element(reader.attribute(app, kAXFocusedUIElementAttribute)),
+            focus: focus, focusFollows: follows,
             title: window.flatMap { tree.string($0, kAXTitleAttribute) },
             window: pid == target.pid ? shown.id : "\(pid)")
         return reader.unanswered ? nil : state

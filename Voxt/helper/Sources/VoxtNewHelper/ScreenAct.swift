@@ -183,7 +183,7 @@ final class ScreenAct: @unchecked Sendable {
     private func compared(_ job: String, _ r: ScreenActResult, since before: ScreenBefore?, near: CGPoint) -> ScreenActResult {
         if r.result == ScreenOutcome.done { gate.deliver(job, r) }
         return r.compared {
-            before.flatMap { changes.change(since: $0, near: near, mouse: r.via == ScreenVia.mouse, goOn: { gate.stopped(job) == nil }) }
+            before.flatMap { changes.change(since: $0, near: near, goOn: { gate.stopped(job) == nil }) }
         }
     }
 

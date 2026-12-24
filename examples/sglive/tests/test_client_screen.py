@@ -509,6 +509,17 @@ def test_counted_clicks_count_although_no_change_was_seen(
     assert events[-1]["answer"] == "Dispatched 3 clicks."
 
 
+def test_a_requested_number_of_clicks_is_done_if_the_client_saw_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results = [{"result": "done", "change": "seen", "checked": "near"}] * 12
+    voxt = StillVoxt(*results, spot=False)
+    _, events, _ = asyncio.run(
+        work(monkeypatch, voxt, *["click #2"] * 12, clicks=(12, 1))
+    )
+    assert events[-1]["answer"] == "Dispatched 12 clicks."
+
+
 class StillVoxt(Voxt):
     """Its screen looks the same in every look, but for a spot of a few pixels in the later ones."""
 

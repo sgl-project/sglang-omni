@@ -618,6 +618,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 recent_screen_actions = repeats[-3:]
                 only_small = (
                     len(repeats) == SMALL_CHANGE_REPEATS
+                    # A requested number of clicks ends by itself.
+                    and not (client_saw and self.click_count is not None)
                     and len({history_parts(line)[0] for line in repeats}) == 1
                     and all(
                         index in hidden_little

@@ -102,15 +102,19 @@ final class ScreenChangeTests: XCTestCase {
         }
     }
 
-    func testAFocusThatTheClickMovesByItself() {
-        func checked(_ then: String?, _ now: String?, value: String = "0") -> String? {
-            ChangeRules.checked(ScreenSample(state: state(focus: then), picture: picture()),
-                                ScreenSample(state: state(value: value, focus: now), picture: picture()), in: area, same: ==, byItself: { $0 == "box" })
+    func testAFocusThatFollowsThePress() {
+        func checked(_ then: String?, _ now: String?, value: String = "0", _ shown: GreyPicture? = nil) -> String? {
+            var after = state(value: value, focus: now)
+            after.focusFollows = now == "box"
+            return ChangeRules.checked(ScreenSample(state: state(focus: then), picture: picture()),
+                                       ScreenSample(state: after, picture: shown ?? picture()), in: area, same: ==)
         }
         XCTAssertNil(checked("field", "box"))
         XCTAssertNil(checked(nil, "box"))
         XCTAssertEqual(checked("field", "dialog"), ScreenChecked.control)
         XCTAssertEqual(checked("field", "box", value: "1"), ScreenChecked.control)
+        XCTAssertEqual(checked("field", "box", picture(spot: press)), ScreenChecked.window, "perhaps only the ring around the focus")
+        XCTAssertEqual(checked("box", "box", picture(spot: press)), ScreenChecked.near)
     }
 
     // MARK: How long it looks
@@ -175,18 +179,18 @@ final class ScreenChangeTests: XCTestCase {
         XCTAssertEqual(found, seen(ScreenChecked.near))
         XCTAssertEqual(at, ChangeRules.clickMs, "nobody saw that the picture rests")
         XCTAssertEqual(watch([sample(value: "1"), blind]).0, seen(ScreenChecked.control))
-        (found, at) = watch([sample(), sample(), sample(), sample(), blind])
+        (found, at) = watch([sample(), sample(), sample(), sample(), sample(), blind])
         XCTAssertEqual(found, ScreenChange(change: ScreenChanged.none))
         XCTAssertEqual(at, ChangeRules.clickMs)
-        XCTAssertEqual(watch([changed, sample(), sample(), sample(), blind]).0, ScreenChange(change: ScreenChanged.none), "a flash")
+        XCTAssertEqual(watch([changed, sample(), sample(), sample(), sample(), blind]).0, ScreenChange(change: ScreenChanged.none), "a flash")
     }
 
     /// An app that falls silent after the click can still be at work on it.
     func testNoneNeedsALateAnswer() {
         let mute = ScreenSample<String>(state: nil, picture: picture()), blind = ScreenSample(state: state(), picture: nil)
         for silent in [mute, blind] {
-            XCTAssertNil(watch([sample(), sample(), sample(), silent]).0)
-            XCTAssertNotNil(watch([sample(), sample(), sample(), sample(), silent]).0)
+            XCTAssertNil(watch([sample(), sample(), sample(), sample(), silent]).0, "begun 250 ms before the end")
+            XCTAssertNotNil(watch([sample(), sample(), sample(), sample(), sample(), silent]).0)
         }
     }
 

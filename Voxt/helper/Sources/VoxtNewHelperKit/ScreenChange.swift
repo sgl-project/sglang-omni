@@ -50,14 +50,17 @@ public struct ControlState: Equatable, Sendable {
 public struct ScreenState<Element> {
     /// nil without a control, or when it is gone.
     var control: ControlState?
-    var focus: Element?
+    public var focus: Element?
+    /// The act moved the focus there by itself, which says nothing: see ChangeRules.takesFocus.
+    var focusFollows: Bool
     var title: String?
     /// Equal only for the same window in front at the same place.
     var window: String
 
-    public init(control: ControlState?, focus: Element?, title: String?, window: String) {
+    public init(control: ControlState?, focus: Element?, focusFollows: Bool = false, title: String?, window: String) {
         self.control = control
         self.focus = focus
+        self.focusFollows = focusFollows
         self.title = title
         self.window = window
     }
@@ -105,7 +108,7 @@ public enum ChangeRules {
     static let quietMs = 100.0
     /// How long to look for a change after a click.
     public static let clickMs = 400.0
-    /// How long before the end the last sample may be for "none".
+    /// How long before the end the last sample may have begun for "none".
     static let staleMs = 200.0
     /// How old the sample before an act may be.
     static let freshMs = 1000.0
@@ -132,12 +135,11 @@ public enum ChangeRules {
     }
 
     /// Takes samples until one differs from before and the picture is quiet, or limitMs are over.
-    /// nil: not known, or goOn ended it. byItself: see takesFocus.
+    /// nil: not known, or goOn ended it.
     ///
     // Note (Jiaxin Deng): only the newest readable state and picture are judged, so a dead button that flashes as it is pressed is no change.
     public static func watch<Element>(from before: ScreenSample<Element>, in area: ChangeArea, limitMs: Double,
-                                      same: (Element, Element) -> Bool, byItself: (Element) -> Bool = { _ in false },
-                                      now: () -> Double, goOn: () -> Bool,
+                                      same: (Element, Element) -> Bool, now: () -> Double, goOn: () -> Bool,
                                       next: () -> ScreenSample<Element>) -> ScreenChange? {
         let start = now()
         var latest = ScreenSample<Element>(state: nil, picture: nil)
@@ -145,12 +147,13 @@ public enum ChangeRules {
         var still: (picture: GreyPicture, since: Double)?
         while true {
             guard goOn() else { return nil }
+            let begun = now()
             let sample = next()
             let time = now()
             guard goOn() else { return nil }
             latest = ScreenSample(state: sample.state ?? latest.state, picture: sample.picture ?? latest.picture)
-            if sample.state != nil { read.state = time }
-            if sample.picture != nil { read.picture = time }
+            if sample.state != nil { read.state = begun }
+            if sample.picture != nil { read.picture = begun }
             // A picture that is missing after others cannot say that the screen rests.
             var quiet = still == nil
             if let picture = sample.picture {
@@ -161,7 +164,7 @@ public enum ChangeRules {
                     quiet = false
                 }
             }
-            let found = checked(before, latest, in: area, same: same, byItself: byItself)
+            let found = checked(before, latest, in: area, same: same)
             let over = time - start >= limitMs
             if let found, quiet || over { return ScreenChange(change: ScreenChanged.seen, checked: found) }
             if over {
@@ -174,14 +177,15 @@ public enum ChangeRules {
 
     /// What shows a change between two samples, nil for nothing.
     static func checked<Element>(_ a: ScreenSample<Element>, _ b: ScreenSample<Element>, in area: ChangeArea,
-                                 same: (Element, Element) -> Bool, byItself: (Element) -> Bool = { _ in false }) -> String? {
-        if let old = a.state, let new = b.state, differs(old, new, same: same, byItself: byItself) { return ScreenChecked.control }
-        guard let old = a.picture, let new = b.picture else { return nil }
-        return place(old, new, in: area)
+                                 same: (Element, Element) -> Bool) -> String? {
+        if let old = a.state, let new = b.state, differs(old, new, same: same) { return ScreenChecked.control }
+        guard let old = a.picture, let new = b.picture, let found = place(old, new, in: area) else { return nil }
+        // Note (Jiaxin Deng): the ring around the focus moves with it, also for a dead button, so near would claim too much.
+        return movedFocus(a.state, b.state, same: same) && b.state?.focusFollows == true ? ScreenChecked.window : found
     }
 
-    /// Whether a click on pressed moves the focus to focus by itself, also if the control is dead: Chromium focuses a
-    /// button on mouse down, or what is around one that takes no focus. In a text field the focus is what the click is for.
+    /// Whether a press of pressed moves the focus to focus by itself, also if the control is dead: Chromium focuses a
+    /// button or link before the click, or what is around one that takes no focus. In a text field the focus is what the click is for.
     public static func takesFocus<T: PressTree>(_ focus: T.Element, pressed: T.Element, in tree: T) -> Bool {
         if tree.same(focus, pressed) { return !textRoles.contains(tree.string(pressed, "AXRole") ?? "") }
         var next = tree.parent(pressed)
@@ -196,15 +200,17 @@ public enum ChangeRules {
     private static let textRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"]
     private static let maxDepth = 60
 
-    private static func differs<Element>(_ a: ScreenState<Element>, _ b: ScreenState<Element>, same: (Element, Element) -> Bool,
-                                         byItself: (Element) -> Bool) -> Bool {
+    private static func differs<Element>(_ a: ScreenState<Element>, _ b: ScreenState<Element>, same: (Element, Element) -> Bool) -> Bool {
         if a.window != b.window || a.title != b.title { return true }
         // Note (Jiaxin Deng): a page can rebuild a control that looks the same, so one that is gone is left to the pictures.
         if let old = a.control, let new = b.control, old != new { return true }
-        switch (a.focus, b.focus) {
+        return movedFocus(a, b, same: same) && !b.focusFollows
+    }
+
+    private static func movedFocus<Element>(_ a: ScreenState<Element>?, _ b: ScreenState<Element>?, same: (Element, Element) -> Bool) -> Bool {
+        switch (a?.focus, b?.focus) {
         case (nil, nil): return false
-        case (let old?, let new?): return !same(old, new) && !byItself(new)
-        case (nil, let new?): return !byItself(new)
+        case (let old?, let new?): return !same(old, new)
         default: return true
         }
     }
