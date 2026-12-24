@@ -379,6 +379,9 @@ class TestNormalizeCompressedTensorsNames:
             (r"re:.*thinker\.model\.layers\..*", r"re:model\.layers\..*"),
             (r"re:^thinker\.model\.layers\..*", r"re:^model\.layers\..*"),
             (r"re:(?:thinker\.)?model\.layers\..*", r"re:model\.layers\..*"),
+            (r"re:thinker\.", r"re:.*"),
+            (r"re:^thinker\.", r"re:^.*"),
+            (r"re:.*thinker\.", r"re:.*"),
             (
                 r"re:(?!(?:thinker\.)?model\.layers\.\d+\.mlp\.experts).*",
                 r"re:(?!model\.layers\.\d+\.mlp\.experts).*",
@@ -408,6 +411,74 @@ class TestNormalizeCompressedTensorsNames:
 
         assert quant_config["config_groups"]["experts"]["targets"] == []
         assert quant_config["ignore"] == []
+
+    @pytest.mark.parametrize(
+        ("architecture", "entry", "expected"),
+        [
+            (
+                "Qwen3OmniThinkerForCausalLM",
+                r"re:thinker\.",
+                r"re:.*",
+            ),
+            (
+                "Qwen3OmniThinkerForCausalLM",
+                r"re:talker\.",
+                None,
+            ),
+            (
+                "Qwen3OmniThinkerForCausalLM",
+                r"re:(?!thinker\.).*",
+                r"re:(?!.*).*",
+            ),
+            (
+                "Qwen3OmniThinkerForCausalLM",
+                r"re:(?!talker\.).*",
+                r"re:.*",
+            ),
+            (
+                "Qwen3OmniTalker",
+                r"re:talker\.",
+                r"re:.*",
+            ),
+            (
+                "Qwen3OmniTalker",
+                r"re:thinker\.",
+                None,
+            ),
+            (
+                "Qwen3OmniTalker",
+                r"re:(?!talker\.).*",
+                r"re:(?!.*).*",
+            ),
+            (
+                "Qwen3OmniTalker",
+                r"re:(?!thinker\.).*",
+                r"re:.*",
+            ),
+        ],
+    )
+    def test_bare_stage_prefixes_and_exclusions(
+        self, architecture: str, entry: str, expected: str | None
+    ) -> None:
+        quant_config = self.make_config([entry], [entry])
+        model_config = make_model_config(architecture, quant_config)
+
+        normalize_quant_config(model_config)
+
+        localized = [] if expected is None else [expected]
+        assert quant_config["config_groups"]["experts"]["targets"] == localized
+        assert quant_config["ignore"] == localized
+
+    def test_bare_active_prefix_match_semantics(self) -> None:
+        quant_config = self.make_config([r"re:thinker\."], [r"re:(?!thinker\.).*"])
+        model_config = make_model_config("Qwen3OmniThinkerForCausalLM", quant_config)
+
+        normalize_quant_config(model_config)
+
+        (target,) = quant_config["config_groups"]["experts"]["targets"]
+        (ignore,) = quant_config["ignore"]
+        assert re.match(target[3:], "model.layers.0.mlp.experts.0.gate_proj")
+        assert not re.match(ignore[3:], "model.layers.0.mlp.experts.0.gate_proj")
 
     def test_thinker_only_checkpoint_leaves_talker_unquantized(self) -> None:
         expert = (
@@ -453,6 +524,7 @@ class TestCompressedTensorsUnsupportedPatternsUnchanged:
             r"re:model\.layers\.\d+\.mlp\.experts\..*",
             r"re:(?!model\.layers).*",
             r"re:(?!talker\.).*thinker\.model\.layers\.(0|1).*",
+            r"re:(?!talker\.model)lm",
             r"re:(?!thinker\.a)(b).*",
             "re:thinker\\.(",
             "Linear",

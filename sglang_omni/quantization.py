@@ -367,11 +367,11 @@ def localize_stage_regex(pattern: str, stage_prefix: str) -> object:
 
     Only these shapes are rewritten, where P is a regex-escaped stage prefix
     and a leading "^" is optional: "P<rest>", ".*P<rest>", "(?:P)?<rest>",
-    and a leading "(?!<one of those>).*" exclusion. Every other regex,
-    including unescaped prefixes, top-level alternations, and invalid
-    patterns, is returned unchanged so existing compressed-tensors
-    checkpoints keep their meaning. Returns _OTHER_STAGE when a supported
-    shape can only match another stage.
+    and a leading "(?!<one of those>).*" exclusion. A bare active-stage
+    prefix becomes match-all, while a bare prefix for another stage returns
+    _OTHER_STAGE. Every other regex, including unescaped prefixes, top-level
+    alternations, and invalid patterns, is returned unchanged so existing
+    compressed-tensors checkpoints keep their meaning.
     """
     if not is_valid_regex(pattern) or has_top_level_alternation(pattern):
         return pattern
@@ -379,7 +379,11 @@ def localize_stage_regex(pattern: str, stage_prefix: str) -> object:
         pass
     anchor = "^" if pattern.startswith("^") else ""
     body = pattern[len(anchor) :]
-    if body.startswith("(?!") and lookahead_end(body) == len(body) - 2:
+    if (
+        body.startswith("(?!")
+        and body.endswith(").*")
+        and lookahead_end(body) == len(body) - 2
+    ):
         inner_pattern = body[3:-3]
         inner = localize_stage_regex(inner_pattern, stage_prefix)
         if inner is _OTHER_STAGE:
@@ -392,18 +396,32 @@ def localize_stage_regex(pattern: str, stage_prefix: str) -> object:
         pass
     for prefix in _CHECKPOINT_STAGE_PREFIXES:
         escaped = re.escape(prefix)
-        for scoped in (escaped, ".*" + escaped, "(?:" + escaped + ")?"):
+        for scoped in (escaped, ".*" + escaped):
             if not body.startswith(scoped):
                 continue
             else:
                 pass
             rest = body[len(scoped) :]
-            if not rest or not is_valid_regex(rest):
+            if not rest:
+                return anchor + ".*" if prefix == stage_prefix else _OTHER_STAGE
+            elif not is_valid_regex(rest):
                 return pattern
             elif prefix != stage_prefix:
                 return _OTHER_STAGE
             else:
                 return anchor + rest
+        optional = "(?:" + escaped + ")?"
+        if not body.startswith(optional):
+            continue
+        else:
+            pass
+        rest = body[len(optional) :]
+        if not rest or not is_valid_regex(rest):
+            return pattern
+        elif prefix != stage_prefix:
+            return _OTHER_STAGE
+        else:
+            return anchor + rest
     return pattern
 
 

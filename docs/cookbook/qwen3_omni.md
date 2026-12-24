@@ -225,7 +225,7 @@ Only the Thinker's routed experts are quantized. Attention, dense layers, the au
 
 **Checkpoint.** Export the Thinker's expert `gate_proj`, `up_proj`, and `down_proj` as compressed-tensors `mxfp4-pack-quantized` with `expert_layout: split` and group size 32. E8M0 scales must be stored as `uint8`. The loader rejects a packed tensor or byte scale that has no matching runtime parameter instead of skipping it silently. It also rejects packed weights or scales that are not `uint8`, instead of casting them.
 
-Write `config_groups.*.targets` and `ignore` in checkpoint names (`thinker.model.layers...`). Each stage localizes them before SGLang matches runtime names: a leading `thinker.`, `.*thinker\.`, or `(?:thinker\.)?` (optionally after `^` or inside a leading `(?!...).*` exclusion) is stripped for the Thinker. Entries scoped to another stage are dropped, and a Thinker-only exclusion becomes a catch-all `ignore` for the Talker, so the Talker stays BF16 in speech mode. The validated checkpoint uses:
+Write `config_groups.*.targets` and `ignore` in checkpoint names (`thinker.model.layers...`). Each stage localizes them before SGLang matches runtime names: a leading `thinker.`, `.*thinker\.`, or `(?:thinker\.)?` (optionally after `^` or inside a leading `(?!...).*` exclusion) is stripped for the Thinker, and a bare `thinker\.` regex matches the whole stage. Entries scoped to another stage are dropped, and a Thinker-only exclusion becomes a catch-all `ignore` for the Talker, so the Talker stays BF16 in speech mode. The validated checkpoint uses:
 
 ```json
 "quantization_config": {
