@@ -198,7 +198,8 @@ func (h *Hand) start(request string, reply func(output any), work func(context.C
 func cancelled(output any, cause error) any {
 	result, acted := output.(Result)
 	if !acted {
-		return failure(refusedFor(cause).Message)
+		refused := refusedFor(cause) // the reason keeps the gateway from calling a stop an error
+		return map[string]string{"error": refused.Message, "reason": refused.Reason}
 	}
 	if result.Result == Done || result.Result == Unsure {
 		return result

@@ -94,7 +94,7 @@ Voxt does one act at a time, only for a request that goes on, and none while the
 
 The gateway does not send these calls yet. The recordings do not have them, and the tests in `app/tasks_sglive_press_test.go` play lines written by hand.
 
-- `look` takes no arguments. `output` has the fields of the helper's `screen.look` ([helper-protocol.md](helper-protocol.md)) without `jpeg`, or `{"error":…}` with one sentence. Words of the user do not end a look.
+- `look` takes no arguments. `output` has the fields of the helper's `screen.look` ([helper-protocol.md](helper-protocol.md)) without `jpeg`, or `{"error":…}` with one sentence. If the user ended the look, `reason` is `stopped` or `user_input` as for an act. Words of the user do not end a look.
 - `act` with `{"action":"click","view":…,"control":…,"element":…}` presses control number `control`, from 1, of the look `view`. `element` is what the model aims at, in its words. Voxt uses it only to decide whether to ask.
 
 For a click, Voxt asks the helper what it would press, and judges the names that are really on the screen (`internal/sglive/risk.go`). The words that need a yes are the gateway's own, and one table holds both to them (`TestRisk`, `examples/sglive/tests/test_client_risk.py`). Then the card asks, with no time limit, and shows the name of the control. A yes counts for one click. If nobody knows whether an allowed click worked, Voxt does not do it again in the same request (`TestHandRepeatsNoUnsureClick`).

@@ -168,10 +168,12 @@ func TestHandLooks(t *testing.T) {
 		during func(*Hand)
 		broken error
 		fails  string
+		reason string
 	}{
 		"a look":        {during: func(*Hand) {}},
 		"words":         {during: func(h *Hand) { h.Composing(true) }},
-		"a stop":        {during: (*Hand).Stop, fails: "The task was stopped."},
+		"a stop":        {during: (*Hand).Stop, fails: "The task was stopped.", reason: "stopped"},
+		"the mouse":     {during: (*Hand).UserInput, fails: "The user took over the mouse or the keyboard.", reason: "user_input"},
 		"no permission": {broken: errors.New("Voxt has no Accessibility permission."), fails: "Voxt has no Accessibility permission."},
 	} {
 		var h Hand
@@ -188,8 +190,8 @@ func TestHandLooks(t *testing.T) {
 				t.Errorf("%s: %+v", name, got)
 			}
 		case map[string]string:
-			if tc.fails == "" || got["error"] != tc.fails {
-				t.Errorf("%s: %v, want %q", name, got, tc.fails)
+			if tc.fails == "" || got["error"] != tc.fails || got["reason"] != tc.reason {
+				t.Errorf("%s: %v, want %q for %q", name, got, tc.fails, tc.reason)
 			}
 		default:
 			t.Errorf("%s: %+v", name, got)
