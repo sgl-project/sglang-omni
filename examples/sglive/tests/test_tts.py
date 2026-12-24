@@ -484,6 +484,57 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         await self.gateway.broadcast({"type": "done", "answer": "No listener"})
         assert self.synthesizer.active_task is None
 
+    async def test_last_browser_disconnect_releases_tts_cancel_blocked_on_stalled_sender(
+        self,
+    ) -> None:
+        """Disconnecting the last stalled browser must wake tts.cancel before disconnect cleanup awaits speech_lock."""
+        release = asyncio.Event()
+        release.set()
+        listening = asyncio.Event()
+        disconnect = asyncio.Event()
+
+        async def slow_send(text: str) -> None:
+            if json.loads(text).get("type") == "tts_audio":
+                release.clear()
+            else:
+                pass
+            await release.wait()
+
+        async def receive() -> dict[str, str]:
+            listening.set()
+            await disconnect.wait()
+            return {"type": "websocket.disconnect"}
+
+        self.response = httpx.Response(200, content=bytes(2400))
+        self.socket.send_text.side_effect = slow_send
+        self.socket.receive.side_effect = receive
+        self.gateway.clients.clear()
+        try:
+            with (
+                patch.object(server, "gateway", self.gateway),
+                patch("gateway.browser_sender.EVENT_HIGH_WATER", 2),
+            ):
+                client_task = asyncio.create_task(server.client_socket(self.socket))
+                await asyncio.wait_for(listening.wait(), timeout=2)
+                sender = self.gateway.browser_senders[self.socket]
+                await self.synthesizer.speak("First reply", "done")
+                await self.finish_stream()
+                barge_in = asyncio.create_task(
+                    self.synthesizer.cancel("speech_started")
+                )
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                assert self.synthesizer.speech_lock.locked()
+                assert not sender.writable.is_set()
+                assert not barge_in.done()
+                disconnect.set()
+                await asyncio.wait_for(asyncio.gather(client_task, barge_in), timeout=2)
+                assert sender.closed
+                assert sender.writer is None or sender.writer.done()
+        finally:
+            disconnect.set()
+            release.set()
+
     async def test_http_and_pcm_failures_leave_text_and_allow_another_reply(
         self,
     ) -> None:
