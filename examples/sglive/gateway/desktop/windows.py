@@ -88,6 +88,18 @@ user32.RegisterClipboardFormatW.restype = wintypes.UINT
 user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
 user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
 user32.GetClipboardSequenceNumber.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetForegroundWindow.argtypes = []
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetWindowThreadProcessId.argtypes = [
+    wintypes.HWND,
+    ctypes.POINTER(wintypes.DWORD),
+]
+GA_ROOT = 2
 UNICODE_TEXT = 13
 DWORD_ZERO = b"\x00\x00\x00\x00"
 # Clipboard history, cloud clipboard and clipboard managers skip items marked with these formats (Microsoft Learn).
@@ -306,6 +318,7 @@ class DesktopPage:
         self.keyboard = DesktopKeyboard()
         # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing.
         self.no_controls: set[int] = set()
+        self.monitor: InputListeners | None = None
 
     async def screenshot(
         self, type: str = "jpeg", quality: int = 70, timeout: float = 0
@@ -330,7 +343,7 @@ class DesktopPage:
         pass
 
     def foreground(self) -> int:
-        return ctypes.windll.user32.GetForegroundWindow()
+        return user32.GetForegroundWindow() or 0
 
     async def title(self) -> str:
         buffer = ctypes.create_unicode_buffer(256)
@@ -425,25 +438,67 @@ def is_user_pointer(event) -> bool:
     )
 
 
-def on_physical_input(callback) -> tuple:
-    """Call callback(is_escape) for physical key presses, mouse clicks, taps and scrolling."""
+def window_process_id(window: int | None) -> int | None:
+    if not window:
+        return None
+    # WebView2 child windows belong to msedgewebview2.exe; the host client owns the top-level window.
+    root = user32.GetAncestor(window, GA_ROOT) or window
+    process_id = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(root, ctypes.byref(process_id))
+    return process_id.value or None
+
+
+def process_at(x: int, y: int) -> int | None:
+    """The process whose window takes a click at this point; transparent windows do not count."""
+    return window_process_id(user32.WindowFromPoint(wintypes.POINT(x, y)))
+
+
+class InputListeners(tuple):
+    """Started Windows input listeners that can exempt one client process during prompts."""
+
+    client_process_id: int | None
+
+    def __new__(cls, keyboard_listener, mouse_listener):
+        instance = super().__new__(cls, (keyboard_listener, mouse_listener))
+        instance.client_process_id = None
+        return instance
+
+
+def on_physical_input(callback) -> InputListeners:
+    """Call callback(is_escape[, is_client_input]) for physical key presses, mouse clicks, taps and scrolling."""
 
     def key_filter(message: int, data) -> bool:
         if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
-            callback(data.vkCode == 0x1B)
+            is_escape = data.vkCode == 0x1B
+            if listeners.client_process_id is not None:
+                is_client = (
+                    not is_escape
+                    and window_process_id(user32.GetForegroundWindow())
+                    == listeners.client_process_id
+                )
+                callback(is_escape, is_client)
+            else:
+                callback(is_escape)
         else:
             pass
         return True
 
     def mouse_filter(message: int, data) -> bool:
         if message in MOUSE_INTERRUPTS and is_user_pointer(data):
-            callback(False)
+            if listeners.client_process_id is not None:
+                is_client = (
+                    process_at(data.pt.x, data.pt.y) == listeners.client_process_id
+                )
+                callback(False, is_client)
+            else:
+                callback(False)
         else:
             pass
         return True
 
-    listeners = keyboard.Listener(win32_event_filter=key_filter), mouse.Listener(
-        win32_event_filter=mouse_filter
+    listeners = InputListeners(
+        keyboard.Listener(win32_event_filter=key_filter),
+        mouse.Listener(win32_event_filter=mouse_filter),
     )
     for listener in listeners:
         listener.start()

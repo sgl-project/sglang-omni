@@ -28,6 +28,11 @@ def question_replacement(text: str) -> str | None:
 class Questions:
     """The part of the gateway that waits for the user's answers."""
 
+    def input_monitor(self):
+        if (DESKTOP or MACOS) and self.tabs and hasattr(self.tabs.page, "monitor"):
+            return self.tabs.page.monitor
+        return None
+
     async def ask_confirm(self, action: dict) -> bool:
         if self.pending_question is not None:
             raise RuntimeError("A clarification reply is already pending")
@@ -35,9 +40,10 @@ class Questions:
             return False
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
-        if MACOS:
+        monitor = self.input_monitor()
+        if monitor is not None:
             # The question is answered with a click on the client's own window, which is not a takeover.
-            self.tabs.page.monitor.client_process_id = self.client_process_id
+            monitor.client_process_id = self.client_process_id
         try:
             await self.broadcast(
                 {
@@ -53,8 +59,8 @@ class Questions:
             return result
         finally:
             self.pending_confirm = None
-            if MACOS:
-                self.tabs.page.monitor.client_process_id = None
+            if monitor is not None:
+                monitor.client_process_id = None
 
     def current_question_id(self) -> int | None:
         if self.pending_question is not None and not self.pending_question.done():
@@ -104,9 +110,10 @@ class Questions:
         self.pending_question = pending
         self.question_owner = owner, self.task
         self.question_request = REQUEST_ID.get()
-        if MACOS:
+        monitor = self.input_monitor()
+        if monitor is not None:
             # The answer starts with a click or a key on the client's own window, which is not a takeover.
-            self.tabs.page.monitor.client_process_id = self.client_process_id
+            monitor.client_process_id = self.client_process_id
         try:
             text = question.strip()
             self.memory.record(EventKind.QUESTION, text)
@@ -123,8 +130,8 @@ class Questions:
             if self.pending_question is pending:
                 self.pending_question = None
                 self.question_owner = None
-            if MACOS:
-                self.tabs.page.monitor.client_process_id = None
+            if monitor is not None:
+                monitor.client_process_id = None
 
     async def answer_question(
         self,
