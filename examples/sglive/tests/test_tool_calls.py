@@ -344,6 +344,66 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(after, expected)
 
+    async def test_openai_hosted_model_drops_sglang_extensions(self) -> None:
+        """A gpt-* vision model gets no chat_template_kwargs or continuous_usage_stats: OpenAI's hosted
+        Chat Completions API rejects both as unrecognized fields. A self-served gpt-oss model, matching
+        the gpt- prefix but not actually OpenAI's hosted API, keeps them, like any other model.
+        """
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            bodies.append(body)
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        for model in ("gpt-4o", "openai/gpt-oss-120b", "test"):
+            agent = Executor(
+                "https://api.openai.com/v1",
+                model,
+                Tabs([AsyncMock()]),
+                AsyncMock(),
+                AsyncMock(),
+            )
+            transport = httpx.MockTransport(respond)
+            async with httpx.AsyncClient(transport=transport) as client:
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+        openai_body, gpt_oss_body, other_body = bodies
+        self.assertNotIn("chat_template_kwargs", openai_body)
+        self.assertNotIn(
+            "continuous_usage_stats", openai_body.get("stream_options", {})
+        )
+        self.assertIn("include_usage", openai_body.get("stream_options", {}))
+        for kept in (gpt_oss_body, other_body):
+            self.assertIn("chat_template_kwargs", kept)
+            self.assertIn("continuous_usage_stats", kept.get("stream_options", {}))
+
+    async def test_router_drops_sglang_only_priority_for_openai(self) -> None:
+        """The router's priority field is SGLang-specific too; OpenAI's hosted API rejects it the same way."""
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            message = {"content": None, "tool_calls": []}
+            return httpx.Response(200, json={"choices": [{"message": message}]})
+
+        for model in ("gpt-4o", "test"):
+            gateway = Gateway()
+            await gateway.http.aclose()
+            gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            gateway.tabs = Tabs([AsyncMock()])
+            final = asyncio.Event()
+            final.set()
+            with (
+                patched("session", "EXECUTOR_MODEL", model),
+                patch.object(gateway, "begin_task", AsyncMock()),
+            ):
+                await gateway.route_utterance("compare these", None, final)
+            await gateway.http.aclose()
+        openai_body, other_body = bodies
+        self.assertNotIn("priority", openai_body)
+        self.assertEqual(openai_body.get("temperature"), 0)
+        self.assertEqual(other_body.get("priority"), 100)
+
     async def test_router_reasoning_effort(self) -> None:
         """--executor-reasoning reaches the routing request; unset, that request is unchanged."""
         bodies = []
@@ -465,12 +525,140 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(route, {"action": "type_text", "text": "Hello"})
 
+    async def test_router_uses_one_name_for_standalone_enter(self) -> None:
+        """Only a standalone Enter or Return may log as Enter followed by a focus label."""
+        for key, expected in (
+            ("Return", "Enter"),
+            ("enter", "Enter"),
+            (" Return ", "Enter"),
+            ("\tEnTeR ", "Enter"),
+            ("Shift+Enter", "Shift+Enter"),
+            ("Control+Return", "Control+Return"),
+            ("Enter+Tab", "Enter+Tab"),
+            ("Enter + Tab", "Enter+Tab"),
+            ("Enter   +Tab", "Enter+Tab"),
+            ("Shift+ ", "Shift+ "),
+            ("ctrl + +", "ctrl++"),
+            (" ", " "),
+            ("a", "a"),
+        ):
+            function = {"name": "press_key", "arguments": json.dumps({"key": key})}
+            xml = f"<function=press_key><parameter=key>{key}</parameter></function>"
+            action = {"action": "press_key", "key": expected}
+            with self.subTest(key=key, source="tool_calls"):
+                self.assertEqual(
+                    await self.route({"tool_calls": [{"function": function}]}), action
+                )
+            with self.subTest(key=key, source="xml"):
+                self.assertEqual(await self.route({"content": xml}, "stop"), action)
+
     async def test_xml_fallback(self) -> None:
         """A server may leave tool_calls empty and emit a Qwen call in content."""
         route = await self.route(
             {"content": "<function=ignore></function>", "tool_calls": []}
         )
         self.assertEqual(route, {"action": "ignore"})
+
+    async def test_xml_route_validation_matches_structured_tool_calls(self) -> None:
+        """XML routing calls must obey active tool schemas, optional skip, and multi-call fallback."""
+        invalid_xml_calls = (
+            "<function=switch_tab></function>",
+            "<function=switch_tab><parameter=index>1</parameter><parameter=action>look</parameter></function>",
+            "<function=open_app><parameter=name>Safari</parameter></function>",
+            "<function=key></function>",
+            "<function=repeat_click><parameter=total>7</parameter></function>",
+            "<function=dictate><parameter=extra>1</parameter></function>",
+        )
+        with (
+            patch.object(router, "EXPLICIT_CLICK_COUNT", False),
+            patch.object(router, "DESKTOP", False),
+        ):
+            for xml_content in invalid_xml_calls:
+                with (
+                    self.subTest(xml_content=xml_content),
+                    self.assertRaises(ValueError),
+                ):
+                    await self.route({"content": xml_content, "tool_calls": []})
+            with self.subTest(case="content-filter"), self.assertRaises(ValueError):
+                await self.route(
+                    {"content": "<function=ignore></function>", "tool_calls": []},
+                    "content_filter",
+                )
+        for label, message in (
+            (
+                "xml-no-skip",
+                {"content": "<function=dictate></function>", "tool_calls": []},
+            ),
+            (
+                "json-no-skip",
+                {
+                    "tool_calls": [
+                        {
+                            "id": "a",
+                            "type": "function",
+                            "function": {"name": "dictate", "arguments": "{}"},
+                        }
+                    ]
+                },
+            ),
+        ):
+            with self.subTest(case=label):
+                dictated = await self.route(message)
+                self.assertEqual(
+                    dictated, {"action": "type_text", "text": "帮我写，Hello"}
+                )
+        ambiguous_route = await self.route(
+            {
+                "content": "<function=ignore></function><function=look></function>",
+                "tool_calls": [],
+            }
+        )
+        self.assertEqual(ambiguous_route, {"action": "look"})
+        with patch.object(router, "EXPLICIT_CLICK_COUNT", True):
+            valid_repeat = await self.route(
+                {
+                    "content": "<function=repeat_click><parameter=total>7</parameter></function>",
+                    "tool_calls": [],
+                }
+            )
+            self.assertEqual(valid_repeat, {"action": "look", "click_count": (7, 1)})
+            missing_total = await self.route(
+                {"content": "<function=repeat_click></function>", "tool_calls": []}
+            )
+            self.assertEqual(missing_total, {"action": "look"})
+
+    async def test_xml_executor_calls_validate_schema_and_coordinates(self) -> None:
+        """XML executor calls must reject invalid schemas, keep decimal x intact, and unpack point pairs."""
+        invalid_xml_calls = (
+            "<function=key></function>",
+            "<function=click><parameter=x>500</parameter></function>",
+            "<function=click><parameter=x>500.5</parameter></function>",
+            "<function=click><parameter=x>1e400</parameter><parameter=y>300</parameter></function>",
+            "<function=click><parameter=x>1</parameter><parameter=y>2</parameter><parameter=action>done</parameter></function>",
+            "<function=unknown></function>",
+        )
+        for xml_content in invalid_xml_calls:
+            with self.subTest(xml_content=xml_content), self.assertRaises(ValueError):
+                await self.stream_actions(event({"content": xml_content}, "stop"))
+        for xml_content, expected_action in (
+            (
+                "<function=click><parameter=x>500.5</parameter><parameter=y>300</parameter></function>",
+                {"action": "click", "x": 500, "y": 300},
+            ),
+            (
+                "<function=click><parameter=x>[500, 300]</parameter></function>",
+                {"action": "click", "x": 500, "y": 300},
+            ),
+            (
+                "<function=click><parameter=x>[500, 300]</parameter><parameter=y>300</parameter></function>",
+                {"action": "click", "x": 500, "y": 300},
+            ),
+        ):
+            with self.subTest(xml_content=xml_content):
+                actions = await self.stream_actions(
+                    event({"content": xml_content}, "stop")
+                )
+                self.assertEqual(actions, [expected_action])
 
     async def test_invalid_route_is_not_a_screen_request(self) -> None:
         """An invalid structured call must not trigger an unrelated action."""
@@ -556,6 +744,27 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             }
             with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                 await self.stream_actions(event({"tool_calls": [call]}, "tool_calls"))
+
+    async def test_thinking_does_not_dispatch_xml_before_the_action(self) -> None:
+        """A complete XML example could displace the real XML or native call."""
+        example = "<function=key><parameter=key>ArrowLeft</parameter></function>"
+        start = event({"content": "<thi"}) + event({"content": "nk>" + example})
+        with self.assertRaisesRegex(ValueError, "no tool call"):
+            await self.stream_actions(start + "data: [DONE]\n\n")
+
+        end = event({"content": "</thi"}) + event({"content": "nk>"})
+        xml = "<function=key><parameter=key>ArrowRight</parameter></function>"
+        call = {
+            "index": 0,
+            "id": "a",
+            "function": {"name": "key", "arguments": '{"key":"ArrowRight"}'},
+        }
+        for action in (event({"content": xml}), event({"tool_calls": [call]})):
+            with self.subTest(action=action):
+                actions = await self.stream_actions(
+                    start + end + action + "data: [DONE]\n\n"
+                )
+                self.assertEqual(actions, [{"action": "key", "key": "ArrowRight"}])
 
     async def test_mixed_stream_dispatches_once(self) -> None:
         """The same key may be exposed both as content and as a native call."""
@@ -1383,6 +1592,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.screenshot = AsyncMock(return_value=b"shot")
         page.title = AsyncMock(return_value="Google Chrome — New Tab")
         page.apps_on_other_screens = MagicMock(return_value=[])
+        page.buttons_within = MagicMock(return_value=[])
 
         async def record_act(
             fence,
@@ -1436,6 +1646,65 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         tool_messages = [m for m in seen_messages[1] if m["role"] == "tool"]
         self.assertIn("57 70", tool_messages[0]["content"])
         self.assertNotIn("45 97", tool_messages[0]["content"])
+
+    async def test_deepseek_xml_tool_call_formats_pixel_history_and_validates_schema(
+        self,
+    ) -> None:
+        """DeepSeek XML tool calls in tools style must pass the schema through tool_line."""
+        page = AsyncMock()
+        page.url = "https://example.org"
+        page.title = AsyncMock(return_value="Example")
+        page.evaluate = AsyncMock(return_value=["", False, False])
+        screenshot_buffer = io.BytesIO()
+        Image.new("RGB", (1280, 800), (255, 255, 255)).save(screenshot_buffer, "JPEG")
+        screenshot_bytes = screenshot_buffer.getvalue()
+        seen_messages: list[list[dict[str, JsonValue]]] = []
+        xml_click = (
+            "<function=click><parameter=x>640</parameter>"
+            "<parameter=y>400</parameter></function>"
+        )
+        xml_done = "<function=answer><parameter=content>done</parameter></function>"
+        replies = iter(
+            (
+                event({"content": xml_click}, "stop") + "data: [DONE]\n\n",
+                event({"content": xml_done}, "stop") + "data: [DONE]\n\n",
+            )
+        )
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            seen_messages.append(json.loads(request.content)["messages"])
+            return httpx.Response(200, text=next(replies))
+
+        agent = Executor(
+            "https://example.org/v1",
+            "deepseek-flash",
+            Tabs([page]),
+            AsyncMock(),
+            AsyncMock(return_value=True),
+        )
+        agent.may_act.set()
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        with (
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
+            patch.object(executor_browser, "SETTLE_S", 0),
+            patch.object(httpx, "AsyncClient", return_value=client),
+            patch.object(agent, "screenshot", return_value=screenshot_bytes),
+            patched("executor", "looks_same", return_value=False),
+            patch.object(checks, "changed_under", return_value=False),
+        ):
+            result = await agent.run("Click the center")
+
+        self.assertEqual(result, "done")
+        page.mouse.click.assert_awaited_once_with(640.0, 400.0)
+        tool_messages = [m for m in seen_messages[1] if m["role"] == "tool"]
+        self.assertIn("640 400", tool_messages[0]["content"])
+        self.assertNotIn("500 500", tool_messages[0]["content"])
+        with self.assertRaises(ValueError):
+            agent.tool_line(
+                {"action": "click", "x": 500, "y": 500},
+                "<function=click><parameter=x>640</parameter></function>",
+            )
 
     async def test_pixel_to_grid_preserves_out_of_bounds_coordinates(self) -> None:
         self.assertLess(executor_model.pixel_to_grid(-1, 2560), 0)

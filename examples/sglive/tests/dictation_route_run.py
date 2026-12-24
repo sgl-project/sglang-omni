@@ -28,7 +28,14 @@ BOOKED = [
 ]
 WINDOW = "Active window: *今天去买菜。 - Notepad"
 ENGLISH_WINDOW = "Active window: *The first item is bread. - Notepad"
-# (session, words, expected action, or a tuple of the actions that are right)
+CHROME_NAMES = ("chrome", "Google Chrome", "chrome.exe")
+EDGE_NAMES = ("edge", "Microsoft Edge", "msedge", "msedge.exe")
+FIREFOX_NAMES = ("firefox", "Mozilla Firefox", "firefox.exe")
+EXPECTED_APPS = {
+    "切换到 Chrome": CHROME_NAMES,
+    "启动浏览器": CHROME_NAMES + EDGE_NAMES + FIREFOX_NAMES,
+}
+# (session, words, expected action or tuple of actions, optional expected text)
 CASES = [
     (OPENED, "第一条。", "type_text"),
     (OPENED, "今天去买菜。", "type_text"),
@@ -121,6 +128,16 @@ CASES += [
     for case in ((TYPING, english, expected), (ENGLISH_TYPING, chinese, expected))
 ]
 
+CASES += [
+    (TYPING, "帮我挑西瓜的师傅很热心。", "type_text"),
+    (
+        TYPING,
+        "帮我记一下，帮我挑西瓜的师傅很热心。",
+        "type_text",
+        "帮我挑西瓜的师傅很热心。",
+    ),
+]
+
 
 @patch.multiple(router, **route_run.build_router_config("windows"))
 async def main() -> int:
@@ -134,11 +151,12 @@ async def main() -> int:
     wrong = 0
     async with httpx.AsyncClient(timeout=60) as http:
         recording_client = route_run._RecordingClient(http)
-        for log, text, expected in CASES:
+        for log, text, expected, *expected_text in CASES:
             if router.instant(text) is not None:
                 raise AssertionError(f"Dictation case hits router.instant(): {text!r}")
             else:
                 recording_client.last_reply = None
+            screen = ENGLISH_WINDOW if log is ENGLISH_TYPING else WINDOW
             try:
                 route = await router.route_request(
                     recording_client,
@@ -146,7 +164,7 @@ async def main() -> int:
                     model,
                     text,
                     log,
-                    ENGLISH_WINDOW if log is ENGLISH_TYPING else WINDOW,
+                    screen,
                     vocabulary,
                     reasoning,
                 )
@@ -157,12 +175,26 @@ async def main() -> int:
             fallback = route["action"] == "look" and route_run.is_fallback_look(
                 recording_client.last_reply
             )
-            allowed = expected if isinstance(expected, tuple) else (expected,)
-            ok = route["action"] in allowed and not fallback
+            expected_args: dict[str, object]
+            if expected == "type_text":
+                expected_args = {"text": expected_text[0] if expected_text else text}
+            elif expected == "open_app":
+                expected_args = {"name": EXPECTED_APPS[text]}
+            else:
+                expected_args = {}
+            if isinstance(expected, tuple):
+                matches = route["action"] in expected
+            else:
+                case = route_run.RouteCase(
+                    tuple(log), screen, text, expected, expected_args
+                )
+                matches = route_run.matches_expected(route, case, "windows")
+            ok = matches and not fallback
             wrong += not ok
             detail = "(fallback look)" if fallback else ""
             if not ok:
-                detail += f" (expected {expected})"
+                target = f"{expected} {expected_args}" if expected_args else expected
+                detail += f" (expected {target})"
             print(
                 "ok  " if ok else "BAD ",
                 text,

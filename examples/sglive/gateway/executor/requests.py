@@ -4,20 +4,45 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
+import itertools
 import json
 import os
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from gateway.executor.prompts import SYSTEM_PROMPT
 
 # Note (JinyanSu1): literal JSON text must fit through its closing quote before any text can be entered.
 LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
+UPLOAD_IDS = itertools.count(1)
+
+
+@asynccontextmanager
+async def screen_upload(emit: Callable[[dict], Awaitable[None]]) -> AsyncIterator[None]:
+    """Tells the clients that a request with the user's screen in it is out, until it ends."""
+    event = {"type": "screen_upload", "id": next(UPLOAD_IDS)}
+    try:
+        await emit({**event, "state": "start"})
+        yield
+    finally:
+        await emit({**event, "state": "end"})
 
 
 def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     """Attach credentials per request because the router also uses its client for ASR."""
     key = os.environ.get(key_variable, "").strip()
     return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def uses_sglang_extensions(model: str) -> bool:
+    """Whether this model's server is sglang/vLLM-style and accepts its Chat Completions extensions, as
+    opposed to OpenAI's hosted API, which rejects unrecognized fields outright. gpt-oss is an open-weight
+    model commonly self-served by sglang, not OpenAI's own naming for a hosted one."""
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    return not name.startswith("gpt-") or name.startswith("gpt-oss")
 
 
 def with_reasoning(body: dict, reasoning: str | None) -> dict:
@@ -27,6 +52,12 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
+    if not uses_sglang_extensions(body["model"]):
+        if not reasoning:
+            body.pop("chat_template_kwargs", None)
+        body.pop("priority", None)
+        if isinstance(body.get("stream_options"), dict):
+            body["stream_options"].pop("continuous_usage_stats", None)
     return body
 
 
@@ -34,14 +65,18 @@ LineImages = str | tuple[str, str, str]
 
 
 def line_body(
-    model: str, image: LineImages, text: str, system: str = SYSTEM_PROMPT
+    model: str,
+    image: LineImages,
+    text: str,
+    system: str = SYSTEM_PROMPT,
+    max_tokens: int = LINE_MAX_TOKENS,
 ) -> dict:
     """The request of one line-style step."""
     images = [image] if isinstance(image, str) else image
     return {
         "model": model,
         "temperature": 0,
-        "max_tokens": LINE_MAX_TOKENS,
+        "max_tokens": max_tokens,
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": system},
@@ -67,6 +102,15 @@ def data_url(shot: bytes) -> str:
 
 def request_key(body: dict) -> bytes:
     return hashlib.sha1(json.dumps(body["messages"]).encode()).digest()
+
+
+def is_own_server(url: str) -> bool:
+    """Whether the address is a loopback or private one; anything else may be a hosted endpoint that charges for each request."""
+    host = urlsplit(url).hostname
+    try:
+        return host == "localhost" or not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
 
 
 def sse_payload(line: str) -> str:

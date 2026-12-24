@@ -15,7 +15,7 @@ type Event struct {
 	Route    string         `json:"route"`     // task: look, or the name of a single action
 	Action   map[string]any `json:"action"`    // action, confirm_request, declined
 	ActionID int            `json:"action_id"` // action, action_feedback: counts the actions of a request
-	ID       int            `json:"id"`        // confirm_request, assistant_message and question_answered
+	ID       int            `json:"id"`        // confirm_request, assistant_message, question_answered and screen_upload
 	Answer   string         `json:"answer"`    // done
 	Message  string         `json:"message"`   // error
 	Code     string         `json:"code"`      // error: model, screen or internal
@@ -23,6 +23,12 @@ type Event struct {
 	On       bool           `json:"on"`        // dictation
 	Typing   bool           `json:"typing"`    // dictation: the request also has text to type
 	Status   string         `json:"status"`    // action: succeeded, failed or uncertain; action_feedback: no_effect and others
+	State    string         `json:"state"`     // screen_upload: start or end
+
+	Screen    string `json:"screen"`    // ready: client, desktop or browser, whose screen it is
+	CallID    string `json:"call_id"`   // call
+	Name      string `json:"name"`      // call: act or look
+	Arguments Act    `json:"arguments"` // call
 }
 
 // ActionText describes the event's action for a person: what it does, and to
@@ -62,10 +68,20 @@ type request struct {
 type Turn struct {
 	Ask      Ask
 	requests []request // the oldest first
+	answers  []string  // the ids of answers that began no request so far
 }
 
 // Sent adds a request, before it goes to the gateway.
 func (t *Turn) Sent(id string) { t.requests = append(t.requests, request{id: id}) }
+
+// Answered keeps the id of an answer, before it goes to the gateway. Only an
+// answer that replaces the task becomes a request, with its first event.
+func (t *Turn) Answered(id string) { t.answers = append(t.answers, id) }
+
+// Begins reports whether e is the first event of an answer that became a request.
+func (t *Turn) Begins(e Event) bool {
+	return slices.Contains(t.answers, e.Request) && t.index(e.Request) < 0
+}
 
 // Live reports whether the turn has request id, and more of it can follow.
 func (t *Turn) Live(id string) bool {
@@ -109,6 +125,9 @@ func (t *Turn) Apply(e Event) bool {
 	answered := e.Type == "question_answered" && t.Ask.Question && t.Ask.ID == e.ID
 	if answered {
 		t.Ask = Ask{}
+	}
+	if t.Begins(e) {
+		t.Sent(e.Request)
 	}
 	i := t.index(e.Request)
 	if i < 0 {

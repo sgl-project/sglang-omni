@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -185,7 +186,9 @@ func (a *app) findMeetingANE() {
 	}
 	bin := filepath.Join(filepath.Dir(a.host.bin), ane.BinName)
 	if _, err := os.Stat(bin); err != nil {
-		a.meetingLog(core.SeverityWarning, "neural engine: "+err.Error())
+		if runtime.GOOS == "darwin" {
+			a.meetingLog(core.SeverityWarning, "neural engine: "+err.Error())
+		}
 		return
 	}
 	a.aneMu.Lock()

@@ -6,10 +6,13 @@ W=${WORK_DIR:?set WORK_DIR to the folder with venv/, src/sglang-omni, models/ an
 LLM_PY=${LLM_PYTHON:-$V/bin/python}
 # Note (Jiaxin Deng): drafting with the MTP head is measured on sglang 1.0.1 only, and the default venv has 1.0.0.
 LLM_SPEC=; [ -n "$LLM_PYTHON" ] && LLM_SPEC="--speculative-algorithm EAGLE --speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4 --max-running-requests 16"
+# Note (Yanchuan Tang): sglang 1.0.1 at its default level 2 can drop the cached system prompt after a step on an unchanged
+# screen (sgl-project/sglang#55741, fixed after 1.0.1); level 3 keeps it.
+LLM_CACHE=; [ -n "$LLM_PYTHON" ] && LLM_CACHE="--hybrid-cache-checkpoints-level 3"
 mkdir -p $L
 export PATH=$V/bin:$PATH HF_HOME=$W/hf HF_HUB_OFFLINE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID SGLANG_OMNI_STARTUP_TIMEOUT=3600 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8
 cd $REPO
-( CUDA_VISIBLE_DEVICES=2,3,4,5 exec $LLM_PY -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --tp 4 --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85 --enable-priority-scheduling $LLM_SPEC ) > $L/llm.log 2>&1 &
+( CUDA_VISIBLE_DEVICES=2,3,4,5 exec $LLM_PY -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --tp 4 --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85 --enable-priority-scheduling $LLM_SPEC $LLM_CACHE ) > $L/llm.log 2>&1 &
 echo $! > $L/llm.pid
 ( CUDA_VISIBLE_DEVICES=6 exec $V/bin/sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 28902 --mem-fraction-static 0.25 ) > $L/asr.log 2>&1 &
 echo $! > $L/asr.pid

@@ -101,8 +101,8 @@ func onMainSync(_ body: @MainActor @Sendable () -> Void) {
 
 /// The session: answers requests from stdin. Control requests each run in
 /// a task of their own, so an app slow to answer Accessibility does not
-/// hold up capture.stop; capture.start and speech.recognize are jobs that
-/// answer when they end.
+/// hold up capture.stop; capture.start, speech.recognize and screen.act
+/// are jobs that answer when they end.
 final class Server: @unchecked Sendable {
     let out: Writer
     let front: FrontApps
@@ -110,11 +110,17 @@ final class Server: @unchecked Sendable {
     let hotkeys: HotkeyTap
     let keyRecorder: HotkeyRecorder
     let textio: TextIO
+    let acts: ScreenAct
+    let screen: ScreenLook
     let output: Output
     let mic: Mic
     let speech: SpeechJobs
     private let lock = NSLock()
-    private var ready = false
+    /// hello was answered. Under lock; a test sets it before its first line.
+    var ready = false
+
+    /// Where receive tells of lines that it drops; tests replace it.
+    var note: (String) -> Void = log
 
     /// Requests slower than this are logged on stderr with where they waited.
     static let slowMs = 250.0
@@ -126,6 +132,8 @@ final class Server: @unchecked Sendable {
         hotkeys = HotkeyTap(out: out, front: front)
         keyRecorder = HotkeyRecorder()
         textio = TextIO(front: front)
+        acts = ScreenAct(front: front)
+        screen = ScreenLook(front: front, acts: acts)
         output = Output(out: out)
         mic = Mic(out: out)
         speech = SpeechJobs(out: out)
@@ -136,21 +144,7 @@ final class Server: @unchecked Sendable {
     func serve() {
         let thread = Thread { [self] in
             while let line = readLine(strippingNewline: true) {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty { continue }
-                let clock = RequestClock()
-                let msg: Incoming
-                do {
-                    msg = try Incoming.decode(Data(trimmed.utf8))
-                } catch {
-                    log("bad line: \(trimmed.prefix(200))")
-                    continue
-                }
-                guard msg.kind == .request, let id = msg.id, let method = msg.method else {
-                    log("ignored a message that is not a request")
-                    continue
-                }
-                handle(id: id, method: method, msg, clock: clock)
+                receive(line)
             }
             log("stdin closed, exiting")
             exiting("the app went away")
@@ -160,10 +154,28 @@ final class Server: @unchecked Sendable {
         thread.start()
     }
 
-    /// Before any exit: a paste's clipboard restore still to come (at most
-    /// 500 ms), the output's mutes, the recordings.
+    /// Handles one line, on the reader thread.
+    func receive(_ line: String) {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return }
+        let clock = RequestClock()
+        // Note (Jiaxin Deng): a bad line can hold what the user types, so only its size is told.
+        guard let msg = try? Incoming.decode(Data(trimmed.utf8)) else {
+            return note("bad line of \(trimmed.utf8.count) bytes")
+        }
+        guard msg.kind == .request, let id = msg.id, let method = msg.method else {
+            return note("ignored a line of \(trimmed.utf8.count) bytes that is not a request")
+        }
+        handle(id: id, method: method, msg, clock: clock)
+    }
+
+    /// Before any exit: the mouse button that a press holds, a paste's
+    /// clipboard restore still to come (at most 500 ms), the output's
+    /// mutes, the recordings, the browsers' pages.
     func exiting(_ why: String) {
+        acts.gate.close()
         beforeExit(textio.restores, cancelCaptures: { capture.cancelAll(); speech.cancelAll() }, undoOutput: { output.undo(why) })
+        front.releaseAllAccessibility()
     }
 
     func handle(id: String, method: String, _ msg: Incoming, clock: RequestClock) {
@@ -218,6 +230,28 @@ final class Server: @unchecked Sendable {
                 out.fail(id, rpcError(error))
             }
             return
+        case Method.screenWatch:
+            // Here, so that on and off keep their order.
+            do {
+                acts.watch.set(try msg.decodeParams(ScreenWatchParams.self)) { [out] error in
+                    if let error { out.fail(id, error) } else { out.result(id, Empty()) }
+                }
+            } catch {
+                out.fail(id, rpcError(error))
+            }
+            return
+        case Method.screenAct:
+            // Here, so that a job.cancel on the next line finds the job.
+            do {
+                try acts.start(job: id, try msg.decodeParams(ScreenActParams.self))
+            } catch {
+                out.fail(id, rpcError(error))
+            }
+            return
+        case Method.jobCancel:
+            if let p = try? msg.decodeParams(CancelParams.self), acts.gate.cancel(p.job) {
+                return out.result(id, CancelResult(cancelled: true))
+            }
         default:
             break
         }
@@ -283,6 +317,10 @@ final class Server: @unchecked Sendable {
             return try AppIcons.icons(try msg.decodeParams(AppIconsParams.self))
         case Method.screenWindow:
             return try await ScreenWindow.capture(try msg.decodeParams(ScreenWindowParams.self))
+        case Method.screenLook:
+            return try await screen.look(try msg.decodeParams(ScreenLookParams.self))
+        case Method.screenTarget:
+            return try await acts.target(try msg.decodeParams(ScreenTargetParams.self))
         case Method.clipboardImage:
             return await ClipboardImage.read(try msg.decodeParams(ClipboardImageParams.self), from: textio.clipboard)
         case Method.appConfigure:

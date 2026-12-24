@@ -104,12 +104,25 @@ class Settings(BaseModel):
     speculate: bool = option(
         True, "executor", "start the first step while the router decides"
     )
+    draft_steps: bool = option(
+        True,
+        "executor",
+        "write the next reply while a click settles, on a server of your own",
+    )
     executor_notes: bool = option(
         False, "executor", "keep notes across pages or windows, in line style"
     )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
+    client_screen: bool = option(
+        False,
+        "screen",
+        "let the connected Voxt app read and operate its screen, in place of this process (experiment)",
+    )
     headed: bool = option(False, "screen", "show the browser window")
+    browser_profile: str | None = option(
+        None, "screen", "folder that keeps the browser's sign-ins between runs"
+    )
     start_url: str | None = option(
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
@@ -117,6 +130,9 @@ class Settings(BaseModel):
     native_client: bool = option(False, "screen", "macOS desktop without a web page")
     native_capture_helper: str | None = option(
         None, "screen", "microphone program to use instead of the included one"
+    )
+    native_mic_voice_processing: bool = option(
+        True, "voice", "echo cancellation for the included macOS microphone component"
     )
 
     dump_dir: str | None = option(
@@ -184,6 +200,14 @@ class Settings(BaseModel):
             return self
 
     @model_validator(mode="after")
+    def validate_client_screen(self) -> Settings:
+        if self.client_screen and self.executor_style == "tools":
+            # Tool calls neither get the list of controls nor can name one of its numbers.
+            raise ValueError("--client-screen requires --executor-style line")
+        else:
+            return self
+
+    @model_validator(mode="after")
     def validate_native_client(self) -> Settings:
         if not self.native_client:
             return self
@@ -207,6 +231,16 @@ class Settings(BaseModel):
             raise ValueError(
                 "--native-client requires a loopback or wildcard --host "
                 "(127.0.0.1, localhost, ::1, 0.0.0.0, or ::)"
+            )
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_browser_profile(self) -> Settings:
+        # A script sends no Origin, so any machine that reaches the port could act with the saved sign-ins.
+        if self.browser_profile and self.host.lower() not in LOOPBACK_HOSTS:
+            raise ValueError(
+                "--browser-profile requires a loopback --host (127.0.0.1, localhost or ::1)"
             )
         else:
             return self

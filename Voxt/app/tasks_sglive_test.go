@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,10 +36,10 @@ func sgliveEndpoint(t *testing.T, recording string) string {
 }
 
 // speakToSGLive presses the task shortcut, says words, and sends the draft.
-func speakToSGLive(t *testing.T, endpoint, words string) (*sessionApp, *taskItem) {
+func speakToSGLive(t *testing.T, endpoint, words string, options ...string) (*sessionApp, *taskItem) {
 	t.Helper()
 	_, keys, _ := fileSetup(t, words, &fakeChat{text: words})
-	a := newSessionApp(t, helpertest.Opt("selection", "please stop here")+","+script(t, hotkeyLine(0, hotkey.Task, proto.PhaseTrigger)), func(s *settings.Settings) {
+	a := newSessionApp(t, strings.Join(append(options, helpertest.Opt("selection", "please stop here"), script(t, hotkeyLine(0, hotkey.Task, proto.PhaseTrigger))), ","), func(s *settings.Settings) {
 		s.Audio.Sounds = false
 		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
 		s.Features.TasksOn, s.Features.TaskTold = true, true
@@ -56,6 +57,35 @@ func speakToSGLive(t *testing.T, endpoint, words string) (*sessionApp, *taskItem
 
 func sgliveCard(a *sessionApp, item *taskItem) taskViewState {
 	return buildTaskViewState(i18n.CurrentTranslator(), a.taskInput(item, time.Now()))
+}
+
+// TestSGLiveSendGivesTheFrontBack: a click on Send leaves VoxtNew in front, and
+// the gateway acts in the app in front. A user who went elsewhere stays there.
+func TestSGLiveSendGivesTheFrontBack(t *testing.T) {
+	front, activate := frontmostPID, activateTarget
+	t.Cleanup(func() { frontmostPID, activateTarget = front, activate })
+	for _, c := range []struct {
+		name  string
+		front int
+		back  bool
+	}{{"the card is in front", os.Getpid(), true}, {"another app is in front", 77, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			var got atomic.Int64
+			frontmostPID = func() int { return c.front }
+			activateTarget = func(pid int) (bool, time.Duration) { got.Store(int64(pid)); return true, 0 }
+			a, item := speakToSGLive(t, sgliveEndpoint(t, "declined"), "send the form")
+			a.pump("the confirmation", func() bool { return item.snap.State == harness.Asking })
+			a.replyTask(item.id, sgliveCard(a, item).Asks[0].ID, false)
+			a.pump("the end", func() bool { return !item.snap.State.Busy() })
+			want := 0
+			if c.back {
+				want = item.target.PID
+			}
+			if item.target.PID == 0 || got.Load() != int64(want) {
+				t.Fatalf("activated %d, want %d; the user spoke in %d", got.Load(), want, item.target.PID)
+			}
+		})
+	}
 }
 
 // TestSGLiveSpokenRequest: one spoken sentence reaches the gateway, the card
@@ -296,6 +326,15 @@ func TestSGLiveQuestion(t *testing.T) {
 		a.tasksUI.draft, a.tasks.to = "Friday", item.id
 		a.sendTask()
 		booked(t, a, item)
+	})
+	t.Run("answered with another task", func(t *testing.T) {
+		a, item, ask := ask(t, sgliveEndpoint(t, "question_replaced"))
+		const words = "new task: open the form"
+		a.chooseTaskOption(item.id, ask.ID, ask.Questions[0].ID, words)
+		a.pump("the end", func() bool { return !item.snap.State.Busy() })
+		if snap := item.snap; len(a.tasks.items) != 1 || snap.State != harness.Waiting || snap.Result != "The form is open." || !slices.Equal(snap.Words, []string{"book the workshop", words}) {
+			t.Fatalf("%d cards, state %s, result %q, words %q", len(a.tasks.items), snap.State, snap.Result, snap.Words)
+		}
 	})
 	t.Run("not answered", func(t *testing.T) {
 		a, item, ask := ask(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"book the workshop","id":"a"}`,

@@ -73,6 +73,8 @@ EVENT_MASK = sum(
     )
 )
 MARKER = int.from_bytes(b"SGLive", "big")
+# The mark on the keys Voxt posts itself, such as the Command+V of a paste. Voxt/helper names it InjectedEvent.marker.
+VOXT_MARKER = int.from_bytes(b"VOXT", "big")
 # The same pace as the Windows backend.
 HOVER_S = 0.15
 HOLD_S = 0.08
@@ -241,6 +243,15 @@ async def drag(
         post(up_event)
 
 
+async def hover(x: float, y: float) -> None:
+    post(
+        Q.CGEventCreateMouseEvent(
+            None, Q.kCGEventMouseMoved, (x, y), Q.kCGMouseButtonLeft
+        )
+    )
+    await asyncio.sleep(HOVER_S)
+
+
 def scroll(pixels: int) -> None:
     event = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels)
     # Mos, an app that smooths the mouse wheel, takes an event without this count for the wheel, and nothing scrolled.
@@ -346,7 +357,9 @@ class InputMonitor:
         if kind in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
             self.generation += 1
             self.callback(True)
-        elif Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) != MARKER:
+        elif (
+            mark := Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData)
+        ) != MARKER:
             is_escape = (
                 kind == Q.kCGEventKeyDown
                 and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
@@ -383,6 +396,20 @@ class InputMonitor:
                 is_bar_input = process == self.client_process_id
             if not is_bar_input:
                 self.generation += 1
+            # After a trackpad flick macOS scrolls on by itself. The page still moves, so a planned click must look again,
+            # but no finger is on the trackpad, so the task goes on.
+            if kind == Q.kCGEventScrollWheel and Q.CGEventGetIntegerValueField(
+                event, Q.kCGScrollWheelEventMomentumPhase
+            ):
+                return
+            # A key Voxt posts, such as the Command+V of a dictation, changes the screen, but the user did not take over.
+            if (
+                mark == VOXT_MARKER
+                and kind == Q.kCGEventKeyDown
+                and not is_escape
+                and not is_bar_input
+            ):
+                return
             self.callback(is_escape, is_bar_input)
 
     def run(self) -> None:

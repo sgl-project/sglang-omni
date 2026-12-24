@@ -60,12 +60,16 @@ A launch argument wins over the file. A misspelled name stops the start. API key
 
 What each setting does: [docs/settings.md](docs/settings.md)
 
+To run speech recognition and the router on an Apple-silicon Mac, see [docs/local-mac.md](docs/local-mac.md).
+
+Once the microphone is on, the page lists the microphones and speakers and remembers your choice. If the chosen microphone delivers no sound at all for 3 s, for example because the browser's default is a virtual device, the page says so and names it. The speaker applies to spoken replies (`--front-ws` or `--tts-base-url`); its list is hidden in a browser that cannot choose one.
+
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with `CDP_PORT` set to the gateway's `--cdp-port`, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
 
 To compare executors on a task with one right answer at every step, start the gateway with `--cdp-port 9222` and run `CDP_PORT=9222 python tests/minesweeper_run.py ws://127.0.0.1:8900/ws 0 solo`. Close the web client first: the session memory is cleared only when no client is connected, so with it open the next game's model reads the clicks of the last one. The script plays one of three fixed Minesweeper boards (`0` easy, `1` medium, `2` hard), either alone (`solo`) or one requested cell at a time (`guided`, which leaves out the reasoning), and prints the first wrong click and whether the model chose the wrong cell or missed the one it named, the distance from the cell's centre, the time of each step and `RESULT PASS` or `FAIL`.
 
-Set `EXECUTOR_EVENT_DRIVEN=1` to let explicit browser WAIT wake on a visible change. This is off by default and applies to browser line mode without prefill, listen-ahead or an active draft. Repeated early wakes slow the wake rate. A later WAIT can add up to 0.5 seconds to its normal 1.5-second deadline to make up time saved by earlier wakes. Ordinary actions use the standard execution path.
+Set `EXECUTOR_EVENT_DRIVEN=1` to let explicit browser WAIT wake on a visible change. This is off by default and applies to browser line mode without listen-ahead or an active draft, and turns off `--draft-steps`. Repeated early wakes slow the wake rate. A later WAIT can add up to 0.5 seconds to its normal 1.5-second deadline to make up time saved by earlier wakes. Ordinary actions use the standard execution path.
 
 ### Concurrent browser sessions
 
@@ -97,7 +101,7 @@ python -m gateway --desktop
 
 In System Settings → Privacy & Security, give the terminal or app that launches the gateway access to Accessibility, Screen & System Audio Recording, and Input Monitoring. Restart that app after granting access. The browser requests microphone permission separately.
 
-For a native-only macOS session, also pass `--native-client`. The floating capsule connects through a local background client, so no browser window is needed and the preview page is not served. Microphone capture starts only when its icon is clicked; text input works while it is muted. If the floating controls exit unexpectedly, the native client stops microphone capture and disconnects. The included microphone component uses system AVFoundation and is built with `swiftc` on first use. An existing compatible capture helper can instead be selected with `--native-capture-helper`. Keep `--front-ws` off in native-only mode; realtime audio playback requires the browser client.
+For a native-only macOS session, also pass `--native-client`. The floating capsule connects through a local background client, so no browser window is needed and the preview page is not served. Microphone capture starts only when its icon is clicked; text input works while it is muted. If the floating controls exit unexpectedly, the native client stops microphone capture and disconnects. The included microphone component uses system AVFoundation voice processing to reduce speaker echo and is built with `swiftc` on first use. Pass `--no-native-mic-voice-processing` for raw capture with headphones or an incompatible device. An existing compatible capture helper can instead be selected with `--native-capture-helper`; its echo processing is independent of this option. Keep `--front-ws` off in native-only mode; realtime audio playback requires the browser client.
 
 On Windows, use PowerShell.
 
@@ -134,6 +138,7 @@ The code is in `gateway/`:
 * `session/`: what one session does. Speech, spoken phrases, routing, questions, the status bar's buttons, the realtime voice, memory and listen-ahead each have a file.
 * `executor/`: what one task does. Prompts, action parsing, screenshot comparison, page scripts, model calls, checks before an action, and clicking and typing each have a file. `executor.py` has the loop.
 * `desktop/` and `bar/`: the parts for macOS and Windows.
+* `remote.py`: the screen of a connected Voxt app, with `--client-screen`.
 
 
 * **Router** (`gateway/router.py`): each utterance goes to ASR, then one text-only call decides: stop, chat, a fast
@@ -144,20 +149,23 @@ The code is in `gateway/`:
   With `LLM_PYTHON` set, the script also serves Qwen3.8-27B with its own MTP head as the draft model. On one H200 the first action of a spoken task then came after 694 ms instead of 794 ms (p50, one session). On 4x RTX 4090 D it costs about 1.5 GB per card, and the server takes 11 requests at once instead of 16.
 * **Executor** (`gateway/executor/`): screenshot → a few action lines per call, each run as soon as it is complete.
   Card games with number keys get a whole turn per call.
+  In browser mode, `draw X Y WHAT` asks the model once more, for the drawing alone, and moves the pen along the SVG
+  path it answers. `hold X Y MS NAME` keeps the mouse button down on a control, for at most 10 seconds.
 * **Literal text**: in line mode, `type_json JSON_STRING` enters literal text, replacing the focused browser field or typing at the native cursor. Browser mode also offers `append_json JSON_STRING` to add text at the end of the focused field. For example, `type_json "Quiz\nquestion 1 of 5\nprogress report"` enters all three lines without asking a question or showing a progress message. Multiline text must use the corresponding JSON-string form; existing single-line text commands remain supported. A JSON string accidentally written after plain `type` or `append` receives corrective feedback instead of entering its quotes and escaped newlines. An incomplete JSON string enters nothing and asks the model to retry with shorter complete chunks. Browser line breaks, including a trailing newline, are inserted as text rather than pressing Enter. Tool and XML modes keep their existing text fields.
 * **Model messages**: `progress TEXT` reports an observed milestone, and `question TEXT` asks for missing information. Tool mode has matching `progress` and `question` functions with a `text` argument. A question ends the current model stream before waiting for a reply and discards the remaining actions from that response. The next observation includes the reply and the task's clarification history. The gateway binds each reply to its question and owning executor; stop and cancellation take priority.
 * **Warm-up** (`gateway/warmup.py`): when the gateway starts, it sends the model servers a few small requests, with blank screenshots and silence, so that yours does not meet a cold server. It runs once, so start the servers first, and it ends for good when you speak or type. Only servers at `localhost` or a loopback or private IP address are warmed, because a hosted endpoint may charge for each request. A chat server whose `/v1/loads` shows other requests within 0.2 s is skipped.
-* **Session memory** (`gateway/session/memory.py`): what was said and done in the session so far. The newest 16 events stay word for word, and the router reads only those, as before. The executor reads all of it: an older request folds to its instruction, in full, and one line for its outcome, and consecutive dictation folds to one line. Over the size limit of 2000 characters the memory gives up interrupted requests first, then dictation, then the detail of outcomes (a finished request keeps a `you: done` line), and the oldest instructions last. No model is called for this. The memory is cleared when the last client disconnects.
+* **Session memory** (`gateway/session/memory.py`): the router reads the 16 most recent events. The executor also sees older requests, each folded to its original instruction, answered clarification questions with their replies, and one line for the outcome. Progress messages drop out and consecutive dictation folds to one line. To stay within 2000 characters, the memory gives up the oldest folded question and reply together first, then interrupted requests, dictation, the detail of finished outcomes (keeping a `you: done` line), and finally the oldest instructions. No model is called for this. The memory is cleared when the last client disconnects.
 * **Status bar** (`gateway/bar/`): in desktop mode the page with the captions is behind the application being operated, so a small process of its own draws them above every window. The gateway sends it the events it sends the client. A browser started with `--headed` gets the same bar.
-* **Emergency stop**: the STOP button, Esc, a physical key, click or scroll on the desktop, or saying "停" / "等等" / "stop".
-* **Confirmation** pauses actions recognized as send, post, submit, order, transfer, delete or pay. Only a plain yes ("确认", "好的", "yes", "OK") approves; any
+* **Emergency stop**: the STOP button, Esc, a physical key, click or scroll on the desktop, a tap on a window that takes mouse input, or saying "停" / "等等" / "stop".
+* **Confirmation** pauses actions recognized as send, post, submit, order, transfer, delete or pay. On a checkout or payment page, known by its address in the browser mode and on a Mac, it also pauses any button except one that leaves the page, such as Back or Cancel, and Enter in a one-line field. Only a plain yes ("确认", "好的", "yes", "OK") approves; any
   other reply declines and is not taken as a new request. The browser mode also accepts a button click.
 * **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that
   page must be opened as `localhost`, `127.0.0.1` or `::1`, so a local reverse proxy with another host name is refused.
-* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile. `--desktop`
+* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile unless `--browser-profile` names one. `--desktop`
   operates your real desktop; run it on a machine and account you are willing to hand over.
 
 ## Results, gaps
 
 * Measured latency, executor model bench and what is not verified: [docs/RESULTS.md](docs/RESULTS.md)
+* Everyday browser tasks that compare two versions or settings of the gateway: [bench/common_tasks](bench/common_tasks/README.md)
 * What sglang-omni lacks for this to be a first-class feature: [docs/GAPS.md](docs/GAPS.md)

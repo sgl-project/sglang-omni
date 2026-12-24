@@ -17,4 +17,5 @@ type settingsDialogActions interface {
 	settingsAboutActions
 	updatesActions
 	navigate(path string)
+	answerSGLive(on bool)
 }

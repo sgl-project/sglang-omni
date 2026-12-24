@@ -7,11 +7,13 @@ import re
 import string
 
 import httpx
-from gateway.executor.actions import parse_tool_call
+from gateway.executor.actions import TOOL_CALL, parse_tool_call
+from gateway.executor.browser import shortcut_key_names
 from gateway.executor.executor import MAX_STEPS
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import executor_headers, with_reasoning
+from gateway.session.phrases import DICTATION_THANKS
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
@@ -28,19 +30,36 @@ SWITCH_TAB_RULE = (
 )
 
 
+INTRO = (
+    "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
+    "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool."
+)
+SKIP_RULE = (
+    "The transcript itself is typed; "
+    "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
+    "copied exactly, or an empty string.\n"
+)
+PRESS_KEY_RULE = (
+    "press_key: only when one key press is the whole request and nothing has to be selected or found first: a "
+    "new line, undo, save, or a key the user names. Deleting or changing existing text is not a key press.\n"
+)
+
+
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
 # three times faster than a screenshot step; it also cannot be distracted by what is on the screen.
 def router_prompt(desktop: bool, macos: bool) -> str:
     return (
-        "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
-        "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool.\n"
+        INTRO
+        + "\n"
+        + 'If the speaker addresses another person by name ("小周，帮我翻页", "Sam, open that tab"), call ignore '
+        "even for a screen command. SGLive and 小助手 refer to you, so route the request that follows "
+        "as if the speaker had left out your name. A name to search for, type or send a message to "
+        '("给小周发消息", "email Sam") is a request for you.\n'
         + (OPEN_APP_RULE if desktop else SWITCH_TAB_RULE)
-        + "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
-        "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
-        "copied exactly, or an empty string.\n"
-        "press_key: only when one key press is the whole request and nothing has to be selected or found first: a "
-        "new line, undo, save, or a key the user names. Deleting or changing existing text is not a key press.\n"
-        "look: "
+        + "dictate: the user dictates text and it belongs where the cursor already is. "
+        + SKIP_RULE
+        + PRESS_KEY_RULE
+        + "look: "
         + (
             ""
             if desktop and not macos
@@ -61,6 +80,42 @@ def router_prompt(desktop: bool, macos: bool) -> str:
         "It stops being dictation only when the words tell the computer to do something (open or switch to an "
         "app, click or find something, change or delete what is already written, save, send, play) or are plainly "
         "meant for someone in the room."
+    )
+
+
+# Note (Yuanfan Chen): giving Qwen3.8-27B this reminder on every turn sent unrelated dictated questions to look.
+THANKS = re.compile(rf"\b(?:thanks|thank\s+you)\b|{DICTATION_THANKS}", re.IGNORECASE)
+MESSAGE_THANKS_RULE = (
+    "\nLook at the last type_text, even across a new line. After a greeting to a reader, thanks or "
+    'praise belong in the message. For example, "Dear Jo," followed by "Thanks, that works for me." '
+    'or "小张你好，" followed by "谢谢你帮我搬家。" calls for dictate.'
+)
+
+
+# Note (Yihao Quan): several rules of router_prompt claim the same words. For a dictated question Qwen3.8-27B followed look, and for thanks DeepSeek followed dictate. This prompt describes each tool once.
+def dictation_prompt(desktop: bool) -> str:
+    return (
+        INTRO
+        + " The user is dictating a text: the last entries of the session are what they said and what was typed. "
+        "See whom the next words are for: the text, you, or someone who is with the user now.\n"
+        "dictate: the next words of the text. This is the usual case, in the same language or another, however short or "
+        "odd: a list marker (第一条), a heading (Chapter three), a fragment, a statement (the key is under the mat, 雨停了), "
+        "a to-do (call the bank, 交电费), a question about people, plans or things but not about you or this text (who "
+        "called, 几点见面, how is your new job, 我们送他什么: written down, not answered), a remark, a message or greetings to "
+        "pass on to someone who is not there (give my love to Grandma, 替我问候外婆), a sentence that merely mentions an app "
+        "or a key, a contrast (not today, tomorrow; 不是今天，是明天). "
+        + SKIP_RULE
+        + (OPEN_APP_RULE if desktop else SWITCH_TAB_RULE)
+        + PRESS_KEY_RULE
+        + "look (it takes no arguments): the words tell you to do anything else with the computer: click or find "
+        "something, scroll, change, format or delete what is already written (make that Friday, 把三点改成四点), print it, "
+        "send or mail it to someone (发给老板), play music or a game, change the volume (放首歌, 声音大一点); or they ask you "
+        "what you can do, what you heard or what was typed (你听清了吗, can you spell that, how long is it now, did you get "
+        "that down).\n"
+        "ignore: thanks or praise for you, a filler such as 那个 or 嗯, or words to someone who is with the user now, who "
+        "can hear and answer: a greeting, a reply such as yes or no, an offer, what they want to eat or drink, asking "
+        "them to do or stop something here, telling them what the user does right now (come in and sit down, 我马上过来, "
+        "leave it over there, 不要辣的)."
     )
 
 
@@ -119,8 +174,8 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
     return tools
 
 
-ROUTER_PROMPT = router_prompt(DESKTOP, MACOS)
-ROUTER_TOOLS = router_tools(DESKTOP, MACOS)
+ROUTER_PROMPT = router_prompt(DESKTOP, MACOS or CLIENT)
+ROUTER_TOOLS = router_tools(DESKTOP, MACOS or CLIENT)
 
 EXPLICIT_CLICK_COUNT = os.environ.get("EXPLICIT_CLICK_COUNT") == "1"
 CLICK_COUNT_TOOL = tool(
@@ -150,9 +205,15 @@ CLICK_COUNT_PARAMETERS = tool_parameters([CLICK_COUNT_TOOL, SEQUENCE_TOOL])
 # Instant commands, after Freefall's grammar: exact phrasings resolved with no model call. Anything longer or
 # vaguer falls through to the model.
 POLITE = r"^(?:请|麻烦你?|帮我|帮忙|给我)*"
+DICTATE_PREFIX = POLITE + r"(?:再|接着|继续)?"
+# note (XinhhD): What follows 输入框 (input field) or 输入法 (input method) distinguishes them from typing 框架 or 法语.
+INPUT_FIELD_OR_METHOD = re.compile(
+    DICTATE_PREFIX
+    + r"输入(?:框[里内中填]|法(?:切换|[切换改][到回成]|改为)|[框法](?:在|的|怎么|如何))"
+)
 DICTATE = re.compile(
-    POLITE
-    + r"(?:再|接着|继续)?(?:打字|输入|键入|写上|写下|写一句话?|打一句话?|写[，,:：\s])[，,:：\s]*(.+)$",
+    DICTATE_PREFIX
+    + r"(?:打字|输入|键入|写上|写下|写一句话?|打一句话?|写[，,:：\s])[，,:：\s]*(.+)$",
     re.DOTALL,
 )
 # "写上明天见，然后保存" and "Type hello and press Enter" ask for a key after the text. The router model types the whole
@@ -233,7 +294,7 @@ ENGLISH_WINDOWS_APPS: dict[str, str] = {
 
 
 def shortcut_key(letter: str) -> str:
-    if MACOS:
+    if MACOS or CLIENT:
         return f"Command+{letter}"
     elif not DESKTOP:
         return f"ControlOrMeta+{letter}"
@@ -253,6 +314,9 @@ KEYS: dict[str, str] = {
 }
 ENGLISH_NEWLINE = re.compile(
     r"^(?:please\s+)?(?:new\s+line|newline)$", re.IGNORECASE | re.ASCII
+)
+NEW_LINE = re.compile(
+    r"换行|[换起下]一行|\b(?:new|next)\s*line\b", re.IGNORECASE | re.ASCII
 )
 ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
 ENGLISH_SELECT_ALL = re.compile(
@@ -301,8 +365,8 @@ TAB_NUMBERS: dict[str, int] = {
 
 def instant(text: str) -> dict[str, str | int] | None:
     phrase = text.strip().rstrip("。.!！ ")
-    chinese_apps = MACOS_APPS if MACOS else WINDOWS_APPS
-    english_apps = ENGLISH_MACOS_APPS if MACOS else ENGLISH_WINDOWS_APPS
+    chinese_apps = MACOS_APPS if MACOS or CLIENT else WINDOWS_APPS
+    english_apps = ENGLISH_MACOS_APPS if MACOS or CLIENT else ENGLISH_WINDOWS_APPS
     if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
         return {"action": "press_key", "key": shortcut_key("z")}
     elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
@@ -340,11 +404,33 @@ def instant(text: str) -> dict[str, str | int] | None:
         }
     elif TYPE_THEN_ACT.match(phrase) or ENGLISH_TYPE_THEN_ACT.match(phrase):
         return {"action": "look"}
-    elif DESKTOP and (match := DICTATE.match(text.strip())):
+    elif (
+        DESKTOP
+        and (match := DICTATE.match(text.strip()))
+        and not INPUT_FIELD_OR_METHOD.match(phrase)
+    ):
         # Only on the desktop, where typing goes to whatever has the cursor; a browser field has to be found first.
         return {"action": "type_text", "text": match.group(1)}
     else:
         return None
+
+
+def is_dictating(log: list[str]) -> bool:
+    """Whether the last request had its own words typed. Spoken new lines after it do not end the dictation."""
+    enter = "  you: press_key Enter"
+    while (
+        len(log) > 1
+        and (log[-1] == enter or log[-1].startswith(enter + " "))
+        # Any other Enter may have sent the words.
+        and NEW_LINE.search(log[-2])
+    ):
+        log = log[:-2]
+    return (
+        len(log) > 1
+        and log[-2].startswith('User: "')
+        # Only the router logs type_text, and only for the user's own words. The agent that sees the screen logs type.
+        and log[-1].startswith("  you: type_text ")
+    )
 
 
 async def route_request(
@@ -356,12 +442,20 @@ async def route_request(
     screen: str,
     vocabulary: str,
     reasoning: str | None = None,
+    is_same_window: bool = True,
 ) -> dict:
     if (route := instant(text)) is not None:
         return route
-    tools = router_tools(DESKTOP, MACOS)
-    target = ("Mac" if MACOS else "Windows computer") if DESKTOP else "web browser"
+    tools = router_tools(DESKTOP, MACOS or CLIENT)
+    target = (
+        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    )
     session = "\n".join(log) or "(nothing yet)"
+    if is_same_window and is_dictating(log):
+        prompt = dictation_prompt(DESKTOP)
+        prompt += MESSAGE_THANKS_RULE if THANKS.search(text) else ""
+    else:
+        prompt = router_prompt(DESKTOP, MACOS or CLIENT)
     body = {
         "model": model,
         "max_tokens": 300,
@@ -376,7 +470,7 @@ async def route_request(
         "messages": [
             {
                 "role": "system",
-                "content": router_prompt(DESKTOP, MACOS).format(
+                "content": prompt.format(
                     target=target,
                     page="the screen" if DESKTOP else "a page",
                     vocabulary=vocabulary,
@@ -400,17 +494,34 @@ async def route_request(
     choice = choices[0]
     if choice.get("finish_reason") == "length":
         return {"action": "look"}
+    elif choice.get("finish_reason") == "content_filter":
+        raise ValueError("Incomplete routing tool call")
+    else:
+        pass
     message = choice.get("message")
     if not isinstance(message, dict):
         raise ValueError("Expected a routing message")
+    active_parameters = tool_parameters(tools)
     calls = message.get("tool_calls")
     if calls is None or calls == []:
-        try:
-            route = parse_tool_call(message.get("content") or "")
-        except AttributeError:
+        content = message.get("content") or ""
+        xml_calls = (
+            TOOL_CALL.findall(content.split("</think>")[-1])
+            if isinstance(content, str)
+            else []
+        )
+        if len(xml_calls) != 1:
             return {"action": "look"}
-    elif choice.get("finish_reason") == "content_filter":
-        raise ValueError("Incomplete routing tool call")
+        else:
+            call_name, call_body = xml_calls[0]
+            xml_call = f"<function={call_name}>{call_body}</function>"
+            if EXPLICIT_CLICK_COUNT and call_name in CLICK_COUNT_PARAMETERS:
+                try:
+                    route = parse_tool_call(xml_call, CLICK_COUNT_PARAMETERS)
+                except ValueError:
+                    return {"action": "look"}
+            else:
+                route = parse_tool_call(xml_call, active_parameters)
     elif not isinstance(calls, list):
         raise ValueError("Expected a list of routing tool calls")
     elif len(calls) > 1:
@@ -423,7 +534,7 @@ async def route_request(
             except ValueError:
                 return {"action": "look"}
         else:
-            route = call.action(tool_parameters(tools))
+            route = call.action(active_parameters)
     if route["action"] in CLICK_COUNT_PARAMETERS:
         fields = CLICK_COUNT_PARAMETERS[route["action"]]
         if (
@@ -465,8 +576,17 @@ async def route_request(
             instruction is not None
             and instruction.end() <= len(skip)
             and text[: len(skip)].casefold() == skip.casefold()
+            and not INPUT_FIELD_OR_METHOD.match(text)
         )
         rest = (text[len(skip) :] if skip_instruction else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.
         return {"action": "type_text", "text": rest or text}
-    return route
+    elif route["action"] == "press_key":
+        # note (CruxZhou): In the action log a space after Enter introduces the focused control's name.
+        shortcut = "+".join(shortcut_key_names(str(route["key"])))
+        return {
+            "action": "press_key",
+            "key": "Enter" if shortcut.lower() in ("enter", "return") else shortcut,
+        }
+    else:
+        return route

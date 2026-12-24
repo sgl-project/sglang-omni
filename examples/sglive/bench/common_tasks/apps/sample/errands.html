@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Errands</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f4f5f7; color: #1f2430; }
+  header { display: flex; align-items: center; gap: 12px; padding: 16px 32px; background: #fff; border-bottom: 1px solid #e2e5ea; }
+  header b { font-size: 20px; }
+  header span { margin-left: auto; color: #667085; }
+  main { display: grid; grid-template-columns: 1fr 380px; gap: 24px; max-width: 1160px; margin: 28px auto; padding: 0 24px; }
+  section { background: #fff; border: 1px solid #e2e5ea; border-radius: 12px; padding: 20px 24px; align-self: start; }
+  h2 { margin: 0 0 14px; font-size: 18px; }
+  form { display: flex; gap: 10px; margin-bottom: 14px; }
+  input[type=text], select, textarea { width: 100%; padding: 10px 12px; font: inherit; border: 1px solid #c9ced8; border-radius: 8px; background: #fff; }
+  button { font: inherit; white-space: nowrap; padding: 10px 18px; border: 0; border-radius: 8px; background: #2f6fed; color: #fff; cursor: pointer; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: center; gap: 14px; padding: 11px 4px; border-top: 1px solid #eef0f3; }
+  li input { width: 20px; height: 20px; }
+  li label { flex: 1; }
+  li.done label { color: #98a1b2; text-decoration: line-through; }
+  li button { padding: 2px 10px; font-size: 20px; background: none; color: #98a1b2; }
+  li button[aria-pressed=true] { color: #e8a200; }
+  .field { display: block; margin-bottom: 14px; }
+  .field span { display: block; margin-bottom: 4px; color: #475067; }
+  textarea { height: 110px; resize: none; }
+  #notice { min-height: 24px; margin: 12px 0 0; color: #1a7f4b; }
+</style>
+</head>
+<body>
+<header><b data-text="title"></b><span data-text="date"></span></header>
+<main>
+  <section>
+    <h2 data-text="list"></h2>
+    <form id="add"><input type="text" id="entry" autocomplete="off"><button data-text="add"></button></form>
+    <ul id="items"></ul>
+  </section>
+  <section>
+    <h2 data-text="share"></h2>
+    <label class="field"><span data-text="to"></span><select id="to"></select></label>
+    <label class="field"><span data-text="note"></span><textarea id="note"></textarea></label>
+    <button id="send" data-text="send"></button>
+    <p id="notice" role="status"></p>
+  </section>
+</main>
+<script>
+const LANGUAGE = new URLSearchParams(location.search).get("lang") || "en";
+const TEXT = {
+  en: {
+    title: "Errands", date: "Saturday, March 14", list: "This weekend", add: "Add", entry: "Add an errand",
+    share: "Share this list", to: "To", note: "Note", send: "Send", star: "Star", sent: name => `Sent to ${name}`,
+    choose: "Choose a person", people: ["Dana", "Daniel", "Mom"],
+    items: ["Return library books", "Buy stamps", "Water the plants", "Book a haircut", "Pick up the cake"], done: [1],
+  },
+  zh: {
+    title: "跑腿清单", date: "3月14日 星期六", list: "这个周末", add: "添加", entry: "添加一件事",
+    share: "分享清单", to: "发给", note: "留言", send: "发送", star: "星标", sent: name => `已发给${name}`,
+    choose: "请选择", people: ["妈妈", "爸爸", "小林"],
+    items: ["还图书馆的书", "买牛奶", "买鸡蛋", "给花浇水", "取蛋糕"], done: [3],
+  },
+}[LANGUAGE];
+const state = {
+  items: TEXT.items.map((text, i) => ({text, done: TEXT.done.includes(i), starred: false})),
+  sent: [],
+};
+const find = id => document.getElementById(id);
+
+// Read by the benchmark; nothing on the page shows it.
+function appState() {
+  return {...state, draft: {entry: find("entry").value, to: find("to").value, note: find("note").value}};
+}
+
+function draw() {
+  find("items").replaceChildren(...state.items.map((item, i) => {
+    const row = document.createElement("li");
+    row.classList.toggle("done", item.done);
+    const box = Object.assign(document.createElement("input"), {type: "checkbox", id: `item${i}`, checked: item.done});
+    box.onchange = () => { item.done = box.checked; draw(); };
+    const label = Object.assign(document.createElement("label"), {htmlFor: box.id, textContent: item.text});
+    const star = Object.assign(document.createElement("button"), {textContent: item.starred ? "★" : "☆"});
+    star.setAttribute("aria-label", `${TEXT.star} ${item.text}`);
+    star.setAttribute("aria-pressed", item.starred);
+    star.onclick = () => { item.starred = !item.starred; draw(); };
+    row.append(box, label, star);
+    return row;
+  }));
+}
+
+document.documentElement.lang = LANGUAGE === "zh" ? "zh-CN" : "en";
+document.title = TEXT.title;
+for (const element of document.querySelectorAll("[data-text]")) element.textContent = TEXT[element.dataset.text];
+find("entry").placeholder = TEXT.entry;
+find("to").append(new Option(TEXT.choose, ""), ...TEXT.people.map(name => new Option(name, name)));
+find("add").onsubmit = event => {
+  event.preventDefault();
+  const text = find("entry").value.trim();
+  if (!text) return;
+  state.items.push({text, done: false, starred: false});
+  find("entry").value = "";
+  draw();
+};
+find("send").onclick = () => {
+  const to = find("to").value;
+  if (!to) return find("to").focus();
+  state.sent.push({to, note: find("note").value, items: state.items.map(item => item.text)});
+  find("to").value = find("note").value = "";
+  find("notice").textContent = TEXT.sent(to);
+};
+draw();
+</script>
+</body>
+</html>
