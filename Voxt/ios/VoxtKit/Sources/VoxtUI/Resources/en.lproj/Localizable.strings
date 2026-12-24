@@ -1,6 +1,8 @@
 "%.1f s" = "%.1f s";
 "%.1fx faster than mobile typing" = "%.1fx faster than mobile typing";
 "%@" = "%@";
+"%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@ is currently downloading. Wait for it to finish or pause it before downloading %@.";
+"%@ is currently preparing. Wait for it to finish before preparing %@ so iOS does not run out of memory." = "%@ is currently preparing. Wait for it to finish before preparing %@ so iOS does not run out of memory.";
 "%@ is not connected." = "%@ is not connected.";
 "%@ of %@" = "%@ of %@";
 "%@ session expired. Reconnect to continue." = "%@ session expired. Reconnect to continue.";
@@ -98,6 +100,9 @@
 "An export is already running." = "An export is already running.";
 "Anonymize personal info" = "Anonymize personal info";
 "Another app is using the microphone, such as a call. Try again when it ends." = "Another app is using the microphone, such as a call. Try again when it ends.";
+"Another download is in progress" = "Another download is in progress";
+"Another local model" = "Another local model";
+"Another model is preparing" = "Another model is preparing";
 "Another recording is already in progress." = "Another recording is already in progress.";
 "Answers grounded in recent recordings" = "Answers grounded in recent recordings";
 "App ID (optional)" = "App ID (optional)";
@@ -337,6 +342,7 @@
 "Fetches the text of your most recent Voxt recording." = "Fetches the text of your most recent Voxt recording.";
 "File format" = "File format";
 "Find Voxt Summaries" = "Find Voxt Summaries";
+"Finish the current recording before preparing %@." = "Finish the current recording before preparing %@.";
 "Fix context-specific words, numbers, or formatting after transcription." = "Fix context-specific words, numbers, or formatting after transcription.";
 "Focus" = "Focus";
 "Follow your primary language model" = "Follow your primary language model";
@@ -480,6 +486,8 @@
 "Model ID (e.g. gpt-4.1-mini)" = "Model ID (e.g. gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "Model download failed. Check your network and try again.";
 "Model download was incomplete. Please retry." = "Model download was incomplete. Please retry.";
+"Model downloads are not available in this build." = "Model downloads are not available in this build.";
+"Model unavailable" = "Model unavailable";
 "Models" = "Models";
 "More" = "More";
 "Morning spoken brief of yesterday's promises" = "Morning spoken brief of yesterday's promises";
@@ -522,6 +530,7 @@
 "None" = "None";
 "Not compiled, not in RAM, %@" = "Not compiled, not in RAM, %@";
 "Not connected: %@" = "Not connected: %@";
+"Not enough free storage to download %@." = "Not enough free storage to download %@.";
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "Not enough free storage to prepare %@. Free up %@ more, then try again.";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "Not enough free storage to prepare the speech model. Free up space, then try again.";
 "Not enough space: free up %@ more, then try again." = "Not enough space: free up %@ more, then try again.";
@@ -876,9 +885,11 @@
 "Third-party trademarks" = "Third-party trademarks";
 "This build does not support the on-device neural model." = "This build does not support the on-device neural model.";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model.";
+"This iPhone does not have enough memory to run %@." = "This iPhone does not have enough memory to run %@.";
 "This key is shared automatically between Speech models and Language models." = "This key is shared automatically between Speech models and Language models.";
 "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept.";
 "This recording only" = "This recording only";
+"This setting is managed by your organization and cannot be changed." = "This setting is managed by your organization and cannot be changed.";
 "This summary covers %d source recordings. Those recordings will be kept." = "This summary covers %d source recordings. Those recordings will be kept.";
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept.";
 "Time range" = "Time range";

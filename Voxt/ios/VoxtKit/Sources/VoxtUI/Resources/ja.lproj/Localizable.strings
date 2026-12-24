@@ -1,6 +1,8 @@
 "%.1f s" = "%.1f 秒";
 "%.1fx faster than mobile typing" = "スマホ入力より %.1f 倍高速";
 "%@" = "%@ 文字";
+"%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@ をダウンロード中です。完了を待つか一時停止してから %@ をダウンロードしてください。";
+"%@ is currently preparing. Wait for it to finish before preparing %@ so iOS does not run out of memory." = "%@ を準備中です。iOS のメモリ不足を防ぐため、完了してから %@ を準備してください。";
 "%@ is not connected." = "%@ は接続されていません。";
 "%@ of %@" = "%@ / %@";
 "%@ session expired. Reconnect to continue." = "%@ のセッション期限が切れました。再接続してください。";
@@ -98,6 +100,9 @@
 "An export is already running." = "エクスポートを実行中です。";
 "Anonymize personal info" = "個人情報を匿名化";
 "Another app is using the microphone, such as a call. Try again when it ends." = "通話などで別のアプリがマイクを使用しています。終了してからもう一度お試しください。";
+"Another download is in progress" = "別のダウンロードが進行中です";
+"Another local model" = "別のローカルモデル";
+"Another model is preparing" = "別のモデルを準備中です";
 "Another recording is already in progress." = "別の録音がすでに進行中です。";
 "Answers grounded in recent recordings" = "最近の録音に基づいて回答";
 "App ID (optional)" = "App ID（任意）";
@@ -337,6 +342,7 @@
 "Fetches the text of your most recent Voxt recording." = "最新の Voxt 録音のテキストを取得します。";
 "File format" = "ファイル形式";
 "Find Voxt Summaries" = "Voxtの要約を検索";
+"Finish the current recording before preparing %@." = "%@ を準備する前に、現在の録音を終了してください。";
 "Fix context-specific words, numbers, or formatting after transcription." = "文字起こし後に、文脈に応じた語句・数字・表記を補正します。";
 "Focus" = "焦点";
 "Follow your primary language model" = "メインの言語モデルを使用";
@@ -480,6 +486,8 @@
 "Model ID (e.g. gpt-4.1-mini)" = "モデル ID（例：gpt-4.1-mini）";
 "Model download failed. Check your network and try again." = "モデルのダウンロードに失敗しました。ネットワークを確認して再試行してください。";
 "Model download was incomplete. Please retry." = "モデルのダウンロードが不完全です。再試行してください。";
+"Model downloads are not available in this build." = "このビルドではモデルのダウンロードを利用できません。";
+"Model unavailable" = "モデルを利用できません";
 "Models" = "モデル";
 "More" = "その他";
 "Morning spoken brief of yesterday's promises" = "朝アラーム停止後に「昨日の約束」を音声で確認";
@@ -522,6 +530,7 @@
 "None" = "なし";
 "Not compiled, not in RAM, %@" = "未コンパイル、メモリ外、%@";
 "Not connected: %@" = "接続できませんでした：%@";
+"Not enough free storage to download %@." = "%@ をダウンロードするための空き容量が不足しています。";
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "%@を準備するための空き容量が不足しています。あと%@空けてから、もう一度お試しください。";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "音声認識モデルを準備するための空き容量が不足しています。空き容量を確保してから、もう一度お試しください。";
 "Not enough space: free up %@ more, then try again." = "空き容量が不足しています。あと %@ 確保してから、もう一度お試しください。";
@@ -876,9 +885,11 @@
 "Third-party trademarks" = "サードパーティの商標";
 "This build does not support the on-device neural model." = "このビルドはオンデバイスニューラルモデルに対応していません。";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "この iPhone は %@ をオフラインで認識できません。「この iPhone のみ」をオフにするか、リモート音声認識モデルを選択してください。";
+"This iPhone does not have enough memory to run %@." = "この iPhone は %@ を実行するのに十分なメモリがありません。";
 "This key is shared automatically between Speech models and Language models." = "このキーは音声モデルと言語モデルの両方で自動的に共有されます。";
 "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "すべての文字起こし、保存済み録音、診断ログ、および累計の音声記録が完全に削除されます。モデル設定と API キーは保持されます。";
 "This recording only" = "この録音のみ";
+"This setting is managed by your organization and cannot be changed." = "この設定は組織によって管理されているため変更できません。";
 "This summary covers %d source recordings. Those recordings will be kept." = "この要約は %d 件の元録音に基づいています。元の録音は保持されます。";
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "%d 件の文字起こし、要約、保存済み録音をすべて削除します。累計の音声統計は保持されます。";
 "Time range" = "期間";

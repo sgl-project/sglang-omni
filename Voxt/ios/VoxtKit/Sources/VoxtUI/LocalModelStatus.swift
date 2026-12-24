@@ -11,6 +11,7 @@ struct LocalModelRow: View {
     var actionTitle: String?
     var actionProminent = false
     var actionDisabled = false
+    var actionMuted = false
     var progress: Double?
     var onAction: (() -> Void)?
     var onCancel: (() -> Void)?
@@ -35,7 +36,8 @@ struct LocalModelRow: View {
                 Spacer(minLength: 8)
                 if let actionTitle, let onAction {
                     Button(actionTitle, action: onAction)
-                        .buttonStyle(.voxt(actionProminent ? .primary : .secondary, size: .compact))
+                        .buttonStyle(.voxt((actionProminent && !actionMuted) ? .primary : .secondary, size: .compact))
+                        .opacity(actionMuted ? 0.45 : 1.0)
                         .disabled(actionDisabled)
                 } else if let statusText {
                     Text(statusText)

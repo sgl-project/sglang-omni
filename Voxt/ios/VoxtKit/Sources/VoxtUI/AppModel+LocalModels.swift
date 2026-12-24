@@ -234,9 +234,81 @@ extension AppModel {
         return .onDisk(compiled: ModelLoad.isCompiled(choice))
     }
 
+    public var activeLocalPrepareModelName: String? {
+        activeLocalPrepareModelName(readiness: localReadiness, anePhase: aneModelManager.phase)
+    }
+
+    func activeLocalPrepareModelName(readiness: LocalReadiness, anePhase: Qwen3ASRANEModelManager.Phase) -> String? {
+        if case .compiling = anePhase {
+            return LocalRecognitionChoice.qwen3_17B.name
+        }
+        switch readiness.asr {
+        case .installing, .loading:
+            return settings.speech.localRecognition.name
+        default:
+            break
+        }
+        switch readiness.cleanup {
+        case .installing, .loading:
+            return settings.speech.localCleanupModel.name
+        default:
+            break
+        }
+        return nil
+    }
+
+    public var activeLocalDownloadModelName: String? {
+        if case .downloading = aneModelManager.phase {
+            return LocalRecognitionChoice.qwen3_17B.name
+        }
+        if isDownloadingLocalParts([ModelCatalog.firstPart]) {
+            return LocalRecognitionChoice.qwen3_06B.name
+        }
+        if isDownloadingLocalParts(LocalCleanupChoice.qwen35_08B.parts) {
+            return LocalCleanupChoice.qwen35_08B.name
+        }
+        if isDownloadingLocalParts(LocalCleanupChoice.qwen3_4B.parts) {
+            return LocalCleanupChoice.qwen3_4B.name
+        }
+        if isAnyLocalPackageDownloading {
+            return L("Another local model")
+        }
+        return nil
+    }
+
+    public func localPrepareBlockedReason(for modelName: String) -> String? {
+        localPrepareBlockedReason(for: modelName, readiness: localReadiness, anePhase: aneModelManager.phase, isDictating: dictating)
+    }
+
+    func localPrepareBlockedReason(for modelName: String, readiness: LocalReadiness, anePhase: Qwen3ASRANEModelManager.Phase, isDictating: Bool) -> String? {
+        if isDictating {
+            return L("Finish the current recording before preparing %@.", modelName)
+        }
+        if let active = activeLocalPrepareModelName(readiness: readiness, anePhase: anePhase), active != modelName {
+            return L("%@ is currently preparing. Wait for it to finish before preparing %@ so iOS does not run out of memory.", active, modelName)
+        }
+        return nil
+    }
+
+    public func localDownloadBlockedReason(for modelName: String, parts: [String]?) -> String? {
+        if let parts {
+            if downloader == nil {
+                return L("Model downloads are not available in this build.")
+            }
+            if isAnyLocalPackageDownloading && !isDownloadingLocalParts(parts) {
+                let active = activeLocalDownloadModelName ?? L("Another local model")
+                return L("%@ is currently downloading. Wait for it to finish or pause it before downloading %@.", active, modelName)
+            }
+        } else if let active = activeLocalDownloadModelName, active != modelName {
+            return L("%@ is currently downloading. Wait for it to finish or pause it before downloading %@.", active, modelName)
+        }
+        return nil
+    }
+
     /// Explicitly compiles (if needed) and loads a downloaded local speech model into RAM without hijacking the active engine.
     public func loadLocalSpeechModelIntoRAM(_ choice: LocalRecognitionChoice) {
         guard !isScopeLocked(.speechModel) else { return }
+        guard localPrepareBlockedReason(for: choice.name) == nil else { return }
         switch choice {
         case .qwen3_17B:
             if !dictating { LocalEngines.makeRoom() }
@@ -248,7 +320,7 @@ extension AppModel {
             s.engine = .local
             s.localRecognition = .qwen3_06B
             s.localCleanup = false
-            LocalEngines.retry(s, busy: dictating)
+            LocalEngines.retry(s, busy: dictating, cleanup: false)
             saveNow()
             objectWillChange.send()
         }
@@ -257,13 +329,14 @@ extension AppModel {
     /// Explicitly compiles (if needed) and loads a downloaded local cleanup model into RAM.
     public func loadLocalCleanupModelIntoRAM(_ choice: LocalCleanupChoice) {
         guard !isScopeLocked(.languageModel) else { return }
+        guard localPrepareBlockedReason(for: choice.name) == nil else { return }
         if !dictating { aneModelManager.unloadWeightsNow() }
         settings.speech.localCleanupModel = choice
         var s = settings.speech
         s.engine = .local
         s.localCleanup = true
         s.localCleanupModel = choice
-        LocalEngines.retry(s, busy: dictating)
+        LocalEngines.retry(s, busy: dictating, cleanup: true)
         saveNow()
         objectWillChange.send()
     }

@@ -1,6 +1,8 @@
 "%.1f s" = "%.1f से.";
 "%.1fx faster than mobile typing" = "मोबाइल टाइपिंग से %.1f गुना तेज़";
 "%@" = "%@";
+"%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@ अभी डाउनलोड हो रहा है। %@ डाउनलोड करने से पहले इसके पूरा होने की प्रतीक्षा करें या इसे रोक दें।";
+"%@ is currently preparing. Wait for it to finish before preparing %@ so iOS does not run out of memory." = "%@ अभी तैयार हो रहा है। iOS में मेमोरी समाप्त न हो, इसके लिए %@ तैयार करने से पहले इसके पूरा होने की प्रतीक्षा करें।";
 "%@ is not connected." = "%@ कनेक्ट नहीं है।";
 "%@ of %@" = "%@ / %@";
 "%@ session expired. Reconnect to continue." = "%@ का सत्र समाप्त हो गया है। जारी रखने के लिए फिर से कनेक्ट करें।";
@@ -98,6 +100,9 @@
 "An export is already running." = "एक एक्सपोर्ट पहले से चल रहा है।";
 "Anonymize personal info" = "व्यक्तिगत जानकारी अज्ञात करें";
 "Another app is using the microphone, such as a call. Try again when it ends." = "कोई दूसरा ऐप या कॉल माइक्रोफ़ोन उपयोग कर रहा है। उसके समाप्त होने पर पुनः प्रयास करें।";
+"Another download is in progress" = "एक अन्य डाउनलोड प्रगति पर है";
+"Another local model" = "एक अन्य लोकल मॉडल";
+"Another model is preparing" = "एक अन्य मॉडल तैयार हो रहा है";
 "Another recording is already in progress." = "एक अन्य रिकॉर्डिंग पहले से चल रही है।";
 "Answers grounded in recent recordings" = "हालिया रिकॉर्डिंग पर आधारित उत्तर";
 "App ID (optional)" = "ऐप ID (वैकल्पिक)";
@@ -337,6 +342,7 @@
 "Fetches the text of your most recent Voxt recording." = "आपकी सबसे हालिया Voxt रिकॉर्डिंग का टेक्स्ट लाता है।";
 "File format" = "फ़ाइल फ़ॉर्मैट";
 "Find Voxt Summaries" = "Voxt सारांश खोजें";
+"Finish the current recording before preparing %@." = "%@ तैयार करने से पहले वर्तमान रिकॉर्डिंग पूरी करें।";
 "Fix context-specific words, numbers, or formatting after transcription." = "ट्रांसक्रिप्शन के बाद संदर्भ-आधारित शब्द, संख्याएँ या फ़ॉर्मैटिंग सुधारें।";
 "Focus" = "फ़ोकस";
 "Follow your primary language model" = "मुख्य भाषा मॉडल का उपयोग करें";
@@ -480,6 +486,8 @@
 "Model ID (e.g. gpt-4.1-mini)" = "मॉडल ID (जैसे gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "मॉडल डाउनलोड विफल हुआ। अपना नेटवर्क जांचें और पुनः प्रयास करें।";
 "Model download was incomplete. Please retry." = "मॉडल डाउनलोड अधूरा रह गया। कृपया पुनः प्रयास करें।";
+"Model downloads are not available in this build." = "इस बिल्ड में मॉडल डाउनलोड उपलब्ध नहीं हैं।";
+"Model unavailable" = "मॉडल उपलब्ध नहीं है";
 "Models" = "मॉडल";
 "More" = "अधिक";
 "Morning spoken brief of yesterday's promises" = "सुबह बिना स्क्रीन देखे कल के वादे सुनें";
@@ -522,6 +530,7 @@
 "None" = "कोई नहीं";
 "Not compiled, not in RAM, %@" = "कंपाइल नहीं, RAM में नहीं, %@";
 "Not connected: %@" = "कनेक्ट नहीं हुआ: %@";
+"Not enough free storage to download %@." = "%@ डाउनलोड करने के लिए पर्याप्त खाली स्टोरेज नहीं है।";
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "%@ तैयार करने के लिए पर्याप्त खाली स्टोरेज नहीं है। %@ और खाली करें, फिर पुनः प्रयास करें।";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "स्पीच मॉडल तैयार करने के लिए पर्याप्त खाली स्टोरेज नहीं है। जगह खाली करें, फिर पुनः प्रयास करें।";
 "Not enough space: free up %@ more, then try again." = "स्टोरेज पर्याप्त नहीं है: %@ और खाली करें, फिर पुनः प्रयास करें।";
@@ -876,9 +885,11 @@
 "Third-party trademarks" = "तृतीय-पक्ष ट्रेडमार्क";
 "This build does not support the on-device neural model." = "यह बिल्ड ऑन-डिवाइस न्यूरल मॉडल का समर्थन नहीं करता।";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "यह iPhone %@ को ऑफ़लाइन नहीं पहचान सकता। \"केवल इस iPhone पर\" बंद करें या रिमोट वाक् पहचान मॉडल चुनें।";
+"This iPhone does not have enough memory to run %@." = "इस iPhone में %@ चलाने के लिए पर्याप्त मेमोरी नहीं है।";
 "This key is shared automatically between Speech models and Language models." = "यह कुंजी स्पीच मॉडल और भाषा मॉडल के बीच स्वचालित रूप से साझा होती है।";
 "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "यह सभी ट्रांसक्रिप्ट, सहेजी गई ऑडियो रिकॉर्डिंग, डायग्नोस्टिक लॉग और आपकी कुल वॉइस उपलब्धियों को स्थायी रूप से हटा देता है। मॉडल सेटिंग और API कुंजियाँ सुरक्षित रहती हैं।";
 "This recording only" = "केवल यह रिकॉर्डिंग";
+"This setting is managed by your organization and cannot be changed." = "यह सेटिंग आपके संगठन द्वारा प्रबंधित है और बदली नहीं जा सकती।";
 "This summary covers %d source recordings. Those recordings will be kept." = "यह सारांश %d स्रोत रिकॉर्डिंग से बना है। वे रिकॉर्डिंग सुरक्षित रहेंगी।";
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "इससे सभी %d ट्रांसक्रिप्ट, सारांश और सहेजी गई रिकॉर्डिंग हट जाएंगी। आपके कुल वॉइस आंकड़े सुरक्षित रहेंगे।";
 "Time range" = "समय सीमा";

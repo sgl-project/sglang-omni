@@ -140,4 +140,23 @@ import Testing
             }
         }
     }
+
+    @Test func evalNoSilentDeadActionButtonsInLocalModelsView() throws {
+        let statusText = try Self.read(Self.uiSourcesURL().appendingPathComponent("LocalModelStatus.swift"))
+        #expect(statusText.contains("var actionMuted = false"), "LocalModelRow must support muted visual state while staying tappable")
+
+        let settingsText = try Self.read(Self.uiSourcesURL().appendingPathComponent("SettingsView.swift"))
+        for token in [
+            "localPrepareBlockedReason",
+            "localDownloadBlockedReason",
+            "blockedActionAlert",
+            "actionMuted:",
+        ] {
+            #expect(settingsText.contains(token), "LocalANEModelsView must handle busy/blocked actions with visible feedback: \(token)")
+        }
+        #expect(
+            !settingsText.contains("actionDisabled: disabled || model.downloader == nil || model.isAnyLocalPackageDownloading"),
+            "Download buttons must explain why they are blocked instead of silently disabling"
+        )
+    }
 }

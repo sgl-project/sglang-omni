@@ -1042,6 +1042,42 @@ struct LocalANEModelsView: View {
     @State private var search = ""
     @State private var filter: CatalogFilter = .all
     @State private var confirmHighRiskDownload = false
+    @State private var blockedActionAlert: BlockedActionAlert?
+
+    private struct BlockedActionAlert: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+    }
+
+    private func lockedAlert() -> BlockedActionAlert {
+        BlockedActionAlert(
+            title: L("Managed by your organization"),
+            message: L("This setting is managed by your organization and cannot be changed.")
+        )
+    }
+
+    private func prepareBlockedAlert(for modelName: String, locked: Bool, unsupportedReason: String? = nil) -> BlockedActionAlert? {
+        if locked { return lockedAlert() }
+        if let unsupportedReason {
+            return BlockedActionAlert(title: L("Model unavailable"), message: unsupportedReason)
+        }
+        if let reason = model.localPrepareBlockedReason(for: modelName) {
+            return BlockedActionAlert(title: L("Another model is preparing"), message: reason)
+        }
+        return nil
+    }
+
+    private func downloadBlockedAlert(for modelName: String, parts: [String]?, locked: Bool, unsupportedReason: String? = nil) -> BlockedActionAlert? {
+        if locked { return lockedAlert() }
+        if let unsupportedReason {
+            return BlockedActionAlert(title: L("Model unavailable"), message: unsupportedReason)
+        }
+        if let reason = model.localDownloadBlockedReason(for: modelName, parts: parts) {
+            return BlockedActionAlert(title: L("Another download is in progress"), message: reason)
+        }
+        return nil
+    }
 
     private enum CatalogFilter: String, CaseIterable {
         case all
@@ -1176,6 +1212,13 @@ struct LocalANEModelsView: View {
         } message: {
             Text(L("Qwen3-ASR 1.7B may freeze your device or crash Voxt on %.1f GB devices. Continue anyway?", ramGB))
         }
+        .alert(item: $blockedActionAlert) { alert in
+            Alert(
+                title: Text(alert.title),
+                message: Text(alert.message),
+                dismissButton: .default(Text(L("OK")))
+            )
+        }
     }
 
     private var filterBar: some View {
@@ -1224,7 +1267,8 @@ struct LocalANEModelsView: View {
                 bytes: LocalRecognitionChoice.qwen3_06B.facts.downloadBytes,
                 installed: model.isLocal06BInstalled,
                 runtimeState: model.localSpeechRuntimeState(.qwen3_06B),
-                disabled: speechLocked,
+                locked: speechLocked,
+                unsupportedReason: nil,
                 onDownload: { model.downloadLocalSpeechModel(.qwen3_06B) },
                 onLoad: { model.loadLocalSpeechModelIntoRAM(.qwen3_06B) },
                 onUnload: { model.unloadLocalSpeechModelFromRAM(.qwen3_06B) }
@@ -1240,7 +1284,8 @@ struct LocalANEModelsView: View {
                 bytes: LocalCleanupChoice.qwen35_08B.facts.downloadBytes,
                 installed: model.isLocalCleanupModelInstalled(.qwen35_08B),
                 runtimeState: model.localCleanupRuntimeState(.qwen35_08B),
-                disabled: languageLocked || !LocalCleanupChoice.qwen35_08B.runs(),
+                locked: languageLocked,
+                unsupportedReason: LocalCleanupChoice.qwen35_08B.runs() ? nil : L("This iPhone does not have enough memory to run %@.", LocalCleanupChoice.qwen35_08B.name),
                 onDownload: { model.downloadLocalCleanupModel(.qwen35_08B) },
                 onLoad: { model.loadLocalCleanupModelIntoRAM(.qwen35_08B) },
                 onUnload: { model.unloadLocalCleanupModelFromRAM(.qwen35_08B) }
@@ -1254,7 +1299,8 @@ struct LocalANEModelsView: View {
                 bytes: LocalCleanupChoice.qwen3_4B.facts.downloadBytes,
                 installed: model.isLocalCleanupModelInstalled(.qwen3_4B),
                 runtimeState: model.localCleanupRuntimeState(.qwen3_4B),
-                disabled: languageLocked || !LocalCleanupChoice.qwen3_4B.runs(),
+                locked: languageLocked,
+                unsupportedReason: LocalCleanupChoice.qwen3_4B.runs() ? nil : L("This iPhone does not have enough memory to run %@.", LocalCleanupChoice.qwen3_4B.name),
                 onDownload: { model.downloadLocalCleanupModel(.qwen3_4B) },
                 onLoad: { model.loadLocalCleanupModelIntoRAM(.qwen3_4B) },
                 onUnload: { model.unloadLocalCleanupModelFromRAM(.qwen3_4B) }
@@ -1264,18 +1310,24 @@ struct LocalANEModelsView: View {
 
     @ViewBuilder
     private var qwen17BRow: some View {
+        let name = LocalRecognitionChoice.qwen3_17B.name
         let sizeText = AppModel.decimalSize(Qwen3ASRANEModelStore.totalBytes)
+        let unsupportedMemory = capability.isAllowed ? nil : L("This iPhone does not have enough memory to run %@.", name)
+        let unsupportedDownload = unsupportedMemory ?? (hasEnoughDisk ? nil : L("Not enough free storage to download %@.", name))
         switch aneManager.phase {
         case .notDownloaded:
+            let blocked = downloadBlockedAlert(for: name, parts: nil, locked: speechLocked, unsupportedReason: unsupportedDownload)
             LocalModelRow(
-                title: LocalRecognitionChoice.qwen3_17B.name,
+                title: name,
                 badge: L("Most accurate"),
                 subtitle: "\(L("For important text")), \(sizeText)",
                 actionTitle: capability.isAllowed ? L("Download") : L("Unavailable"),
                 actionProminent: false,
-                actionDisabled: speechLocked || !capability.isAllowed || !hasEnoughDisk,
+                actionMuted: blocked != nil,
                 onAction: {
-                    if capability.requiresHighRiskConfirmation {
+                    if let blocked {
+                        blockedActionAlert = blocked
+                    } else if capability.requiresHighRiskConfirmation {
                         confirmHighRiskDownload = true
                     } else {
                         model.downloadLocalSpeechModel(.qwen3_17B)
@@ -1287,7 +1339,7 @@ struct LocalANEModelsView: View {
         case .downloading(let state):
             let frac = Double(state.bytesDone) / Double(max(state.bytesTotal, 1))
             LocalModelRow(
-                title: LocalRecognitionChoice.qwen3_17B.name,
+                title: name,
                 badge: L("Most accurate"),
                 subtitle: L("%@ of %@", AppModel.decimalSize(state.bytesDone), AppModel.decimalSize(state.bytesTotal)),
                 progress: frac,
@@ -1295,14 +1347,21 @@ struct LocalANEModelsView: View {
             )
 
         case .downloaded:
+            let blocked = prepareBlockedAlert(for: name, locked: speechLocked, unsupportedReason: unsupportedMemory)
             LocalModelRow(
-                title: LocalRecognitionChoice.qwen3_17B.name,
+                title: name,
                 badge: L("Most accurate"),
                 subtitle: L("Not compiled, not in RAM, %@", sizeText),
                 actionTitle: L("Compile & load"),
-                actionProminent: true,
-                actionDisabled: speechLocked || !capability.isAllowed,
-                onAction: { model.loadLocalSpeechModelIntoRAM(.qwen3_17B) }
+                actionProminent: blocked == nil,
+                actionMuted: blocked != nil,
+                onAction: {
+                    if let blocked {
+                        blockedActionAlert = blocked
+                    } else {
+                        model.loadLocalSpeechModelIntoRAM(.qwen3_17B)
+                    }
+                }
             )
             .swipeActions(edge: .trailing) {
                 if !speechLocked {
@@ -1315,7 +1374,7 @@ struct LocalANEModelsView: View {
 
         case .compiling(let elapsed):
             LocalModelRow(
-                title: LocalRecognitionChoice.qwen3_17B.name,
+                title: name,
                 badge: L("Most accurate"),
                 subtitle: L("Compiling for ANE… (%d s)", elapsed),
                 onCancel: { aneManager.cancelActiveOperation() },
@@ -1324,14 +1383,21 @@ struct LocalANEModelsView: View {
 
         case .ready:
             if aneManager.isLoadedInMemory {
+                let blocked = speechLocked ? lockedAlert() : nil
                 LocalModelRow(
-                    title: LocalRecognitionChoice.qwen3_17B.name,
+                    title: name,
                     badge: L("Most accurate"),
                     subtitle: L("Compiled, in RAM, %@", sizeText),
                     actionTitle: L("Unload"),
                     actionProminent: false,
-                    actionDisabled: speechLocked,
-                    onAction: { model.unloadLocalSpeechModelFromRAM(.qwen3_17B) }
+                    actionMuted: blocked != nil,
+                    onAction: {
+                        if let blocked {
+                            blockedActionAlert = blocked
+                        } else {
+                            model.unloadLocalSpeechModelFromRAM(.qwen3_17B)
+                        }
+                    }
                 )
                 .swipeActions(edge: .trailing) {
                     if !speechLocked {
@@ -1341,14 +1407,21 @@ struct LocalANEModelsView: View {
                     }
                 }
             } else {
+                let blocked = prepareBlockedAlert(for: name, locked: speechLocked, unsupportedReason: unsupportedMemory)
                 LocalModelRow(
-                    title: LocalRecognitionChoice.qwen3_17B.name,
+                    title: name,
                     badge: L("Most accurate"),
                     subtitle: L("Compiled, not in RAM, %@", sizeText),
                     actionTitle: L("Load"),
                     actionProminent: false,
-                    actionDisabled: speechLocked || !capability.isAllowed,
-                    onAction: { model.loadLocalSpeechModelIntoRAM(.qwen3_17B) }
+                    actionMuted: blocked != nil,
+                    onAction: {
+                        if let blocked {
+                            blockedActionAlert = blocked
+                        } else {
+                            model.loadLocalSpeechModelIntoRAM(.qwen3_17B)
+                        }
+                    }
                 )
                 .swipeActions(edge: .trailing) {
                     if !speechLocked {
@@ -1360,15 +1433,20 @@ struct LocalANEModelsView: View {
             }
 
         case .downloadFailed, .failed:
+            let blocked = aneManager.store.isDownloaded
+                ? prepareBlockedAlert(for: name, locked: speechLocked, unsupportedReason: unsupportedMemory)
+                : downloadBlockedAlert(for: name, parts: nil, locked: speechLocked, unsupportedReason: unsupportedDownload)
             LocalModelRow(
-                title: LocalRecognitionChoice.qwen3_17B.name,
+                title: name,
                 badge: L("Most accurate"),
                 subtitle: L("Setup failed. Tap to retry."),
                 actionTitle: L("Retry"),
-                actionProminent: true,
-                actionDisabled: speechLocked,
+                actionProminent: blocked == nil,
+                actionMuted: blocked != nil,
                 onAction: {
-                    if aneManager.store.isDownloaded {
+                    if let blocked {
+                        blockedActionAlert = blocked
+                    } else if aneManager.store.isDownloaded {
                         model.prepareANEModelSafely()
                     } else {
                         model.downloadLocalSpeechModel(.qwen3_17B)
@@ -1387,7 +1465,8 @@ struct LocalANEModelsView: View {
         bytes: Int64,
         installed: Bool,
         runtimeState: AppModel.LocalModelRuntimeState,
-        disabled: Bool,
+        locked: Bool,
+        unsupportedReason: String?,
         onDownload: @escaping () -> Void,
         onLoad: @escaping () -> Void,
         onUnload: @escaping () -> Void
@@ -1421,16 +1500,24 @@ struct LocalANEModelsView: View {
                         isWorking: true
                     )
                 case .inRAM:
+                    let blocked = locked ? lockedAlert() : nil
                     LocalModelRow(
                         title: title,
                         badge: badge,
                         subtitle: L("Compiled, in RAM, %@", sizeText),
                         actionTitle: L("Unload"),
                         actionProminent: false,
-                        actionDisabled: disabled,
-                        onAction: onUnload
+                        actionMuted: blocked != nil,
+                        onAction: {
+                            if let blocked {
+                                blockedActionAlert = blocked
+                            } else {
+                                onUnload()
+                            }
+                        }
                     )
                 case .onDisk(let compiled):
+                    let blocked = prepareBlockedAlert(for: title, locked: locked, unsupportedReason: unsupportedReason)
                     if compiled {
                         LocalModelRow(
                             title: title,
@@ -1438,8 +1525,14 @@ struct LocalANEModelsView: View {
                             subtitle: L("Compiled, not in RAM, %@", sizeText),
                             actionTitle: L("Load"),
                             actionProminent: false,
-                            actionDisabled: disabled,
-                            onAction: onLoad
+                            actionMuted: blocked != nil,
+                            onAction: {
+                                if let blocked {
+                                    blockedActionAlert = blocked
+                                } else {
+                                    onLoad()
+                                }
+                            }
                         )
                     } else {
                         LocalModelRow(
@@ -1447,20 +1540,33 @@ struct LocalANEModelsView: View {
                             badge: badge,
                             subtitle: L("Not compiled, not in RAM, %@", sizeText),
                             actionTitle: L("Compile & load"),
-                            actionProminent: true,
-                            actionDisabled: disabled,
-                            onAction: onLoad
+                            actionProminent: blocked == nil,
+                            actionMuted: blocked != nil,
+                            onAction: {
+                                if let blocked {
+                                    blockedActionAlert = blocked
+                                } else {
+                                    onLoad()
+                                }
+                            }
                         )
                     }
                 case .failed:
+                    let blocked = prepareBlockedAlert(for: title, locked: locked, unsupportedReason: unsupportedReason)
                     LocalModelRow(
                         title: title,
                         badge: badge,
                         subtitle: L("Setup failed. Tap to retry."),
                         actionTitle: L("Retry"),
-                        actionProminent: true,
-                        actionDisabled: disabled,
-                        onAction: onLoad
+                        actionProminent: blocked == nil,
+                        actionMuted: blocked != nil,
+                        onAction: {
+                            if let blocked {
+                                blockedActionAlert = blocked
+                            } else {
+                                onLoad()
+                            }
+                        }
                     )
                 case .notDownloaded:
                     LocalModelRow(
@@ -1472,7 +1578,7 @@ struct LocalANEModelsView: View {
                 }
             }
             .swipeActions(edge: .trailing) {
-                if !disabled {
+                if !locked {
                     Button(L("Delete"), role: .destructive) {
                         model.deleteLocalModelParts(parts)
                     }
@@ -1494,34 +1600,55 @@ struct LocalANEModelsView: View {
                 onCancel: { model.downloader?.pause() }
             )
         } else if model.isLocalPartsPaused(parts), let dl = model.download {
+            let blocked = downloadBlockedAlert(for: title, parts: parts, locked: locked, unsupportedReason: unsupportedReason)
             LocalModelRow(
                 title: title,
                 badge: badge,
                 subtitle: L("%@ of %@", AppModel.decimalSize(dl.bytesDone), AppModel.decimalSize(dl.bytesTotal)),
                 actionTitle: L("Resume"),
-                actionProminent: true,
-                actionDisabled: disabled,
-                onAction: { model.downloader?.resume() }
+                actionProminent: blocked == nil,
+                actionMuted: blocked != nil,
+                onAction: {
+                    if let blocked {
+                        blockedActionAlert = blocked
+                    } else {
+                        model.downloader?.resume()
+                    }
+                }
             )
         } else if model.isLocalPartsFailed(parts) {
+            let blocked = downloadBlockedAlert(for: title, parts: parts, locked: locked, unsupportedReason: unsupportedReason)
             LocalModelRow(
                 title: title,
                 badge: badge,
                 subtitle: L("Setup failed. Tap to retry."),
                 actionTitle: L("Retry"),
-                actionProminent: true,
-                actionDisabled: disabled,
-                onAction: onDownload
+                actionProminent: blocked == nil,
+                actionMuted: blocked != nil,
+                onAction: {
+                    if let blocked {
+                        blockedActionAlert = blocked
+                    } else {
+                        onDownload()
+                    }
+                }
             )
         } else {
+            let blocked = downloadBlockedAlert(for: title, parts: parts, locked: locked, unsupportedReason: unsupportedReason)
             LocalModelRow(
                 title: title,
                 badge: badge,
                 subtitle: "\(benefit), \(sizeText)",
                 actionTitle: model.downloader != nil ? L("Download") : L("Unavailable"),
                 actionProminent: false,
-                actionDisabled: disabled || model.downloader == nil || model.isAnyLocalPackageDownloading,
-                onAction: onDownload
+                actionMuted: blocked != nil,
+                onAction: {
+                    if let blocked {
+                        blockedActionAlert = blocked
+                    } else {
+                        onDownload()
+                    }
+                }
             )
         }
     }

@@ -1,6 +1,8 @@
 "%.1f s" = "%.1f с";
 "%.1fx faster than mobile typing" = "В %.1f раза быстрее набора на телефоне";
 "%@" = "%@";
+"%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@ сейчас загружается. Дождитесь завершения или приостановите загрузку перед загрузкой %@.";
+"%@ is currently preparing. Wait for it to finish before preparing %@ so iOS does not run out of memory." = "%@ сейчас подготавливается. Дождитесь завершения перед подготовкой %@, чтобы iOS не исчерпала память.";
 "%@ is not connected." = "%@ не подключён.";
 "%@ of %@" = "%@ из %@";
 "%@ session expired. Reconnect to continue." = "Сессия %@ истекла. Подключитесь снова.";
@@ -98,6 +100,9 @@
 "An export is already running." = "Экспорт уже выполняется.";
 "Anonymize personal info" = "Обезличивать личные данные";
 "Another app is using the microphone, such as a call. Try again when it ends." = "Другое приложение использует микрофон, например для звонка. Повторите попытку после его завершения.";
+"Another download is in progress" = "Идёт другая загрузка";
+"Another local model" = "Другая локальная модель";
+"Another model is preparing" = "Подготавливается другая модель";
 "Another recording is already in progress." = "Другая запись уже идёт.";
 "Answers grounded in recent recordings" = "Ответы на основе недавних записей";
 "App ID (optional)" = "App ID (необязательно)";
@@ -337,6 +342,7 @@
 "Fetches the text of your most recent Voxt recording." = "Получает текст вашей последней записи Voxt.";
 "File format" = "Формат файла";
 "Find Voxt Summaries" = "Найти сводки Voxt";
+"Finish the current recording before preparing %@." = "Завершите текущую запись перед подготовкой %@.";
 "Fix context-specific words, numbers, or formatting after transcription." = "Исправляйте слова по контексту, числа или форматирование после расшифровки.";
 "Focus" = "Фокус";
 "Follow your primary language model" = "Использовать основную языковую модель";
@@ -480,6 +486,8 @@
 "Model ID (e.g. gpt-4.1-mini)" = "ID модели (напр. gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "Не удалось загрузить модель. Проверьте сеть и повторите попытку.";
 "Model download was incomplete. Please retry." = "Загрузка модели не завершена. Повторите попытку.";
+"Model downloads are not available in this build." = "Загрузка моделей недоступна в этой сборке.";
+"Model unavailable" = "Модель недоступна";
 "Models" = "Модели";
 "More" = "Ещё";
 "Morning spoken brief of yesterday's promises" = "Утренний голосовой брифинг обещаний";
@@ -522,6 +530,7 @@
 "None" = "Нет";
 "Not compiled, not in RAM, %@" = "Не скомпилировано, не в ОЗУ, %@";
 "Not connected: %@" = "Нет подключения: %@";
+"Not enough free storage to download %@." = "Недостаточно свободного места для загрузки %@.";
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "Недостаточно свободного места для подготовки %@. Освободите ещё %@ и повторите попытку.";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "Недостаточно свободного места для подготовки речевой модели. Освободите место и повторите попытку.";
 "Not enough space: free up %@ more, then try again." = "Недостаточно места: освободите ещё %@ и повторите попытку.";
@@ -876,9 +885,11 @@
 "Third-party trademarks" = "Товарные знаки третьих лиц";
 "This build does not support the on-device neural model." = "Эта сборка не поддерживает локальную нейросетевую модель.";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "Этот iPhone не может распознавать %@ офлайн. Выключите «Только на этом iPhone» или выберите удалённую речевую модель.";
+"This iPhone does not have enough memory to run %@." = "На этом iPhone недостаточно памяти для запуска %@.";
 "This key is shared automatically between Speech models and Language models." = "Этот ключ автоматически используется для моделей речи и языковых моделей.";
 "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "Это навсегда удалит все расшифровки, сохранённые аудиозаписи, журналы диагностики и общую голосовую статистику. Настройки моделей и ключи API сохраняются.";
 "This recording only" = "Только эта запись";
+"This setting is managed by your organization and cannot be changed." = "Этот параметр управляется вашей организацией и не может быть изменён.";
 "This summary covers %d source recordings. Those recordings will be kept." = "Эта сводка охватывает %d исходных записей. Записи будут сохранены.";
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "Будут удалены все %d расшифровок, сводок и сохранённых записей. Общая статистика голоса сохранится.";
 "Time range" = "Период";

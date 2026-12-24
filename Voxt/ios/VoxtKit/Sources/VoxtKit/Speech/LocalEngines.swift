@@ -388,10 +388,10 @@ public enum LocalEngines {
     /// The settings page's prepare, repair and try-again entry: forget the failures and load now, the 4B included
     /// while "Recognition only" is chosen, so it can be chosen once it is ready. The choice itself stays. Off the
     /// caller's thread (a tap on the main thread): forgetting waits for the loader's lock, held through a model load.
-    public static func retry(_ s: AppSettings.Speech, busy: Bool = false) {
+    public static func retry(_ s: AppSettings.Speech, busy: Bool = false, cleanup: Bool? = nil) {
         DispatchQueue.global(qos: .userInitiated).async {
             forgetFailures?()
-            start(s, busy: busy, cleanup: true)
+            start(s, busy: busy, cleanup: cleanup ?? true)
         }
     }
 

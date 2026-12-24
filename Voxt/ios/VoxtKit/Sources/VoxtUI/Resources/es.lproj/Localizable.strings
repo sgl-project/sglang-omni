@@ -1,6 +1,8 @@
 "%.1f s" = "%.1f s";
 "%.1fx faster than mobile typing" = "%.1fx más rápido que escribir en el móvil";
 "%@" = "%@";
+"%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@ se está descargando ahora. Espera a que termine o páusalo antes de descargar %@.";
+"%@ is currently preparing. Wait for it to finish before preparing %@ so iOS does not run out of memory." = "%@ se está preparando ahora. Espera a que termine antes de preparar %@ para evitar que iOS se quede sin memoria.";
 "%@ is not connected." = "%@ no está conectado.";
 "%@ of %@" = "%@ de %@";
 "%@ session expired. Reconnect to continue." = "La sesión de %@ caducó. Vuelve a conectar para continuar.";
@@ -98,6 +100,9 @@
 "An export is already running." = "Ya hay una exportación en curso.";
 "Anonymize personal info" = "Anonimizar datos personales";
 "Another app is using the microphone, such as a call. Try again when it ends." = "Otra app está usando el micrófono, por ejemplo, en una llamada. Vuelve a intentarlo cuando termine.";
+"Another download is in progress" = "Hay otra descarga en curso";
+"Another local model" = "Otro modelo local";
+"Another model is preparing" = "Otro modelo se está preparando";
 "Another recording is already in progress." = "Ya hay otra grabación en curso.";
 "Answers grounded in recent recordings" = "Respuestas basadas en grabaciones recientes";
 "App ID (optional)" = "ID de app (opcional)";
@@ -337,6 +342,7 @@
 "Fetches the text of your most recent Voxt recording." = "Obtiene el texto de tu grabación de Voxt más reciente.";
 "File format" = "Formato de archivo";
 "Find Voxt Summaries" = "Buscar resúmenes de Voxt";
+"Finish the current recording before preparing %@." = "Termina la grabación actual antes de preparar %@.";
 "Fix context-specific words, numbers, or formatting after transcription." = "Corrige palabras según el contexto, números o formato tras la transcripción.";
 "Focus" = "Enfoque";
 "Follow your primary language model" = "Usar tu modelo de lenguaje principal";
@@ -480,6 +486,8 @@
 "Model ID (e.g. gpt-4.1-mini)" = "ID de modelo (p. ej., gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "Error al descargar el modelo. Comprueba tu conexión e inténtalo de nuevo.";
 "Model download was incomplete. Please retry." = "La descarga del modelo quedó incompleta. Vuelve a intentarlo.";
+"Model downloads are not available in this build." = "Las descargas de modelos no están disponibles en esta compilación.";
+"Model unavailable" = "Modelo no disponible";
 "Models" = "Modelos";
 "More" = "Más";
 "Morning spoken brief of yesterday's promises" = "Resumen hablado matutino de tus compromisos";
@@ -522,6 +530,7 @@
 "None" = "Ninguno";
 "Not compiled, not in RAM, %@" = "Sin compilar, fuera de RAM, %@";
 "Not connected: %@" = "Sin conexión: %@";
+"Not enough free storage to download %@." = "No hay suficiente espacio libre para descargar %@.";
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "No hay suficiente almacenamiento libre para preparar %@. Libera %@ más y vuelve a intentarlo.";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "No hay suficiente almacenamiento libre para preparar el modelo de voz. Libera espacio y vuelve a intentarlo.";
 "Not enough space: free up %@ more, then try again." = "No hay espacio suficiente: libera %@ más y vuelve a intentarlo.";
@@ -876,9 +885,11 @@
 "Third-party trademarks" = "Marcas de terceros";
 "This build does not support the on-device neural model." = "Esta compilación no admite el modelo neuronal local.";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "Este iPhone no puede reconocer %@ sin conexión. Desactiva \"Solo en este iPhone\" o elige un modelo de voz remoto.";
+"This iPhone does not have enough memory to run %@." = "Este iPhone no tiene suficiente memoria para ejecutar %@.";
 "This key is shared automatically between Speech models and Language models." = "Esta clave se comparte automáticamente entre los modelos de voz y los de lenguaje.";
 "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "Esto elimina de forma permanente todas las transcripciones, grabaciones de audio, registros de diagnóstico y tus hitos históricos de voz. Los ajustes de modelos y las claves API se conservan.";
 "This recording only" = "Solo esta grabación";
+"This setting is managed by your organization and cannot be changed." = "Esta configuración la gestiona tu organización y no se puede cambiar.";
 "This summary covers %d source recordings. Those recordings will be kept." = "Este resumen incluye %d grabaciones de origen. Esas grabaciones se conservarán.";
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "Se eliminarán las %d transcripciones, resúmenes y grabaciones guardadas. Se conservarán tus estadísticas acumuladas.";
 "Time range" = "Intervalo de tiempo";

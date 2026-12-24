@@ -356,4 +356,87 @@ import Testing
         let cleanupMsg = model.retryStatusMessage(retryingState: .composing, asrReadiness: .ready)
         #expect(cleanupMsg != loadingMsg && cleanupMsg != transcribingMsg)
     }
+
+    @Test @MainActor func evalLocalModelBusyActionsExplainInsteadOfSilentNoOp() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-busy-feedback-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var files = sampleModels
+        files["coreai-08b/model.bin"] = Data("08bweight".utf8)
+        let fixture = try makeModelsFixture(dir, files: files)
+        fixture.site.lock.withLock { fixture.site.held = Set(fixture.catalog.files.flatMap(\.chunks)) }
+
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        defer { downloader.invalidate() }
+        let suite = "voxt.busy.feedback.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            channel: nil,
+            defaults: defaults,
+            microphoneAllowed: { true }
+        )
+        model.settings.speech.localRecognition = .qwen3_06B
+        model.attach(downloader, models: dir.appendingPathComponent("Models"))
+
+        let asrLoadingReadiness = LocalReadiness(asr: .loading, cleanup: .released(.idle), cleanupWanted: false)
+        let idleReadiness = LocalReadiness(asr: .released(.idle), cleanup: .released(.idle), cleanupWanted: false)
+
+        let block08b = model.localPrepareBlockedReason(
+            for: LocalCleanupChoice.qwen35_08B.name,
+            readiness: asrLoadingReadiness,
+            anePhase: .downloaded,
+            isDictating: false
+        )
+        #expect(block08b?.contains(LocalRecognitionChoice.qwen3_06B.name) == true)
+
+        let block17b = model.localPrepareBlockedReason(
+            for: LocalRecognitionChoice.qwen3_17B.name,
+            readiness: asrLoadingReadiness,
+            anePhase: .downloaded,
+            isDictating: false
+        )
+        #expect(block17b?.contains(LocalRecognitionChoice.qwen3_06B.name) == true)
+
+        let block06bBy17b = model.localPrepareBlockedReason(
+            for: LocalRecognitionChoice.qwen3_06B.name,
+            readiness: idleReadiness,
+            anePhase: .compiling(elapsedSeconds: 5),
+            isDictating: false
+        )
+        #expect(block06bBy17b?.contains(LocalRecognitionChoice.qwen3_17B.name) == true)
+
+        let blockDictating = model.localPrepareBlockedReason(
+            for: LocalRecognitionChoice.qwen3_06B.name,
+            readiness: idleReadiness,
+            anePhase: .downloaded,
+            isDictating: true
+        )
+        #expect(blockDictating != nil)
+
+        let blockIdle = model.localPrepareBlockedReason(
+            for: LocalRecognitionChoice.qwen3_06B.name,
+            readiness: idleReadiness,
+            anePhase: .downloaded,
+            isDictating: false
+        )
+        #expect(blockIdle == nil)
+
+        model.downloadLocalSpeechModel(.qwen3_06B)
+        #expect(model.activeLocalDownloadModelName == LocalRecognitionChoice.qwen3_06B.name)
+        let dlBlock08b = model.localDownloadBlockedReason(
+            for: LocalCleanupChoice.qwen35_08B.name,
+            parts: LocalCleanupChoice.qwen35_08B.parts
+        )
+        #expect(dlBlock08b?.contains(LocalRecognitionChoice.qwen3_06B.name) == true)
+        let dlBlock06b = model.localDownloadBlockedReason(
+            for: LocalRecognitionChoice.qwen3_06B.name,
+            parts: [ModelCatalog.firstPart]
+        )
+        #expect(dlBlock06b == nil)
+    }
 }

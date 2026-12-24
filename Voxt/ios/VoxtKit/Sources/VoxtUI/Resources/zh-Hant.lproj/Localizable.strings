@@ -1,6 +1,8 @@
 "%.1f s" = "%.1f 秒";
 "%.1fx faster than mobile typing" = "比手機打字快 %.1f 倍";
 "%@" = "%@ 字";
+"%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@ 正在下載中。請等待其完成或先暫停它，再下載 %@。";
+"%@ is currently preparing. Wait for it to finish before preparing %@ so iOS does not run out of memory." = "%@ 正在準備中。請等待其完成後再準備 %@，以免 iOS 記憶體不足。";
 "%@ is not connected." = "%@ 尚未連線。";
 "%@ of %@" = "%@ / %@";
 "%@ session expired. Reconnect to continue." = "%@ 授權已過期，請重新連線後繼續。";
@@ -98,6 +100,9 @@
 "An export is already running." = "正在匯出設定，請稍候。";
 "Anonymize personal info" = "匿名化個人資訊";
 "Another app is using the microphone, such as a call. Try again when it ends." = "另一個 App 正在使用麥克風（例如通話），結束後請重試。";
+"Another download is in progress" = "正在下載另一個模型";
+"Another local model" = "另一個本機模型";
+"Another model is preparing" = "另一個模型正在準備中";
 "Another recording is already in progress." = "另一段錄音正在進行中。";
 "Answers grounded in recent recordings" = "依據近期錄音直接回答";
 "App ID (optional)" = "App ID（選填）";
@@ -337,6 +342,7 @@
 "Fetches the text of your most recent Voxt recording." = "讀取最近一次 Voxt 錄音的文字。";
 "File format" = "檔案格式";
 "Find Voxt Summaries" = "尋找 Voxt 總結";
+"Finish the current recording before preparing %@." = "請先結束目前錄音，再準備 %@。";
 "Fix context-specific words, numbers, or formatting after transcription." = "轉錄後依語境修正易混詞彙、數字或格式。";
 "Focus" = "補充要求";
 "Follow your primary language model" = "與預設語言模型一致";
@@ -480,6 +486,8 @@
 "Model ID (e.g. gpt-4.1-mini)" = "模型 ID（例如 gpt-4.1-mini）";
 "Model download failed. Check your network and try again." = "模型下載失敗，請檢查網路連線後重試。";
 "Model download was incomplete. Please retry." = "模型檔案下載不完整，請重試。";
+"Model downloads are not available in this build." = "此版本暫不支援下載模型。";
+"Model unavailable" = "模型無法使用";
 "Models" = "模型";
 "More" = "更多";
 "Morning spoken brief of yesterday's promises" = "早起免看螢幕聽「昨天答應了哪些事」";
@@ -522,6 +530,7 @@
 "None" = "無";
 "Not compiled, not in RAM, %@" = "未編譯，未在記憶體，%@";
 "Not connected: %@" = "未連線：%@";
+"Not enough free storage to download %@." = "可用儲存空間不足，無法下載 %@。";
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "儲存空間不足，無法準備 %@。請再釋出 %@，然後重試。";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "可用儲存空間不足，無法準備語音辨識模型。請釋出空間後重試。";
 "Not enough space: free up %@ more, then try again." = "儲存空間不足：再釋出 %@ 後重試。";
@@ -876,9 +885,11 @@
 "Third-party trademarks" = "第三方商標";
 "This build does not support the on-device neural model." = "目前版本暫不支援本機神經網路模型。";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "此 iPhone 無法離線辨識 %@。請關閉「僅限此 iPhone」，或選擇遠端語音辨識模型。";
+"This iPhone does not have enough memory to run %@." = "這台 iPhone 的記憶體不足以執行 %@。";
 "This key is shared automatically between Speech models and Language models." = "此金鑰會在語音模型與語言模型之間自動共用。";
 "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "此操作將永久刪除全部轉錄紀錄、已儲存錄音、診斷紀錄與累計語音里程碑。模型設定與 API 金鑰會保留。";
 "This recording only" = "僅本段錄音";
+"This setting is managed by your organization and cannot be changed." = "此設定由你的組織管理，無法變更。";
 "This summary covers %d source recordings. Those recordings will be kept." = "此總結關聯了 %d 段來源錄音，這些錄音將保留。";
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "這將清空全部 %d 筆轉錄、總結和已儲存錄音，累計語音統計仍會保留。";
 "Time range" = "時間範圍";
