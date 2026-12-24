@@ -37,6 +37,7 @@ from gateway.executor.actions import (
 )
 from gateway.executor.browser import check_hold_time
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 APP_IDS = {
     "textedit": "com.apple.TextEdit",
@@ -48,6 +49,7 @@ APP_IDS = {
     "chrome": "com.google.Chrome",
 }
 IMAGE_WIDTH = 1280
+CAPTURE_TRIES = 3
 # The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
 SETTLE_S = 0.4
 KEY_SETTLE_S = 0.12
@@ -285,7 +287,7 @@ def screenshot(
         try:
             return result.result(timeout=remaining_seconds)
         except TimeoutError as exc:
-            raise PlaywrightError("Screen capture timed out") from exc
+            raise PlaywrightTimeoutError("Screen capture timed out") from exc
 
     with objc.autorelease_pool():
         content_result = Future()
@@ -493,13 +495,23 @@ class DesktopPage:
         *,
         target: Target | None = None,
     ) -> bytes:
-        return await asyncio.to_thread(
-            screenshot,
-            target or self.foreground(),
-            quality,
-            hidden_process_id=self.hidden_process_id,
-            timeout=timeout,
-        )
+        target = target or self.foreground()
+        # Note (Jiaxin Deng): macOS sometimes answers too late, and one late answer ended the whole task.
+        # A caller with its own timeout has no time for another try.
+        tries = 1 if timeout else CAPTURE_TRIES
+        while True:
+            tries -= 1
+            try:
+                return await asyncio.to_thread(
+                    screenshot,
+                    target,
+                    quality,
+                    hidden_process_id=self.hidden_process_id,
+                    timeout=timeout,
+                )
+            except PlaywrightTimeoutError:
+                if not tries:
+                    raise
 
     async def elements(self, target: Target) -> list[ax.Control]:
         return await asyncio.to_thread(ax.controls, target.pid, target.display)

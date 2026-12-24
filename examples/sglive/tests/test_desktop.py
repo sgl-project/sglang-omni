@@ -39,6 +39,7 @@ from gateway.session.gateway import Gateway
 from patching import patch_all
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 if sys.platform == "darwin":
     import AppKit
@@ -598,6 +599,44 @@ def test_capture_shares_timeout_between_callbacks(
     )
     content.result.assert_called_once_with(timeout=1)
     image.result.assert_called_once_with(timeout=0.25)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
+@pytest.mark.parametrize(
+    "late,timeout,tries,succeeds",
+    [(2, 0, 3, True), (3, 0, 3, False), (1, 1000, 1, False)],
+)
+def test_a_late_capture_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+    late: int,
+    timeout: float,
+    tries: int,
+    succeeds: bool,
+) -> None:
+    error = PlaywrightTimeoutError("Screen capture timed out")
+    capture = Mock(side_effect=[error] * late + [b"jpeg"])
+    monkeypatch.setattr(macos, "screenshot", capture)
+    page = Mock(hidden_process_id=None)
+    looking = macos.DesktopPage.screenshot(page, target=Mock(), timeout=timeout)
+    if succeeds:
+        assert asyncio.run(looking) == b"jpeg"
+    else:
+        with pytest.raises(PlaywrightTimeoutError):
+            asyncio.run(looking)
+    assert capture.call_count == tries
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
+def test_a_capture_that_fails_otherwise_is_not_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    capture = Mock(side_effect=PlaywrightError("Display disconnected during capture"))
+    monkeypatch.setattr(macos, "screenshot", capture)
+    with pytest.raises(PlaywrightError, match="disconnected"):
+        asyncio.run(
+            macos.DesktopPage.screenshot(Mock(hidden_process_id=None), target=Mock())
+        )
+    capture.assert_called_once()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
