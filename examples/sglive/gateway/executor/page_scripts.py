@@ -45,12 +45,28 @@ CONTROL_JS = (
     "lists.set(p,p===p.ownerDocument.body||new Set(names).size<names.length)}return lists.get(p)};"
     "const around=e=>e.closest(ROWS)||(e.parentElement&&!list(e.parentElement)?e.parentElement:null);"
     "const text=e=>{const r=around(e);if(r&&!row.has(r))row.set(r,r.textContent);return own(e)+'|'+(r?row.get(r):'')};"
-    "const corner=f=>{const r=f.getBoundingClientRect();return [r.x+f.clientLeft,r.y+f.clientTop]};"
-    "const rect=(e,r=e.getBoundingClientRect())=>{for(let w=e.ownerDocument.defaultView;w&&w!==window;w=w.parent){"
-    "const [x,y]=corner(w.frameElement);r=new DOMRect(r.x+x,r.y+y,r.width,r.height)}return r};"
+    # A frame can be drawn larger or smaller than the page in it.
+    "const corner=f=>{const r=f.getBoundingClientRect(),sx=r.width/f.offsetWidth||1,sy=r.height/f.offsetHeight||1;"
+    "return [r.x+f.clientLeft*sx,r.y+f.clientTop*sy,sx,sy]};"
+    "const whole=(e,r=e.getBoundingClientRect())=>{for(let w=e.ownerDocument.defaultView;w&&w!==window;w=w.parent){"
+    "const [x,y,sx,sy]=corner(w.frameElement);r=new DOMRect(r.x*sx+x,r.y*sy+y,r.width*sx,r.height*sy)}return r};"
+    "const cut=(a,b)=>{const x=Math.max(a.left,b.left),y=Math.max(a.top,b.top);return new DOMRect(x,y,"
+    "Math.max(0,Math.min(a.right,b.right)-x),Math.max(0,Math.min(a.bottom,b.bottom)-y))};"
+    # Where the content of an element can be seen: in a frame or a scrolled list, only what that has not cut off.
+    "const shown=new Map(),inside=e=>{if(!shown.has(e)){let box=within(e);const {overflow,display}=getComputedStyle(e);"
+    "if(e.contentDocument){const [x,y,sx,sy]=corner(e);"
+    "box=cut(box,whole(e,new DOMRect(x,y,e.clientWidth*sx,e.clientHeight*sy)))}"
+    "else if(!overflow.includes('visible')&&!/^(inline|contents)$/.test(display)&&!e.matches('html,body'))"
+    "box=cut(box,whole(e));shown.set(e,box)}return shown.get(e)};"
+    # What is placed on its own is not cut off by the elements it is not placed in.
+    "const within=e=>{const d=e.ownerDocument,{position}=getComputedStyle(e);let p=e;"
+    "do p=p.assignedSlot||p.parentElement||p.getRootNode().host||d.defaultView?.frameElement;"
+    "while(p?.ownerDocument===d&&(position==='fixed'||position==='absolute'&&getComputedStyle(p).position==='static'));"
+    "return p?inside(p):new DOMRect(-1e6,-1e6,2e6,2e6)};"
+    "const rect=e=>cut(whole(e),within(e));"
     # What lies under a point: the element of the page, then the one inside it if that is a frame or a shadow root.
     "const under=(x,y)=>{const path=[];for(let root=document;root;){const e=root.elementFromPoint(x,y);"
-    "if(!e||e===path.at(-1))break;path.push(e);if(e.contentDocument){const [left,top]=corner(e);x-=left;y-=top}"
+    "if(!e||e===path.at(-1))break;path.push(e);if(e.contentDocument){const [left,top,sx,sy]=corner(e);x=(x-left)/sx;y=(y-top)/sy}"
     "root=e.shadowRoot||e.contentDocument}return path};"
     "const open=(e,r,p)=>under(...(p||[r.x+r.width/2,r.y+r.height/2])).some(h=>e.contains(h));"
     "const roots=()=>{const found=[document];for(const root of found)for(const e of root.querySelectorAll('*')){"
@@ -61,8 +77,8 @@ CONTROL_JS = (
     # An element that holds others is known by its row alone: its text is all of theirs. A dialog that was hidden and
     # has opened is not what was there.
     "const mark=e=>{const r=e.closest(ROWS);if(r&&!row.has(r))row.set(r,r.textContent);"
-    "return (e.childElementCount?'':own(e)+(e.currentSrc||e.src||''))+'|'+(r?row.get(r):'')+'|'"
-    "+e.checkVisibility({opacityProperty:true,visibilityProperty:true})};"
+    "return [e.childElementCount?'':own(e)+(e.currentSrc||e.src||''),r?row.get(r):'',"
+    "e.checkVisibility({opacityProperty:true,visibilityProperty:true}),e.childElementCount?'':e.textContent]};"
 )
 # What names a place with no control, such as a seat in a drawn plan: the nearest words to its left and above it, and the
 # nearest that the page shows only once, because rows can end in the same count and every card can say Delete.
@@ -72,8 +88,8 @@ WORDS_JS = (
     "const words=()=>roots().flatMap(root=>{const d=root.ownerDocument||root,found=[];if(!d.defaultView)return found;"
     "const w=d.createTreeWalker(root,NodeFilter.SHOW_TEXT),g=d.createRange();"
     "while(w.nextNode()){const t=w.currentNode.data.trim();if(!t)continue;g.selectNodeContents(w.currentNode);"
-    "const r=g.getBoundingClientRect();if(!r.width||r.bottom<=0||r.top>=d.defaultView.innerHeight)continue;"
-    "const p=w.currentNode.parentElement||root.host,q=rect(p,r);"
+    "const p=w.currentNode.parentElement||root.host,q=cut(whole(p,g.getBoundingClientRect()),inside(p));"
+    "if(!q.width||!q.height||q.bottom<=0||q.top>=innerHeight)continue;"
     "found.push([t,q,under(q.x+q.width/2,q.y+q.height/2).some(h=>p.contains(h)||h.contains(p))])}return found});"
     "const beside=(found,x,y)=>{const count=new Map();for(const [t] of found)count.set(t,(count.get(t)||0)+1);"
     "const near=(gap,ahead)=>{const side=found.filter(([,r])=>gap(r)<20&&ahead(r)>=0)"
@@ -94,7 +110,7 @@ LAYOUT_JS = (
     f"()=>{{{CONTROL_JS}{WORDS_JS}const layout=all().map(c=>{{const r=rect(c);"
     "return [c,r,text(c),open(c,r),own(c)]});"
     "layout.seen=new Map(roots().flatMap(root=>[...root.querySelectorAll(root.body?'body,body *':'*')])"
-    ".filter(e=>e.getClientRects().length).map(e=>[e,[rect(e),mark(e)]]));"
+    ".filter(e=>e.getClientRects().length).map(e=>[e,[whole(e),mark(e)]]));"
     "layout.words=words();return layout}"
 )
 # Whether the control under each point is still there and can be clicked where the click lands: false if not, null if
@@ -103,17 +119,21 @@ LAYOUT_JS = (
 # other control of the screenshot has taken its place. A control that stayed while its own text or its row's changed
 # is another row of a list updated in place. Once eased, right after a skip or after the reply's own actions, a change
 # of digits alone is a clock or a count. A parent that only stands for a row is taken less strictly: digits may always
-# change in it, and once eased any of its text. On the look after a skip, a row whose text only grew at its end is a reply
-# that is still being written.
+# change in it, and once eased any of its text. On the look after a skip, a row whose text only grew in one place is a
+# reply that is still being written.
 # A control a click could reach goes before one that only lies there, such as a row its list has cut off.
 # What is drawn over a control, such as an icon over the end of a field, or where there is no control, is in place if the
 # click lands on the element that was there, with the same text but for digits.
 IN_PLACE_JS = (
     f"([layout,points,eased,again])=>{{{CONTROL_JS}{WORDS_JS}const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
     "const bare=t=>t.replace(/\\d+/g,'0');"
+    # Whether the text of a row, more than the control's own, only grew in one place after its start.
+    "const grown=(was,now,name)=>{const [a,b,own]=[was,now,name].map(t=>bare(t).replace(/\\s/g,''));let i=0;"
+    "while(i<a.length&&a[i]===b[i])i++;return again&&i>0&&a!==own&&b.slice(i).endsWith(a.slice(i))};"
     "const found=points.map(([aim,land])=>{const path=under(...land),cover=path.at(-1);"
-    "const still=e=>{const before=layout.seen.get(e);"
-    "return !!before&&on(before[0],...land)&&bare(mark(e))===bare(before[1])};"
+    "const still=e=>{const before=layout.seen.get(e);if(!before||!on(before[0],...land))return false;"
+    "const [name,old,visible,label]=before[1],[next,now,seen]=mark(e);"
+    "return bare(next)===bare(name)&&seen===visible&&(bare(now)===bare(old)||grown(old,now,label))};"
     "const [c,,old,opened,name]=layout.filter(([e,r])=>on(r,...aim)&&"
     "(!e.matches('video,canvas')||e===cover))"
     ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];"
@@ -125,10 +145,8 @@ IN_PLACE_JS = (
     "const drawn=new Map(all().filter(e=>!was.has(e)).map(e=>[text(e),e]));"
     "const same=live(c)&&text(c)===old?[c]:all().filter(e=>was.get(e)!==old&&text(e)===old);"
     "const digits=()=>bare(text(c))===bare(old),named=()=>own(c)===name||(eased&&bare(own(c))===bare(name));"
-    # The text of the row without the control's own.
-    "const rest=(t,n)=>t.slice(n.length+1).replace(n.slice(c.tagName.length),'').replace(/\\s/g,'');"
-    "const grown=()=>again&&rest(old,name)&&rest(text(c),own(c)).startsWith(rest(old,name));"
-    "const kept=()=>named()&&(c.closest(ROWS)?eased&&(digits()||grown()):eased||digits());"
+    "const longer=()=>grown(old.slice(name.length+1),text(c).slice(own(c).length+1),name.slice(c.tagName.length));"
+    "const kept=()=>named()&&(c.closest(ROWS)?eased&&(digits()||longer()):eased||digits());"
     "const now=same.length||!live(c)||!kept()?same:[c];"
     "if(!now.length)return (live(c)&&[aim,land].some(p=>on(rect(c),...p)))||layout.some(([e,r,t])=>!on(r,...aim)&&"
     "(live(e)||drawn.has(t))&&[aim,land].some(p=>on(rect(live(e)?e:drawn.get(t)),...p)))?false:null;"

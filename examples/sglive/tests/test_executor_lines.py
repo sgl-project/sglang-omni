@@ -1414,6 +1414,81 @@ def test_a_row_inside_a_frame_or_a_shadow_root_is_looked_up_too(
     )
 
 
+@pytest.mark.parametrize(
+    "change,pressed", [("b.before(b.nextSibling)", ""), ("1", "b")]
+)
+def test_a_row_inside_a_scaled_frame_is_looked_up_where_it_is_drawn(
+    monkeypatch: pytest.MonkeyPatch, change: str, pressed: str
+) -> None:
+    content = NESTED.replace("ROOT", "frame(place)").replace(
+        "</script></body>",
+        "\nplace.style.cssText = 'transform:scale(.5);transform-origin:0 0'</script></body>",
+    )
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            # The model answers a screenshot taken before the change.
+            await self.page.evaluate(
+                f"() => {{ const b = root.querySelectorAll('div')[1]; {change} }}"
+            )
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (not pressed)
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    # Row b is drawn from 55 to 105 px.
+    run_script(monkeypatch, ["click 30 100\n", "done"], check, content)
+
+
+FEED = """<body style="margin:0"><div id=place></div><script>window.pressed = '';
+const place = document.querySelector('#place'), size = 'display:block;border:0;width:600px;height:300px;overflow:auto;overflow-anchor:none';
+const below = '<div style="width:300px;height:300px" onclick="top.pressed += 1">Next</div>';
+const add = name => list.insertAdjacentHTML('afterbegin', `<div style="height:80px;box-sizing:border-box;padding-top:1px">` +
+  `<button style="width:300px;height:78px" onclick="top.pressed += 2">Open</button> ${name}</div>`);
+const frame = style => { const f = document.createElement('iframe'); f.style.cssText = style; place.append(f);
+  f.contentDocument.body.style.margin = 0; return f.contentDocument.body };
+const build = {
+  frame: () => { const body = frame(size); place.insertAdjacentHTML('beforeend', below); return body },
+  shadow: () => { place.innerHTML = `<div style="${size}"></div>${below}`;
+    const root = place.firstChild.attachShadow({mode: 'open'}); root.innerHTML = '<div></div>'; return root.firstChild },
+  scrolled: () => { const body = frame('border:0;width:900px;height:700px');
+    body.innerHTML = `<div style="${size}"></div>${below}`; return body.firstChild },
+};
+const list = build.KIND(); [...'fedcba'].forEach(add)</script></body>"""
+
+
+@pytest.mark.parametrize("kind", ["frame", "shadow", "scrolled"])
+# Below the feed, where buttons lie that it has cut off (the fourth is cut in half), and on a button that can be seen.
+@pytest.mark.parametrize("y,pressed", [(310, "1"), (430, "1"), (280, "")])
+def test_a_button_that_a_feed_has_cut_off_is_not_under_the_point(
+    monkeypatch: pytest.MonkeyPatch, kind: str, y: int, pressed: str
+) -> None:
+    original, names = Executor.step_text, iter("ghi")
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        # A new row comes in on top after every screenshot.
+        if name := next(names, None):
+            await self.page.evaluate("name => add(name)", name)
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (not pressed)
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(
+        monkeypatch,
+        [f"click 78 {y / 0.8:.0f}\n", "done"],
+        check,
+        FEED.replace("KIND", kind),
+    )
+
+
 SEATS = """<body style="margin:0"><style>text{font-size:16px}</style><svg id=plan width=900 height=600></svg><script>
 window.pressed = ''; let rows = ['B', 'C', 'D'], cols = [1, 2, 3], note = '', free = '';
 const draw = () => { plan.innerHTML = cols.map((c, x) => `<text x=${x * 100 + 215} y=20>${c}</text>`).join('') +
@@ -1662,6 +1737,11 @@ def test_an_icon_that_sticks_out_of_its_control_is_clicked(
 
 BOX = "position:absolute;left:100px;top:100px;width:200px;height:60px"
 CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
+# A row whose text, well above the point, changes; what the row holds besides takes the place of BESIDES.
+CHAT = """<ul style="margin:0;padding:0"><li style="position:relative;height:300px;list-style:none">
+<p id=t style="margin:0 0 0 160px;font-size:18px">Stop is</p>BESIDES</li></ul>"""
+GROWS = "n => { t.textContent += [' a', ' word', ' here'][n - 1] }"
+PLAIN = f'<div style="{BOX};line-height:60px" {CLICKED}>Stop</div>'
 
 
 @pytest.mark.parametrize(
@@ -1722,6 +1802,21 @@ CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
             "n => { t.textContent += ' answer is long'.split(' ', 4)[n] || '' }",
             True,
         ),
+        # The reply is in the row of the Stop, which can be a picture, hold an icon or have more text after it.
+        *(
+            (CHAT.replace("BESIDES", besides), GROWS, True)
+            for besides in (
+                PLAIN + '<i style="position:absolute;left:900px;top:0">Copy</i>',
+                f'<img style="{BOX}" {CLICKED}>',
+                PLAIN.replace("Stop", "<svg width=200 height=60></svg>Stop"),
+            )
+        ),
+        # The row shows another item each time, too far from the point for the pixels to tell.
+        (
+            CHAT.replace("BESIDES", PLAIN),
+            "n => { t.textContent = ['Invoice', 'Lunch', 'Trip'][n - 1] }",
+            False,
+        ),
         # Without a control in it, a frame or a shadow root is like a video: known by its place.
         (
             f'<div style="{BOX}" {CLICKED}><iframe id=t style="border:0;width:200px;height:60px"></iframe></div>',
@@ -1773,6 +1868,10 @@ CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
         "hidden-dialog",
         "faded-dialog",
         "reply-above",
+        "reply-in-the-row",
+        "reply-beside-a-picture",
+        "reply-beside-an-icon",
+        "another-item-far-away",
         "frame",
         "button-in-a-frame",
         "shadow",
