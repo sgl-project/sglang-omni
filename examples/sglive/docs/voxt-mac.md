@@ -4,7 +4,7 @@ Speak to Voxt, and SGLive looks at your screen, clicks and types. This is an exp
 
 ## What you need
 
-- A Mac with Apple silicon and macOS 14 or newer.
+- A Mac with Apple silicon and macOS 15 or newer.
 - The newest Voxt beta for Mac from the [releases](https://github.com/sgl-project/sglang-omni/releases), with a name like `voxt-v2.2.1-beta…`. Voxt 2.2.0 and older cannot use SGLive. Your Voxt keeps its settings.
 - [uv](https://docs.astral.sh/uv/), or Python 3.11 or newer.
 - The address, the name and the key of a model that can see pictures. A small model on the Mac itself is not good enough for screen tasks.
