@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,6 +57,35 @@ func speakToSGLive(t *testing.T, endpoint, words string) (*sessionApp, *taskItem
 
 func sgliveCard(a *sessionApp, item *taskItem) taskViewState {
 	return buildTaskViewState(i18n.CurrentTranslator(), a.taskInput(item, time.Now()))
+}
+
+// TestSGLiveSendGivesTheFrontBack: a click on Send leaves VoxtNew in front, and
+// the gateway acts in the app in front. A user who went elsewhere stays there.
+func TestSGLiveSendGivesTheFrontBack(t *testing.T) {
+	front, activate := frontmostPID, activateTarget
+	t.Cleanup(func() { frontmostPID, activateTarget = front, activate })
+	for _, c := range []struct {
+		name  string
+		front int
+		back  bool
+	}{{"the card is in front", os.Getpid(), true}, {"another app is in front", 77, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			var got atomic.Int64
+			frontmostPID = func() int { return c.front }
+			activateTarget = func(pid int) (bool, time.Duration) { got.Store(int64(pid)); return true, 0 }
+			a, item := speakToSGLive(t, sgliveEndpoint(t, "declined"), "send the form")
+			a.pump("the confirmation", func() bool { return item.snap.State == harness.Asking })
+			a.replyTask(item.id, sgliveCard(a, item).Asks[0].ID, false)
+			a.pump("the end", func() bool { return !item.snap.State.Busy() })
+			want := 0
+			if c.back {
+				want = item.target.PID
+			}
+			if item.target.PID == 0 || got.Load() != int64(want) {
+				t.Fatalf("activated %d, want %d; the user spoke in %d", got.Load(), want, item.target.PID)
+			}
+		})
+	}
 }
 
 // TestSGLiveSpokenRequest: one spoken sentence reaches the gateway, the card
