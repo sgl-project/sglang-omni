@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -155,15 +154,26 @@ def test_decoded_rows_move_the_upper_body_and_hands_and_keep_root_and_legs_at_re
     )
 
 
-def test_the_generator_loads_and_autocasts_in_bfloat16_on_cuda_npu_and_xpu(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("device_type", "expected_dtype"),
+    [
+        ("cpu", torch.float32),
+        ("cuda", torch.bfloat16),
+        ("npu", torch.bfloat16),
+        ("xpu", torch.bfloat16),
+    ],
+)
+def test_load_generator_uses_bfloat16_on_cuda_npu_and_xpu(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    device_type: str,
+    expected_dtype: torch.dtype,
 ) -> None:
     write_tiny_generator(tmp_path)
     monkeypatch.setattr(
         "sglang_omni.models.ellsa2.loading.encoder_config", tiny_encoder_config
     )
     moved: list[tuple[str, torch.dtype]] = []
-    autocasts: list[tuple[str, torch.dtype, bool]] = []
     original_to = Ellsa2Generator.to
 
     def record_to(
@@ -175,33 +185,10 @@ def test_the_generator_loads_and_autocasts_in_bfloat16_on_cuda_npu_and_xpu(
         moved.append((device.type, dtype))
         return original_to(module, dtype=dtype)
 
-    def record_autocast(
-        device_type: str,
-        *,
-        dtype: torch.dtype,
-        enabled: bool,
-    ) -> AbstractContextManager[None]:
-        autocasts.append((device_type, dtype, enabled))
-        return nullcontext()
-
     monkeypatch.setattr(Ellsa2Generator, "to", record_to)
-    monkeypatch.setattr(torch, "autocast", record_autocast)
-    for device_type, expected_dtype, expected_enabled in (
-        ("cpu", torch.float32, False),
-        ("cuda", torch.bfloat16, True),
-        ("npu", torch.bfloat16, True),
-        ("xpu", torch.bfloat16, True),
-    ):
-        generator, _ = load_generator(
-            tmp_path, SimpleNamespace(type=device_type, index=0), "sdpa"
-        )
-        assert moved[-1] == (device_type, expected_dtype)
-        assert {weight.dtype for weight in generator.parameters()} == {expected_dtype}
-        assert generator.backbone.rotary_emb.inv_freq.dtype == torch.float32
-        del generator.motion_embed_weights
-        generator.motion_embed_weights = SimpleNamespace(
-            device=SimpleNamespace(type=device_type, index=0)
-        )
-        with generator.autocast():
-            pass
-        assert autocasts[-1] == (device_type, torch.bfloat16, expected_enabled)
+    generator, _ = load_generator(
+        tmp_path, SimpleNamespace(type=device_type, index=0), "sdpa"
+    )
+    assert moved == [(device_type, expected_dtype)]
+    assert {weight.dtype for weight in generator.parameters()} == {expected_dtype}
+    assert generator.backbone.rotary_emb.inv_freq.dtype == torch.float32

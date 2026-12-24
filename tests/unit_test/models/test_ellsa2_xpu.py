@@ -24,9 +24,10 @@ from sglang_omni.models.ellsa2.loading import MotionModels, load_generator
 from sglang_omni.models.ellsa2.motion import MotionDecoder, Normalization
 from sglang_omni.models.ellsa2.rvq import CODEBOOK_SIZE, FRAMES_PER_CODE
 from sglang_omni.models.ellsa2.session import MotionHooks, MotionSession
-from sglang_omni.platforms import current_platform
 from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
 from sglang_omni.utils.device import has_device_streams
+from tests.unit_test.fixtures import accelerator as accelerator_fixture
+from tests.unit_test.fixtures.accelerator import require_device_streams
 from tests.unit_test.fixtures.ellsa2 import (
     tiny_encoder_config,
     tiny_tokenizers,
@@ -37,18 +38,11 @@ FEATURE_FRAMES_PER_BLOCK = 80
 STYLE_STEPS = 12
 
 
-def require_stream_accelerator() -> torch.device:
-    """This host's stream-capable accelerator, skipping when none is available."""
-    device = torch.device(current_platform.device_type)
-    if not has_device_streams(device):
-        pytest.skip(f"{device.type} has no device streams")
-    else:
-        pass
-    try:
-        index = torch.get_device_module(device).current_device()
-    except RuntimeError as error:
-        pytest.skip(f"{device.type} cannot initialize in this session: {error}")
-    return torch.device(device.type, index)
+@pytest.fixture(autouse=True)
+def allow_npu_device_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        accelerator_fixture, "supports_device_streams", has_device_streams
+    )
 
 
 def tiny_motion_models(
@@ -80,8 +74,8 @@ def tiny_motion_models(
 @pytest.mark.accelerator
 def test_the_loaded_generator_runs_a_block_in_bfloat16_on_the_accelerator(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    device = require_stream_accelerator()
+):
+    device = require_device_streams()
     if device.type not in BFLOAT16_DEVICE_TYPES:
         pytest.skip(f"the generator stays in float32 on {device.type}")
     else:
@@ -112,8 +106,8 @@ def test_the_loaded_generator_runs_a_block_in_bfloat16_on_the_accelerator(
 
 
 @pytest.mark.accelerator
-def test_the_motion_decoders_give_the_cpu_frames_on_the_accelerator() -> None:
-    device = require_stream_accelerator()
+def test_the_motion_decoders_give_the_cpu_frames_on_the_accelerator():
+    device = require_device_streams()
     tokenizers = tiny_tokenizers()
     normalization = Normalization.release()
     blocks = torch.randint(0, CODEBOOK_SIZE, (3, BLOCK_STEPS, NUM_CODEBOOKS))
@@ -131,8 +125,8 @@ def test_the_motion_decoders_give_the_cpu_frames_on_the_accelerator() -> None:
 @pytest.mark.accelerator
 def test_the_hooks_generate_a_session_past_history_rollover_under_inference_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    device = require_stream_accelerator()
+):
+    device = require_device_streams()
     noise = np.random.default_rng(0)
     models = tiny_motion_models(tmp_path, device, monkeypatch)
     hooks = MotionHooks(models, SESSION_INPUT_SAMPLE_RATE_HZ)
