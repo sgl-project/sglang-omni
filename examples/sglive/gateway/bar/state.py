@@ -120,12 +120,20 @@ def one_line(text: str) -> str:
 def describe(action: dict[str, object], chinese: bool = False) -> str:
     kind = action["action"]
     target = action.get("target") or action.get("element") or ""
-    if kind in ("click", "double_click", "drag"):
+    if kind in ("click", "double_click", "drag", "draw", "long_press"):
         verb = (
-            {"click": "点击", "double_click": "双击", "drag": "拖动"}[kind]
+            {
+                "click": "点击",
+                "double_click": "双击",
+                "drag": "拖动",
+                "draw": "绘制",
+                "long_press": "长按",
+            }[kind]
             if chinese
             else kind.replace("_", " ")
         )
+        if held := action.get("modifiers"):
+            verb = f"按住 {held} {verb}" if chinese else f"{held}-{verb}"
         description = f"{verb} {target or ('屏幕目标' if chinese else 'on screen')}"
     elif kind in ("type", "type_text"):
         description = f"{'输入' if chinese else 'type'} {action.get('text', '')}"

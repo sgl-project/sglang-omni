@@ -3,6 +3,7 @@
 import asyncio
 import html
 import io
+import json
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, Mock
 
@@ -19,6 +20,8 @@ from patching import patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
+
+HTTP_SEND = httpx.AsyncClient.send
 
 PAGE = """<ul><li style="padding:8px 8px 8px 100px"><a href="javascript:void(0)" onclick="document.title='pricing'">Pricing</a></li></ul>
 <select id=size><option>Small</option><option>Large</option></select><p id=text>Hello</p>"""
@@ -889,7 +892,7 @@ def test_a_click_on_a_control_that_never_stops_moving_gets_through(
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
         # After one skip, what is under the point is known to be the same in the same place: its spinner is only pixels.
-        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 1]
+        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 0]
         assert await page.evaluate("window.clicks || 0") >= 1
         assert runner.handles == []
 
@@ -1375,7 +1378,7 @@ def test_a_click_on_a_playing_video_or_an_animated_canvas_gets_through(
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert await page.evaluate("window.clicks || 0") == 1
-        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 1]
+        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 0]
 
     gives_up(monkeypatch)
     content = ANIMATED.replace("VIDEO", video)
@@ -1628,6 +1631,9 @@ def test_a_counter_that_changes_is_not_said_to_have_had_no_effect(
 
     seen = screen.no_effect(sample(True), sample(False), ["click 160 215 Green"])
     assert seen.startswith(note) and bool(seen) == bool(note)
+    # After a wait the same small changes say that something did happen.
+    waited = screen.no_effect(sample(True), sample(False), ["wait"])
+    assert waited == (screen.WAITED_NOTE if note == "NO EFFECT" else "")
 
 
 @pytest.mark.parametrize("wanted", [8, 99])
@@ -2178,11 +2184,15 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
         (["</think>\n\nclick 1 2 Next\n</think>\n\ndone"], ["click"]),
         (["The button is on the right.\n</think>\n\nclick 1 2 Next\n"], ["click"]),
         (["</think>", "\n\nclick 1 2 Next\ndone"], ["click", "done"]),
+        (list(" \n<think>\nclick 1 2 Next\n</think>\ndone ready"), ["done"]),
+        (["<think>\nclick 1 2 Next\n"], []),
     ],
 )
 def test_a_reply_ends_at_think_tag_only_after_an_action(
     monkeypatch: pytest.MonkeyPatch, deltas: list[str], expected: list[str]
 ) -> None:
+    """A click inside a leading think block used to run before the closing tag arrived."""
+
     async def reply(*args: object) -> AsyncIterator[str]:
         for delta in deltas:
             yield delta
@@ -2198,11 +2208,15 @@ def test_a_reply_ends_at_think_tag_only_after_an_action(
     assert "think" not in str(actions)
 
 
+@pytest.mark.parametrize("prefix", ["", "<think>\nkey ArrowLeft\n</think>\n"])
 def test_a_reply_with_a_reasoning_effort_is_read_past_the_think_tag(
     monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
 ) -> None:
+    """An explicit think block used to add a key press even with reasoning enabled."""
+
     async def reply(*args: object) -> AsyncIterator[str]:
-        yield "type a\n</think>\nclick 1 2 Next\n"
+        yield prefix + "type a\n</think>\nclick 1 2 Next\n"
 
     async def read() -> list[str]:
         actor = Executor(
@@ -2220,6 +2234,52 @@ def test_settle_without_click_history(monkeypatch):
     actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     asyncio.run(actor.settle("", [], None, None))
+
+
+def test_encoded_document_preserves_command_lines_before_real_progress_and_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = '  Quiz\nquestion 1 of 5\nprogress report\n"quoted" `ticks` \\path\t中文 e\u0301 👨‍👩‍👧‍👦\n  '
+    last = "\nquestion 2 of 5\nprogress appendix\n "
+    ask = AsyncMock(return_value="Blue")
+    events: list[dict] = []
+
+    def connect_reply(runner: Executor, request: int) -> None:
+        runner.ask = ask
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "Finished"
+        assert await page.locator("textarea").input_value() == first + last
+        assert await page.evaluate("window.enters") == 0
+        ask.assert_awaited_once_with("Which color?")
+        assert [metric.action["action"] for metric in runner.metrics] == [
+            "click",
+            "type",
+            "append",
+        ]
+        assert [event for event in events if event["type"] == "assistant_message"] == [
+            {
+                "type": "assistant_message",
+                "kind": "progress",
+                "text": "Document is ready",
+            }
+        ]
+
+    reply = (
+        "click 500 125 Body\ntype_json "
+        + json.dumps(first, ensure_ascii=False)
+        + "\nappend_json "
+        + json.dumps(last, ensure_ascii=False)
+        + "\nprogress Document is ready\nquestion Which color?\nkey Enter\n"
+    )
+    run_script(
+        monkeypatch,
+        [reply, "done Finished"],
+        check,
+        FIELDS,
+        events=events,
+        on_request=connect_reply,
+    )
 
 
 TRACK = (
@@ -2271,6 +2331,213 @@ def test_select_does_not_guess_an_option_that_only_looks_alike(
     run_script(monkeypatch, [line, "done"], check, TRACK)
 
 
+@pytest.mark.parametrize("kind", ["type_json", "append_json"])
+@pytest.mark.parametrize("ending", ["\n", "\r", "\r\n"])
+def test_encoded_trailing_line_break_never_sends_a_chat_message(
+    monkeypatch: pytest.MonkeyPatch, kind: str, ending: str
+) -> None:
+    content = """<body style="margin:0"><form method=post onsubmit="return false">
+<textarea aria-label=Message style="width:100%;height:200px">draft</textarea><button>Send</button></form>
+<script>window.sent=[];document.querySelector('textarea').onkeydown=e=>{
+if(e.key==='Enter'){e.preventDefault();window.sent.push(e.target.value);}};</script>"""
+    confirmations: list[dict] = []
+    value = "new draft" + ending
+
+    def observe_confirmation(runner: Executor, request: int) -> None:
+        async def confirm(action: dict) -> bool:
+            confirmations.append(action)
+            assert await runner.page.evaluate("window.sent") == []
+            return False
+
+        runner.confirm = confirm
+
+    async def check(page, runner, answer, texts) -> None:
+        expected = ("draft" if kind == "append_json" else "") + value
+        assert await page.locator("textarea").input_value() == expected.replace(
+            "\r\n", "\n"
+        ).replace("\r", "\n")
+        assert await page.evaluate("window.sent") == []
+        assert len(confirmations) == 1 and confirmations[0]["action"] == "enter"
+
+    reply = "click 500 125 Message\n" + kind + " " + json.dumps(value) + "\n"
+    run_script(
+        monkeypatch,
+        [reply, "key Tab\nenter\n", "done Draft remains unsent"],
+        check,
+        content,
+        on_request=observe_confirmation,
+    )
+
+
+def test_mixed_plain_append_json_gets_corrected_before_writing_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.locator("textarea").input_value() == "old draft\neggs\nbread"
+        assert "append_json" in texts[1] and "literal" in texts[1].lower()
+        assert [metric.action["action"] for metric in runner.metrics] == [
+            "click",
+            "append",
+        ]
+
+    content = FIELDS.replace("></textarea>", ">old draft</textarea>")
+    run_script(
+        monkeypatch,
+        [
+            'click 500 125 Body\nappend "\\neggs\\nbread"\n',
+            'append_json "\\neggs\\nbread"\n',
+            "done Updated",
+        ],
+        check,
+        content,
+    )
+
+
+@pytest.mark.parametrize("text", ['"quoted" C:\\notes', '"\\\\neggs\\\\nbread"'])
+def test_plain_text_quotes_and_literal_backslashes_remain_literal(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.locator("textarea").input_value() == text
+
+    run_script(
+        monkeypatch, ["click 500 125 Body\ntype " + text + "\n", "done"], check, FIELDS
+    )
+
+
+def test_truncated_json_feedback_recovers_with_complete_short_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.locator("textarea").input_value() == "eggs\nbread\nmilk"
+        assert "cut off" in texts[1].lower() and "append_json" in texts[1]
+        assert [metric.action["action"] for metric in runner.metrics] == [
+            "click",
+            "type",
+            "append",
+        ]
+
+    run_script(
+        monkeypatch,
+        [
+            'click 500 125 Body\ntype_json "eggs\\nbread',
+            'type_json "eggs\\nbread"\nappend_json "\\nmilk"\n',
+            "done Updated",
+        ],
+        check,
+        FIELDS,
+    )
+
+
+@pytest.mark.parametrize("kind", ["type_json", "append_json"])
+def test_long_json_fits_the_model_request_before_writing_document(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A 300-token response limit left a long JSON draft empty or unchanged."""
+    value = (
+        "\n".join(
+            f"Line {number}: " + "alpha beta gamma delta epsilon " * 8
+            for number in range(1, 25)
+        )
+        + "\n"
+    )
+    original = "Existing note\n"
+    completions = iter(
+        [
+            "click 500 125 Body\n" + kind + " " + json.dumps(value) + "\n",
+            "done Document updated\n",
+        ]
+    )
+    bodies: list[dict] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "model.invalid"
+        assert request.url.path == "/v1/chat/completions"
+        body = json.loads(request.content)
+        bodies.append(body)
+        fragments = next(completions).split(" ")
+        allowed = fragments[: body["max_tokens"]]
+        content = " ".join(allowed)
+        reason = "stop" if len(allowed) == len(fragments) else "length"
+        chunks = [
+            {"choices": [{"delta": {"content": content[start : start + 37]}}]}
+            for start in range(0, len(content), 37)
+        ]
+        chunks.append({"choices": [{"delta": {}, "finish_reason": reason}]})
+        return httpx.Response(
+            200,
+            text="".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+            + "data: [DONE]\n\n",
+        )
+
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "PREFILL", False)
+    monkeypatch.setattr(model, "DRAFT", False)
+
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=options.VIEWPORT)
+            await page.set_content(
+                FIELDS.replace("></textarea>", ">" + original + "</textarea>")
+            )
+            try:
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(handle)
+                ) as client:
+                    monkeypatch.setattr(
+                        client, "send", HTTP_SEND.__get__(client, httpx.AsyncClient)
+                    )
+                    runner = Executor(
+                        "https://model.invalid/v1",
+                        "local",
+                        Tabs([page]),
+                        AsyncMock(),
+                        AsyncMock(return_value=False),
+                    )
+                    runner.http = client
+                    runner.may_act.set()
+                    answer = await asyncio.wait_for(
+                        runner.run("Write all 24 lines"), 30
+                    )
+                assert answer == "Document updated"
+                assert (
+                    await page.locator("textarea").input_value()
+                    == (original if kind == "append_json" else "") + value
+                )
+                assert await page.evaluate("window.enters") == 0
+                assert len(bodies) == 2
+                assert [metric.action["action"] for metric in runner.metrics] == [
+                    "click",
+                    kind.removesuffix("_json"),
+                ]
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
+def test_readable_json_history_still_stops_ineffective_repeated_typing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    literal = "  Quiz   heading   NO EFFECT: is literal text"
+    reply = "type_json " + json.dumps(literal) + "\n"
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert len(texts) <= 4
+        assert any("Quiz   heading" in text for text in texts[1:])
+        assert not any("\\u0020" in text for text in texts)
+        assert events[-1]["status"] == "stuck"
+
+    run_script(
+        monkeypatch, [reply] * 8, check, "<body>No input here</body>", events=events
+    )
+
+
 def test_the_dump_shows_what_the_model_was_told_and_whether_the_screen_changed(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
@@ -2288,3 +2555,31 @@ def test_the_dump_shows_what_the_model_was_told_and_whether_the_screen_changed(
 
     replies = ["click 100 900 Nothing"] * 2 + ["done"]
     run_script(monkeypatch, replies, check, "<p>Still</p>")
+
+
+@pytest.mark.parametrize(
+    "line,expected_dy",
+    [
+        ("scroll 500", 500),
+        ("scroll -1000", -1000),
+        ("scroll DY 500", 500),
+        ("scroll DY -1000", -1000),
+        ("scroll dy=-250", -250),
+    ],
+)
+def test_parse_action_scroll_offset(line: str, expected_dy: int) -> None:
+    assert executor_actions.parse_action(line) == {
+        "action": "scroll",
+        "dy": expected_dy,
+    }
+
+
+@pytest.mark.parametrize("line", ["scroll", "scroll DY", "scroll down"])
+def test_parse_action_scroll_rejects_invalid(line: str) -> None:
+    with pytest.raises(ValueError):
+        executor_actions.parse_action(line)
+
+
+def test_scroll_prompts_document_direction() -> None:
+    assert "positive down, negative up" in executor_prompts.BROWSER_LINES
+    assert "positive down, negative up" in executor_prompts.DESKTOP_LINES

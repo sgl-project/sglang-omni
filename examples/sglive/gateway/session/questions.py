@@ -3,11 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 from gateway.executor.executor import Executor
 from gateway.executor.options import DESKTOP, MACOS
+from gateway.session.front import REQUEST_ID
 from gateway.session.memory import EventKind
-from gateway.session.phrases import is_stop
+from gateway.session.phrases import QUESTION_REPLACEMENT, is_stop
+
+
+def question_replacement(text: str) -> str | None:
+    """Recognize only explicit switches; cancellation words can also begin a preference answer."""
+    replacement = QUESTION_REPLACEMENT.fullmatch(text)
+    if replacement is None:
+        return None
+    else:
+        request = replacement["request"].strip()
+        if not request or replacement["task_switch"]:
+            return request
+        else:
+            return None
 
 
 class Questions:
@@ -85,6 +100,10 @@ class Questions:
         question_id = self.question_id
         self.pending_question = pending
         self.question_owner = owner, self.task
+        self.question_request = REQUEST_ID.get()
+        if MACOS:
+            # The answer starts with a click or a key on the client's own window, which is not a takeover.
+            self.tabs.page.monitor.client_process_id = self.client_process_id
         try:
             text = question.strip()
             self.memory.record(EventKind.DIALOGUE, f"Question: {text}")
@@ -101,6 +120,8 @@ class Questions:
             if self.pending_question is pending:
                 self.pending_question = None
                 self.question_owner = None
+            if MACOS:
+                self.tabs.page.monitor.client_process_id = None
 
     async def answer_question(
         self, question_id: int, text: str, *, publish_text: bool = True
@@ -129,6 +150,29 @@ class Questions:
                 )
                 if not self.owns_question(question_id, pending):
                     return
+            replacement = question_replacement(text)
+            if replacement and self.question_request is not None:
+                # Note (Jiaxin Deng): a reply has no request id, so its client could not follow a task that it started.
+                replacement = None
+            if replacement is not None:
+                owner, pending_task = self.executor, self.pending
+                await self.stop("superseded" if replacement else "voice")
+                if (
+                    replacement
+                    and self.executor is owner
+                    and self.pending is pending_task
+                    and self.task is None
+                    and self.question_id == question_id
+                    and self.pending_confirm is None
+                    and self.clients
+                    and not self.desktop_ending
+                ):
+                    self.start_text(replacement, time.perf_counter())
+                else:
+                    pass
+                return
+            else:
+                pass
             await self.broadcast(
                 {"type": "question_answered", "id": question_id, "text": text}
             )

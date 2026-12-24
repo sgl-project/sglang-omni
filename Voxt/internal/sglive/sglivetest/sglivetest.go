@@ -32,8 +32,10 @@ func Lines(t *testing.T, path string) []string {
 const Broken = "broken"
 
 // Serve plays lines to one client and returns the address to dial. It checks
-// each message against the recording. A frame can arrive before the gateway
-// receives the client's preference, and older gateways keep sending frames.
+// each message of the client against the recording. It says ready first, also if
+// the lines do not, and then sends a frame, as an older gateway does. The client's
+// own request ids replace the recorded ones. A composing message that the lines
+// do not have is skipped: when it comes depends on the user.
 func Serve(t *testing.T, lines []string) string {
 	t.Helper()
 	var mu sync.Mutex // guards lines
@@ -50,6 +52,7 @@ func Serve(t *testing.T, lines []string) string {
 				t.Errorf("send %.80s: %v", text, err)
 			}
 		}
+		send(`{"type":"ready","screen":"browser"}`)
 		send(`{"type":"frame","jpeg":"` + strings.Repeat("A", 1<<20) + `"}`)
 		mu.Lock()
 		part := lines
@@ -60,20 +63,40 @@ func Serve(t *testing.T, lines []string) string {
 		}
 		last := lines == nil
 		mu.Unlock()
+		ids := strings.NewReplacer()
+		var pairs []string // a recorded id, and the client's for it
 		for _, line := range part {
 			if text, ok := strings.CutPrefix(line, "< "); ok {
-				send(text)
+				if !strings.Contains(text, `"type": "ready"`) {
+					send(ids.Replace(text))
+				}
 				continue
-			}
-			_, got, err := conn.Read(ctx)
-			if err != nil {
-				t.Errorf("waiting for %s: %v", line, err)
-				return
 			}
 			var a, b map[string]any
-			if json.Unmarshal(got, &a) != nil || json.Unmarshal([]byte(line[2:]), &b) != nil {
-				t.Errorf("client sent %s, recorded %s", got, line[2:])
-				continue
+			if err := json.Unmarshal([]byte(line[2:]), &b); err != nil {
+				t.Errorf("recorded %s: %v", line, err)
+				return
+			}
+			var got []byte
+			for a == nil || a["type"] == "composing" && b["type"] != "composing" {
+				if _, got, err = conn.Read(ctx); err != nil {
+					t.Errorf("waiting for %s: %v", line, err)
+					return
+				}
+				a = nil
+				if err := json.Unmarshal(got, &a); err != nil {
+					t.Errorf("client sent %s: %v", got, err)
+					return
+				}
+			}
+			if b["type"] == "text" {
+				sent, _ := a["id"].(string)
+				recorded, _ := b["id"].(string)
+				if sent == "" || slices.Contains(pairs, `"request": "`+sent+`"`) {
+					t.Errorf("client sent %s, want an id of its own", got)
+				}
+				pairs = append(pairs, `"request": "`+recorded+`"`, `"request": "`+sent+`"`)
+				ids, b["id"] = strings.NewReplacer(pairs...), sent
 			}
 			if _, ok := b["pid"]; ok {
 				b["pid"] = float64(os.Getpid()) // the recording has another process's
@@ -86,8 +109,8 @@ func Serve(t *testing.T, lines []string) string {
 				t.Errorf("client sent %s, want %v", got, b)
 			}
 		}
-		if last {
-			_, _, _ = conn.Read(ctx) // until the client leaves
+		for err = nil; last && err == nil; { // until the client leaves
+			_, _, err = conn.Read(ctx)
 		}
 	}))
 	t.Cleanup(server.Close)

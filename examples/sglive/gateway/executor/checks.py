@@ -126,7 +126,8 @@ class PageChecks:
         if DESKTOP and (MACOS or not activates):
             return named
         elif (
-            action["action"] not in ("click", "double_click", "drag") and not activates
+            action["action"] not in ("click", "double_click", "drag", "long_press")
+            and not activates
         ):
             return named
         try:
@@ -253,7 +254,7 @@ class PageChecks:
             and (
                 sensitive
                 or action["action"]
-                in ("type", "type_text", "key", "press_key", "enter")
+                in ("type", "type_text", "key", "press_key", "enter", "hold")
             )
             and (
                 self.page.focus(target) != focus

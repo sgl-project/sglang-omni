@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 from gateway.executor import browser, prompts
+from gateway.executor import requests as executor_requests
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.tabs import Tabs
@@ -151,7 +152,10 @@ def flags(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_same_request_uses_the_draft() -> None:
     run = Run([FIRST, "done drafted"])
     assert asyncio.run(run.answer()) == "drafted"
-    assert [body["max_tokens"] for body in run.bodies] == [300, 300]
+    assert [body["max_tokens"] for body in run.bodies] == [
+        executor_requests.LINE_MAX_TOKENS,
+        executor_requests.LINE_MAX_TOKENS,
+    ]
     assert [event["drafted"] for event in run.events("done")] == [True]
 
 
@@ -174,9 +178,12 @@ def test_live_stream_error_discards_the_last_line(text: str) -> None:
     assert not run.events("done")
 
 
-def test_draft_without_an_action_is_asked_again() -> None:
-    run = Run([FIRST, "", "done fresh"])
+@pytest.mark.parametrize("draft", ["", "<think>\nclick 90 90 example\n"])
+def test_draft_without_an_action_is_asked_again(draft: str) -> None:
+    """An example in an unfinished think block used to cause an extra click."""
+    run = Run([FIRST, draft, "done fresh"])
     assert asyncio.run(run.answer()) == "fresh"
+    assert run.clicks == 1
     drafted, again = (body["messages"][-1]["content"] for body in run.bodies[1:])
     assert again[0] == drafted[0]
     assert again[1]["text"] == drafted[1]["text"] + prompts.NO_ACTION_NOTE
@@ -294,7 +301,11 @@ def test_off_only_prefills(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_all(monkeypatch, "executor", "DRAFT", False)
     run = Run([FIRST, "x", "done ok"])
     assert asyncio.run(run.answer()) == "ok"
-    assert [body["max_tokens"] for body in run.bodies] == [300, 1, 300]
+    assert [body["max_tokens"] for body in run.bodies] == [
+        executor_requests.LINE_MAX_TOKENS,
+        1,
+        executor_requests.LINE_MAX_TOKENS,
+    ]
     assert "drafted" not in run.actions[0]
     assert run.events("done") == [
         {"type": "done", "status": "completed", "answer": "ok"}

@@ -264,6 +264,10 @@ func (a *app) setDictionaryGlossary(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Dictionary.Glossary = on })
 }
 
+func (a *app) setDictionaryAutoAdd(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Dictionary.AutoAdd = on })
+}
+
 func (a *app) setDictionaryLearn(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Dictionary.Learn = on })
 }

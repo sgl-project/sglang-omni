@@ -10,9 +10,9 @@ import httpx
 from gateway.executor.actions import parse_tool_call
 from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import DESKTOP, MACOS
-from gateway.executor.prompts import COMPUTER, tool
+from gateway.executor.prompts import tool
 from gateway.executor.requests import executor_headers, with_reasoning
-from gateway.tool_calls import ToolCall, tool_parameters
+from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
 # dropped the rest of the request.
@@ -21,15 +21,20 @@ OPEN_APP_RULE = (
     "be done in it (search, type, calculate, play, go to a page), as in 打开记事本，写一句你好, call look: open_app would "
     "drop the rest. A game named with its launcher (在 Steam 打开 X) is opened by its own name.\n"
 )
+SWITCH_TAB_RULE = (
+    "switch_tab: only when the user asks just to switch or go to another open tab and nothing else. "
+    "Asking to play, search, type, click or read, even on a page or game that is in another tab, needs the screen: "
+    "call look, because switch_tab only brings the tab to the front and does nothing in it.\n"
+)
 
 
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
 # three times faster than a screenshot step; it also cannot be distracted by what is on the screen.
-def router_prompt(desktop: bool) -> str:
+def router_prompt(desktop: bool, macos: bool) -> str:
     return (
         "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
         "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool.\n"
-        + (OPEN_APP_RULE if desktop else "")
+        + (OPEN_APP_RULE if desktop else SWITCH_TAB_RULE)
         + "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
         "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
         "copied exactly, or an empty string.\n"
@@ -38,7 +43,7 @@ def router_prompt(desktop: bool) -> str:
         "look: "
         + (
             ""
-            if desktop
+            if desktop and not macos
             else "a key to be kept down rather than pressed once (hold the up arrow, 按住上键), "
         )
         + "a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
@@ -47,15 +52,19 @@ def router_prompt(desktop: bool) -> str:
         "ignore: not a request for the {target}: a remark, thanks, agreement, a filler or fragment such as 那个 or 嗯, or speech to someone else. "
         "You do not see the screen. A question that {page} could answer (a time, a price, an amount, a name, how something "
         "is done) and a wish that {page} could carry out are requests even when they do not mention the {target}: call look."
-        "\nA dictation runs on with no command words. When the last entries of the session are typed text and the "
-        "window is one that takes text, whatever the user says next is more of it, however short or odd: a list "
-        "marker (第一条), a fragment, a question, a remark, a sentence that merely mentions an app or a key. "
-        "It stops being dictation only when the words tell the computer to do something: open or switch to an "
-        "app, click or find something, change or delete what is already written, save, send, play."
+        # Note (Yihao Quan): the ignore and look rules name remarks and questions too, so Qwen3.8-27B did not type dictated
+        # ones, nor other sentences when the text before them was in another language.
+        "\nA dictation runs on with no command words, and this comes before the rules for ignore and look. When the "
+        "last entries of the session are typed text and the window is one that takes text, whatever the user says next "
+        "is more of it, in the same language or another, however short or odd: a list marker (第一条), a fragment, a "
+        "question (written down, not answered), a remark, a sentence that merely mentions an app or a key. "
+        "It stops being dictation only when the words tell the computer to do something (open or switch to an "
+        "app, click or find something, change or delete what is already written, save, send, play) or are plainly "
+        "meant for someone in the room."
     )
 
 
-def router_tools(desktop: bool, macos: bool) -> list[dict]:
+def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
     shortcuts = "Command+s, Command+w" if macos else "Control+s, Alt+F4"
     tools = [
         tool(
@@ -90,7 +99,11 @@ def router_tools(desktop: bool, macos: bool) -> list[dict]:
                             if macos
                             else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome, or Slay the Spire 2 for 杀戮尖塔2"
                         ),
-                    }
+                    },
+                    "rest": {
+                        "type": "string",
+                        "description": "What to do in the application once it is open, or an empty string",
+                    },
                 },
             ),
         )
@@ -106,7 +119,7 @@ def router_tools(desktop: bool, macos: bool) -> list[dict]:
     return tools
 
 
-ROUTER_PROMPT = router_prompt(DESKTOP)
+ROUTER_PROMPT = router_prompt(DESKTOP, MACOS)
 ROUTER_TOOLS = router_tools(DESKTOP, MACOS)
 
 EXPLICIT_CLICK_COUNT = os.environ.get("EXPLICIT_CLICK_COUNT") == "1"
@@ -144,18 +157,25 @@ DICTATE = re.compile(
 )
 # "写上明天见，然后保存" and "Type hello and press Enter" ask for a key after the text. The router model types the whole
 # sentence, with its thinking off, so these go straight to the agent that sees the screen.
+# The recognizer writes Command+S also as "command S" and "Command 加 S".
+SHORTCUT = (
+    r"(?:(?:command|cmd|control|ctrl|option|alt|shift)[\s+＋加-]*)+"
+    r"(?:[a-z0-9]|enter|return|回车)"
+)
 TYPE_THEN_ACT = re.compile(
     POLITE
-    + r"(?:再|接着|继续)?(?:打字|输入|键入|写[，,:：\s]|[写打记加](?:上|下|一?[句个])).+"
+    + r"(?:在[^，,。；;]{1,20}里面?)?(?:再|接着|继续)?(?:打字|输入|键入|写[，,:：\s]|[写打记加](?:上|下|一?[句个])).+"
     # A bare 再 or 并 before a send word is often part of the text: 写下请大家修改后再提交
     + r"(?:(?:[，,。；;\s]|然后|接着)(?:并且?)?再?(?:按(?:一下|下)?)?(?:发送|发出去|提交|保存|存一下|换行|回车|关掉|关闭)"
-    + r"|并且?(?:按(?:一下|下)?)?(?:保存|存一下|换行|回车|关掉|关闭))"
+    + r"|并且?(?:按(?:一下|下)?)?(?:保存|存一下|换行|回车|关掉|关闭)"
+    + rf"|(?:[，,。；;\s]|然后|接着)(?:并且?)?再?按(?:一下|下)?\s*{SHORTCUT}\s*键?\s*(?:来)?(?:发送|提交|保存|存一下|关掉|关闭)?)"
     + r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$",
-    re.DOTALL,
+    re.IGNORECASE | re.DOTALL,
 )
 ENGLISH_TYPE_THEN_ACT = re.compile(
     r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+\S.*(?:,|\band|\bthen)\s+"
     r"(?:(?:press|hit)\s+(?:the\s+)?(?:enter|return|send|submit|save)(?:\s+(?:key|button))?"
+    rf"|(?:press|hit)\s+{SHORTCUT}(?:\s+to\s+(?:save|send|submit|close)(?:\s+(?:it|this|the\s+(?:file|document|window|note|message)))?)?"
     r"|(?:save|send|submit|close)(?:\s+(?:it|this|(?:the|this)\s+(?:file|document|window|note|message)))?)"
     r"(?:\s+for\s+me)?[.!\s]*$",
     re.IGNORECASE | re.ASCII | re.DOTALL,
@@ -339,15 +359,15 @@ async def route_request(
 ) -> dict:
     if (route := instant(text)) is not None:
         return route
+    tools = router_tools(DESKTOP, MACOS)
+    target = ("Mac" if MACOS else "Windows computer") if DESKTOP else "web browser"
     session = "\n".join(log) or "(nothing yet)"
     body = {
         "model": model,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
         "tools": (
-            ROUTER_TOOLS + [CLICK_COUNT_TOOL, SEQUENCE_TOOL]
-            if EXPLICIT_CLICK_COUNT
-            else ROUTER_TOOLS
+            tools + [CLICK_COUNT_TOOL, SEQUENCE_TOOL] if EXPLICIT_CLICK_COUNT else tools
         ),
         "tool_choice": "auto",
         # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
@@ -356,8 +376,8 @@ async def route_request(
         "messages": [
             {
                 "role": "system",
-                "content": ROUTER_PROMPT.format(
-                    target=COMPUTER if DESKTOP else "web browser",
+                "content": router_prompt(DESKTOP, MACOS).format(
+                    target=target,
                     page="the screen" if DESKTOP else "a page",
                     vocabulary=vocabulary,
                 ),
@@ -403,7 +423,7 @@ async def route_request(
             except ValueError:
                 return {"action": "look"}
         else:
-            route = call.action(ROUTER_PARAMETERS)
+            route = call.action(tool_parameters(tools))
     if route["action"] in CLICK_COUNT_PARAMETERS:
         fields = CLICK_COUNT_PARAMETERS[route["action"]]
         if (
@@ -424,6 +444,9 @@ async def route_request(
         else:
             return {"action": "look"}
     route.pop("click_count", None)
+    if route["action"] == "open_app" and re.search(r"\w", route.pop("rest", "")):
+        # Small models open the app whatever OPEN_APP_RULE says, but they do name what they would drop.
+        return {"action": "look"}
     if route["action"] == "dictate":
         # Note (Jiaxin Deng): the typed text is cut from the transcript, never regenerated: this model miscopies
         # characters, and decoding a long dictation would cost about 13 ms a token.

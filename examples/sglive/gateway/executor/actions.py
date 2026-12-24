@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
+from dataclasses import dataclass
+from typing import Literal
 
-from gateway.executor.browser import BROWSER_ARROWS, HOLD_NAMES
-from gateway.executor.options import DESKTOP, NOTES
+from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
+from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
+from gateway.executor.screen import MOUSE_HOLD_LINE
 from gateway.tool_calls import parse_tool_integer, tool_action, tool_parameters
 
 # After these the screenshot the remaining calls were planned on no longer shows the screen.
@@ -18,6 +22,8 @@ ENDS_STEP = (
     "scroll",
     "drag",
     "hold",
+    "draw",
+    "long_press",
     "open_app",
     "wait",
     "done",
@@ -26,6 +32,41 @@ ENDS_STEP = (
 TOOL_CALL = re.compile(r"<function=(\w+)>(.*?)</function>", re.DOTALL)
 TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTALL)
 EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
+
+
+@dataclass(kw_only=True)
+class ActionText:
+    """Skip leading think blocks before a line or XML call can be dispatched."""
+
+    state: Literal["prefix", "thinking", "actions"] = "prefix"
+    tail: str = ""
+
+    def feed(self, delta: str) -> str:
+        if self.state == "actions":
+            return delta
+        else:
+            text = self.tail + delta
+        while True:
+            if self.state == "thinking":
+                before, closing, text = text.partition("</think>")
+                if not closing:
+                    # Only a split closing tag can matter in the next delta.
+                    self.tail = before[-(len("</think>") - 1) :]
+                    return ""
+                else:
+                    self.state = "prefix"
+            else:
+                prefix = text.lstrip()
+                if prefix.startswith("<think>"):
+                    self.state = "thinking"
+                    text = prefix.removeprefix("<think>")
+                elif "<think>".startswith(prefix):
+                    self.tail = prefix
+                    return ""
+                else:
+                    self.state = "actions"
+                    self.tail = ""
+                    return text
 
 
 def parse_tool_call(content: str) -> dict:
@@ -46,9 +87,12 @@ LINE_COMMANDS = (
     "click",
     "double",
     "drag",
+    "draw",
     "open",
     "type",
     "append",
+    "type_json",
+    "append_json",
     "enter",
     "select",
     "scroll",
@@ -62,7 +106,11 @@ LINE_COMMANDS = (
     "question",
 )
 # The model sometimes copies the word NAME out of the action forms, alone or in front of the real label.
-COPIED_NAME = re.compile(r"^((?:click|double|drag)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)")
+COPIED_NAME = re.compile(
+    r"^((?:click|double|drag|hold)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)"
+)
+# The model sometimes copies the placeholder DY in front of the scroll offset ("scroll DY -1000" or "scroll dy=500").
+SCROLL_DY_PREFIX = re.compile(r"^dy(?:\s*=\s*|\s+)(?=[+-]?\d)", re.IGNORECASE)
 # "1,000" may be one number with a thousands comma, so a drag never reads it as two.
 DRAG_NUMBER = r"(?!-?\d,\d{3}(?!\d))(-?\d+)"
 DRAG_POINT = rf"{DRAG_NUMBER}(?:\s*,\s*|\s+){DRAG_NUMBER}"
@@ -73,8 +121,13 @@ DRAG_COORDINATES_LINE = re.compile(
     rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}(?:\s+(.*))?$",
     re.IGNORECASE,
 )
-HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join([*BROWSER_ARROWS, *HOLD_NAMES])})|\S)"
+DRAW_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\S.*)$")
+HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join(BROWSER_KEYS)})|\S)"
 HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
+CLICK_KEY = "|".join(CLICK_KEYS)
+HELD_CLICK_LINE = re.compile(
+    rf"^click\s+((?:{CLICK_KEY})(?:\+(?:{CLICK_KEY}))*)\s+(?=#?-?\d)", re.IGNORECASE
+)
 
 
 def is_command(line: str, in_text: bool = False) -> bool:
@@ -93,8 +146,13 @@ def is_command(line: str, in_text: bool = False) -> bool:
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
         )
+    elif kind == "draw":
+        return not DESKTOP and bool(DRAW_LINE.match(rest.strip()))
     elif kind == "hold":
-        return not DESKTOP and bool(HOLD_LINE.match(rest.strip()))
+        arguments = rest.strip()
+        if not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
+            return True
+        return (MACOS or not DESKTOP) and bool(HOLD_LINE.match(arguments))
     else:
         return kind in LINE_COMMANDS
 
@@ -115,8 +173,24 @@ def split_point(rest: str) -> tuple[str, str, str]:
 
 
 def parse_action(line: str) -> dict:
-    lines = line.strip().strip("`").strip().splitlines()
+    cleaned = line.strip().strip("`").strip()
+    kind, _, payload = cleaned.partition(" ")
+    if kind in ("type_json", "append_json"):
+        # Note (Jinyan): splitlines also splits valid JSON string characters U+2028 and U+2029.
+        text = json.loads(payload)
+        if not isinstance(text, str):
+            raise ValueError("encoded text must be a JSON string")
+        else:
+            return {"action": kind.removesuffix("_json"), "text": text}
+    else:
+        pass
+    lines = cleaned.splitlines()
     line = next(part for part in lines if part.strip()).strip()
+    if held := HELD_CLICK_LINE.match(line):
+        return {
+            **parse_action("click " + line[held.end() :]),
+            "modifiers": held.group(1),
+        }
     line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")
     rest = rest.strip()
@@ -153,6 +227,21 @@ def parse_action(line: str) -> dict:
             "to_y": int(coordinates_match.group(4)),
             "element": (coordinates_match.group(5) or "").strip(),
         }
+    elif kind == "draw" and (drawing := DRAW_LINE.match(rest)):
+        return {
+            "action": "draw",
+            "x": int(drawing[1]),
+            "y": int(drawing[2]),
+            "element": drawing[3],
+        }
+    elif kind == "hold" and (held := MOUSE_HOLD_LINE.match(rest)):
+        return {
+            "action": "long_press",
+            "x": int(held[1]),
+            "y": int(held[2]),
+            "ms": int(held[3]),
+            "element": (held[4] or "").strip(),
+        }
     elif kind == "open":
         return {"action": "open_app", "name": rest}
     elif kind == "select":
@@ -162,6 +251,7 @@ def parse_action(line: str) -> dict:
         else:
             return {"action": "select", "x": int(x), "y": int(y), "option": option}
     elif kind == "scroll":
+        rest = SCROLL_DY_PREFIX.sub("", rest)
         return {"action": "scroll", "dy": int(re.sub(r"(?<=\w)[.。]$", "", rest))}
     elif kind == "tab":
         return {"action": "tab", "index": int(re.sub(r"(?<=\w)[.。]$", "", rest))}
@@ -266,7 +356,10 @@ ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 def presses_focused(action: dict) -> bool:
     if action["action"] == "hold":
-        return any(map(ACTIVATE_KEY.fullmatch, action["key"].split("+")))
+        return any(
+            ACTIVATE_KEY.fullmatch(part.strip() or " ")
+            for part in action["key"].split("+")
+        )
     return action["action"] == "enter" or bool(
         action["action"] in ("key", "press_key")
         and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip() or " ")
@@ -274,7 +367,7 @@ def presses_focused(action: dict) -> bool:
 
 
 # Actions that land on a point of the screenshot they were planned on.
-AIMED = ("click", "double_click", "drag", "select")
+AIMED = ("click", "double_click", "drag", "draw", "long_press", "select")
 
 
 def same_action(a: dict, b: dict) -> bool:

@@ -557,6 +557,27 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                 await self.stream_actions(event({"tool_calls": [call]}, "tool_calls"))
 
+    async def test_thinking_does_not_dispatch_xml_before_the_action(self) -> None:
+        """A complete XML example could displace the real XML or native call."""
+        example = "<function=key><parameter=key>ArrowLeft</parameter></function>"
+        start = event({"content": "<thi"}) + event({"content": "nk>" + example})
+        with self.assertRaisesRegex(ValueError, "no tool call"):
+            await self.stream_actions(start + "data: [DONE]\n\n")
+
+        end = event({"content": "</thi"}) + event({"content": "nk>"})
+        xml = "<function=key><parameter=key>ArrowRight</parameter></function>"
+        call = {
+            "index": 0,
+            "id": "a",
+            "function": {"name": "key", "arguments": '{"key":"ArrowRight"}'},
+        }
+        for action in (event({"content": xml}), event({"tool_calls": [call]})):
+            with self.subTest(action=action):
+                actions = await self.stream_actions(
+                    start + end + action + "data: [DONE]\n\n"
+                )
+                self.assertEqual(actions, [{"action": "key", "key": "ArrowRight"}])
+
     async def test_mixed_stream_dispatches_once(self) -> None:
         """The same key may be exposed both as content and as a native call."""
         xml = "<function=key><parameter=key>Enter</parameter></function>"
@@ -577,6 +598,55 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 actions = await self.stream_actions(stream + event({}, "tool_calls"))
                 self.assertEqual(actions, [{"action": "enter"}])
 
+    async def test_native_action_reports_final_usage(self) -> None:
+        """A server can report token counts only after the last tool call."""
+        page, emit = AsyncMock(), AsyncMock()
+        agent = Executor(
+            "https://example.org/v1", "test", Tabs([page]), emit, AsyncMock()
+        )
+        agent.may_act.set()
+        key = {"name": "key", "arguments": '{"key":"ArrowLeft"}'}
+        answer = {"name": "answer", "arguments": '{"content":"finished"}'}
+        usage = {
+            "prompt_tokens": 1500,
+            "prompt_tokens_details": {"cached_tokens": 1408},
+        }
+        trailer = json.dumps({"choices": [], "usage": usage})
+        streams = iter(
+            [
+                event({"tool_calls": [{"index": 0, "id": "a", "function": key}]})
+                + event({}, "tool_calls")
+                + f"data: {trailer}\n\ndata: [DONE]\n\n",
+                event(
+                    {"tool_calls": [{"index": 0, "id": "b", "function": answer}]},
+                    "stop",
+                ),
+            ]
+        )
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=next(streams))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        with (
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
+            patch.object(httpx, "AsyncClient", return_value=client),
+            patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
+            patched("executor", "looks_same", return_value=False),
+        ):
+            self.assertEqual(await agent.run("Move left"), "finished")
+        page.keyboard.press.assert_awaited_once_with("ArrowLeft")
+        actions = [
+            call.args[0]
+            for call in emit.await_args_list
+            if call.args[0]["type"] == "action"
+        ]
+        self.assertEqual(
+            [(action["prompt_tokens"], action["cached_tokens"]) for action in actions],
+            [(1500, 1408)],
+        )
+
     async def test_incomplete_batch_emits_nothing(self) -> None:
         """Do not start a batch if a later call is incomplete or the stream is cut off."""
         complete = {
@@ -590,10 +660,14 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             "function": {"name": "type", "arguments": '{"text":'},
         }
         first = event({"tool_calls": [complete]})
+        error = (
+            'data:{"error":{"message":"server error","code":500}}\n\ndata:[DONE]\n\n'
+        )
         for tail in (
             "",
             event({}, "length"),
-            'data:{"error":{"message":"server error","code":500}}\n\ndata:[DONE]\n\n',
+            error,
+            event({}, "stop") + error,
             event({"tool_calls": [partial]}) + "data: [DONE]\n\n",
         ):
             with self.subTest(tail=tail):
@@ -1340,6 +1414,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             stopped,
             expected_hits=None,
             expected_text_focus=None,
+            listed_controls=None,
         ):
             desktop_point = fence.point(action["x"], action["y"])
             dispatched.append((action.copy(), fence.image_point(desktop_point)))

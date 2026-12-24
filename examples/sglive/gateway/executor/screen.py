@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -11,6 +13,7 @@ from gateway.executor.options import STYLE
 from PIL import Image, ImageChops, ImageStat
 
 REPEATED_BATCHES = 3
+MOUSE_HOLD_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\d+)(?:\s*ms\b)?(?:\s+(.*))?$")
 
 
 @dataclass
@@ -86,6 +89,28 @@ def sequence_feedback(
     return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
 
 
+WAITED_NOTE = (
+    "NOTHING HAPPENED yet. What you did before this wait still counts: do not do it again while the screen "
+    "says that it is running. Wait again, or make a different move"
+)
+
+
+def history_parts(line: str) -> tuple[str, str]:
+    """Separate feedback from an action without treating spaces inside JSON text as feedback."""
+    kind, _, payload = line.partition(" ")
+    if kind in ("type_json", "append_json"):
+        try:
+            _, end = json.JSONDecoder().raw_decode(payload)
+        except ValueError:
+            pass
+        else:
+            return f"{kind} {payload[:end]}", payload[end:].removeprefix("   ")
+    else:
+        pass
+    action, _, feedback = line.partition("   ")
+    return action, feedback
+
+
 def no_effect(
     sample: ScreenSample,
     previous: ScreenSample | None,
@@ -98,16 +123,25 @@ def no_effect(
         previous is not None
         and previous.data
         and history
-        and "   " not in history[-1]
+        and not history_parts(history[-1])[1]
         and not history[-1].startswith("SKIPPED")
         and looks_same(sample, previous)
     ):
         return ""
     elif history[-1] == "wait":
-        return "NOTHING HAPPENED: it is your move"
+        # A line of text or a clock moves the thumbnails too little to count, and "your move" after it had Start clicked again.
+        moved = sample is not previous and small_change(sample, previous)
+        return "" if moved else WAITED_NOTE
     elif sample is not previous and (
         area := small_change(sample, previous, pixels=pixels)
     ):
+        if MOUSE_HOLD_LINE.match(history[-1].removeprefix("hold ")):
+            # Note (Jiaxin Deng): told that it may have had no effect, DeepSeek held a button again that had already worked.
+            return (
+                f"SMALL CHANGE: the button was held for the full time and released, and the area from {area} changed. "
+                "That area shows the result: if it is what was asked, write done. "
+                "Hold again only if it says that the hold was too short"
+            )
         # Worded for the DeepSeek vision model: told only to look there, it clicked a counter button up to 15 times.
         # Told that the change may not be from its action, it clicked 9 to 23 times.
         return (

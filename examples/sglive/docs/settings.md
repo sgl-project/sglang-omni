@@ -22,7 +22,11 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 * The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
 
+* `--tts-base-url`, `--tts-model`, `--tts-voice`, `--tts-ref-audio`, `--tts-ref-text`, `TTS_API_KEY`: optional streaming voice replies through any OpenAI-compatible `/v1/audio/speech` server that streams 16-bit PCM (off by default; pass `--tts-base-url off` to disable a YAML value). The browser plays progress updates, questions, confirmation prompts and successful answers at the server's `X-Sample-Rate`, stops immediately when you speak or press Stop, and records an estimate of what you heard in session memory. Pass `--tts-ref-audio` (and optionally `--tts-ref-text`) for voice-cloning checkpoints such as Qwen3-TTS Base, CosyVoice3 or Drama 3. Leave it unset with `--native-client`, which has no audio playback, and use headphones or browser echo cancellation when the microphone is open.
+
 ## Executor
+
+* The default line-style reply budget is 4096 tokens, before reasoning allowances. Literal `type_json` and `append_json` commands must fit as complete JSON strings; split longer text into short complete chunks.
 
 * Set `EXPLICIT_CLICK_COUNT=1` to let the router request an explicit total of identical clicks or ordered click groups (off by default). Totals and group widths range from 2 to `--max-steps`. The executor matches ordered coordinates and model-provided names in the same tab or desktop window. For desktop `click #N`, it matches the role and native handle within the window, even when the label or button size changes. Without a handle it matches role and bounds, so resizing can reset the count and a replacement in the same place can look identical. Changes to the URL within a tab or to the page's live button text do not reset the count. Only successfully dispatched clicks advance it. Skipped inputs do not count. Failed or uncertain dispatches cancel the count. Reaching the total stops the request even if the application ignored a click. It never generates clicks. Only repeated single clicks can defer the no-effect stop. A wrong count may cut a task short or delay loop detection.
   With `LISTEN_AHEAD=1`, an accepted draft bypasses the router result, so the executor gets no `click_count` and cannot enforce the requested total for that utterance.
@@ -59,5 +63,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
   mangle), `--headed` to watch the browser window (with the status bar of [Desktop setup](../README.md#desktop-setup)), `--dump-dir` to keep every screenshot and, in `log.txt`, what the model was told at each step, how much the screen had changed and what was done (in desktop mode the session log goes there too; it all shows your screen and your words), `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode),
   `--vad-trace <file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
   in an `utterances/` folder beside it, never deleted.
+
+* `--browser-profile` (browser mode): a folder that keeps the browser's cookies and sign-ins between runs. Start once with `--headed` and sign in to the sites you want to use by voice. Use a folder of its own, never the profile of your everyday browser, and protect it like a password: a copy or a synced backup gives the sign-ins away. It needs a loopback `--host`. The agent then acts with your accounts: actions recognized as send, submit, delete or pay still ask first, everything else does not.
 
 * `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in `examples/sglive`). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.

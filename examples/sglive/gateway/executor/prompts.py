@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from gateway.executor.options import DESKTOP, MACOS, NOTES
+from gateway.executor.options import DESKTOP, MACOS, NOTES, VIEWPORT
 from gateway.tool_calls import ToolDefinition
 
 COMPUTER = "Mac" if MACOS else "Windows computer"
@@ -31,24 +31,30 @@ screenshot afterwards. {coords} NAME is the control's label in a
 few words."""
 # Note (Jiaxin Deng): the desktop prompt keeps them. Without them, Qwen and DeepSeek guess a missing fact more often.
 DESKTOP_RULES = f"{LINE_RULES} {COMMUNICATION_RULES}A progress or question command ends the preceding type/append text. "
-BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
+HOLD_RULE = """
+In a game where a character runs while a key is down, write hold KEY MS (milliseconds, at most 3000): hold ArrowRight 800, or hold ArrowRight+d 800 for two characters at once."""
+BROWSER_LINES = (
+    """You control a web browser for a user who talks to you by voice.
 {rules}
 goto URL
 click X Y NAME
 drag X1 Y1 X2 Y2 NAME
-type TEXT            replaces the content of the focused field; click the field first. TEXT may take several lines
-append TEXT          adds TEXT at the end of the focused field, keeping what is there
+type TEXT            replaces the focused field with literal single-line TEXT; no JSON quotes or escapes
+append TEXT          adds literal single-line TEXT at the end; for a line break, use append_json "\\neggs\\nbread"
+type_json JSON_STRING    replaces the focused field with one complete JSON string; escape newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short type_json then append_json chunks
+append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
-scroll DY
+scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        a short, important update for the user, not routine clicks; then continue
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
-A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn.
-In a game where a character runs while a key is down, write hold KEY MS (milliseconds, at most 3000): hold ArrowRight 800, or hold ArrowRight+d 800 for two characters at once."""
+A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
+    + HOLD_RULE
+)
 DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
 open NAME            open or switch to an application, for example open {editor}
@@ -56,10 +62,11 @@ click #N             click control N of the Controls list; use it whenever the t
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
 drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
-type TEXT            types at the cursor of the focused window. TEXT may take several lines
+type TEXT            types literal single-line TEXT at the cursor; no JSON quotes or escapes
+type_json JSON_STRING    types one complete decoded JSON string at the cursor, preserving whitespace; encode newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short complete type_json chunks
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
-scroll DY
+scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
@@ -73,6 +80,9 @@ Card games that show a number key above each card in hand (Slay the Spire) are t
 plan the whole turn in one reply. Play cards by number, highest number first, so the lower numbers stay where they
 are: key N, then click its target (an enemy, or your own character for a skill or power). After the last card you
 can afford, key e ends the turn; then wait."""
+# After every other line, like hold: a form in the command list makes Qwen fail ordinary tasks.
+HELD_CLICK_RULE = """
+To select several items of a list together, hold a key during the click: click {key} X Y NAME adds one item to the selection, click Shift X Y NAME selects everything from the last clicked item to this one."""
 NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
 NOTE_PLACE, NOTE_LEAVING = (
     ("window", "an open, or a click or key")
@@ -96,6 +106,15 @@ NOTE_RULE = (
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = 4
 MAX_HOLD_MS = 3000
+MAX_MOUSE_HOLD_MS = 10000
+# Note (Jiaxin Deng): offered only on a page that needs them. In every prompt they made DeepSeek, then on the 0-1000 grid,
+# fail on ordinary pages: four tasks fell from 59/64 to 42/64.
+DRAW_LINE_HELP = "draw X Y WHAT        draws, writes or traces with a pen, only where the page has a drawing area: X Y is the middle of that area, WHAT names the whole picture in a few words without numbers, for example a small tree on the left\n"
+MOUSE_HOLD_HELP = (
+    " Where a click is too short, such as a button to hold or a long press, write hold X Y MS NAME, which keeps the mouse "
+    f"button down on that control (milliseconds, at most {MAX_MOUSE_HOLD_MS}): hold X Y 1000 Record."
+)
+HOLD_WORDS = r"\bhold(?:ing)?\b|\blong[- ]?press|按住|长按"
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -104,7 +123,7 @@ BATCH_RULE = (
     "form), and end the step after anything that changes the screen a lot. "
 )
 SYSTEM_PROMPT = (
-    (DESKTOP_LINES if DESKTOP else BROWSER_LINES)
+    (DESKTOP_LINES + (HOLD_RULE if MACOS else "") if DESKTOP else BROWSER_LINES)
     .format(
         rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
             "{coords}", GRID_COORDS
@@ -118,6 +137,17 @@ SYSTEM_PROMPT = (
     .format(calls=CALLS_PER_STEP)
     .replace("\ndone ANSWER", (NOTE_LINES if NOTES else "") + "\ndone ANSWER", 1)
 )
+# Note (Jiaxin Deng): a request of its own, in pixels for every model, as points on the 0-1000 grid made circles flat.
+DRAW_PROMPT = (
+    "You move a pen on the page in the screenshot. Reply with exactly two lines. Line 1: what to draw, with the middle "
+    "(x, y), width and height of each part, or for a line to trace the points where it starts, turns and ends. Line 2: "
+    "one SVG path, starting with M, without any tags. Coordinates are pixels of the screenshot: "
+    f"x 0-{VIEWPORT['width']}, y 0-{VIEWPORT['height']}. Each M starts a new stroke. Stay inside the drawing area. "
+    "A full circle is M left y A r r 0 1 0 right y A r r 0 1 0 left y; other lines are C curves. "
+    "A new wave has one C curve for each half period, from the middle line back to the middle line."
+)
+if MACOS or not DESKTOP:
+    SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
 TOOLS_PROMPT = (
     "You control a web browser for a user who talks to you by voice. Act on the browser with the tools. "
     + BATCH_RULE
@@ -204,7 +234,9 @@ TOOLS = [
         {**XY, "option": {"type": "string"}},
     ),
     tool(
-        "scroll", "Scroll the page vertically by dy pixels", {"dy": {"type": "integer"}}
+        "scroll",
+        "Scroll the page vertically by dy pixels (positive down, negative up)",
+        {"dy": {"type": "integer"}},
     ),
     tool("goto", "Open a URL", {"url": {"type": "string"}}),
     tool(
@@ -239,6 +271,7 @@ if DESKTOP:
             for entry in TOOLS
             if entry["function"]["name"]
             in ("type", "key", "scroll", "answer", "ignore")
+            or (MACOS and entry["function"]["name"] == "hold")
         ],
     ]
     if MACOS:

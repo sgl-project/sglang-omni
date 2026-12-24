@@ -6,7 +6,7 @@ import asyncio
 import ctypes
 import time
 from collections import deque
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import AppKit
 import ApplicationServices as AX
@@ -46,6 +46,8 @@ PRESSED_ROLES = (
     "AXMenuButton",
     "AXPopUpButton",
 )
+# Listed roles that do the same wherever they are clicked; in a field the point places the caret.
+SAME_ANYWHERE = ("button", "link", "menu", "checkbox", "radio")
 TEXT_ROLES = ("AXTextField", "AXTextArea", "AXSearchField", "AXComboBox")
 EDITABLE_ATTRIBUTES = (AX.kAXIsEditableAttribute, "AXEditable")
 OPTIONAL_ATTRIBUTE_ERRORS = (
@@ -64,6 +66,7 @@ CONTAINERS = {
 }
 MAX_VISITS = 400
 MAX_DEPTH = 40
+MAX_ROW_VISITS = 20
 TREE_BUDGET_SECONDS = 0.25
 # Clipboard managers do not record an item with these types (nspasteboard.org).
 UNRECORDED_PASTE_TYPES = (
@@ -88,6 +91,7 @@ class Control(TypedDict):
     rect: Rectangle
     element: AXUIElementRef
     state: str
+    in_page: NotRequired[bool]
 
 
 def attribute(
@@ -97,17 +101,74 @@ def attribute(
     return value if error == AX.kAXErrorSuccess else None
 
 
-def label(element: AXUIElementRef) -> str:
+def is_disabled(element: AXUIElementRef) -> bool:
+    # Note (Jiaxin Deng): the rows of System Settings and the tabs of Safari do not say whether they are enabled.
+    enabled = attribute(element, "AXEnabled")
+    return enabled is not None and not enabled
+
+
+def role_of(element: AXUIElementRef) -> str | None:
+    role = attribute(element, "AXRole")
+    # Note (Jiaxin Deng): macOS 27 reports a switch as a button. Its state and its name are found as for a checkbox.
+    if role == "AXButton" and attribute(element, "AXSubrole") == "AXSwitch":
+        return "AXCheckBox"
+    return role
+
+
+def visible_children(element: AXUIElementRef) -> list[AXUIElementRef]:
+    children = attribute(element, "AXVisibleChildren")
+    if children is None:
+        children = attribute(element, "AXChildren")
+    return children or []
+
+
+def explicit_label(element: AXUIElementRef) -> str:
     for name in ("AXTitle", "AXDescription", "AXPlaceholderValue"):
         text = attribute(element, name)
         if text:
             return " ".join(str(text).split())[:100]
-    subrole = attribute(element, "AXSubrole")
+    return ""
+
+
+def row_text(row: AXUIElementRef) -> str:
+    """The first text in a row, which is what names it on the screen."""
+    stack = [row]
+    for _ in range(MAX_ROW_VISITS):
+        if not stack:
+            break
+        element = stack.pop()
+        if (
+            attribute(element, "AXRole") in ("AXStaticText", "AXTextField")
+            and attribute(element, "AXSubrole") != "AXSecureTextField"
+        ):
+            text = explicit_label(element) or attribute(element, "AXValue")
+            if isinstance(text, str) and text.strip():
+                return " ".join(text.split())[:100]
+        stack.extend(reversed(visible_children(element)[:MAX_ROW_VISITS]))
+    return ""
+
+
+def label(element: AXUIElementRef) -> str:
+    name = explicit_label(element)
+    if name:
+        return name
+    role = role_of(element)
+    if role == "AXRow":
+        return row_text(element)
+    if role == "AXCheckBox":
+        # Note (Jiaxin Deng): a switch in a list has no title; the text beside it in the row says what it switches.
+        for _ in range(3):
+            element = attribute(element, "AXParent")
+            if element is None:
+                break
+            if attribute(element, "AXRole") == "AXRow":
+                return explicit_label(element) or row_text(element)
+        return ""
     return {
         "AXCloseButton": "Close window",
         "AXFullScreenButton": "Full screen",
         "AXMinimizeButton": "Minimize window",
-    }.get(subrole) or UNNAMED.get(attribute(element, "AXRole"), "")
+    }.get(attribute(element, "AXSubrole")) or UNNAMED.get(role, "")
 
 
 def pressed_labels(element: AXUIElementRef) -> list[str]:
@@ -174,6 +235,7 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
         queue = deque([window])
         found: list[Control] = []
         outside: list[Control] = []
+        rows: list[Control] = []
         seen = set()
         deadline = time.monotonic() + TREE_BUDGET_SECONDS
         for _ in range(MAX_VISITS):
@@ -187,21 +249,30 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             element = (page or queue).popleft()
             if attribute(element, "AXHidden"):
                 continue
-            children = attribute(element, "AXVisibleChildren")
-            if children is None:
-                children = attribute(element, "AXChildren")
-            raw_role = attribute(element, "AXRole")
+            children = visible_children(element)
+            raw_role = role_of(element)
+            if not in_page and raw_role in ("AXOutline", "AXTable"):
+                # Note (Jiaxin Deng): a list also gives the rows that are scrolled away, which would use up the visits.
+                on_screen = attribute(element, "AXVisibleRows")
+                if on_screen:
+                    header = attribute(element, "AXHeader")
+                    children = [*on_screen, *([] if header is None else [header])]
             if children:
                 target = page if in_page or raw_role == "AXWebArea" else queue
                 target.extend(children[: MAX_VISITS - len(target)])
             role = ROLES.get(raw_role)
             if (
                 not role
-                or not attribute(element, "AXEnabled")
+                or is_disabled(element)
                 or attribute(element, "AXSubrole") == "AXSecureTextField"
             ):
                 continue
-            name = label(element)
+            # Note (Jiaxin Deng): every row of a plain table in a page is an AXRow, and a click on it does nothing. A
+            # page can also have a checkbox in every row, and naming them all would use up the places of its buttons.
+            is_row_part = raw_role in ("AXRow", "AXCheckBox")
+            name = (
+                explicit_label(element) if in_page and is_row_part else label(element)
+            )
             rect = bounds(element) if name else None
             if rect is None:
                 continue
@@ -217,16 +288,23 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                     state = {1: " [checked]", 0: " [unchecked]"}.get(
                         attribute(element, "AXValue"), ""
                     )
-                (found if in_page or raw_role == "AXWebArea" else outside).append(
+                group = (
+                    found
+                    if in_page or raw_role == "AXWebArea"
+                    else rows if raw_role == "AXRow" else outside
+                )
+                group.append(
                     Control(
                         role=role,
                         name=name,
                         element=element,
                         state=state,
+                        in_page=in_page,
                         rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                     )
                 )
-        outside = outside[: MAX_CONTROLS - len(found)]
+        # Note (Jiaxin Deng): rows are cut first, so a long list cannot use up the places of the buttons.
+        outside = (outside + rows)[: MAX_CONTROLS - len(found)]
         # The prompt shows only #N, role and name; controls that share a name keep the screen's top-to-bottom order.
         # The page and the browser are ordered apart, so a page's Back stays before the toolbar's.
         for group in (found, outside):
@@ -296,8 +374,16 @@ def is_empty_layer(element: AXUIElementRef, control: AXUIElementRef) -> bool:
     return False
 
 
-def press_control(control: Control, x: float, y: float, double: bool) -> bool:
-    """Only post a mouse click when the control does not provide a press action."""
+def press_control(
+    control: Control,
+    x: float,
+    y: float,
+    double: bool,
+    held: bool = False,
+    *,
+    chromium: bool = False,
+) -> bool:
+    """Check the control and press it. False when the caller should use the pointer."""
     element = control["element"]
     chain = []
     actual = hit(x, y)
@@ -318,7 +404,7 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         and attribute(parent, "AXRole") not in CONTAINERS
         and any(label(item) == control["name"] for item in chain[: chain.index(parent)])
     )
-    if label(element) != control["name"] or not attribute(element, "AXEnabled"):
+    if label(element) != control["name"] or is_disabled(element):
         raise ControlMoved("Control changed; look again")
     # Note (Jiaxin Deng): an app can answer a hit test with the group or toolbar around the control instead of the control.
     # That container does not cover it; a popup or another control at the point is not an ancestor.
@@ -337,6 +423,27 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
             else "nothing readable"
         )
         raise ControlMoved(f"Control is covered by {cover}; look again")
+    # In a fresh Chromium page AXPress can return success without sending a DOM click.
+    # Choose the pointer before pressing. Retrying an uncertain press could submit twice.
+    if chromium and direct and control.get("in_page") and control["role"] == "button":
+        if not chain:
+            return False
+        hit_role = attribute(chain[0], "AXRole")
+        if len(chain) == 1 and hit_role in ("AXStaticText", "AXImage"):
+            return False
+        # A text span can have its own group inside the button. Avoid clicking
+        # through a nested control or a group whose actions we cannot read.
+        if (
+            len(chain) == 2
+            and hit_role == "AXStaticText"
+            and attribute(chain[1], "AXRole") == "AXGroup"
+        ):
+            error, actions = AX.AXUIElementCopyActionNames(chain[1], None)
+            if not error and actions is not None and "AXPress" not in actions:
+                return False
+    if held and not double:
+        # An accessibility press cannot carry a held key. A click on the label of a web control does.
+        return False
     error, actions = AX.AXUIElementCopyActionNames(element, None)
     if labelled and (double or error or "AXPress" not in (actions or ())):
         # A mouse click at the point would land on the label's element, not on the control that was checked.
@@ -351,8 +458,20 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
         return False
     if not error:
         error = AX.AXUIElementPerformAction(element, "AXPress")
-        if error == AX.kAXErrorCannotComplete:
-            raise Unanswered("The app did not answer AXPress; look again before acting")
+        if error == AX.kAXErrorActionUnsupported and not labelled:
+            # Nothing was pressed, so a mouse click cannot be the second one.
+            return False
+        elif error not in (
+            AX.kAXErrorSuccess,
+            AX.kAXErrorActionUnsupported,
+            AX.kAXErrorInvalidUIElement,
+        ):
+            # AppKit also answers kAXErrorFailure for a button that acted and then raised.
+            raise Unanswered(
+                "The app did not confirm AXPress; look again before acting"
+            )
+        else:
+            pass
     if error:
         raise PlaywrightError("Could not verify AXPress; look again before acting")
     return True
@@ -367,52 +486,92 @@ def is_settable(element: AXUIElementRef, name: str) -> bool | None:
     return bool(writable) if error == AX.kAXErrorSuccess else None
 
 
-def optional_attribute(element: AXUIElementRef, name: str) -> tuple[
+def optional_attribute(
+    element: AXUIElementRef, name: str, *, for_typing: bool = False
+) -> tuple[
     bool,
     str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None,
 ]:
-    """Read an optional AX attribute, returning ok=False on unexpected errors such as timeouts."""
+    """Read an optional AX attribute, distinguishing a missing value from a failed read."""
     error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    if for_typing and error == AX.kAXErrorCannotComplete:
+        error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    else:
+        pass
     if error == AX.kAXErrorSuccess:
         return True, value
-    if error in OPTIONAL_ATTRIBUTE_ERRORS:
+    elif error in OPTIONAL_ATTRIBUTE_ERRORS:
         return True, None
-    return False, None
+    elif for_typing and error == AX.kAXErrorCannotComplete and name != "AXSubrole":
+        # Note (ethanzhao): A missing flag can leave a field writable. An unreadable subrole could hide a password field.
+        return True, None
+    else:
+        return False, None
 
 
 def is_text_field(element: AXUIElementRef | None) -> bool:
     """Whether the focused macOS element accepts text editing."""
     if element is None:
         return False
-    ok, enabled = optional_attribute(element, "AXEnabled")
+    else:
+        ok, subrole = optional_attribute(element, "AXSubrole")
+        return (
+            ok
+            and subrole != "AXSecureTextField"
+            and accepts_text(element, attribute(element, "AXRole"))
+        )
+
+
+def accepts_text(
+    element: AXUIElementRef,
+    role: str | None,
+    *,
+    for_typing: bool = False,
+    allow_paste_only: bool = False,
+) -> bool:
+    """Check editability after ruling out secure input."""
+    ok, enabled = optional_attribute(element, "AXEnabled", for_typing=for_typing)
     if not ok or (enabled is not None and not enabled):
         return False
-    ok, subrole = optional_attribute(element, "AXSubrole")
-    if not ok or subrole == "AXSecureTextField":
-        return False
+    else:
+        pass
     explicit_editable = False
     for name in EDITABLE_ATTRIBUTES:
-        ok, editable = optional_attribute(element, name)
+        ok, editable = optional_attribute(element, name, for_typing=for_typing)
         if not ok or (editable is not None and not editable):
             return False
-        if editable is not None:
+        elif editable is not None:
             explicit_editable = True
+        else:
+            pass
     if explicit_editable:
         return True
-    ok, role = optional_attribute(element, "AXRole")
-    if not ok or role not in TEXT_ROLES:
+    elif role not in TEXT_ROLES:
         return False
-    return (
-        is_settable(element, "AXValue") is True
-        or is_settable(element, "AXSelectedText") is True
-    )
+    else:
+        return (
+            allow_paste_only
+            or is_settable(element, "AXValue") is True
+            or is_settable(element, "AXSelectedText") is True
+        )
 
 
-def check_input(element: AXUIElementRef | None) -> None:
-    if secure_input() or (
-        element is not None and attribute(element, "AXSubrole") == "AXSecureTextField"
-    ):
+def check_input(element: AXUIElementRef | None, *, for_typing: bool = False) -> None:
+    secure = secure_input()
+    if not secure and element is not None:
+        ok, subrole = optional_attribute(element, "AXSubrole", for_typing=for_typing)
+        if for_typing and not ok:
+            raise PlaywrightError(
+                "Could not check whether the focused field is a password field"
+            )
+        else:
+            secure = subrole == "AXSecureTextField"
+    else:
+        pass
+    if secure:
         raise PlaywrightError("Secure input is active; take over manually")
+    else:
+        pass
 
 
 def insert(element: AXUIElementRef, text: str) -> bool:

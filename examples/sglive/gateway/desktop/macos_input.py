@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import os
 import threading
 from collections.abc import Awaitable, Callable
@@ -43,6 +44,8 @@ KEYS = {
         )
     },
 }
+# Symbols typed with Shift on the ANSI keyboard, each with the key it shares.
+SHIFTED_KEYS = dict(zip('~!@#$%^&*()_+{}|:"<>?', "\u00601234567890-=[]\\;',./"))
 MODIFIERS = {
     "cmd": Q.kCGEventFlagMaskCommand,
     "command": Q.kCGEventFlagMaskCommand,
@@ -52,6 +55,12 @@ MODIFIERS = {
     "option": Q.kCGEventFlagMaskAlternate,
     "alt": Q.kCGEventFlagMaskAlternate,
     "shift": Q.kCGEventFlagMaskShift,
+}
+MODIFIER_KEY_CODES = {
+    Q.kCGEventFlagMaskCommand: 55,
+    Q.kCGEventFlagMaskShift: 56,
+    Q.kCGEventFlagMaskAlternate: 58,
+    Q.kCGEventFlagMaskControl: 59,
 }
 EVENT_MASK = sum(
     1 << kind
@@ -69,6 +78,8 @@ HOVER_S = 0.15
 HOLD_S = 0.08
 DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
+# How often a hold checks that it still has the window.
+HOLD_CHECK_S = 0.1
 
 
 def post(event: Q.CGEventRef) -> None:
@@ -79,19 +90,50 @@ def post(event: Q.CGEventRef) -> None:
 def keypress(combo: str) -> None:
     modifiers, key = split_shortcut(combo)
     flags = 0
-    if key == "+":
-        key = "="
+    if key in SHIFTED_KEYS:
+        key = SHIFTED_KEYS[key]
         flags |= Q.kCGEventFlagMaskShift
+    else:
+        pass
     if key not in KEYS or any(name not in MODIFIERS for name in modifiers):
         raise PlaywrightError(f"Unknown macOS shortcut {combo!r}")
-    for name in modifiers:
-        flags |= MODIFIERS[name]
+    flags |= modifier_flags(modifiers)
     for down in (True, False):
         event = Q.CGEventCreateKeyboardEvent(None, KEYS[key], down)
         # Note (Shuo Huang): macOS keeps the modifiers of the last key event as held. A key-up that still carries Command
         # turns every later click into a Command-click, which neither activates a window nor moves the caret.
         Q.CGEventSetFlags(event, flags if down else 0)
         post(event)
+
+
+async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) -> None:
+    """Keep the keys of a combo down together. check_target runs during the hold and may raise to end it."""
+    names = [part.strip().lower() for part in combo.split("+")]
+    # Modifiers come first, as in keypress: the confirmation does not see the Command of w+Command.
+    keys = list(itertools.dropwhile(MODIFIERS.__contains__, names))
+    if not keys or any(name not in KEYS for name in keys):
+        raise PlaywrightError(f"Unknown macOS keys to hold {combo!r}")
+    flags = 0
+    for name in names[: -len(keys)]:
+        flags |= MODIFIERS[name]
+    clock = asyncio.get_running_loop().time
+    pressed: list[str] = []
+    try:
+        for name in keys:
+            event = Q.CGEventCreateKeyboardEvent(None, KEYS[name], True)
+            Q.CGEventSetFlags(event, flags)
+            pressed.append(name)
+            post(event)
+        deadline = clock() + milliseconds / 1000
+        while (remaining_s := deadline - clock()) > 0:
+            check_target()
+            await asyncio.sleep(min(HOLD_CHECK_S, remaining_s))
+    finally:
+        # A stop, an error or a changed window must not leave a key down, nor a modifier held as in keypress.
+        for name in pressed:
+            event = Q.CGEventCreateKeyboardEvent(None, KEYS[name], False)
+            Q.CGEventSetFlags(event, 0)
+            post(event)
 
 
 def type_characters(text: str) -> None:
@@ -104,8 +146,19 @@ def type_characters(text: str) -> None:
             post(event)
 
 
+def modifier_flags(names: list[str]) -> int:
+    flags = 0
+    for name in names:
+        flags |= MODIFIERS[name]
+    return flags
+
+
 async def click(
-    x: float, y: float, double: bool, before_press: Callable[[], Awaitable[None]]
+    x: float,
+    y: float,
+    double: bool,
+    before_press: Callable[[], Awaitable[None]],
+    flags: int = 0,
 ) -> None:
     """Move, hover and press. before_press runs after the hover and may raise to leave the button alone."""
     post(
@@ -121,15 +174,25 @@ async def click(
     def button(kind: int, count: int) -> None:
         event = Q.CGEventCreateMouseEvent(None, kind, (x, y), Q.kCGMouseButtonLeft)
         Q.CGEventSetIntegerValueField(event, Q.kCGMouseEventClickState, count)
+        if flags:
+            Q.CGEventSetFlags(event, flags)
         post(event)
 
-    for count in range(1, 3 if double else 2):
-        button(Q.kCGEventLeftMouseDown, count)
-        try:
-            await asyncio.sleep(HOLD_S)
-        finally:
-            # A task cancelled during the hold must not leave the button down.
-            button(Q.kCGEventLeftMouseUp, count)
+    try:
+        for count in range(1, 3 if double else 2):
+            button(Q.kCGEventLeftMouseDown, count)
+            try:
+                await asyncio.sleep(HOLD_S)
+            finally:
+                # A task cancelled during the hold must not leave the button down.
+                button(Q.kCGEventLeftMouseUp, count)
+    finally:
+        # Note (Shuo Huang): macOS keeps the modifiers of the last event as held, so every later click would extend the selection.
+        for flag, key_code in MODIFIER_KEY_CODES.items():
+            if flags & flag:
+                event = Q.CGEventCreateKeyboardEvent(None, key_code, False)
+                Q.CGEventSetFlags(event, 0)
+                post(event)
 
 
 async def drag(
@@ -179,7 +242,10 @@ async def drag(
 
 
 def scroll(pixels: int) -> None:
-    post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels))
+    event = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels)
+    # Mos, an app that smooths the mouse wheel, takes an event without this count for the wheel, and nothing scrolled.
+    Q.CGEventSetIntegerValueField(event, Q.kCGScrollWheelEventScrollCount, 1)
+    post(event)
 
 
 def window_frames(

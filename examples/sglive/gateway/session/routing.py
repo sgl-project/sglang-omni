@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 
 import anthropic
@@ -11,6 +12,7 @@ from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.requests import executor_headers
 from gateway.router import (
     ENGLISH_NEWLINE,
     ENGLISH_SELECT_ALL,
@@ -33,16 +35,31 @@ from gateway.session.options import (
 )
 from gateway.session.phrases import (
     DICTATION_OFF,
-    DICTATION_ON,
     QUESTION_FILLER,
-    QUESTION_REPLACEMENT,
     YES_WORDS,
     is_stop,
+    match_dictation_start,
 )
+from gateway.session.questions import question_replacement
+from gateway.warmup import is_own_server
+from playwright.async_api import Error as PlaywrightError
 
+CONNECT_TIMEOUT_S = 5
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
 MAX_REQUEST_ID_CHARACTERS = 64
+# The words of Playwright and of the two desktop backends for a key they do not have.
+UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
+
+
+def error_code(error: Exception) -> str:
+    """What failed, for a client that shows its own words instead of the message."""
+    if isinstance(error, (httpx.HTTPError, anthropic.APIError)):
+        return "model"
+    elif isinstance(error, PlaywrightError) and not UNKNOWN_KEY.search(str(error)):
+        return "screen"
+    else:
+        return "internal"
 
 
 class Routing:
@@ -122,6 +139,31 @@ class Routing:
         )
         return executor
 
+    async def connect_early(self) -> None:
+        """Opens the connections of the router and the first step while the user is still talking; listing the models costs no tokens."""
+        separate = VISION_URL != EXECUTOR_URL
+        servers = (
+            (EXECUTOR_URL, EXECUTOR_MODEL, "EXECUTOR_API_KEY"),
+            (
+                VISION_URL,
+                VISION_MODEL,
+                "VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
+            ),
+        )
+        # note (Wilson Zheng): a server that is down fails the request itself, which reports it.
+        await asyncio.gather(
+            *(
+                self.http.get(
+                    f"{url}/models",
+                    headers=executor_headers(key_variable),
+                    timeout=CONNECT_TIMEOUT_S,
+                )
+                for url, model, key_variable in servers
+                if not is_own_server(url) and not model.startswith("claude-")
+            ),
+            return_exceptions=True,
+        )
+
     async def begin_task(
         self,
         text: str,
@@ -197,6 +239,7 @@ class Routing:
                 {
                     "type": "error",
                     "message": f"{type(exc).__name__}: {exc}",
+                    "code": error_code(exc),
                     "terminal": (
                         self.task is asyncio.current_task()
                         or self.task is None
@@ -239,10 +282,14 @@ class Routing:
             await self.commit_transcript(text, partial)
             if pending.done() or pending is not self.pending_confirm:
                 return
-            # Note (Jiaxin Deng): routing an unclear reply such as "不可以" as a new request could submit anyway, so
-            # anything but a plain yes only declines.
-            pending.set_result(bool(YES_WORDS.fullmatch(text)))
-            return
+            if REQUEST_ID.get() is None:
+                # Note (Jiaxin Deng): routing an unclear reply such as "不可以" as a new request could submit anyway, so
+                # anything but a plain yes only declines.
+                pending.set_result(bool(YES_WORDS.fullmatch(text)))
+                return
+            # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to
+            # another client, so its words only decline and then run as a request.
+            pending.set_result(False)
         if question_id is not None or self.pending_question is not None:
             pending = self.pending_question
             if pending is None or not self.owns_question(question_id, pending):
@@ -258,14 +305,27 @@ class Routing:
                     {"type": "ignored", "text": text, "reason": "filler"}
                 )
                 return
-            replacement = QUESTION_REPLACEMENT.fullmatch(text)
+            replacement = question_replacement(text)
             if replacement is None:
                 await self.answer_question(question_id, text, publish_text=False)
                 return
-            text = replacement.group(1).strip()
+            elif self.question_replying is pending:
+                return
+            else:
+                text = replacement
+            owner = self.executor
             # Note (Jinyan): only an explicit replacement leaves the suspended task; ordinary answers need no router.
             await self.stop("superseded" if text else "voice", since)
-            if not text or self.pending is not asyncio.current_task():
+            if (
+                not text
+                or self.pending is not asyncio.current_task()
+                or self.executor is not owner
+                or self.task is not None
+                or self.question_id != question_id
+                or self.pending_confirm is not None
+                or not self.clients
+                or self.desktop_ending
+            ):
                 return
             partial = False
         if not await self.dictate(text, since, final, partial=partial):
@@ -432,7 +492,7 @@ class Routing:
         partial: bool = False,
     ) -> bool:
         """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these."""
-        entering = None if self.dictating else DICTATION_ON.match(text)
+        entering = None if self.dictating else match_dictation_start(text)
         if not self.dictating and not entering:
             return False
         await final.wait()
@@ -442,8 +502,8 @@ class Routing:
         if entering:
             await self.begin_task(text, since, vision=False)
             self.dictating = True
-            text = entering.group(1)
-        leaving = DICTATION_OFF.search(text)
+            text = text[entering.start(1) : entering.end(1)]
+        leaving = DICTATION_OFF.search(text.replace("\u00a0", " "))
         text = (text[: leaving.start()] if leaving else text).strip()
         if entering:
             await self.broadcast(
@@ -533,7 +593,7 @@ class Routing:
                     raise ValueError(
                         f"no tab {action['index']}; {await self.tabs.describe()}"
                     )
-                self.tabs.index = action["index"] - 1
+                self.tabs.select(action["index"] - 1)
                 await self.tabs.page.bring_to_front()
             else:
                 raise ValueError(f"unknown route {kind}")

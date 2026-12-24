@@ -23,6 +23,7 @@ func (a *app) currentTaskDraft() waitingTaskDraft {
 func (a *app) showTaskDraft(d waitingTaskDraft) {
 	a.tasksUI.draft, a.tasksUI.draftSel = d.text, nil
 	a.tasks.selection, a.tasks.target, a.tasks.field, a.tasks.spoken = d.selection, d.target, d.field, d.spoken
+	a.syncTaskComposing()
 }
 
 func (d *waitingTaskDraft) appendSpeech(text, selection string, target proto.App, field string) {
@@ -80,6 +81,7 @@ func (a *app) parkTaskSpeech(slot **waitingTaskDraft, text, selection string, ta
 // without taking the keyboard from the source application on a result.
 func (a *app) editTaskDraft(to string) {
 	a.clearEmptyTaskDraft()
+	a.syncTaskComposing()
 	if to != "" && a.panel.open && !a.panel.draft && a.panel.current == to && a.panelVisible() {
 		// Typing in an auto-opened card selects it just like a manual open.
 		a.tasks.to, a.panel.draft, a.panel.selected = to, true, true
