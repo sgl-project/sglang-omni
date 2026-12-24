@@ -90,6 +90,8 @@ class TurnPolicy:
         self.rem = np.zeros(0, np.float32)
         self.t_sil = 0.0
         self.max_pf = 0.0
+        # The generation and P(finished) of the newest answered turn question
+        self.answered: tuple[int, float] = (-1, 0.0)
         self.side_utt = False
         self.side_asked = False
         self.side_wait = False
@@ -260,6 +262,7 @@ class TurnPolicy:
         else:
             pass
         self.max_pf = max(self.max_pf, p)
+        self.answered = (gen, p)
         if c.side_gate and gen == self.gen and self.in_utt:
             # This utterance came over a reply.
             is_over = self.cut is not None or (
@@ -316,6 +319,11 @@ class TurnPolicy:
         else:
             pass
         return out
+
+    def finished_now(self) -> float | None:
+        """P(finished) from the newest turn question about the quiet the user is in now; None while none has been answered."""
+        gen, p = self.answered
+        return p if gen == self.gen and self.in_utt else None
 
     def release_now(self, why: str) -> list[Action]:
         """The client ends the turn (a commit, or response.create while the user speaks)."""

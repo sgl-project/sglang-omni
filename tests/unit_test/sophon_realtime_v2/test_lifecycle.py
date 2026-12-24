@@ -289,7 +289,8 @@ def test_clearing_the_input_drops_the_turn_not_yet_taken() -> None:
         return harness, cleared
 
     harness, cleared = asyncio.run(run())
-    assert cleared > 0
+    # Every sample was reported consumed as it was heard: clear has none left to report.
+    assert cleared == 0
     assert not harness.of(ResponseStarted)
     assert harness.session.policy.uncommitted_samples() == 0
 
@@ -342,3 +343,115 @@ def test_the_runtime_interrupts_a_stopped_say_when_the_client_asks_for_control()
 
     session_id, controls = asyncio.run(run())
     assert controls == [PlaybackControl(f"resp-{session_id}-1", "interrupt")]
+
+
+def test_the_runtime_takes_audio_again_after_the_input_is_cleared() -> None:
+    """Through the session runtime: the user speaks, the client clears the input buffer and appends again; the session stays open."""
+
+    async def run():
+        session = SophonV2Session(Brain(), SophonV2Options(), SophonV2Prompts())
+        runtime = SessionRuntime(
+            "sophon-realtime-v2",
+            session_capabilities(SophonV2Options(), ("chelsie",), False),
+            lambda: session,
+            RuntimeLimits(),
+        )
+        runtime.start()
+        sequence = 0
+
+        async def append(samples: np.ndarray) -> None:
+            nonlocal sequence
+            pcm = (samples * 32767).astype("<i2")
+            for index in range(0, len(pcm), UNIT_SAMPLES):
+                await runtime.append(
+                    pcm[index : index + UNIT_SAMPLES].tobytes(),
+                    sequence,
+                    None,
+                    f"append-{sequence}",
+                )
+                sequence += 1
+                await asyncio.sleep(0.02)
+
+        try:
+            await runtime.update({}, "open")
+            await append(np.concatenate([quiet(0.3), voice(1.0)]))
+            await runtime.clear("clear-1")
+            await append(np.concatenate([voice(0.5), quiet(0.5)]))
+            return (
+                runtime.close_reason,
+                runtime.accepted_samples,
+                (runtime.consumed_samples + runtime.discarded_samples),
+            )
+        finally:
+            await asyncio.wait_for(runtime.close("client_closed"), WAIT_S)
+
+    close_reason, accepted, accounted = asyncio.run(run())
+    assert close_reason is None
+    assert accounted <= accepted
+
+
+class TaskBrain(Brain):
+    """The turn question never finds the user finished; the thinker has its call ready at once."""
+
+    def __init__(self, call: str) -> None:
+        super().__init__()
+        self.call = call
+
+    async def turn_probabilities(self, samples, language, assistant_said, version):
+        return [0.01, 0.01, 0.01, 0.97]
+
+    async def think_with_tools(
+        self, conversation, instructions, rounds, max_tokens, thinking=True
+    ):
+        if not rounds:
+            yield Piece(text=f"<tool_call>\n{self.call}\n</tool_call>")
+        else:
+            yield Piece(text="</think>")
+
+    async def write(self, conversation, reasoning, said, max_tokens):
+        await asyncio.sleep(0.05)
+        yield Piece(is_end=True)
+
+
+TASK = {
+    "type": "function",
+    "name": "computer_task",
+    "parameters": {
+        "type": "object",
+        "properties": {"instruction": {"type": "string"}},
+        "required": ["instruction"],
+    },
+}
+STOP = {"type": "function", "name": "stop_task"}
+TASK_CALL = "<function=computer_task>\n<parameter=instruction>\nFill in the form\n</parameter>\n</function>"
+STOP_CALL = "<function=stop_task>\n</function>"
+
+
+def calls_while_the_user_pauses(call: str) -> tuple[int, int]:
+    """The user pauses 0.4 s twice inside a sentence the turn question calls unfinished: the calls sent before the sentence ends, and after it."""
+
+    async def run():
+        harness = Harness(TaskBrain(call), tools=[TASK, STOP])
+        await harness.open()
+        for _ in range(2):
+            await harness.stream(np.concatenate([voice(0.8), quiet(0.4)]))
+        await harness.stream(voice(0.8))
+        before = len(harness.of(FunctionCallFinished))
+        await harness.stream(quiet(2.0))
+        after = len(harness.of(FunctionCallFinished))
+        await harness.session.close()
+        return before, after
+
+    return asyncio.run(run())
+
+
+def test_a_pause_inside_a_sentence_does_not_send_half_a_task() -> None:
+    before, after = calls_while_the_user_pauses(TASK_CALL)
+    assert before == 0
+    # The whole sentence gets its call once the turn is taken.
+    assert after == 1
+
+
+def test_a_command_without_arguments_takes_the_turn_at_a_pause() -> None:
+    before, after = calls_while_the_user_pauses(STOP_CALL)
+    assert before >= 1

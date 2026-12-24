@@ -102,7 +102,7 @@ def test_a_decided_call_takes_the_turn_and_goes_out_before_its_closing_tags() ->
     async def run():
         released = asyncio.Event()
 
-        async def take_turn():
+        async def take_turn(is_command):
             turns.append("call")
             released.set()
 
@@ -203,3 +203,71 @@ def test_a_tool_round_that_only_answers_in_words_is_asked_again_with_a_thought()
     # The round without a thought called nothing, so it was asked again with one, once.
     assert brain.thinking == [False, True]
     assert calls == [("stop_task", {})]
+
+
+class TwoCallBrain(FastBrain):
+    """The thinker writes two calls in one round: it stops the task, then starts another."""
+
+    async def think_with_tools(
+        self, conversation, instructions, rounds, max_tokens, thinking=True
+    ):
+        self.thinking.append(thinking)
+        if not rounds:
+            yield Piece(text="<tool_call>\n<function=stop_task>\n</function>\n")
+            yield Piece(text="</tool_call>\n<tool_call>\n<function=computer_task>\n")
+            yield Piece(text="<parameter=instruction>\nSearch for vLLM\n</parameter>")
+            yield Piece(text="\n</function>\n</tool_call>")
+        else:
+            yield Piece(text="</think>")
+
+
+def test_both_calls_of_one_round_go_out_in_order() -> None:
+    brain = TwoCallBrain()
+    order = []
+
+    async def run():
+        released = asyncio.Event()
+        released.set()
+
+        async def call(name, arguments):
+            order.append(("call", name, arguments))
+            await asyncio.sleep(0.05)
+            return "ok"
+
+        async def hold_call():
+            order.append(("hold",))
+
+        async def nothing(*args):
+            pass
+
+        reply = Reply(
+            brain=brain,
+            conversation=Conversation(
+                instructions="Use the tools.",
+                thinker_instructions="",
+                tools=chat_tools([TASK, {"type": "function", "name": "stop_task"}]),
+            ),
+            voice=Voice(brain, "chelsie", "en", nothing),
+            options=ReplyOptions(
+                lead=0.0,
+                quiet=0.0,
+                silent_tools=frozenset({"stop_task", "computer_task"}),
+            ),
+            start=nothing,
+            released=released,
+            text=nothing,
+            call=call,
+            split=nothing,
+            hold_call=hold_call,
+        )
+        return await asyncio.wait_for(reply.run(), 5)
+
+    asyncio.run(run())
+    # A silent tool no longer ends the round at its first call, and each call waits for a possible barge-in first.
+    assert order == [
+        ("hold",),
+        ("call", "stop_task", {}),
+        ("hold",),
+        ("call", "computer_task", {"instruction": "Search for vLLM"}),
+    ]
+    assert brain.thinking == [False]

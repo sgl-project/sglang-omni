@@ -214,6 +214,12 @@ def declared_parameters(tools: Sequence[Mapping[str, object]], name: str) -> set
     return set()
 
 
+def is_command(tools: Sequence[Mapping[str, object]], name: str) -> bool:
+    """The tool called name is declared and takes no arguments: a bare command, such as one that stops a task."""
+    is_declared = any(tool_name(tool) == name for tool in chat_tools(tools))
+    return is_declared and not declared_parameters(tools, name)
+
+
 def finished_call(text: str, tools: Sequence[Mapping[str, object]]) -> str | None:
     """The thinker's text with its last tool call closed, once that call names a declared tool and has written every parameter the tool declares; None while it has not."""
     head, separator, body = text.rpartition("<tool_call>")

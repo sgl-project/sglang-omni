@@ -77,8 +77,9 @@ LONG_UTTERANCE_S = 6.0
 SAY_WAIT_S = 30.0
 # The turn policy listens in 20 ms frames
 UNIT_MS = 20
-# A call the thinker decided on takes the turn once the user has been quiet this long, whatever the turn question says (it may take a command such as "stop" for a pause)
+# A call the thinker decided on takes the turn once the user has been quiet this long. A call that takes no arguments (a command such as "stop", which the turn question may take for a pause) takes it whatever the turn question says; any other call only if the turn question gave this quiet at least CALL_MIN_FINISHED, so a pause in the middle of a sentence does not send half a task.
 CALL_QUIET_MS = 300.0
+CALL_MIN_FINISHED = 0.2
 CALL_QUIET_POLL_S = 0.02
 
 
@@ -167,6 +168,8 @@ class SophonV2Session(InteractionAdapter):
         self.say_lock = asyncio.Lock()
         self.say_generation = 0
         self.saying: asyncio.Task[None] | None = None
+        # The id of the say's response while it is open
+        self.say_response: str | None = None
         # Why the say being said was stopped
         self.say_why = "barge_in"
         # When the audio sent so far ends at the listener
@@ -375,6 +378,9 @@ class SophonV2Session(InteractionAdapter):
 
         async def start() -> None:
             await released.wait()
+            # The turn was taken while a verbatim text is being said (a word too short to stop it): this reply opens once the say's response has ended, so two responses are never open at once.
+            while self.say_response is not None and not self.is_closed:
+                await asyncio.sleep(CALL_QUIET_POLL_S)
             long_hold = float(self.engine.get("long_hold", 0.0))
             user_seconds = len(user) / INPUT_SAMPLE_RATE_HZ if user is not None else 0.0
             if (
@@ -466,17 +472,35 @@ class SophonV2Session(InteractionAdapter):
             finally:
                 self.calls.pop(call_id, None)
 
-        async def take_turn() -> None:
+        async def take_turn(is_command: bool) -> None:
             while (
                 not released.is_set()
                 and not self.is_closed
                 and self.policy.reply is record
             ):
-                if self.policy.in_utt and self.policy.sil_ms >= CALL_QUIET_MS:
+                finished = self.policy.finished_now()
+                is_due = is_command or (
+                    finished is not None and finished >= CALL_MIN_FINISHED
+                )
+                if (
+                    is_due
+                    and self.policy.in_utt
+                    and self.policy.sil_ms >= CALL_QUIET_MS
+                ):
                     await self.carry_out(self.policy.release_now("call"))
                     return
                 else:
                     await asyncio.sleep(CALL_QUIET_POLL_S)
+
+        async def hold_call() -> None:
+            # The user has begun to speak over this reply and may be barging in: the call waits until that voice stops the reply or falls quiet.
+            while (
+                not self.is_closed
+                and self.policy.pend is record
+                and self.policy.in_utt
+                and self.policy.sil_ms == 0
+            ):
+                await asyncio.sleep(CALL_QUIET_POLL_S)
 
         voice = Voice(self.brain, self.voice, self.options.language, audio)
         reply_options = replace(
@@ -498,6 +522,7 @@ class SophonV2Session(InteractionAdapter):
             call=call,
             split=split,
             take_turn=take_turn,
+            hold_call=hold_call,
             fillers_heard=self.fillers_heard,
         )
         response.text_start = said_before
@@ -609,24 +634,28 @@ class SophonV2Session(InteractionAdapter):
             voice = Voice(
                 self.brain, self.voice, language_of(text, self.options.language), audio
             )
-            await emit(ResponseStarted(response.response_id))
-            await emit(TextDelta(response.response_id, response.item_id, text))
-            status, reason = await self.say_through(voice, text, response)
-            await emit(TextFinished(response.response_id, response.item_id, text))
-            if response.has_audio:
-                await emit(AudioFinished(response.response_id, response.item_id))
-            else:
-                pass
-            await emit(
-                ResponseFinished(
-                    response.response_id,
-                    response.item_id,
-                    text,
-                    response.has_audio,
-                    status,
-                    reason,
+            self.say_response = response.response_id
+            try:
+                await emit(ResponseStarted(response.response_id))
+                await emit(TextDelta(response.response_id, response.item_id, text))
+                status, reason = await self.say_through(voice, text, response)
+                await emit(TextFinished(response.response_id, response.item_id, text))
+                if response.has_audio:
+                    await emit(AudioFinished(response.response_id, response.item_id))
+                else:
+                    pass
+                await emit(
+                    ResponseFinished(
+                        response.response_id,
+                        response.item_id,
+                        text,
+                        response.has_audio,
+                        status,
+                        reason,
+                    )
                 )
-            )
+            finally:
+                self.say_response = None
             if status == "completed" and self.history:
                 # What the session said goes after the last reply, so later replies know it was said.
                 last = self.history[-1]
@@ -686,10 +715,9 @@ class SophonV2Session(InteractionAdapter):
             await self.carry_out([action])
 
     async def clear(self) -> int:
-        """input_audio_buffer.clear: the audio of the turn not yet taken is discarded, with the reply begun on it; answers to turn questions asked about it are ignored."""
-        samples = self.policy.uncommitted_samples()
+        """input_audio_buffer.clear: the audio of the turn not yet taken is discarded, with the reply begun on it; answers to turn questions asked about it are ignored. Returns the samples it held that process had not yet reported consumed: none, since process reports every sample it is given."""
         await self.carry_out(self.policy.clear())
-        return samples
+        return 0
 
     async def close(self) -> None:
         self.is_closed = True

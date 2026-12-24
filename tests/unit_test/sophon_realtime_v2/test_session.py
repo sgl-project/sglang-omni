@@ -194,8 +194,9 @@ def test_a_given_text_is_said_verbatim_and_the_user_stops_it() -> None:
     assert finished[0].status == "cancelled"
 
 
-def test_a_short_sound_does_not_stop_a_say() -> None:
-    brain = FakeBrain("Hello.", said_seconds=2.0)
+def test_a_short_sound_does_not_stop_a_say_and_its_reply_waits_for_it() -> None:
+    brain = FakeBrain("Hello.", said_seconds=0.6)
+    text = "Submit the form now? Please confirm or cancel."
 
     async def run():
         events = []
@@ -205,12 +206,23 @@ def test_a_short_sound_does_not_stop_a_say() -> None:
 
         session = SophonV2Session(brain, SophonV2Options(), SophonV2Prompts())
         await session.open("s", {"instructions": ""}, emit)
-        await session.say("Submit the form now? Please confirm or cancel.")
-        await stream(session, np.concatenate([quiet(0.5), voice(0.15), quiet(2.5)]))
+        await session.say(text)
+        await stream(session, np.concatenate([quiet(0.3), voice(0.15), quiet(2.5)]))
         await session.close()
         return events
 
     events = asyncio.run(run())
-    finished = [event for event in events if isinstance(event, ResponseFinished)]
-    # A cough is shorter than barge_ms: the say goes on.
-    assert finished[0].status == "completed"
+    ends = [event for event in events if isinstance(event, ResponseFinished)]
+    # A cough is shorter than barge_ms: the say goes on to its end.
+    assert ends[0].status == "completed" and ends[0].text == text
+    # The turn the cough took is answered only after it: two responses are never open at once.
+    open_now = 0
+    for event in events:
+        if isinstance(event, ResponseStarted):
+            open_now += 1
+            assert open_now == 1
+        elif isinstance(event, ResponseFinished):
+            open_now -= 1
+        else:
+            pass
+    assert len(ends) == 2 and ends[1].text == "Hello."

@@ -32,6 +32,7 @@ from sglang_omni.models.sophon_realtime_v2.tools import (
     call_note,
     finished_call,
     fit_arguments,
+    is_command,
     parse_calls,
     spoken_instructions,
     tool_mark,
@@ -67,6 +68,8 @@ MAX_CLAUSES = 80
 TOOL_THOUGHT_BUDGET = 1200
 # With tools, the speaker goes on without a call once the opening has played but this much
 TOOL_QUIET_S = 0.3
+# Once a call of a round has gone out, the longest the thinker may write nothing before the rest of the round is given up
+ROUND_REST_S = 1.0
 # Where a verbatim text is cut into sentences: after a Chinese end mark, or after an end mark and a space
 SENTENCE_BREAK = re.compile(r"(?<=[。！？；\n])|(?<=[.!?;])\s+")
 LEADING_MARKS = re.compile(r"^[\s。，、,.!！?？;；:：…]+")
@@ -144,6 +147,27 @@ class Thought:
             )
         else:
             return THINK_LEVEL
+
+
+def call_content(text: str) -> str:
+    """The part of the thinker's text its tool calls are written in: what follows the thought."""
+    if THINK_END in text:
+        return text.split(THINK_END, 1)[1]
+    else:
+        return text
+
+
+def is_past_calls(text: str) -> bool:
+    """After its last closed tool call the thinker's text goes on with something that is not another call."""
+    _, closing, tail = text.rpartition("</tool_call>")
+    tail = tail.strip()
+    opening = "<tool_call>"
+    return bool(
+        closing
+        and tail
+        and not tail.startswith(opening)
+        and not opening.startswith(tail)
+    )
 
 
 def clause_end(text: str, min_words: int) -> re.Match[str] | None:
@@ -369,7 +393,8 @@ class Reply:
         said: str = "",
         call: Callable[[str, dict[str, object]], Awaitable[str]] | None = None,
         split: Callable[[], Awaitable[None]] | None = None,
-        take_turn: Callable[[], Awaitable[None]] | None = None,
+        take_turn: Callable[[bool], Awaitable[None]] | None = None,
+        hold_call: Callable[[], Awaitable[None]] | None = None,
         fillers_heard: set[str] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -378,8 +403,10 @@ class Reply:
         self.fillers_heard = fillers_heard if fillers_heard is not None else set()
         self.call = call
         self.split = split
-        # Takes the turn for a call the thinker has decided on, once the user is quiet; the session's
+        # Takes the turn for a call the thinker has decided on, once the user is quiet; the session's. Its argument: the call is a bare command.
         self.take_turn = take_turn
+        # Waits while the user may be barging in on this reply; the session's
+        self.hold_call = hold_call
         self.conversation = conversation
         self.voice = voice
         self.options = options
@@ -460,9 +487,54 @@ class Reply:
         rounds: list[dict[str, str]] = []
         base = ""
         thinking = self.options.tool_thinking
+        sending: list[asyncio.Task[tuple[str, dict[str, object], str]]] = []
+
+        async def send(
+            call: dict[str, object],
+            before: asyncio.Task[tuple[str, dict[str, object], str]] | None,
+        ) -> tuple[str, dict[str, object], str]:
+            """One call of a round goes to the client, after the call before it: its name, arguments and result."""
+            if before is not None:
+                await before
+            else:
+                pass
+            name = str(call["name"])
+            # Never act on a turn that has not been taken; a decided call takes it once the user is quiet.
+            if not self.released.is_set() and self.take_turn is not None:
+                await self.take_turn(is_command(self.tools, name))
+            else:
+                pass
+            await self.released.wait()
+            if self.hold_call is not None:
+                await self.hold_call()
+            else:
+                pass
+            arguments = fit_arguments(dict(call["arguments"]), self.tools, name)
+            if name not in declared or self.call is None:
+                output = (
+                    f"error: {name} is not one of your tools. If it is something the caller does on their own phone or computer, "
+                    "tell them exactly what to do and ask what they see."
+                )
+            else:
+                thought.calls.append(name)
+                output = await self.call(name, arguments)
+                if name in self.options.silent_tools:
+                    # Nothing more is said for this call: the client speaks for it (sglang.say) when it has to.
+                    thought.is_silent = True
+                else:
+                    pass
+            return name, arguments, output
+
+        def send_new(content: str) -> None:
+            """The calls written in full so far go out, each after the one before it."""
+            for call in parse_calls(content)[len(sending) : MAX_CALLS_PER_ROUND]:
+                before = sending[-1] if sending else None
+                sending.append(asyncio.create_task(send(call, before)))
+
         try:
             for _ in range(TOOL_ROUNDS):
                 text = ""
+                sending.clear()
                 async with aclosing(
                     self.brain.think_with_tools(
                         self.conversation,
@@ -472,7 +544,17 @@ class Reply:
                         thinking,
                     )
                 ) as pieces:
-                    async for piece in pieces:
+                    while True:
+                        try:
+                            if sending:
+                                # A call is out: the rest of the round is read for a second call, but not waited for once the thinker has stopped writing.
+                                piece = await asyncio.wait_for(
+                                    anext(pieces), ROUND_REST_S
+                                )
+                            else:
+                                piece = await anext(pieces)
+                        except (StopAsyncIteration, asyncio.TimeoutError):
+                            break
                         if not piece.text:
                             continue
                         else:
@@ -481,13 +563,14 @@ class Reply:
                         thought.pieces += 1
                         head = text.split(THINK_END)[0].replace("<think>", "")
                         thought.text = (base + head).strip()
-                        finished = finished_call(text, self.tools)
-                        if finished is not None:
-                            # Every parameter is written: the call goes out without waiting for its closing tags.
-                            text = finished
+                        # Every parameter is written: the call goes out without waiting for its closing tags.
+                        send_new(call_content(finished_call(text, self.tools) or text))
+                        if sending and is_past_calls(text):
+                            # Words after the calls: no other call follows.
                             break
                         else:
                             pass
+                text = finished_call(text, self.tools) or text
                 if THINK_END in text:
                     reasoning, content = text.split(THINK_END, 1)
                 elif "<tool_call>" in text:
@@ -495,14 +578,14 @@ class Reply:
                 else:
                     reasoning, content = text, ""
                 reasoning = reasoning.replace("<think>", "")
-                calls = parse_calls(content)
-                if not calls and not thinking and not rounds:
+                send_new(content)
+                if not sending and not thinking and not rounds:
                     # Written without a thought, the first round can answer in words where a call is due (it says it stopped and calls nothing): it is asked again, with a thought.
                     thinking = True
                     continue
                 else:
                     pass
-                if not calls:
+                if not sending:
                     conclusion = content.strip()
                     thought.text = (base + reasoning).strip() + (
                         "\nConclusion: " + conclusion if conclusion else ""
@@ -512,31 +595,15 @@ class Reply:
                     pass
                 rounds.append({"role": "assistant", "content": content})
                 is_direct = False
-                for call in calls[:MAX_CALLS_PER_ROUND]:
-                    # Never act on a turn that has not been taken; a decided call takes it once the user is quiet.
-                    if not self.released.is_set() and self.take_turn is not None:
-                        await self.take_turn()
-                    else:
-                        pass
-                    await self.released.wait()
-                    name = str(call["name"])
-                    arguments = fit_arguments(dict(call["arguments"]), self.tools, name)
-                    if name not in declared or self.call is None:
-                        output = (
-                            f"error: {name} is not one of your tools. If it is something the caller does on their own phone or computer, "
-                            "tell them exactly what to do and ask what they see."
+                for task in list(sending):
+                    name, arguments, output = await task
+                    if name in declared and self.call is not None:
+                        is_direct = is_direct or (
+                            name in self.options.silent_tools
+                            or name in self.options.direct_tools
                         )
                     else:
-                        thought.calls.append(name)
-                        output = await self.call(name, arguments)
-                        if name in self.options.silent_tools:
-                            # Nothing more is said for this call: the client speaks for it (sglang.say) when it has to.
-                            is_direct = True
-                            thought.is_silent = True
-                        elif name in self.options.direct_tools:
-                            is_direct = True
-                        else:
-                            pass
+                        pass
                     rounds.append({"role": "tool", "content": output})
                     base += (
                         reasoning.strip()
@@ -552,8 +619,12 @@ class Reply:
                 else:
                     pass
         except asyncio.CancelledError:
+            for task in sending:
+                task.cancel()
             raise
         except (RuntimeError, ValueError) as error:
+            for task in sending:
+                task.cancel()
             logger.warning(f"the thinker with tools failed: {error!r}")
         thought.is_done = True
         thought.is_closed = True
