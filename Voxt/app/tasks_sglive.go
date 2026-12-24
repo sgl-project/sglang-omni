@@ -530,6 +530,10 @@ func (r *sgliveRun) fail(reason harness.Reason, err error) {
 }
 
 func (r *sgliveRun) finish(state harness.State) {
+	if end := r.turn.Done(); end != nil {
+		// The connection can break after the answer and before the gateway says that the request ended.
+		state, r.snap.Result, r.snap.Reason, r.snap.Err = harness.Waiting, end.Answer, "", nil
+	}
 	r.snap.State, r.snap.Asks, r.snap.Ended = state, nil, time.Now()
 	r.link.turned(r.snap)
 	r.touch()

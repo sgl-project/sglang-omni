@@ -245,6 +245,26 @@ func TestTurnResumes(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
+	answered := []Event{runs, event("b", "question_answered"), event("a", "done")}
+	if got := turnOf(3, append(answered, event("a", "ended"), event("c", "user_text"))...).Resumes(); !slices.Equal(got, []string{"c"}) {
+		t.Errorf("a is over with its answer, c waits: %q", got)
+	}
+	for name, tc := range map[string]struct {
+		turn *Turn
+		done bool
+	}{
+		"a is over with its answer": {turnOf(2, answered...), true},
+		"c waits":                   {turnOf(3, answered...), false},
+		"a runs":                    {turnOf(1, runs), false},
+		"b replaced a":              {turnOf(2, runs, event("a", "done"), event("b", "task")), false},
+		"only b was done":           {turnOf(2, runs, event("a", "ended"), event("b", "done")), true},
+		"b failed":                  {turnOf(2, runs, event("a", "done"), event("b", "task"), event("b", "error")), false},
+		"nothing was sent":          {&Turn{}, false},
+	} {
+		if got := tc.turn.Done(); (got != nil) != tc.done {
+			t.Errorf("%s: done %v", name, got)
+		}
+	}
 	if got := new(Turn).Resumes(); got != nil {
 		t.Errorf("a turn without requests: %q", got)
 	}

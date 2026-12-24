@@ -202,3 +202,15 @@ func TestSGLiveResumesAfterARestart(t *testing.T) {
 		t.Errorf("state %s, %v", item.snap.State, item.snap.Err)
 	}
 }
+
+// The answer can come right before the connection breaks. The task is done, and
+// the card offers nothing that would do it again.
+func TestSGLiveIsDoneWithItsAnswer(t *testing.T) {
+	lines := append(lookAndCall(t, 2), cameTo(`{"result":"done"}`)...)
+	lines[len(lines)-1] = sglivetest.Broken // in place of ended
+	a, item := speakToSGLive(t, sglivetest.Serve(t, lines), sendThe)
+	a.pump("the end", func() bool { return !a.tasks.sending && !item.snap.State.Busy() })
+	if card := sgliveCard(a, item); item.snap.State != harness.Waiting || item.snap.Result != "Over." || card.Problem != nil {
+		t.Errorf("state %s, result %q, the card says %+v", item.snap.State, item.snap.Result, card.Problem)
+	}
+}
