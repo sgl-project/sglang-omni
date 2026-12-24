@@ -15,6 +15,8 @@ final class ScreenRulesTests: XCTestCase {
         var strings: [String: String] = [:]
         var numbers: [String: Int] = ["AXEnabled": 1]
         var links: [String: String] = [:]
+        /// AXVisibleRows of a list.
+        var rows: [String]?
     }
 
     struct Tree: ScreenTree {
@@ -29,9 +31,15 @@ final class ScreenRulesTests: XCTestCase {
         }
         func number(_ e: String, _ attribute: String) -> Int? { nodes[e]?.numbers[attribute] }
         func elements(_ e: String, _ attribute: String) -> [String]? {
-            attribute == "AXVisibleChildren" ? nodes[e]?.visible : nodes[e]?.children
+            switch attribute {
+            case "AXVisibleChildren": return nodes[e]?.visible
+            case "AXVisibleRows": return nodes[e]?.rows
+            default: return nodes[e]?.children
+            }
         }
-        func element(_ e: String, _ attribute: String) -> String? { nodes[e]?.links[attribute] }
+        func element(_ e: String, _ attribute: String) -> String? {
+            attribute == "AXParent" ? nodes.first { $0.value.children?.contains(e) == true }?.key : nodes[e]?.links[attribute]
+        }
         func rect(_ e: String) -> CGRect? { nodes[e]?.rect }
     }
 
@@ -74,6 +82,7 @@ final class ScreenRulesTests: XCTestCase {
                 "link2": link(138),
             ])
             XCTAssertEqual(found.listed.map(\.element), want, content)
+            XCTAssertEqual(found.listed.map(\.inPage), want.map { content == "AXWebArea" && $0 != "toolbar" }, content)
             XCTAssertFalse(found.cut)
         }
     }
@@ -100,6 +109,67 @@ final class ScreenRulesTests: XCTestCase {
                     ("checkbox", "Own name", "checked")]
         XCTAssertEqual(found.listed.map(\.element), ["hide", "size", "button", "own"])
         XCTAssertEqual(found.listed.map { "\($0.control.role) \($0.control.name) \($0.control.state)" }, want.map { "\($0.0) \($0.1) \($0.2)" })
+    }
+
+    /// System Settings as it answers: rows and switches have no title and
+    /// do not say whether they are enabled.
+    private func settings(_ content: String, switchRole: String = "AXCheckBox", subrole: String = "") -> [String: Node] {
+        var nodes = [
+            "window": Node(role: "AXWindow", children: ["content"]),
+            "content": Node(role: content, children: ["list", "add"]),
+            "list": Node(role: "AXOutline", children: ["general row", "login row", "secret row", "icon row", "file row"]),
+            "add": button("Add"),
+            "general": Node(role: "AXStaticText", strings: ["AXValue": "Appearance"]),
+            "login": Node(role: "AXStaticText", strings: ["AXValue": "Open  at Login"]),
+            "secret": Node(role: "AXTextField", strings: ["AXSubrole": "AXSecureTextField", "AXValue": "hunter2"], numbers: ["AXEnabled": 0]),
+            "icon": Node(role: "AXImage"),
+            "file": Node(role: "AXTextField", strings: ["AXValue": "notes.txt"], numbers: ["AXEnabled": 0]),
+            "switch": Node(role: switchRole, rect: CGRect(x: 80, y: 12, width: 10, height: 6), strings: ["AXSubrole": subrole], numbers: ["AXValue": 1]),
+        ]
+        for (i, name) in ["general", "login", "secret", "icon", "file"].enumerated() {
+            nodes["\(name) row"] = Node(role: "AXRow", rect: CGRect(x: 0, y: 10 * i, width: 100, height: 10), children: ["\(name) cell"], numbers: [:])
+            nodes["\(name) cell"] = Node(role: "AXCell", children: name == "login" ? ["login", "switch"] : [name])
+        }
+        return nodes
+    }
+
+    func testARowAndItsSwitchAreNamedByTheTextInTheRow() {
+        for (role, subrole) in [("AXCheckBox", ""), ("AXButton", "AXSwitch")] {
+            func listed(_ content: String) -> [String] {
+                look(settings(content, switchRole: role, subrole: subrole)).listed.map { "\($0.control.role) \($0.control.name) \($0.control.state)" }.sorted()
+            }
+            XCTAssertEqual(listed("AXGroup"), ["button Add ", "checkbox Open at Login checked", "row Appearance ", "row Open at Login ", "row notes.txt "])
+            XCTAssertEqual(listed("AXWebArea"), ["button Add "], "a page's rows and checkboxes need a name of their own")
+        }
+    }
+
+    func testTheNearestNameOfASwitchWins() {
+        var nodes = settings("AXGroup")
+        func name() -> String? { look(nodes).listed.first { $0.element == "switch" }?.control.name }
+        nodes["login row"]?.title = "Login items"
+        XCTAssertEqual(name(), "Login items")
+        nodes["switch"]?.links["AXTitleUIElement"] = "general"
+        XCTAssertEqual(name(), "Appearance", "the text that the app says is its title")
+        nodes["switch"]?.title = "Own name"
+        XCTAssertEqual(name(), "Own name")
+    }
+
+    /// Only the rows on screen are visited, and they are cut before the buttons.
+    func testALongListKeepsPlacesForTheButtons() {
+        let rows = (0..<ScreenRules.maxElements * 2).map { "row\($0)" }
+        for shown in [10, 70] {
+            var nodes = Dictionary(uniqueKeysWithValues: rows.map { ($0, Node(role: "AXRow", title: $0)) })
+            nodes["window"] = Node(role: "AXWindow", children: ["list", "group"])
+            nodes["list"] = Node(role: "AXTable", children: rows + ["header"], links: ["AXHeader": "header"], rows: rows.suffix(shown))
+            nodes["header"] = Node(children: ["sort"])
+            nodes["sort"] = button("Date")
+            nodes["group"] = Node(children: ["reply"])
+            nodes["reply"] = button("Reply")
+            let found = look(nodes)
+            XCTAssertEqual(Set(found.listed.prefix(2).map(\.control.name)), ["Date", "Reply"])
+            XCTAssertEqual(found.listed.dropFirst(2).map(\.control.name), Array(rows.suffix(shown).prefix(ScreenRules.maxControls - 2)))
+            XCTAssertEqual(found.cut, shown == 70)
+        }
     }
 
     func testAPageComesFirstAndAFullToolbarCannotCrowdItOut() {
@@ -214,8 +284,8 @@ final class ScreenRulesTests: XCTestCase {
     private let right: (id: UInt32, bounds: CGRect) = (id: 2, bounds: CGRect(x: 1440, y: 0, width: 1920, height: 1080))
 
     private func target(_ windows: [(id: UInt32, bounds: CGRect)], focused: CGRect? = nil,
-                        displays: [(id: UInt32, bounds: CGRect)]? = nil) -> ScreenTarget? {
-        ScreenTarget(pid: 9, windows: windows, focused: focused, displays: displays ?? [left, right])
+                        displays: [(id: UInt32, bounds: CGRect)]? = nil, last: UInt32 = 0) -> ScreenTarget? {
+        ScreenTarget(pid: 9, windows: windows, focused: focused, displays: displays ?? [left, right], last: last)
     }
 
     func testTheFocusedWindowIsTheTarget() {
@@ -236,12 +306,26 @@ final class ScreenRulesTests: XCTestCase {
         XCTAssertEqual(none?.displayID, 1)
     }
 
+    /// A click on the wallpaper brings Finder to the front without a window.
+    func testAnAppWithoutAWindowKeepsTheDisplayOfTheLastLook() {
+        for displays in [[left, right], [right, left]] {
+            for last in [left, right] {
+                let kept = target([], displays: displays, last: last.id)
+                XCTAssertEqual(kept?.displayID, last.id)
+                XCTAssertEqual(kept?.display, last.bounds)
+            }
+        }
+        XCTAssertEqual(target([], displays: [left], last: 2)?.displayID, 1, "unplugged")
+        XCTAssertEqual(target([(id: 4, bounds: left.bounds)], last: 2)?.displayID, 1, "a window decides itself")
+    }
+
     func testTheWindowIdChangesWithWindowPlaceAndDisplay() {
         let at = CGRect(x: 100, y: 100, width: 800, height: 600)
         let first = target([(id: 4, bounds: at)])
         XCTAssertNotNil(first)
         XCTAssertEqual(first?.id, target([(id: 4, bounds: at)])?.id)
         XCTAssertNotEqual(first?.id, target([(id: 5, bounds: at)])?.id)
+        XCTAssertEqual(first.map { $0.id.hasPrefix("\($0.pid)/4/") }, true, "SGLive's gateway takes the window from it")
         XCTAssertNotEqual(first?.id, target([(id: 4, bounds: at.offsetBy(dx: 1, dy: 0))])?.id)
         XCTAssertNotEqual(first?.id, target([(id: 4, bounds: at)], displays: [right, (id: 3, bounds: left.bounds)])?.id)
     }

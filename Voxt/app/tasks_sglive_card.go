@@ -37,6 +37,10 @@ func (r *sgliveRun) take(e sglive.Event) {
 	switch {
 	case e.Type == "action":
 		step.Failed = e.Status == "failed"
+		// An older gateway has no code, and says in words that it saw no change.
+		if e.Status == "uncertain" && e.Code == "" && e.Message != "no change seen" {
+			step.Detail = i18n.T("%s (not sure that it worked)", step.Detail)
+		}
 		r.snap.Steps = append(slices.Clip(r.snap.Steps), step)
 	case e.Type == "declined":
 		step.Denied = true

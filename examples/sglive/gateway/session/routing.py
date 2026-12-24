@@ -15,7 +15,7 @@ from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.requests import executor_headers
-from gateway.remote import client_result
+from gateway.remote import NO_CHANGE_SEEN, client_result
 from gateway.router import (
     ENGLISH_NEWLINE,
     ENGLISH_SELECT_ALL,
@@ -949,11 +949,15 @@ class Routing:
                     return
                 elif outcome in ("stopped", "user_input"):
                     return
-                elif outcome == "unchanged":
-                    result = {"status": "uncertain", "message": message}
+                elif outcome in NO_CHANGE_SEEN:
+                    result = {
+                        "status": "uncertain",
+                        "code": outcome,
+                        "message": message,
+                    }
                 elif outcome == "unsure":
                     raise Unanswered(message)
-                elif outcome != "done":
+                elif outcome not in ("done", "moving"):
                     raise PlaywrightError(message)
             elif MACOS:
                 if self.executor.stopped.is_set() or not self.executor.may_act.is_set():

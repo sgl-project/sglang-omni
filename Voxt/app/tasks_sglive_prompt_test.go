@@ -24,12 +24,18 @@ func TestSGLiveLeavesSystemDialogsToTheUser(t *testing.T) {
 		`> {"type":"call_result","call_id":"c2","output":{"result":"view_changed","message":"` + systemAsks + `"}}`,
 		`< {"request": "r1", "type": "call", "call_id": "c3", "name": "look", "arguments": {}}`,
 	}, refused("c3"))
+	// The click went out, so it is done; the next look ends the task.
+	afterAClick := slices.Concat(lookAndCall(t, 2), []string{
+		`> {"type":"call_result","call_id":"c2","output":{"result":"done"}}`,
+		`< {"request": "r1", "type": "call", "call_id": "c3", "name": "look", "arguments": {}}`,
+	}, refused("c3"))
 	for name, tc := range map[string]struct {
-		looks string // the dialog comes after so many
+		looks string // the dialog comes after so many, or after the act
 		lines []string
 	}{
 		"before the first look": {"0", append(lookAndCall(t, 2)[:5], refused("c1")...)},
 		"before the click":      {"1", afterALook},
+		"after the click":       {"act", afterAClick},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, item := speakToSGLive(t, sglivetest.Serve(t, tc.lines), sendThe, helpertest.Opt("system-prompt", tc.looks))

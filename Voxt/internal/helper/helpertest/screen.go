@@ -46,8 +46,12 @@ func (f *fake) screenLook(m proto.Message) {
 const systemAsks = "macOS is asking the user something in a system dialog, which only the user may answer"
 
 // asks reports whether macOS shows a dialog of its own after so many looks:
-// from the start with system-prompt=0. It needs mu.
+// from the start with system-prompt=0, and with system-prompt=act once an act
+// was done. It needs mu.
 func (f *fake) asks(looks int) bool {
+	if f.opts["system-prompt"] == "act" {
+		return f.press.done
+	}
 	after, err := strconv.Atoi(f.opts["system-prompt"])
 	return err == nil && looks >= after
 }
@@ -64,6 +68,7 @@ type fakePress struct {
 	targets         int
 	target          string // the one that screen.act may press
 	job             string // the act that hangs (screen-act=hang)
+	done            bool   // an act was done
 }
 
 // screenPress answers screen.watch, screen.target and screen.act. As in the
@@ -136,7 +141,14 @@ func (f *fake) screenAct(m proto.Message) {
 		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenViewChanged, Message: "Another window is in front, or the window moved"})
 	case f.opts["screen-act"] == "hang":
 		s.job = m.ID
+	case f.opts["screen-act"] == proto.ScreenSeen:
+		s.done = true
+		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax", Change: proto.ScreenSeen, Checked: "control"})
+	case f.opts["screen-act"] == proto.ScreenNone:
+		s.done = true
+		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax", Change: proto.ScreenNone})
 	default:
+		s.done = true
 		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax"})
 	}
 }

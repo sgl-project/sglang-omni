@@ -476,7 +476,11 @@ def test_the_client_is_not_asked_for_what_it_cannot_do_yet(
             "failed",
         ),
         ({"result": "unsure"}, "UNSURE:", "uncertain"),
-        ({"result": "view_changed", "message": "It moved."}, "It moved.", "skipped"),
+        (
+            {"result": "view_changed", "message": "It moved"},
+            "It moved. Look at",
+            "skipped",
+        ),
         ({"result": "refused", "reason": "user_spoke"}, "SKIPPED:", "skipped"),
     ],
 )
@@ -495,10 +499,113 @@ def test_the_model_looks_again_after_a_click_that_was_not_done(
 def test_counted_clicks_count_although_no_change_was_seen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    voxt = Voxt({"result": "done"}, {"result": "done", "change": "none"})
-    replies = ["click #2"] * 2
-    _, events, _ = asyncio.run(work(monkeypatch, voxt, *replies, clicks=(2, 1)))
-    assert events[-1]["answer"] == "Dispatched 2 clicks."
+    voxt = Voxt(
+        {"result": "done"},
+        {"result": "done", "change": "none"},
+        {"result": "done", "change": "seen", "checked": "near"},
+    )
+    replies = ["click #2"] * 3
+    _, events, _ = asyncio.run(work(monkeypatch, voxt, *replies, clicks=(3, 1)))
+    assert events[-1]["answer"] == "Dispatched 3 clicks."
+
+
+def test_a_requested_number_of_clicks_is_done_if_the_client_saw_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results = [{"result": "done", "change": "seen", "checked": "near"}] * 12
+    voxt = StillVoxt(*results, spot=False)
+    _, events, _ = asyncio.run(
+        work(monkeypatch, voxt, *["click #2"] * 12, clicks=(12, 1))
+    )
+    assert events[-1]["answer"] == "Dispatched 12 clicks."
+
+
+class StillVoxt(Voxt):
+    """Its screen looks the same in every look, but for a spot of a few pixels in the later ones."""
+
+    def __init__(self, *results: dict, spot: bool) -> None:
+        super().__init__(*results)
+        self.spot = spot
+
+    def output(self, call: dict) -> tuple[dict, str | None]:
+        output, image = super().output(call)
+        if image is None:
+            return output, None
+        still = Image.new("L", (64, 40), 100)
+        if self.spot and self.looks > 1:
+            still.paste(130, (8, 8, 14, 14))
+        encoded = io.BytesIO()
+        still.save(encoded, "PNG")
+        return output, base64.b64encode(encoded.getvalue()).decode()
+
+
+@pytest.mark.parametrize("spot,note", [(False, "NO EFFECT:"), (True, "SMALL CHANGE:")])
+@pytest.mark.parametrize(
+    "change,checked",
+    [
+        ("seen", "near"),
+        ("seen", "control"),
+        ("seen", "window"),
+        ("none", None),
+        (None, None),
+    ],
+)
+def test_the_gateway_judges_the_change_unless_the_client_saw_it_where_it_acted(
+    monkeypatch: pytest.MonkeyPatch,
+    change: str | None,
+    checked: str | None,
+    spot: bool,
+    note: str,
+) -> None:
+    result = {"result": "done", "change": change, "checked": checked}
+    voxt = StillVoxt(result, spot=spot)
+    _, events, asked = asyncio.run(work(monkeypatch, voxt, "click #2", "done ok"))
+    judged = checked not in ("near", "control")
+    assert (note in asked[1]) == judged
+    actions = [event for event in events if event["type"] == "action"]
+    codes = {"seen": None, "none": "unchanged", None: "unchecked"}
+    assert [event.get("code") for event in actions] == [codes[change]]
+    # Voxt's card says "no change seen" for this event.
+    told = [event for event in events if event.get("status") == "no_effect"]
+    assert len(told) == (judged and not spot)
+
+
+@pytest.mark.parametrize("checked,clicks", [("window", 3), ("near", 10)])
+def test_a_click_that_only_seems_to_work_is_not_repeated_forever(
+    monkeypatch: pytest.MonkeyPatch, checked: str, clicks: int
+) -> None:
+    results = [{"result": "done", "change": "seen", "checked": checked}] * clicks
+    voxt = StillVoxt(*results, spot=False)
+    _, events, _ = asyncio.run(work(monkeypatch, voxt, *["click #2"] * clicks))
+    assert (len(voxt.acts), events[-1]["status"]) == (clicks, "stuck")
+
+
+@pytest.mark.parametrize("window,left", [("5/7/moved/1", False), ("5/8/at/1", True)])
+def test_a_window_that_moved_was_not_left(
+    monkeypatch: pytest.MonkeyPatch, window: str, left: bool
+) -> None:
+    for module in (executor, model):
+        monkeypatch.setattr(module, "NOTES", True)
+
+    class MovingVoxt(Voxt):
+        def output(self, call: dict) -> tuple[dict, str | None]:
+            output, image = super().output(call)
+            if image is not None:
+                output["window"] = "5/7/at/1" if self.looks == 1 else window
+            return output, image
+
+    voxt = MovingVoxt({"result": "done", "change": "seen"})
+    _, _, asked = asyncio.run(work(monkeypatch, voxt, "click #2", "done ok"))
+    assert ("NOT NOTED" in asked[1]) == left
+
+
+def test_a_change_that_the_client_saw_is_not_about_a_later_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    voxt = StillVoxt({"result": "done", "change": "seen"}, spot=False)
+    replies = ["click #2", "wait", "done ok"]
+    _, _, asked = asyncio.run(work(monkeypatch, voxt, *replies))
+    assert "NOTHING HAPPENED" not in asked[1] and "NOTHING HAPPENED" in asked[2]
 
 
 @pytest.mark.parametrize("reason", ["declined", "stopped", "user_input"])

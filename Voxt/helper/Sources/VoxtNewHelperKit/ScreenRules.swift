@@ -5,7 +5,7 @@ import Foundation
 // display a look shows, which controls it lists and in what order, and
 // where the list stops. Reading the elements is Accessibility's (the
 // helper's ScreenLook). Ported from SGLive's Python driver
-// (examples/sglive/gateway/accessibility.py and macos.py).
+// (examples/sglive/gateway/desktop/accessibility.py and macos.py).
 
 /// Reads an Accessibility tree: the live one, or a test's.
 public protocol ScreenTree {
@@ -22,6 +22,8 @@ public protocol ScreenTree {
 public struct ListedControl<Element> {
     public var control: ScreenControl
     public var element: Element
+    /// It is in a web page, not in the browser around it.
+    public var inPage = false
 }
 
 /// What a look shows: the window in front and the display it is on.
@@ -34,11 +36,13 @@ public struct ScreenTarget: Equatable, Sendable {
     public var display: CGRect
 
     /// windows are the app's at the normal level, front to back; focused is
-    /// the place of its focused window. nil: the window is on no display.
+    /// the place of its focused window; last is the display of the last
+    /// look, 0 for none. nil: the window is on no display.
     ///
     /// The focused window wins over the frontmost: Chrome's address
     /// suggestions are a window of their own above the page.
-    public init?(pid: Int, windows: [(id: UInt32, bounds: CGRect)], focused: CGRect?, displays: [(id: UInt32, bounds: CGRect)]) {
+    public init?(pid: Int, windows: [(id: UInt32, bounds: CGRect)], focused: CGRect?, displays: [(id: UInt32, bounds: CGRect)],
+                 last: UInt32 = 0) {
         let none: (id: UInt32, bounds: CGRect) = (id: 0, bounds: .zero)
         let window = windows.first(where: { $0.bounds == focused }) ?? windows.first ?? none
         func shared(_ display: CGRect) -> CGFloat {
@@ -47,7 +51,10 @@ public struct ScreenTarget: Equatable, Sendable {
         }
         // A display that was just unplugged has no size.
         let usable = displays.filter { $0.bounds.width > 0 && $0.bounds.height > 0 }
-        guard let display = usable.max(by: { shared($0.bounds) < shared($1.bounds) }) else { return nil }
+        // Note (Jiaxin Deng): a click on the wallpaper brings Finder to the front without a window. Another display
+        // would seem to have lost the window that the model worked in.
+        let kept = window.id == 0 ? usable.first(where: { $0.id == last }) : nil
+        guard let display = kept ?? usable.max(by: { shared($0.bounds) < shared($1.bounds) }) else { return nil }
         // A new window slides in for about 400 ms, and a window keeps its
         // place after its display is unplugged.
         guard window.id == 0 || (window.bounds.minX < display.bounds.maxX && display.bounds.minX < window.bounds.maxX
@@ -78,6 +85,8 @@ public enum ScreenRules {
     public static let listMs = 250.0
     public static let maxName = 100
     public static let maxTitle = 200
+    /// How many elements of a row are read for its text.
+    static let maxRowElements = 20
 
     static let roles = [
         "AXButton": "button",
@@ -122,12 +131,14 @@ public enum ScreenRules {
     ///
     /// A web page's controls are visited and listed first, in a list of
     /// their own, so that a browser's toolbar cannot use up their places.
+    /// Rows of a list come last, so that they are cut before the buttons.
     public static func controls<T: ScreenTree>(of window: T.Element, in tree: T, display: CGRect,
                                                now: () -> Double) -> (listed: [ListedControl<T.Element>], cut: Bool) {
         var page: [T.Element] = []
         var rest = [window]
         var inPage: [ListedControl<T.Element>] = []
         var outside: [ListedControl<T.Element>] = []
+        var rows: [ListedControl<T.Element>] = []
         var seen = Set<ScreenControl>()
         var visits = 0
         let deadline = now() + listMs
@@ -136,15 +147,19 @@ public enum ScreenRules {
             var ofPage = !page.isEmpty
             let element = ofPage ? page.removeFirst() : rest.removeFirst()
             if (tree.number(element, "AXHidden") ?? 0) != 0 { continue }
-            let children = tree.elements(element, "AXVisibleChildren") ?? tree.elements(element, "AXChildren") ?? []
+            var children = visibleChildren(element, in: tree)
             let role = tree.string(element, "AXRole") ?? ""
+            // Note (Jiaxin Deng): a list also gives the rows that are scrolled away, which would use up the visits.
+            if !ofPage, role == "AXOutline" || role == "AXTable", let shown = tree.elements(element, "AXVisibleRows"), !shown.isEmpty {
+                children = shown + [tree.element(element, "AXHeader")].compactMap { $0 }
+            }
             ofPage = ofPage || role == "AXWebArea"
             if ofPage {
                 page.append(contentsOf: children.prefix(maxElements - page.count))
             } else {
                 rest.append(contentsOf: children.prefix(maxElements - rest.count))
             }
-            guard var control = read(element, role: role, in: tree, display: display) else { continue }
+            guard var control = read(element, role: role, ofPage: ofPage, in: tree, display: display) else { continue }
             // Chromium exposes some controls twice, once in the page and once in its own tree.
             guard seen.insert(ScreenControl(role: control.role, name: control.name, rect: control.rect.map { $0.rounded() })).inserted else { continue }
             if control.role == "checkbox" || control.role == "radio" {
@@ -154,9 +169,10 @@ public enum ScreenRules {
                 default: break
                 }
             }
-            let entry = ListedControl(control: control, element: element)
-            if ofPage { inPage.append(entry) } else { outside.append(entry) }
+            let entry = ListedControl(control: control, element: element, inPage: ofPage)
+            if ofPage { inPage.append(entry) } else if role == "AXRow" { rows.append(entry) } else { outside.append(entry) }
         }
+        outside += rows
         let room = maxControls - inPage.count
         let cut = !(page.isEmpty && rest.isEmpty) || outside.count > room
         return (topToBottom(inPage) + topToBottom(Array(outside.prefix(room))), cut)
@@ -164,12 +180,16 @@ public enum ScreenRules {
 
     /// element as a control, without its state; nil when it is none, is
     /// disabled, a password field, without a name, or off display.
-    private static func read<T: ScreenTree>(_ element: T.Element, role: String, in tree: T, display: CGRect) -> ScreenControl? {
-        // Note (Jiaxin Deng): a text area has no AXEnabled, for example the document in TextEdit; only an explicit 0 is disabled.
+    private static func read<T: ScreenTree>(_ element: T.Element, role: String, ofPage: Bool, in tree: T,
+                                              display: CGRect) -> ScreenControl? {
+        // Note (Jiaxin Deng): the document in TextEdit, the rows of System Settings and the tabs of Safari have no AXEnabled;
+        // only an explicit 0 is disabled.
         guard roles[role] != nil, (tree.number(element, "AXEnabled") ?? 1) != 0 else { return nil }
         let subrole = tree.string(element, "AXSubrole") ?? ""
         guard let kind = kind(role: role, subrole: subrole), subrole != "AXSecureTextField" else { return nil }
-        let name = label(element, role: role, subrole: subrole, in: tree)
+        // Note (Jiaxin Deng): a click on a row of a plain table in a page does nothing, and a page can have a checkbox in
+        // every row; naming them all would use up the places of its buttons.
+        let name = label(element, role: role, subrole: subrole, in: tree, byRow: !ofPage)
         // size.width, not width: CGRect hides a negative size.
         guard !name.isEmpty, let place = tree.rect(element), place.size.width > 0, place.size.height > 0 else { return nil }
         let r = place.offsetBy(dx: -display.minX, dy: -display.minY)
@@ -177,20 +197,61 @@ public enum ScreenRules {
         return ScreenControl(role: kind, name: name, rect: [Double(r.minX), Double(r.minY), Double(r.maxX), Double(r.maxY)])
     }
 
-    /// The name an element shows, "" for none.
+    private static func visibleChildren<T: ScreenTree>(_ element: T.Element, in tree: T) -> [T.Element] {
+        tree.elements(element, "AXVisibleChildren") ?? tree.elements(element, "AXChildren") ?? []
+    }
+
+    /// The name an element shows, "" for none. byRow: a row, or a checkbox
+    /// in one, may take the first text of the row.
     static func label<T: ScreenTree>(_ element: T.Element, role: String, subrole: String, in tree: T,
-                                     limit: Int = maxName) -> String {
-        for attribute in ["AXTitle", "AXDescription", "AXPlaceholderValue"] {
-            let name = oneLine(tree.string(element, attribute) ?? "", limit: limit)
-            if !name.isEmpty { return name }
-        }
+                                     byRow: Bool = true, limit: Int = maxName) -> String {
+        let own = ownLabel(element, in: tree, limit: limit)
+        if !own.isEmpty { return own }
         // Note (Jiaxin Deng): the switches of System Settings have their name only in the text beside them. Another role
         // could be a field, whose value is not for the model.
         if let title = tree.element(element, "AXTitleUIElement"), tree.string(title, "AXRole") == "AXStaticText" {
             let name = oneLine(tree.string(title, "AXValue") ?? tree.string(title, "AXTitle") ?? "", limit: limit)
             if !name.isEmpty { return name }
         }
+        if byRow, role == "AXRow" { return rowText(element, in: tree, limit: limit) }
+        if byRow, kind(role: role, subrole: subrole) == "checkbox" {
+            // A switch is in a cell of its row, or in a group in that cell.
+            var next = tree.element(element, "AXParent")
+            for _ in 0..<3 {
+                guard let around = next else { break }
+                if tree.string(around, "AXRole") == "AXRow" {
+                    let name = ownLabel(around, in: tree, limit: limit)
+                    return name.isEmpty ? rowText(around, in: tree, limit: limit) : name
+                }
+                next = tree.element(around, "AXParent")
+            }
+        }
         return subroleNames[subrole] ?? unnamed[role] ?? ""
+    }
+
+    private static func ownLabel<T: ScreenTree>(_ element: T.Element, in tree: T, limit: Int) -> String {
+        for attribute in ["AXTitle", "AXDescription", "AXPlaceholderValue"] {
+            let name = oneLine(tree.string(element, attribute) ?? "", limit: limit)
+            if !name.isEmpty { return name }
+        }
+        return ""
+    }
+
+    /// The first text in a row, which names it on the screen. A file name in
+    /// Finder is a text field.
+    private static func rowText<T: ScreenTree>(_ row: T.Element, in tree: T, limit: Int) -> String {
+        var stack = [row]
+        for _ in 0..<maxRowElements {
+            guard let element = stack.popLast() else { break }
+            if ["AXStaticText", "AXTextField"].contains(tree.string(element, "AXRole")),
+               tree.string(element, "AXSubrole") != "AXSecureTextField" {
+                let own = ownLabel(element, in: tree, limit: limit)
+                let text = own.isEmpty ? oneLine(tree.string(element, "AXValue") ?? "", limit: limit) : own
+                if !text.isEmpty { return text }
+            }
+            stack.append(contentsOf: visibleChildren(element, in: tree).prefix(maxRowElements).reversed())
+        }
+        return ""
     }
 
     /// Controls that share a name trade places so that they read top to

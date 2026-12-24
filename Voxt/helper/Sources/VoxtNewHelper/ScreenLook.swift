@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import os
 import VoxtNewHelperKit
 
 /// screen.look: a picture of the display that the app in front is on, and
@@ -18,6 +19,9 @@ final class ScreenLook: Sendable {
     private let front: FrontApps
     private let acts: ScreenAct
     private let queue = DispatchQueue(label: "voxtnew.screen", qos: .userInitiated, attributes: .concurrent)
+
+    /// The display of the last look; 0 before the first.
+    private static let lastDisplay = OSAllocatedUnfairLock<UInt32>(initialState: 0)
 
     init(front: FrontApps, acts: ScreenAct) {
         self.front = front
@@ -61,6 +65,7 @@ final class ScreenLook: Sendable {
             front.out.logLine("debug", "screen.look: \(view.listed.count) controls in \(ms(listed - t0)), with the picture \(ms(done - t0))\(view.cut ? ", cut" : "")")
             let size = target.imageSize
             let id = UUID().uuidString
+            Self.lastDisplay.withLock { $0 = target.displayID }
             acts.see(SeenView(id: id, target: target, hide: p.hide, listed: view.listed))
             return ScreenLookResult(view: id, window: target.id,
                                     app: ScreenRules.oneLine(app.name ?? "", limit: ScreenRules.maxName), title: view.title,
@@ -103,7 +108,8 @@ final class ScreenLook: Sendable {
 
     static func target(pid: Int) -> ScreenTarget? {
         let focused = focusedWindow(pid_t(pid)).flatMap { AXTree().rect($0) }
-        return ScreenTarget(pid: pid, windows: ScreenWindow.windows(pid: pid_t(pid)), focused: focused, displays: displays())
+        return ScreenTarget(pid: pid, windows: ScreenWindow.windows(pid: pid_t(pid)), focused: focused, displays: displays(),
+                            last: lastDisplay.withLock { $0 })
     }
 
     private static func displays() -> [(id: UInt32, bounds: CGRect)] {
