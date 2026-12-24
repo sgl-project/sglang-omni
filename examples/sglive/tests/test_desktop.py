@@ -1437,6 +1437,123 @@ def test_windows_swap_clipboard_skips_unreadable_previous_handle(
     user32.CloseClipboard.assert_called_once_with()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+def test_windows_type_marks_pasted_clipboard_as_unrecorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Text pasted on Windows carries history and cloud exclusion markers only while pasting."""
+    format_ids = {
+        "ExcludeClipboardContentFromMonitorProcessing": 0xC101,
+        "CanIncludeInClipboardHistory": 0xC102,
+        "CanUploadToCloudClipboard": 0xC103,
+    }
+    previous_bytes = "copied by the user".encode("utf-16-le") + b"\x00\x00"
+    allocations: dict[int, bytearray] = {1: bytearray(previous_bytes)}
+    clipboard: dict[int, int] = {windows_desktop.UNICODE_TEXT: 1}
+    next_handle = 2
+
+    def global_alloc(flags: int, size: int) -> int:
+        nonlocal next_handle
+        handle = next_handle
+        next_handle += 1
+        allocations[handle] = bytearray(size)
+        return handle
+
+    def fake_memmove(destination: int, source: bytes, size: int) -> None:
+        allocations[destination][:size] = source[:size]
+
+    def fake_wstring_at(handle: int) -> str:
+        raw = bytes(allocations[handle])
+        return raw.decode("utf-16-le").rstrip("\x00")
+
+    def empty_clipboard() -> int:
+        clipboard.clear()
+        return 1
+
+    def set_clipboard_data(format_id: int, handle: int) -> int:
+        clipboard[format_id] = handle
+        return handle
+
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.side_effect = lambda format_id: clipboard.get(format_id, 0)
+    user32.EmptyClipboard.side_effect = empty_clipboard
+    user32.SetClipboardData.side_effect = set_clipboard_data
+    user32.RegisterClipboardFormatW.side_effect = lambda name: format_ids.get(name, 0)
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.side_effect = global_alloc
+    kernel32.GlobalLock.side_effect = lambda handle: handle
+    kernel32.GlobalUnlock.return_value = 0
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", fake_memmove)
+    monkeypatch.setattr(windows_desktop.ctypes, "wstring_at", fake_wstring_at)
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock)
+
+    during_paste: dict[int, bytes] = {}
+
+    async def fake_press(combo: str) -> None:
+        assert combo == "control+v"
+        for format_id, handle in clipboard.items():
+            during_paste[format_id] = bytes(allocations[handle])
+
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(desktop_keyboard, "press", fake_press)
+
+    asyncio.run(desktop_keyboard.type("dictated"))
+
+    assert during_paste[windows_desktop.UNICODE_TEXT] == (
+        "dictated".encode("utf-16-le") + b"\x00\x00"
+    )
+    for format_id in format_ids.values():
+        assert during_paste.get(format_id) == b"\x00\x00\x00\x00"
+
+    restored = {
+        format_id: bytes(allocations[handle]) for format_id, handle in clipboard.items()
+    }
+    assert restored == {windows_desktop.UNICODE_TEXT: previous_bytes}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param("lock-marker", id="global-lock-marker-fails"),
+        pytest.param("set-marker", id="set-clipboard-marker-fails"),
+    ],
+)
+def test_windows_swap_clipboard_frees_marker_handle_on_failure(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A failed write of an exclusion marker frees only the marker handle."""
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.return_value = 0
+    user32.EmptyClipboard.return_value = 1
+    user32.RegisterClipboardFormatW.return_value = 0xC101
+    user32.SetClipboardData.side_effect = (
+        [41, 0] if failure == "set-marker" else [41, 42]
+    )
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.side_effect = [101, 102]
+    kernel32.GlobalLock.side_effect = (
+        [201, 0] if failure == "lock-marker" else [201, 202]
+    )
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", Mock())
+
+    with pytest.raises(PlaywrightError):
+        windows_desktop.swap_clipboard("hello", exclude_from_history=True)
+
+    kernel32.GlobalFree.assert_called_once_with(102)
+    user32.CloseClipboard.assert_called_once_with()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
 @pytest.mark.parametrize(
     "dx, dy, expected",

@@ -82,10 +82,38 @@ user32.SetClipboardData.restype, user32.SetClipboardData.argtypes = wintypes.HAN
     wintypes.UINT,
     wintypes.HANDLE,
 ]
+user32.RegisterClipboardFormatW.restype = wintypes.UINT
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
 UNICODE_TEXT = 13
+DWORD_ZERO = b"\x00\x00\x00\x00"
+# Clipboard history, cloud clipboard and clipboard managers skip items marked with these formats (Microsoft Learn).
+UNRECORDED_CLIPBOARD_FORMATS = (
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "CanIncludeInClipboardHistory",
+    "CanUploadToCloudClipboard",
+)
 
 
-def swap_clipboard(text: str | None) -> str | None:
+def write_clipboard_bytes(format_id: int, payload: bytes) -> None:
+    handle = kernel32.GlobalAlloc(0x0002, len(payload))
+    if not handle:
+        raise PlaywrightError("could not allocate clipboard memory")
+    locked = kernel32.GlobalLock(handle)
+    if not locked:
+        kernel32.GlobalFree(handle)
+        raise PlaywrightError("could not lock clipboard memory")
+    try:
+        ctypes.memmove(locked, payload, len(payload))
+    finally:
+        kernel32.GlobalUnlock(handle)
+    if not user32.SetClipboardData(format_id, handle):
+        kernel32.GlobalFree(handle)
+        raise PlaywrightError("could not write to the clipboard")
+
+
+def swap_clipboard(
+    text: str | None, *, exclude_from_history: bool = False
+) -> str | None:
     """Puts text on the clipboard (None empties it) and returns the text that was there."""
     for _ in range(20):
         if user32.OpenClipboard(None):
@@ -105,21 +133,11 @@ def swap_clipboard(text: str | None) -> str | None:
         if not user32.EmptyClipboard():
             raise PlaywrightError("could not clear the clipboard")
         if text is not None:
-            data = ctypes.create_unicode_buffer(text)
-            handle = kernel32.GlobalAlloc(0x0002, ctypes.sizeof(data))
-            if not handle:
-                raise PlaywrightError("could not allocate clipboard memory")
-            locked = kernel32.GlobalLock(handle)
-            if not locked:
-                kernel32.GlobalFree(handle)
-                raise PlaywrightError("could not lock clipboard memory")
-            try:
-                ctypes.memmove(locked, data, ctypes.sizeof(data))
-            finally:
-                kernel32.GlobalUnlock(handle)
-            if not user32.SetClipboardData(UNICODE_TEXT, handle):
-                kernel32.GlobalFree(handle)
-                raise PlaywrightError("could not write to the clipboard")
+            write_clipboard_bytes(UNICODE_TEXT, text.encode("utf-16-le") + b"\x00\x00")
+            if exclude_from_history:
+                for format_name in UNRECORDED_CLIPBOARD_FORMATS:
+                    if format_id := user32.RegisterClipboardFormatW(format_name):
+                        write_clipboard_bytes(format_id, DWORD_ZERO)
         return previous
     finally:
         user32.CloseClipboard()
@@ -246,7 +264,7 @@ class DesktopKeyboard:
     async def type(self, text: str) -> None:
         # Note (Jiaxin Deng): pasted, not keyed. Key presses pass through an active Chinese input method ("SGLang Omni"
         # came out as "SGL昂O模拟") and injected Unicode packets lost characters in Notepad ("SGLang 示示").
-        previous = swap_clipboard(text)
+        previous = swap_clipboard(text, exclude_from_history=True)
         try:
             await self.press("control+v")
         finally:
