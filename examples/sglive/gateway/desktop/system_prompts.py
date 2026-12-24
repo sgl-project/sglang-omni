@@ -16,6 +16,8 @@ SYSTEM_PROMPT_APPS = frozenset(
         "com.apple.LocalAuthenticationRemoteService",
         "com.apple.AuthenticationServicesCore.AuthenticationServicesAgent",
         "com.apple.NetAuthAgent",
+        "com.apple.wifi.WiFiAgent",
+        "com.apple.BluetoothUIServer",
         "com.apple.coreservices.uiagent",
     )
 )

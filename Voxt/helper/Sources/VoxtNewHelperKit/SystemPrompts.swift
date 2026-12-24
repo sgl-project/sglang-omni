@@ -16,6 +16,8 @@ public enum SystemPrompts {
         "com.apple.LocalAuthenticationRemoteService",
         "com.apple.AuthenticationServicesCore.AuthenticationServicesAgent", // passkeys
         "com.apple.NetAuthAgent", // the password of a server
+        "com.apple.wifi.WiFiAgent", // the password of a network
+        "com.apple.BluetoothUIServer", // pairing a device
         "com.apple.coreservices.uiagent", // opening a downloaded app
     ]
 

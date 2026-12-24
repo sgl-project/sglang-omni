@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
-from gateway.executor import executor
+from gateway.executor import checks, executor
 from gateway.session import routing
 from playwright.async_api import Error as PlaywrightError
 
@@ -124,6 +124,33 @@ def test_nothing_is_done_when_the_dialog_came_after_the_look(
     with pytest.raises(PlaywrightError, match="system dialog"):
         asyncio.run(page.act(target, action))
     posted.assert_not_called()
+
+
+@ON_MACOS
+@pytest.mark.parametrize("dialog", [True, False])
+def test_a_routed_action_says_why_the_front_changed(
+    screen: list[dict], monkeypatch: pytest.MonkeyPatch, dialog: bool
+) -> None:
+    """It has no later look that would say it, and the dialog can be in front by then."""
+    page, target = desktop_page(monkeypatch)
+    for module in (executor, checks):
+        monkeypatch.setattr(module, "DESKTOP", True)
+        monkeypatch.setattr(module, "MACOS", True)
+    run = executor.Executor(
+        "", "fake", executor.Tabs([page]), AsyncMock(), AsyncMock(return_value=True)
+    )
+    run.may_act.set()
+    monkeypatch.setattr(run, "is_risky", AsyncMock(return_value=False))
+    monkeypatch.setattr(page, "action_hits", AsyncMock(return_value=()))
+    monkeypatch.setattr(page, "security_switch", lambda *_: None)
+    monkeypatch.setattr(page, "buttons_within", lambda *_: [])
+    monkeypatch.setattr(page, "foreground", lambda: None)
+    if dialog:
+        screen.append(window(6))
+    with pytest.raises(
+        PlaywrightError, match="system dialog" if dialog else "Foreground window"
+    ):
+        asyncio.run(run.allowed({"action": "press_key", "key": "Command+S"}, target))
 
 
 @ON_MACOS

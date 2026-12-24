@@ -135,6 +135,15 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_system_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real dialog of the Mac that runs the tests must not change them; test_system_prompts.py has pretend ones."""
+    if sys.platform == "darwin":
+        monkeypatch.setattr(
+            macos.DesktopPage, "leave_system_prompts", lambda page: None
+        )
+
+
+@pytest.fixture(autouse=True)
 def us_layout(monkeypatch: pytest.MonkeyPatch) -> None:
     """A shortcut with Command depends on the keyboard layout in use, which may differ on the Mac that runs the tests."""
     if sys.platform == "darwin":

@@ -161,7 +161,8 @@ The code is in `gateway/`:
   other reply declines and is not taken as a new request. The browser mode also accepts a button click.
 * **System dialogs** on a Mac: while macOS asks for a permission, a password or the keychain, only the user may answer. The
   gateway then takes no picture and does nothing, and the task ends with a sentence that says so. The dialogs are known by the
-  process that shows them (`gateway/desktop/system_prompts.py`).
+  process that shows them (`gateway/desktop/system_prompts.py`). The question whether an app may send notifications is not among them, because the same
+  process shows every notification.
 * **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that
   page must be opened as `localhost`, `127.0.0.1` or `::1`, so a local reverse proxy with another host name is refused.
 * **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile unless `--browser-profile` names one. `--desktop`
