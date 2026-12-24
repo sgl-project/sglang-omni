@@ -39,9 +39,9 @@ type sgliveWatchState struct {
 // sgliveWatch is the helper's watch for the user's own input. It runs from the
 // first look or click of a task until no request goes on.
 type sgliveWatch struct {
-	mu    sync.Mutex // one change at a time; held during the calls
-	on    bool
-	spent atomic.Bool // the input came, or its helper is gone: the next look or click needs a new one
+	mu   sync.Mutex // one change at a time; held during the calls
+	on   bool
+	live atomic.Bool // else the input came, or its helper is gone: the next look or click needs a new one
 }
 
 // sglivePress is a click that waits for the user's yes.
@@ -54,15 +54,29 @@ func (p *sglivePress) open() bool { return p != nil }
 
 func (a *app) watchForSGLive(l *sgliveLink) {
 	l.hand.Idle = func() { l.unwatch(a) }
-	a.sgliveUnwatched = func() { l.watch.spent.Store(true) }
+	l.joined = func() { a.post(a.syncTaskComposing) }
+	a.sgliveUnwatched = l.unwatched
 	a.sgliveUserInput = func() {
-		l.watch.spent.Store(true)
-		l.mu.Lock()
-		run := l.run
-		l.mu.Unlock()
-		if run != nil {
-			run.stop((*sglive.Hand).UserInput)
-		}
+		l.watch.live.Store(false)
+		l.takenOver()
+	}
+}
+
+// takenOver stops the task because the user clicked, typed or scrolled.
+func (l *sgliveLink) takenOver() {
+	l.mu.Lock()
+	run := l.run
+	l.mu.Unlock()
+	if run != nil {
+		run.stop((*sglive.Hand).UserInput)
+	}
+}
+
+// unwatched follows the loss of the watch. Nobody knows what the user does until
+// there is a new one, so a task that relied on it stops.
+func (l *sgliveLink) unwatched() {
+	if l.watch.live.Swap(false) {
+		l.takenOver()
 	}
 }
 
@@ -99,6 +113,7 @@ func (l *sgliveLink) unwatch(a *app) {
 	defer done()
 	// A helper that does not answer is gone, and its watch with it.
 	_ = a.askHelper(ctx, proto.MethodScreenWatch, proto.ScreenWatchParams{}, nil)
+	l.watch.live.Store(false)
 	l.watch.on = false
 	a.listTrees(ctx, false)
 }
@@ -107,17 +122,17 @@ func (s *sgliveScreen) Watch(ctx context.Context) error {
 	w := &s.run.link.watch
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.on && !w.spent.Load() {
+	if w.on && w.live.Load() {
 		return nil
 	}
 	if !w.on {
 		s.a.listTrees(ctx, true)
 	}
 	w.on = true // also if the call fails: it can have reached the helper
-	w.spent.Store(false)
+	w.live.Store(true)
 	err := s.a.askHelper(ctx, proto.MethodScreenWatch, proto.ScreenWatchParams{On: true, Ignore: os.Getpid()}, nil)
 	if err != nil {
-		w.spent.Store(true)
+		w.live.Store(false)
 	}
 	if !s.run.link.hand.Working() { // the request ended meanwhile, so Idle came too early
 		go s.run.link.unwatch(s.a)
@@ -127,10 +142,12 @@ func (s *sgliveScreen) Watch(ctx context.Context) error {
 
 func (s *sgliveScreen) Look(ctx context.Context) (sglive.Look, error) {
 	var got proto.ScreenLookResult
-	if err := s.a.askHelper(ctx, proto.MethodScreenLook, proto.ScreenLookParams{Hide: os.Getpid()}, &got); err != nil {
+	if err := s.a.askHelper(ctx, proto.MethodScreenLook, proto.ScreenLookParams{Hide: os.Getpid(), Front: s.home()}, &got); err != nil {
+		s.run.elsewhere(anotherApp(err))
 		return sglive.Look{}, screenError(err)
 	}
-	s.app = got.App
+	s.run.elsewhere(false)
+	s.looked, s.app = true, got.App
 	return sglive.Look(got), nil
 }
 
@@ -142,13 +159,11 @@ func (a *app) writesHere(typing bool) bool {
 }
 
 func (s *sgliveScreen) Front(ctx context.Context) {
-	back := make(chan int, 1)
+	home, back := s.home(), make(chan int, 1)
 	s.a.post(func() {
 		pid := 0
 		if ctx.Err() == nil && isSelf(s.a.front) && !s.a.writesHere(s.a.textFocused()) {
-			if pid = s.a.lastOther.PID; pid == 0 {
-				pid = s.target.PID
-			}
+			pid = cmp.Or(home, s.a.lastOther.PID, s.target.PID)
 		}
 		back <- pid
 	})
@@ -182,7 +197,7 @@ func (s *sgliveScreen) Confirm(ctx context.Context, about sglive.Question) bool 
 	l.presses++
 	id := s.request + "/press/" + strconv.Itoa(l.presses)
 	press := &sglivePress{answer: make(chan bool, 1), ask: harness.Ask{ID: id,
-		Step: harness.Step{ID: id, Tool: screenTool, Detail: sgliveAsk(about, cmp.Or(s.app, s.target.Name)), Started: time.Now()}}}
+		Step: harness.Step{ID: id, Tool: screenTool, Detail: sgliveAsk(about, cmp.Or(s.app, s.spoken().Name)), Started: time.Now()}}}
 	r.press = press
 	r.showAsk()
 	r.touch()
@@ -205,6 +220,10 @@ func (s *sgliveScreen) Confirm(ctx context.Context, about sglive.Question) bool 
 }
 
 func (s *sgliveScreen) Press(ctx context.Context, target string) sglive.Result {
+	return maybeDone(&s.did.acts, func() sglive.Result { return s.press(ctx, target) })
+}
+
+func (s *sgliveScreen) press(ctx context.Context, target string) sglive.Result {
 	if ctx.Err() != nil {
 		return sglive.Result{Result: sglive.Refused}
 	}
@@ -214,7 +233,7 @@ func (s *sgliveScreen) Press(ctx context.Context, target string) sglive.Result {
 	err := s.a.askHelper(ctx, proto.MethodScreenAct, proto.ScreenActParams{Target: target}, &got)
 	var refused *proto.Error
 	if errors.As(err, &refused) && refused.Code == proto.CodeBadRequest {
-		s.run.link.watch.spent.Store(true) // the helper's watch can have ended by itself
+		s.run.link.unwatched() // the helper's watch can have ended by itself
 	}
 	return pressed(got, err)
 }
@@ -234,6 +253,18 @@ func pressed(got proto.ScreenActResult, err error) sglive.Result {
 		return sglive.Result{Result: sglive.Failed, Message: "The click took too long and was not done."}
 	}
 	return sglive.Result{Result: got.Result, Message: got.Message}
+}
+
+// anotherApp reports whether err says that the app the user spoke in is not in front.
+func anotherApp(err error) bool {
+	var refused *proto.Error
+	if !errors.As(err, &refused) {
+		return false
+	}
+	var data struct {
+		Reason string `json:"reason"`
+	}
+	return json.Unmarshal(refused.Data, &data) == nil && data.Reason == proto.ScreenAnotherApp
 }
 
 // screenError is err as a sentence for the gateway's model.
