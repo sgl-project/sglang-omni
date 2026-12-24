@@ -156,7 +156,7 @@ The code is in `gateway/`:
   other reply declines and is not taken as a new request. The browser mode also accepts a button click.
 * **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that
   page must be opened as `localhost`, `127.0.0.1` or `::1`, so a local reverse proxy with another host name is refused.
-* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile. `--desktop`
+* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile unless `--browser-profile` names one. `--desktop`
   operates your real desktop; run it on a machine and account you are willing to hand over.
 
 ## Results, gaps
