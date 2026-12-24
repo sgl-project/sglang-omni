@@ -224,7 +224,33 @@ func settingsDialog(c *ui.Context, state settingsDialogViewState, actions settin
 				}).Grow(1).MinHeight(0)
 			})
 		})
+		sgliveQuestion(c, state.SGLiveAsk, actions)
 	})
+}
+
+// sgliveQuestion asks before tasks first go to an SGLive gateway. General and
+// Experimental both have the switch.
+func sgliveQuestion(c *ui.Context, text string, actions settingsDialogActions) {
+	if text == "" {
+		return
+	}
+	t := c.Theme()
+	open := true
+	ui.Modal(c.Key("settings-sglive-ask"), &open, func() {
+		ui.Text(c, i18n.T("Let SGLive see your screen?")).Bold()
+		ui.Text(c, text).Width(px(t, 380))
+		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
+			if ui.Button(c.Key("cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
+				open = false
+			}
+			if primaryButton(c.Key("ok"), i18n.T("Turn on")).Clicked() {
+				actions.answerSGLive(true)
+			}
+		})
+	})
+	if !open {
+		actions.answerSGLive(false)
+	}
 }
 
 // The settings dialog's size: settingsMaxW × settingsMaxH at most, and

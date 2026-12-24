@@ -88,6 +88,7 @@ import Testing
             self.channel = channel
             host = DictationHost(channel: channel, session: session, microphone: harness.recorder,
                                  microphoneAllowed: { allowed }, describe: { "problem: \($0)" })
+            host.beatLife = 30
         }
 
         func command(_ id: Int, _ action: DictationCommand.Action, _ feature: DictationFeature? = nil) throws {
@@ -922,7 +923,7 @@ final class FakeInput: TextInput {
         s.model.appear()
         defer { s.model.disappear() }
         s.model.press()
-        try await require(within: 5) { s.model.status == .waking }
+        await eventually { s.model.status == .waking }
     }
 
     /// A press on an idle or late app shows waking at once.

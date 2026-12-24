@@ -323,7 +323,8 @@ type Dictionary struct {
 	// 30 s and proposes a term when the user corrects a word of it
 	// (internal/learn). On for a fresh install; a document older than
 	// version 7 left it out when off, so it stays off there (Migrate).
-	Learn bool `json:"learn"`
+	Learn   bool `json:"learn"`
+	AutoAdd bool `json:"autoAdd,omitempty"`
 }
 
 // Setup: the first-run guide.
