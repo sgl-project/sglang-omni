@@ -128,6 +128,7 @@ type tasksModel struct {
 	keyVersion             uint64            // Reopen a conversation after its credential changes, between turns.
 	checkID                uint64            // Ignore checks superseded by a new check or a saved key.
 	missing, noKey, sglive bool              // sglive: tasks go to an SGLive gateway (tasks_sglive.go)
+	askSGLive              bool              // Settings asks before tasks first go to that gateway.
 	found                  bool
 	looked                 time.Time
 	setup                  taskSetup // the download of DeepSeek Harness
@@ -535,7 +536,7 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 	f := a.prefs.Features
 	input := tasksViewStateInput{
 		Query: a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
-		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, Setup: a.tasks.setup,
+		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, SGLive: a.tasks.sglive, Setup: a.tasks.setup,
 		Sending: a.tasks.sending, Problem: a.tasks.problem, Now: now,
 		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Trigger: f.Task.Trigger, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
 		Draft: a.tasksUI.draft, To: a.tasks.to, NewDraft: a.tasks.newDraft != nil, Selection: a.tasks.selection,

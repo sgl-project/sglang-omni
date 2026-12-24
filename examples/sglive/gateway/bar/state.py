@@ -161,9 +161,12 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
     else:
         verb = "等待" if chinese and kind == "wait" else kind.replace("_", " ")
         description = f"{verb} {target}".strip()
+    description = description.strip()
+    if action.get("checkout"):
+        description += "（结账页面）" if chinese else " on a checkout page"
     return (
         ("再次：" if chinese else "Again: ") if action.get("again") else ""
-    ) + description.strip()
+    ) + description
 
 
 def panel_anchor(

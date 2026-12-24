@@ -52,6 +52,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         }.items():
             self.patch("session", name, value)
         self.patch("executor", "SETTLE_S", 0)
+        self.patch("executor", "DRAFT_STEPS", False)
         self.gateway = Gateway()
         await self.gateway.http.aclose()
         self.page = AsyncMock()
@@ -170,7 +171,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.page.keyboard.type.assert_awaited_once_with("hello")
 
     async def test_drafting_does_not_write_replies_while_the_user_speaks(self) -> None:
-        self.patch("executor", "DRAFT", True)
+        self.patch("executor", "DRAFT_STEPS", True)
         await self.gateway.on_mic(LOUD)
         await self.until(lambda: "end 1" in self.log or self.steps)
         self.assertEqual(self.steps, [])
@@ -364,7 +365,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         for prefill, second in ((False, None), (True, False)):
             with (
                 self.subTest(prefill=prefill),
-                patch.object(browser, "PREFILL", prefill),
+                patch.object(browser, "DRAFT_STEPS", prefill),
             ):
                 self.log.clear()
                 self.warm.clear()

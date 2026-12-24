@@ -32,7 +32,7 @@ from gateway.executor.options import (
     VIEWPORT,
     dump,
 )
-from gateway.executor.prefill import PREFILL, FramePrefill
+from gateway.executor.prefill import FramePrefill
 from gateway.executor.prompts import NOTE_PLACE
 from gateway.executor.requests import data_url, line_body
 from gateway.executor.screen import (
@@ -210,7 +210,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             EVENT_DRIVEN
             and not DESKTOP
             and STYLE == "line"
-            and not PREFILL
             and not LISTEN_AHEAD
             and not LISTEN_PREFILL
             and self.drafted is None
@@ -256,7 +255,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         wait_pace = WaitPace() if self.adaptive_wait_enabled() else None
         if EVENT_DRIVEN and wait_pace is None:
             logger.warning(
-                "Adaptive WAIT is unavailable outside browser line mode or with prefill, listen-ahead or an active draft"
+                "Adaptive WAIT is unavailable outside browser line mode or with listen-ahead or an active draft"
             )
         pending_frame: tuple[WaitCapture, ScreenSample] | None = None
         observed_wait_index = None
@@ -960,7 +959,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         if MACOS:
-                            if action["action"] == "scroll":
+                            if action["action"] == "scroll" and "x" not in action:
                                 desktop_point = self.page.pointer_position(fence)
                             else:
                                 pass
@@ -1009,7 +1008,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
                         try:
-                            if not await self.allowed(action, fence, focus):
+                            if not await self.allowed(action, fence, focus, entry):
                                 return None
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.

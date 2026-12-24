@@ -66,7 +66,7 @@ type TEXT            types literal single-line TEXT at the cursor; no JSON quote
 type_json JSON_STRING    types one complete decoded JSON string at the cursor, preserving whitespace; encode newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short complete type_json chunks
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
-scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
+scroll X Y DY        scrolls what is at X Y by DY pixels (positive down, negative up, for example scroll 640 400 500); no click is needed first
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
@@ -281,11 +281,15 @@ if DESKTOP:
             "Drag from (x, y) to (to_x, to_y) coordinates",
             {**ELEMENT, **XY, **DRAG_END_XY},
         ),
+        tool(
+            "scroll",
+            "Scroll what is at (x, y) vertically by dy pixels; no click is needed first",
+            {**XY, "dy": {"type": "integer"}},
+        ),
         *[
             entry
             for entry in TOOLS
-            if entry["function"]["name"]
-            in ("type", "key", "scroll", "answer", "ignore")
+            if entry["function"]["name"] in ("type", "key", "answer", "ignore")
             or (MACOS and entry["function"]["name"] == "hold")
         ],
     ]

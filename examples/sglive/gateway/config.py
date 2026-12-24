@@ -104,6 +104,11 @@ class Settings(BaseModel):
     speculate: bool = option(
         True, "executor", "start the first step while the router decides"
     )
+    draft_steps: bool = option(
+        True,
+        "executor",
+        "write the next reply while a click settles, on a server of your own",
+    )
     executor_notes: bool = option(
         False, "executor", "keep notes across pages or windows, in line style"
     )

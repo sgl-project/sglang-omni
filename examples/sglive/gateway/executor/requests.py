@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
+from urllib.parse import urlsplit
 
 from gateway.executor.prompts import SYSTEM_PROMPT
 
@@ -71,6 +73,15 @@ def data_url(shot: bytes) -> str:
 
 def request_key(body: dict) -> bytes:
     return hashlib.sha1(json.dumps(body["messages"]).encode()).digest()
+
+
+def is_own_server(url: str) -> bool:
+    """Whether the address is a loopback or private one; anything else may be a hosted endpoint that charges for each request."""
+    host = urlsplit(url).hostname
+    try:
+        return host == "localhost" or not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
 
 
 def sse_payload(line: str) -> str:

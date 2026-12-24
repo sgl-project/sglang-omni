@@ -7,6 +7,7 @@ import re
 import sys
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urlsplit
 
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
 from gateway.executor.options import DESKTOP, MACOS, NOTES
@@ -122,6 +123,7 @@ DRAG_COORDINATES_LINE = re.compile(
     re.IGNORECASE,
 )
 DRAW_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\S.*)$")
+SCROLL_AT_LINE = re.compile(rf"^{DRAG_POINT}(?:\s*,\s*|\s+)([+-]?\d+)(?:\s+.*)?$")
 HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join(BROWSER_KEYS)})|\S)"
 HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
 CLICK_KEY = "|".join(CLICK_KEYS)
@@ -242,6 +244,10 @@ def parse_action(line: str) -> dict:
             raise ValueError(f"no option: {line!r}")
         else:
             return {"action": "select", "x": int(x), "y": int(y), "option": option}
+    elif kind == "scroll" and DESKTOP and (scroll_match := SCROLL_AT_LINE.match(rest)):
+        # Note (Jiaxin Deng): a name after it is dropped. A scroll presses nothing, so "Buy" must not ask to confirm it.
+        x, y, dy = map(int, scroll_match.groups())
+        return {"action": "scroll", "x": x, "y": y, "dy": dy}
     elif kind == "scroll":
         return {"action": "scroll", "dy": int(SCROLL_DY_PREFIX.sub("", rest))}
     elif kind == "tab":
@@ -341,8 +347,38 @@ def is_risky_key(combo: str) -> bool:
         return False
 
 
+# A host label or a path segment of a page where a button buys something, whatever the button says.
+CHECKOUT = re.compile(
+    r"(?:(?:secure|guest|express)-?)?check-?outs?(?:-?now|-step.*)?|payments?|pay(?:-?now)?|place-?order",
+    re.IGNORECASE,
+)
+# Note (Jiaxin Deng): pages about a checkout, not of one: docs.stripe.com/payments, github.com/actions/checkout.
+REFERENCE = re.compile(
+    r"docs?|documentation|developers?|help|support|questions|packages?|wiki|github|gitlab|gitee",
+    re.IGNORECASE,
+)
+# The whole label of a button that leaves a page.
+LEAVES = re.compile(
+    r"^\W*(?:(?:go )?back(?: to .*)?|cancel|close|返回.*|取消|关闭)\W*$",
+    re.IGNORECASE,
+)
 # Keys that press the focused control, so Enter or Space on a focused Send button sends like a click.
 ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
+
+
+def is_checkout(url: str) -> bool:
+    """Whether a page is a checkout or payment page, by its address alone."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        return False
+    # A shop that is one script keeps its route after the #; a plain #payments is a place in the page.
+    route = parts.fragment if parts.fragment.startswith(("/", "!/")) else ""
+    hosts = (parts.hostname or "").split(".")
+    segments = f"{parts.path}/{route.partition('?')[0]}".replace("_", "-").split("/")
+    names = [*hosts, *(re.sub(r"\.\w+$", "", segment) for segment in segments)]
+    return any(map(CHECKOUT.fullmatch, names)) and not any(
+        map(REFERENCE.fullmatch, names)
+    )
 
 
 def presses_focused(action: dict) -> bool:

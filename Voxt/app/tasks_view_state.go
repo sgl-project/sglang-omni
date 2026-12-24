@@ -82,6 +82,7 @@ type tasksViewStateInput struct {
 	Models         []settingsLanguageViewState
 	// What keeps a draft from going, and the download of DeepSeek Harness.
 	Missing, NoKey, Told, Sending bool
+	SGLive                        bool // tasks go to an SGLive gateway
 	Setup                         taskSetup
 	Problem                       *taskFixViewState // why the last Send did not go
 	Dir, Home, Keys, Trigger      string
