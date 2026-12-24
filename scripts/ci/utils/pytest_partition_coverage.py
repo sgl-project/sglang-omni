@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ else:
 
 
 class CoverageRecorder:
-    """Write the selection when collection ends and again with the outcomes at session end."""
+    """Write the selection when the test loop starts and again with the outcomes at session end."""
 
     def __init__(self, manifest_path: Path, manifest: CoverageManifest) -> None:
         self.manifest_path = manifest_path
@@ -36,10 +37,12 @@ class CoverageRecorder:
         temporary_path.write_text(json.dumps(self.manifest), encoding="utf-8")
         os.replace(temporary_path, self.manifest_path)
 
-    @pytest.hookimpl(trylast=True)
-    def pytest_collection_finish(self, session: pytest.Session) -> None:
+    # note (onedaydayy): a conftest found during collection registers its collection hooks after this plugin, so the selection is read when the test loop starts, after every collection hook has run.
+    @pytest.hookimpl(hookwrapper=True, trylast=True)
+    def pytest_runtestloop(self, session: pytest.Session) -> Iterator[None]:
         self.manifest["selected_node_ids"] = [item.nodeid for item in session.items]
         self.write_manifest()
+        yield
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         if report.outcome not in ("passed", "failed", "skipped"):

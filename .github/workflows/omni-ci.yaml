@@ -580,7 +580,6 @@ jobs:
           name: cpu-coverage-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/partition-coverage/
           if-no-files-found: ignore
-          retention-days: 7
 
       - name: Upload partition results
         if: ${{ !cancelled() && matrix.partition != 'collect' }}

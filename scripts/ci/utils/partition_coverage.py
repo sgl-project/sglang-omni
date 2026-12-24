@@ -52,7 +52,9 @@ def load_manifests(
         except (OSError, json.JSONDecodeError) as error:
             errors.append(f"{manifest_path}: unreadable coverage manifest ({error}).")
             continue
-        if manifest.get("format_version") != MANIFEST_FORMAT_VERSION:
+        if not isinstance(manifest, dict):
+            errors.append(f"{manifest_path}: coverage manifest is not a JSON object.")
+        elif manifest.get("format_version") != MANIFEST_FORMAT_VERSION:
             errors.append(
                 f"{manifest_path}: unsupported coverage manifest format {manifest.get('format_version')!r}."
             )
@@ -138,10 +140,22 @@ def verify_coverage(
                 for node_id in shard["selected_node_ids"]
                 if node_id not in shard["outcome_by_node_id"]
             )
+            failed = Counter(
+                node_id
+                for node_id, outcome in shard["outcome_by_node_id"].items()
+                if outcome in ("failed", "error")
+            )
             if unreported:
                 report.errors.append(
                     f"Shard {partition_id} exited 0 without running "
                     + format_node_ids("selected test(s)", unreported)
+                )
+            else:
+                pass
+            if failed:
+                report.errors.append(
+                    f"Shard {partition_id} exited 0 although "
+                    + format_node_ids("test(s) failed", failed)
                 )
             else:
                 pass
