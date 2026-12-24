@@ -403,7 +403,7 @@ class InputMonitor:
             ):
                 return
             # A key that Voxt posts itself, such as the Command+V of a dictation, changes the screen, so a planned action must look again, but the user did not take over, so the task goes on.
-            if mark == VOXT_MARKER and not is_escape:
+            if mark == VOXT_MARKER and kind == Q.kCGEventKeyDown and not is_escape:
                 return
             self.callback(is_escape, is_bar_input)
 

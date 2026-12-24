@@ -1542,6 +1542,7 @@ def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
         ("voxt", "v", 0, 1),
         ("voxt", "return", 0, 1),
         ("voxt", "escape", 1, 1),
+        ("voxt", "click", 1, 1),
         ("gateway", "v", 0, 0),
         ("none", "v", 1, 1),
         ("none", "escape", 1, 1),
@@ -1563,11 +1564,16 @@ def test_a_voxt_paste_makes_the_task_look_again_and_does_not_stop_it(
     monitor.callback = Mock()
     monitor.generation = 0
     monitor.ignored_process_id = monitor.client_process_id = None
-    event = q.CGEventCreateKeyboardEvent(None, macos_input.KEYS[key], True)
-    q.CGEventSetFlags(event, q.kCGEventFlagMaskCommand if key == "v" else 0)
+    if key == "click":
+        kind = q.kCGEventLeftMouseDown
+        event = q.CGEventCreateMouseEvent(None, kind, (5, 5), q.kCGMouseButtonLeft)
+    else:
+        kind = q.kCGEventKeyDown
+        event = q.CGEventCreateKeyboardEvent(None, macos_input.KEYS[key], True)
+        q.CGEventSetFlags(event, q.kCGEventFlagMaskCommand if key == "v" else 0)
     q.CGEventSetIntegerValueField(event, q.kCGEventSourceUserData, marks[mark])
 
-    monitor.receive(None, q.kCGEventKeyDown, event, None)
+    monitor.receive(None, kind, event, None)
 
     assert monitor.callback.call_count == stops
     assert monitor.generation == generation
