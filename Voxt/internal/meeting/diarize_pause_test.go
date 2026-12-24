@@ -16,6 +16,9 @@ func TestIndependentPauseBoundary(t *testing.T) {
 		gapMS, startMS          int
 		standard, loud, natural bool
 	}{
+		{name: "finishes after target", gapMS: 400, startMS: 128000, natural: true},
+		{name: "straddles target", gapMS: 400, startMS: 119800, natural: true},
+		{name: "past grace", gapMS: 400, startMS: 136000},
 		{name: "quiet", gapMS: 400, startMS: 116000, natural: true},
 		{name: "standard", gapMS: 400, startMS: 116000, standard: true},
 		{name: "short", gapMS: 380, startMS: 116000},
@@ -42,11 +45,15 @@ func TestIndependentPauseBoundary(t *testing.T) {
 			}
 			end := len(d.requests[0].Audio) / 2
 			start := (len(pcm) - len(d.requests[1].Audio)) / 2
+			target := 135
+			if tc.standard {
+				target = 120
+			}
 			if tc.natural {
 				if start < lo || end > hi || end-start != 2*DefaultChunkParams().padSamples() {
 					t.Fatalf("join %d..%d outside pause %d..%d", start, end, lo, hi)
 				}
-			} else if end != 120*rate+DefaultChunkParams().padSamples() || start != 119*rate-DefaultChunkParams().padSamples() {
+			} else if end != target*rate+DefaultChunkParams().padSamples() || start != (target-1)*rate-DefaultChunkParams().padSamples() {
 				t.Fatalf("lost hard overlap: %d..%d", start, end)
 			}
 			if rows[1].Start != asr.Duration(pcm[:2*start], rate)+3*time.Second || rows[1].Text != "继续讨论" {
@@ -80,9 +87,7 @@ func TestIndependentLongTrackCoverage(t *testing.T) {
 	for i := 0; i < count; i++ {
 		speech = append(speech, vad.Segment{Start: i*stride + rate/5, End: (i+1)*stride - rate/5})
 	}
-	chunks := planChunks(speech, total, p, func(from, limit int) (int, bool) {
-		return quietBoundary(pcm, speech, rate, from, limit)
-	})
+	chunks := diarizeChunks(pcm, speech, rate, true)
 	if len(chunks) != count {
 		t.Fatalf("got %d windows, want %d", len(chunks), count)
 	}
@@ -93,5 +98,25 @@ func TestIndependentLongTrackCoverage(t *testing.T) {
 		if i > 0 && chunks[i-1].End-ch.Start != 2*p.padSamples() {
 			t.Fatalf("window %d: playback gap or unexpected overlap", i)
 		}
+	}
+}
+
+func TestIndependentKeepsFinalTurn(t *testing.T) {
+	const rate = asr.SampleRate
+	for _, seconds := range []int{121, 130, 135} {
+		pcm := make([]byte, seconds*asr.BytesPerSecond)
+		chunks := diarizeChunks(pcm, []vad.Segment{{End: seconds * rate}}, rate, true)
+		if len(chunks) != 1 || chunks[0] != (Chunk{End: seconds * rate}) {
+			t.Fatalf("%d seconds split into %v", seconds, chunks)
+		}
+	}
+}
+
+func TestIndependentContinuousRetryOverlap(t *testing.T) {
+	const rate = asr.SampleRate
+	d := &limitDiarizer{most: 70 * time.Second}
+	rows, err := diarizeTrack(t.Context(), SourceSystem, d, asr.FileRequest{Lang: "zh"}, rate, make([]byte, 130*asr.BytesPerSecond), []vad.Segment{{End: 130 * rate}}, true, nil)
+	if err != nil || !slices.Equal(d.asks, []time.Duration{130 * time.Second, 65500 * time.Millisecond, 65500 * time.Millisecond}) || len(rows) != 2 || rows[1].Start != 64500*time.Millisecond {
+		t.Fatalf("retry %v rows %v: %v", d.asks, rows, err)
 	}
 }
