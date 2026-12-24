@@ -215,8 +215,8 @@ class BarControls(AppKit.NSObject):
         selector: str | bytes,
     ) -> bool:
         if selector in ("cancelOperation:", b"cancelOperation:"):
-            self.cancel_editing()
             send_command("stop")
+            self.cancel_editing()
             return True
         else:
             return False

@@ -1,5 +1,7 @@
 """Desktop panel command messages and click-through safety."""
 
+from __future__ import annotations
+
 import asyncio
 import io
 import json
@@ -19,6 +21,42 @@ from playwright.async_api import Error as PlaywrightError
 if sys.platform == "darwin":
     from gateway.bar import macos as bar_macos
     from gateway.desktop import macos, macos_input
+
+    class IsolatedPasteboardTextView(bar_macos.AppKit.NSTextView):
+        pasteboard: bar_macos.AppKit.NSPasteboard | None = None
+
+        def copy_(self, sender: bar_macos.AppKit.NSObject | None) -> None:
+            assert self.pasteboard is not None
+            self.pasteboard.clearContents()
+            self.writeSelectionToPasteboard_types_(
+                self.pasteboard, self.writablePasteboardTypes()
+            )
+
+        def cut_(self, sender: bar_macos.AppKit.NSObject | None) -> None:
+            assert self.pasteboard is not None
+            self.pasteboard.clearContents()
+            if self.writeSelectionToPasteboard_types_(
+                self.pasteboard, self.writablePasteboardTypes()
+            ):
+                self.delete_(sender)
+            else:
+                pass
+
+        def paste_(self, sender: bar_macos.AppKit.NSObject | None) -> None:
+            assert self.pasteboard is not None
+            self.readSelectionFromPasteboard_type_(
+                self.pasteboard, bar_macos.AppKit.NSPasteboardTypeString
+            )
+
+    class FieldEditorDelegate(bar_macos.AppKit.NSObject):
+        field_editor: IsolatedPasteboardTextView | None = None
+
+        def windowWillReturnFieldEditor_toObject_(
+            self,
+            window: bar_macos.AppKit.NSWindow,
+            client: bar_macos.AppKit.NSObject,
+        ) -> IsolatedPasteboardTextView | None:
+            return self.field_editor
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS controls")
@@ -636,15 +674,18 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
             False,
         )
     )
-    commands: list[str] = []
-    monkeypatch.setattr(bar_macos, "send_command", commands.append)
+    events: list[str] = []
+    monkeypatch.setattr(
+        bar_macos,
+        "send_command",
+        lambda command: events.append(f"command:{command}"),
+    )
     try:
         field = bar_macos.AppKit.NSTextField.alloc().initWithFrame_(
             ((0.0, 0.0), (300.0, 24.0))
         )
         controls = bar_macos.BarControls.alloc().init()
-        cancelled = Mock()
-        controls.cancel_editing = cancelled
+        controls.cancel_editing = lambda: events.append("cancel_editing")
         field.setDelegate_(controls)
         panel.contentView().addSubview_(field)
         panel.editing = True
@@ -654,12 +695,10 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
         assert editor is not None
 
         editor.doCommandBySelector_("cancelOperation:")
-        assert cancelled.call_count == 1
-        assert commands == ["stop"]
+        assert events == ["command:stop", "cancel_editing"]
 
         editor.doCommandBySelector_("moveLeft:")
-        assert cancelled.call_count == 1
-        assert commands == ["stop"]
+        assert events == ["command:stop", "cancel_editing"]
 
         assert (
             controls.control_textView_doCommandBySelector_(
@@ -667,8 +706,12 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
             )
             is True
         )
-        assert cancelled.call_count == 2
-        assert commands == ["stop", "stop"]
+        assert events == [
+            "command:stop",
+            "cancel_editing",
+            "command:stop",
+            "cancel_editing",
+        ]
     finally:
         panel.close()
 
@@ -701,39 +744,27 @@ def test_macos_input_panel_handles_standard_edit_shortcuts() -> None:
             0,
         )
 
-    pasteboard = bar_macos.AppKit.NSPasteboard.generalPasteboard()
-    initial_change_count = pasteboard.changeCount()
-    saved_items: list[bar_macos.AppKit.NSPasteboardItem] = []
-    for pasteboard_item in pasteboard.pasteboardItems() or ():
-        saved = bar_macos.AppKit.NSPasteboardItem.new()
-        for kind in pasteboard_item.types():
-            payload = pasteboard_item.dataForType_(kind)
-            saved.setData_forType_(
-                bar_macos.AppKit.NSData.data() if payload is None else payload,
-                kind,
-            )
-        if saved.types():
-            saved_items.append(saved)
-    last_change_count = initial_change_count
-
-    def run_clipboard_shortcut(chars: str, flags: int) -> bool:
-        nonlocal last_change_count
-        try:
-            return bool(panel.performKeyEquivalent_(key_event(chars, flags)))
-        finally:
-            last_change_count = pasteboard.changeCount()
+    pasteboard = bar_macos.AppKit.NSPasteboard.pasteboardWithUniqueName()
+    custom_editor = IsolatedPasteboardTextView.alloc().initWithFrame_(
+        ((0.0, 0.0), (300.0, 24.0))
+    )
+    custom_editor.setFieldEditor_(True)
+    custom_editor.setAllowsUndo_(True)
+    custom_editor.pasteboard = pasteboard
+    delegate = FieldEditorDelegate.alloc().init()
+    delegate.field_editor = custom_editor
 
     try:
+        panel.setDelegate_(delegate)
         field = bar_macos.AppKit.NSTextField.alloc().initWithFrame_(
             ((0.0, 0.0), (300.0, 24.0))
         )
         panel.contentView().addSubview_(field)
-        panel.orderFrontRegardless()
         panel.editing = True
         panel.makeKeyWindow()
         panel.makeFirstResponder_(field)
         editor = field.currentEditor()
-        assert editor is not None
+        assert editor is custom_editor
 
         command = bar_macos.AppKit.NSEventModifierFlagCommand
         command_shift = command | bar_macos.AppKit.NSEventModifierFlagShift
@@ -747,14 +778,14 @@ def test_macos_input_panel_handles_standard_edit_shortcuts() -> None:
             11,
         )
 
-        assert run_clipboard_shortcut("c", command) is True
+        assert panel.performKeyEquivalent_(key_event("c", command)) is True
         assert (
             pasteboard.stringForType_(bar_macos.AppKit.NSPasteboardTypeString)
             == "hello world"
         )
 
-        last_change_count = pasteboard.clearContents()
-        assert run_clipboard_shortcut("x", command) is True
+        pasteboard.clearContents()
+        assert panel.performKeyEquivalent_(key_event("x", command)) is True
         assert str(field.stringValue()) == ""
         assert (
             pasteboard.stringForType_(bar_macos.AppKit.NSPasteboardTypeString)
@@ -771,8 +802,11 @@ def test_macos_input_panel_handles_standard_edit_shortcuts() -> None:
         assert str(field.stringValue()) == "hello world"
 
         editor.setSelectedRange_((0, 0))
-        app.sendEvent_(
-            key_event("A", command | bar_macos.AppKit.NSEventModifierFlagCapsLock)
+        assert (
+            panel.performKeyEquivalent_(
+                key_event("A", command | bar_macos.AppKit.NSEventModifierFlagCapsLock)
+            )
+            is True
         )
         assert (editor.selectedRange().location, editor.selectedRange().length) == (
             0,
@@ -798,12 +832,8 @@ def test_macos_input_panel_handles_standard_edit_shortcuts() -> None:
             0,
         )
     finally:
-        current_change_count = pasteboard.changeCount()
-        if (
-            current_change_count != initial_change_count
-            and current_change_count == last_change_count
-        ):
-            pasteboard.clearContents()
-            if saved_items:
-                pasteboard.writeObjects_(saved_items)
+        panel.setDelegate_(None)
+        custom_editor.pasteboard = None
+        delegate.field_editor = None
         panel.close()
+        pasteboard.releaseGlobally()
