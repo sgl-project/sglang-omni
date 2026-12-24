@@ -66,6 +66,7 @@ type Hand struct {
 	mu        sync.Mutex
 	screens   map[string]Screen // of the requests that go on
 	composing bool
+	coming    string // the newest request whose words are on their way
 	acting    string // the request whose act runs
 	cancel    context.CancelCauseFunc
 	ctx       context.Context     // of that act
@@ -91,6 +92,9 @@ func (h *Hand) Ended(request string) {
 	_, on := h.screens[request]
 	delete(h.screens, request)
 	delete(h.unsure, request)
+	if h.coming == request {
+		h.coming = ""
+	}
 	if on && len(h.screens) == 0 {
 		h.idle()
 	}
@@ -110,6 +114,7 @@ func (h *Hand) stop(cause error) {
 	}
 	clear(h.screens)
 	clear(h.unsure)
+	h.coming = ""
 	if h.cancel != nil {
 		h.cancel(cause)
 	}
@@ -122,6 +127,32 @@ func (h *Hand) Composing(on bool) {
 	if h.composing = on; on && h.cancel != nil && !h.patient {
 		h.cancel(errUserSpoke)
 	}
+}
+
+// Coming says that the words of request are on their way to the gateway. Until it
+// has them (Heard), nothing more is done for the requests before.
+func (h *Hand) Coming(request string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.coming = request
+	if h.cancel != nil && !h.patient && h.acting != request {
+		h.cancel(errUserSpoke)
+	}
+}
+
+// Heard takes the request of each event: what comes later knows its words.
+func (h *Hand) Heard(request string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.coming == request {
+		h.coming = ""
+	}
+}
+
+// spoken reports whether the user says something that request does not know. It
+// needs mu.
+func (h *Hand) spoken(request string) bool {
+	return h.composing || h.coming != "" && h.coming != request
 }
 
 // Call does what e asks for and calls reply once, on another goroutine. An act
@@ -139,7 +170,7 @@ func (h *Hand) Call(e Event, reply func(output any)) {
 	switch {
 	case !on:
 		refused = refusedFor(errStopped)
-	case h.composing && !look:
+	case h.spoken(e.Request) && !look:
 		refused = refusedFor(errUserSpoke)
 	case h.cancel != nil && h.ctx.Err() != nil:
 		over := h.over

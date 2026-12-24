@@ -109,6 +109,9 @@ func (f *fake) playScript(bindings []proto.HotkeyBinding) {
 		fmt.Fprintln(os.Stderr, "events:", err)
 		return
 	}
+	if f.has("events-once") {
+		_ = os.Remove(path) // if it stays, the test that needs it gone fails
+	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue

@@ -37,12 +37,10 @@ final class ScreenLook: Sendable {
         guard CGPreflightScreenCaptureAccess() else {
             throw RPCError.denied(PermissionName.screenRecording, "Voxt may not record the screen")
         }
-        _ = await onQueue { [front] in front.comes { $0 != p.hide } }
+        _ = await onQueue { [front] in front.comes { p.refuses($0 ?? 0) == nil } }
         for _ in 0..<Self.tries {
             let app = await front.current()
-            guard app.pid > 0 else { throw RPCError(Code.internal, "No app is in front") }
-            // The list would offer Voxt's own buttons, which the picture leaves out.
-            guard app.pid != p.hide else { throw RPCError(Code.internal, "Voxt itself is in front") }
+            if let refusal = p.refuses(app.pid) { throw refusal }
             guard let target = await onQueue({ Self.target(pid: app.pid) }) else {
                 try await Task.sleep(nanoseconds: Self.slideMs * 1_000_000)
                 continue

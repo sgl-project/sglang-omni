@@ -6,7 +6,8 @@ package proto
 // works on the screen. It needs Accessibility and Screen Recording:
 // without one the request fails with permission_denied.
 type ScreenLookParams struct {
-	Hide int `json:"hide"` // Voxt's process: the picture leaves its windows out
+	Hide  int `json:"hide"`            // Voxt's process: the picture leaves its windows out
+	Front int `json:"front,omitempty"` // the process that must be in front, or nothing is looked at; 0 for any
 }
 
 // ScreenLookResult is one look. Its members but jpeg are named as SGLive's
@@ -97,8 +98,11 @@ const (
 	ScreenUnsure      = "unsure"       // it may have been done
 )
 
-// Why an act was refused.
+// Why an act was refused. ScreenAnotherApp is in the data of the error of
+// screen.look: the user spoke in another app than the one in front.
 const (
+	ScreenAnotherApp = "another_app"
+
 	ScreenCancelled = "cancelled"  // job.cancel came first
 	ScreenUserInput = "user_input" // the user clicked, typed or scrolled since screen.watch
 )

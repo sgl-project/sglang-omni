@@ -109,6 +109,26 @@ func (t *Turn) started() bool {
 	return slices.ContainsFunc(t.requests, func(r request) bool { return r.started })
 }
 
+// Resumes are the requests whose words are still to be done, for a turn that
+// broke off: the newest that started, then the follow-ups that answered its
+// question or were not decided. Those that the gateway ignored are not.
+func (t *Turn) Resumes() []string {
+	started, first := t.started(), 0
+	for i, r := range t.requests {
+		if r.started || !started && (r.outcome == nil || r.outcome.Type != "ignored") {
+			first = i
+		}
+	}
+	var ids []string
+	for i, r := range t.requests {
+		follows := i > first && started && (r.outcome == nil || r.outcome.Type == "question_answered")
+		if i == first || follows {
+			ids = append(ids, r.id)
+		}
+	}
+	return ids
+}
+
 // Refuses reports whether e says that a follow-up does not start.
 func (t *Turn) Refuses(e Event) bool {
 	i := t.index(e.Request)
@@ -127,7 +147,7 @@ func (t *Turn) Apply(e Event) bool {
 		t.Ask = Ask{}
 	}
 	if t.Begins(e) {
-		t.Sent(e.Request)
+		t.requests = append(t.requests, request{id: e.Request, started: true}) // the old task is over
 	}
 	i := t.index(e.Request)
 	if i < 0 {

@@ -5,6 +5,17 @@ import Foundation
 public struct ScreenLookParams: Codable, Sendable {
     /// Voxt's process: the picture leaves its windows out.
     public var hide: Int
+    /// The process that must be in front, or nothing is looked at.
+    public var front: Int?
+
+    /// Why the app in front must not be looked at. The list would offer
+    /// Voxt's own buttons, which the picture leaves out.
+    public func refuses(_ pid: Int) -> RPCError? {
+        if pid <= 0 { return RPCError(Code.internal, "No app is in front") }
+        if pid == hide { return RPCError(Code.internal, "Voxt itself is in front") }
+        guard let front, front != 0, front != pid else { return nil }
+        return RPCError(Code.internal, "Another app is in front than the one the user spoke in", data: .object(["reason": .string(ScreenReason.anotherApp)]))
+    }
 }
 
 /// A control as the model sees it: entry N-1 of the list is number N.
@@ -154,6 +165,9 @@ public enum ScreenOutcome {
 public enum ScreenReason {
     public static let cancelled = "cancelled"
     public static let userInput = "user_input"
+    /// The user spoke in another app than the one in front. In the data of
+    /// screen.look's error.
+    public static let anotherApp = "another_app"
 }
 
 public enum ScreenVia {

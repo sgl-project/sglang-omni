@@ -23,7 +23,13 @@ func (f *fake) screenLook(m proto.Message) {
 		f.failData(m.ID, proto.CodePermissionDenied, map[string]string{"permission": proto.PermissionScreenRecording}, "Voxt may not record the screen")
 		return
 	}
+	var p proto.ScreenLookParams
+	m.DecodeParams(&p)
 	app := f.front()
+	if p.Front != 0 && p.Front != app.PID {
+		f.failData(m.ID, proto.CodeInternal, map[string]string{"reason": proto.ScreenAnotherApp}, "Another app is in front than the one the user spoke in")
+		return
+	}
 	f.result(m.ID, proto.ScreenLookResult{
 		View: fmt.Sprintf("view-%d", look), Window: fmt.Sprintf("window-%d", app.PID), App: app.Name, Title: "Form",
 		Size: [2]float64{1440, 900}, ImageSize: [2]int{1280, 800},
