@@ -55,9 +55,9 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         model_path="Zyphra/ZONOS3-Small",
         stage="tts_engine",
         algorithm="DFLASH",
-        draft_model_path="wilsonzheng0327/Zonos3-Small-DFlash2-draft",
-        draft_model_revision="f576061e9e490446af5a94b2ee04cb9061f77f20",
-        license=None,
+        draft_model_path="wilsonzheng0327/ZONOS3-Small-dflash2",
+        draft_model_revision="0a65ee2b0791888a6ec546d676df3474f6d747c8",
+        license="apache-2.0",
     ),
     PinnedDraft(
         model_path="inclusionAI/Ming-3.0-asr-tiny",
