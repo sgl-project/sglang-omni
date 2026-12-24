@@ -877,7 +877,7 @@ async def create_speech_to_text_streaming_response(
         else:
             pass
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
-    return ClosableStreamingResponse(
+    response = ClosableStreamingResponse(
         speech_to_text_stream(
             chunk_stream,
             first_chunk=first_chunk,
@@ -893,3 +893,5 @@ async def create_speech_to_text_streaming_response(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Request-Id": request_id},
     )
+    response.prefetched_stream = chunk_stream
+    return response
