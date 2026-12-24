@@ -434,6 +434,47 @@ def test_enter_in_a_field_is_judged_by_its_submit_button_not_by_what_is_around_i
     )
 
 
+@pytest.mark.parametrize("option", ["B", "missing"])
+def test_select_closes_a_native_picker_even_on_a_misheard_option(option: str) -> None:
+    """The open picker covered the next checkbox when the model retried a selection."""
+
+    async def check(page) -> None:
+        if not await page.evaluate("CSS.supports('selector(:open)')"):
+            pytest.skip("Chromium cannot report an open picker")
+        else:
+            pass
+        dropdown = page.locator("select")
+        await dropdown.click()
+        assert await dropdown.evaluate("e=>e.matches(':open')")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": option}
+        if option == "missing":
+            with pytest.raises(PlaywrightError, match="no option"):
+                await runner.execute(action)
+            assert await dropdown.input_value() == "A"
+        else:
+            await runner.execute(action)
+            assert await dropdown.input_value() == option
+        assert not await dropdown.evaluate("e=>e.matches(':open')")
+
+    run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
+
+
+def test_select_leaves_a_closed_picker_alone() -> None:
+    async def check(page) -> None:
+        await page.focus("select")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        assert await page.locator("select").input_value() == "B"
+        assert await page.title() == ""
+
+    run_on_page(
+        f'<select style="{PLACE}"><option>A<option>B</select>'
+        "<script>onkeydown = event => document.title = event.key</script>",
+        check,
+    )
+
+
 def test_a_dropdown_on_a_busy_page_is_waited_for() -> None:
     async def check(page) -> None:
         await page.evaluate(

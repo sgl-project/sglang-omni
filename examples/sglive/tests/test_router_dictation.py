@@ -131,14 +131,18 @@ LONG = "Buy milk. " * 30
         # The log keeps 200 characters of an action.
         ([f'User: "{LONG}"', f"  you: {f'type_text {LONG}'[:200]}"], True),
         (TYPED + ['User: "换行"', "  you: press_key Enter Text editor"] * 2, True),
+        (TYPED + ['User: "换行"', "  you: press_key Enter + Add item"], True),
         (TYPED + ['User: "帮我换一行"', "  you: press_key Enter"], True),
         (TYPED + ['User: "Go to the next line."', "  you: press_key Enter"], True),
+        (TYPED + ['User: "Please start a new line."', "  you: press_key Enter"], True),
+        (TYPED + ['User: "New  line."', "  you: press_key Enter"], True),
         ([], False),
         (TYPED[:2], False),
         (['User: "new line"', "  you: press_key Enter"], False),
         # These Enters may have sent the words.
         (TYPED + ['User: "Send it."', "  you: press_key Enter"], False),
         (TYPED + ['User: "回车"', "  you: press_key Enter"], False),
+        (TYPED + ['User: "换行"', "  you: press_key Enter+Tab"], False),
         (
             TYPED + ['User: "new line"', "  you: FAILED: no window: press_key Enter"],
             False,
@@ -161,7 +165,7 @@ def test_a_dictation_is_running_while_the_users_own_words_were_typed_last(
 def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
     monkeypatch, platform
 ):
-    """Those rules leave out the ones that send remarks and questions elsewhere."""
+    """A successful Return used to put the next utterance back on the general prompt."""
     desktop, macos = platform != "browser", platform == "macos"
 
     class Page:
@@ -209,7 +213,11 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
             await gateway.receive_mic_state({"active": False})
         else:
             pass
-        if words in ("Coffee for you?", "Tea for you?"):
+        if words == "帮我换一行":
+            function = {"name": "press_key", "arguments": '{"key": " Return "}'}
+        elif words in ("Thanks for your help.", "谢谢"):
+            function = {"name": "ignore", "arguments": "{}"}
+        elif words in ("Coffee for you?", "Tea for you?"):
             function = {"name": "look", "arguments": "{}"}
         else:
             function = {"name": "dictate", "arguments": '{"skip": ""}'}
@@ -240,7 +248,13 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
             gateway.http = http
             await say("Milk and eggs.", "new line", "Who called?", "Two lemons.")
+            await say("帮我换一行")
+            assert gateway.memory.recent_lines()[-1].startswith(
+                "  you: press_key Enter"
+            )
+            await say("Thanks for your help.")
             page.window = 2
+            await say("谢谢")
             await say("new line", "What does it cost?", "Three pears.")
             await gateway.stop("button")
             await say("Where is it?", "Four figs.")
@@ -266,6 +280,9 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
         "Milk and eggs.": False,
         "Who called?": True,
         "Two lemons.": True,
+        "帮我换一行": True,
+        "Thanks for your help.": True,
+        "谢谢": False,
         "What does it cost?": False,
         "Three pears.": True,
         "Where is it?": False,
@@ -283,6 +300,9 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
         "How so?": desktop,
     }
     dictating, other = prompts["Who called?"], prompts["What does it cost?"]
+    assert router.MESSAGE_THANKS_RULE in prompts["Thanks for your help."]
+    assert router.MESSAGE_THANKS_RULE not in dictating
+    assert router.MESSAGE_THANKS_RULE not in prompts["谢谢"]
     assert "a remark, thanks" in other and "a remark, thanks" not in dictating
     assert "could answer" in other and "could answer" not in dictating
     assert router.SKIP_RULE in dictating

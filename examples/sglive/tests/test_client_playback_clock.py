@@ -616,7 +616,7 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
 LATE_WORKLET_SCENARIO_JS = r"""
 const assert = require("assert").strict;
 const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
-const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
+const track = Object.assign(new EventTarget(), { stopped: 0, stop() { this.stopped++; }, getSettings: () => ({}) });
 sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => ({ getTracks: () => [track] }) } };
 let finishModule, reachedModule;
 const modulePending = new Promise(resolve => { reachedModule = resolve; });
@@ -635,6 +635,7 @@ async function run() {
   const opening = emit({ type: "mic_control", active: true });
   await modulePending;
   if ("__ENDING__" === "mute") await emit({ type: "mic_control", active: false });
+  else if ("__ENDING__" === "unplug") track.dispatchEvent(new Event("ended"));
   else activeWs.close();
   finishModule();
   await opening;
@@ -1333,9 +1334,9 @@ console.log(JSON.stringify({ passed: true }));
             self.run_client_harness(NATIVE_FALLBACK_SCENARIO_JS), {"passed": True}
         )
 
-    def test_late_worklet_setup_cannot_restart_muted_or_closed_capture(self) -> None:
+    def test_late_worklet_setup_cannot_restart_cancelled_capture(self) -> None:
         """Finishing asynchronous worklet loading must not resurrect a cancelled mic."""
-        for ending in ("mute", "close"):
+        for ending in ("mute", "close", "unplug"):
             with self.subTest(ending=ending):
                 self.assertEqual(
                     self.run_client_harness(

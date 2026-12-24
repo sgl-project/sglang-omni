@@ -315,7 +315,8 @@ class SpeechSynthesizer:
             logger.warning(
                 f"TTS request failed for speech_id={state.speech_id}: {error}"
             )
-            if self.active_state is state:
+            # The browser can still be playing audio queued before the failure.
+            if self.active_state is state and not state.streamed_seconds:
                 self.active_state = None
                 self.active_task = None
             else:

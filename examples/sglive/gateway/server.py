@@ -377,7 +377,9 @@ async def client_socket(socket: WebSocket) -> None:
                     if CLIENT:
                         gateway.tabs.page.ready = event.get("screen") is True
                 elif event["type"] == "call_result" and CLIENT:
-                    gateway.tabs.page.answer(event.get("call_id"), event.get("output"))
+                    gateway.tabs.page.answer(
+                        event.get("call_id"), event.get("output"), event.get("image")
+                    )
                 elif event["type"] == "goto" and not DESKTOP:
                     await gateway.tabs.page.goto(event["url"])
     except WebSocketDisconnect:

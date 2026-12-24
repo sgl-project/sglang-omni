@@ -18,7 +18,7 @@
   "New task": "新建任务",
   "Review new task": "查看新任务草稿",
   "The task was deleted. Its unsent draft was cleared.": "任务已删除，未发送的草稿已清空。",
-  "During a task, the SGLive gateway can take pictures of your whole screen. It sends them, your request and the names of buttons and windows to the model set in the gateway. The gateway's settings choose the model, and Voxt cannot show which one. If the model runs elsewhere, this data leaves your Mac.\nClose anything you do not want to share. The gateway can also click and type in your apps.": "执行任务时，SGLive 网关可能会截取整个屏幕，并把截图、你的要求以及按钮和窗口的名称发给网关里设置的模型。模型由网关的配置决定，Voxt 里看不到是哪一个。如果模型不在这台 Mac 上运行，这些数据会离开这台 Mac。\n请先关闭不想分享的内容。网关还可以在你的 App 里点击和输入。",
+  "During a task, SGLive can take pictures of your whole screen. Its gateway sends them, your request and the names of buttons and windows to the model set in the gateway. The gateway's settings choose the model, and Voxt cannot show which one. If the model runs elsewhere, this data leaves your Mac.\nClose anything you do not want to share. SGLive can also click and type in your apps.": "执行任务时，SGLive 可能会截取整个屏幕，它的网关会把截图、你的要求以及按钮和窗口的名称发给网关里设置的模型。模型由网关的配置决定，Voxt 里看不到是哪一个。如果模型不在这台 Mac 上运行，这些数据会离开这台 Mac。\n请先关闭不想分享的内容。SGLive 还可以在你的 App 里点击和输入。",
   "The task was deleted. Your speech was not added.": "任务已删除，本次语音未添加。",
   "Record": "录音",
   "Stop task": "停止任务",

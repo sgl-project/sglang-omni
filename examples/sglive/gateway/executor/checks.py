@@ -72,7 +72,7 @@ class PageChecks:
 
     def resolve_control(self, action: dict, entry: dict, fence) -> None:
         left, top, right, bottom = entry["rect"]
-        width, height = fence.size if MACOS else self.page.mouse.size
+        width, height = fence.size if MACOS or CLIENT else self.page.mouse.size
         action.update(
             element=entry["name"],
             x=round((left + right) / 2 / width * 1000),

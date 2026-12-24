@@ -142,7 +142,41 @@ Qwen3ASRTranscriber::Qwen3ASRTranscriber(
       asr_text_ids_(tokenizer_.Encode(kAsrTextMarker)) {
   if (!draft.directory.empty()) {
     draft_.emplace(draft, model_.decoder().config());
+    draft_bits_ = draft.quantization_bits;
   } else {
+  }
+}
+
+void Qwen3ASRTranscriber::WarmKernels() const {
+  const std::atomic<bool> cancel{false};
+  TranscriptionOptions options;
+  options.max_new_tokens = 1;
+  Transcribe(std::vector<float>(omni_common::kSampleRate), options, cancel);
+  // Note (Jiaxin Deng): CUDA picks a quantized matmul's row tile (16, 32 or 64)
+  // from the rows of a prefill, and each tile is a separate ~30 s NVRTC
+  // compile.
+  for (int rows : {12, 24, 48}) {
+    std::vector<int> ids(rows, end_of_text_id_);
+    std::vector<omni_common::KVCache> caches = model_.NewCaches();
+    mx::eval(model_.Decode(
+        model_.EmbedTokens(mx::array(ids.data(), {1, rows}, mx::int32)),
+        caches));
+  }
+  // Note (Jiaxin Deng): the draft is quantized on load, often to other bits
+  // than the model (0.6B: 4 vs 8): its matmuls and gathers compile apart.
+  if (draft_bits_ != 0) {
+    const int group = omni_common::kDraftQuantizationGroupSize;
+    const std::vector<mx::array> weight = mx::quantize(
+        mx::zeros({256, 4 * group}, mx::bfloat16), group, draft_bits_);
+    for (int rows : {12, 24, 48}) {
+      mx::eval(mx::quantized_matmul(mx::zeros({rows, 4 * group}, mx::bfloat16),
+                                    weight[0], weight[1], weight[2], true,
+                                    group, draft_bits_));
+    }
+    const mx::array index = mx::array({0, 1}, mx::uint32);
+    for (mx::Dtype dtype : {mx::bfloat16, mx::int64, mx::uint32}) {
+      mx::eval(mx::take(mx::zeros({2, 4}, dtype), index, 0));
+    }
   }
 }
 
@@ -238,7 +272,7 @@ Qwen3ASRTranscriber::BuildPrompt(const std::vector<float> &samples,
                                            {filled, audio_features.shape(1)}),
                                  embeddings.dtype()),
                       0),
-      {0, audio_start, 0}, {1, audio_start + filled, hidden});
+      mx::Shape{0, audio_start, 0}, mx::Shape{1, audio_start + filled, hidden});
   return {embeddings, MaxNewTokens(samples.size(), options)};
 }
 
@@ -329,7 +363,8 @@ Qwen3ASRTranscriber::RefreshPrompt Qwen3ASRTranscriber::BuildRefreshPrompt(
                                            {pass_filled, pass_rows.shape(1)}),
                                  embeddings.dtype()),
                       0),
-      {0, rows_start, 0}, {1, rows_start + pass_filled, hidden});
+      mx::Shape{0, rows_start, 0},
+      mx::Shape{1, rows_start + pass_filled, hidden});
 
   const int complete_rows =
       complete_frames > 0 ? TokenCount(complete_frames, options.layout) : 0;

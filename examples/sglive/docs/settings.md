@@ -58,9 +58,9 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 ## Screen, logs and the rest
 
 * Pass `--desktop` to operate the Mac or Windows desktop. See [Desktop setup](../README.md#desktop-setup) for permissions and additional dependencies.
-* Pass `--client-screen` to let the connected [Voxt](../../../Voxt/docs/sglive.md) app act on its Mac in place of this process, which then needs no permissions, browser or status bar (an experiment, off by default). It can only type dictated text so far. Tasks that need the screen and single keys end with an error.
+* Pass `--client-screen` to let the connected [Voxt](../../../Voxt/docs/sglive.md) app act on its Mac in place of this process, which then needs no permissions, browser or status bar (an experiment, off by default). So far it can type dictated text, and look at the screen and click the listed controls for a task. The other actions of a task fail, and single keys end with an error. It needs `--executor-style line`.
 
-* `--asr-base-url`, `--asr-model`, `--front-ws` (off by default), `--start-url`, `--vocabulary` (names the recognizer tends to
+* `--asr-base-url`, `--asr-model`, `--front-ws` (off by default), `FRONT_DELEGATE=1` (opt in when `--front-ws` points to a Realtime-Venus session with `delegate` function calls; declares `delegate` in `session.tools` without overriding the checkpoint's prompt, routes `response.function_call_arguments.done` directly to the executor without a duplicate idle ASR + router pass, and returns results via `conversation.item.create` `function_call_output`; while idle, starting dictation by voice requires typed text or leaving `FRONT_DELEGATE` off), `--start-url`, `--vocabulary` (names the recognizer tends to
   mangle), `--headed` to watch the browser window (with the status bar of [Desktop setup](../README.md#desktop-setup)), `--dump-dir` to keep every screenshot and, in `log.txt`, what the model was told at each step, how much the screen had changed and what was done (in desktop mode the session log goes there too; it all shows your screen and your words), `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode),
   `--vad-trace <file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
   in an `utterances/` folder beside it, never deleted.

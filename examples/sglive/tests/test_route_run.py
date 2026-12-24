@@ -149,6 +149,15 @@ def test_dictation_check_accepts_only_the_listed_actions(
         ("启动浏览器", "open_app", {"name": "notepad"}, 1),
         ("写作业。", "dictate", {"skip": ""}, 0),
         ("写作业。", "dictate", {"skip": "写"}, 1),
+        ("帮我挑西瓜的师傅很热心。", "dictate", {"skip": ""}, 0),
+        ("帮我挑西瓜的师傅很热心。", "dictate", {"skip": "帮我"}, 1),
+        (
+            "帮我记一下，帮我挑西瓜的师傅很热心。",
+            "dictate",
+            {"skip": "帮我记一下，"},
+            0,
+        ),
+        ("帮我记一下，帮我挑西瓜的师傅很热心。", "dictate", {"skip": ""}, 1),
     ],
 )
 def test_dictation_check_scores_the_app_and_typed_text(

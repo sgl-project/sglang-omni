@@ -525,6 +525,33 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(route, {"action": "type_text", "text": "Hello"})
 
+    async def test_router_uses_one_name_for_standalone_enter(self) -> None:
+        """Only a standalone Enter or Return may log as Enter followed by a focus label."""
+        for key, expected in (
+            ("Return", "Enter"),
+            ("enter", "Enter"),
+            (" Return ", "Enter"),
+            ("\tEnTeR ", "Enter"),
+            ("Shift+Enter", "Shift+Enter"),
+            ("Control+Return", "Control+Return"),
+            ("Enter+Tab", "Enter+Tab"),
+            ("Enter + Tab", "Enter+Tab"),
+            ("Enter   +Tab", "Enter+Tab"),
+            ("Shift+ ", "Shift+ "),
+            ("ctrl + +", "ctrl++"),
+            (" ", " "),
+            ("a", "a"),
+        ):
+            function = {"name": "press_key", "arguments": json.dumps({"key": key})}
+            xml = f"<function=press_key><parameter=key>{key}</parameter></function>"
+            action = {"action": "press_key", "key": expected}
+            with self.subTest(key=key, source="tool_calls"):
+                self.assertEqual(
+                    await self.route({"tool_calls": [{"function": function}]}), action
+                )
+            with self.subTest(key=key, source="xml"):
+                self.assertEqual(await self.route({"content": xml}, "stop"), action)
+
     async def test_xml_fallback(self) -> None:
         """A server may leave tool_calls empty and emit a Qwen call in content."""
         route = await self.route(
