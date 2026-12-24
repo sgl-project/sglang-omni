@@ -786,7 +786,7 @@ def test_key_with_the_full_stop_of_a_sentence(
     run_script(monkeypatch, [f"key {key}\n", "done"], check, content)
 
 
-@pytest.mark.parametrize("key", [".", "Control+.", "Enter"])
+@pytest.mark.parametrize("key", [".", "Control+.", "Escape"])
 def test_key_that_is_a_full_stop_is_kept(key: str) -> None:
     assert executor_actions.parse_action(f"key {key}") == {"action": "key", "key": key}
 
@@ -821,6 +821,11 @@ def test_done_keeps_the_full_stop_of_its_answer() -> None:
 def test_a_command_with_an_unreadable_number_is_not_an_action(line: str) -> None:
     with pytest.raises(ValueError):
         executor_actions.parse_action(line)
+
+
+@pytest.mark.parametrize("key", ["Enter", "enter", "Return", "NumpadEnter", "Enter."])
+def test_key_enter_is_the_enter_command(key: str) -> None:
+    assert executor_actions.parse_action(f"key {key}") == {"action": "enter"}
 
 
 SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;left:20px;top:10px" id=clock>0</p>
@@ -1072,7 +1077,10 @@ def test_other_actions_on_a_page_that_changed_under_them_are_skipped(
     async def check(page, runner, answer, texts) -> None:
         if changed:
             assert await page.evaluate(effect) == untouched
-            assert f"changed before {reply.split()[0]}" in texts[1]
+            assert (
+                f"changed before {executor_actions.parse_action(reply)['action']}"
+                in texts[1]
+            )
             assert "write done" in texts[1]  # the way out when the target is gone
             # A small model copies an old line from the history, so its old place must not be there.
             assert reply == "enter" or reply not in texts[1]
@@ -2224,6 +2232,31 @@ def test_enter_settles_before_the_next_screenshot(
     monkeypatch.setattr(Executor, "settle", settle)
     monkeypatch.setattr(Executor, "screenshot", capture)
     reply = "click 500 625 Name\ntype Ada\nenter\n"
+    run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+@pytest.mark.parametrize("press", ["enter", "key Enter"])
+def test_key_enter_ends_the_step_and_settles_like_enter(
+    monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """The lines after Enter were planned on a screenshot the key press may have replaced."""
+    settle = AsyncMock()
+    screenshot = Executor.screenshot
+    frames: list[tuple[int, int]] = []
+
+    async def capture(self: Executor) -> bytes:
+        frames.append((await self.page.evaluate("window.enters"), settle.await_count))
+        return await screenshot(self)
+
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert (values[0], values[2], values[3]) == ("", "Ada", 1)
+        assert [frame for frame in frames if frame[0]] == [(1, 1)]
+        assert "click 500 125 Body" not in texts[1]
+
+    monkeypatch.setattr(Executor, "settle", settle)
+    monkeypatch.setattr(Executor, "screenshot", capture)
+    reply = f"click 500 625 Name\ntype Ada\n{press}\nclick 500 125 Body\ntype Late\n"
     run_script(monkeypatch, [reply, "done"], check, FIELDS)
 
 

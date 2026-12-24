@@ -22,6 +22,7 @@ from gateway.executor.tabs import Tabs
 from gateway.router import route_request
 from gateway.session import options, routing
 from gateway.session.gateway import Gateway
+from gateway.tool_calls import tool_action
 from patching import patched
 from PIL import Image
 from pydantic import JsonValue
@@ -678,6 +679,14 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     start + end + action + "data: [DONE]\n\n"
                 )
                 self.assertEqual(actions, [{"action": "key", "key": "ArrowRight"}])
+
+    def test_key_enter_in_any_case_is_the_enter_action(self) -> None:
+        for key in ("Enter", "enter", "ENTER"):
+            with self.subTest(key=key):
+                self.assertEqual(tool_action("key", {"key": key}), {"action": "enter"})
+        self.assertEqual(
+            tool_action("key", {"key": "Escape"}), {"action": "key", "key": "Escape"}
+        )
 
     async def test_mixed_stream_dispatches_once(self) -> None:
         """The same key may be exposed both as content and as a native call."""

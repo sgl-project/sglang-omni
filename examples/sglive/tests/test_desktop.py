@@ -2931,7 +2931,8 @@ def test_the_note_about_a_changed_window_leaves_out_the_old_place(
     [
         ("type milk\nkey Control+s", True),
         ("type milk\nkey Tab\nkey Control+s", True),
-        ("key Enter\nkey Control+s", False),
+        # A key that ends the step on purpose (Enter) is not used here: the lines after it are dropped, not skipped.
+        ("key Escape\nkey Control+s", False),
     ],
 )
 def test_the_note_about_a_changed_window_says_what_was_typed_before_it(
