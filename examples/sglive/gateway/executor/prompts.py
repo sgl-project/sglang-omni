@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, VIEWPORT
 from gateway.tool_calls import ToolDefinition
 
@@ -87,6 +90,12 @@ request needs that and no click does the same, write done and tell the user what
 # After every other line, like hold: a form in the command list makes Qwen fail ordinary tasks.
 HELD_CLICK_RULE = """
 To select several items of a list together, hold a key during the click: click {key} X Y NAME adds one item to the selection, click Shift X Y NAME selects everything from the last clicked item to this one."""
+# What helps in one application only: app_notes/some-name.txt joins the prompt while a window with "some name" in its title
+# is in front, so no other task carries it.
+APP_NOTES = {
+    path.stem.replace("-", " "): "\n" + path.read_text(encoding="utf-8").strip()
+    for path in sorted((Path(__file__).parent / "app_notes").glob("*.txt"))
+}
 NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
 NOTE_PLACE, NOTE_LEAVING = (
     ("window", "an open, or a click or key")
@@ -302,6 +311,15 @@ TOOLS.extend(
         ("question", "Ask the user for missing information and wait for the answer"),
     )
 )
+
+
+def app_note(active_window: str) -> str:
+    """The notes on the application whose name is in the description of the front window, or nothing."""
+    return "".join(
+        note
+        for name, note in APP_NOTES.items()
+        if re.search(rf"\b{re.escape(name)}\b", active_window, re.IGNORECASE)
+    )
 
 
 def uses_pixel_coordinates(model: str) -> bool:

@@ -18,7 +18,7 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.click_review import ClickReview
-from gateway.executor.options import DESKTOP, NOTES, STYLE, dump
+from gateway.executor.options import CLIENT, DESKTOP, NOTES, STYLE, dump
 from gateway.executor.page_scripts import OFFERS_JS
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
@@ -30,6 +30,7 @@ from gateway.executor.prompts import (
     MOUSE_HOLD_HELP,
     NO_ACTION_NOTE,
     SYSTEM_PROMPT,
+    app_note,
     pixel_coords_sentence,
     tools_definitions,
     tools_prompt,
@@ -455,9 +456,13 @@ class ModelCalls:
                 return
 
     async def offers(self, task: str) -> tuple[str, str]:
-        """The help on draw and on holding the mouse button, each only where the page or the request calls for it."""
-        if DESKTOP:
+        """The help on draw and on holding the mouse button, each only where the page or the request calls for it; on the desktop, the notes on the application in front."""
+        if CLIENT:
             return "", ""
+        elif DESKTOP:
+            return "", app_note(await self.tabs.describe())
+        else:
+            pass
         try:
             offered = str(
                 await asyncio.wait_for(
