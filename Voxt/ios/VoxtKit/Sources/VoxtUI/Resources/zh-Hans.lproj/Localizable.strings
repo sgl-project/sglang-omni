@@ -997,3 +997,10 @@
 "Detailed cleanup that follows your corrections as you speak." = "整理更细致，说话时改口也能跟上。";
 "Download: %@" = "下载大小：%@";
 "The first setup takes about a minute per model." = "每个模型首次准备约需一分钟。";
+
+"Claude, GPT, Gemini, and more" = "覆盖 Claude、GPT、Gemini 等模型";
+"Use your ChatGPT account" = "使用你的 ChatGPT 账号";
+"Use an API key" = "使用 API Key";
+"OpenAI, Anthropic, custom gateway" = "OpenAI、Anthropic、自定义网关";
+"Apply configuration?" = "要应用此配置吗？";
+"Apply" = "应用";

@@ -997,3 +997,10 @@
 "Detailed cleanup that follows your corrections as you speak." = "Detailed cleanup that follows your corrections as you speak.";
 "Download: %@" = "Download: %@";
 "The first setup takes about a minute per model." = "The first setup takes about a minute per model.";
+
+"Claude, GPT, Gemini, and more" = "Claude, GPT, Gemini, and more";
+"Use your ChatGPT account" = "Use your ChatGPT account";
+"Use an API key" = "Use an API key";
+"OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, custom gateway";
+"Apply configuration?" = "Apply configuration?";
+"Apply" = "Apply";

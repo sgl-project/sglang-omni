@@ -207,6 +207,10 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var iCloudLastSyncedAt: Date?
     /// True when settings or an API key were restored automatically from iCloud on launch.
     @Published public private(set) var restoredFromICloud = false
+    /// Staged provisioning profile received from a `voxt://setup?data=...` link awaiting user confirmation.
+    @Published public var pendingProvisioningProfile: VoxtProvisioningProfile?
+    /// Active organization name when configured via MDM Managed App Configuration or a setup profile.
+    @Published public private(set) var activeManagedOrganization: String?
     /// Pending `.voxtlibrary` file waiting for user confirmation in `LibraryImportSheet`.
     @Published public var pendingLibrary: Library?
     /// Filename of the pending `.voxtlibrary` file (e.g., `Voxt-Mac-settings.voxtlibrary`).
@@ -412,7 +416,10 @@ public final class AppModel: ObservableObject {
         self.updateChecker = updateChecker ?? AppUpdateChecker(lastCheckedAt: persistedCheckedAt)
         self.updateHintStore = channel.map(AppUpdateHintStore.forChannel) ?? AppUpdateHintStore.shared()
         self.syncStatus = syncProvider == nil ? .localOnly : .idle(lastSynced: nil)
-        let syncOn = defaults.object(forKey: ICloudSettingsSync.enabledDefaultsKey) as? Bool ?? true
+        let mdmProfile = VoxtProvisioningProfile.fromManagedDefaults(defaults)
+        let syncOn = (mdmProfile?.disableICloudSync == true)
+            ? false
+            : (defaults.object(forKey: ICloudSettingsSync.enabledDefaultsKey) as? Bool ?? true)
         self.iCloudSyncEnabled = syncOn
         settingsStore = SettingsStore(directory: directory)
         historyStore = HistoryStore(directory: directory)
@@ -638,6 +645,7 @@ public final class AppModel: ObservableObject {
         ingestPendingKeyboardHistory()
         syncKnownDictionaryTerms()
         syncExperimentalKeyboardMicConfig()
+        applyManagedConfigurationIfPresent()
         if cloudSync != nil {
             iCloudObserver = NotificationCenter.default.addObserver(
                 forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
@@ -902,6 +910,10 @@ public final class AppModel: ObservableObject {
             }
             return
         }
+        if VoxtProvisioningProfile.isSetupURL(url) {
+            pendingProvisioningProfile = VoxtProvisioningProfile.parseSetupURL(url)
+            return
+        }
         if DictationChannel.isKeyboardMicSettings(url) {
             showAppUpdateSheet = false
             activeFeatureOnboarding = nil
@@ -933,6 +945,117 @@ public final class AppModel: ObservableObject {
         if url.isFileURL {
             openLibrary(url)
         }
+    }
+
+    // MARK: - Zero-Server MDM & Setup Link Provisioning
+
+    /// Applies Apple MDM Managed App Configuration (`com.apple.configuration.managed`)
+    /// idempotently if present in `defaults`. No-op for unmanaged personal devices.
+    public func applyManagedConfigurationIfPresent() {
+        guard let profile = VoxtProvisioningProfile.fromManagedDefaults(defaults) else { return }
+        applyProvisioningProfile(profile, source: "mdm")
+    }
+
+    /// Confirms and applies the staged `voxt://setup` provisioning profile.
+    public func confirmPendingProvisioningProfile() {
+        guard let profile = pendingProvisioningProfile else { return }
+        pendingProvisioningProfile = nil
+        applyProvisioningProfile(profile, source: "setup_url")
+    }
+
+    /// Dismisses the staged `voxt://setup` provisioning profile without changing settings.
+    public func cancelPendingProvisioningProfile() {
+        pendingProvisioningProfile = nil
+    }
+
+    /// Idempotently applies a validated non-secret provisioning profile without overwriting
+    /// existing user credentials or duplicating accounts, dictionary terms, or MCP servers.
+    public func applyProvisioningProfile(_ profile: VoxtProvisioningProfile, source: String) {
+        guard let valid = profile.validated() else { return }
+        if let org = valid.organization {
+            activeManagedOrganization = org
+        }
+
+        if let baseURL = valid.llmBaseURL {
+            let label = valid.llmProviderName ?? valid.organization ?? "Gateway"
+            if var existing = settings.providerAccounts.first(where: { $0.llmBaseURL == baseURL }) {
+                if existing.label.isEmpty { existing.label = label }
+                _ = saveProviderAccount(existing, apiKey: nil)
+                activateLanguageModel(account: existing, model: valid.llmModel ?? settings.languageModel.model)
+            } else {
+                let created = createCustomOpenAICompatibleAccount(
+                    label: label,
+                    llmBaseURL: baseURL,
+                    supportsSpeech: false,
+                    supportsLanguage: true
+                ).account
+                activateLanguageModel(account: created, model: valid.llmModel ?? "")
+            }
+        } else if let presetID = valid.llmPreset {
+            settings.languageModel.preset = presetID
+            if let model = valid.llmModel {
+                settings.languageModel.model = model
+            }
+        } else if let model = valid.llmModel {
+            settings.languageModel.model = model
+        }
+
+        if valid.enforceLocalSpeech == true {
+            settings.speech.engine = (valid.speechEngine == "local") ? .local : .onDevice
+        } else if let sEngine = valid.speechEngine {
+            switch sEngine {
+            case "onDevice": settings.speech.engine = .onDevice
+            case "local": settings.speech.engine = .local
+            case "remote": settings.speech.engine = .remote
+            default: break
+            }
+        }
+        if let sURL = valid.speechBaseURL, valid.enforceLocalSpeech != true {
+            settings.speech.endpoint = sURL
+        }
+        if let sModel = valid.speechModel, valid.enforceLocalSpeech != true {
+            settings.speech.model = sModel
+        }
+
+        if valid.disableICloudSync == true {
+            defaults.set(false, forKey: ICloudSettingsSync.enabledDefaultsKey)
+            setICloudSyncEnabled(false)
+        }
+
+        if let terms = valid.dictionaryTerms, !terms.isEmpty {
+            var existingKeys = Set(settings.dictionary.terms.map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            for raw in terms {
+                let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty, existingKeys.insert(t.lowercased()).inserted else { continue }
+                settings.dictionary.terms.append(Term(term: t))
+            }
+        }
+
+        if let servers = valid.mcpServers, !servers.isEmpty {
+            for srv in servers {
+                let exists = settings.connectors.contains {
+                    $0.endpoint.caseInsensitiveCompare(srv.url) == .orderedSame
+                }
+                guard !exists else { continue }
+                let slug = srv.name
+                    .lowercased()
+                    .filter { $0.isLetter || $0.isNumber || $0 == "-" }
+                let id = "mcp-\(slug.isEmpty ? "server" : slug)-\(UUID().uuidString.prefix(6).lowercased())"
+                let config = KotoMCPServerConfig(
+                    id: id,
+                    kind: "custom",
+                    name: srv.name,
+                    endpoint: srv.url,
+                    authMode: .oauth,
+                    customHeaderName: "Authorization",
+                    connected: false
+                )
+                upsertConnector(config)
+            }
+        }
+
+        saveNow()
+        DiagnosticsLog.shared.record(.app, "provisioning.applied", fields: ["source": source])
     }
 
     /// Activates the background keyboard dictation session now and remembers
@@ -3925,6 +4048,7 @@ public final class AppModel: ObservableObject {
         saveNow()
         syncKnownDictionaryTerms()
         syncExperimentalKeyboardMicConfig()
+        applyManagedConfigurationIfPresent()
         objectWillChange.send()
         return result
     }

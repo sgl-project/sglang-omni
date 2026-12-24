@@ -219,6 +219,15 @@ public struct RootView: View {
         } message: {
             Text(model.libraryMessage ?? "")
         }
+        .alert(L("Apply configuration?"), isPresented: Binding(
+            get: { model.pendingProvisioningProfile != nil },
+            set: { if !$0 { model.cancelPendingProvisioningProfile() } }
+        )) {
+            Button(L("Apply")) { model.confirmPendingProvisioningProfile() }
+            Button(L("Cancel"), role: .cancel) { model.cancelPendingProvisioningProfile() }
+        } message: {
+            Text((model.pendingProvisioningProfile?.summaryLines ?? []).joined(separator: "\n"))
+        }
         .task {
             AppModel.removeExports()
             await model.loadCatalogues()

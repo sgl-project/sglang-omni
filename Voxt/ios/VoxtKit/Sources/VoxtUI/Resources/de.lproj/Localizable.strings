@@ -991,3 +991,10 @@
 "Detailed cleanup that follows your corrections as you speak." = "Gründliche Bereinigung, die Ihren Korrekturen beim Sprechen folgt.";
 "Download: %@" = "Download: %@";
 "The first setup takes about a minute per model." = "Die erste Einrichtung dauert etwa eine Minute pro Modell.";
+
+"Claude, GPT, Gemini, and more" = "Claude, GPT, Gemini und mehr";
+"Use your ChatGPT account" = "Dein ChatGPT-Konto verwenden";
+"Use an API key" = "API-Schlüssel verwenden";
+"OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, eigenes Gateway";
+"Apply configuration?" = "Konfiguration anwenden?";
+"Apply" = "Anwenden";

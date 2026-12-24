@@ -419,6 +419,13 @@ private struct ConnectAIStep: View {
     @State private var revealKey = false
     @State private var reuseOpenAIForSpeech = true
     @State private var showEditorWhenReady = false
+    @State private var showAPIKeyEditor = false
+    @State private var oauthBusy = false
+    @State private var oauthActiveProvider: String?
+    @State private var oauthLastProvider = "openrouter"
+    @State private var oauthError: String?
+    @State private var showManualPaste = false
+    @State private var manualCallback = ""
     @State private var testing = false
     @State private var testSucceeded = false
     @State private var testMessage: String?
@@ -481,102 +488,194 @@ private struct ConnectAIStep: View {
                     }
                 }
             } else {
+                // Card 1: One-tap OAuth sign-in (OpenRouter PKCE & OpenAI Sign in with ChatGPT)
                 VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
                     VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
-                        HStack {
-                            Text(L("Service"))
-                                .voxtText(.footnote)
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                            Spacer()
-                            Menu {
-                                ForEach(model.presets) { preset in
-                                    Button {
-                                        model.settings.languageModel.preset = preset.id
-                                        model.settings.languageModel.baseURL = ""
-                                        model.settings.languageModel.model = ""
-                                    } label: {
-                                        if preset.id == model.settings.languageModel.preset {
-                                            Label(preset.name, systemImage: "checkmark")
-                                        } else {
-                                            Text(preset.name)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                VoxtActionChip(model.llmDisplayName, trailingSymbol: "chevron.down", style: .outlined)
-                            }
+                        oauthRowButton(
+                            providerID: "openrouter",
+                            glyph: "OR",
+                            title: L("Sign in with OpenRouter"),
+                            subtitle: L("Claude, GPT, Gemini, and more"),
+                            identifier: "onboarding.signInOpenRouter"
+                        ) {
+                            startOAuthSignIn(provider: "openrouter")
                         }
 
-                        if selectedPreset?.keyOptional != true {
-                            VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
-                                Text(L("API key"))
-                                    .voxtText(.footnote)
-                                    .foregroundStyle(theme.colors.textSecondary.color)
+                        oauthRowButton(
+                            providerID: "codex",
+                            glyph: "OA",
+                            title: L("Sign in with OpenAI"),
+                            subtitle: L("Use your ChatGPT account"),
+                            identifier: "onboarding.signInOpenAI"
+                        ) {
+                            startOAuthSignIn(provider: "codex")
+                        }
 
-                                HStack(spacing: VoxtSpacing.sp2) {
-                                    Group {
-                                        if revealKey {
-                                            TextField(L("Paste API key"), text: $apiKey)
-                                        } else {
-                                            SecureField(L("Paste API key"), text: $apiKey)
-                                        }
-                                    }
-                                    #if os(iOS)
-                                    .textInputAutocapitalization(.never)
-                                    #endif
-                                    .autocorrectionDisabled()
-                                    .font(.system(size: 14, design: .monospaced))
-                                    .accessibilityIdentifier("onboarding.apiKey")
+                        Button {
+                            withAnimation(VoxtMotion.snappy) {
+                                showManualPaste.toggle()
+                            }
+                        } label: {
+                            Text(L("Having trouble? Paste sign-in link"))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                        .buttonStyle(.plain)
 
-                                    Button {
-                                        revealKey.toggle()
-                                    } label: {
-                                        Image(systemName: revealKey ? "eye.slash" : "eye")
-                                            .font(.system(size: 14, weight: .medium))
-                                            .foregroundStyle(theme.colors.textSecondary.color)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+                        if showManualPaste {
+                            TextField(L("Paste callback URL or code"), text: $manualCallback)
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                                .autocorrectionDisabled()
+                                .font(.system(size: 13, design: .monospaced))
                                 .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
+                                .padding(.vertical, 9)
                                 .background(theme.colors.groupedCanvas.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
                                 )
+                            Button(L("Complete sign-in")) {
+                                completeManualOAuth()
                             }
+                            .buttonStyle(.voxt(.secondary, size: .compact))
+                            .disabled(oauthBusy || manualCallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
 
-                        if isOpenAI {
-                            Toggle(isOn: $reuseOpenAIForSpeech) {
-                                Text(L("Also use this OpenAI key for speech recognition"))
-                                    .voxtText(.footnote)
-                                    .foregroundStyle(theme.colors.textPrimary.color)
-                            }
-                        }
-
-                        Button {
-                            persistCurrentKeyIfNeeded()
-                            testTask?.cancel()
-                            testTask = Task { await runTest() }
-                        } label: {
-                            HStack(spacing: VoxtSpacing.sp2) {
-                                if testing {
-                                    ProgressView().controlSize(.small)
-                                }
-                                Text(testing ? L("Testing…") : L("Test connection"))
-                            }
-                        }
-                        .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
-                        .disabled(testing || (selectedPreset?.keyOptional != true && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                        .accessibilityIdentifier("onboarding.testAI")
-
-                        if let testMessage {
-                            VoxtNotice(tone: testSucceeded ? .success : .error, message: testMessage)
+                        if let oauthError {
+                            VoxtNotice(tone: .error, message: oauthError)
                         }
                     }
                 }
 
+                // Card 2: Collapsible manual API key entry
+                VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
+                    VStack(alignment: .leading, spacing: showAPIKeyEditor ? VoxtSpacing.sp3 : 0) {
+                        Button {
+                            withAnimation(VoxtMotion.snappy) {
+                                showAPIKeyEditor.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp3) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("Use an API key"))
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Text(L("OpenAI, Anthropic, custom gateway"))
+                                        .voxtText(.footnote)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: showAPIKeyEditor ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("onboarding.useAPIKey")
+
+                        if showAPIKeyEditor {
+                            Divider()
+                                .overlay(theme.colors.divider.color)
+
+                            HStack {
+                                Text(L("Service"))
+                                    .voxtText(.footnote)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                Spacer()
+                                Menu {
+                                    ForEach(model.presets) { preset in
+                                        Button {
+                                            model.settings.languageModel.preset = preset.id
+                                            model.settings.languageModel.baseURL = ""
+                                            model.settings.languageModel.model = ""
+                                        } label: {
+                                            if preset.id == model.settings.languageModel.preset {
+                                                Label(preset.name, systemImage: "checkmark")
+                                            } else {
+                                                Text(preset.name)
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    VoxtActionChip(model.llmDisplayName, trailingSymbol: "chevron.down", style: .outlined)
+                                }
+                            }
+
+                            if selectedPreset?.keyOptional != true {
+                                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                    Text(L("API key"))
+                                        .voxtText(.footnote)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+
+                                    HStack(spacing: VoxtSpacing.sp2) {
+                                        Group {
+                                            if revealKey {
+                                                TextField(L("Paste API key"), text: $apiKey)
+                                            } else {
+                                                SecureField(L("Paste API key"), text: $apiKey)
+                                            }
+                                        }
+                                        #if os(iOS)
+                                        .textInputAutocapitalization(.never)
+                                        #endif
+                                        .autocorrectionDisabled()
+                                        .font(.system(size: 14, design: .monospaced))
+                                        .accessibilityIdentifier("onboarding.apiKey")
+
+                                        Button {
+                                            revealKey.toggle()
+                                        } label: {
+                                            Image(systemName: revealKey ? "eye.slash" : "eye")
+                                                .font(.system(size: 14, weight: .medium))
+                                                .foregroundStyle(theme.colors.textSecondary.color)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(theme.colors.groupedCanvas.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+                                    )
+                                }
+                            }
+
+                            if isOpenAI {
+                                Toggle(isOn: $reuseOpenAIForSpeech) {
+                                    Text(L("Also use this OpenAI key for speech recognition"))
+                                        .voxtText(.footnote)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                }
+                            }
+
+                            Button {
+                                persistCurrentKeyIfNeeded()
+                                testTask?.cancel()
+                                testTask = Task { await runTest() }
+                            } label: {
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    if testing {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                    Text(testing ? L("Testing…") : L("Test connection"))
+                                }
+                            }
+                            .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                            .disabled(testing || (selectedPreset?.keyOptional != true && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                            .accessibilityIdentifier("onboarding.testAI")
+
+                            if let testMessage {
+                                VoxtNotice(tone: testSucceeded ? .success : .error, message: testMessage)
+                            }
+                        }
+                    }
+                }
+
+                // Card 3: Existing Mac library import
                 VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
                     HStack(spacing: VoxtSpacing.sp3) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -616,6 +715,9 @@ private struct ConnectAIStep: View {
                 showEditorWhenReady = true
             }
             loadKeyForCurrentPreset()
+            if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                showAPIKeyEditor = true
+            }
         }
         .onChange(of: reuseOpenAIForSpeech) { _, enabled in
             if !enabled,
@@ -631,6 +733,107 @@ private struct ConnectAIStep: View {
         .onDisappear {
             testTask?.cancel()
             testTask = nil
+        }
+    }
+
+    @ViewBuilder
+    private func oauthRowButton(
+        providerID: String,
+        glyph: String,
+        title: String,
+        subtitle: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isBusyHere = oauthBusy && oauthActiveProvider == providerID
+        Button(action: action) {
+            HStack(spacing: VoxtSpacing.sp3) {
+                AppFaviconView(url: nil, glyph: glyph, bundledID: providerID, size: 34, cornerRadius: 9)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                    Text(subtitle)
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+                Spacer(minLength: 0)
+                if isBusyHere {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.colors.textMuted.color)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.colors.control.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(oauthBusy)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func startOAuthSignIn(provider: String) {
+        oauthBusy = true
+        oauthActiveProvider = provider
+        oauthLastProvider = provider
+        oauthError = nil
+        Task {
+            defer {
+                oauthBusy = false
+                oauthActiveProvider = nil
+            }
+            do {
+                if provider == "openrouter" {
+                    _ = try await model.startOpenRouterSignIn()
+                } else {
+                    _ = try await model.startOpenAISignIn()
+                }
+                showEditorWhenReady = false
+                loadKeyForCurrentPreset()
+            } catch {
+                if !(error is CancellationError) {
+                    let msg = VoxtErrorDisplay.message(for: error)
+                    if !msg.lowercased().contains("cancel") {
+                        oauthError = msg
+                    }
+                }
+            }
+        }
+    }
+
+    private func completeManualOAuth() {
+        let input = manualCallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
+        oauthBusy = true
+        oauthActiveProvider = oauthLastProvider
+        oauthError = nil
+        Task {
+            defer {
+                oauthBusy = false
+                oauthActiveProvider = nil
+            }
+            do {
+                if oauthLastProvider == "openrouter" {
+                    _ = try await model.exchangeOpenRouterCallback(input)
+                } else {
+                    _ = try await model.exchangeOpenAICallback(input)
+                }
+                manualCallback = ""
+                showManualPaste = false
+                showEditorWhenReady = false
+                loadKeyForCurrentPreset()
+            } catch {
+                oauthError = VoxtErrorDisplay.message(for: error)
+            }
         }
     }
 

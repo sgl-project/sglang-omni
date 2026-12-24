@@ -251,15 +251,17 @@ extension AppModel {
             supportsOAuthSignIn: true
         )
         let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedAccount: ProviderAccount
         if let targetID = targetAccountID,
            var existing = settings.providerAccounts.first(where: { $0.id == targetID }) {
             if !cleanLabel.isEmpty { existing.label = cleanLabel }
             _ = saveProviderAccount(existing, apiKey: key)
+            resolvedAccount = existing
         } else {
             let existingIDs = Set(configuredProviderAccounts.map(\.id))
             let hasDefault = existingIDs.contains("openrouter")
             if !hasDefault && targetAccountID == nil {
-                _ = createProviderAccount(for: entry, label: cleanLabel, apiKey: key)
+                resolvedAccount = createProviderAccount(for: entry, label: cleanLabel, apiKey: key).account
             } else if let targetID = targetAccountID, !targetID.isEmpty {
                 let acct = ProviderAccount(
                     id: targetID,
@@ -269,9 +271,17 @@ extension AppModel {
                     supportsLanguage: entry.llmPresetID != nil
                 )
                 _ = saveProviderAccount(acct, apiKey: key)
+                resolvedAccount = acct
             } else {
-                _ = createProviderAccount(for: entry, label: cleanLabel, apiKey: key)
+                resolvedAccount = createProviderAccount(for: entry, label: cleanLabel, apiKey: key).account
             }
+        }
+        // Activate newly signed-in OpenRouter account when the user had no working LLM yet.
+        let activeKey = (keys.key(KeyAccount.languageModel(settings.languageModel.preset)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if activeKey.isEmpty {
+            let defaultModel = presets.first(where: { $0.id == "openrouter" })?.defaultModel ?? ""
+            activateLanguageModel(account: resolvedAccount, model: defaultModel)
         }
         objectWillChange.send()
         return key
