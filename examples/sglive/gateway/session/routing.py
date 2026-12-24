@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from copy import deepcopy
 
 import anthropic
 import httpx
@@ -400,7 +401,10 @@ class Routing:
                 )
                 if not run or draft is not None:
                     task = self.look_task(text)
+                # note (XinhhD): The instruction must be visible to corrections, but recording it can evict older requests.
+                previous_memory = deepcopy(self.memory) if look else None
                 self.memory.record(EventKind.INSTRUCTION, text)
+                request_number = self.memory.request_number
                 await self.broadcast(
                     {"type": "task", "text": text, "route": route["action"]}
                 )
@@ -428,7 +432,16 @@ class Routing:
                         executor.messages.clear()
                         await executor.settle("", [], None, None)
                         outcome = await executor.run(task)
-                    if outcome == IGNORED:
+                    if outcome is IGNORED:
+                        if (
+                            self.task is asyncio.current_task()
+                            and previous_memory is not None
+                            and self.memory.request_number == request_number
+                            and (draft is None or not draft.used)
+                        ):
+                            self.memory = previous_memory
+                        else:
+                            pass
                         await self.broadcast(
                             {"type": "ignored", "text": text, "terminal": True}
                         )
