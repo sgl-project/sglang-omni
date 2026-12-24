@@ -100,7 +100,7 @@ CohereTranscriber::Transcribe(const std::vector<float> &samples,
   // punctuation, no inverse text normalization, no timestamps and no
   // diarization.
   const std::string language =
-      omni_common::CohereLanguageCode(options.language).value_or("en");
+      omni_common::CohereLanguageCode(options.language);
   const std::string language_token = "<|" + language + "|>";
   omni_common::ChunkDecodeOptions decode_options;
   for (const std::string &token :
@@ -120,8 +120,6 @@ CohereTranscriber::Transcribe(const std::vector<float> &samples,
                                   : std::nullopt;
   decode_options.temperature = options.temperature;
   omni_common::TranscriptionResult result;
-  // Note (khazic): the language actually decoded: an unknown one decodes as
-  // English.
   result.language = language;
   result.finish_reason = omni_common::FinishReason::kStop;
   const bool cuts_at_speech = options.voice_activity_detector != nullptr;

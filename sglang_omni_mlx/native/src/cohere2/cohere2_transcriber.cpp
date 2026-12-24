@@ -89,18 +89,8 @@ std::string LanguageCode(const std::string &language) {
   if (name.empty() || name == "auto") {
     return "";
   } else {
+    return omni_common::CohereLanguageCode(language);
   }
-  const std::string base = name.substr(0, name.find_first_of("-_"));
-  const std::optional<std::string> code =
-      omni_common::CohereLanguageCode(base == "cn" ? "zh" : base);
-  if (!code.has_value()) {
-    throw std::invalid_argument(
-        "Unsupported language: '" + omni_common::FromUtf8Lossy(language) +
-        "'. Use one of ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh, "
-        "or omit it to detect the language.");
-  } else {
-  }
-  return *code;
 }
 
 std::vector<std::pair<size_t, size_t>>

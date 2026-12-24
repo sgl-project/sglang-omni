@@ -20,7 +20,7 @@
 namespace cohere_transcribe {
 
 struct CohereOptions {
-  // An ISO code or an English name; unknown is English.
+  // As CohereLanguageCode takes it; the model does not detect the language.
   std::string language = "en";
   // Punctuation and casing.
   bool use_punctuation = true;

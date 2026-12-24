@@ -36,10 +36,8 @@ struct Cohere2Options {
   void Validate() const;
 };
 
-// The code of one of the model's 14 languages, given as its ISO code or
-// English name in any case, with a region suffix ignored and cn for zh. Empty
-// for "" and "auto", which let the model detect the language; throws
-// std::invalid_argument for any other language.
+// CohereLanguageCode, but empty for "" and "auto", which let the model detect
+// the language.
 std::string LanguageCode(const std::string &language);
 
 // The chunks audio longer than max_chunk_samples is decoded in: each cut at
