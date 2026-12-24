@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import torch
 
-from sglang_omni.models.fun_cosyvoice3 import stages
+from sglang_omni.models.fun_cosyvoice3 import stages, streaming_vocoder
 from sglang_omni.models.fun_cosyvoice3.model_runner import FunCosyVoice3ModelRunner
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State
 from sglang_omni.models.fun_cosyvoice3.request_builders import (
@@ -1085,7 +1085,7 @@ def test_a_last_chunk_and_a_hop_share_a_step_with_the_prefix_pool(
     drain(scheduler)
     if has_prefix_pool:
         # No row finds room, so the last chunk and the hop each keep their own Flow call.
-        scheduler.vocoder.flow.prefix_pool = object()
+        scheduler.vocoder.flow.prefix_pool = SimpleNamespace(prompts={})
         scheduler.vocoder.prefix_cache_rows = lambda total_frames: None
         scheduler.shared_prompt_frames = lambda state, is_final: 0
     else:
@@ -1105,6 +1105,52 @@ def test_a_last_chunk_and_a_hop_share_a_step_with_the_prefix_pool(
         (30 - TOKEN_HOP_LEN) * TOKEN_MEL_RATIO + scheduler.vocoder.hift_hold_frames
     )
     assert set(scheduler.stream_states) == {"req-b"}
+
+
+def test_a_step_starts_new_streams_before_buffered_ones_up_to_its_frame_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, scheduler = make_scheduler()
+    scheduler.clock = Clock()
+    for request_id in ("buffered", "behind"):
+        scheduler.handle_streaming_new_request(request_id, stream_payload(request_id))
+        scheduler.ingest_stream_item(request_id, item(list(range(28))))
+    serve(scheduler)
+    for request_id in ("buffered", "behind"):
+        scheduler.ingest_stream_item(request_id, item(list(range(25)) * 4))
+    for request_id in ("new", "newer"):
+        scheduler.handle_streaming_new_request(request_id, stream_payload(request_id))
+        scheduler.ingest_stream_item(request_id, item(list(range(28))))
+    states = dict(scheduler.stream_state_items())
+    states["buffered"].speech_offset = 10 * scheduler.sample_rate
+    states["behind"].speech_offset = 0
+    for request_id in ("buffered", "behind"):
+        states[request_id].flow_cache = object()
+
+    def step() -> list[str]:
+        return [request_id for request_id, _ in scheduler.select_step_participants()]
+
+    order = ["behind", "new", "newer", "buffered"]
+    assert step() == order
+    scheduler.vocoder.flow.prefix_pool = SimpleNamespace(prompts={})
+    ratio = scheduler.vocoder.flow.token_mel_ratio
+    prompt_tokens = int(states["new"].prompt_token.shape[1])
+    hop_frames = states["behind"].hop_len * ratio
+    first_frames = (prompt_tokens + TOKEN_HOP_LEN) * ratio
+    for limit, count in (
+        (0, 1),
+        (hop_frames + first_frames, 2),
+        (hop_frames + 2 * first_frames, 3),
+        (2 * hop_frames + 2 * first_frames, 4),
+    ):
+        monkeypatch.setattr(streaming_vocoder, "STEP_FRAME_LIMIT", limit)
+        assert step() == order[:count]
+    # A prompt the cache already holds leaves only its last chunk to solve.
+    scheduler.vocoder.flow.prefix_pool.prompts[None] = object()
+    monkeypatch.setattr(
+        streaming_vocoder, "STEP_FRAME_LIMIT", hop_frames + 4 * TOKEN_HOP_LEN * ratio
+    )
+    assert step() == order[:3]
 
 
 def test_a_wide_row_shares_one_step_with_short_rows_at_their_own_lengths() -> None:

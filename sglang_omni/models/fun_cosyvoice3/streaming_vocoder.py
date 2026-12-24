@@ -58,6 +58,10 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 24000
 
+# A stream with this much audio left to play lets the first audio of others go first.
+BUFFERED_SECONDS = 0.3
+# note (XXXXRT): new Flow frames of a step over the prefix cache. A longer step solves each frame a little cheaper, but a new stream waits for all of it: at 32 streams on H200 this limit cuts first audio by a fifth and costs 0-7% of throughput.
+STEP_FRAME_LIMIT = 1400
 # note (zhaochenyang20): margin past the next whole-utterance batch for one stream step; 0.8 s cost 1-3% of mixed-load throughput on H100 with no playback gain.
 STREAM_STEP_HEADROOM_SECONDS = 0.4
 
@@ -737,26 +741,25 @@ class FunCosyVoice3StreamingVocoderScheduler(
         ranked_unstarted = [
             (request_id, state) for _, request_id, state in sorted(unstarted)
         ]
-        horizon_seconds = self.yield_horizon_seconds
-        if horizon_seconds is None:
-            ranked = [
-                (request_id, state) for _, request_id, state in ranked_started
-            ] + ranked_unstarted
-        else:
-            # note (zhaochenyang20): a step yielded by a non-streaming batch is led by the streams that called for it, so a buffered stream cannot take it.
-            ranked = (
-                [
-                    (request_id, state)
-                    for slack_seconds, request_id, state in ranked_started
-                    if slack_seconds < horizon_seconds
-                ]
-                + ranked_unstarted
-                + [
-                    (request_id, state)
-                    for slack_seconds, request_id, state in ranked_started
-                    if slack_seconds >= horizon_seconds
-                ]
-            )
+        # note (zhaochenyang20): a step yielded by a non-streaming batch is led by the streams that called for it, so a buffered stream cannot take it.
+        horizon_seconds = (
+            BUFFERED_SECONDS
+            if self.yield_horizon_seconds is None
+            else self.yield_horizon_seconds
+        )
+        ranked = (
+            [
+                (request_id, state)
+                for slack_seconds, request_id, state in ranked_started
+                if slack_seconds < horizon_seconds
+            ]
+            + ranked_unstarted
+            + [
+                (request_id, state)
+                for slack_seconds, request_id, state in ranked_started
+                if slack_seconds >= horizon_seconds
+            ]
+        )
         if not ranked:
             return []
         else:
@@ -774,7 +777,35 @@ class FunCosyVoice3StreamingVocoderScheduler(
                     for request_id, state in ranked
                     if state.next_decode() in step_decodes
                 ]
-                return peers[: self.max_batch_size]
+                return self.limit_step(peers[: self.max_batch_size])
+
+    def limit_step(
+        self, ranked: list[tuple[str, CosyVoice3StreamState]]
+    ) -> list[tuple[str, CosyVoice3StreamState]]:
+        """The leading streams whose new frames fit STEP_FRAME_LIMIT, one at least."""
+        flow = self.vocoder.flow
+        if flow.prefix_pool is None:
+            return ranked
+        else:
+            pass
+        frame_count = 0
+        for index, (_, state) in enumerate(ranked):
+            if state.next_decode() == "leftover":
+                token_count = len(state.tokens) - state.token_offset
+            else:
+                token_count = state.hop_len
+            if state.flow_cache is not None:
+                pass
+            elif state.prompt_key in flow.prefix_pool.prompts:
+                token_count += self.token_hop_len
+            else:
+                token_count += int(state.prompt_token.shape[1])
+            frame_count += token_count * flow.token_mel_ratio
+            if frame_count > STEP_FRAME_LIMIT and index > 0:
+                return ranked[:index]
+            else:
+                pass
+        return ranked
 
     def launch_step(
         self, participants: list[tuple[str, CosyVoice3StreamState]]
