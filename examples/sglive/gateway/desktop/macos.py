@@ -568,11 +568,27 @@ class DesktopPage:
         ax.check_input(element)
         if element is None or not target.window:
             raise PlaywrightError("No focused text target")
-        if not is_chromium(target.pid):
+        chromium = is_chromium(target.pid)
+        if ax.attribute(element, "AXRole") in (
+            *ax.PRESSED_ROLES,
+            *ax.TEXT_ROLES,
+            "AXWebArea",
+            "AXList",
+            "AXCheckBox",
+            "AXRadioButton",
+        ) and not ax.is_text_field(element, allow_paste_only=not chromium):
+            raise PlaywrightError(
+                "No editable field has focus. Check the app and click the intended field before typing."
+            )
+        elif not chromium:
             state = ax.text_state(element)
             if ax.insert(element, text):
                 await ax.wait_for_insert(element, state)
                 return
+            else:
+                pass
+        else:
+            pass
         before = ax.selection(element)
         if before is None and ARITHMETIC.fullmatch(text):
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.

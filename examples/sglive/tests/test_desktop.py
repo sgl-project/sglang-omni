@@ -2856,6 +2856,59 @@ def test_text_that_does_not_appear_may_still_be_typed(
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
+    "chromium,attributes,writable,accepts_paste",
+    [
+        (True, {"AXRole": "AXWebArea"}, False, False),
+        (True, {"AXRole": "AXButton"}, False, False),
+        (False, {"AXRole": "AXList"}, False, False),
+        (True, {"AXRole": "AXTextField"}, False, False),
+        (False, {"AXRole": "AXTextField", "AXEditable": False}, False, False),
+        (False, {"AXRole": "AXTextArea", "AXEnabled": False}, False, False),
+        (True, {"AXRole": "AXTextField"}, True, True),
+        (False, {"AXRole": "AXTextArea"}, False, True),
+        (True, {"AXRole": "AXGroup"}, False, True),
+    ],
+)
+def test_typing_after_a_missed_click(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: bool,
+    attributes: dict[str, str | bool],
+    writable: bool,
+    accepts_paste: bool,
+) -> None:
+    """After a missed click, typing into the page sent a paste and reported success."""
+    page, target, events = quartz_page
+    paste = MagicMock()
+    monkeypatch.setattr(ax, "Paste", paste)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    selection = None if attributes["AXRole"] == "AXList" else (0, 0)
+    monkeypatch.setattr(ax, "selection", lambda element: selection)
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, name, out: (0, attributes.get(name)),
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementIsAttributeSettable",
+        lambda element, name, out: (0, writable),
+    )
+    typing = page.act(target, {"action": "type", "text": "534263"})
+    if accepts_paste:
+        asyncio.run(typing)
+        paste.assert_called_once_with("534263")
+        assert events.count("key") == 1
+    else:
+        with pytest.raises(PlaywrightError, match="focus"):
+            asyncio.run(typing)
+        paste.assert_not_called()
+        assert "key" not in events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
     "bundle,chromium",
     [
         ("com.google.Chrome", True),

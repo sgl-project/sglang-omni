@@ -387,7 +387,9 @@ def optional_attribute(element: AXUIElementRef, name: str) -> tuple[
     return False, None
 
 
-def is_text_field(element: AXUIElementRef | None) -> bool:
+def is_text_field(
+    element: AXUIElementRef | None, *, allow_paste_only: bool = False
+) -> bool:
     """Whether the focused macOS element accepts text editing."""
     if element is None:
         return False
@@ -410,7 +412,8 @@ def is_text_field(element: AXUIElementRef | None) -> bool:
     if not ok or role not in TEXT_ROLES:
         return False
     return (
-        is_settable(element, "AXValue") is True
+        allow_paste_only
+        or is_settable(element, "AXValue") is True
         or is_settable(element, "AXSelectedText") is True
     )
 
