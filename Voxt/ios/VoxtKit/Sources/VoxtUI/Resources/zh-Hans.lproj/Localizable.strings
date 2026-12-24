@@ -68,7 +68,7 @@
 "Add names, acronyms, or commonly misheard words like Voxt or Figma." = "添加人名、专有名词或易听错的词，如 Voxt、Figma。";
 "Add note" = "记笔记";
 "Add provider" = "添加模型提供方";
-"Add provider account" = "添加云端提供方";
+"Add provider account" = "添加提供方";
 "Add snippet" = "添加短语";
 "Add term" = "添加词条";
 "Add the API key first." = "请先填写 API 密钥。";

@@ -17,18 +17,11 @@ import (
 // versions (higher PRAGMA user_version or additional tables/columns) while
 // still rejecting corrupt or foreign SQLite files missing Voxt's core tables.
 func ReadPortableRaw(ctx context.Context, path string, docKeys []string) (version int, docs map[string][]byte, terms []store.Term, err error) {
-	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{ReadOnly: true})
+	db, err := existingDB(ctx, path, false)
 	if err != nil {
 		return 0, nil, nil, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-
-	if _, err := db.Query(ctx, "PRAGMA trusted_schema=OFF"); err != nil {
-		return 0, nil, nil, err
-	}
-	if _, err := db.Query(ctx, "PRAGMA query_only=ON"); err != nil {
-		return 0, nil, nil, err
-	}
 
 	rows, err := db.Query(ctx, "PRAGMA integrity_check")
 	if err != nil {
