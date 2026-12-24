@@ -110,6 +110,7 @@ class FakeAudioContext {
     this.currentTime = 0;
     this.closed = 0;
     this.starts = [];
+    this.buffers = [];
     this.disconnected = 0;
     this.destination = {};
     this.audioWorklet = { async addModule() {} };
@@ -122,11 +123,12 @@ class FakeAudioContext {
     return { connect() {}, disconnect: () => this.disconnected++ };
   }
   createBuffer(channels, length, sampleRate) {
-    const data = new Float32Array(length);
-    firstBuffer ??= data;
+    const samples = Array.from({ length: channels }, () => new Float32Array(length));
+    this.buffers.push(samples);
+    firstBuffer ??= samples[0];
     return {
       duration: length / sampleRate,
-      getChannelData: () => data,
+      getChannelData: index => samples[index],
     };
   }
   createBufferSource() {
@@ -206,6 +208,104 @@ const dispatchKey = (key) => {
   }
 };
 """
+
+TTS_SETUP_JS = (
+    PLAYBACK_SCENARIO_JS
+    + r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const speak = speechId => emit({ type: "tts_audio", speech_id: speechId, pcm: makePcmBase64(0.25) });
+"""
+)
+
+TTS_STEREO_JS = (
+    TTS_SETUP_JS
+    + r"""
+const samples = Buffer.alloc(8);
+[-32768, 16384, -8192, 32767].forEach((value, index) => samples.writeInt16LE(value, 2 * index));
+const stereo = { type: "tts_audio", speech_id: 1, pcm: samples.toString("base64"), sample_rate: 16000, channels: 2 };
+emit(stereo);
+emit(stereo);
+emit({ type: "tts_done", speech_id: 1 });
+assert.equal(contexts.length, 1);
+assert.equal(contexts[0].closed, 0);
+assert.equal(contexts[0].sampleRate, 16000);
+assert.deepEqual(contexts[0].starts, [0, 2 / 16000]);
+const [left, right] = contexts[0].buffers[0];
+assert.deepEqual([...left], [-1, -0.25]);
+assert.deepEqual([...right], [0.5, 32767 / 32768]);
+assert.equal(getElement("log").children.length, 0);
+
+sendAudio(0.5);
+sendAudio(0.25);
+assert.equal(contexts[0].closed, 1);
+assert.equal(contexts[1].sampleRate, 24000);
+assert.equal(contexts[1].buffers[0].length, 1);
+assert.deepEqual(contexts[1].starts, [0, 0.5]);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
+
+TTS_STOP_JS = (
+    TTS_SETUP_JS
+    + r"""
+speak(1);
+speak(1);
+emit({ type: "tts_stop", speech_id: 1, reason: "superseded" });
+assert.equal(contexts[0].closed, 1);
+speak(1);
+assert.equal(contexts.length, 1);
+speak(2);
+speak(1);
+assert.deepEqual(contexts[1].starts, [0]);
+getElement("stop").onclick();
+speak(2);
+assert.equal(contexts[1].closed, 1);
+assert.equal(contexts.length, 2);
+assert.deepEqual(sent, [{ type: "stop" }]);
+emit({ type: "tts_stop", speech_id: 3 });
+speak(3);
+assert.equal(contexts.length, 2);
+speak(4);
+assert.deepEqual(contexts[2].starts, [0]);
+emit({ type: "stopped", reason: "voice" });
+speak(4);
+assert.equal(contexts[2].closed, 1);
+assert.equal(contexts.length, 3);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
+
+TTS_BARGE_IN_JS = (
+    TTS_SETUP_JS
+    + r"""
+// Full-duplex front audio keeps playing on speech_started when TTS is off.
+sendAudio(0.5);
+emit({ type: "speech_started" });
+assert.equal(contexts.length, 1);
+assert.equal(contexts[0].closed, 0);
+sendAudio(0.25);
+assert.deepEqual(contexts[0].starts, [0, 0.5]);
+
+// TTS audio stops immediately on speech_started and drops late chunks.
+speak(1);
+speak(1);
+emit({ type: "speech_started" });
+assert.equal(contexts[0].closed, 1);
+speak(1);
+assert.equal(contexts.length, 1);
+assert.deepEqual(sent, []);
+speak(2);
+assert.deepEqual(contexts[1].starts, [0]);
+
+// Switching back to front_audio keeps front audio playing on speech_started.
+sendAudio(0.5);
+emit({ type: "speech_started" });
+assert.equal(contexts[1].closed, 0);
+assert.deepEqual(contexts[1].starts, [0, 0.25]);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
 
 LOCAL_STOP_JS = r"""
 // Cycle 1: initial playback semantics (immediate start, back-to-back queueing, jump forward after gap)
@@ -985,6 +1085,15 @@ class ClientPlaybackClockTest(unittest.TestCase):
         self.assertEqual(
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
         )
+
+    def test_tts_stereo_frames_and_front_audio_use_their_own_rates(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_STEREO_JS), {"passed": True})
+
+    def test_tts_discards_late_chunks_after_gateway_or_local_stop(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_STOP_JS), {"passed": True})
+
+    def test_speech_started_interrupts_playback_without_waiting_for_stop(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_BARGE_IN_JS), {"passed": True})
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
         result = self.run_client_harness(PLAYBACK_SCENARIO_JS + LOCAL_STOP_JS)
