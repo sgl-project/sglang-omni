@@ -3382,6 +3382,7 @@ def test_page_controls_come_first_and_a_full_toolbar_cannot_crowd_them_out(
     found = ax.controls(1, (0, 0, 100, 100))
     assert [control["name"] for control in found][:2] == ["buy", "tool0"]
     assert len(found) == ax.MAX_CONTROLS
+    assert found[0]["in_page"] and not found[1]["in_page"]
 
 
 @pytest.fixture
@@ -3542,6 +3543,45 @@ def app_entry(role: str, name: str) -> ax.Control:
     return ax.Control(
         element="control", name=name, role=role, rect=(40, 40, 60, 60), state=""
     )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("by_id", [False, True])
+@pytest.mark.parametrize(
+    "chromium,in_page,at,method",
+    [
+        (True, True, "control", "pointer"),
+        (True, True, "text", "pointer"),
+        (True, False, "control", "accessibility"),
+        (False, True, "control", "accessibility"),
+    ],
+)
+def test_chromium_page_button_uses_one_pointer_click(
+    quartz_page,
+    app_control,
+    monkeypatch: pytest.MonkeyPatch,
+    by_id: bool,
+    chromium: bool,
+    in_page: bool,
+    at: str,
+    method: str,
+) -> None:
+    page, target, log = quartz_page
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
+    app_control.update(name="Green", at=at)
+    control = app_entry("button", "Green")
+    control["in_page"] = in_page
+    result = asyncio.run(
+        page.act(
+            target,
+            {"action": "click", "x": 500, "y": 500, "element": "Green"},
+            control if by_id else None,
+            listed_controls=[control],
+        )
+    )
+    assert result["execution_method"] == method
+    assert app_control["presses"] == (method == "accessibility")
+    assert log.count("down") == log.count("up") == (method == "pointer")
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
@@ -3820,7 +3860,7 @@ def test_a_stop_that_arrives_during_the_last_check_prevents_the_click(
     monkeypatch.setattr(asyncio, "sleep", REAL_SLEEP)
     page.pointer_bar, checks = None, []
 
-    def press(*args) -> bool:
+    def press(*args, chromium: bool) -> bool:
         if listed:
             log.append("down")
         return listed
@@ -4200,7 +4240,7 @@ def test_a_moved_control_is_read_again_once(
 
     pressed = []
 
-    def press(control, x, y, double, held) -> bool:
+    def press(control, x, y, double, held, *, chromium) -> bool:
         if control["rect"][0] == 10:
             raise ax.ControlMoved("Control changed")
         pressed.append((x, y))

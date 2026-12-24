@@ -124,6 +124,8 @@ On a Mac, try “打开文本编辑”, then “新建文档”, then “开始�
 
 To run checks without model services, install `pytest` and run `python -m pytest tests/test_desktop.py tests/test_session_memory.py tests/test_status_bar.py`. For an opt-in Mac smoke test, run `python -m tests.macos_run`. It opens a temporary AppKit window, captures the current display in memory, types test text, operates a checkbox and posts an unmarked Escape. Keep the keyboard and mouse idle during that test.
 
+For the [Mac desktop acceptance cases](https://github.com/sgl-project/sglang-omni/issues/5646), install Chromium with `python -m playwright install chromium` and run `python -m tests.macos_chromium_run` from this directory. Repeat with `--by-id` to start with a numbered control. The test opens a disposable Chromium window and uses the real Mac desktop, including screen capture, pointer input and the pasteboard. Keep the keyboard and mouse idle. It uses scripted replies and a local page to check clicks, typing, dictation and stop, without a model or microphone. The page counts its own clicks. The empty-space check prints the screen feedback separately because other parts of the display can change.
+
 ## How it works
 
 The code is in `gateway/`:
