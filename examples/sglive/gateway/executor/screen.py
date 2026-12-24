@@ -95,7 +95,9 @@ def rgb_mean_difference(difference: Image.Image) -> float:
     return sum(ImageStat.Stat(difference).mean) / 3
 
 
-def classify_wait_change(before: ScreenSample, after: ScreenSample) -> VisualChange:
+def classify_wait_change(
+    before: ScreenSample, after: ScreenSample, *, strong_only: bool = False
+) -> VisualChange:
     if before.data == after.data:
         return VisualChange.UNCHANGED
     elif (
@@ -106,76 +108,10 @@ def classify_wait_change(before: ScreenSample, after: ScreenSample) -> VisualCha
         >= STRONG_RGB_CHANGE
     ):
         return VisualChange.STRONG
-    elif small_change(before, after):
+    elif not strong_only and small_change(before, after):
         return VisualChange.WEAK
     else:
         return VisualChange.UNCHANGED
-
-
-def _mixed_difference(
-    before: Image.Image,
-    anchor: Image.Image,
-    after: Image.Image,
-    region: NormalizedRegion,
-) -> Image.Image:
-    """Compare the action region to the anchor and the rest to the prior frame."""
-    width, height = before.size
-    left, top, right, bottom = region
-    box = (
-        floor(left * width),
-        floor(top * height),
-        ceil(right * width),
-        ceil(bottom * height),
-    )
-    difference = ImageChops.difference(before, after)
-    local_difference = ImageChops.difference(anchor.crop(box), after.crop(box))
-    difference.paste(local_difference, box)
-    return difference
-
-
-def classify_mixed_wait_change(
-    before: ScreenSample,
-    anchor: ScreenSample,
-    after: ScreenSample,
-    region: NormalizedRegion,
-    *,
-    strong_only: bool = False,
-) -> VisualChange:
-    """Keep unseen background changes while absorbing local action feedback."""
-    if before.data == anchor.data == after.data:
-        return VisualChange.UNCHANGED
-    else:
-        pass
-
-    rgb = before.pacing_thumbnail, anchor.pacing_thumbnail, after.pacing_thumbnail
-    if (
-        rgb_mean_difference(_mixed_difference(*rgb, region)) >= STRONG_RGB_CHANGE
-        or ImageStat.Stat(
-            _mixed_difference(*(image.convert("L") for image in rgb), region)
-        ).mean[0]
-        >= 0.5
-    ):
-        return VisualChange.STRONG
-    elif strong_only:
-        return VisualChange.UNCHANGED
-    else:
-        pass
-
-    frames = [
-        Image.open(io.BytesIO(sample.data)).convert("L")
-        for sample in (before, anchor, after)
-    ]
-    if len({frame.size for frame in frames}) != 1:
-        return VisualChange.UNCHANGED
-    else:
-        changed = _mixed_difference(*frames, region).point(
-            lambda level: 255 if level >= CHANGED_LEVELS else 0
-        )
-        return (
-            VisualChange.WEAK
-            if changed.histogram()[255] >= CHANGED_PIXELS
-            else VisualChange.UNCHANGED
-        )
 
 
 def action_visual_effect(

@@ -657,9 +657,7 @@ def test_releasing_frame_is_handed_to_next_decision_once(
     async def run():
         html = '<body style="background:black">'
         if mixed_reply:
-            html += """<style>
-            button{width:45vw;height:780px;appearance:none;background:#eee;outline:none}
-            </style>
+            html += """<style>button{width:45vw;height:780px}</style>
             <script>window.clicks=[]</script>
             <button onclick="window.clicks.push(1);this.textContent='Added'">First</button>
             <button onclick="window.clicks.push(2);this.textContent='Added'">Second</button>"""

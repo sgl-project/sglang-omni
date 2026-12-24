@@ -4,10 +4,11 @@ import asyncio
 import io
 
 import pytest
-from gateway.executor import wait
+from gateway.executor import screen, wait
 from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
+    action_visual_effect,
     classify_wait_change,
     looks_same,
 )
@@ -535,49 +536,73 @@ def test_mixed_wait_probes_before_credit_allows_release(
     asyncio.run(run())
 
 
+@pytest.fixture
+def mixed_wait_frames():
+    boxes = {
+        "local": (20, 24, 38, 40),
+        "wide": (8, 17, 64, 49),
+        "remote": (72, 6, 112, 15),
+        "external": (88, 20, 105, 40),
+        "ready": (70, 20, 120, 65),
+    }
+    states = {
+        "before": (),
+        "broad": ("wide", "remote"),
+        "external": ("external",),
+        "both": ("local", "external"),
+        "ready": ("ready",),
+    }
+    frames = {}
+    for state, regions in states.items():
+        image = Image.new("RGB", (128, 80), (20, 20, 20))
+        draw = ImageDraw.Draw(image)
+        for region in regions:
+            draw.rectangle(boxes[region], fill=(230, 230, 230))
+        frames[state] = jpeg_frame(image)
+    return frames
+
+
+def test_strong_only_wait_change_skips_full_resolution_comparison(monkeypatch):
+    before = plain_frame(20)
+    weak = with_ticker(before, 150)
+    strong = plain_frame(230)
+    assert classify_wait_change(before, weak) is VisualChange.WEAK
+
+    def unexpected_small_change(*args, **kwargs):
+        pytest.fail("A strong-only check must skip the full-resolution comparison")
+
+    monkeypatch.setattr(screen, "small_change", unexpected_small_change)
+    assert (
+        classify_wait_change(before, before, strong_only=True) is VisualChange.UNCHANGED
+    )
+    assert (
+        classify_wait_change(before, weak, strong_only=True) is VisualChange.UNCHANGED
+    )
+    assert classify_wait_change(before, strong, strong_only=True) is VisualChange.STRONG
+
+
 @pytest.mark.parametrize(
     ("scenario", "anchor_state", "probe_state", "elapsed_s"),
     [
         ("external_only", "external", "external", 0.25),
-        ("local_and_external", "both", "both", 0.25),
-        ("local_only", "local", "local", 1.5),
         ("transient_external", "external", "before", 1.5),
-        ("transient_with_local", "both", "local", 1.5),
-        ("credit_exhausted", "both", "both", 1.5),
+        ("wide_feedback", "broad", "broad", 1.5),
+        ("local_and_remote", "both", "both", 1.5),
+        ("credit_exhausted", "external", "external", 1.5),
         ("surface_changed", "both", "both", 1.5),
         ("no_action_region", "both", "both", 1.5),
     ],
-    ids=[
-        "external_only",
-        "local_and_external",
-        "local_only",
-        "transient_external",
-        "transient_with_local",
-        "credit_exhausted",
-        "surface_changed",
-        "no_action_region",
-    ],
 )
 def test_mixed_wait_preserves_unobserved_anchor_change(
-    virtual_clock, scenario, anchor_state, probe_state, elapsed_s
+    virtual_clock, mixed_wait_frames, scenario, anchor_state, probe_state, elapsed_s
 ):
-    now, advance = virtual_clock
-    original = Image.new("RGB", (128, 80), (20, 20, 20))
-    local = original.copy()
-    ImageDraw.Draw(local).rectangle((20, 24, 38, 40), fill=(230, 230, 230))
-    external = original.copy()
-    ImageDraw.Draw(external).rectangle((80, 14, 115, 63), fill=(230, 230, 230))
-    both = external.copy()
-    both.paste(local.crop((16, 16, 48, 48)), (16, 16))
-    states = {
-        "before": jpeg_frame(original),
-        "local": jpeg_frame(local),
-        "external": jpeg_frame(external),
-        "both": jpeg_frame(both),
-    }
-    before, anchor = states["before"], states[anchor_state]
-    assert classify_wait_change(before, anchor) is VisualChange.STRONG
+    now, _ = virtual_clock
+    before, anchor = mixed_wait_frames["before"], mixed_wait_frames[anchor_state]
+    broad_feedback = mixed_wait_frames["broad"]
     region = (0.08, 0.14, 0.42, 0.66)
+    assert classify_wait_change(before, broad_feedback) is VisualChange.STRONG
+    assert action_visual_effect(before, broad_feedback, region)
+    assert classify_wait_change(before, anchor) is VisualChange.STRONG
     surface_changed = scenario == "surface_changed"
 
     async def run():
@@ -586,28 +611,33 @@ def test_mixed_wait_preserves_unobserved_anchor_change(
             "tab", before, remaining_steps=2 if scenario == "credit_exhausted" else 7
         )
         pacing.action_succeeded(None if scenario == "no_action_region" else region)
-        probe_times, probe_samples = [], []
+        captures = []
 
         async def capture(deadline):
             assert deadline == pytest.approx(1.5)
             assert now() < deadline
-            if now() == 0.0:
-                await advance(0.02)
-                return anchor
-            assert pacing.pressure == (0 if surface_changed else 3)
-            assert pacing.progress_credit is surface_changed
-            assert pacing.episode_saved_wait_s == 0.0
-            probe_times.append(now())
-            sample = ScreenSample(states[probe_state].data)
-            probe_samples.append(sample)
+            if not captures:
+                sample = anchor
+            else:
+                assert pacing.pressure == (0 if surface_changed else 3)
+                assert pacing.progress_credit is surface_changed
+                assert pacing.episode_saved_wait_s == 0.0
+                assert (pacing.action_effect_sample is anchor) is (
+                    scenario in ("wide_feedback", "local_and_remote")
+                )
+                sample = ScreenSample(mixed_wait_frames[probe_state].data)
+            captures.append((now(), sample))
             return sample
 
         released = await pacing.wait(
             capture, post_action_surface="other tab" if surface_changed else "tab"
         )
+        assert captures[0][0] == 0
         if elapsed_s < 1.5:
-            assert released is probe_samples[-1]
-            assert probe_times == pytest.approx([0.12, 0.25])
+            assert released is captures[-1][1]
+            assert [started for started, _ in captures] == pytest.approx(
+                [0, 0.12, 0.25]
+            )
             assert pacing.last_wake_change is VisualChange.STRONG
             assert pacing.episode_saved_wait_s == pytest.approx(1.25)
             assert pacing.pressure == 4
@@ -619,6 +649,57 @@ def test_mixed_wait_preserves_unobserved_anchor_change(
         assert now() == pytest.approx(elapsed_s)
         assert pacing.saved_wait_s == pytest.approx(1.5 - elapsed_s)
         assert not pacing.progress_credit
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("recovery", [False, True], ids=["wide-feedback", "recovery"])
+def test_mixed_wait_can_confirm_progress_after_anchor_recovery(
+    virtual_clock, mixed_wait_frames, recovery
+):
+    now, _ = virtual_clock
+    frames = mixed_wait_frames
+    region = (0.08, 0.14, 0.42, 0.66)
+    before = frames["before"]
+    anchor = frames["external" if recovery else "broad"]
+    first_probe = frames["both" if recovery else "broad"]
+    ready = frames["ready"]
+    assert action_visual_effect(before, anchor, region) is not recovery
+    assert action_visual_effect(before, first_probe, region)
+    assert classify_wait_change(first_probe, ready) is VisualChange.STRONG
+
+    async def run():
+        pacing = wait.WaitPace(pressure=3, episode_saved_wait_s=4.0)
+        pacing.decision("tab", before, remaining_steps=24)
+        pacing.action_succeeded(region)
+        captures = []
+
+        async def capture(deadline):
+            assert now() < deadline
+            assert pacing.episode_saved_wait_s == 4.0
+            assert pacing.pressure == 3
+            assert not pacing.progress_credit
+            if not captures:
+                sample = anchor
+            elif len(captures) == 1:
+                assert pacing.action_effect_sample is (None if recovery else anchor)
+                sample = ScreenSample(first_probe.data)
+            else:
+                assert pacing.action_effect_sample is (
+                    captures[1][1] if recovery else anchor
+                )
+                sample = ScreenSample(ready.data)
+            captures.append((now(), sample))
+            return sample
+
+        released = await pacing.wait(capture, post_action_surface="tab")
+        assert [started for started, _ in captures] == pytest.approx([0, 0.12, 0.32])
+        assert released is captures[-1][1]
+        assert pacing.last_wake_change is VisualChange.STRONG
+        assert pacing.episode_saved_wait_s == 0
+        assert pacing.pressure == 1
+        assert not pacing.progress_credit
+        assert pacing.action_effect_sample is None
 
     asyncio.run(run())
 
