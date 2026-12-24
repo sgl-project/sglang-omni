@@ -1905,6 +1905,58 @@ def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
 @pytest.mark.parametrize(
+    "reason,reenabled",
+    [("timeout", True), ("user_input", False)],
+    ids=["timeout", "user_input"],
+)
+def test_input_monitor_reenables_event_tap_only_after_timeout(
+    monkeypatch: pytest.MonkeyPatch, reason: str, reenabled: bool
+) -> None:
+    """A transient event-tap timeout permanently bricked macOS desktop checks until restart."""
+    q = macos_input.Q
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.tap = object()
+    monitor.callback = Mock()
+    monitor.generation = 0
+    tap_enabled = False
+
+    def set_enabled(tap: object, enabled: bool) -> None:
+        nonlocal tap_enabled
+        if tap is monitor.tap:
+            tap_enabled = enabled
+        else:
+            pass
+
+    monkeypatch.setattr(q, "CGEventTapEnable", set_enabled)
+    monkeypatch.setattr(
+        q, "CGEventTapIsEnabled", lambda tap: tap is monitor.tap and tap_enabled
+    )
+    kind = (
+        q.kCGEventTapDisabledByTimeout
+        if reason == "timeout"
+        else q.kCGEventTapDisabledByUserInput
+    )
+
+    monitor.receive(None, kind, None, None)
+
+    assert monitor.generation == 1
+    monitor.callback.assert_called_once_with(True)
+    assert tap_enabled is reenabled
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.monitor = monitor
+    target = macos.Target(1, 2, (0, 0, 100, 100), 1, (0, 0, 100, 100), 1)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    monkeypatch.setattr(macos.AX, "AXIsProcessTrusted", lambda: True)
+    monkeypatch.setattr(macos.Q, "CGPreflightScreenCaptureAccess", lambda: True)
+    if reenabled:
+        page.check(target)
+    else:
+        with pytest.raises(PlaywrightError, match="Lost desktop control permission"):
+            page.check(target)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
+@pytest.mark.parametrize(
     "mark,key,stops,generation",
     [
         ("voxt", "v", 0, 1),
