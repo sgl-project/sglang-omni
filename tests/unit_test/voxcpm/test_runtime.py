@@ -25,7 +25,7 @@ from tokenizers.models import WordLevel
 from torch import nn
 
 from sglang_omni import platforms
-from sglang_omni.models.voxcpm_common import engine_builder, engine_io
+from sglang_omni.models.voxcpm_common import engine_builder, engine_io, streaming_vae
 from sglang_omni.models.voxcpm_common.audio_vae import (
     AudioVAEV2,
     CausalConv1d,
@@ -939,32 +939,53 @@ def test_window_decoder_matches_patchwise_requests_and_release(
     assert not decoder.window_history
 
 
-def test_batched_window_decode() -> None:
+@pytest.mark.parametrize(
+    ("max_batch_frames", "call_frames"),
+    [
+        (streaming_vae.MAX_BATCH_FRAMES, [4, 6, 6, 8, 8, 10, 12]),
+        (5, [2, 4, 4, 4, 4, 6, 6, 6, 8, 10]),
+    ],
+)
+def test_batched_window_decode(
+    monkeypatch: pytest.MonkeyPatch, max_batch_frames: int, call_frames: list[int]
+) -> None:
     """Every concurrent VoxCPM 1.x stream paid for its own AudioVAE call on each patch."""
+    monkeypatch.setattr(streaming_vae, "MAX_BATCH_FRAMES", max_batch_frames)
     vae = TinyDecoder()
+    vae.decode = Mock(
+        side_effect=lambda windows: windows.cumsum(-1).mT.flatten(1).unsqueeze(1)
+    )
     decoder = BatchedStreamingVAEDecoder(vae, CausalConv1d, CausalTransposeConv1d)
     decoder.decode_policy = "window"
-    vae.decode = Mock(wraps=vae.decode)
-    context = torch.tensor([[[1.0, 10.0]]])
-    patches = torch.tensor([[[1e2, 1e3, 1e4, 1e5, 1e6, 1e7]]])
-    audio = [
-        decoder.decode_chunks(
-            chunks,
-            ["cloned", "new", "cloned-too"],
-            [context, None, context * 3],
-            patch_size=2,
-            prefix_lengths=[2, 4, 2],
-            audio_samples_per_latent=1,
-        )
-        for chunks in torch.cat([patches, patches * 2, patches * 3]).split([4, 2], -1)
+    # note (abinzzz): Every frame has a decimal place of its own, so the audio shows which frames its window held.
+    digits = torch.tensor([[1, -1], [2, -2], [3, -3]], dtype=torch.float64)
+    latents = digits[:, :, None] * 10 ** torch.arange(10)
+    contexts, *chunks = latents.split([2, 4, 4], dim=-1)
+    audio = torch.cat(
+        [
+            decoder.decode_chunks(
+                chunk,
+                ["cloned", "new", "cloned-too"],
+                [contexts[:1], None, contexts[2:]],
+                patch_size=2,
+                prefix_lengths=[5, 3, 1],
+                audio_samples_per_latent=2,
+            )
+            for chunk in chunks
+        ],
+        dim=-1,
+    )
+    assert torch.equal(audio[:, :, 1::2], -audio[:, :, ::2])
+    assert audio[:, 0, ::2].tolist() == [
+        [111, 1111, 11111, 111111, 1111111, 11111111, 111111111, 1111111111],
+        [200, 2200, 22200, 222200, 2222200, 22222200, 222220000, 2222220000],
+        [300, 3300, 30000, 330000, 3000000, 33000000, 300000000, 3300000000],
     ]
-    assert torch.cat(audio, dim=-1).squeeze(1).tolist() == [
-        [111, 1110, 11100, 111000, 1110000, 11100000],
-        [200, 2200, 22200, 222000, 2220000, 22200000],
-        [333, 3330, 33300, 333000, 3330000, 33300000],
-    ]
-    # note (abinzzz): The three patches have windows of two, one and two different lengths.
-    assert vae.decode.call_count == 5
+    # note (abinzzz): The first chunk has three windows of 2 frames: one call with 6 frames, or 4 + 2 with a limit of 5.
+    assert (
+        sorted(call.args[0][:, 0].numel() for call in vae.decode.call_args_list)
+        == call_frames
+    )
 
 
 def test_missing_context_row_does_not_initialize_stream() -> None:
