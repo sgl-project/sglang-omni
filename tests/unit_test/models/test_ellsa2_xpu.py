@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ELLSA 2 on Intel XPU: the loaded generator's dtype, a block's codes and frames, and generation through the Session hooks."""
+"""ELLSA 2 on stream accelerators (CUDA, Ascend NPU, Intel XPU): the loaded generator's dtype, a block's codes and frames, and generation through the Session hooks."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
-from safetensors.torch import save_file
 
 from sglang_omni.models.ellsa2.fbank import NUM_MEL_BINS, LogMelFilterbank
 from sglang_omni.models.ellsa2.formats import FEATURES_PER_FRAME
 from sglang_omni.models.ellsa2.generator import (
+    BFLOAT16_DEVICE_TYPES,
     BLOCK_SAMPLES,
     BLOCK_STEPS,
     MAX_HISTORY_BLOCKS,
@@ -20,42 +20,35 @@ from sglang_omni.models.ellsa2.generator import (
     RETAINED_BLOCKS,
     PromptTokens,
 )
-from sglang_omni.models.ellsa2.loading import (
-    BACKBONE_PREFIX,
-    MotionModels,
-    load_generator,
-)
+from sglang_omni.models.ellsa2.loading import MotionModels, load_generator
 from sglang_omni.models.ellsa2.motion import MotionDecoder, Normalization
 from sglang_omni.models.ellsa2.rvq import CODEBOOK_SIZE, FRAMES_PER_CODE
 from sglang_omni.models.ellsa2.session import MotionHooks, MotionSession
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
-from tests.unit_test.fixtures.accelerator import require_device_streams
+from sglang_omni.utils.device import has_device_streams
 from tests.unit_test.fixtures.ellsa2 import (
-    tiny_backbone_config,
     tiny_encoder_config,
-    tiny_generator,
     tiny_tokenizers,
+    write_tiny_generator,
 )
 
 FEATURE_FRAMES_PER_BLOCK = 80
 STYLE_STEPS = 12
-BFLOAT16_DEVICE_TYPES = ("cuda", "xpu")
 
 
-def write_tiny_generator(directory: Path) -> None:
-    generator = tiny_generator()
-    tiny_backbone_config().save_pretrained(directory)
-    save_file(
-        {
-            (
-                BACKBONE_PREFIX + name.removeprefix("backbone.")
-                if name.startswith("backbone.")
-                else name
-            ): tensor
-            for name, tensor in generator.state_dict().items()
-        },
-        directory / "model.safetensors",
-    )
+def require_stream_accelerator() -> torch.device:
+    """This host's stream-capable accelerator, skipping when none is available."""
+    device = torch.device(current_platform.device_type)
+    if not has_device_streams(device):
+        pytest.skip(f"{device.type} has no device streams")
+    else:
+        pass
+    try:
+        index = torch.get_device_module(device).current_device()
+    except RuntimeError as error:
+        pytest.skip(f"{device.type} cannot initialize in this session: {error}")
+    return torch.device(device.type, index)
 
 
 def tiny_motion_models(
@@ -87,8 +80,8 @@ def tiny_motion_models(
 @pytest.mark.accelerator
 def test_the_loaded_generator_runs_a_block_in_bfloat16_on_the_accelerator(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    device = require_device_streams()
+) -> None:
+    device = require_stream_accelerator()
     if device.type not in BFLOAT16_DEVICE_TYPES:
         pytest.skip(f"the generator stays in float32 on {device.type}")
     else:
@@ -119,8 +112,8 @@ def test_the_loaded_generator_runs_a_block_in_bfloat16_on_the_accelerator(
 
 
 @pytest.mark.accelerator
-def test_the_motion_decoders_give_the_cpu_frames_on_the_accelerator():
-    device = require_device_streams()
+def test_the_motion_decoders_give_the_cpu_frames_on_the_accelerator() -> None:
+    device = require_stream_accelerator()
     tokenizers = tiny_tokenizers()
     normalization = Normalization.release()
     blocks = torch.randint(0, CODEBOOK_SIZE, (3, BLOCK_STEPS, NUM_CODEBOOKS))
@@ -138,8 +131,8 @@ def test_the_motion_decoders_give_the_cpu_frames_on_the_accelerator():
 @pytest.mark.accelerator
 def test_the_hooks_generate_a_session_past_history_rollover_under_inference_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    device = require_device_streams()
+) -> None:
+    device = require_stream_accelerator()
     noise = np.random.default_rng(0)
     models = tiny_motion_models(tmp_path, device, monkeypatch)
     hooks = MotionHooks(models, SESSION_INPUT_SAMPLE_RATE_HZ)

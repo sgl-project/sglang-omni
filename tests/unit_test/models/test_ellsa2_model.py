@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
+from contextlib import AbstractContextManager, nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
+import pytest
 import torch
 import torchaudio
 
@@ -9,10 +14,12 @@ from sglang_omni.models.ellsa2.generator import (
     BLOCK_STEPS,
     MAX_HISTORY_BLOCKS,
     NUM_CODEBOOKS,
+    Ellsa2Generator,
     HistoryBlock,
     PromptTokens,
     retained_history,
 )
+from sglang_omni.models.ellsa2.loading import load_generator
 from sglang_omni.models.ellsa2.motion import UPPER_JOINTS, MotionDecoder, Normalization
 from sglang_omni.models.ellsa2.rvq import (
     CODEBOOK_SIZE,
@@ -22,8 +29,10 @@ from sglang_omni.models.ellsa2.rvq import (
 )
 from tests.unit_test.fixtures.ellsa2 import (
     random_codebooks,
+    tiny_encoder_config,
     tiny_generator,
     tiny_tokenizers,
+    write_tiny_generator,
 )
 
 AUDIO_PER_BLOCK = 10
@@ -144,3 +153,55 @@ def test_decoded_rows_move_the_upper_body_and_hands_and_keep_root_and_legs_at_re
         rows[:, POSE_FEATURES + 100 : POSE_FEATURES + 103],
         normalization.flame_mean[100:103],
     )
+
+
+def test_the_generator_loads_and_autocasts_in_bfloat16_on_cuda_npu_and_xpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_tiny_generator(tmp_path)
+    monkeypatch.setattr(
+        "sglang_omni.models.ellsa2.loading.encoder_config", tiny_encoder_config
+    )
+    moved: list[tuple[str, torch.dtype]] = []
+    autocasts: list[tuple[str, torch.dtype, bool]] = []
+    original_to = Ellsa2Generator.to
+
+    def record_to(
+        module: Ellsa2Generator,
+        *,
+        device: SimpleNamespace,
+        dtype: torch.dtype,
+    ) -> Ellsa2Generator:
+        moved.append((device.type, dtype))
+        return original_to(module, dtype=dtype)
+
+    def record_autocast(
+        device_type: str,
+        *,
+        dtype: torch.dtype,
+        enabled: bool,
+    ) -> AbstractContextManager[None]:
+        autocasts.append((device_type, dtype, enabled))
+        return nullcontext()
+
+    monkeypatch.setattr(Ellsa2Generator, "to", record_to)
+    monkeypatch.setattr(torch, "autocast", record_autocast)
+    for device_type, expected_dtype, expected_enabled in (
+        ("cpu", torch.float32, False),
+        ("cuda", torch.bfloat16, True),
+        ("npu", torch.bfloat16, True),
+        ("xpu", torch.bfloat16, True),
+    ):
+        generator, _ = load_generator(
+            tmp_path, SimpleNamespace(type=device_type, index=0), "sdpa"
+        )
+        assert moved[-1] == (device_type, expected_dtype)
+        assert {weight.dtype for weight in generator.parameters()} == {expected_dtype}
+        assert generator.backbone.rotary_emb.inv_freq.dtype == torch.float32
+        del generator.motion_embed_weights
+        generator.motion_embed_weights = SimpleNamespace(
+            device=SimpleNamespace(type=device_type, index=0)
+        )
+        with generator.autocast():
+            pass
+        assert autocasts[-1] == (device_type, torch.bfloat16, expected_enabled)

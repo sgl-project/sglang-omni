@@ -14,6 +14,7 @@ from sglang_omni.models.ellsa2.fbank import LogMelFilterbank
 from sglang_omni.models.ellsa2.generator import (
     AUDIO_END,
     AUDIO_START,
+    BFLOAT16_DEVICE_TYPES,
     PROMPT_HEAD,
     Ellsa2Generator,
     PromptTokens,
@@ -85,7 +86,9 @@ def load_generator(
     generator.load_state_dict(weights, strict=True)
     generator.to(
         device=device,
-        dtype=torch.bfloat16 if device.type in ("cuda", "xpu") else torch.float32,
+        dtype=(
+            torch.bfloat16 if device.type in BFLOAT16_DEVICE_TYPES else torch.float32
+        ),
     )
     generator.restore_rope_precision()
     return generator.eval(), config
