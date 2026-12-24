@@ -48,6 +48,9 @@ type Caps struct {
 	// anything is sent.
 	MaxBytes    int64
 	MaxDuration time.Duration
+	// Start bounds a local model's start, which Open waits for (0: none
+	// beyond the recognition limit).
+	Start time.Duration
 }
 
 // Provider is what every speech model has.

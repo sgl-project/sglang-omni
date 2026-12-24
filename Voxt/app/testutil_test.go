@@ -68,6 +68,7 @@ func TestMain(m *testing.M) {
 	}
 	runListModels = failListModels
 	meetingFixtureAdapt = adaptMeetingFixtureTestdata
+	omniRuns = func(string) bool { return true } // the tests are of every model, as on macOS
 	os.Exit(runIsolated(m))
 }
 

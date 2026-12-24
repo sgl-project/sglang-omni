@@ -52,6 +52,9 @@ type Features struct {
 	// reads goes to the selected model (Got it, once). No task is sent before. Keep the
 	// existing consent field independent of the approval preference.
 	TaskTold bool `json:"taskToldAll,omitempty"`
+	// TaskToldSGLive: TaskTold was about an SGLive gateway, which sends
+	// pictures of the screen, and not about DeepSeek Harness.
+	TaskToldSGLive bool `json:"taskToldSGLive,omitempty"`
 	// Sessions switch the session (#4005): the first three go to session
 	// 1, 2 and 3 when it exists (empty keys, the default: off), the
 	// fourth to the next session in the list, around. Rewrite, Translate

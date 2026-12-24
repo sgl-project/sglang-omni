@@ -17,11 +17,13 @@
 #include <iostream>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "cohere/cohere_transcriber.h"
 #include "common/audio.h"
+#include "common/cohere_language.h"
 #include "common/form.h"
 #include "common/generation.h"
 #include "common/layers.h"
@@ -90,6 +92,12 @@ int main(int argc, char **argv) {
   }
   if (!vad_model_directory.empty() && vad_flags.size() != 6) {
     std::cerr << argv[0] << ": all six --vad-* settings are required\n";
+    return 2;
+  }
+  try {
+    options.language = omni_common::CohereLanguageCode(options.language);
+  } catch (const std::invalid_argument &error) {
+    std::cerr << error.what() << "\n";
     return 2;
   }
   const auto load_started = std::chrono::steady_clock::now();

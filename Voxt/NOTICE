@@ -153,6 +153,31 @@ The Omni native runtime (VoxtNew.app/Contents/Resources/omni)
   Qwen3-ASR (Qwen, Apache License 2.0) in the MLX conversions of
   mlx-community, and Silero VAD (MIT).
 
+The Omni native runtime on Windows (<install dir>/omni)
+  bin/qwen3_asr_server.exe (and its copy bin/silero_vad_server.exe) is
+  built from the same sources on MLX's CUDA backend by
+  scripts/build-omni-windows.sh. Beside the libraries above (mlx.dll), it
+  carries:
+  - NVIDIA CUDA Toolkit 13.5 redistributables: cuBLASLt
+    (cublasLt64_13.dll), NVRTC (nvrtc64_130_0.dll,
+    nvrtc-builtins64_135.dll), cuFFT (cufft64_12.dll) and the CUDA
+    headers NVRTC compiles MLX's
+    kernels against (nvidia/cu13/include), under the NVIDIA CUDA Toolkit
+    End User License Agreement (LICENSES/omni/windows/cuda.EULA.txt)
+  - MLX's CUDA kernel headers (bin/include): CUTLASS and CuTe 4.9.0,
+    BSD-3-Clause (LICENSES/omni/windows/cutlass.LICENSE.txt), and CCCL
+    3.1.3, Apache License 2.0 with LLVM exceptions
+    (LICENSES/omni/windows/cccl.LICENSE)
+  - compiled into mlx.dll: cuDNN Frontend 1.16.0, MIT
+    (LICENSES/omni/windows/cudnn-frontend.LICENSE.txt), NVTX 3.1.1,
+    Apache License 2.0 (LICENSES/omni/windows/nvtx.LICENSE.txt), and
+    dlfcn-win32 1.4.2, MIT (LICENSES/omni/windows/dlfcn-win32.COPYING)
+  - OpenBLAS 0.3.33 (libopenblas.dll), BSD-3-Clause
+    (LICENSES/omni/windows/openblas.LICENSE)
+  - the Microsoft Visual C++ runtime (msvcp140.dll, vcruntime140.dll,
+    vcruntime140_1.dll), redistributable under the Visual Studio 2022
+    license terms
+
 React Bits Sound Lab (the recording's cues, in official builds only)
   VoxtNew's official builds (from actnow.dev) carry sounds from React Bits
   Sound Lab (https://reactbits.dev/tools/sound-lab), Copyright (c) 2026

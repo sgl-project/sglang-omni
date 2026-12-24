@@ -61,6 +61,8 @@ type settingsDialogViewState struct {
 	Experimental *settingsExperimentalViewState   `json:"experimental,omitempty"`
 	About        *settingsAboutViewState          `json:"about,omitempty"`
 	Updates      *updatesViewState                `json:"updates,omitempty"`
+	// SGLiveAsk is the question before tasks first go to an SGLive gateway.
+	SGLiveAsk string `json:"sglive_ask,omitempty"`
 }
 
 // settingsModelsViewState is Settings → Speech models: the models of

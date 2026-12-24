@@ -1,22 +1,27 @@
 """A stalled browser must not hold up another browser's previews or lose ordered events."""
 
 import asyncio
+import base64
 import json
 import os
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from gateway import server
+from gateway.executor.tabs import Tabs
+from gateway.session import gateway
+from gateway.session.gateway import Gateway
+from patching import patched
 
 
 class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.gateway = server.Gateway()
+        self.gateway = Gateway()
         self.addAsyncCleanup(self.gateway.http.aclose)
         self.enterContext(patch.object(server, "gateway", self.gateway))
-        self.enterContext(patch.object(server, "DESKTOP", False))
-        self.enterContext(patch.object(server, "FRONT_WS", ""))
-        self.enterContext(patch.object(server, "SESSION_LOG", os.devnull))
+        self.enterContext(patched("session", "DESKTOP", False))
+        self.enterContext(patched("session", "FRONT_WS", ""))
+        self.enterContext(patch.object(gateway, "SESSION_LOG", os.devnull))
         self.blocked = asyncio.Event()
         self.release = asyncio.Event()
         self.slow = await self.connect(slow=True)
@@ -62,6 +67,59 @@ class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.gateway.broadcast(first), 1)
         await asyncio.wait_for(self.blocked.wait(), 1)
         self.assertEqual(await asyncio.wait_for(self.fast.sent.get(), 1), first)
+
+    async def preview_ticks(self, count: int) -> None:
+        with patched("session", "asyncio", wraps=asyncio) as clock:
+            clock.sleep = AsyncMock(side_effect=[None] * count)
+            with self.assertRaises(StopAsyncIteration):
+                await self.gateway.frame_loop()
+
+    async def test_resume_capture_when_the_only_subscriber_drains(self) -> None:
+        """A blocked subscriber kept triggering captures while the other viewer opted out."""
+        page = AsyncMock(url="about:blank")
+        page.title.return_value = "Mail"
+        page.screenshot.return_value = b"first"
+        self.gateway.tabs = Tabs([page])
+        self.gateway.without_frames.add(self.fast)
+        await self.preview_ticks(1)
+        await asyncio.wait_for(self.blocked.wait(), 1)
+        page.screenshot.return_value = b"obsolete"
+        await self.preview_ticks(3)
+        page.screenshot.assert_awaited_once()
+        page.title.assert_awaited_once()
+        self.release.set()
+        await asyncio.wait_for(self.slow.sent.get(), 1)
+        page.screenshot.return_value = b"new"
+        await self.preview_ticks(1)
+        resumed = await asyncio.wait_for(self.slow.sent.get(), 1)
+        self.assertEqual(base64.b64decode(resumed["jpeg"]), b"new")
+        self.assertTrue(self.fast.sent.empty())
+
+    async def test_busy_viewer_preserves_other_viewers_front_and_executor(self) -> None:
+        page = AsyncMock(url="about:blank")
+        page.title.return_value = "Mail"
+        page.screenshot.return_value = b"image"
+        self.gateway.tabs = Tabs([page])
+        await self.stall()
+        await self.preview_ticks(1)
+        frame = await asyncio.wait_for(self.fast.sent.get(), 1)
+        self.assertEqual(base64.b64decode(frame["jpeg"]), b"image")
+        self.fast.incoming.put_nowait({"type": "websocket.disconnect"})
+        await asyncio.wait_for(self.fast.task, 1)
+        page.screenshot.reset_mock()
+        page.title.reset_mock()
+        self.gateway.front = AsyncMock()
+        with patched("session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)):
+            await self.preview_ticks(3)
+        page.screenshot.assert_awaited_once()
+        page.title.assert_not_awaited()
+        self.gateway.front.send.assert_awaited_once()
+        image = json.loads(self.gateway.front.send.await_args.args[0])
+        self.assertEqual(image["type"], "sglang.input_image.append")
+        self.assertEqual(base64.b64decode(image["image"]), b"image")
+        executor = self.gateway.make_executor(True, AsyncMock())
+        page.screenshot.return_value = b"executor"
+        self.assertEqual(await executor.screenshot(), b"executor")
 
     async def test_slow_browser_only_skips_intermediate_frames(self) -> None:
         """A blocked write used to stall the next preview for every viewer."""
