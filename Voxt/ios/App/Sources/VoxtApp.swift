@@ -25,15 +25,6 @@ struct VoxtApp: App {
         // Experimental (project.local.yml): the local models, downloaded in the app, copied into Documents/Models with
         // the Files app, or into Documents/Import; they install checked, file by file.
         TakeLog.shared = .forApp(documents: models.deletingLastPathComponent())
-        #if os(iOS)
-        UIDevice.current.isBatteryMonitoringEnabled = true  // the state is unknown right after turning it on
-        #endif
-        Task { @MainActor in
-            while true {
-                try? await Task.sleep(for: .seconds(180))
-                TakeLog.shared?.status("timer")
-            }
-        }
         let catalog = Bundle.main.url(forResource: "catalog", withExtension: "json").flatMap { try? Data(contentsOf: $0) }
         // nil without a catalog and a base URL: the app says downloads are not available in this build
         let downloader = ModelDownloader.forBuild(
@@ -71,10 +62,10 @@ struct VoxtApp: App {
                 }
         }
         .onChange(of: phase, initial: true) { _, phase in
-            // not in front from .inactive on: iOS holds back transfers that start once the app is in the background
-            model.aneModelManager.setForeground(phase == .active)
+            // Keep foreground transfers alive across transient `.inactive` overlays (Control Center, Face ID, system alerts).
+            model.aneModelManager.setForeground(phase != .background)
             #if canImport(VoxtLocal)
-            AppDelegate.downloader?.setForeground(phase == .active)
+            AppDelegate.downloader?.setForeground(phase != .background)
             if phase != .inactive { TakeLog.shared?.status(phase == .active ? "foreground" : "background") }
             #endif
             if phase == .active {

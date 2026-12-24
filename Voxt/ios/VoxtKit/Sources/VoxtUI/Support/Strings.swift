@@ -266,7 +266,7 @@ public enum VoxtErrorDisplay {
             return L("Qwen3-ASR 1.7B is not downloaded yet. Open Settings → Speech models to download it.")
         }
         if lower.contains("qwen3-asr") && (lower.contains("requires ios 27") || lower.contains("core ai")) {
-            return L("Qwen3-ASR 1.7B requires iOS 27+ with Apple Core AI.")
+            return L("Qwen3-ASR 1.7B requires iOS 27+.")
         }
         if lower.contains("exceeded ane kv capacity") {
             return L("Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model.")

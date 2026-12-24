@@ -114,6 +114,9 @@ if offenders:
 PY
 echo "PASS: privacy audit clean (tracked diff + untracked files)"
 
+echo "=== [1b/9] Gate integrity meta-eval ==="
+python3 "$IOS_DIR/scripts/audit-gate-integrity.py"
+
 echo "=== [2/9] Go unit & regression tests (all iOS-linked Go packages) ==="
 (cd "$VOXT_DIR" && go test -count=1 ./internal/asr/... ./internal/providers/... ./internal/llm/... ./internal/codexauth/... ./internal/meeting/... ./internal/compose/... ./internal/dsp/... ./internal/textfmt/... ./ios/voxtcore/...)
 
@@ -171,8 +174,17 @@ else
   exit 1
 fi
 
-echo "=== [6/9] Swift VoxtKit full test suite (--no-parallel) ==="
-(cd "$IOS_DIR" && ./scripts/test-kit.sh --no-parallel)
+echo "=== [6/9] Swift VoxtKit full test suite (VOXT_LOCAL=1 AND VOXT_LOCAL=0, --no-parallel) ==="
+UI_AUDIT_ENV=""
+if [[ -z "${VOXT_RENDER_UI_AUDIT_DIR:-}" ]] && git -C "$REPO_DIR" diff --name-only HEAD 2>/dev/null | grep -E "Sources/(VoxtUI|VoxtDesign)/" >/dev/null 2>&1; then
+  UI_AUDIT_ENV="${TMPDIR:-/tmp}/voxt-ui-audit"
+  mkdir -p "$UI_AUDIT_ENV"
+fi
+(cd "$IOS_DIR" && VOXT_LOCAL=1 VOXT_RENDER_UI_AUDIT_DIR="${VOXT_RENDER_UI_AUDIT_DIR:-$UI_AUDIT_ENV}" ./scripts/test-kit.sh --no-parallel)
+LOCAL0_SCRATCH="${TMPDIR:-/tmp}/voxt-gate-local0-build"
+rm -rf "$LOCAL0_SCRATCH"
+(cd "$IOS_DIR/VoxtKit" && VOXT_LOCAL=0 swift test --no-parallel --build-system native --scratch-path "$LOCAL0_SCRATCH")
+rm -rf "$LOCAL0_SCRATCH"
 
 echo "=== [7/9] Private real-device audio-health & Go DSP regression eval ==="
 CORPUS_DIR="${VOXT_PRIVATE_EVAL_DIR:-$HOME/.local/share/voxt-private-eval}"
@@ -213,6 +225,29 @@ if command -v xcodegen >/dev/null 2>&1 && command -v xcodebuild >/dev/null 2>&1;
   fi
   python3 "$IOS_DIR/scripts/audit-ios-bundle.py" "$DD/Build/Products/Debug-iphonesimulator/Voxt.app"
   IOS_BUILT=1
+
+  echo "=== [8a/9] Headless iOS Simulator build (VOXT_LOCAL=1 / project.local.yml) + bundle audit ==="
+  LOCAL_DD="$DD/local"
+  LOCAL_SIM_LOG="${TMPDIR:-/tmp}/voxt-ios-gate-local-sim-build.log"
+  mkdir -p "$LOCAL_DD"
+  if ! (
+    cd "$IOS_DIR/App" && VOXT_LOCAL=1 xcodegen generate --spec project.local.yml >"$LOCAL_SIM_LOG" 2>&1 && \
+    VOXT_LOCAL=1 xcodebuild \
+      -project "$IOS_DIR/App/Voxt.xcodeproj" \
+      -scheme Voxt \
+      -sdk iphonesimulator \
+      -destination 'generic/platform=iOS Simulator' \
+      CODE_SIGNING_ALLOWED=NO \
+      -derivedDataPath "$LOCAL_DD" \
+      build >>"$LOCAL_SIM_LOG" 2>&1
+  ); then
+    echo "FAIL: headless VOXT_LOCAL=1 iOS Simulator build failed (tail of $LOCAL_SIM_LOG):" >&2
+    tail -n 60 "$LOCAL_SIM_LOG" >&2 || true
+    exit 1
+  fi
+  python3 "$IOS_DIR/scripts/audit-ios-bundle.py" "$LOCAL_DD/Build/Products/Debug-iphonesimulator/Voxt.app"
+  # Restore default project.yml spec so standard builds stay clean.
+  (cd "$IOS_DIR/App" && xcodegen generate >>"$LOCAL_SIM_LOG" 2>&1)
 
   if [[ "$RELEASE_MODE" -eq 1 ]]; then
     echo "=== [8b/9] Release iphoneos compile + Release bundle audit ==="

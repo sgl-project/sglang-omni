@@ -313,7 +313,18 @@ struct ActiveSpeechPickerSheet: View {
         return onSelect == nil && model.settings.speech.engine == .local
     }
 
-    private var offersVoxt: Bool { model.localReadiness.asr == .ready || model.settings.speech.engine == .local }
+    private var installedOnDevice: [AppModel.InstalledOnDeviceSpeechModel] {
+        model.installedOnDeviceSpeechModels
+    }
+
+    private func isOnDeviceSelected(_ entry: AppModel.InstalledOnDeviceSpeechModel) -> Bool {
+        switch entry.engine {
+        case .onDevice: return isAppleActive
+        case .localANE: return isQwenActive
+        case .local: return isVoxtActive
+        default: return false
+        }
+    }
 
     private var activeSlotID: String {
         model.settings.speech.preset
@@ -395,8 +406,8 @@ struct ActiveSpeechPickerSheet: View {
                     || ["apple speech", "on-device", "offline", "qwen3-asr 1.7b", "qwen3-asr 0.6b", "qwen3", "本机", "离线", "苹果"]
                         .contains(where: { $0.contains(query) || query.contains($0) })
                 if onDeviceMatches {
-                    let hasQwen = model.isQwenANEReady || model.settings.speech.engine == .localANE
-                    let onDeviceCount = 1 + (hasQwen ? 1 : 0) + (offersVoxt ? 1 : 0)
+                    let onDeviceItems = installedOnDevice
+                    let onDeviceCount = onDeviceItems.count
                     let isOnDeviceCollapsed = query.isEmpty && collapsedAccountIDs.contains(Self.onDeviceSectionID)
                     Section {
                         if query.isEmpty {
@@ -426,21 +437,12 @@ struct ActiveSpeechPickerSheet: View {
                         }
 
                         if !isOnDeviceCollapsed {
-                            localRow(
-                                title: L("Apple Speech"),
-                                subtitle: L("Fast streaming"),
-                                engine: .onDevice,
-                                selected: isAppleActive
-                            )
-                            if offersVoxt {
-                                localRow(title: model.settings.speech.localRecognition.name, subtitle: L("Offline multilingual"), choice: model.settings.speech.localRecognition, engine: .local, selected: isVoxtActive)
-                            }
-                            if hasQwen {
+                            ForEach(onDeviceItems) { item in
                                 localRow(
-                                    title: L("Qwen3-ASR 1.7B"),
-                                    subtitle: L("Offline multilingual"),
-                                    engine: .localANE,
-                                    selected: isQwenActive
+                                    title: item.title,
+                                    subtitle: item.subtitle,
+                                    engine: item.engine,
+                                    selected: isOnDeviceSelected(item)
                                 )
                             }
                         }
@@ -675,8 +677,13 @@ struct ActiveSpeechPickerSheet: View {
         }
         return refs.filter { ref in
             if ref == "local::onDevice" { return true }
-            if ref == "local::localANE" { return model.isQwenANEReady }
-            if ref == "local::local" { return offersVoxt }
+            if ref == "local::localANE" {
+                return model.isLocal17BInstalled && !refs.contains("local::local")
+            }
+            if ref == "local::local" {
+                return (model.settings.speech.localRecognition == .qwen3_17B && model.isLocal17BInstalled)
+                    || (model.settings.speech.localRecognition == .qwen3_06B && model.isLocal06BInstalled)
+            }
             guard let parsed = AppModel.parseModelRefKey(ref) else { return false }
             return model.configuredSpeechAccounts.contains(where: { $0.id == parsed.accountID })
         }
@@ -768,6 +775,10 @@ struct ActiveSpeechPickerSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if showAccountSubtitle {
                         Text(verbatim: model.accountDisplayName(account))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    } else if onSelect == nil && model.activeLocalCleanup != nil {
+                        Text(L("For translate, rewrite & summaries"))
                             .voxtText(.caption)
                             .foregroundStyle(theme.colors.textSecondary.color)
                     }
@@ -1243,6 +1254,7 @@ struct ActiveLanguagePickerSheet: View {
                 return false
             }
             return onSelect == nil
+                && model.activeLocalCleanup == nil
                 && model.settings.transcribe.cleanup
                 && activeSlotID == slotID
                 && (modelID.isEmpty || activeModelID == modelID)
@@ -1266,6 +1278,10 @@ struct ActiveLanguagePickerSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if showAccountSubtitle {
                         Text(verbatim: model.accountDisplayName(account))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    } else if onSelect == nil && model.activeLocalCleanup != nil {
+                        Text(L("For translate, rewrite & summaries"))
                             .voxtText(.caption)
                             .foregroundStyle(theme.colors.textSecondary.color)
                     }

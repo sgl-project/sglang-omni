@@ -448,6 +448,7 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         self.memoryPressureSource = source
         source.setEventHandler { [weak self] in
             if LocalEngines.keepsBoth { return }
+            if LocalEngines.dictating != nil { return } // AppModel handles memory warning safely when not dictating.
             Task { [weak self] in
                 await self?.unloadMemory()
             }
@@ -759,10 +760,10 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         return segments.joined(separator: "\n")
     }
 
-    /// With the dictionary in its prompt the 1.7B sometimes answers that nobody speaks, or stops after a few words.
-    /// Below 2 tokens per second the chunk is recognised again without it, and the longer transcript is used.
+    /// With the dictionary in its prompt the 1.7B can rarely stall after 0–2 tokens on >2 s audio.
+    /// Avoid doubling latency on normal slow speech with pauses.
     static func isSuspiciouslyShort(tokens: Int, seconds: Double, prompt: String?) -> Bool {
-        prompt != nil && Double(tokens) < 2 * seconds
+        prompt != nil && seconds > 2.0 && tokens <= 2
     }
 
     public func canPrewarmCompiledModel() -> Bool {
@@ -1065,6 +1066,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         compileTimerTask?.cancel()
         compileTimerTask = nil
         if case .downloading = phase { downloader?.pause() }  // what is there is kept for the next try
+        if case .compiling = phase { phase = store.isCompiled ? .ready(compileSeconds: nil) : .downloaded }
         refreshStatus()
     }
 
@@ -1107,23 +1109,25 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         }
     }
 
-    /// Compiles a downloaded model without a tap, so that the first dictation does not wait for it.
+    /// Compiles a downloaded model only while genuinely in the foreground (`inForeground == true`).
     private func compileWhenIdle() {
+        guard inForeground == true else { return }
         activeTask?.cancel()
         activeTask = Task { [weak self] in
-            while self?.busy() == true || self?.inForeground == false, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
-            guard !Task.isCancelled, let self, self.phase == .downloaded else { return }
+            while self?.busy() == true, self?.inForeground == true, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard !Task.isCancelled, let self, self.inForeground == true, self.phase == .downloaded else { return }
             self.precompile()
         }
     }
 
     /// Warm-loads an already compiled ANE model in the foreground (typically ~0.36 s) so the
-    /// first dictation from the keyboard or main app never stalls cold-loading in the background. One that an app or
-    /// system update left uncompiled compiles again, and says so.
+    /// first dictation from the keyboard or main app never stalls cold-loading in the background.
     public func prewarmIfCompiled() {
         guard engine.canPrewarmCompiledModel() else {
             refreshStatus()
-            if phase == .downloaded { compileWhenIdle() }
+            if inForeground == true, phase == .downloaded { compileWhenIdle() }
             return
         }
         prewarmRequestCount += 1

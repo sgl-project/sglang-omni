@@ -12,9 +12,9 @@ extension LocalEnginesTests {
     /// A phone with this much storage (MB), its own record of compiled models and an empty compile cache.
     private final class Phone: @unchecked Sendable {
         let cache = scratchDirectory(), records = scratchDirectory()
-        private let old = (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.records, ModelLoad.caches, ModelLoad.pause, ModelLoad.again, ModelLoad.claim)
+        private let old = (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.records, ModelLoad.caches, ModelLoad.pause, ModelLoad.again)
         private let lock = NSLock()
-        private var _free: Int64, claims: [(file: Int32, free: Int64)] = []
+        private var _free: Int64
         /// What iOS deletes (MB) each time something takes the free storage down to 1 GB.
         var purges: Int64 = 0
         /// iOS makes this much room once the free storage was read `reads` more times.
@@ -22,12 +22,6 @@ extension LocalEnginesTests {
         var free: Int64 {
             get {
                 lock.withLock {
-                    var s = stat()
-                    claims.removeAll { claim in  // a closed file gives its storage back
-                        guard fstat(claim.file, &s) != 0 || s.st_nlink != 0 else { return false }
-                        _free += claim.free
-                        return true
-                    }
                     if let l = later { if l.reads == 0 { (_free, later) = (l.free, nil) } else { later?.reads -= 1 } }
                     return _free
                 }
@@ -40,10 +34,6 @@ extension LocalEnginesTests {
             LocalEngines.purgeableStorage = { withPurgeable << 20 }
             (ModelLoad.records, ModelLoad.caches, ModelLoad.pause) = (records, [cache], 0.01)
             LocalEngines.freeStorage = { [unowned self] in self.free << 20 }
-            ModelLoad.claim = { [unowned self] file, bytes in
-                self.lock.withLock { self.claims.append((file, bytes >> 20)); self._free -= bytes >> 20; if self._free <= 1024 { self._free += self.purges } }
-                return true
-            }
         }
 
         func compiled(_ choice: some LocalModelChoice, by install: String = "an older version") throws {
@@ -51,7 +41,7 @@ extension LocalEnginesTests {
         }
 
         func end() {
-            (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.records, ModelLoad.caches, ModelLoad.pause, ModelLoad.again, ModelLoad.claim) = old
+            (LocalEngines.freeStorage, LocalEngines.purgeableStorage, ModelLoad.records, ModelLoad.caches, ModelLoad.pause, ModelLoad.again) = old
             for folder in [cache, records] { try? FileManager.default.removeItem(at: folder) }
             LocalEngines.update { $0 = LocalReadiness() }
         }
@@ -97,19 +87,15 @@ extension LocalEnginesTests {
         #expect(models.map { $0.compileSpace >> 20 } == peaks.map { $0 + 2048 })
     }
 
-    /// Room only in purgeable files: iOS is made to delete them before the first compile, which then starts with all the
-    /// room it needs. A compiled model does not wait.
+    /// Without the disk-filling preallocation loop, ModelLoad runs immediately when purgeable storage fits and never drives free space down.
     @Test func iOSMakesRoomBeforeTheCompile() async throws {
         let phone = Phone(free: 2600, withPurgeable: 21000)
         defer { phone.end() }
-        phone.purges = 1500
         var free: [Int64] = []
         try ModelLoad.run(LocalCleanupChoice.qwen3_4B) { free.append(phone.free) }
-        #expect(free[0] >= 5448, "started with \(free[0]) MB")
-        phone.free = 2600
+        #expect(free[0] == 2600)
         try await ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { free.append(phone.free) }
-        #expect(free[1] >= 5948, "started with \(free[1]) MB")
-        phone.free = 2600
+        #expect(free[1] == 2600)
         try ModelLoad.run(LocalCleanupChoice.qwen3_4B) { free.append(phone.free) }
         #expect(free[2] == 2600)
     }
@@ -143,28 +129,13 @@ extension LocalEnginesTests {
         #expect(try URL(fileURLWithPath: phone.records.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
-    /// iOS ends the app while its file holds the storage: the file has no name by then, so the system frees it with the
-    /// process and the next launch has nothing to delete.
-    @Test func theHeldStorageGoesWithTheApp() throws {
-        let phone = Phone(free: 2600, withPurgeable: 21000), take = ModelLoad.claim
+    /// ModelLoad never runs a disk-filling preallocation loop that could starve SQLite WAL or CoreAudio.
+    @Test func modelLoadRunsWithoutDiskFillPreallocation() throws {
+        let phone = Phone(free: 2600, withPurgeable: 21000)
         defer { phone.end() }
-        var names: [nlink_t] = []
-        ModelLoad.claim = { file, bytes in
-            var s = stat()
-            if fstat(file, &s) == 0 { names.append(s.st_nlink) }
-            return take(file, bytes)
-        }
-        phone.purges = 1500
-        try ModelLoad.run(LocalCleanupChoice.qwen3_4B) {}
-        #expect(!names.isEmpty && names.allSatisfy { $0 == 0 })
-    }
-
-    /// The file that makes iOS delete takes real storage, and none once it is closed.
-    @Test func theClaimTakesStorage() {
-        var path = Array((NSTemporaryDirectory() + "claim.XXXXXX").utf8CString), s = stat()
-        let file = mkstemp(&path)
-        defer { close(file); unlink(path) }
-        #expect(ModelLoad.claim(file, 64 << 20) && fstat(file, &s) == 0 && s.st_blocks * 512 >= 64 << 20)
+        var ran = false
+        try ModelLoad.run(LocalCleanupChoice.qwen3_4B) { ran = true }
+        #expect(ran)
     }
 
     /// iOS made room only after the compile had failed: it runs once more, on both paths, and only once.
@@ -175,7 +146,7 @@ extension LocalEnginesTests {
         try ModelLoad.run(LocalCleanupChoice.qwen3_4B) {
             runs += 1
             guard runs == 1 else { return }
-            phone.later = (5, 10700)
+            phone.free = 10700
             throw Broken()
         }
         #expect(runs == 2)
@@ -244,6 +215,7 @@ extension LocalEnginesTests {
         Thread.sleep(forTimeInterval: 0.05)
         try ModelLoad.run(LocalCleanupChoice.qwen3_4B) {}
         #expect(throws: Broken.self) { try ModelLoad.run(LocalCleanupChoice.qwen3_4B) { throw Broken() } }
+        TakeLog.shared?.flush()
         let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
             .map { try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
         #expect(lines.map { $0["event"] as? String } == Array(repeating: "load.qwen3-4b", count: 3))

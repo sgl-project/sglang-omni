@@ -84,13 +84,10 @@ struct ProvidersHubView: View {
                                     .lineLimit(1)
                             }
                             Spacer(minLength: VoxtSpacing.sp2)
-                            HStack(spacing: 6) {
-                                VoxtStatusDot(active: true)
-                                let models = 1 + (model.isQwenANEReady ? 1 : 0) + (model.localReadiness.asr == .ready ? 1 : 0)
-                                Text(models == 1 ? L("1 model") : L("%d models", models))
-                                    .voxtText(.caption)
-                                    .foregroundStyle(theme.colors.textSecondary.color)
-                            }
+                            let models = model.installedOnDeviceSpeechModels.count
+                            Text(models == 1 ? L("1 model") : L("%d models", models))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
                         }
                         .padding(.vertical, 2)
                     }
@@ -207,12 +204,9 @@ struct ProvidersHubView: View {
             if expired {
                 VoxtBadge(L("Sign in again"))
             } else {
-                HStack(spacing: 6) {
-                    VoxtStatusDot(active: true)
-                    Text(modelCount == 1 ? L("1 model") : L("%d models", modelCount))
-                        .voxtText(.caption)
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                }
+                Text(modelCount == 1 ? L("1 model") : L("%d models", modelCount))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
         }
         .padding(.vertical, 2)
@@ -397,18 +391,15 @@ struct CodexAccountDetailView: View {
                         Text(verbatim: account.map(model.accountDisplayName) ?? entry.displayName)
                             .voxtText(.cardTitle)
                             .foregroundStyle(theme.colors.textPrimary.color)
-                        HStack(spacing: 6) {
-                            VoxtStatusDot(active: signedIn && !needsReconnect)
-                            Text(
-                                signedIn
-                                    ? (needsReconnect
-                                        ? L("Session expired")
-                                        : ((account?.email.isEmpty == false ? account?.email : nil) ?? L("Signed in")))
-                                    : L("Not signed in")
-                            )
-                            .voxtText(.caption)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                        }
+                        Text(
+                            signedIn
+                                ? (needsReconnect
+                                    ? L("Session expired")
+                                    : ((account?.email.isEmpty == false ? account?.email : nil) ?? L("Signed in")))
+                                : L("Not signed in")
+                        )
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                     }
                     Spacer()
                 }

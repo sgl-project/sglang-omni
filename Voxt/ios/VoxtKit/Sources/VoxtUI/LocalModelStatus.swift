@@ -7,13 +7,14 @@ import VoxtKit
 struct LocalStageRow: View {
     let readiness: LocalReadiness
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         if let stage = LocalModelStatus.stage(readiness) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     if stage.step == 4 {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.colors.ink.color)
                     } else if stage.fraction == nil {
                         if reduceMotion { Image(systemName: "hourglass") } else { ProgressView() }
                     }
@@ -29,55 +30,74 @@ struct LocalStageRow: View {
     }
 }
 
-/// Settings, On-device: Voxt's own models, their download and state, and whether the recognised text is cleaned up here
-/// too. Shown in builds that have them.
+/// Compact monochrome model row used in `OnDeviceModelsView` (no duplicate pickers, no footer walls, no status dots).
+struct LocalModelRow: View {
+    @Environment(\.voxtTheme) private var theme
+    let title: String
+    let badge: String
+    let subtitle: String
+    var actionTitle: String?
+    var actionProminent = false
+    var actionDisabled = false
+    var progress: Double?
+    var onAction: (() -> Void)?
+    var onCancel: (() -> Void)?
+    var statusText: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: VoxtSpacing.sp3) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(verbatim: title)
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        VoxtBadge(badge)
+                    }
+                    Text(subtitle)
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                if let actionTitle, let onAction {
+                    Button(actionTitle, action: onAction)
+                        .buttonStyle(.voxt(actionProminent ? .primary : .secondary, size: .compact))
+                        .disabled(actionDisabled)
+                } else if let statusText {
+                    Text(statusText)
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+            }
+            if let progress {
+                HStack(spacing: 10) {
+                    ProgressView(value: progress)
+                    if let onCancel {
+                        Button(L("Cancel"), action: onCancel)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Settings, On-device: concise status summary when needed (legacy compatibility helper).
 struct LocalModelsSection: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
         if LocalEngines.available {
-            let readiness = model.localReadiness
             Section {
-                Picker(L("Recognition"), selection: $model.settings.speech.localRecognition) {
-                    ForEach(LocalRecognitionChoice.allCases, id: \.self) { option($0.name, runs: $0.runs()).tag($0) }
-                }
-                .accessibilityIdentifier("speech.localRecognition")
-                Picker(L("Cleanup"), selection: Binding(get: { model.settings.speech.localCleanup ? model.settings.speech.localCleanupModel : nil },
-                                                        set: model.chooseLocalCleanup)) {
-                    Text(L("Recognition only")).tag(LocalCleanupChoice?.none)
-                    ForEach(LocalCleanupChoice.allCases, id: \.self) { option($0.name, runs: $0.runs()).tag(LocalCleanupChoice?.some($0)) }
-                }
-                .accessibilityIdentifier("speech.localCleanup")
-                if model.settings.speech.localCleanup {
-                    Picker(L("Memory"), selection: Binding(get: { model.settings.speech.memoryMode }, set: { model.settings.speech.localMemory = $0 })) {
-                        ForEach(LocalMemoryMode.allCases, id: \.self) { Text(LocalModelStatus.choice($0)).tag($0) }
-                    }
-                    .accessibilityIdentifier("speech.localMemory")
-                }
                 LocalSetupCard(model: model, offersCleanup: true)
-                LocalStageRow(readiness: readiness)
-                LabeledContent(L("Recognition: %@", model.settings.speech.localRecognition.name), value: LocalModelStatus.describe(readiness.asr))
-                    .accessibilityIdentifier("speech.localASR")
-                LabeledContent(L("Cleanup: %@", model.settings.speech.localCleanupModel.name), value: LocalModelStatus.describe(readiness.cleanup))
-                    .accessibilityIdentifier("speech.local4B")
-                if let action = LocalModelStatus.action(readiness) {
-                    Button(action) { model.retryLocalModels() }
-                        .accessibilityIdentifier("speech.localRetry")
-                }
             } header: {
-                VoxtSectionHeader(L("Voxt's models on this iPhone (experimental)")).textCase(nil)
+                VoxtSectionHeader(L("On-device models")).textCase(nil)
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(LocalRecognitionChoice.allCases, id: \.self) { LocalFactsText(name: $0.name, facts: $0.facts, note: LocalModelStatus.note($0)) }
-                    ForEach(LocalCleanupChoice.allCases, id: \.self) { LocalFactsText(name: $0.name, facts: $0.facts, note: LocalModelStatus.note($0)) }
-                    Text(LocalModelStatus.preparation)
-                    if model.settings.speech.localCleanup {
-                        Text(LocalModelStatus.effect(model.settings.speech.memoryMode))
-                        Text(LocalModelStatus.recommendation(model.settings.speech.recommendedMemory))
-                    }
-                    // the card above says what to do while it is shown
-                    if model.cleanupOffer == nil, model.localSetup == nil, let advice = LocalModelStatus.advice(readiness) { Text(advice) }
-                }
+                Text(LocalModelStatus.preparation)
+                    .lineLimit(3)
             }
         }
     }

@@ -118,7 +118,7 @@ struct VoiceView: View {
                     if shouldShowLatestCard {
                         if let latest = model.recentHistory.first {
                             latestNoteCard(latest)
-                        } else if model.voiceSetup == nil || model.localReadiness.asr == .ready {
+                        } else if model.voiceSetup == nil {
                             minimalIdleCanvas
                         }
                     }

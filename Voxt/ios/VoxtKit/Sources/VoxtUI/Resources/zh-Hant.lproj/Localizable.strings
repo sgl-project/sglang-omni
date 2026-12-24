@@ -42,7 +42,6 @@
 "Account label (e.g. Work / Personal)" = "帳號標籤（例如：工作 / 個人）";
 "Account label (optional, e.g. Personal / Work)" = "帳號標籤（選填，例如：個人 / 工作）";
 "Account not found." = "找不到該帳號。";
-"Acknowledgements" = "開源致謝";
 "Action Button and Control Center" = "動作按鈕與控制中心";
 "Action items" = "待辦事項";
 "Action list" = "行動清單";
@@ -166,7 +165,6 @@
 "Combined summary created" = "合併總結已產生";
 "Combines every recording captured today into one summary with Action Items." = "將今天錄下的所有內容合併成一份含待辦事項的總結。";
 "Combining %d items…" = "正在合併 %d 筆紀錄…";
-"Compiling for Apple Neural Engine… (%d s)" = "正在為 Apple 神經網路引擎編譯… (%d 秒)";
 "Complete sign-in" = "完成登入";
 "Confirm delete all?" = "確定要全部刪除嗎？";
 "Connect" = "連線";
@@ -198,7 +196,6 @@
 "Copy prompt" = "複製提問提示詞";
 "Copy summary" = "複製摘要";
 "Copy transcript" = "複製逐字稿";
-"Core AI may evict compiled ANE caches when free storage drops below 15 GB." = "當可用空間低於 15 GB 時，Core AI 可能會自動清除已編譯的 ANE 快取。";
 "Could not export the settings: %@" = "無法匯出設定：%@";
 "Could not find a connected app with ID %@." = "找不到 ID 為 %@ 的已連接應用。";
 "Could not find the Voxt recording with ID %@." = "找不到 ID 為 %@ 的 Voxt 錄音。";
@@ -266,7 +263,6 @@
 "Don't Allow" = "不允許";
 "Done" = "完成";
 "Download anyway" = "仍然下載";
-"Download model (2.14 GB)" = "下載模型 (2.14 GB)";
 "Download source" = "下載來源";
 "Duration" = "時長";
 "Dynamic Island controls" = "動態島控制";
@@ -292,7 +288,6 @@
 "Executive" = "高層摘要";
 "Existing documents stay untouched. Voxt will stop sending new items until you reconnect." = "已有文件不受影響；在重新連線前，Voxt 不會再傳送新內容。";
 "Experimental" = "實驗功能";
-"Experimental local model (~2.2 GB peak RAM). Heavy multitasking may still slow down your device or crash Voxt; weights auto-unload when idle or under memory pressure." = "實驗性本機模型（峰值約 2.2 GB 記憶體）。高負載多工時仍可能使裝置變慢或導致 Voxt 閃退；閒置或記憶體吃緊時會自動釋放權重。";
 "Explore what's new in Voxt" = "探索 Voxt 新能力";
 "Export" = "匯出";
 "Export %d files" = "匯出 %d 個檔案";
@@ -361,7 +356,6 @@
 "JSON (.json) — structured data for scripts and tools." = "JSON (.json) — 結構化資料，適合腳本與工具處理。";
 "Jot a quick note…" = "寫一句重點筆記…";
 "Jump to live" = "回到即時底部";
-"Keep Voxt open on screen. Subsequent warm loads take ~0.4 s." = "編譯期間請保持 Voxt 在畫面上。之後的熱載入僅需約 0.4 秒。";
 "Keep default" = "維持預設";
 "Keep speech recognition output without AI cleanup" = "直接保留語音辨識原文，不做 AI 潤飾";
 "Keeps model settings and API keys; clearing History keeps milestones" = "保留模型設定與 API 金鑰；清除歷史紀錄不會歸零里程碑";
@@ -393,7 +387,6 @@
 "Lists and paragraphs" = "條列與分段";
 "Live preview" = "即時預覽";
 "Live streaming recognition" = "即時串流辨識";
-"Loaded in RAM" = "已載入記憶體";
 "Loading teams…" = "正在載入團隊…";
 "Local" = "本機";
 "Log call summaries and follow-ups to CRM" = "將溝通總結和跟進記錄儲存至 CRM";
@@ -418,8 +411,6 @@
 "Model ID (e.g. gpt-4.1-mini)" = "模型 ID（例如 gpt-4.1-mini）";
 "Model download failed. Check your network and try again." = "模型下載失敗，請檢查網路連線後重試。";
 "Model download was incomplete. Please retry." = "模型檔案下載不完整，請重試。";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "模型已下載 (2.14 GB)。開始語音轉錄前，請先在前景預編譯一次（約 30 秒）。";
-"Model package" = "模型套件";
 "Models" = "模型";
 "More" = "更多";
 "Morning spoken brief of yesterday's promises" = "早起免看螢幕聽「昨天答應了哪些事」";
@@ -528,7 +519,6 @@
 "Please provide a question to ask about the summary." = "請輸入要針對總結提問的內容。";
 "Please provide text to process." = "請提供需要處理的文字。";
 "Polishing…" = "正在整理…";
-"Precompile to ANE (~30 s)" = "預編譯至 ANE（約 30 秒）";
 "Predicted outputs (OpenAI)" = "預測加速（OpenAI）";
 "Prepare background mic on launch" = "啟動時自動準備背景收音";
 "Preparing export…" = "正在準備匯出…";
@@ -541,11 +531,7 @@
 "Providers" = "模型提供方";
 "Qwen3-ASR 1.7B" = "Qwen3-ASR 1.7B";
 "Qwen3-ASR 1.7B (ANE)" = "Qwen3-ASR 1.7B (ANE)";
-"Qwen3-ASR 1.7B (Experimental)" = "Qwen3-ASR 1.7B（實驗功能）";
 "Qwen3-ASR 1.7B is not downloaded yet. Open Settings → Speech models to download it." = "尚未下載 Qwen3-ASR 1.7B，請前往「設定 → 語音辨識模型」下載。";
-"Qwen3-ASR 1.7B requires iOS 27+ and at least 6 GB RAM. This device is not supported, so it cannot be enabled." = "Qwen3-ASR 1.7B 需要 iOS 27 以上版本及至少 6 GB 記憶體。此裝置不支援，因此無法啟用。";
-"Qwen3-ASR 1.7B requires iOS 27+ with Apple Core AI." = "Qwen3-ASR 1.7B 需要 iOS 27 及以上系統並支援 Apple Core AI。";
-"Qwen3-ASR 1.7B uses ~2.2 GB of RAM while this iPhone has %.1f GB total. It may freeze your device or crash Voxt. Continue anyway?" = "Qwen3-ASR 1.7B 需佔用約 2.2 GB 記憶體，而此 iPhone 總計僅有 %.1f GB，可能會導致裝置卡頓或 Voxt 閃退。確定要繼續嗎？";
 "Range: Last 24 Hours. Prompt: What did I promise yesterday and what is still open? Answer in 3 short sentences." = "範圍選「最近 24 小時」，提示詞：我昨天答應了哪些事、還有哪些未決問題？用 3 句口語告訴我。";
 "Raw" = "原文";
 "Raw transcript" = "原始轉錄";
@@ -561,8 +547,6 @@
 "Re-transcribing %d/%d…" = "正在重新轉錄 %d/%d…";
 "Reads the grounded answer directly through your AirPods." = "透過 AirPods 直接播報依據錄音的回答。";
 "Reads your last 24 hours of commitments and open tasks aloud over AirPods" = "朗讀你近 24 小時答應過的事和待辦，戴著 AirPods 不用看手機就能聽。";
-"Ready on ANE" = "ANE 已就緒";
-"Ready on ANE (compiled in %.1f s)" = "ANE 已就緒（編譯耗時 %.1f 秒）";
 "Ready whenever you are" = "準備好隨時開說";
 "Recent" = "最近使用";
 "Recognising speech…" = "正在辨識語音…";
@@ -588,7 +572,6 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "逐一處理上一步的「待辦事項」，儲存至提醒事項收件匣。";
 "Replay setup guide" = "重新開啟引導";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "僅支援遠端語音辨識服務。使用本機辨識模型時，會自動改由主 App 在背景收音。收起鍵盤或鎖定螢幕會停止鍵盤內錄音。";
-"Requires at least %@ free storage to download and compile this model." = "至少需要 %@ 可用儲存空間才能下載並編譯此模型。";
 "Requires iOS 27+" = "需要 iOS 27+";
 "Reset all data…" = "重設全部資料…";
 "Reset all voice data and milestones?" = "要重設全部語音資料與里程碑嗎？";
@@ -599,12 +582,9 @@
 "Restored from iCloud" = "已從 iCloud 回復";
 "Resume" = "繼續";
 "Retry" = "重試";
-"Retry download" = "重試下載";
-"Retry precompile" = "重試預編譯";
 "Rewrite" = "改寫";
 "Rewrite latest transcript and copy" = "改寫最近一次原文並複製";
 "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app." = "把一週的總結自動合併成一份簡報，直接傳送到 Notion、Linear、GitHub 或任意已連線 App。";
-"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "在 Apple 神經網路引擎上完全離線執行 Apache-2.0 Qwen3-ASR-1.7B（Core ML 編碼器 + Core AI 4-bit 解碼器）。支援語音頁與背景鍵盤錄音，閒置、記憶體吃緊或切換引擎時會自動釋放記憶體。";
 "Runs eyes-free before you check a single app." = "不用解鎖看手機，起床就能聽。";
 "Runs locally — no API key required." = "本機執行，無需 API 金鑰。";
 "Same as default" = "跟隨預設";
@@ -816,7 +796,6 @@
 "Type or paste the text first." = "請先寫下或貼上文字。";
 "Underlying recordings will be kept." = "底層錄音將完整保留。";
 "Unload RAM now" = "立即釋放記憶體";
-"Unloaded (auto-reloads on speak)" = "已釋放（說話時自動載入）";
 "Unsupported" = "不支援";
 "Unsupported language model API: %@" = "暫不支援的語言模型介面：%@";
 "Up to date" = "已是最新版本";
@@ -837,7 +816,6 @@
 "Used during speech recognition by %@." = "僅於語音辨識時生效，目前引擎（%@）支援此項目。";
 "Used during speech recognition. %@ shares an %d-byte limit with your terms—keep it brief." = "僅於語音辨識時生效。%@ 與詞條共用 %d 位元組上限，請保持簡短。";
 "Uses %@ and %@. Switch models in Settings anytime to re-run this recording." = "目前使用 %@ 與 %@。隨時可在設定中切換模型以重跑此錄音。";
-"Uses Apple's built-in speech recognition. With \"Only on this iPhone\" on, audio never leaves the device; a language the iPhone cannot recognise offline then fails instead." = "使用 Apple 內建語音辨識。開啟「僅限此 iPhone」後，音訊絕不離開裝置；若 iPhone 無法離線辨識該語言，則會直接失敗。";
 "Version" = "版本";
 "View" = "查看";
 "View details" = "查看全文";
@@ -855,8 +833,6 @@
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "Voxt 需要麥克風權限來聆聽您的聲音，也需要鍵盤的「完整取用」才能讓鍵盤與此 iPhone 上的 Voxt 通訊。";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "Voxt 會透過您的語言模型移除贅字、補齊標點並潤飾語句。金鑰透過 iCloud 鑰匙圈端對端加密同步。";
 "Voxt writes" = "Voxt 寫出";
-"Warm load (~0.4 s)" = "熱載入 (~0.4 秒)";
-"Warning: this iPhone has %.1f GB RAM while Qwen3-ASR 1.7B uses ~2.2 GB. Running it may freeze your device or crash Voxt under memory pressure." = "警告：此 iPhone 擁有 %.1f GB 記憶體，而 Qwen3-ASR 1.7B 需使用約 2.2 GB。在記憶體吃緊時執行可能會導致裝置卡頓或 Voxt 閃退。";
 "Weekly summary rollup to a connected app" = "每週自動合併多份總結並推送到連接應用";
 "What did I promise yesterday and what is still open? Answer in 3 short sentences." = "我昨天答應了哪些事、還有哪些未決問題？用 3 句口語告訴我。";
 "What was recognised" = "辨識結果";
@@ -923,7 +899,6 @@
 "Part of the download kept arriving damaged. Try again." = "下載的部分內容多次損毀，請重試。";
 "Qwen3-4B removes fillers and fixes punctuation, keeping what you said." = "Qwen3-4B 會移除贅字並修正標點，不改變您原本的意思。";
 "Download and prepare" = "下載並準備";
-"Voxt's models on this iPhone (experimental)" = "本機 Voxt 模型（實驗）";
 "Not ready: %@" = "尚未就緒：%@";
 "Recommended: %@. iOS gives Voxt %@ of memory here; both models together need about %@." = "建議：%@。iOS 在此 iPhone 上為 Voxt 提供 %@ 記憶體；兩個模型一起約需 %@。";
 "Recognition only: the cleanup model was not loaded." = "僅辨識結果：整理模型未載入。";
@@ -933,7 +908,6 @@
 "Kept your wording: a number changed." = "已保留原話：整理改動了數字。";
 "The microphone can only restart with Voxt open. Tap to open Voxt." = "需要打開 Voxt 才能重新啟動麥克風，請點一下打開 Voxt。";
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "模型載入失敗。請重試；若持續失敗，請重新拷貝模型。";
-"Recognition only" = "僅辨識";
 "Prepare now" = "立即準備";
 "The cleanup has not started installing." = "整理模型尚未開始安裝。";
 "%@ could not be prepared: %@" = "無法準備 %@：%@";
@@ -945,7 +919,6 @@
 "Recommended: %@." = "建議：%@。";
 "Kept your wording: words were left out." = "已保留原話：整理遺漏了部分內容。";
 "Try again" = "重試";
-"Recognition: %@" = "辨識：%@";
 "Recognition only: the cleanup was still coming back." = "僅辨識結果：整理模型仍在恢復中。";
 "not enough storage" = "儲存空間不足";
 "Cleanup" = "整理";
@@ -976,7 +949,6 @@
 "Not installed" = "未安裝";
 "Enough free space." = "可用空間足夠。";
 "Use Voxt on this iPhone" = "在本機使用 Voxt";
-"Cleanup: %@" = "整理：%@";
 "Preparing…" = "正在準備…";
 "Kept your wording: a term changed." = "已保留原話：整理改動了術語。";
 "Recognition only: cleanup waits while the iPhone is hot." = "僅辨識結果：iPhone 過熱，暫不整理。";
@@ -1003,3 +975,29 @@
 "Managed by your organization" = "由你的組織管理";
 "Configured by your organization" = "已由你的組織設定";
 "Disabled by your organization's policy." = "已被你所在組織的政策停用。";
+"Hide" = "隱藏";
+"Uses Apple's built-in speech recognition. Offline-only blocks cloud fallback." = "使用 iOS 內建語音辨識。開啟僅本機後，不支援離線的語言會直接提示失敗。";
+"Everyday dictation" = "日常聽寫";
+"For important text" = "重要內容更準";
+"Light cleanup" = "輕量整理";
+"Follows mid-sentence corrections" = "邊說邊改口也能跟上";
+"Dictation cleanup models" = "聽寫整理模型";
+"Advanced & diagnostics" = "進階與診斷";
+"Memory mode, download source, and run history" = "記憶體策略、下載來源與執行記錄";
+"Installed models appear automatically in your Speech and Language pickers." = "模型下載後會自動出現在對應的語音和語言模型選擇器中。";
+"Downloaded, ready to prepare" = "已下載待準備";
+"Prepare model" = "準備模型";
+"Preparing model… (%d s)" = "正在準備模型…（%d 秒）";
+"Working" = "處理中";
+"Ready offline" = "離線就緒";
+"Installed" = "已安裝";
+"Setup failed. Tap to retry." = "準備失敗，輕點重試。";
+"Unavailable" = "不可用";
+"Download" = "下載";
+"Downloads" = "下載";
+"Device capability" = "裝置資訊";
+"Qwen3-ASR 1.7B may freeze your device or crash Voxt on %.1f GB devices. Continue anyway?" = "在 %.1f GB 記憶體裝置上執行 Qwen3-ASR 1.7B 可能導致卡頓或閃退，確定繼續下載？";
+"For translate, rewrite & summaries" = "用於翻譯、改寫和總結";
+"On-device models" = "本機模型";
+"Active" = "已啟用";
+"Qwen3-ASR 1.7B requires iOS 27+." = "Qwen3-ASR 1.7B 需要 iOS 27 及以上系統。";

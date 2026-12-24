@@ -42,7 +42,6 @@
 "Account label (e.g. Work / Personal)" = "Account label (e.g. Work / Personal)";
 "Account label (optional, e.g. Personal / Work)" = "Account label (optional, e.g. Personal / Work)";
 "Account not found." = "Account not found.";
-"Acknowledgements" = "Acknowledgements";
 "Action Button and Control Center" = "Action Button and Control Center";
 "Action items" = "Action items";
 "Action list" = "Action list";
@@ -166,7 +165,6 @@
 "Combined summary created" = "Combined summary created";
 "Combines every recording captured today into one summary with Action Items." = "Combines every recording captured today into one summary with Action Items.";
 "Combining %d items…" = "Combining %d items…";
-"Compiling for Apple Neural Engine… (%d s)" = "Compiling for Apple Neural Engine… (%d s)";
 "Complete sign-in" = "Complete sign-in";
 "Confirm delete all?" = "Confirm delete all?";
 "Connect" = "Connect";
@@ -198,7 +196,6 @@
 "Copy prompt" = "Copy prompt";
 "Copy summary" = "Copy summary";
 "Copy transcript" = "Copy transcript";
-"Core AI may evict compiled ANE caches when free storage drops below 15 GB." = "Core AI may evict compiled ANE caches when free storage drops below 15 GB.";
 "Could not export the settings: %@" = "Could not export the settings: %@";
 "Could not find a connected app with ID %@." = "Could not find a connected app with ID %@.";
 "Could not find the Voxt recording with ID %@." = "Could not find the Voxt recording with ID %@.";
@@ -266,7 +263,6 @@
 "Don't Allow" = "Don't Allow";
 "Done" = "Done";
 "Download anyway" = "Download anyway";
-"Download model (2.14 GB)" = "Download model (2.14 GB)";
 "Download source" = "Download source";
 "Duration" = "Duration";
 "Dynamic Island controls" = "Dynamic Island controls";
@@ -292,7 +288,6 @@
 "Executive" = "Executive";
 "Existing documents stay untouched. Voxt will stop sending new items until you reconnect." = "Existing documents stay untouched. Voxt will stop sending new items until you reconnect.";
 "Experimental" = "Experimental";
-"Experimental local model (~2.2 GB peak RAM). Heavy multitasking may still slow down your device or crash Voxt; weights auto-unload when idle or under memory pressure." = "Experimental local model (~2.2 GB peak RAM). Heavy multitasking may still slow down your device or crash Voxt; weights auto-unload when idle or under memory pressure.";
 "Explore what's new in Voxt" = "Explore what's new in Voxt";
 "Export" = "Export";
 "Export %d files" = "Export %d files";
@@ -361,7 +356,6 @@
 "JSON (.json) — structured data for scripts and tools." = "JSON (.json) — structured data for scripts and tools.";
 "Jot a quick note…" = "Jot a quick note…";
 "Jump to live" = "Jump to live";
-"Keep Voxt open on screen. Subsequent warm loads take ~0.4 s." = "Keep Voxt open on screen. Subsequent warm loads take ~0.4 s.";
 "Keep default" = "Keep default";
 "Keep speech recognition output without AI cleanup" = "Keep speech recognition output without AI cleanup";
 "Keeps model settings and API keys; clearing History keeps milestones" = "Keeps model settings and API keys; clearing History keeps milestones";
@@ -393,7 +387,6 @@
 "Lists and paragraphs" = "Lists and paragraphs";
 "Live preview" = "Live preview";
 "Live streaming recognition" = "Live streaming recognition";
-"Loaded in RAM" = "Loaded in RAM";
 "Loading teams…" = "Loading teams…";
 "Local" = "Local";
 "Log call summaries and follow-ups to CRM" = "Log call summaries and follow-ups to CRM";
@@ -418,8 +411,6 @@
 "Model ID (e.g. gpt-4.1-mini)" = "Model ID (e.g. gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "Model download failed. Check your network and try again.";
 "Model download was incomplete. Please retry." = "Model download was incomplete. Please retry.";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating.";
-"Model package" = "Model package";
 "Models" = "Models";
 "More" = "More";
 "Morning spoken brief of yesterday's promises" = "Morning spoken brief of yesterday's promises";
@@ -528,7 +519,6 @@
 "Please provide a question to ask about the summary." = "Please provide a question to ask about the summary.";
 "Please provide text to process." = "Please provide text to process.";
 "Polishing…" = "Polishing…";
-"Precompile to ANE (~30 s)" = "Precompile to ANE (~30 s)";
 "Predicted outputs (OpenAI)" = "Predicted outputs (OpenAI)";
 "Prepare background mic on launch" = "Prepare background mic on launch";
 "Preparing export…" = "Preparing export…";
@@ -541,11 +531,7 @@
 "Providers" = "Providers";
 "Qwen3-ASR 1.7B" = "Qwen3-ASR 1.7B";
 "Qwen3-ASR 1.7B (ANE)" = "Qwen3-ASR 1.7B (ANE)";
-"Qwen3-ASR 1.7B (Experimental)" = "Qwen3-ASR 1.7B (Experimental)";
 "Qwen3-ASR 1.7B is not downloaded yet. Open Settings → Speech models to download it." = "Qwen3-ASR 1.7B is not downloaded yet. Open Settings → Speech models to download it.";
-"Qwen3-ASR 1.7B requires iOS 27+ and at least 6 GB RAM. This device is not supported, so it cannot be enabled." = "Qwen3-ASR 1.7B requires iOS 27+ and at least 6 GB RAM. This device is not supported, so it cannot be enabled.";
-"Qwen3-ASR 1.7B requires iOS 27+ with Apple Core AI." = "Qwen3-ASR 1.7B requires iOS 27+ with Apple Core AI.";
-"Qwen3-ASR 1.7B uses ~2.2 GB of RAM while this iPhone has %.1f GB total. It may freeze your device or crash Voxt. Continue anyway?" = "Qwen3-ASR 1.7B uses ~2.2 GB of RAM while this iPhone has %.1f GB total. It may freeze your device or crash Voxt. Continue anyway?";
 "Range: Last 24 Hours. Prompt: What did I promise yesterday and what is still open? Answer in 3 short sentences." = "Range: Last 24 Hours. Prompt: What did I promise yesterday and what is still open? Answer in 3 short sentences.";
 "Raw" = "Raw";
 "Raw transcript" = "Raw transcript";
@@ -561,8 +547,6 @@
 "Re-transcribing %d/%d…" = "Re-transcribing %d/%d…";
 "Reads the grounded answer directly through your AirPods." = "Reads the grounded answer directly through your AirPods.";
 "Reads your last 24 hours of commitments and open tasks aloud over AirPods" = "Reads your last 24 hours of commitments and open tasks aloud over AirPods";
-"Ready on ANE" = "Ready on ANE";
-"Ready on ANE (compiled in %.1f s)" = "Ready on ANE (compiled in %.1f s)";
 "Ready whenever you are" = "Ready whenever you are";
 "Recent" = "Recent";
 "Recognising speech…" = "Recognising speech…";
@@ -588,7 +572,6 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "Repeat with each item in Action Items and save to your Reminders inbox.";
 "Replay setup guide" = "Replay setup guide";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording.";
-"Requires at least %@ free storage to download and compile this model." = "Requires at least %@ free storage to download and compile this model.";
 "Requires iOS 27+" = "Requires iOS 27+";
 "Reset all data…" = "Reset all data…";
 "Reset all voice data and milestones?" = "Reset all voice data and milestones?";
@@ -599,12 +582,9 @@
 "Restored from iCloud" = "Restored from iCloud";
 "Resume" = "Resume";
 "Retry" = "Retry";
-"Retry download" = "Retry download";
-"Retry precompile" = "Retry precompile";
 "Rewrite" = "Rewrite";
 "Rewrite latest transcript and copy" = "Rewrite latest transcript and copy";
 "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app." = "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app.";
-"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines.";
 "Runs eyes-free before you check a single app." = "Runs eyes-free before you check a single app.";
 "Runs locally — no API key required." = "Runs locally — no API key required.";
 "Same as default" = "Same as default";
@@ -817,7 +797,6 @@
 "Type or paste the text first." = "Type or paste the text first.";
 "Underlying recordings will be kept." = "Underlying recordings will be kept.";
 "Unload RAM now" = "Unload RAM now";
-"Unloaded (auto-reloads on speak)" = "Unloaded (auto-reloads on speak)";
 "Unsupported" = "Unsupported";
 "Unsupported language model API: %@" = "Unsupported language model API: %@";
 "Up to date" = "Up to date";
@@ -838,7 +817,6 @@
 "Used during speech recognition by %@." = "Used during speech recognition by %@.";
 "Used during speech recognition. %@ shares an %d-byte limit with your terms—keep it brief." = "Used during speech recognition. %@ shares an %d-byte limit with your terms—keep it brief.";
 "Uses %@ and %@. Switch models in Settings anytime to re-run this recording." = "Uses %@ and %@. Switch models in Settings anytime to re-run this recording.";
-"Uses Apple's built-in speech recognition. With \"Only on this iPhone\" on, audio never leaves the device; a language the iPhone cannot recognise offline then fails instead." = "Uses Apple's built-in speech recognition. With \"Only on this iPhone\" on, audio never leaves the device; a language the iPhone cannot recognise offline then fails instead.";
 "Version" = "Version";
 "View" = "View";
 "View details" = "View details";
@@ -856,8 +834,6 @@
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone.";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain.";
 "Voxt writes" = "Voxt writes";
-"Warm load (~0.4 s)" = "Warm load (~0.4 s)";
-"Warning: this iPhone has %.1f GB RAM while Qwen3-ASR 1.7B uses ~2.2 GB. Running it may freeze your device or crash Voxt under memory pressure." = "Warning: this iPhone has %.1f GB RAM while Qwen3-ASR 1.7B uses ~2.2 GB. Running it may freeze your device or crash Voxt under memory pressure.";
 "Weekly summary rollup to a connected app" = "Weekly summary rollup to a connected app";
 "What did I promise yesterday and what is still open? Answer in 3 short sentences." = "What did I promise yesterday and what is still open? Answer in 3 short sentences.";
 "What was recognised" = "What was recognised";
@@ -974,12 +950,8 @@
 "Part of the download kept arriving damaged. Try again." = "Part of the download kept arriving damaged. Try again.";
 "The download does not match this build's model list. Try again later." = "The download does not match this build's model list. Try again later.";
 "The download could not be saved: %@" = "The download could not be saved: %@";
-"Cleanup: %@" = "Cleanup: %@";
 "Dictation uses the on-device model. Everything else uses the cloud model below." = "Dictation uses the on-device model. Everything else uses the cloud model below.";
-"Recognition only" = "Recognition only";
-"Recognition: %@" = "Recognition: %@";
 "Keep both loaded (not enough memory)" = "Keep both loaded (not enough memory)";
-"Voxt's models on this iPhone (experimental)" = "Voxt's models on this iPhone (experimental)";
 "Memory" = "Memory";
 "Keep both loaded" = "Keep both loaded";
 "Load in turns" = "Load in turns";
@@ -1009,3 +981,29 @@
 "Managed by your organization" = "Managed by your organization";
 "Configured by your organization" = "Configured by your organization";
 "Disabled by your organization's policy." = "Disabled by your organization's policy.";
+"Hide" = "Hide";
+"Uses Apple's built-in speech recognition. Offline-only blocks cloud fallback." = "Uses Apple's built-in speech recognition. Offline-only blocks cloud fallback.";
+"Everyday dictation" = "Everyday dictation";
+"For important text" = "For important text";
+"Light cleanup" = "Light cleanup";
+"Follows mid-sentence corrections" = "Follows mid-sentence corrections";
+"Dictation cleanup models" = "Dictation cleanup models";
+"Advanced & diagnostics" = "Advanced & diagnostics";
+"Memory mode, download source, and run history" = "Memory mode, download source, and run history";
+"Installed models appear automatically in your Speech and Language pickers." = "Installed models appear automatically in your Speech and Language pickers.";
+"Downloaded, ready to prepare" = "Downloaded, ready to prepare";
+"Prepare model" = "Prepare model";
+"Preparing model… (%d s)" = "Preparing model… (%d s)";
+"Working" = "Working";
+"Ready offline" = "Ready offline";
+"Installed" = "Installed";
+"Setup failed. Tap to retry." = "Setup failed. Tap to retry.";
+"Unavailable" = "Unavailable";
+"Download" = "Download";
+"Downloads" = "Downloads";
+"Device capability" = "Device capability";
+"Qwen3-ASR 1.7B may freeze your device or crash Voxt on %.1f GB devices. Continue anyway?" = "Qwen3-ASR 1.7B may freeze your device or crash Voxt on %.1f GB devices. Continue anyway?";
+"For translate, rewrite & summaries" = "For translate, rewrite & summaries";
+"On-device models" = "On-device models";
+"Active" = "Active";
+"Qwen3-ASR 1.7B requires iOS 27+." = "Qwen3-ASR 1.7B requires iOS 27+.";

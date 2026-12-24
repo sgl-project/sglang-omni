@@ -92,9 +92,6 @@ struct KeyboardSettings: View {
                 Section {
                     VStack(alignment: .leading, spacing: VoxtSpacing.sp1) {
                         HStack(spacing: 6) {
-                            if model.keyboardActive || inKeyboardMicActive {
-                                VoxtStatusDot(active: true)
-                            }
                             Text(inKeyboardMicActive
                                  ? L("In-keyboard mic")
                                  : (model.keyboardActive ? L("Voxt keyboard is ready") : L("Voxt keyboard")))

@@ -1,49 +1,64 @@
 import SwiftUI
+import VoxtDesign
 import VoxtKit
 
-/// P0 UI: "Use Voxt on this iPhone": the local models' download and preparation, on the Voice screen and in Speech
-/// models. One button starts it; the download, the check, recognition and the 4B then get ready without another tap.
+/// Monochrome, dismissable progress strip using `VoxtDesign` tokens.
+/// Shown on the Voice screen only while a local-model download/preparation is actively running, paused, or failed.
 struct LocalSetupCard: View {
     @ObservedObject var model: AppModel
-    /// Speech models: the 4B's offer stays there in Recognition only too.
+    @Environment(\.voxtTheme) private var theme
+    /// Speech models: the cleanup offer stays there in Recognition only too.
     var offersCleanup = false
 
     var body: some View {
         if let setup = offersCleanup ? model.cleanupOffer ?? model.localSetup : model.localSetup {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(L("Use Voxt on this iPhone"))
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(setup.lines, id: \.self) { Text($0) }
-                }
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(setup.spoken)
-                .accessibilityIdentifier("localSetup.status")
-                if let fraction = setup.fraction {
-                    ProgressView(value: fraction)
-                        .accessibilityHidden(true)  // the status above says it
-                }
-                if setup.network {
-                    Toggle(L("Use cellular data"), isOn: Binding(get: { model.download?.cellularAllowed ?? false },
-                                                                set: { model.downloader?.allowCellular($0) }))
-                        .accessibilityIdentifier("localSetup.cellular")
-                    if model.download?.cellularAllowed != true {
-                        Text(L("Downloads over Wi-Fi only.")).font(.footnote).foregroundStyle(.secondary)
+            VoxtCard(surface: .elevated, padding: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(L("Use Voxt on this iPhone"))
+                            .voxtText(.cardTitle)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Button(L("Hide")) {
+                            model.perform(.dismiss)
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .accessibilityIdentifier("localSetup.hide")
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(setup.lines, id: \.self) {
+                            Text($0)
+                                .voxtText(.callout)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(setup.spoken)
+                    .accessibilityIdentifier("localSetup.status")
+                    if let fraction = setup.fraction {
+                        ProgressView(value: fraction)
+                            .tint(theme.colors.ink.color)
+                            .accessibilityHidden(true)
+                    }
+                    if setup.network {
+                        Toggle(L("Use cellular data"), isOn: Binding(get: { model.download?.cellularAllowed ?? false },
+                                                                    set: { model.downloader?.allowCellular($0) }))
+                            .accessibilityIdentifier("localSetup.cellular")
+                        if model.download?.cellularAllowed != true {
+                            Text(L("Downloads over Wi-Fi only."))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
+                    ForEach(setup.actions, id: \.self) { action in
+                        Button(action.title) { model.perform(action) }
+                            .buttonStyle(.voxt(.primary, fullWidth: true))
+                            .accessibilityIdentifier("localSetup.\(action)")
                     }
                 }
-                ForEach(setup.actions, id: \.self) { action in
-                    Button(action.title) { model.perform(action) }
-                        .buttonStyle(.voxt(.primary, fullWidth: true))
-                        .accessibilityIdentifier("localSetup.\(action)")
-                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
-            // a container: without it the card's identifier covered its children's, and VoiceOver read only the title
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("localSetup")
         }

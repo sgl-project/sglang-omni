@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -356,24 +357,31 @@ def main() -> int:
                 signed_path = out_dir / f"{tid}.{lang}.shortcut"
                 with raw_path.open("wb") as f:
                     plistlib.dump(payload, f, fmt=plistlib.FMT_BINARY)
-                proc = subprocess.run(
-                    [
-                        shortcuts_bin,
-                        "sign",
-                        "--mode",
-                        "anyone",
-                        "--input",
-                        str(raw_path),
-                        "--output",
-                        str(tmp_signed_path),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
-                if proc.returncode != 0:
-                    err = (proc.stderr or proc.stdout).strip()
-                    msg = f"[generate-shortcuts] sign failed for {tid}.{lang}: {err}"
+                proc = None
+                last_err = ""
+                for attempt in range(1, 4):
+                    proc = subprocess.run(
+                        [
+                            shortcuts_bin,
+                            "sign",
+                            "--mode",
+                            "anyone",
+                            "--input",
+                            str(raw_path),
+                            "--output",
+                            str(tmp_signed_path),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    if proc.returncode == 0:
+                        break
+                    last_err = (proc.stderr or proc.stdout).strip()
+                    if attempt < 3:
+                        time.sleep(1.5 * attempt)
+                if proc is None or proc.returncode != 0:
+                    msg = f"[generate-shortcuts] sign failed for {tid}.{lang} after 3 attempts: {last_err}"
                     if args.require_sign:
                         print(msg, file=sys.stderr)
                         return 1

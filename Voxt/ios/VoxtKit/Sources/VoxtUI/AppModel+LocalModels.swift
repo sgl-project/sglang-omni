@@ -32,7 +32,9 @@ extension AppModel {
         keyboardRestore?.cancel()
         keyboardRestore = nil
         guard !dictating, !LocalEngines.asrReleasedForMemoryLately else { return }
-        prewarmANEModelIfActive()
+        if settings.speech.uses17B {
+            prewarmANEModelIfActive()
+        }
         guard let load = LocalEngines.preload(preparedSpeech), !retry else { return }
         keyboardRestore = Task { [weak self] in
             _ = try? await load.value
@@ -93,14 +95,17 @@ extension AppModel {
 
     /// nil: recognition only; the model chosen before stays chosen for when cleanup is turned on again.
     func chooseLocalCleanup(_ choice: LocalCleanupChoice?) {
+        guard !isScopeLocked(.languageModel) else { return }
         var speech = settings.speech
         speech.localCleanup = choice != nil
         if let choice { speech.localCleanupModel = choice }
         settings.speech = speech
+        settings.transcribe.cleanup = (choice != nil)
     }
 
     /// The language model picker's on-device rows: they also turn cleanup on again after Off.
     func cleanUpDictation(with choice: LocalCleanupChoice) {
+        guard !isScopeLocked(.languageModel) else { return }
         settings.transcribe.cleanup = true
         chooseLocalCleanup(choice)
         saveNow()
@@ -123,6 +128,7 @@ extension AppModel {
     /// "Use Voxt on this iPhone": downloaded and prepared without another tap; the engine in use stays until the local
     /// ASR is ready, so a download that waits for room, the network or a resume never leaves the user without one.
     func useLocalModels() {
+        guard !isScopeLocked(.speechModel) else { return }
         wantsLocal = settings.speech.engine != .local
         downloader?.resume()
         LocalEngines.preload(preparedSpeech, busy: dictating)
@@ -130,6 +136,7 @@ extension AppModel {
     }
 
     func switchWhenReady() {
+        guard !isScopeLocked(.speechModel) else { return }
         guard wantsLocal, localReadiness.asr == .ready else { return }
         wantsLocal = false
         settings.speech.engine = .local
@@ -145,10 +152,110 @@ extension AppModel {
                                acknowledged: setupAcknowledged)
     }
 
-    /// The same on the Voice screen, for a user who chose the local models or began their download; the others find the
-    /// offer in Settings.
+    /// Unified disk-backed on-device speech model descriptor (prevents duplicate 1.7B rows and idle-unload disappearance).
+    public struct InstalledOnDeviceSpeechModel: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public let subtitle: String
+        public let engine: SpeechEngineKind
+        public let recognitionChoice: LocalRecognitionChoice?
+    }
+
+    /// Unified decimal file size formatter (`860 MB`, `2.3 GB`, `904 MB`, `3.3 GB`).
+    public static func decimalSize(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
+        return formatter.string(fromByteCount: bytes)
+    }
+
+    public func isLocalModelFolderInstalled(_ folder: String) -> Bool {
+        if let models {
+            let dir = models.appendingPathComponent(folder, isDirectory: true)
+            if FileManager.default.fileExists(atPath: dir.path) { return true }
+        }
+        return false
+    }
+
+    public var isLocal06BInstalled: Bool {
+        isLocalModelFolderInstalled("qasr06am")
+            || (settings.speech.localRecognition == .qwen3_06B && localReadiness.asr == .ready)
+            || (settings.speech.engine == .local && settings.speech.localRecognition == .qwen3_06B)
+    }
+
+    public var isLocal17BInstalled: Bool {
+        aneModelManager.store.isDownloaded
+            || isQwenANEReady
+            || settings.speech.engine == .localANE
+            || (settings.speech.engine == .local && settings.speech.localRecognition == .qwen3_17B)
+    }
+
+    public func isLocalCleanupModelInstalled(_ choice: LocalCleanupChoice) -> Bool {
+        isLocalModelFolderInstalled(choice.folder)
+            || (settings.speech.localCleanupModel == choice && localReadiness.cleanup == .ready)
+    }
+
+    /// Single source of truth for BOTH `ProvidersHubView` count and `ActiveSpeechPickerSheet` rows.
+    public var installedOnDeviceSpeechModels: [InstalledOnDeviceSpeechModel] {
+        var list: [InstalledOnDeviceSpeechModel] = [
+            InstalledOnDeviceSpeechModel(
+                id: "apple-speech",
+                title: L("Apple Speech"),
+                subtitle: L("Fast streaming"),
+                engine: .onDevice,
+                recognitionChoice: nil
+            ),
+        ]
+        if LocalEngines.available && isLocal06BInstalled {
+            list.append(
+                InstalledOnDeviceSpeechModel(
+                    id: "qwen3-asr-0.6b",
+                    title: LocalRecognitionChoice.qwen3_06B.name,
+                    subtitle: L("Offline multilingual"),
+                    engine: .local,
+                    recognitionChoice: .qwen3_06B
+                )
+            )
+        }
+        if isLocal17BInstalled {
+            // Exactly ONE 1.7B entry regardless of whether `.local` or `.localANE` is active.
+            let targetEngine: SpeechEngineKind = LocalEngines.available && settings.speech.engine == .local && settings.speech.localRecognition == .qwen3_17B
+                ? .local
+                : .localANE
+            list.append(
+                InstalledOnDeviceSpeechModel(
+                    id: "qwen3-asr-1.7b",
+                    title: LocalRecognitionChoice.qwen3_17B.name,
+                    subtitle: L("Offline multilingual"),
+                    engine: targetEngine,
+                    recognitionChoice: .qwen3_17B
+                )
+            )
+        }
+        return list
+    }
+
+    /// Safe manual precompile entry point: evicts idle local cleanup models first to avoid Jetsam OOM.
+    public func prepareANEModelSafely() {
+        guard !isScopeLocked(.speechModel) else { return }
+        if !dictating {
+            LocalEngines.makeRoom()
+        }
+        aneModelManager.precompile()
+    }
+
+    /// The same on the Voice screen, shown ONLY while a download or preparation is actively running, paused, or failed.
+    /// Never pins a permanent un-dismissable offer or dead-end "not available" banner over the Voice canvas.
     var voiceSetup: LocalSetup? {
-        preparedSpeech.engine == .local || downloader?.wasStarted == true ? localSetup : nil
+        guard !setupAcknowledged else { return nil }
+        guard preparedSpeech.engine == .local || downloader?.wasStarted == true else { return nil }
+        guard let setup = localSetup else { return nil }
+        let isActiveOrError = setup.fraction != nil
+            || setup.actions.contains(.pause)
+            || setup.actions.contains(.resume)
+            || setup.actions.contains(.retryDownload)
+            || setup.actions.contains(.retryModels)
+        return isActiveOrError ? setup : nil
     }
 
     /// The clean-up's offer in Speech models, whichever cleanup is chosen: declining it once is not for good.

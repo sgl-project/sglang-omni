@@ -265,19 +265,13 @@ import AppKit
         #expect(providersText.contains("providers.codex.signInAgain"), "CodexAccountDetailView must expose an in-place Sign in again button")
         #expect(providersText.contains("forceFreshLogin: true"), "Sign in again must force fresh login targeting existing account")
 
-        let guardedFiles = [
-            "ProvidersHubView.swift",
-            "ConnectorsView.swift",
-            "SendToConnectorSheet.swift",
-            "HistoryView.swift",
-            "HistoryExportSheet.swift",
-            "SettingsSubpages.swift",
-            "RootView.swift",
-        ]
         var violations: [String] = []
         let rawAssign = try NSRegularExpression(pattern: #"(?:errorMessage|exportLibraryError)\s*=\s*error\.localizedDescription"#)
-        for rel in guardedFiles {
-            let lines = try String(contentsOf: uiRoot.appendingPathComponent(rel), encoding: .utf8).components(separatedBy: .newlines)
+        let excludedFiles: Set<String> = ["DiagnosticsSettings.swift", "DiagnosticsViews.swift"]
+        for fileURL in Self.swiftFiles(under: uiRoot) {
+            let rel = fileURL.lastPathComponent
+            if excludedFiles.contains(rel) { continue }
+            let lines = try String(contentsOf: fileURL, encoding: .utf8).components(separatedBy: .newlines)
             for (idx, line) in lines.enumerated() {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 if trimmed.hasPrefix("//") || trimmed.hasPrefix("///") { continue }

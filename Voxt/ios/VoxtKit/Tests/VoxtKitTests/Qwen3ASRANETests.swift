@@ -466,6 +466,7 @@ struct Qwen3ASRANETests {
         func compiled(_ m: Qwen3ASRANEModelManager) -> Bool { if case .failed = m.phase { true } else { false } }
 
         let downloaded = manager(install: "1")
+        downloaded.setForeground(true)
         var busy = true
         downloaded.busy = { busy }
         downloaded.startDownload()
@@ -478,6 +479,7 @@ struct Qwen3ASRANETests {
         downloaded.store.markCompiled()
         #expect(manager(install: "1").phase == .ready(compileSeconds: nil))
         let updated = manager(install: "2")
+        updated.setForeground(true)
         #expect(updated.phase == .downloaded, "an update compiles it again: not ready")
         updated.prewarmIfCompiled()
         try await require { compiled(updated) }
@@ -1007,13 +1009,14 @@ struct Qwen3ASRANETests {
         }
     }
 
-    @Test("a chunk that comes out too short beside the dictionary is recognised again without it")
+    @Test("only near-empty prompted chunks trigger unprompted fallback")
     func shortAnswerBesideTheDictionary() {
         let short = { Qwen3ASRANESpeechEngine.isSuspiciouslyShort(tokens: $0, seconds: 13, prompt: $1) }
-        #expect(short(3, "Terms: Voxt"), "nobody speaks, says the model")
-        #expect(short(15, "Terms: Voxt"), "a few words of 13 s")
+        #expect(short(0, "Terms: Voxt"), "empty prompted output")
+        #expect(short(2, "Terms: Voxt"), "near-empty prompted output")
+        #expect(!short(15, "Terms: Voxt"), "slow speech with pauses must not double-run")
         #expect(!short(45, "Terms: Voxt"))
-        #expect(!short(3, nil), "no dictionary: nothing to leave out")
+        #expect(!short(1, nil), "no dictionary: nothing to leave out")
     }
 
     @Test("Qwen3ASRANEPauseChunker prefers cutting at a brief breath pause inside 5.5–8.0s to fit 1 encoder window")

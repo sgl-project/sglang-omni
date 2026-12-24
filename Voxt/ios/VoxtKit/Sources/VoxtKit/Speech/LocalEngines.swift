@@ -317,15 +317,26 @@ public enum LocalEngines {
     /// wait on this one task instead of queueing loads behind the loader's lock.
     nonisolated(unsafe) private static var inflight: (id: Int, speech: AppSettings.Speech, task: Task<Loaded, Error>)?
     nonisolated(unsafe) private static var loadIDs = 0
+    /// Dedicated concurrent queue so `OutsideRecognition.wait` / `DispatchSemaphore` never blocks Swift's cooperative pool,
+    /// while overlapping loads (e.g. a newer load superseding a stalled one) still execute concurrently.
+    private static let loadQueue = DispatchQueue(label: "voxt.local.engines.load", qos: .userInitiated, attributes: .concurrent)
 
     static func shared(_ s: AppSettings.Speech) -> Task<Loaded, Error> {
         stateLock.withLock {
             if let f = inflight, f.speech == s { return f.task }
             loadIDs += 1
             let id = loadIDs
-            let task = Task.detached(priority: .userInitiated) {
-                defer { stateLock.withLock { if inflight?.id == id { inflight = nil } } }
-                return try load(s)
+            let task = Task<Loaded, Error> {
+                try await withCheckedThrowingContinuation { continuation in
+                    loadQueue.async {
+                        defer { stateLock.withLock { if inflight?.id == id { inflight = nil } } }
+                        do {
+                            continuation.resume(returning: try load(s))
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
             }
             inflight = (id, s, task)
             return task

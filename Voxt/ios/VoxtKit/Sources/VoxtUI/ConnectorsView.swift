@@ -238,7 +238,9 @@ struct ConnectorsView: View {
                 if config.needsReconnect {
                     VoxtBadge(L("Reconnect"))
                 } else {
-                    VoxtStatusDot(active: true)
+                    Text(L("Connected"))
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
             } else {
                 VoxtBadge(L("Connect"))
@@ -296,13 +298,10 @@ struct ConnectorDetailView: View {
                         Text(model.localizedConnectorName(current))
                             .voxtText(.cardTitle)
                             .foregroundStyle(theme.colors.textPrimary.color)
-                        HStack(spacing: 6) {
-                            VoxtStatusDot(active: current.connected && !current.needsReconnect)
-                            Text(headerSubtitle(for: current))
-                                .voxtText(.caption)
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                                .lineLimit(1)
-                        }
+                        Text(headerSubtitle(for: current))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .lineLimit(1)
                     }
                     Spacer()
                 }

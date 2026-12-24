@@ -42,7 +42,6 @@
 "Account label (e.g. Work / Personal)" = "계정 라벨 (예: 업무 / 개인)";
 "Account label (optional, e.g. Personal / Work)" = "계정 라벨 (선택, 예: 개인 / 업무)";
 "Account not found." = "계정을 찾을 수 없습니다.";
-"Acknowledgements" = "오픈소스 고지";
 "Action Button and Control Center" = "동작 버튼 및 제어 센터";
 "Action items" = "할 일";
 "Action list" = "실행 항목";
@@ -166,7 +165,6 @@
 "Combined summary created" = "통합 요약을 생성했습니다";
 "Combines every recording captured today into one summary with Action Items." = "오늘 녹음한 모든 내용을 실행 항목이 포함된 하나의 요약으로 합칩니다.";
 "Combining %d items…" = "%d개 항목 통합 중…";
-"Compiling for Apple Neural Engine… (%d s)" = "Apple Neural Engine용 컴파일 중… (%d초)";
 "Complete sign-in" = "로그인 완료";
 "Confirm delete all?" = "모두 삭제할까요?";
 "Connect" = "연결";
@@ -198,7 +196,6 @@
 "Copy prompt" = "프롬프트 복사";
 "Copy summary" = "요약 복사";
 "Copy transcript" = "기록 복사";
-"Core AI may evict compiled ANE caches when free storage drops below 15 GB." = "여유 저장 공간이 15 GB 미만으로 떨어지면 Core AI가 컴파일된 ANE 캐시를 삭제할 수 있습니다.";
 "Could not export the settings: %@" = "설정을 내보낼 수 없습니다: %@";
 "Could not find a connected app with ID %@." = "ID가 %@인 연결 앱을 찾을 수 없습니다.";
 "Could not find the Voxt recording with ID %@." = "ID가 %@인 Voxt 녹음을 찾을 수 없습니다.";
@@ -266,7 +263,6 @@
 "Don't Allow" = "허용 안 함";
 "Done" = "완료";
 "Download anyway" = "그래도 다운로드";
-"Download model (2.14 GB)" = "모델 다운로드(2.14 GB)";
 "Download source" = "다운로드 소스";
 "Duration" = "길이";
 "Dynamic Island controls" = "Dynamic Island 제어";
@@ -292,7 +288,6 @@
 "Executive" = "핵심 요약";
 "Existing documents stay untouched. Voxt will stop sending new items until you reconnect." = "기존 문서는 그대로 유지됩니다. 다시 연결하기 전까지 새 항목을 보내지 않습니다.";
 "Experimental" = "실험적";
-"Experimental local model (~2.2 GB peak RAM). Heavy multitasking may still slow down your device or crash Voxt; weights auto-unload when idle or under memory pressure." = "실험적 로컬 모델(최대 RAM 약 2.2 GB). 과도한 멀티태스킹 시 기기가 느려지거나 Voxt가 종료될 수 있으며, 유휴 상태이거나 메모리가 부족하면 가중치가 자동으로 해제됩니다.";
 "Explore what's new in Voxt" = "Voxt의 새로운 기능 살펴보기";
 "Export" = "내보내기";
 "Export %d files" = "파일 %d개 내보내기";
@@ -361,7 +356,6 @@
 "JSON (.json) — structured data for scripts and tools." = "JSON (.json) — 스크립트 및 도구용 구조화 데이터.";
 "Jot a quick note…" = "짧은 메모 입력…";
 "Jump to live" = "실시간 위치로";
-"Keep Voxt open on screen. Subsequent warm loads take ~0.4 s." = "화면에 Voxt를 열어 두세요. 이후 웜 로드는 약 0.4초 걸립니다.";
 "Keep default" = "기본값 유지";
 "Keep speech recognition output without AI cleanup" = "AI 정리 없이 음성 인식 원문을 그대로 유지합니다";
 "Keeps model settings and API keys; clearing History keeps milestones" = "모델 설정과 API 키는 유지됩니다. 기록 지우기는 누적 마일스톤을 유지합니다";
@@ -393,7 +387,6 @@
 "Lists and paragraphs" = "목록 및 문단 정리";
 "Live preview" = "실시간 미리보기";
 "Live streaming recognition" = "실시간 스트리밍 인식";
-"Loaded in RAM" = "RAM에 로드됨";
 "Loading teams…" = "팀 불러오는 중…";
 "Local" = "로컬";
 "Log call summaries and follow-ups to CRM" = "통화 요약과 후속 조치를 CRM에 기록";
@@ -418,8 +411,6 @@
 "Model ID (e.g. gpt-4.1-mini)" = "모델 ID (예: gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "모델 다운로드에 실패했습니다. 네트워크를 확인하고 다시 시도하세요.";
 "Model download was incomplete. Please retry." = "모델 다운로드가 완료되지 않았습니다. 다시 시도하세요.";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "모델이 다운로드되었습니다(2.14 GB). 받아쓰기 전에 포그라운드에서 한 번 사전 컴파일하세요(약 30초).";
-"Model package" = "모델 패키지";
 "Models" = "모델";
 "More" = "더 보기";
 "Morning spoken brief of yesterday's promises" = "아침에 화면 보지 않고 어제 약속 듣기";
@@ -528,7 +519,6 @@
 "Please provide a question to ask about the summary." = "요약에 대해 물어볼 질문을 입력해 주세요.";
 "Please provide text to process." = "처리할 텍스트를 제공해 주세요.";
 "Polishing…" = "다듬는 중…";
-"Precompile to ANE (~30 s)" = "ANE로 사전 컴파일(약 30초)";
 "Predicted outputs (OpenAI)" = "예측 출력 가속(OpenAI)";
 "Prepare background mic on launch" = "실행 시 백그라운드 마이크 준비";
 "Preparing export…" = "내보내기 준비 중…";
@@ -541,11 +531,7 @@
 "Providers" = "제공자";
 "Qwen3-ASR 1.7B" = "Qwen3-ASR 1.7B";
 "Qwen3-ASR 1.7B (ANE)" = "Qwen3-ASR 1.7B (ANE)";
-"Qwen3-ASR 1.7B (Experimental)" = "Qwen3-ASR 1.7B(실험적)";
 "Qwen3-ASR 1.7B is not downloaded yet. Open Settings → Speech models to download it." = "Qwen3-ASR 1.7B가 아직 다운로드되지 않았습니다. 설정 → 음성 인식 모델에서 다운로드하세요.";
-"Qwen3-ASR 1.7B requires iOS 27+ and at least 6 GB RAM. This device is not supported, so it cannot be enabled." = "Qwen3-ASR 1.7B에는 iOS 27 이상과 최소 6 GB RAM이 필요합니다. 이 기기는 지원되지 않아 활성화할 수 없습니다.";
-"Qwen3-ASR 1.7B requires iOS 27+ with Apple Core AI." = "Qwen3-ASR 1.7B는 Apple Core AI가 포함된 iOS 27 이상이 필요합니다.";
-"Qwen3-ASR 1.7B uses ~2.2 GB of RAM while this iPhone has %.1f GB total. It may freeze your device or crash Voxt. Continue anyway?" = "Qwen3-ASR 1.7B는 약 2.2 GB의 RAM을 사용하지만 이 iPhone의 전체 RAM은 %.1f GB입니다. 기기가 멈추거나 Voxt가 종료될 수 있습니다. 그래도 계속할까요?";
 "Range: Last 24 Hours. Prompt: What did I promise yesterday and what is still open? Answer in 3 short sentences." = "범위: 최근 24시간. 질문: 어제 약속한 일과 미결 사항을 짧은 3문장으로 알려 줘.";
 "Raw" = "원문";
 "Raw transcript" = "원본 받아쓰기";
@@ -561,8 +547,6 @@
 "Re-transcribing %d/%d…" = "다시 받아쓰는 중 %d/%d…";
 "Reads the grounded answer directly through your AirPods." = "녹음에 근거한 답변을 AirPods로 바로 읽어 줍니다.";
 "Reads your last 24 hours of commitments and open tasks aloud over AirPods" = "지난 24시간 동안 약속한 일과 할 일을 AirPods로 바로 읽어 줍니다";
-"Ready on ANE" = "ANE 준비 완료";
-"Ready on ANE (compiled in %.1f s)" = "ANE 준비 완료(컴파일 %.1f초)";
 "Ready whenever you are" = "언제든 바로 말하세요";
 "Recent" = "최근 사용";
 "Recognising speech…" = "음성 인식 중…";
@@ -588,7 +572,6 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "실행 항목을 하나씩 반복하여 미리 알림 받은 편지함에 저장합니다.";
 "Replay setup guide" = "설정 가이드 다시 보기";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "원격 음성 인식 서비스가 필요합니다. 온디바이스 모델 사용 시 백그라운드 마이크가 대신 사용됩니다. 키보드를 닫거나 화면을 잠그면 녹음이 중지됩니다.";
-"Requires at least %@ free storage to download and compile this model." = "이 모델을 다운로드하고 컴파일하려면 최소 %@의 여유 저장 공간이 필요합니다.";
 "Requires iOS 27+" = "iOS 27 이상 필요";
 "Reset all data…" = "모든 데이터 재설정…";
 "Reset all voice data and milestones?" = "모든 음성 데이터와 누적 기록을 재설정할까요?";
@@ -599,12 +582,9 @@
 "Restored from iCloud" = "iCloud에서 복원됨";
 "Resume" = "계속";
 "Retry" = "다시 시도";
-"Retry download" = "다운로드 다시 시도";
-"Retry precompile" = "사전 컴파일 다시 시도";
 "Rewrite" = "다시 쓰기";
 "Rewrite latest transcript and copy" = "최신 원문 다시 써서 복사";
 "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app." = "한 주 동안의 요약을 하나의 브리프로 합친 뒤 Notion, Linear, GitHub 또는 연결된 앱으로 바로 보냅니다.";
-"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Apple Neural Engine(Core ML 인코더 + Core AI 4-bit 디코더)에서 Apache-2.0 Qwen3-ASR-1.7B를 완전히 오프라인으로 실행합니다. 음성 탭과 백그라운드 키보드에서 작동하며 유휴 상태, 메모리 부족 또는 엔진 전환 시 가중치가 자동 해제됩니다.";
 "Runs eyes-free before you check a single app." = "앱을 열기 전에 화면 없이 실행됩니다.";
 "Runs locally — no API key required." = "로컬에서 실행되므로 API 키가 필요하지 않습니다.";
 "Same as default" = "기본값 따르기";
@@ -816,7 +796,6 @@
 "Type or paste the text first." = "먼저 텍스트를 입력하거나 붙여넣으세요.";
 "Underlying recordings will be kept." = "원본 녹음은 그대로 유지됩니다.";
 "Unload RAM now" = "지금 RAM 해제";
-"Unloaded (auto-reloads on speak)" = "해제됨(말할 때 자동 로드)";
 "Unsupported" = "지원 안 됨";
 "Unsupported language model API: %@" = "지원하지 않는 언어 모델 API: %@";
 "Up to date" = "최신 버전";
@@ -837,7 +816,6 @@
 "Used during speech recognition by %@." = "%@의 음성 인식 중에 사용됩니다.";
 "Used during speech recognition. %@ shares an %d-byte limit with your terms—keep it brief." = "음성 인식 중에 사용됩니다. %@에서는 용어와 함께 %d바이트 한도를 공유하므로 간결하게 작성하세요.";
 "Uses %@ and %@. Switch models in Settings anytime to re-run this recording." = "%@ 및 %@을(를) 사용합니다. 설정에서 모델을 변경해 이 녹음을 언제든 다시 처리할 수 있습니다.";
-"Uses Apple's built-in speech recognition. With \"Only on this iPhone\" on, audio never leaves the device; a language the iPhone cannot recognise offline then fails instead." = "Apple의 내장 음성 인식을 사용합니다. \"이 iPhone에서만\"을 켜면 오디오가 기기를 벗어나지 않으며, iPhone이 오프라인으로 인식할 수 없는 언어는 오류가 발생합니다.";
 "Version" = "버전";
 "View" = "보기";
 "View details" = "전체 보기";
@@ -855,8 +833,6 @@
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "음성을 들으려면 마이크 접근 권한이 필요하며, 키보드가 이 iPhone의 Voxt와 통신하려면 키보드 전체 접근 권한이 필요합니다.";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "Voxt는 언어 모델로 군더더기 말을 제거하고 문장부호와 표현을 매끄럽게 다듬습니다. 키는 iCloud 키체인을 통해 종단간 암호화되어 동기화됩니다.";
 "Voxt writes" = "Voxt의 작성 결과";
-"Warm load (~0.4 s)" = "웜 로드(약 0.4초)";
-"Warning: this iPhone has %.1f GB RAM while Qwen3-ASR 1.7B uses ~2.2 GB. Running it may freeze your device or crash Voxt under memory pressure." = "경고: 이 iPhone의 RAM은 %.1f GB인 반면 Qwen3-ASR 1.7B는 약 2.2 GB를 사용합니다. 메모리 부족 시 기기가 멈추거나 Voxt가 종료될 수 있습니다.";
 "Weekly summary rollup to a connected app" = "주간 요약 통합 후 연결 앱으로 자동 전송";
 "What did I promise yesterday and what is still open? Answer in 3 short sentences." = "어제 약속한 일과 아직 남은 과제는 무엇인가요? 짧은 3문장으로 알려주세요.";
 "What was recognised" = "인식된 내용";
@@ -923,7 +899,6 @@
 "Part of the download kept arriving damaged. Try again." = "다운로드 과정에서 일부 데이터가 반복해서 손상되었습니다. 다시 시도하세요.";
 "Qwen3-4B removes fillers and fixes punctuation, keeping what you said." = "Qwen3-4B가 말한 내용을 바꾸지 않고 군더더기 말을 제거하고 문장부호를 다듬습니다.";
 "Download and prepare" = "다운로드 및 준비";
-"Voxt's models on this iPhone (experimental)" = "이 iPhone에서 실행되는 Voxt 모델(실험)";
 "Not ready: %@" = "준비되지 않음: %@";
 "Recommended: %@. iOS gives Voxt %@ of memory here; both models together need about %@." = "권장: %@. 이 iPhone에서 iOS가 Voxt에 제공하는 메모리는 %@이며, 두 모델을 함께 로드하려면 약 %@의 메모리가 필요합니다.";
 "Recognition only: the cleanup model was not loaded." = "인식만 수행됨: 다듬기 모델이 로드되지 않았습니다.";
@@ -933,7 +908,6 @@
 "Kept your wording: a number changed." = "원래 표현을 유지했습니다: 다듬은 결과에서 숫자가 바뀌었습니다.";
 "The microphone can only restart with Voxt open. Tap to open Voxt." = "마이크는 Voxt가 열려 있을 때만 재시작할 수 있습니다. 탭하여 Voxt를 여세요.";
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "모델을 로드하지 못했습니다. 다시 시도하고, 계속 실패하면 모델을 다시 복사하세요.";
-"Recognition only" = "인식만 수행됨";
 "Prepare now" = "지금 준비";
 "The cleanup has not started installing." = "다듬기 모델 설치가 아직 시작되지 않았습니다.";
 "%@ could not be prepared: %@" = "%@을(를) 준비할 수 없습니다: %@";
@@ -945,7 +919,6 @@
 "Recommended: %@." = "권장: %@.";
 "Kept your wording: words were left out." = "원래 표현을 유지했습니다: 다듬은 결과에서 일부 표현이 누락되었습니다.";
 "Try again" = "다시 시도";
-"Recognition: %@" = "인식: %@";
 "Recognition only: the cleanup was still coming back." = "인식만 수행됨: 다듬기 모델이 아직 복원 중입니다.";
 "not enough storage" = "저장 공간 부족";
 "Cleanup" = "다듬기";
@@ -976,7 +949,6 @@
 "Not installed" = "설치되지 않음";
 "Enough free space." = "여유 저장 공간이 충분합니다.";
 "Use Voxt on this iPhone" = "이 iPhone에서 Voxt 사용";
-"Cleanup: %@" = "다듬기: %@";
 "Preparing…" = "준비 중…";
 "Kept your wording: a term changed." = "원래 표현을 유지했습니다: 다듬은 결과에서 용어가 바뀌었습니다.";
 "Recognition only: cleanup waits while the iPhone is hot." = "인식만 수행됨: iPhone이 뜨거워 다듬기가 대기 중입니다.";
@@ -1003,3 +975,29 @@
 "Managed by your organization" = "조직에서 관리함";
 "Configured by your organization" = "조직에서 구성됨";
 "Disabled by your organization's policy." = "조직 정책에 따라 비활성화되었습니다.";
+"Hide" = "숨기기";
+"Uses Apple's built-in speech recognition. Offline-only blocks cloud fallback." = "iOS 기본 음성 인식을 사용합니다. 오프라인 전용 시 클라우드로 전환하지 않습니다.";
+"Everyday dictation" = "일상 받아쓰기";
+"For important text" = "중요한 텍스트용";
+"Light cleanup" = "가벼운 정리";
+"Follows mid-sentence corrections" = "중간 정정도 반영";
+"Dictation cleanup models" = "받아쓰기 정리 모델";
+"Advanced & diagnostics" = "고급 및 진단";
+"Memory mode, download source, and run history" = "메모리 모드, 다운로드 소스, 실행 기록";
+"Installed models appear automatically in your Speech and Language pickers." = "설치된 모델은 음성 및 언어 모델 선택기에 자동으로 표시됩니다.";
+"Downloaded, ready to prepare" = "다운로드됨, 준비 대기";
+"Prepare model" = "모델 준비";
+"Preparing model… (%d s)" = "모델 준비 중… (%d초)";
+"Working" = "처리 중";
+"Ready offline" = "오프라인 준비됨";
+"Installed" = "설치됨";
+"Setup failed. Tap to retry." = "준비 실패. 탭하여 재시도하세요.";
+"Unavailable" = "사용 불가";
+"Download" = "다운로드";
+"Downloads" = "다운로드";
+"Device capability" = "기기 정보";
+"Qwen3-ASR 1.7B may freeze your device or crash Voxt on %.1f GB devices. Continue anyway?" = "%.1f GB 기기에서 Qwen3-ASR 1.7B 실행 시 느려지거나 종료될 수 있습니다. 계속할까요?";
+"For translate, rewrite & summaries" = "번역, 다시 쓰기 및 요약용";
+"On-device models" = "온디바이스 모델";
+"Active" = "활성";
+"Qwen3-ASR 1.7B requires iOS 27+." = "Qwen3-ASR 1.7B는 iOS 27 이상이 필요합니다.";

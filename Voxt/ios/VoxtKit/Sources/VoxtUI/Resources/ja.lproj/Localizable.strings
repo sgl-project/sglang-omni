@@ -42,7 +42,6 @@
 "Account label (e.g. Work / Personal)" = "アカウントラベル（例：仕事 / 個人）";
 "Account label (optional, e.g. Personal / Work)" = "アカウントラベル（任意、例：個人 / 仕事）";
 "Account not found." = "アカウントが見つかりません。";
-"Acknowledgements" = "謝辞";
 "Action Button and Control Center" = "アクションボタンとコントロールセンター";
 "Action items" = "アクション項目";
 "Action list" = "アクション一覧";
@@ -166,7 +165,6 @@
 "Combined summary created" = "統合要約を作成しました";
 "Combines every recording captured today into one summary with Action Items." = "今日録音した内容をすべてまとめてアクションアイテム付きの要約を作成します。";
 "Combining %d items…" = "%d 件を統合中…";
-"Compiling for Apple Neural Engine… (%d s)" = "Apple Neural Engine 向けにコンパイル中… (%d 秒)";
 "Complete sign-in" = "サインインを完了";
 "Confirm delete all?" = "すべて削除してもよろしいですか？";
 "Connect" = "接続";
@@ -198,7 +196,6 @@
 "Copy prompt" = "プロンプトをコピー";
 "Copy summary" = "要約をコピー";
 "Copy transcript" = "文字起こしをコピー";
-"Core AI may evict compiled ANE caches when free storage drops below 15 GB." = "空き容量が 15 GB を下回ると、Core AI がコンパイル済み ANE キャッシュを削除することがあります。";
 "Could not export the settings: %@" = "設定をエクスポートできませんでした：%@";
 "Could not find a connected app with ID %@." = "ID %@ の連携アプリが見つかりませんでした。";
 "Could not find the Voxt recording with ID %@." = "ID %@ のVoxt録音が見つかりませんでした。";
@@ -266,7 +263,6 @@
 "Don't Allow" = "許可しない";
 "Done" = "完了";
 "Download anyway" = "それでもダウンロード";
-"Download model (2.14 GB)" = "モデルをダウンロード (2.14 GB)";
 "Download source" = "ダウンロード元";
 "Duration" = "長さ";
 "Dynamic Island controls" = "Dynamic Island コントロール";
@@ -292,7 +288,6 @@
 "Executive" = "エグゼクティブ";
 "Existing documents stay untouched. Voxt will stop sending new items until you reconnect." = "既存のドキュメントはそのまま残ります。再接続するまで新しい内容は送信されません。";
 "Experimental" = "試験機能";
-"Experimental local model (~2.2 GB peak RAM). Heavy multitasking may still slow down your device or crash Voxt; weights auto-unload when idle or under memory pressure." = "試験的なローカルモデル（最大約 2.2 GB のメモリ使用）。負荷の高いマルチタスク中は動作低下やクラッシュの恐れがあります。待機中やメモリ不足時に重みは自動で解放されます。";
 "Explore what's new in Voxt" = "Voxtの新機能を試す";
 "Export" = "エクスポート";
 "Export %d files" = "%d 件のファイルをエクスポート";
@@ -361,7 +356,6 @@
 "JSON (.json) — structured data for scripts and tools." = "JSON (.json) — スクリプトやツール向けの構造化データです。";
 "Jot a quick note…" = "短いメモを入力…";
 "Jump to live" = "最新位置へ";
-"Keep Voxt open on screen. Subsequent warm loads take ~0.4 s." = "コンパイル中は Voxt を画面に表示したままにしてください。次回以降のウォームロードは約 0.4 秒です。";
 "Keep default" = "デフォルトのまま";
 "Keep speech recognition output without AI cleanup" = "AI 整形を行わず音声認識結果をそのまま残します";
 "Keeps model settings and API keys; clearing History keeps milestones" = "モデル設定と API キーは保持されます。履歴の削除では累計記録は消えません";
@@ -393,7 +387,6 @@
 "Lists and paragraphs" = "箇条書きと段落";
 "Live preview" = "ライブプレビュー";
 "Live streaming recognition" = "リアルタイムストリーミング認識";
-"Loaded in RAM" = "メモリに読み込み済み";
 "Loading teams…" = "チームを読み込み中…";
 "Local" = "ローカル";
 "Log call summaries and follow-ups to CRM" = "通話要約とフォローアップを CRM に記録";
@@ -418,8 +411,6 @@
 "Model ID (e.g. gpt-4.1-mini)" = "モデル ID（例：gpt-4.1-mini）";
 "Model download failed. Check your network and try again." = "モデルのダウンロードに失敗しました。ネットワークを確認して再試行してください。";
 "Model download was incomplete. Please retry." = "モデルのダウンロードが不完全です。再試行してください。";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "モデルをダウンロード済み (2.14 GB)。使用する前にフォアグラウンドで一度事前コンパイル（約 30 秒）を行ってください。";
-"Model package" = "モデルパッケージ";
 "Models" = "モデル";
 "More" = "その他";
 "Morning spoken brief of yesterday's promises" = "朝アラーム停止後に「昨日の約束」を音声で確認";
@@ -528,7 +519,6 @@
 "Please provide a question to ask about the summary." = "要約について質問する内容を入力してください。";
 "Please provide text to process." = "処理するテキストを指定してください。";
 "Polishing…" = "整形中…";
-"Precompile to ANE (~30 s)" = "ANE 向けに事前コンパイル（約 30 秒）";
 "Predicted outputs (OpenAI)" = "Predicted Outputs (OpenAI)";
 "Prepare background mic on launch" = "起動時にバックグラウンドマイクを準備";
 "Preparing export…" = "書き出しを準備中…";
@@ -541,11 +531,7 @@
 "Providers" = "プロバイダー";
 "Qwen3-ASR 1.7B" = "Qwen3-ASR 1.7B";
 "Qwen3-ASR 1.7B (ANE)" = "Qwen3-ASR 1.7B (ANE)";
-"Qwen3-ASR 1.7B (Experimental)" = "Qwen3-ASR 1.7B（試験機能）";
 "Qwen3-ASR 1.7B is not downloaded yet. Open Settings → Speech models to download it." = "Qwen3-ASR 1.7B は未ダウンロードです。「設定 → 音声認識モデル」からダウンロードしてください。";
-"Qwen3-ASR 1.7B requires iOS 27+ and at least 6 GB RAM. This device is not supported, so it cannot be enabled." = "Qwen3-ASR 1.7B には iOS 27 以降と 6 GB 以上のメモリが必要です。このデバイスは非対応のため有効にできません。";
-"Qwen3-ASR 1.7B requires iOS 27+ with Apple Core AI." = "Qwen3-ASR 1.7B には Apple Core AI 対応の iOS 27 以降が必要です。";
-"Qwen3-ASR 1.7B uses ~2.2 GB of RAM while this iPhone has %.1f GB total. It may freeze your device or crash Voxt. Continue anyway?" = "Qwen3-ASR 1.7B は約 2.2 GB のメモリを使用しますが、この iPhone の総メモリは %.1f GB です。動作がフリーズしたり Voxt がクラッシュしたりする可能性があります。続けますか？";
 "Range: Last 24 Hours. Prompt: What did I promise yesterday and what is still open? Answer in 3 short sentences." = "範囲：過去 24 時間。質問：昨日約束したことと未決事項を短い 3 文で教えてください。";
 "Raw" = "原文";
 "Raw transcript" = "元の文字起こし";
@@ -561,8 +547,6 @@
 "Re-transcribing %d/%d…" = "再文字起こし中 %d/%d…";
 "Reads the grounded answer directly through your AirPods." = "録音に基づく回答を AirPods でそのまま読み上げます。";
 "Reads your last 24 hours of commitments and open tasks aloud over AirPods" = "直近 24 時間の約束や未完了タスクを AirPods でそのまま読み上げます";
-"Ready on ANE" = "ANE 準備完了";
-"Ready on ANE (compiled in %.1f s)" = "ANE 準備完了（コンパイル %.1f 秒）";
 "Ready whenever you are" = "いつでも話し始められます";
 "Recent" = "最近";
 "Recognising speech…" = "音声を認識中…";
@@ -588,7 +572,6 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "アクションアイテムの各項目を繰り返し、リマインダーの受信箱に保存します。";
 "Replay setup guide" = "セットアップガイドを再表示";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "リモート音声認識サービスが必要です。オンデバイスモデル使用時はバックグラウンドマイクが使われます。キーボードを閉じるか画面をロックすると録音は停止します。";
-"Requires at least %@ free storage to download and compile this model." = "このモデルのダウンロードとコンパイルには、少なくとも %@ の空き容量が必要です。";
 "Requires iOS 27+" = "iOS 27 以降が必要";
 "Reset all data…" = "すべてのデータをリセット…";
 "Reset all voice data and milestones?" = "すべての音声データと記録をリセットしますか？";
@@ -599,12 +582,9 @@
 "Restored from iCloud" = "iCloud から復元済み";
 "Resume" = "再開";
 "Retry" = "再試行";
-"Retry download" = "ダウンロードを再試行";
-"Retry precompile" = "事前コンパイルを再試行";
 "Rewrite" = "書き換え";
 "Rewrite latest transcript and copy" = "最新の文字起こしを書き換えてコピー";
 "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app." = "1 週間分の要約を 1 つのブリーフにまとめ、Notion・Linear・GitHub や接続済みアプリへそのまま送信します。";
-"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Apache-2.0 の Qwen3-ASR-1.7B を Apple Neural Engine（Core ML エンコーダ + Core AI 4-bit デコーダ）で完全オフライン実行します。音声タブとバックグラウンドキーボードに対応し、待機中やメモリ不足時、エンジン切替時に重みを自動解放します。";
 "Runs eyes-free before you check a single app." = "スマホを見る前にハンズフリーで実行されます。";
 "Runs locally — no API key required." = "ローカル実行のためAPIキーは不要です。";
 "Same as default" = "デフォルトに従う";
@@ -816,7 +796,6 @@
 "Type or paste the text first." = "先にテキストを入力またはペーストしてください。";
 "Underlying recordings will be kept." = "元の録音はそのまま保持されます。";
 "Unload RAM now" = "今すぐメモリを解放";
-"Unloaded (auto-reloads on speak)" = "解放済み（発話時に自動再読み込み）";
 "Unsupported" = "非対応";
 "Unsupported language model API: %@" = "未対応の言語モデル API：%@";
 "Up to date" = "最新です";
@@ -837,7 +816,6 @@
 "Used during speech recognition by %@." = "%@ の音声認識中に使用されます。";
 "Used during speech recognition. %@ shares an %d-byte limit with your terms—keep it brief." = "音声認識中に使用されます。%@ は用語と合わせて %d バイトの上限を共有するため、簡潔に記入してください。";
 "Uses %@ and %@. Switch models in Settings anytime to re-run this recording." = "%@ と %@ を使用します。設定でモデルを切り替えて、いつでもこの録音を再実行できます。";
-"Uses Apple's built-in speech recognition. With \"Only on this iPhone\" on, audio never leaves the device; a language the iPhone cannot recognise offline then fails instead." = "Apple 内蔵の音声認識を使用します。「この iPhone のみ」をオンにすると音声はデバイス外に出ませんが、オフライン認識に非対応の言語は失敗します。";
 "Version" = "バージョン";
 "View" = "見る";
 "View details" = "詳細を見る";
@@ -855,8 +833,6 @@
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "声を聞き取るためのマイク権限と、キーボードがこの iPhone 上の Voxt と連携するためのフルアクセスが必要です。";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "言語モデルで言いよどみを取り除き、句読点や表現を整えます。API キーはエンドツーエンド暗号化で iCloud キーチェーンに同期されます。";
 "Voxt writes" = "Voxt の出力";
-"Warm load (~0.4 s)" = "ウォームロード（約 0.4 秒）";
-"Warning: this iPhone has %.1f GB RAM while Qwen3-ASR 1.7B uses ~2.2 GB. Running it may freeze your device or crash Voxt under memory pressure." = "警告：この iPhone のメモリは %.1f GB ですが、Qwen3-ASR 1.7B は約 2.2 GB を使用します。メモリ負荷が高い状態ではフリーズや Voxt のクラッシュを引き起こす可能性があります。";
 "Weekly summary rollup to a connected app" = "週次の要約をまとめて連携アプリへ送信";
 "What did I promise yesterday and what is still open? Answer in 3 short sentences." = "昨日約束したことと未解決の件は何ですか？短い3文で教えてください。";
 "What was recognised" = "認識結果";
@@ -923,7 +899,6 @@
 "Part of the download kept arriving damaged. Try again." = "ダウンロード中にデータの一部が繰り返し破損しました。もう一度お試しください。";
 "Qwen3-4B removes fillers and fixes punctuation, keeping what you said." = "Qwen3-4B は話した内容を変えずに、言いよどみを取り除き、句読点を整えます。";
 "Download and prepare" = "ダウンロードして準備";
-"Voxt's models on this iPhone (experimental)" = "この iPhone で Voxt モデルを実行（試験的）";
 "Not ready: %@" = "使用できません：%@";
 "Recommended: %@. iOS gives Voxt %@ of memory here; both models together need about %@." = "推奨：%@。この iPhone では、iOS が Voxt に割り当てるメモリは %@ です。両方のモデルで合計約 %@ 必要です。";
 "Recognition only: the cleanup model was not loaded." = "認識のみ：整形モデルが読み込まれていません。";
@@ -933,7 +908,6 @@
 "Kept your wording: a number changed." = "元の表現のまま保持：数字が変わったため。";
 "The microphone can only restart with Voxt open. Tap to open Voxt." = "マイクを再起動するには Voxt を開く必要があります。タップして Voxt を開いてください。";
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "モデルを読み込めませんでした。もう一度お試しください。繰り返し失敗する場合は、モデルをもう一度コピーしてください。";
-"Recognition only" = "認識のみ";
 "Prepare now" = "今すぐ準備";
 "The cleanup has not started installing." = "整形モデルのインストールはまだ開始されていません。";
 "%@ could not be prepared: %@" = "%@ を準備できませんでした：%@";
@@ -945,7 +919,6 @@
 "Recommended: %@." = "推奨：%@。";
 "Kept your wording: words were left out." = "元の表現のまま保持：語句が抜けたため。";
 "Try again" = "再試行";
-"Recognition: %@" = "認識：%@";
 "Recognition only: the cleanup was still coming back." = "認識のみ：整形を復元中です。";
 "not enough storage" = "空き容量不足";
 "Cleanup" = "整形";
@@ -976,7 +949,6 @@
 "Not installed" = "未インストール";
 "Enough free space." = "十分な空き容量があります。";
 "Use Voxt on this iPhone" = "この iPhone で Voxt を使用";
-"Cleanup: %@" = "整形：%@";
 "Preparing…" = "準備中…";
 "Kept your wording: a term changed." = "元の表現のまま保持：用語が変わったため。";
 "Recognition only: cleanup waits while the iPhone is hot." = "認識のみ：iPhone の温度が高いため、整形を待機しています。";
@@ -1003,3 +975,29 @@
 "Managed by your organization" = "組織によって管理されています";
 "Configured by your organization" = "組織によって設定済み";
 "Disabled by your organization's policy." = "組織のポリシーにより無効化されています。";
+"Hide" = "隠す";
+"Uses Apple's built-in speech recognition. Offline-only blocks cloud fallback." = "iOS 標準の音声認識を使用します。オフライン限定時はクラウドへ切り替えません。";
+"Everyday dictation" = "日常の音声入力";
+"For important text" = "重要な文章向け";
+"Light cleanup" = "軽量な整理";
+"Follows mid-sentence corrections" = "言い直しにも対応";
+"Dictation cleanup models" = "ディクテーション整理モデル";
+"Advanced & diagnostics" = "詳細と診断";
+"Memory mode, download source, and run history" = "メモリ設定、ダウンロード元、実行履歴";
+"Installed models appear automatically in your Speech and Language pickers." = "インストール済みモデルは音声と言語モデルの選択画面に自動で表示されます。";
+"Downloaded, ready to prepare" = "ダウンロード済み、準備可能";
+"Prepare model" = "モデルを準備";
+"Preparing model… (%d s)" = "モデルを準備中…（%d 秒）";
+"Working" = "処理中";
+"Ready offline" = "オフライン利用可";
+"Installed" = "インストール済み";
+"Setup failed. Tap to retry." = "準備に失敗しました。タップして再試行。";
+"Unavailable" = "利用不可";
+"Download" = "ダウンロード";
+"Downloads" = "ダウンロード";
+"Device capability" = "デバイス情報";
+"Qwen3-ASR 1.7B may freeze your device or crash Voxt on %.1f GB devices. Continue anyway?" = "%.1f GB のデバイスでは Qwen3-ASR 1.7B が不安定になる可能性があります。続行しますか？";
+"For translate, rewrite & summaries" = "翻訳、書き直し、まとめ用";
+"On-device models" = "オンデバイスモデル";
+"Active" = "有効";
+"Qwen3-ASR 1.7B requires iOS 27+." = "Qwen3-ASR 1.7B には iOS 27 以降が必要です。";

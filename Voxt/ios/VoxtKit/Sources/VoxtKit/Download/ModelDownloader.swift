@@ -865,6 +865,11 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         guard let chunk = downloadTask.taskDescription else { return }
         let id = key(downloadTask, in: session)
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
+        let sentRange = downloadTask.originalRequest?.value(forHTTPHeaderField: "Range") != nil
+        if sentRange && status == 200 {
+            rejected[id] = .server(statusCode: 416)
+            return
+        }
         guard (200..<300).contains(status) else {
             rejected[id] = .server(statusCode: status)
             return

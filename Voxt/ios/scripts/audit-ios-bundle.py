@@ -481,6 +481,10 @@ def audit_bundle(
                                     sc_errors.append(
                                         f"{template_id}.{locale}: URL is empty and fallback ShortcutTemplates/{fallback.name} is missing or empty"
                                     )
+                                elif fallback.read_bytes()[:4] != b"AEA1":
+                                    sc_errors.append(
+                                        f"{template_id}.{locale}: fallback ShortcutTemplates/{fallback.name} is missing AEA1 Apple-signed header"
+                                    )
                                 else:
                                     fallback_count += 1
                 if sc_errors:

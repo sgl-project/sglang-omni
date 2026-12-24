@@ -21,9 +21,25 @@ public enum CoreAICompile {
         setenv(variable, "2", 0)
         let mode = String(cString: getenv(variable))
         guard defaults.string(forKey: key) != mode else { return }
+        // Persist attempted mode immediately so a recreated system folder never wipes caches on every cold launch.
+        defaults.set(mode, forKey: key)
         let fm = FileManager.default
-        caches.forEach { try? fm.removeItem(at: $0) }
-        // what could not be deleted is tried again at the next launch
-        if !caches.contains(where: { fm.fileExists(atPath: $0.path) }) { defaults.set(mode, forKey: key) }
+        var trashPaths: [URL] = []
+        let trashBase = fm.temporaryDirectory.appendingPathComponent("coreai-compile-trash-\(UUID().uuidString)", isDirectory: true)
+        for url in caches where fm.fileExists(atPath: url.path) {
+            try? fm.createDirectory(at: trashBase, withIntermediateDirectories: true)
+            let dest = trashBase.appendingPathComponent(url.lastPathComponent + "-" + UUID().uuidString)
+            if (try? fm.moveItem(at: url, to: dest)) != nil {
+                trashPaths.append(dest)
+            } else {
+                trashPaths.append(url)
+            }
+        }
+        guard !trashPaths.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let bg = FileManager.default
+            for url in trashPaths { try? bg.removeItem(at: url) }
+            try? bg.removeItem(at: trashBase)
+        }
     }
 }

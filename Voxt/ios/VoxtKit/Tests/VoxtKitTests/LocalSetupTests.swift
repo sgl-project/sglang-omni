@@ -63,10 +63,10 @@ import Testing
                 #expect(!refused.contains { locale == "en" ? parts.contains($0) : text.contains($0) } && !text.contains("%"), "\(text)")
             }
         }
-        for (file, row) in [("ModelPickerSheet.swift", "facts: choice.facts"), ("LocalModelStatus.swift", "facts: $0.facts")] {
-            let source = try String(contentsOf: LocalizationTests.ui.appendingPathComponent(file), encoding: .utf8)
-            #expect(source.components(separatedBy: row).count == 3, "\(file): one row each for recognition and cleanup")
-        }
+        let pickerSource = try String(contentsOf: LocalizationTests.ui.appendingPathComponent("ModelPickerSheet.swift"), encoding: .utf8)
+        #expect(pickerSource.components(separatedBy: "facts: choice.facts").count == 3, "ModelPickerSheet.swift: one row each for recognition and cleanup")
+        let settingsSource = try String(contentsOf: LocalizationTests.ui.appendingPathComponent("SettingsView.swift"), encoding: .utf8)
+        #expect(settingsSource.components(separatedBy: "LocalModelRow(").count >= 4, "OnDeviceModelsView uses compact LocalModelRow entries without LocalFactsText walls")
     }
 
     /// Before the first tap: the exact size from the catalog, the room (with the shortfall when short), the network
@@ -1288,7 +1288,7 @@ extension LocalEnginesTests {
         app.attach(downloader, models: models)
         #expect(app.voiceSetup == nil && app.localSetup?.actions == [.prepare], "Settings has the offer")
         app.settings.speech.engine = .local
-        #expect(app.voiceSetup?.actions == [.prepare])
+        #expect(app.voiceSetup == nil, "idle unstarted offer stays out of VoiceView")
         app.settings.speech.engine = .onDevice
         fixture.site.lock.withLock { fixture.site.held = Set(fixture.catalog.files.flatMap(\.chunks)) }
         app.perform(.prepare)

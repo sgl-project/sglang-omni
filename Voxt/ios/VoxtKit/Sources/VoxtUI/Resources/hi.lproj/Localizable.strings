@@ -42,7 +42,6 @@
 "Account label (e.g. Work / Personal)" = "खाता लेबल (जैसे कार्य / व्यक्तिगत)";
 "Account label (optional, e.g. Personal / Work)" = "खाता लेबल (वैकल्पिक, जैसे व्यक्तिगत / कार्य)";
 "Account not found." = "खाता नहीं मिला।";
-"Acknowledgements" = "आभार";
 "Action Button and Control Center" = "एक्शन बटन और कंट्रोल सेंटर";
 "Action items" = "कार्य सूची";
 "Action list" = "कार्य सूची";
@@ -166,7 +165,6 @@
 "Combined summary created" = "संयुक्त सारांश बन गया";
 "Combines every recording captured today into one summary with Action Items." = "आज की सभी रिकॉर्डिंग को कार्य आइटम के साथ एक सारांश में जोड़ता है।";
 "Combining %d items…" = "%d आइटम संयुक्त हो रहे हैं…";
-"Compiling for Apple Neural Engine… (%d s)" = "Apple Neural Engine के लिए कंपाइल हो रहा है… (%d से.)";
 "Complete sign-in" = "साइन-इन पूरा करें";
 "Confirm delete all?" = "सभी हटाने की पुष्टि करें?";
 "Connect" = "कनेक्ट करें";
@@ -198,7 +196,6 @@
 "Copy prompt" = "प्रॉम्प्ट कॉपी करें";
 "Copy summary" = "सारांश कॉपी करें";
 "Copy transcript" = "प्रतिलेख कॉपी करें";
-"Core AI may evict compiled ANE caches when free storage drops below 15 GB." = "खाली स्टोरेज 15 GB से कम होने पर Core AI कंपाइल किए गए ANE कैश हटा सकता है।";
 "Could not export the settings: %@" = "सेटिंग एक्सपोर्ट नहीं हो सकीं: %@";
 "Could not find a connected app with ID %@." = "ID %@ वाला कोई कनेक्टेड ऐप नहीं मिला।";
 "Could not find the Voxt recording with ID %@." = "ID %@ वाली Voxt रिकॉर्डिंग नहीं मिली।";
@@ -266,7 +263,6 @@
 "Don't Allow" = "अनुमति न दें";
 "Done" = "पूर्ण";
 "Download anyway" = "फिर भी डाउनलोड करें";
-"Download model (2.14 GB)" = "मॉडल डाउनलोड करें (2.14 GB)";
 "Download source" = "डाउनलोड स्रोत";
 "Duration" = "अवधि";
 "Dynamic Island controls" = "Dynamic Island नियंत्रण";
@@ -292,7 +288,6 @@
 "Executive" = "संक्षिप्त";
 "Existing documents stay untouched. Voxt will stop sending new items until you reconnect." = "मौजूदा दस्तावेज़ सुरक्षित रहेंगे। फिर से कनेक्ट करने तक Voxt नए आइटम नहीं भेजेगा।";
 "Experimental" = "प्रयोगात्मक";
-"Experimental local model (~2.2 GB peak RAM). Heavy multitasking may still slow down your device or crash Voxt; weights auto-unload when idle or under memory pressure." = "प्रयोगात्मक स्थानीय मॉडल (~2.2 GB पीक RAM)। भारी मल्टीटास्किंग में डिवाइस धीमा हो सकता है या Voxt क्रैश हो सकता है; निष्क्रिय रहने या मेमोरी दबाव में वेट्स स्वतः अनलोड हो जाते हैं।";
 "Explore what's new in Voxt" = "Voxt की नई सुविधाएं जानें";
 "Export" = "एक्सपोर्ट करें";
 "Export %d files" = "%d फ़ाइलें एक्सपोर्ट करें";
@@ -361,7 +356,6 @@
 "JSON (.json) — structured data for scripts and tools." = "JSON (.json) — स्क्रिप्ट और टूल्स के लिए संरचित डेटा।";
 "Jot a quick note…" = "त्वरित नोट लिखें…";
 "Jump to live" = "लाइव पर जाएं";
-"Keep Voxt open on screen. Subsequent warm loads take ~0.4 s." = "Voxt को स्क्रीन पर खुला रखें। इसके बाद वार्म लोड में ~0.4 से. लगते हैं।";
 "Keep default" = "डिफ़ॉल्ट रखें";
 "Keep speech recognition output without AI cleanup" = "AI सुधार के बिना स्पीच पहचान आउटपुट रखें";
 "Keeps model settings and API keys; clearing History keeps milestones" = "मॉडल सेटिंग्स और API कुंजियाँ सुरक्षित रहती हैं; इतिहास मिटाने से कुल उपलब्धियाँ नहीं मिटतीं";
@@ -393,7 +387,6 @@
 "Lists and paragraphs" = "सूचियाँ और पैराग्राफ़";
 "Live preview" = "लाइव प्रीव्यू";
 "Live streaming recognition" = "लाइव स्ट्रीमिंग पहचान";
-"Loaded in RAM" = "RAM में लोड";
 "Loading teams…" = "टीमें लोड हो रही हैं…";
 "Local" = "लोकल";
 "Log call summaries and follow-ups to CRM" = "कॉल सारांश और फ़ॉलो-अप CRM में सहेजें";
@@ -418,8 +411,6 @@
 "Model ID (e.g. gpt-4.1-mini)" = "मॉडल ID (जैसे gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "मॉडल डाउनलोड विफल हुआ। अपना नेटवर्क जांचें और पुनः प्रयास करें।";
 "Model download was incomplete. Please retry." = "मॉडल डाउनलोड अधूरा रह गया। कृपया पुनः प्रयास करें।";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "मॉडल डाउनलोड हो गया (2.14 GB)। बोलने से पहले फ़ोरग्राउंड में एक बार प्रीकंपाइल (~30 से.) करें।";
-"Model package" = "मॉडल पैकेज";
 "Models" = "मॉडल";
 "More" = "अधिक";
 "Morning spoken brief of yesterday's promises" = "सुबह बिना स्क्रीन देखे कल के वादे सुनें";
@@ -528,7 +519,6 @@
 "Please provide a question to ask about the summary." = "कृपया सारांश के बारे में कोई प्रश्न लिखें।";
 "Please provide text to process." = "कृपया प्रोसेस करने के लिए टेक्स्ट दें।";
 "Polishing…" = "सँवार रहे हैं…";
-"Precompile to ANE (~30 s)" = "ANE के लिए प्रीकंपाइल (~30 से.)";
 "Predicted outputs (OpenAI)" = "Predicted Outputs (OpenAI)";
 "Prepare background mic on launch" = "लॉन्च पर बैकग्राउंड माइक तैयार करें";
 "Preparing export…" = "निर्यात तैयार हो रहा है…";
@@ -541,11 +531,7 @@
 "Providers" = "प्रदाता";
 "Qwen3-ASR 1.7B" = "Qwen3-ASR 1.7B";
 "Qwen3-ASR 1.7B (ANE)" = "Qwen3-ASR 1.7B (ANE)";
-"Qwen3-ASR 1.7B (Experimental)" = "Qwen3-ASR 1.7B (प्रयोगात्मक)";
 "Qwen3-ASR 1.7B is not downloaded yet. Open Settings → Speech models to download it." = "Qwen3-ASR 1.7B अभी डाउनलोड नहीं हुआ है। डाउनलोड करने के लिए सेटिंग्स → स्पीच मॉडल खोलें।";
-"Qwen3-ASR 1.7B requires iOS 27+ and at least 6 GB RAM. This device is not supported, so it cannot be enabled." = "Qwen3-ASR 1.7B के लिए iOS 27+ और कम से कम 6 GB RAM आवश्यक है। यह डिवाइस समर्थित नहीं है, इसलिए इसे चालू नहीं किया जा सकता।";
-"Qwen3-ASR 1.7B requires iOS 27+ with Apple Core AI." = "Qwen3-ASR 1.7B के लिए Apple Core AI सहित iOS 27+ आवश्यक है।";
-"Qwen3-ASR 1.7B uses ~2.2 GB of RAM while this iPhone has %.1f GB total. It may freeze your device or crash Voxt. Continue anyway?" = "Qwen3-ASR 1.7B लगभग 2.2 GB RAM उपयोग करता है जबकि इस iPhone में कुल %.1f GB है। इससे आपका डिवाइस अटक सकता है या Voxt क्रैश हो सकता है। क्या फिर भी जारी रखें?";
 "Range: Last 24 Hours. Prompt: What did I promise yesterday and what is still open? Answer in 3 short sentences." = "सीमा: पिछले 24 घंटे। प्रश्न: मैंने कल क्या वादा किया और क्या बाकी है?";
 "Raw" = "मूल";
 "Raw transcript" = "मूल ट्रांसक्रिप्ट";
@@ -561,8 +547,6 @@
 "Re-transcribing %d/%d…" = "फिर से ट्रांसक्राइब हो रहा है %d/%d…";
 "Reads the grounded answer directly through your AirPods." = "आपके AirPods के माध्यम से सीधे उत्तर पढ़ता है।";
 "Reads your last 24 hours of commitments and open tasks aloud over AirPods" = "पिछले 24 घंटों के वादे और बाकी काम AirPods पर बोलकर सुनाता है";
-"Ready on ANE" = "ANE पर तैयार";
-"Ready on ANE (compiled in %.1f s)" = "ANE पर तैयार (%.1f से. में कंपाइल)";
 "Ready whenever you are" = "जब चाहें बोलना शुरू करें";
 "Recent" = "हाल का";
 "Recognising speech…" = "आवाज़ पहचानी जा रही है…";
@@ -588,7 +572,6 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "कार्य आइटम की हर पंक्ति को रिमाइंडर इनबॉक्स में सहेजें।";
 "Replay setup guide" = "सेटअप गाइड फिर चलाएं";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "इसके लिए रिमोट स्पीच सेवा ज़रूरी है। ऑन-डिवाइस मॉडल के साथ Voxt बैकग्राउंड माइक का उपयोग करता है। कीबोर्ड बंद करने या स्क्रीन लॉक करने पर रिकॉर्डिंग रुक जाएगी।";
-"Requires at least %@ free storage to download and compile this model." = "इस मॉडल को डाउनलोड और कंपाइल करने के लिए कम से कम %@ खाली स्टोरेज चाहिए।";
 "Requires iOS 27+" = "iOS 27+ आवश्यक";
 "Reset all data…" = "सभी डेटा रीसेट करें…";
 "Reset all voice data and milestones?" = "क्या सभी वॉइस डेटा और उपलब्धियाँ रीसेट करें?";
@@ -599,12 +582,9 @@
 "Restored from iCloud" = "iCloud से पुनर्स्थापित";
 "Resume" = "जारी रखें";
 "Retry" = "पुनः प्रयास करें";
-"Retry download" = "डाउनलोड पुनः प्रयास करें";
-"Retry precompile" = "प्रीकंपाइल पुनः प्रयास करें";
 "Rewrite" = "फिर से लिखें";
 "Rewrite latest transcript and copy" = "नवीनतम ट्रांसक्रिप्ट दोबारा लिखें और कॉपी करें";
 "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app." = "पूरे सप्ताह के सारांश को एक संक्षिप्त रिपोर्ट में जोड़ें और सीधे Notion, Linear, GitHub या किसी भी जुड़े ऐप में भेजें।";
-"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Apple Neural Engine (Core ML एन्कोडर + Core AI 4-bit डिकोडर) पर Apache-2.0 Qwen3-ASR-1.7B को पूरी तरह ऑफ़लाइन चलाता है। वॉइस टैब और बैकग्राउंड कीबोर्ड दोनों में काम करता है; निष्क्रिय रहने, मेमोरी दबाव या इंजन बदलने पर वेट्स स्वतः अनलोड हो जाते हैं।";
 "Runs eyes-free before you check a single app." = "कोई भी ऐप खोलने से पहले बिना देखे चलता है।";
 "Runs locally — no API key required." = "लोकल चलता है — API कुंजी की आवश्यकता नहीं।";
 "Same as default" = "डिफ़ॉल्ट के समान";
@@ -816,7 +796,6 @@
 "Type or paste the text first." = "पहले टेक्स्ट टाइप या पेस्ट करें।";
 "Underlying recordings will be kept." = "मूल रिकॉर्डिंग सुरक्षित रहेंगी।";
 "Unload RAM now" = "अभी RAM खाली करें";
-"Unloaded (auto-reloads on speak)" = "अनलोड (बोलने पर स्वतः रीलोड)";
 "Unsupported" = "असमर्थित";
 "Unsupported language model API: %@" = "असमर्थित भाषा मॉडल API: %@";
 "Up to date" = "अप-टू-डेट";
@@ -837,7 +816,6 @@
 "Used during speech recognition by %@." = "%@ द्वारा वाक् पहचान के दौरान उपयोग किया जाता है।";
 "Used during speech recognition. %@ shares an %d-byte limit with your terms—keep it brief." = "वाक् पहचान के दौरान उपयोग किया जाता है। %@ आपके शब्दों के साथ %d-बाइट सीमा साझा करता है—इसे संक्षिप्त रखें।";
 "Uses %@ and %@. Switch models in Settings anytime to re-run this recording." = "%@ और %@ का उपयोग करता है। इस रिकॉर्डिंग को फिर चलाने के लिए सेटिंग में कभी भी मॉडल बदलें।";
-"Uses Apple's built-in speech recognition. With \"Only on this iPhone\" on, audio never leaves the device; a language the iPhone cannot recognise offline then fails instead." = "Apple की बिल्ट-इन वाक् पहचान का उपयोग करता है। \"केवल इस iPhone पर\" चालू होने पर ऑडियो डिवाइस से बाहर नहीं जाता; जो भाषा iPhone ऑफ़लाइन नहीं पहचान सकता वह विफल हो जाती है।";
 "Version" = "संस्करण";
 "View" = "देखें";
 "View details" = "विवरण देखें";
@@ -855,8 +833,6 @@
 "Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone." = "आपकी आवाज़ सुनने के लिए Voxt को माइक्रोफ़ोन ऐक्सेस चाहिए, और इस iPhone पर कीबोर्ड को Voxt से जोड़ने के लिए कीबोर्ड पूर्ण ऐक्सेस आवश्यक है।";
 "Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain." = "Voxt आपके भाषा मॉडल से अनावश्यक शब्द हटाता है, विराम-चिह्न सुधारता है और भाषा सँवारता है। कुंजियाँ iCloud कीचेन के ज़रिए एंड-टू-एंड एन्क्रिप्टेड सिंक होती हैं।";
 "Voxt writes" = "Voxt लिखता है";
-"Warm load (~0.4 s)" = "वार्म लोड (~0.4 से.)";
-"Warning: this iPhone has %.1f GB RAM while Qwen3-ASR 1.7B uses ~2.2 GB. Running it may freeze your device or crash Voxt under memory pressure." = "चेतावनी: इस iPhone में %.1f GB RAM है जबकि Qwen3-ASR 1.7B लगभग 2.2 GB उपयोग करता है। मेमोरी दबाव में इसे चलाने से डिवाइस अटक सकता है या Voxt क्रैश हो सकता है।";
 "Weekly summary rollup to a connected app" = "साप्ताहिक सारांश समेटकर कनेक्टेड ऐप पर भेजें";
 "What did I promise yesterday and what is still open? Answer in 3 short sentences." = "मैंने कल क्या वादा किया था और अभी क्या बाकी है? 3 छोटे वाक्यों में बताएं।";
 "What was recognised" = "जो पहचाना गया";
@@ -923,7 +899,6 @@
 "Part of the download kept arriving damaged. Try again." = "डाउनलोड का कुछ हिस्सा बार-बार खराब पहुँचा। पुनः प्रयास करें।";
 "Qwen3-4B removes fillers and fixes punctuation, keeping what you said." = "Qwen3-4B आपके कहे को बदले बिना अनावश्यक शब्द हटाता है और विराम-चिह्न सुधारता है।";
 "Download and prepare" = "डाउनलोड करके तैयार करें";
-"Voxt's models on this iPhone (experimental)" = "इस iPhone पर Voxt के मॉडल (प्रयोगात्मक)";
 "Not ready: %@" = "तैयार नहीं: %@";
 "Recommended: %@. iOS gives Voxt %@ of memory here; both models together need about %@." = "अनुशंसित: %@। यहाँ iOS Voxt को %@ मेमोरी देता है; दोनों मॉडल को मिलाकर लगभग %@ मेमोरी चाहिए।";
 "Recognition only: the cleanup model was not loaded." = "केवल पहचान: सुधार मॉडल लोड नहीं हुआ था।";
@@ -933,7 +908,6 @@
 "Kept your wording: a number changed." = "जैसा पहचाना गया वैसा रखा गया: सुधार में संख्या बदल गई।";
 "The microphone can only restart with Voxt open. Tap to open Voxt." = "Voxt खुले होने पर ही माइक्रोफ़ोन फिर से शुरू हो सकता है। Voxt खोलने के लिए टैप करें।";
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "मॉडल लोड नहीं हो सके। पुनः प्रयास करें; बार-बार विफल होने पर मॉडल फिर से कॉपी करें।";
-"Recognition only" = "केवल पहचान";
 "Prepare now" = "अभी तैयार करें";
 "The cleanup has not started installing." = "सुधार का इंस्टॉलेशन शुरू नहीं हुआ है।";
 "%@ could not be prepared: %@" = "%@ को तैयार नहीं किया जा सका: %@";
@@ -945,7 +919,6 @@
 "Recommended: %@." = "अनुशंसित: %@।";
 "Kept your wording: words were left out." = "जैसा पहचाना गया वैसा रखा गया: सुधार में कुछ शब्द छूट गए।";
 "Try again" = "पुनः प्रयास करें";
-"Recognition: %@" = "पहचान: %@";
 "Recognition only: the cleanup was still coming back." = "केवल पहचान: सुधार अभी पुनर्स्थापित हो रहा था।";
 "not enough storage" = "पर्याप्त स्टोरेज नहीं";
 "Cleanup" = "सुधार";
@@ -976,7 +949,6 @@
 "Not installed" = "इंस्टॉल नहीं हुआ";
 "Enough free space." = "पर्याप्त खाली स्टोरेज है।";
 "Use Voxt on this iPhone" = "इस iPhone पर Voxt उपयोग करें";
-"Cleanup: %@" = "सुधार: %@";
 "Preparing…" = "तैयार किया जा रहा है…";
 "Kept your wording: a term changed." = "जैसा पहचाना गया वैसा रखा गया: सुधार में कोई पारिभाषिक शब्द बदल गया।";
 "Recognition only: cleanup waits while the iPhone is hot." = "केवल पहचान: iPhone गर्म होने पर सुधार रुका रहता है।";
@@ -1003,3 +975,29 @@
 "Managed by your organization" = "आपके संगठन द्वारा प्रबंधित";
 "Configured by your organization" = "आपके संगठन द्वारा कॉन्फ़िगर किया गया";
 "Disabled by your organization's policy." = "आपके संगठन की नीति द्वारा अक्षम किया गया।";
+"Hide" = "छिपाएँ";
+"Uses Apple's built-in speech recognition. Offline-only blocks cloud fallback." = "Apple की इनबिल्ट वाक् पहचान उपयोग करता है। ऑफ़लाइन मोड क्लाउड फ़ॉलबैक रोकता है।";
+"Everyday dictation" = "दैनिक डिक्टेशन";
+"For important text" = "महत्वपूर्ण पाठ के लिए";
+"Light cleanup" = "हल्का सुधार";
+"Follows mid-sentence corrections" = "बोलते समय सुधार पकड़ता है";
+"Dictation cleanup models" = "डिक्टेशन सुधार मॉडल";
+"Advanced & diagnostics" = "उन्नत और निदान";
+"Memory mode, download source, and run history" = "मेमोरी मोड, डाउनलोड स्रोत और इतिहास";
+"Installed models appear automatically in your Speech and Language pickers." = "इंस्टॉल मॉडल स्वचालित रूप से चयनकर्ताओं में दिखाई देते हैं।";
+"Downloaded, ready to prepare" = "डाउनलोड पूर्ण, तैयारी हेतु तैयार";
+"Prepare model" = "मॉडल तैयार करें";
+"Preparing model… (%d s)" = "मॉडल तैयार हो रहा है… (%d से.)";
+"Working" = "प्रगति पर";
+"Ready offline" = "ऑफ़लाइन तैयार";
+"Installed" = "इंस्टॉल है";
+"Setup failed. Tap to retry." = "सेटअप विफल। पुनः प्रयास करें।";
+"Unavailable" = "उपलब्ध नहीं";
+"Download" = "डाउनलोड";
+"Downloads" = "डाउनलोड";
+"Device capability" = "डिवाइस क्षमता";
+"Qwen3-ASR 1.7B may freeze your device or crash Voxt on %.1f GB devices. Continue anyway?" = "%.1f GB डिवाइस पर Qwen3-ASR 1.7B से Voxt बंद हो सकता है। जारी रखें?";
+"For translate, rewrite & summaries" = "अनुवाद, पुनर्लेखन और सारांश हेतु";
+"On-device models" = "ऑन-डिवाइस मॉडल";
+"Active" = "सक्रिय";
+"Qwen3-ASR 1.7B requires iOS 27+." = "Qwen3-ASR 1.7B के लिए iOS 27 या नया आवश्यक है।";

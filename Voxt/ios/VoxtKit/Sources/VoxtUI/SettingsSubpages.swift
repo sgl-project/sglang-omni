@@ -187,7 +187,7 @@ struct SyncAndBackupSettings: View {
                         VoxtSettingRow(
                             title: L("Desktop sync"),
                             subtitle: syncProvider.displayName,
-                            statusActive: syncActive
+                            value: syncActive ? L("Active") : nil
                         )
                         Button(model.syncStatus == .syncing ? L("Syncing…") : L("Sync now")) {
                             Task { await model.syncWithDesktop() }

@@ -401,7 +401,12 @@ private extension AppSettings.Speech {
     /// here, its build may not have them, and its memory mode may not fit this one.
     func keepingLocalModels(of device: Self) -> Self {
         var speech = self
-        if engine == .local || device.engine == .local { speech.engine = device.engine }
+        let remoteIsLocal = engine == .local || engine == .localANE || (engine == .onDevice && effectiveLocalModel == .qwen3ASR17BANE)
+        let deviceIsLocal = device.engine == .local || device.engine == .localANE || (device.engine == .onDevice && device.effectiveLocalModel == .qwen3ASR17BANE)
+        if remoteIsLocal || deviceIsLocal {
+            speech.engine = device.engine
+            speech.localModel = device.localModel
+        }
         speech.localCleanup = device.localCleanup
         speech.localRecognition = device.localRecognition
         speech.localCleanupModel = device.localCleanupModel

@@ -138,14 +138,17 @@ public final class AppModel: ObservableObject {
                     Self.saveTombstones(deletedSnippetTombstones, to: defaults, key: ICloudSettingsSync.deletedSnippetsDefaultsKey)
                 }
             }
-            let wasANE = oldValue.speech.engine == .localANE
-                || (oldValue.speech.engine == .onDevice && oldValue.speech.effectiveLocalModel == .qwen3ASR17BANE)
-            let isANE = settings.speech.engine == .localANE
-                || (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
+            let wasLocal = oldValue.speech.engine == .local
+            let isLocal = settings.speech.engine == .local
+            let wasUses17B = oldValue.speech.uses17B
+            let isUses17B = settings.speech.uses17B
             LocalEngines.keepsBoth = settings.speech.keepsBothModels
-            if wasANE && !settings.speech.uses17B {
+            if wasLocal && !isLocal {
+                LocalEngines.makeRoom()
+            }
+            if wasUses17B && !isUses17B {
                 aneModelManager.unloadWeightsNow()
-            } else if !wasANE && isANE {
+            } else if !wasUses17B && isUses17B && !isLocal {
                 aneModelManager.prewarmIfCompiled()
             }
             if settings.languageModel.preset != oldValue.languageModel.preset {
@@ -385,6 +388,10 @@ public final class AppModel: ObservableObject {
     var preparedSpeech: AppSettings.Speech {
         var s = settings.speech
         if wantsLocal { s.engine = .local }
+        // Single source of truth: disabling dictation cleanup suppresses local 4B/0.8B preload.
+        if !settings.transcribe.cleanup {
+            s.localCleanup = false
+        }
         return s
     }
     /// The settings for LocalSwitchCore, which answers off the main actor.
@@ -640,8 +647,11 @@ public final class AppModel: ObservableObject {
         ) { [weak self] _ in
             DiagnosticsLog.shared.record(.app, "app.memory_warning")
             Task { @MainActor [weak self] in
-                if !LocalEngines.keepsBoth { self?.aneModelManager.unloadWeightsNow() }
-                self?.memoryWarning()
+                guard let self else { return }
+                if !self.dictating && !LocalEngines.keepsBoth {
+                    self.aneModelManager.unloadWeightsNow()
+                }
+                self.memoryWarning()
             }
         }
         #endif
@@ -735,11 +745,11 @@ public final class AppModel: ObservableObject {
         VoxtCrashRecorder.shared.markCleanBackground()
         DiagnosticsLog.shared.record(.app, "app.background")
         backgroundANEUnloadTask?.cancel()
-        if !isAnyVoiceSessionBusy {
+        if !isAnyVoiceSessionBusy && dictation?.active != true {
             let delay = backgroundANEUnloadDelay
             backgroundANEUnloadTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: delay)
-                guard !Task.isCancelled, let self, !self.isAnyVoiceSessionBusy else { return }
+                guard !Task.isCancelled, let self, !self.isAnyVoiceSessionBusy, self.dictation?.active != true else { return }
                 self.aneModelManager.unloadWeightsNow()
             }
         }

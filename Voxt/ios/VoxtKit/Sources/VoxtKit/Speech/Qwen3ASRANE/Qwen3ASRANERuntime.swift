@@ -65,7 +65,7 @@ public enum Qwen3ASRANERepetitionGuard {
     /// the audio can hold, or reached the decode's limit (`atLimit`). A phrase the speaker did repeat fits its audio
     /// and is kept, with what follows it. 200 real recordings: at most 5.4 tokens per second.
     public static func runawayTrimIndex(_ tokens: [Int], audioSeconds: Double, atLimit: Bool = false) -> Int? {
-        guard atLimit || Double(tokens.count) > 16 + 10 * audioSeconds, let trimmed = detectLoopTrimIndex(tokens) else { return nil }
+        guard atLimit || Double(tokens.count) > 12 + 6 * audioSeconds, let trimmed = detectLoopTrimIndex(tokens) else { return nil }
         // the shortest period that explains what was trimmed, then back to where the loop began
         guard let period = (1...12).first(where: { p in (trimmed..<tokens.count).allSatisfy { $0 >= p && tokens[$0] == tokens[$0 - p] } }) else { return trimmed }
         var start = trimmed
@@ -589,8 +589,18 @@ public actor Qwen3ASRANERuntime {
             wasColdLoad: wasCold
         )
         if Qwen3ASRANESpeechEngine.isSuspiciouslyShort(tokens: result.telemetry.decodeTokens, seconds: result.telemetry.audioSeconds, prompt: systemPrompt) {
-            let plain = try await runChunkInference(resources: res, samples: samples, language: language, systemPrompt: nil, maxNewTokens: 160)
-            if plain.telemetry.decodeTokens > result.telemetry.decodeTokens { result = plain }
+            let plain = try await runChunkInference(
+                resources: res,
+                samples: samples,
+                language: language,
+                systemPrompt: nil,
+                maxNewTokens: 160,
+                loadMs: loadMs,
+                wasColdLoad: wasCold
+            )
+            if plain.telemetry.decodeTokens >= max(result.telemetry.decodeTokens * 2, result.telemetry.decodeTokens + 6) {
+                result = plain
+            }
         }
         lastTelemetryValue = result.telemetry
         scheduleIdleUnload()
@@ -1021,8 +1031,8 @@ public actor Qwen3ASRANERuntime {
             pos += 1
             nextToken = try await runLMHeadV1(resources: resources, columnIndex: 0)
         }
-        // Half a sentence is never returned as the transcript; the recording is kept to try again. The warm-up asks for 4 tokens.
-        if !looped, maxNewTokens > 4, !Qwen3ASRBPE.eosTokenIDs.contains(nextToken) {
+        // Only throw when hitting the decode limit produced empty output; preserve valid decoded text on fast/long chunks.
+        if !looped, maxNewTokens > 4, generated.isEmpty, !Qwen3ASRBPE.eosTokenIDs.contains(nextToken) {
             throw SpeechError.unavailable("recognition stopped before the end of speech")
         }
         let decodeMs = (CFAbsoluteTimeGetCurrent() - decodeStart) * 1000.0

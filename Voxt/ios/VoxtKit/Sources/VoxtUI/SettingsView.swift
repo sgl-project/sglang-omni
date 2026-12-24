@@ -100,8 +100,7 @@ struct SettingsView: View {
                         } label: {
                             VoxtSettingRow(
                                 title: L("Voxt keyboard"),
-                                value: model.keyboardSettingsStatusLabel,
-                                statusActive: model.keyboardSettingsStatusActive
+                                value: model.keyboardSettingsStatusLabel
                             )
                         }
                         .accessibilityIdentifier("settings.keyboard")
@@ -892,315 +891,378 @@ struct DiagnosticsSettings: View {
 }
 
 /// Dedicated On-Device provider management screen (`Settings → Providers → On-device`).
-/// Manages ONLY on-device speech engines (Apple Speech offline toggle + Qwen3-ASR 1.7B download/compile/memory).
-/// Zero cloud providers, zero duplicate model pickers, zero cloud test-connection buttons.
+/// Single unified registry for Apple Speech, Qwen3-ASR 0.6B/1.7B, and dictation cleanup models (0.8B/4B).
+/// Zero competing panels, zero duplicate pickers, zero raw engineering telemetry, zero decorative dots.
 struct OnDeviceModelsView: View {
     @ObservedObject var model: AppModel
-    @Environment(\.voxtTheme) private var theme
-
-    var body: some View {
-        Form {
-            Section {
-                HStack(spacing: VoxtSpacing.sp3) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("Apple Speech"))
-                            .voxtText(.body)
-                            .foregroundStyle(theme.colors.textPrimary.color)
-                        Text(L("Built into iOS"))
-                            .voxtText(.caption)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                    }
-                    Spacer(minLength: 8)
-                    VoxtBadge(L("System"))
-                }
-
-                Toggle(L("Only on this iPhone"), isOn: $model.settings.speech.requireOffline)
-            } header: {
-                VoxtSectionHeader(L("Apple Speech"))
-                    .textCase(nil)
-            } footer: {
-                Text(L("Uses Apple's built-in speech recognition. With \"Only on this iPhone\" on, audio never leaves the device; a language the iPhone cannot recognise offline then fails instead."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            LocalModelsSection(model: model)
-
-            Qwen3ASRANESettingsSection(
-                model: model,
-                manager: model.aneModelManager
-            )
-        }
-        .voxtGroupedSurface()
-        .navigationTitle(L("On-device"))
-        .inlineTitle()
-        .hideTabBarOnPush()
-    }
-}
-
-/// Experimental Qwen3-ASR-1.7B Core AI ANE model management panel.
-private struct Qwen3ASRANESettingsSection: View {
-    @ObservedObject var model: AppModel
-    @ObservedObject var manager: Qwen3ASRANEModelManager
+    @ObservedObject private var aneManager: Qwen3ASRANEModelManager
     @Environment(\.voxtTheme) private var theme
     @State private var confirmHighRiskDownload = false
 
+    init(model: AppModel) {
+        self.model = model
+        _aneManager = ObservedObject(wrappedValue: model.aneModelManager)
+    }
+
+    private var speechLocked: Bool { model.isScopeLocked(.speechModel) }
+    private var languageLocked: Bool { model.isScopeLocked(.languageModel) }
+    private var capability: Qwen3ASRANEDeviceCapability { Qwen3ASRANEModelStore.deviceCapability() }
     private var diskGB: Double { Qwen3ASRANEModelStore.availableDiskGB() }
     private var ramGB: Double { Qwen3ASRANEModelStore.physicalMemoryGB() }
-    private var coreAISupported: Bool { Qwen3ASRANEModelStore.isCoreAISupported }
-    private var capability: Qwen3ASRANEDeviceCapability { Qwen3ASRANEModelStore.deviceCapability() }
     private var hasEnoughDisk: Bool {
         diskGB <= 0 || Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: diskGB)
     }
 
     var body: some View {
-        Section {
-            VoxtSettingRow(
-                title: L("Apple Core AI (ANE)"),
-                value: coreAISupported ? L("Available") : L("Requires iOS 27+"),
-                statusActive: coreAISupported
-            )
-            VoxtSettingRow(
-                title: L("Device memory"),
-                value: String(format: "%.1f GB RAM", ramGB)
-            )
-            VoxtSettingRow(
-                title: L("Free storage"),
-                value: String(format: "%.1f GB", diskGB)
-            )
-            switch capability {
-            case .borderlineMemory(let ram):
-                VoxtNotice(
-                    tone: .warning,
-                    message: L("Warning: this iPhone has %.1f GB RAM while Qwen3-ASR 1.7B uses ~2.2 GB. Running it may freeze your device or crash Voxt under memory pressure.", ram)
-                )
-            case .supported:
-                VoxtNotice(
-                    tone: .warning,
-                    message: L("Experimental local model (~2.2 GB peak RAM). Heavy multitasking may still slow down your device or crash Voxt; weights auto-unload when idle or under memory pressure.")
-                )
-            case .unsupportedOS, .unsupportedMemory:
-                VoxtNotice(
-                    tone: .warning,
-                    message: L("Qwen3-ASR 1.7B requires iOS 27+ and at least 6 GB RAM. This device is not supported, so it cannot be enabled.")
-                )
+        Form {
+            // Section 1: Apple Speech
+            Section {
+                HStack(spacing: VoxtSpacing.sp3) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(L("Apple Speech"))
+                                .voxtText(.body)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            VoxtBadge(L("System"))
+                        }
+                        Text(L("Built into iOS"))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                    Spacer(minLength: 8)
+                }
+
+                Toggle(L("Only on this iPhone"), isOn: $model.settings.speech.requireOffline)
+                    .disabled(speechLocked)
+            } header: {
+                VoxtSectionHeader(L("Apple Speech"))
+                    .textCase(nil)
+            } footer: {
+                Text(L("Uses Apple's built-in speech recognition. Offline-only blocks cloud fallback."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
-            if diskGB > 0 && !Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: diskGB) {
-                VoxtNotice(
-                    tone: .warning,
-                    message: L("Requires at least %@ free storage to download and compile this model.", LocalSetup.bytes(Qwen3ASRANEDeviceCapability.minimumDownloadBytes))
-                )
-            } else if diskGB > 0 && diskGB < 18.0 {
-                VoxtNotice(
-                    tone: .warning,
-                    message: L("Core AI may evict compiled ANE caches when free storage drops below 15 GB.")
-                )
+
+            // Section 2: Speech Recognition Models (symmetrical single-owner rows)
+            Section {
+                if LocalEngines.available {
+                    localPackageRow(
+                        title: LocalRecognitionChoice.qwen3_06B.name,
+                        badge: L("Fast"),
+                        benefit: L("Everyday dictation"),
+                        bytes: LocalRecognitionChoice.qwen3_06B.facts.downloadBytes,
+                        installed: model.isLocal06BInstalled,
+                        readyInRAM: model.settings.speech.localRecognition == .qwen3_06B && model.localReadiness.asr == .ready,
+                        disabled: speechLocked
+                    )
+                }
+
+                qwen17BRow
+            } header: {
+                VoxtSectionHeader(L("Speech models"))
+                    .textCase(nil)
             }
-        } header: {
-            VoxtSectionHeader(L("Qwen3-ASR 1.7B (Experimental)"))
-                .textCase(nil)
-        } footer: {
-            Text(L("Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines."))
-                .voxtText(.footnote)
-                .foregroundStyle(theme.colors.textSecondary.color)
+
+            // Section 3: Dictation Cleanup Models (shown when VoxtLocal is linked)
+            if LocalEngines.available {
+                Section {
+                    localPackageRow(
+                        title: LocalCleanupChoice.qwen35_08B.name,
+                        badge: L("Fast"),
+                        benefit: L("Light cleanup"),
+                        bytes: LocalCleanupChoice.qwen35_08B.facts.downloadBytes,
+                        installed: model.isLocalCleanupModelInstalled(.qwen35_08B),
+                        readyInRAM: model.settings.speech.localCleanupModel == .qwen35_08B && model.localReadiness.cleanup == .ready,
+                        disabled: languageLocked || !LocalCleanupChoice.qwen35_08B.runs()
+                    )
+                    localPackageRow(
+                        title: LocalCleanupChoice.qwen3_4B.name,
+                        badge: L("Most thorough"),
+                        benefit: L("Follows mid-sentence corrections"),
+                        bytes: LocalCleanupChoice.qwen3_4B.facts.downloadBytes,
+                        installed: model.isLocalCleanupModelInstalled(.qwen3_4B),
+                        readyInRAM: model.settings.speech.localCleanupModel == .qwen3_4B && model.localReadiness.cleanup == .ready,
+                        disabled: languageLocked || !LocalCleanupChoice.qwen3_4B.runs()
+                    )
+                } header: {
+                    VoxtSectionHeader(L("Dictation cleanup models"))
+                        .textCase(nil)
+                }
+            }
+
+            // Section 4: Progressive disclosure entry for memory, mirror, telemetry & cache diagnostics
+            Section {
+                NavigationLink {
+                    OnDeviceAdvancedDiagnosticsView(model: model, manager: aneManager)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Advanced & diagnostics"))
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        Text(L("Memory mode, download source, and run history"))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                    .padding(.vertical, 2)
+                }
+                .accessibilityIdentifier("onDevice.advanced")
+            } header: {
+                VoxtSectionHeader(L("More"))
+                    .textCase(nil)
+            } footer: {
+                Text(L("Installed models appear automatically in your Speech and Language pickers."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
         }
-
-        Section {
-            Picker(L("Download source"), selection: $manager.mirror) {
-                Text(verbatim: "HuggingFace").tag(Qwen3ASRANEMirror.huggingFace)
-                Text(L("HF Mirror (hf-mirror)")).tag(Qwen3ASRANEMirror.hfMirror)
+        .voxtGroupedSurface()
+        .navigationTitle(L("On-device"))
+        .inlineTitle()
+        .hideTabBarOnPush()
+        .onAppear {
+            aneManager.refreshStatus()
+        }
+        .alert(L("High memory warning"), isPresented: $confirmHighRiskDownload) {
+            Button(L("Cancel"), role: .cancel) {}
+            Button(L("Download anyway"), role: .destructive) {
+                aneManager.startDownload()
             }
-            .disabled(isBusy)
+        } message: {
+            Text(L("Qwen3-ASR 1.7B may freeze your device or crash Voxt on %.1f GB devices. Continue anyway?", ramGB))
+        }
+    }
 
-            switch manager.phase {
-            case .notDownloaded:
-                Button {
+    @ViewBuilder
+    private var qwen17BRow: some View {
+        let sizeText = AppModel.decimalSize(Qwen3ASRANEModelStore.totalBytes)
+        switch aneManager.phase {
+        case .notDownloaded:
+            LocalModelRow(
+                title: LocalRecognitionChoice.qwen3_17B.name,
+                badge: L("Most accurate"),
+                subtitle: "\(L("For important text")), \(sizeText)",
+                actionTitle: capability.isAllowed ? L("Download") : L("Unavailable"),
+                actionProminent: false,
+                actionDisabled: speechLocked || !capability.isAllowed || !hasEnoughDisk,
+                onAction: {
                     if capability.requiresHighRiskConfirmation {
                         confirmHighRiskDownload = true
                     } else {
-                        manager.startDownload()
+                        aneManager.startDownload()
                     }
-                } label: {
-                    Text(L("Download model (2.14 GB)"))
                 }
-                .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
-                .disabled(!capability.isAllowed || !hasEnoughDisk)
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                .accessibilityIdentifier("speech.ane.download")
-                .alert(L("High memory warning"), isPresented: $confirmHighRiskDownload) {
-                    Button(L("Cancel"), role: .cancel) {}
-                    Button(L("Download anyway"), role: .destructive) {
-                        manager.startDownload()
-                    }
-                } message: {
-                    Text(L("Qwen3-ASR 1.7B uses ~2.2 GB of RAM while this iPhone has %.1f GB total. It may freeze your device or crash Voxt. Continue anyway?", ramGB))
-                }
+            )
+            .accessibilityIdentifier("speech.ane.download")
 
-            case .downloading(let state):
-                VStack(alignment: .leading, spacing: 8) {
-                    ProgressView(value: Double(state.bytesDone) / Double(max(state.bytesTotal, 1)))
-                    HStack {
-                        Text(L("%@ of %@", LocalSetup.bytes(state.bytesDone), LocalSetup.bytes(state.bytesTotal)))
-                            .voxtText(.caption)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                        Spacer()
-                        Button(L("Cancel")) {
-                            manager.cancelActiveOperation()
+        case .downloading(let state):
+            let frac = Double(state.bytesDone) / Double(max(state.bytesTotal, 1))
+            LocalModelRow(
+                title: LocalRecognitionChoice.qwen3_17B.name,
+                badge: L("Most accurate"),
+                subtitle: L("%@ of %@", AppModel.decimalSize(state.bytesDone), AppModel.decimalSize(state.bytesTotal)),
+                progress: frac,
+                onCancel: { aneManager.cancelActiveOperation() }
+            )
+
+        case .downloaded:
+            LocalModelRow(
+                title: LocalRecognitionChoice.qwen3_17B.name,
+                badge: L("Most accurate"),
+                subtitle: "\(L("Downloaded, ready to prepare")), \(sizeText)",
+                actionTitle: L("Prepare model"),
+                actionProminent: true,
+                actionDisabled: speechLocked || !capability.isAllowed,
+                onAction: { model.prepareANEModelSafely() }
+            )
+            .accessibilityIdentifier("speech.ane.compile")
+
+        case .compiling(let elapsed):
+            LocalModelRow(
+                title: LocalRecognitionChoice.qwen3_17B.name,
+                badge: L("Most accurate"),
+                subtitle: L("Preparing model… (%d s)", elapsed),
+                statusText: L("Working")
+            )
+
+        case .ready:
+            LocalModelRow(
+                title: LocalRecognitionChoice.qwen3_17B.name,
+                badge: L("Most accurate"),
+                subtitle: "\(L("Ready offline")), \(sizeText)",
+                statusText: L("Installed")
+            )
+            .swipeActions(edge: .trailing) {
+                if !speechLocked {
+                    Button(L("Delete"), role: .destructive) {
+                        aneManager.deleteDownloadedModel()
+                    }
+                }
+            }
+
+        case .downloadFailed, .failed:
+            LocalModelRow(
+                title: LocalRecognitionChoice.qwen3_17B.name,
+                badge: L("Most accurate"),
+                subtitle: L("Setup failed. Tap to retry."),
+                actionTitle: L("Retry"),
+                actionProminent: true,
+                actionDisabled: speechLocked,
+                onAction: {
+                    if aneManager.store.isDownloaded {
+                        model.prepareANEModelSafely()
+                    } else {
+                        aneManager.startDownload()
+                    }
+                }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func localPackageRow(
+        title: String,
+        badge: String,
+        benefit: String,
+        bytes: Int64,
+        installed: Bool,
+        readyInRAM: Bool,
+        disabled: Bool
+    ) -> some View {
+        let sizeText = AppModel.decimalSize(bytes)
+        if installed {
+            LocalModelRow(
+                title: title,
+                badge: badge,
+                subtitle: "\(benefit), \(sizeText)",
+                statusText: readyInRAM ? L("Ready") : L("Installed")
+            )
+        } else if let dl = model.download, dl.phase == .downloading || dl.phase == .verifying {
+            let frac = Double(dl.bytesDone) / Double(max(dl.bytesTotal, 1))
+            LocalModelRow(
+                title: title,
+                badge: badge,
+                subtitle: L("%@ of %@", AppModel.decimalSize(dl.bytesDone), AppModel.decimalSize(dl.bytesTotal)),
+                progress: frac,
+                onCancel: { model.downloader?.pause() }
+            )
+        } else {
+            LocalModelRow(
+                title: title,
+                badge: badge,
+                subtitle: "\(benefit), \(sizeText)",
+                actionTitle: model.downloader != nil ? L("Download") : L("Unavailable"),
+                actionProminent: false,
+                actionDisabled: disabled || model.downloader == nil,
+                onAction: { model.useLocalModels() }
+            )
+        }
+    }
+}
+
+/// Secondary diagnostics & advanced engineering controls moved out of primary `OnDeviceModelsView`.
+struct OnDeviceAdvancedDiagnosticsView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var manager: Qwen3ASRANEModelManager
+    @Environment(\.voxtTheme) private var theme
+
+    private var diskGB: Double { Qwen3ASRANEModelStore.availableDiskGB() }
+    private var ramGB: Double { Qwen3ASRANEModelStore.physicalMemoryGB() }
+    private var coreAISupported: Bool { Qwen3ASRANEModelStore.isCoreAISupported }
+    private var isBusy: Bool {
+        switch manager.phase {
+        case .downloading, .compiling: return true
+        default: return false
+        }
+    }
+
+    var body: some View {
+        Form {
+            if LocalEngines.available {
+                Section {
+                    Picker(L("Memory"), selection: Binding(
+                        get: { model.settings.speech.memoryMode },
+                        set: { model.settings.speech.localMemory = $0 }
+                    )) {
+                        ForEach(LocalMemoryMode.allCases, id: \.self) {
+                            Text(LocalModelStatus.choice($0)).tag($0)
                         }
-                        .font(.system(size: 13, weight: .semibold))
                     }
-                    if let text = LocalSetup.text(state.phase) {
-                        Text(text)
-                            .voxtText(.caption)
-                            .foregroundStyle(theme.colors.textMuted.color)
-                    }
-                    if state.phase == .waitingForWiFi || state.cellularAllowed {
-                        Toggle(L("Use cellular data"), isOn: Binding(get: { state.cellularAllowed },
-                                                                    set: { manager.downloader?.allowCellular($0) }))
-                    }
-                }
-                .padding(.vertical, 4)
-
-            case .downloadFailed(let failure):
-                VStack(alignment: .leading, spacing: 10) {
-                    VoxtNotice(tone: .error, message: failure.message)
-                    Button(L("Retry download")) { manager.startDownload() }
-                        .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
-                }
-                .padding(.vertical, 4)
-
-            case .downloaded:
-                VStack(alignment: .leading, spacing: 10) {
-                    VoxtNotice(
-                        tone: .neutral,
-                        message: L("Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating.")
-                    )
-                    Button {
-                        manager.precompile()
-                    } label: {
-                        Text(L("Precompile to ANE (~30 s)"))
-                    }
-                    .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
-                    .disabled(!capability.isAllowed)
-                    .accessibilityIdentifier("speech.ane.compile")
-                }
-                .padding(.vertical, 4)
-
-            case .compiling(let elapsed):
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text(L("Compiling for Apple Neural Engine… (%d s)", elapsed))
-                            .voxtText(.callout)
-                    }
-                    Text(L("Keep Voxt open on screen. Subsequent warm loads take ~0.4 s."))
-                        .voxtText(.caption)
+                    .disabled(model.isScopeLocked(.speechModel))
+                    .accessibilityIdentifier("speech.localMemory")
+                } header: {
+                    VoxtSectionHeader(L("Memory"))
+                        .textCase(nil)
+                } footer: {
+                    Text(LocalModelStatus.recommendation(model.settings.speech.recommendedMemory))
+                        .voxtText(.footnote)
                         .foregroundStyle(theme.colors.textSecondary.color)
                 }
-                .padding(.vertical, 4)
-
-            case .ready(let compileSeconds):
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        VoxtStatusDot(active: true)
-                        if let secs = compileSeconds {
-                            Text(L("Ready on ANE (compiled in %.1f s)", secs))
-                                .voxtText(.callout)
-                        } else {
-                            Text(L("Ready on ANE"))
-                                .voxtText(.callout)
-                        }
-                    }
-                    HStack(spacing: 10) {
-                        if manager.isLoadedInMemory {
-                            Button(L("Unload RAM now")) {
-                                manager.unloadWeightsNow()
-                            }
-                            .buttonStyle(.voxt(.secondary, size: .compact))
-                        } else {
-                            Button(L("Warm load (~0.4 s)")) {
-                                manager.precompile()
-                            }
-                            .buttonStyle(.voxt(.secondary, size: .compact))
-                        }
-                        Spacer()
-                        Text(manager.isLoadedInMemory ? L("Loaded in RAM") : L("Unloaded (auto-reloads on speak)"))
-                            .voxtText(.caption)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                    }
-                }
-                .padding(.vertical, 4)
-
-            case .failed(let message):
-                VStack(alignment: .leading, spacing: 10) {
-                    VoxtNotice(tone: .error, message: VoxtErrorDisplay.message(for: message))
-                    Button(manager.store.isDownloaded ? L("Retry precompile") : L("Retry download")) {
-                        if manager.store.isDownloaded {
-                            manager.precompile()
-                        } else {
-                            manager.startDownload()
-                        }
-                    }
-                    .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
-                }
-                .padding(.vertical, 4)
             }
 
-            if manager.store.isDownloaded && !isBusy {
-                Button(role: .destructive) {
-                    manager.deleteDownloadedModel()
-                } label: {
-                    Text(L("Delete downloaded model"))
-                }
-            }
-        } header: {
-            VoxtSectionHeader(L("Model package"))
-                .textCase(nil)
-        }
-
-        if let t = manager.lastTelemetry {
             Section {
-                VoxtSettingRow(title: L("TTFT / Total"), value: String(format: "%.0f ms / %.0f ms", t.ttftMs, t.totalMs))
-                VoxtSettingRow(title: L("Encoder / Prefill"), value: String(format: "%.0f ms / %.0f ms", t.encoderMs, t.prefillMs))
-                VoxtSettingRow(title: L("Decode speed"), value: String(format: "%.1f tok/s (%d tok)", t.decodeTokPerSec, t.decodeTokens))
-                VoxtSettingRow(title: L("App footprint / Thermal"), value: String(format: "%.0f MB (%@)", t.residentMB, localizedThermalState(t.thermalState)))
+                Picker(L("Download source"), selection: $manager.mirror) {
+                    Text(verbatim: "HuggingFace").tag(Qwen3ASRANEMirror.huggingFace)
+                    Text(L("HF Mirror (hf-mirror)")).tag(Qwen3ASRANEMirror.hfMirror)
+                }
+                .disabled(isBusy)
+
+                if let downloader = model.downloader {
+                    Toggle(L("Use cellular data"), isOn: Binding(
+                        get: { model.download?.cellularAllowed ?? false },
+                        set: { downloader.allowCellular($0) }
+                    ))
+                }
             } header: {
-                VoxtSectionHeader(L("Last ANE run"))
+                VoxtSectionHeader(L("Downloads"))
                     .textCase(nil)
             }
-        }
 
-        Section {
-            Link(destination: URL(string: "https://github.com/luokelabs/qwen3-asr-ane")!) {
-                HStack(spacing: VoxtSpacing.sp3) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: "luokelabs/qwen3-asr-ane")
-                            .voxtText(.body)
-                            .foregroundStyle(theme.colors.textPrimary.color)
-                        Text(verbatim: "github.com/luokelabs/qwen3-asr-ane")
-                            .voxtText(.caption)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+            Section {
+                VoxtSettingRow(
+                    title: L("Apple Core AI (ANE)"),
+                    value: coreAISupported ? L("Available") : L("Requires iOS 27+")
+                )
+                VoxtSettingRow(
+                    title: L("Device memory"),
+                    value: String(format: "%.1f GB RAM", ramGB)
+                )
+                VoxtSettingRow(
+                    title: L("Free storage"),
+                    value: String(format: "%.1f GB", diskGB)
+                )
+                if manager.store.isDownloaded && !isBusy {
+                    Button(role: .destructive) {
+                        manager.deleteDownloadedModel()
+                    } label: {
+                        Text(L("Delete downloaded model"))
                     }
-                    Spacer(minLength: 8)
-                    Text(verbatim: "Apache-2.0")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+                if manager.isLoadedInMemory {
+                    Button(L("Unload RAM now")) {
+                        manager.unloadWeightsNow()
+                    }
+                }
+            } header: {
+                VoxtSectionHeader(L("Device capability"))
+                    .textCase(nil)
+            }
+
+            if let t = manager.lastTelemetry {
+                Section {
+                    VoxtSettingRow(title: L("TTFT / Total"), value: String(format: "%.0f ms / %.0f ms", t.ttftMs, t.totalMs))
+                    VoxtSettingRow(title: L("Encoder / Prefill"), value: String(format: "%.0f ms / %.0f ms", t.encoderMs, t.prefillMs))
+                    VoxtSettingRow(title: L("Decode speed"), value: String(format: "%.1f tok/s (%d tok)", t.decodeTokPerSec, t.decodeTokens))
+                    VoxtSettingRow(title: L("App footprint / Thermal"), value: String(format: "%.0f MB (%@)", t.residentMB, localizedThermalState(t.thermalState)))
+                } header: {
+                    VoxtSectionHeader(L("Last ANE run"))
+                        .textCase(nil)
                 }
             }
-            .accessibilityIdentifier("speech.ane.credit.github")
-        } header: {
-            VoxtSectionHeader(L("Acknowledgements"))
-                .textCase(nil)
         }
-        .onAppear {
-            manager.refreshStatus()
-        }
+        .voxtGroupedSurface()
+        .navigationTitle(L("Advanced & diagnostics"))
+        .inlineTitle()
+        .hideTabBarOnPush()
     }
 
     private func localizedThermalState(_ raw: String) -> String {
@@ -1210,15 +1272,6 @@ private struct Qwen3ASRANESettingsSection: View {
         case "serious": return L("Serious")
         case "critical": return L("Critical")
         default: return raw
-        }
-    }
-
-    private var isBusy: Bool {
-        switch manager.phase {
-        case .downloading, .compiling:
-            return true
-        default:
-            return false
         }
     }
 }

@@ -60,11 +60,13 @@ extension LocalEnginesTests {
         log.enter("record") { [:] }
         log.status("timer")
         log.end(["result": "done"])
+        log.flush()
         let first = try lines(file)
         #expect(first.count == 2 && first[0]["why"] as? String == "timer" && first[0]["taking"] as? Bool == true && first[1]["result"] as? String == "done")
         for key in ["battery", "cpuMs", "gpuMs", "energyMJ", "footprintMB", "pid"] { #expect(first[0][key] is Int, "\(key)") }
         #expect(first[0]["thermal"] is String && first[0]["power"] is String && first[0]["background"] is Bool)
         for _ in 0..<40 { log.status("timer") }
+        log.flush()
         #expect(try lines(old).count > 1)
         for url in [file, old] where FileManager.default.fileExists(atPath: url.path) {
             #expect(try #require(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize) < 3_000)
@@ -89,6 +91,7 @@ extension LocalEnginesTests {
                 log.moved(to: state, speech: speech, feature: .transcribe, seconds: 4.26, outcome: state == .done ? outcome : nil)
             }
         }
+        log.flush()
         let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
             .map { try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
         #expect(lines.count == choices.count)

@@ -537,9 +537,14 @@ public enum LocalInstall {
             self.refused4B = refused
         }
         /// The models in memory, the fingerprint of every part when they were taken and of the ASR they were loaded from.
+        /// Any replaced `LocalModels` is unloaded outside `lock` so `OutsideRecognition.wait` never blocks under `Cache.lock`.
         private var loaded: (print: String, asr: String, models: LocalModels)? {
-            didSet { if let old = oldValue?.models, old !== loaded?.models { old.letGo() } }
+            didSet {
+                guard !suppressAsyncLetGo, let old = oldValue?.models, old !== loaded?.models else { return }
+                DispatchQueue.global(qos: .utility).async { old.letGo() }
+            }
         }
+        private var suppressAsyncLetGo = false
         private var recognition = LocalRecognitionChoice.qwen3_06B
         /// The 1.7B; tests put their own here.
         var outside = OutsideRecognition.qwen17B
@@ -592,15 +597,19 @@ public enum LocalInstall {
         /// Nothing was dictated for a while: every model goes, and the next recording loads them. False, and nothing
         /// goes, while the clean-up loads. `still` is asked under the lock, so a recording that begins now keeps them.
         func unloadIdle(_ still: () -> Bool) -> Bool {
-            lock.withLock {
-                guard cleanup != .loading, !loadInFlight else { return false }
-                guard loaded != nil, still() else { return true }
+            let evicted: LocalModels? = lock.withLock {
+                guard cleanup != .loading, !loadInFlight else { return nil }
+                guard let current = loaded, still() else { return nil }
                 generation += 1
+                suppressAsyncLetGo = true
                 (loaded, rejected, cleanup) = (nil, nil, .out)
+                suppressAsyncLetGo = false
                 LocalEngines.update { $0.asr = .released(.idle); if $0.cleanup == .ready { $0.cleanup = .released(.idle) } }
                 CoreMLDecoder.trace?("let go of every model: idle")
-                return true
+                return current.models
             }
+            evicted?.letGo()
+            return lock.withLock { cleanup != .loading && !loadInFlight }
         }
 
         /// Item 3: the last failed load (its files) and the failures in a row, and the same for the 4B loaded after
