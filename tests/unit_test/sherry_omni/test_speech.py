@@ -41,7 +41,7 @@ class SpeechTest(unittest.TestCase):
             text_projection=torch.nn.Identity(),
             activation_dtype=torch.float32,
         )
-        build, _ = engine.make_adapters(model)
+        build, finish = engine.make_adapters(model)
         for length, limit, expected in [
             (1, None, 32),
             (1, 12, 12),
@@ -63,6 +63,9 @@ class SpeechTest(unittest.TestCase):
             )
         payload.request.params["talker_repetition_penalty"] = 1.2
         self.assertEqual(build(payload).req.sampling_params.repetition_penalty, 1.2)
+        early_eos = build(payload)
+        early_eos.output_ids = [2150]
+        self.assertEqual(finish(early_eos).data, {"no_speech": True})
         for invalid in [0, -1, 2049]:
             payload.request.params["talker_max_new_tokens"] = invalid
             with self.assertRaises(ValueError):

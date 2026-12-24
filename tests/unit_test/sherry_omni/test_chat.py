@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
+import base64
 import json
+import struct
 import unittest
 
 from fastapi import FastAPI
@@ -23,8 +25,19 @@ TOOLS = [
 
 
 class FixtureCoordinator:
+    speech_waveform: bytes = b""
+
     async def submit(self, request_id, request):
         self.request = request
+        if self.speech_waveform:
+            return {
+                "decode": {"text": "Hola", "finish_reason": "stop"},
+                "code2wav": {
+                    "modality": "audio",
+                    "sample_rate": 24000,
+                    "audio_waveform": self.speech_waveform,
+                },
+            }
         return {
             "decode": {
                 "text": "",
@@ -79,6 +92,31 @@ class ChatTest(unittest.TestCase):
         self.http.post("/v1/chat/completions", json=dict(self.body, tool_choice="none"))
         self.assertEqual(self.coordinator.request.inputs, self.body["messages"])
         self.assertEqual(self.coordinator.request.params["tool_choice"], "none")
+
+    def test_openai_pcm16_format_has_no_wav_header(self):
+        self.coordinator.speech_waveform = struct.pack("<ff", 0.5, -0.5)
+        body = dict(self.body, audio={"voice": "dave", "format": "pcm16"})
+        response = self.http.post("/v1/chat/completions", json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        audio = response.json()["choices"][0]["message"]["audio"]["data"]
+        expected = struct.pack("<hh", 16383, -16383)
+        self.assertEqual(base64.b64decode(audio), expected)
+
+        response = self.http.post("/v1/chat/completions", json=dict(body, stream=True))
+        self.assertEqual(response.status_code, 200, response.text)
+        deltas = [
+            json.loads(line[6:])["choices"][0]["delta"]
+            for line in response.text.splitlines()
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+        self.assertEqual(
+            b"".join(
+                base64.b64decode(delta["audio"]["data"])
+                for delta in deltas
+                if "audio" in delta
+            ),
+            expected,
+        )
 
     def test_stream_keeps_tool_finish_after_audio_terminal(self):
         response = self.http.post(

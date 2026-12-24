@@ -13,6 +13,8 @@ decision, then projects the visible answer with the separate speech
 embedding table. Tool calls and empty turns skip synthesis. Audio arrives
 in five-frame blocks with 25 frames of left context and a final partial
 block. This is turn-based synthesis, not simultaneous text and speech decode.
+If the Talker stops before emitting a codec frame, the text result remains
+available without an empty audio attachment.
 
 Run this as a Python file with `SHERRY_MODEL` pointing to a local fused
 BF16 snapshot and `SHERRY_WAV` to a 16 kHz mono WAV. The example counts
@@ -105,7 +107,7 @@ request = {
         }
     ],
     "modalities": ["text", "audio"],
-    "audio": {"voice": "dave", "format": "pcm"},
+    "audio": {"voice": "dave", "format": "pcm16"},
     "reasoning_effort": "low",
     "temperature": 0.0,
     "max_tokens": 832,

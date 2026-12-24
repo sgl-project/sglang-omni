@@ -1109,6 +1109,10 @@ def register_chat_completions(app: FastAPI) -> None:
         audio_format = "wav"
         if req.audio and isinstance(req.audio, dict):
             audio_format = req.audio.get("format", "wav")
+            if audio_format == "pcm16":
+                audio_format = "pcm"
+            else:
+                pass
         else:
             pass
 

@@ -14,7 +14,11 @@ from transformers import AutoTokenizer
 from sglang_omni.models.qwen3_omni.components.code2wav_scheduler import (
     create_code2wav_scheduler,
 )
-from sglang_omni.models.qwen3_omni.request_builders import build_sglang_talker_request
+from sglang_omni.models.qwen3_omni.payload_types import NO_SPEECH
+from sglang_omni.models.qwen3_omni.request_builders import (
+    build_sglang_talker_request,
+    project_talker_to_code2wav,
+)
 from sglang_omni.models.qwen3_omni.talker_model_runner import QwenTalkerModelRunner
 from sglang_omni.models.sherry_omni.decision import Decision
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
@@ -65,9 +69,7 @@ class SpeechScheduler(OmniScheduler):
         if "speech_tokens" not in payload.data and (
             payload.data.get("tool_calls") or not payload.data.get("text")
         ):
-            return StagePayload(
-                payload.request_id, payload.request, {"no_speech": True}
-            )
+            return StagePayload(payload.request_id, payload.request, {NO_SPEECH: True})
         else:
             return None
 
@@ -199,7 +201,7 @@ class SherrySpeech(SGLangGenerationEngineBuilder[SGLangARRequestData]):
             item = StreamItem(chunk_id, event.data, "talker", event.metadata)
             vocoder.inbox.put(IncomingMessage(rid, "stream_chunk", item))
         elif event.type == "result":
-            payload = StagePayload(rid, event.data.request, {})
+            payload = project_talker_to_code2wav(event.data)
             vocoder.inbox.put(IncomingMessage(rid, "new_request", payload))
             vocoder.inbox.put(IncomingMessage(rid, "stream_done"))
         elif event.type == "error":
@@ -289,4 +291,13 @@ class SherrySpeech(SGLangGenerationEngineBuilder[SGLangARRequestData]):
             data.stage_payload = payload
             return data
 
-        return build, lambda data: data.stage_payload
+        def finish(data: SGLangARRequestData) -> StagePayload:
+            payload = data.stage_payload
+            if data.output_ids == [stop]:
+                return StagePayload(
+                    payload.request_id, payload.request, {NO_SPEECH: True}
+                )
+            else:
+                return payload
+
+        return build, finish
