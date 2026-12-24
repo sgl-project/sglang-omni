@@ -59,6 +59,9 @@ class Desktop:
     def focus(self, target: Target) -> None:
         return None
 
+    def apps_on_other_screens(self) -> list[str]:
+        return []
+
     async def title(self) -> str:
         return "Editor"
 
@@ -73,6 +76,9 @@ class Desktop:
 
     def hit(self, target: Target, action: dict) -> None:
         return None
+
+    def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
+        return []
 
     def same_hits(self, target, before: tuple, after: tuple) -> bool:
         return before == after

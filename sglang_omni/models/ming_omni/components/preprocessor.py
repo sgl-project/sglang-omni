@@ -108,11 +108,11 @@ def compute_mel_spectrogram(
         mel = whisper.log_mel_spectrogram(audio_tensor, n_mels=n_mels)
         # mel shape: [n_mels, num_frames] -> transpose to [num_frames, n_mels]
         return mel.numpy().T
-    except ImportError:
+    except ImportError as exc:
         raise ImportError(
             "whisper package is required for Ming-Omni audio preprocessing. "
             "Install with: pip install openai-whisper"
-        )
+        ) from exc
 
 
 def compute_mel_features_for_waveform(

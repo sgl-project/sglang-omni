@@ -3,6 +3,11 @@
 import asyncio
 import base64
 import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -53,6 +58,108 @@ class CaptureHelper:
 
     def kill(self) -> None:
         self.terminate()
+
+
+@pytest.fixture
+def builtin_executable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    executable = tmp_path / "sglive-native-mic" / "sglive-native-mic"
+    executable.parent.mkdir()
+    executable.write_bytes(b"unused fake microphone executable")
+    monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", None)
+    monkeypatch.setattr(native_client.tempfile, "gettempdir", lambda: str(tmp_path))
+    return str(executable)
+
+
+@pytest.mark.parametrize("voice_processing", [False, True])
+@pytest.mark.parametrize("external", [False, True])
+def test_voice_processing_option_only_changes_builtin_capture_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+    builtin_executable: str,
+    voice_processing: bool,
+    external: bool,
+) -> None:
+    """Raw capture must be explicit and must not change an external helper's protocol."""
+
+    async def run() -> None:
+        helper = CaptureHelper()
+        helper.stderr = asyncio.StreamReader()
+        spawn = AsyncMock(return_value=helper)
+        monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
+        executable = builtin_executable
+        monkeypatch.setattr(
+            native_client, "NATIVE_MIC_VOICE_PROCESSING", voice_processing
+        )
+        if external:
+            executable = "external-capture-helper"
+            monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", executable)
+        else:
+            helper.stderr.feed_data(b"READY\n")
+        socket = AsyncMock()
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        client.socket = socket
+        activation = asyncio.create_task(client.set_microphone(True))
+        try:
+            if external:
+                await asyncio.wait_for(helper.started.wait(), 2)
+                helper.emit({"method": "capture.started", "params": {}})
+            else:
+                pass
+            await asyncio.wait_for(activation, 2)
+            assert client.mic_active
+            assert spawn.await_args.args == (
+                executable,
+                *(
+                    ["--no-voice-processing"]
+                    if not external and not voice_processing
+                    else []
+                ),
+            )
+            if external:
+                assert helper.requests[-1]["params"] == {
+                    "sampleRate": 16000,
+                    "frameMs": 128,
+                    "levelHz": 1,
+                }
+            else:
+                assert helper.requests == []
+        finally:
+            activation.cancel()
+            await asyncio.gather(activation, return_exceptions=True)
+            await client.stop_capture()
+
+    asyncio.run(run())
+
+
+def test_voice_processing_failure_preserves_text_without_retrying_raw_capture(
+    monkeypatch: pytest.MonkeyPatch, builtin_executable: str
+) -> None:
+    """An unavailable echo canceller must not enable a raw microphone silently."""
+
+    async def run() -> None:
+        helper = CaptureHelper()
+        helper.stderr = asyncio.StreamReader()
+        spawn = AsyncMock(return_value=helper)
+        monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
+        helper.stderr.feed_data(b"ERROR voice processing unavailable\n")
+        helper.stderr.feed_eof()
+        socket = AsyncMock()
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        client.socket = socket
+        await client.set_microphone(True)
+        states = [json.loads(call.args[0]) for call in socket.send.await_args_list]
+        assert len(states) == 1 and states[0]["active"] is False
+        assert (
+            states[0]["message"]
+            == "麦克风回声消除无法启动，请检查输入输出设备；仍可输入文字指令。"
+        )
+        assert spawn.await_count == 1
+        assert spawn.await_args.args == (builtin_executable,)
+        assert client.process is None and not client.mic_active
+        assert client.socket is socket
+        assert helper.finished.is_set() and helper.returncode == -15
+        socket.close.assert_not_awaited()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("ending", ["mute", "session_end"])
@@ -320,3 +427,111 @@ def test_failed_or_interrupted_swiftc_build_never_poisons_cached_executable(
         assert spawn.await_count == 2
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("xcrun") is None,
+    reason="AVAudioConverter requires the macOS Swift SDK",
+)
+def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
+    tmp_path: Path,
+) -> None:
+    """Voice-processed capture must preserve speech without mixing reference audio."""
+    sglive = Path(__file__).resolve().parents[1]
+    source = tmp_path / "main.swift"
+    source.write_bytes((sglive / "gateway" / "native_mic.swift").read_bytes())
+    executable = tmp_path / "converter-fixture"
+    subprocess.run(
+        [
+            "xcrun",
+            "swiftc",
+            "-DNATIVE_MIC_CONVERTER_TEST",
+            "-target",
+            f"{platform.machine()}-apple-macosx14.0",
+            "-module-cache-path",
+            str(tmp_path / "swift-module-cache"),
+            str(source),
+            str(sglive / "tests" / "native_mic_converter_fixture.swift"),
+            "-framework",
+            "AVFoundation",
+            "-o",
+            str(executable),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    result = subprocess.run(
+        [str(executable)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    levels = json.loads(result.stdout)
+    assert all(case["frames"] > 0 for case in levels.values())
+    assert levels["processed_microphone"]["channel_map"] == [0]
+    assert 7_000 < levels["processed_microphone"]["peak"] < 10_000
+    assert levels["reference_channels_only"]["peak"] == 0
+    assert levels["raw_stereo_right"]["peak"] > 1_000
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("xcrun") is None,
+    reason="native_mic.swift requires the macOS Swift SDK",
+)
+def test_native_microphone_exits_cleanly_when_stderr_pipe_is_closed(
+    tmp_path: Path,
+) -> None:
+    """Writing status to a closed stderr pipe must exit cleanly instead of aborting."""
+    sglive = Path(__file__).resolve().parents[1]
+    executable = tmp_path / "sglive-native-mic"
+    subprocess.run(
+        [
+            "xcrun",
+            "swiftc",
+            "-target",
+            f"{platform.machine()}-apple-macosx14.0",
+            "-module-cache-path",
+            str(tmp_path / "swift-module-cache"),
+            str(sglive / "gateway" / "native_mic.swift"),
+            "-framework",
+            "AVFoundation",
+            "-o",
+            str(executable),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    open_stderr = subprocess.run(
+        [str(executable)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert open_stderr.returncode == 2
+    assert open_stderr.stderr == "ERROR microphone helper has no usage description\n"
+
+    read_descriptor, write_descriptor = os.pipe()
+    os.close(read_descriptor)
+    try:
+        process = subprocess.Popen(
+            [str(executable)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=write_descriptor,
+        )
+    finally:
+        os.close(write_descriptor)
+    try:
+        assert process.wait(timeout=10) == 2
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        else:
+            pass

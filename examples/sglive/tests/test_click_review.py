@@ -72,6 +72,7 @@ def test_hold_only_a_repeated_prefix(
             side_effect=lambda **kw: frame((0, 50, 200)[len(bodies)])
         )
         page.wait_for_load_state = AsyncMock()
+        page.evaluate = AsyncMock(return_value=[])
         page.mouse.click = AsyncMock()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent = Executor(
@@ -424,6 +425,7 @@ def test_repeat_review_reports_proposed_clicks_in_pixels_for_deepseek(
             side_effect=lambda **kw: frame((0, 50, 200)[len(bodies)])
         )
         page.wait_for_load_state = AsyncMock()
+        page.evaluate = AsyncMock(return_value=[])
         page.mouse.click = AsyncMock()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent = Executor(

@@ -28,6 +28,7 @@ var (
 
 type settingsFixtureInput struct {
 	section        string
+	sglive, ask    bool // tasks go to an SGLive gateway, and turning them on asks
 	preferences    settings.Settings
 	permissions    permissionsStateInput
 	audio          settingsAudioStateInput
@@ -160,6 +161,12 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	familyConflict := newSettingsFixtureScenario("settings-shortcuts-family-conflict", "shortcuts")
 	familyConflict.settings.shortcuts.FamilyConflicts = []shortcuts.Conflict{settingsFixtureConflict()}
 	scenarios = append(scenarios, familyConflict)
+
+	sglive := newSettingsFixtureScenario("settings-experimental-sglive", "experimental")
+	sglive.settings.sglive = true
+	sgliveAsk := newSettingsFixtureScenario("settings-experimental-sglive-question", "experimental")
+	sgliveAsk.settings.sglive, sgliveAsk.settings.ask = true, true
+	scenarios = append(scenarios, sglive, sgliveAsk)
 
 	offlinePrivacy := newSettingsFixtureScenario("settings-privacy-offline-disabled", "privacy")
 	offlinePrivacy.settings.privacy.Privacy = settings.Privacy{}
