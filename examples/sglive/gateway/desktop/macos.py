@@ -649,6 +649,11 @@ class DesktopPage:
             *ax.TEXT_ROLES,
             "AXWebArea",
             "AXList",
+            "AXStaticText",
+            "AXCell",
+            "AXRow",
+            "AXTable",
+            "AXOutline",
             "AXCheckBox",
             "AXRadioButton",
         ) and not ax.accepts_text(

@@ -3150,6 +3150,12 @@ def test_text_that_does_not_appear_may_still_be_typed(
     [
         (True, {"AXRole": "AXWebArea"}, False, False),
         (True, {"AXRole": "AXButton"}, False, False),
+        (True, {"AXRole": "AXStaticText"}, False, False),
+        (True, {"AXRole": "AXCell"}, False, False),
+        (True, {"AXRole": "AXRow"}, False, False),
+        (False, {"AXRole": "AXTable"}, False, False),
+        (False, {"AXRole": "AXOutline"}, False, False),
+        (True, {"AXRole": "AXCell", "AXEditable": True}, False, True),
         (False, {"AXRole": "AXList"}, False, False),
         (True, {"AXRole": "AXTextField"}, False, False),
         (False, {"AXRole": "AXTextField", "AXEditable": False}, False, False),
