@@ -205,8 +205,8 @@ def test_one_patch_window_excludes_reference_from_offline_audio(
     )
     vae = nn.Linear(1, 1, device=device)
     vae.out_sample_rate = 48000
-    vae.decoder_chunk_size = 1
-    vae.decode = nn.Identity()
+    vae.decoder_chunk_size = 2
+    vae.decode = Mock(side_effect=lambda x: x.repeat_interleave(2, dim=-1))
     build, finish = engine_io.make_voxcpm_scheduler_adapters(
         model=model,
         tokenizer=tokenizer,
@@ -233,7 +233,7 @@ def test_one_patch_window_excludes_reference_from_offline_audio(
     request.generated_latents = [generated[:, None]]
     result = finish(request)
     audio = np.frombuffer(result.data["audio_waveform_bytes"], dtype=np.float32)
-    np.testing.assert_array_equal(audio, generated.numpy())
+    np.testing.assert_array_equal(audio, generated.repeat_interleave(2).numpy())
 
 
 def test_request_admission_honors_checkpoint_context() -> None:
