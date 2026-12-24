@@ -6,10 +6,12 @@ import asyncio
 import base64
 import binascii
 import json
+import os
 import platform
 import shutil
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -45,6 +47,7 @@ class NativeDesktopClient:
         self.mic_active = False
         self.stopping = False
         self.helper_protocol = False
+        self.capture_started = False
 
     async def report_mic(self, active: bool, message: str = "") -> None:
         if self.socket is not None:
@@ -90,6 +93,7 @@ class NativeDesktopClient:
         compiler = shutil.which("swiftc")
         if compiler is None:
             raise RuntimeError("未找到原生麦克风组件；仍可输入文字指令。")
+        staged = cache / f".sglive-native-mic.{os.getpid()}.{uuid.uuid4().hex}"
         build = await asyncio.create_subprocess_exec(
             compiler,
             str(source),
@@ -100,7 +104,7 @@ class NativeDesktopClient:
             "-framework",
             "AVFoundation",
             "-o",
-            str(executable),
+            str(staged),
             "-Xlinker",
             "-sectcreate",
             "-Xlinker",
@@ -113,13 +117,21 @@ class NativeDesktopClient:
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            await asyncio.wait_for(build.communicate(), STARTUP_SECONDS)
-        except (TimeoutError, asyncio.CancelledError):
-            build.kill()
-            await build.wait()
-            raise
-        if build.returncode:
-            raise RuntimeError("原生麦克风组件无法启动；仍可输入文字指令。")
+            try:
+                await asyncio.wait_for(build.communicate(), STARTUP_SECONDS)
+            except (TimeoutError, asyncio.CancelledError):
+                if build.returncode is None:
+                    try:
+                        build.kill()
+                    except ProcessLookupError:
+                        pass
+                    await build.wait()
+                raise
+            if build.returncode:
+                raise RuntimeError("原生麦克风组件无法启动；仍可输入文字指令。")
+            os.replace(staged, executable)
+        finally:
+            staged.unlink(missing_ok=True)
         return str(executable)
 
     async def send_pcm(self, pcm: bytes) -> None:
@@ -216,6 +228,7 @@ class NativeDesktopClient:
         self.capture_error = None
         executable = await self.microphone_executable()
         self.stopping = False
+        self.capture_started = False
         self.audio_ready.clear()
         self.capture_stopped.clear()
         self.ready = asyncio.get_running_loop().create_future()
@@ -245,6 +258,7 @@ class NativeDesktopClient:
                 "capture.start",
                 {"sampleRate": 16000, "frameMs": 128, "levelHz": 1},
             )
+            self.capture_started = True
         else:
             self.status_reader = asyncio.create_task(self.read_status())
             self.reader = asyncio.create_task(self.read_audio())
@@ -259,9 +273,16 @@ class NativeDesktopClient:
         self.mic_active = False
         self.audio_ready.set()
         process = self.process
+        capture_started = self.capture_started
+        self.capture_started = False
         try:
             if process is not None and process.returncode is None:
-                if self.helper_protocol:
+                if (
+                    self.helper_protocol
+                    and capture_started
+                    and self.reader is not None
+                    and not self.reader.done()
+                ):
                     try:
                         await self.helper_request(
                             "stop", "capture.stop", {"job": "capture"}
@@ -271,9 +292,15 @@ class NativeDesktopClient:
                         )
                         await self.helper_request("shutdown", "helper.shutdown", {})
                     except (BrokenPipeError, ConnectionResetError, TimeoutError):
-                        process.terminate()
+                        try:
+                            process.terminate()
+                        except ProcessLookupError:
+                            pass
                 else:
-                    process.terminate()
+                    try:
+                        process.terminate()
+                    except ProcessLookupError:
+                        pass
         except asyncio.CancelledError:
             # Note (Jinyan): Bar loss can cancel mute before the helper acknowledges stop.
             if process is not None and process.returncode is None:
@@ -323,6 +350,8 @@ class NativeDesktopClient:
                 self.audio_ready.set()
             else:
                 await self.report_mic(False)
+        except ConnectionClosed:
+            await self.stop_capture()
         except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
             await self.stop_capture()
             message = (
@@ -330,7 +359,11 @@ class NativeDesktopClient:
                 if isinstance(exc, TimeoutError)
                 else str(exc)
             )
-            await self.report_mic(False, message[:160])
+            try:
+                await self.report_mic(False, message[:160])
+            except ConnectionClosed:
+                # A disconnected session cannot receive capture errors.
+                pass
 
     async def run(self) -> None:
         deadline = time.monotonic() + STARTUP_SECONDS

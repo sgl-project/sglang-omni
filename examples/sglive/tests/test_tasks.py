@@ -11,8 +11,11 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from gateway import executor
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser as executor_browser
+from gateway.executor import options
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from patching import patch_all
 from PIL import Image, ImageDraw
 from playwright.async_api import async_playwright
 
@@ -166,6 +169,9 @@ class ScriptedMac:
     def in_place(self, target: Target, control: dict, action: dict) -> bool:
         return self.control(action["x"], action["y"]) == control["name"]
 
+    def apps_on_other_screens(self) -> list[str]:
+        return []
+
     async def title(self) -> str:
         return self.application
 
@@ -269,7 +275,7 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
 
 
 async def run_replies(
@@ -305,7 +311,7 @@ def test_page_task(name: str, is_wrong: bool) -> None:
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            context = await browser.new_context(viewport=executor.VIEWPORT)
+            context = await browser.new_context(viewport=options.VIEWPORT)
             pages = []
             for content in task.pages:
                 page = await context.new_page()
@@ -325,8 +331,8 @@ def test_desktop_task(
     monkeypatch: pytest.MonkeyPatch, name: str, is_wrong: bool
 ) -> None:
     task = DESKTOP_TASKS[name]
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "MACOS", True)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
     mac = ScriptedMac(task.application)
 
     asyncio.run(

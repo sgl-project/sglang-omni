@@ -6,7 +6,7 @@ import time
 
 import AppKit
 import Quartz
-from gateway.bar import (
+from gateway.bar.state import (
     BarView,
     CursorMotion,
     appkit_display_point,
