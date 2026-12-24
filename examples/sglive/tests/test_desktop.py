@@ -6925,3 +6925,29 @@ def test_unlisted_content_group_can_share_a_listed_control_name(
         observation = asyncio.run(operation)
         assert observation["execution_method"] == "pointer"
         assert posted_events.count("down") == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_only_unselected_native_tabs_are_marked_for_notes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tree = {
+        "window": {
+            "AXRole": "AXWindow",
+            "AXChildren": ["selected", "other", "radio", "unknown", "web"],
+        },
+        "web": {"AXRole": "AXWebArea", "AXChildren": ["page tab"]},
+    }
+    for i, name in enumerate(("selected", "other", "radio", "unknown", "page tab")):
+        tree[name] = {
+            "AXRole": "AXRadioButton",
+            "AXSubrole": None if name == "radio" else "AXTabButton",
+            "AXValue": None if name == "unknown" else name == "selected",
+            "AXTitle": name,
+            "AXEnabled": True,
+            "rect": (50 * i, 0, 50 * i + 40, 40),
+        }
+    show_tree(monkeypatch, tree)
+    controls = ax.controls(1, (0, 0, 800, 600))
+    assert len(controls) == 5
+    assert [c["name"] for c in controls if c.get("inactive_tab")] == ["other"]

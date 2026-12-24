@@ -945,6 +945,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and (
                                 action["action"] == "tab"
                                 or (
+                                    MACOS
+                                    and action["action"] == "click"
+                                    and not action.get("modifiers")
+                                    and entry is not None
+                                    and entry.get("inactive_tab")
+                                )
+                                or (
                                     action["action"] in ("goto", "open_app")
                                     and step > 0
                                 )
