@@ -368,6 +368,8 @@ func TestCheck(t *testing.T) {
 			hk("Control+Command+V", ""),
 		}}},
 		PasteLast:  hk("Command+Control+V", ""),
+		Task:       hk("Fn", settings.TriggerLong),
+		TasksOn:    true,
 		Note:       hk("Fn", settings.TriggerDouble), // always a tap: Transcribe's fn tap has it
 		Cancel:     hk("Fn", ""),
 		Sessions:   [4]settings.Hotkey{hk("Fn", settings.TriggerDouble)}, // a tap, as Cancel's
@@ -385,6 +387,7 @@ func TestCheck(t *testing.T) {
 		"translate/0 conflict":   func(p Problem) bool { return p.Other == Transcribe && p.OtherIndex == 0 },
 		"translate/1 duplicate":  func(p Problem) bool { return p.Other == Translate && p.OtherIndex == 0 },
 		"paste-last/0 conflict":  func(p Problem) bool { return p.Other == Rewrite },
+		"task/0 conflict":        func(p Problem) bool { return p.Other == Translate && p.OtherIndex == 1 },
 		"note/0 conflict":        func(p Problem) bool { return p.Other == Transcribe && p.OtherIndex == 0 },
 		"session-1/0 conflict":   func(p Problem) bool { return p.Other == Transcribe && p.OtherIndex == 0 },
 		"cancel/0 conflict":      func(p Problem) bool { return p.Other == Transcribe && p.OtherIndex == 0 },

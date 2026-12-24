@@ -639,11 +639,13 @@ class MooncakeRelay(Relay):
         try:
             await asyncio.wait_for(event.wait(), timeout=timeout)
             logger.debug(f"Received Mooncake notification: {transfer_id}")
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as exc:
             logger.error(
                 f"Mooncake notification timeout for {transfer_id} after {timeout}s"
             )
-            raise asyncio.TimeoutError(f"Notification timeout for {transfer_id}")
+            raise asyncio.TimeoutError(
+                f"Notification timeout for {transfer_id}"
+            ) from exc
         finally:
             async with cls.registry_lock:
                 cls.notification_registry.pop(transfer_id, None)

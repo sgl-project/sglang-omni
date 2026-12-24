@@ -83,6 +83,7 @@ Dictionary and hot words	L	TestTranscribeDictionaryHighlights	none
 Dictionary and hot words	E	TestEvalDictASR	none
 Dictionary profiles	L	TestDictionaryProfileControls	none
 Dictionary profiles	L	TestDictionaryProfileExternalSwitch	none
+Opt-in dictionary aliases from corrections	L	TestLearnAutomaticAlias	none
 Dictionary suggestions, history scan, learning from edits	L	TestLearnFromCorrection	Reading a real text field is checked by hand only
 Dictionary suggestions, history scan, learning from edits	L	TestScanButtonNeedsTheTranscribeLanguageModel	none
 Notes	L	TestSessionNote	none
@@ -94,7 +95,7 @@ Tasks: stop one background service and keep talking	L	TestTasksLeftRunning	the r
 Tasks: the task folder backup is opt-in	L	TestTasksPageBackup	the real runtime is not driven
 Tasks: with Ask first on, a request is shown whole	L	TestTasksPageAsksFirst	the real runtime is not driven
 Tasks: a question is answered with its options	L	TestTasksPageQuestions	the real runtime is not driven
-Tasks: the selected text goes along, and the answer goes back into the app	L	TestTasksTakeTheSelectionAlongAndPutTheAnswerBack	a real app's selection and text field
+Tasks: the selected text goes along, and the answer goes back into the app	L	TestTasksTakeTheSelectionAlongAndPutTheAnswerBack	a real app's selection and text field; the check of that field before the paste asks Accessibility and needs a real app
 Tasks: conversations are kept between starts	L	TestTasksAreKept	none
 Tasks: the panel beside another app	L	TestTaskPanelSpeaksToTheTaskAtWork	the panel on a real screen, in another app
 Tasks: speak a follow-up on the card and review it before sending	L	TestTaskCardVoice	a physical microphone and the native window
@@ -268,6 +269,9 @@ Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotk
 Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host
 Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
 Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSpokenRequest	The real desktop and a real model are not checked
+Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveFirstTurnOn	none
+Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSettingsSection	Voxt cannot read the permissions of the app that runs the gateway
+Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	L	TestSGLiveClicksHere	No gateway sends clicks yet; a real screen is not checked
 Context for one meeting, written before or after it	L	TestMeetingSendsOwnContext	none
 Context for one meeting, written before or after it	L	TestNextMeetingContextMovesIntoTheMeeting	none
 Context for one meeting, written before or after it	L	TestMeetingContextFields	none

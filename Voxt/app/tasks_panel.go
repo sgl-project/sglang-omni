@@ -50,6 +50,7 @@ type taskPanel struct {
 	blurredSession string          // The user left this voice draft before recognition finished.
 	micSession     string          // A click in the card keeps the original insertion target.
 	win            taskPanelWindow
+	result         taskResultNotice
 }
 
 func (p *taskPanel) overList() bool {
@@ -182,6 +183,27 @@ func (a *app) syncCapsule() {
 	}
 }
 
+// Resizing during the click frame stretches the old capsule over the card.
+// A request can open a different card before the queued click runs.
+func (a *app) toggleTaskPanelAfterFrame() {
+	if a.taskVoiceOnCard() {
+		a.cancelSession()
+		return
+	}
+	p := &a.panel
+	id, open, draft := p.current, p.open, p.draft
+	a.post(func() {
+		if p.current != id || p.open != open || p.draft != draft || a.taskVoiceOnCard() || !a.panelVisible() {
+			return
+		}
+		if open {
+			a.panelFold()
+		} else {
+			a.reopenTaskPanel()
+		}
+	})
+}
+
 func (a *app) panelFold() {
 	if a.taskVoiceOnCard() {
 		a.cancelSession()
@@ -204,6 +226,7 @@ func (a *app) panelFold() {
 		if a.tasksUI.draft == "" {
 			a.tasks.to = ""
 		} else {
+			a.leaveTaskDraft()
 			a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true, hold: 2 * time.Second})
 		}
 	}
@@ -255,6 +278,9 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	}
 	if old.State != snap.State || !old.Started.Equal(snap.Started) {
 		item.unseen = snap.State == harness.Waiting || snap.State == harness.Failed
+		if item.unseen && !a.prefs.Features.TaskCapsule && !a.tasksWatched() && !(p.open && p.current == item.id && a.panelVisible()) {
+			a.addTaskResult(item)
+		}
 	}
 	if len(snap.Asks) > 0 {
 		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {
@@ -417,6 +443,7 @@ func (a *app) panelRecording() bool { return a.hotkeyPhase() != hotkey.Idle }
 
 func (a *app) panelSpokenDraft() {
 	if a.leaveTaskKeyboardOutside() {
+		a.tasksUI.focusDraft = false
 		a.syncTaskPanel()
 		return
 	}
@@ -426,6 +453,8 @@ func (a *app) panelSpokenDraft() {
 // A shortcut can open a listening draft without ever taking focus.
 // During a meeting the user may still be typing in the call's chat.
 func (a *app) leaveTaskKeyboardOutside() bool {
-	return !a.panel.keyed && (a.sess.ID != "" && a.panel.blurredSession == a.sess.ID ||
+	front, target := a.front.BundleID, a.sess.Target.BundleID
+	switched := front != "" && target != "" && front != target && !isSelf(a.front)
+	return !a.panel.keyed && (switched || a.sess.ID != "" && a.panel.blurredSession == a.sess.ID ||
 		(a.protectChat() || zoomApp(a.sess.Target.BundleID)) && a.panel.open && a.panel.draft && !a.tasksWatched())
 }

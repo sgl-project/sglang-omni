@@ -243,7 +243,7 @@ func historyFixtureManyEntries(count int) []store.Entry {
 
 func historyFixtureProblemCodes() []string {
 	return []string{
-		session.ProblemNoASR, session.ProblemSpeechWait, session.ProblemMicrophone, session.ProblemDevice,
+		session.ProblemNoASR, session.ProblemSpeechWait, session.ProblemMicrophone, session.ProblemMicBusy, session.ProblemDevice,
 		session.ProblemHelper, session.ProblemASR, session.ProblemLLM, session.ProblemNoSpeech,
 		session.ProblemTooShort, session.ProblemNoLLM, session.ProblemEmpty, session.ProblemTruncated,
 		session.ProblemUnsupported, session.ProblemInternal,

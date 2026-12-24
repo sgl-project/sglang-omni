@@ -376,5 +376,9 @@ func TestMeetingKeepsOutputAudible(t *testing.T) {
 	if !r.muted() {
 		t.Fatal("lost the user's mute preference after the meeting")
 	}
+	r.meetingChanged(meeting.Snapshot{ID: "next", State: meeting.StateStarting})
+	if r.muted() || r.muting != "" {
+		t.Fatal("starting a meeting did not release the existing mute")
+	}
 	r.feed("after", session.Cancelled)
 }

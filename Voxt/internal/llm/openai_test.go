@@ -236,22 +236,41 @@ func TestOpenAIStreaming(t *testing.T) {
 	}
 }
 
-// A streaming response must select the first choice, as a non-streamed
-// response does, even when chunks for other alternatives arrive first.
 func TestOpenAIStreamingChoice(t *testing.T) {
-	f := newFakeServer(t, sse(
+	// Older LiteLLM versions number Claude's answer after its thinking block.
+	single := sse(
+		`data: {"choices":[{"index":0,"delta":{"reasoning_content":"Thinking"}}]}`+"\n\n",
+		`data: {"choices":[{"index":1,"delta":{"content":"Hel"}}]}`+"\n\n",
+		`data: {"choices":[{"index":1,"delta":{"content":"lo"},"finish_reason":"stop"}]}`+"\n\n",
+		"data: [DONE]\n\n",
+	)
+	multiple := sse(
 		`data: {"choices":[{"index":1,"delta":{"content":"Alternative"},"finish_reason":"length"}]}`+"\n\n",
 		`data: {"choices":[{"index":0,"delta":{"content":"Hel"}},{"index":1,"delta":{"content":" tail"}}]}`+"\n\n",
 		`data: {"choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":"stop"},{"index":1,"delta":{},"finish_reason":"length"}]}`+"\n\n",
 		"data: [DONE]\n\n",
-	))
-	var deltas []string
-	p := presetAt(t, "openai", f.srv.URL)
-	p.ExtraBody = map[string]any{"n": 2}
-	c := &Client{Backend: NewOpenAI(p, "sk-test", f.srv.Client())}
-	resp, err := c.Chat(context.Background(), Request{Messages: msgs("hi"), OnDelta: func(s string) { deltas = append(deltas, s) }})
-	if err != nil || resp.Text != "Hello" || resp.FinishReason != FinishStop || strings.Join(deltas, "|") != "Hel|lo" {
-		t.Fatalf("resp %+v, deltas %q, err %v", resp, deltas, err)
+	)
+	for _, tc := range []struct {
+		name          string
+		preset, extra map[string]any
+		reply         http.HandlerFunc
+	}{
+		{"default", nil, nil, single},
+		{"one overrides preset", map[string]any{"n": 2}, map[string]any{"n": 1.0}, single},
+		{"multiple in preset", map[string]any{"n": 2}, nil, multiple},
+		{"multiple in extra body", nil, map[string]any{"n": 2.0}, multiple},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeServer(t, tc.reply)
+			p := presetAt(t, "openai", f.srv.URL)
+			p.ExtraBody, p.Generation.ExtraBody = tc.preset, tc.extra
+			c := &Client{Backend: NewOpenAI(p, "sk-test", f.srv.Client())}
+			var deltas []string
+			resp, err := c.Chat(context.Background(), Request{Messages: msgs("hi"), OnDelta: func(s string) { deltas = append(deltas, s) }})
+			if err != nil || resp.Text != "Hello" || resp.FinishReason != FinishStop || strings.Join(deltas, "|") != "Hel|lo" {
+				t.Fatalf("resp %+v, deltas %q, err %v", resp, deltas, err)
+			}
+		})
 	}
 }
 
