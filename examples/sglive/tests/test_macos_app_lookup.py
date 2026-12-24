@@ -16,6 +16,7 @@ if sys.platform != "darwin":
 
 from gateway.desktop import macos
 from gateway.desktop import macos_app_lookup as lookup
+from gateway.executor.checks import Unanswered
 from playwright.async_api import Error as PlaywrightError
 
 
@@ -287,6 +288,29 @@ def test_no_match_preserves_not_found_error(
     with pytest.raises(PlaywrightError, match="Application not found"):
         asyncio.run(macos.open_app("Unknown", nobody_took_over))
     assert not workspace.opened
+
+
+def test_an_app_that_opens_slowly_is_unsure_and_not_an_unknown_error(
+    monkeypatch: pytest.MonkeyPatch, workspace: Workspace
+) -> None:
+    """The executor goes on after Unanswered; a bare TimeoutError ended the task."""
+    callbacks = []
+    monkeypatch.setattr(
+        workspace,
+        "openApplicationAtURL_configuration_completionHandler_",
+        lambda url, config, callback: callbacks.append(callback),
+    )
+    monkeypatch.setattr(macos, "APP_OPEN_TIMEOUT_S", 0.02)
+    workspace.paths["Big Game"] = "/Applications/Big Game.app"
+
+    async def run() -> None:
+        with pytest.raises(Unanswered, match="Big Game is still opening"):
+            await macos.open_app("Big Game", nobody_took_over)
+        # The answer still comes once the app has loaded.
+        callbacks[0](workspace.app, None)
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
 
 
 def test_takeover_during_display_lookup_prevents_launch(
