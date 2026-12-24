@@ -64,6 +64,22 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
     def plan_process_placement(
         self, process_specs: list[StageWorkerProcessSpec]
     ) -> None:
+        stage_nodes = {
+            cpu_numa.logical_stage_name(
+                stage_spec.stage_name
+            ): cpu_numa_topology.parse_node_list(
+                cpu_numa.STAGE_NODES_ENV,
+                stage_spec.stage_name,
+                stage_spec.env_defaults[cpu_numa.STAGE_NODES_ENV],
+            )
+            for spec in process_specs
+            for stage_spec in spec.stage_specs
+            if cpu_numa.STAGE_NODES_ENV in stage_spec.env_defaults
+        }
+        # Per-stage hints are planner metadata, not shared worker environment.
+        for spec in process_specs:
+            for stage_spec in spec.stage_specs:
+                stage_spec.env_defaults.pop(cpu_numa.STAGE_NODES_ENV, None)
         self.numa_plan = cpu_numa.NumaPlacementPlan(
             reserve_unresolved_map_nodes=False,
             kv_process_names=frozenset(
@@ -74,19 +90,7 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
             process_cpu_affinities={
                 spec.process_name: spec.cpu_affinity for spec in process_specs
             },
-            # Replicas such as talker@r0 share the nodes set for their logical stage.
-            stage_nodes={
-                cpu_numa.logical_stage_name(
-                    stage_spec.stage_name
-                ): cpu_numa_topology.parse_node_list(
-                    cpu_numa.STAGE_NODES_ENV,
-                    stage_spec.stage_name,
-                    stage_spec.env_defaults[cpu_numa.STAGE_NODES_ENV],
-                )
-                for spec in process_specs
-                for stage_spec in spec.stage_specs
-                if cpu_numa.STAGE_NODES_ENV in stage_spec.env_defaults
-            },
+            stage_nodes=stage_nodes,
         )
         spec_envs = []
         for spec in process_specs:

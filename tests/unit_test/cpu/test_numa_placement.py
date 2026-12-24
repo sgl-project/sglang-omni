@@ -375,6 +375,30 @@ def make_spawn_spec(env_defaults, written_env=frozenset(), cpu_threads=None):
     )
 
 
+def test_stage_numa_hints_are_consumed_before_shared_spawn_env(
+    nodes, monkeypatch
+) -> None:
+    monkeypatch.setenv(_MAP, "tts_generation=2,vocoder=2")
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    first = make_spawn_spec({cpu_numa.STAGE_NODES_ENV: "0"}).stage_specs[0]
+    first.stage_name = "tts_generation"
+    second = make_stage("vocoder")
+    second.env_defaults = {cpu_numa.STAGE_NODES_ENV: "1"}
+    spec = StageWorkerProcessSpec("pipeline", [first, second])
+    platform = CPUOmniPlatform()
+    platform.plan_process_placement([spec])
+    monkeypatch.setattr(stage_workers, "current_platform", platform)
+    monkeypatch.setattr(stage_workers, "get_platform_spec", lambda _p: "cpu")
+
+    assert cpu_numa.STAGE_NODES_ENV not in first.env_defaults
+    assert cpu_numa.STAGE_NODES_ENV not in second.env_defaults
+    assert platform.numa_plan.nodes_by_process_name["pipeline"] == [2]
+    with stage_workers.patched_spawn_env(spec):
+        assert os.environ[_BIND] == nodes[2]
+        assert cpu_numa.STAGE_NODES_ENV not in os.environ
+
+
 def spawned_omp_threads(monkeypatch, spec, bind="0-9", allowed=range(40)) -> str:
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
