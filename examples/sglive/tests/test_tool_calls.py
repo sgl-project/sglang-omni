@@ -1339,6 +1339,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             stopped,
             expected_hits=None,
             expected_text_focus=None,
+            listed_controls=None,
         ):
             desktop_point = fence.point(action["x"], action["y"])
             dispatched.append((action.copy(), fence.image_point(desktop_point)))
