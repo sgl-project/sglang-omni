@@ -60,8 +60,7 @@ func Presets() []Preset {
 	return out
 }
 
-// SpeechPresets are the remote speech services the iOS settings offer
-// (OpenAI, Aliyun Bailian Qwen3-ASR, Doubao, Zhipu, StepFun, MiMo, Gemini).
+// SpeechPresets offers the same remote speech services as the desktop app.
 func SpeechPresets() []SpeechPreset {
 	var out []SpeechPreset
 	for _, p := range providers.SpeechPresets() {
