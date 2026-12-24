@@ -10,9 +10,16 @@ from contextlib import asynccontextmanager, contextmanager
 
 import httpx
 from gateway.executor.options import DESKTOP, MACOS, NOTES, STYLE
-from gateway.executor.page_scripts import FOCUSED_FIELD_JS, MARK_JS, OWN_NAMES_JS
-from gateway.executor.prefill import PREFILL, PREFILL_AT_S, FramePrefill
-from gateway.executor.prompts import MAX_HOLD_MS
+from gateway.executor.page_scripts import (
+    FOCUSED_FIELD_JS,
+    MARK_JS,
+    ON_AREA_JS,
+    OWN_NAMES_JS,
+    STROKES_JS,
+)
+from gateway.executor.prefill import DRAFT_STEPS, PREFILL_AT_S, FramePrefill
+from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
+from gateway.executor.requests import is_own_server
 from gateway.executor.screen import (
     FIELD_NOTE,
     OPEN_NOTE,
@@ -50,6 +57,13 @@ BROWSER_KEYS: dict[str, str] = {
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
+
+# The key a page expects for "add this one": on a Mac, Playwright's Control would be a right click.
+CLICK_KEYS = {
+    **dict.fromkeys(("control", "ctrl", "command", "cmd", "meta"), "ControlOrMeta"),
+    **dict.fromkeys(("alt", "option"), "Alt"),
+    "shift": "Shift",
+}
 
 
 def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
@@ -229,6 +243,47 @@ class BrowserActions:
             # The click may have started a navigation; the new page has no mark to clear or place.
             pass
 
+    @asynccontextmanager
+    async def button_down(self) -> AsyncIterator[None]:
+        """Keeps the mouse button down where the mouse is, and releases it however the block ends."""
+        try:
+            await self.page.mouse.down()
+            yield
+        except asyncio.CancelledError:
+            # Sent but not waited for, as a page busy in a script must not hold up the stop.
+            asyncio.gather(self.page.mouse.up(), return_exceptions=True)
+            raise
+        except PlaywrightError:
+            await self.page.mouse.up()
+            raise
+        await self.page.mouse.up()
+
+    async def draw(self, path: str) -> None:
+        strokes = await self.page.evaluate(STROKES_JS, path)
+        width, height = self.image_size
+        if not strokes:
+            raise PlaywrightError(
+                "the path has no line to draw or was too long, so nothing was drawn; draw fewer things at a time"
+            )
+        if not all(
+            0 <= x <= width and 0 <= y <= height
+            for stroke in strokes
+            for x, y in stroke
+        ):
+            raise PlaywrightError(
+                f"the path leaves the screenshot, which is {width} wide and {height} high, so nothing was drawn"
+            )
+        # Note (Jiaxin Deng): a small closed stroke on a button is a click on it, so no stroke may start on one.
+        if not await self.page.evaluate(ON_AREA_JS, [stroke[0] for stroke in strokes]):
+            raise PlaywrightError(
+                "a line starts on a button or outside the drawing area, so nothing was drawn"
+            )
+        for start, *points in strokes:
+            await self.page.mouse.move(*start)
+            async with self.button_down():
+                for point in points:
+                    await self.page.mouse.move(*point)
+
     async def execute(self, action: dict) -> None:
         kind = action["action"]
         if CLICK_MARK:
@@ -246,7 +301,12 @@ class BrowserActions:
                     pass
                 raise
         elif kind == "click":
-            await self.page.mouse.click(*self.pixel(action))
+            async with self.keys_down(
+                [CLICK_KEYS[key.lower()] for key in action["modifiers"].split("+")]
+                if "modifiers" in action
+                else []
+            ):
+                await self.page.mouse.click(*self.pixel(action))
             if CLICK_MARK:
                 await self.mark(self.pixel(action))
         elif kind == "double_click":
@@ -263,20 +323,19 @@ class BrowserActions:
                 step_x = 4 if end_x >= start_x else -4
                 step_y = 4 if end_y >= start_y else -4
                 await self.page.mouse.move(start_x, start_y)
-                try:
-                    await self.page.mouse.down()
+                async with self.button_down():
                     await self.page.mouse.move(
                         start_x + step_x, start_y + step_y, steps=2
                     )
                     await self.page.mouse.move(end_x, end_y, steps=16)
-                except asyncio.CancelledError:
-                    # Sent but not waited for, as a page busy in a script must not hold up the stop.
-                    asyncio.gather(self.page.mouse.up(), return_exceptions=True)
-                    raise
-                except PlaywrightError:
-                    await self.page.mouse.up()
-                    raise
-                await self.page.mouse.up()
+        elif kind == "draw":
+            await self.draw(action["path"])
+        elif kind == "long_press":
+            if not 0 < action["ms"] <= MAX_MOUSE_HOLD_MS:
+                raise PlaywrightError(f"hold takes 1 to {MAX_MOUSE_HOLD_MS} ms")
+            await self.page.mouse.move(*self.pixel(action))
+            async with self.button_down():
+                await asyncio.sleep(action["ms"] / 1000)
         elif kind == "type":
             if not DESKTOP:
                 await self.page.keyboard.press("ControlOrMeta+a")
@@ -285,9 +344,23 @@ class BrowserActions:
             if DESKTOP:
                 await self.page.keyboard.press("Control+End")
             else:
-                # Control+End does not move the caret on a Mac; ArrowRight leaves a selection at its end.
                 await self.page.keyboard.press("ControlOrMeta+a")
-                await self.page.keyboard.press("ArrowRight")
+                # note (XinhhD): ArrowRight collapses a selection to the start of right-to-left text.
+                field = await self.answered(self.innermost())
+                if field is None:
+                    positioned = False
+                else:
+                    self.handles.append(field)
+                    positioned = await self.answered(
+                        field.evaluate(
+                            "e=>{if(!e.matches('input,textarea')||e.selectionStart===null)return false;"
+                            "e.setSelectionRange(e.value.length,e.value.length);return true}"
+                        )
+                    )
+                if not positioned:
+                    await self.page.keyboard.press("ArrowRight")
+                else:
+                    pass
             await self.enter_text(action["text"])
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
@@ -337,6 +410,10 @@ class BrowserActions:
                 )
             await select.select_option(label=match)
         elif kind == "scroll":
+            if "x" in action:
+                if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
+                    raise PlaywrightError("Scroll outside the captured display")
+                self.page.mouse.move(*self.pixel(action))
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
             await press_shortcut(self.page, action["key"])
@@ -359,12 +436,22 @@ class BrowserActions:
 
     async def hold(self, keys: list[str], ms: int) -> None:
         check_hold_time(ms)
+        async with self.keys_down(keys):
+            await asyncio.sleep(ms / 1000)
+
+    @asynccontextmanager
+    async def keys_down(self, keys: list[str]) -> AsyncIterator[None]:
+        if not keys:
+            yield
+            return
+        elif DESKTOP:
+            raise PlaywrightError("Holding a key is not supported here")
         keyboard, down = self.page.keyboard, []
         try:
             for key in keys:
                 down.append(key)
                 await keyboard.down(key)
-            await asyncio.sleep(ms / 1000)
+            yield
         finally:
             # Sent but not waited for on a stop, as a page busy in a script must not hold it up.
             releases = asyncio.gather(
@@ -389,8 +476,18 @@ class BrowserActions:
 
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):
-        if PREFILL and STYLE == "line" and not DESKTOP and not self.claude:
-            self.prefill = FramePrefill(self.base_url, client, self.key_variable)
+        if (
+            DRAFT_STEPS
+            and STYLE == "line"
+            and not DESKTOP
+            and not self.claude
+            and is_own_server(self.base_url)
+            # Note (Wilson Zheng): a draft assumes the fixed settle time, and waking early is chosen by hand, so it wins.
+            and not self.adaptive_wait_enabled()
+        ):
+            self.prefill = FramePrefill(
+                self.base_url, client, self.emit, self.key_variable
+            )
         try:
             yield
         finally:

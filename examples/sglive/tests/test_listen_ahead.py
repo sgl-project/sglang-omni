@@ -160,6 +160,20 @@ async def pause(session: Session) -> asyncio.Task:
     return request
 
 
+def test_dictation_start_with_nonbreaking_space_does_not_draft() -> None:
+    """A partial start command should not be planned as a browser action."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        try:
+            planner = listen_ahead.ListenAhead(gateway)
+            assert not planner.can_draft("Start dictation\u00a0please.")
+        finally:
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 def test_flag_off_changes_nothing() -> None:
     async def check(session: Session) -> None:
         assert session.gateway.listen_ahead is None
@@ -305,6 +319,24 @@ def test_draft_is_performed_at_commit_without_the_router(queued: bool) -> None:
         assert session.calls["verify"] == (1 if queued else 0)
 
     run(check, lambda text: state["line"])
+
+
+def test_ignore_after_a_draft_keeps_the_action_in_memory() -> None:
+    """The draft may have clicked before the executor's first reply is ignore."""
+    replies: list[str] = []
+
+    async def check(session: Session) -> None:
+        x, y = await session.grid("#name")
+        replies.extend([f"click {x} {y} Name", "ignore"])
+        await session.draft("Click the name field")
+        with patch.object(routing, "SPECULATE", False):
+            await session.say_final("Click the name field")
+        assert await session.clicks() == ["name"]
+        assert session.of("ignored")
+        assert session.gateway.memory.lines()[0] == 'User: "Click the name field"'
+        assert "click" in session.gateway.memory.lines()[1]
+
+    run(check, lambda text: replies.pop(0))
 
 
 @pytest.mark.parametrize("same", [True, False])
@@ -459,7 +491,7 @@ def test_planning_again_does_not_warm_frames_for_the_failed_run() -> None:
     async def check(session: Session) -> None:
         with (
             patched("executor", "FramePrefill", Prefill),
-            patch.object(executor_browser, "PREFILL", True),
+            patch.object(executor_browser, "DRAFT_STEPS", True),
             patch.object(executor_browser, "SETTLE_S", 0.3),
         ):
             await session.say_final("fill the name with Ada")
@@ -865,9 +897,13 @@ def test_first_step_after_a_draft_click_waits_for_the_page() -> None:
             )
             return await screenshot(self)
 
-        with patch.object(executor_browser, "SETTLE_S", 0.4):
-            with patch.object(Executor, "screenshot", timed):
-                await session.say_final("fill the name")
+        # An early frame of --draft-steps comes before the page has settled.
+        with (
+            patch.object(executor_browser, "DRAFT_STEPS", False),
+            patch.object(executor_browser, "SETTLE_S", 0.4),
+            patch.object(Executor, "screenshot", timed),
+        ):
+            await session.say_final("fill the name")
         # NaN before the click: only the screenshots taken after it are timed.
         after = [ms for ms in state["steps"] if ms is not None and ms == ms]
         assert after and after[0] >= 380

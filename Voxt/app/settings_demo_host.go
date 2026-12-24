@@ -184,6 +184,7 @@ func (host *meetingDemoHost) showTaskBackups(versions bool) {
 func (host *meetingDemoHost) setTaskAsk(on bool) { host.record("setTaskAsk %t", on) }
 
 func (host *meetingDemoHost) setTasksOn(on bool)    { host.record("setTasksOn %t", on) }
+func (host *meetingDemoHost) answerSGLive(on bool)  { host.record("answerSGLive %t", on) }
 func (host *meetingDemoHost) setSessionsOn(on bool) { host.record("setSessionsOn %t", on) }
 func (host *meetingDemoHost) setMeetingPowerSaving(on bool) {
 	host.record("setMeetingPowerSaving %t", on)

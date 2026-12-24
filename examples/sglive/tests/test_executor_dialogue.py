@@ -65,7 +65,7 @@ def line_executor(
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", False)
     patch_all(monkeypatch, "executor", "STYLE", "line")
-    monkeypatch.setattr(executor_browser, "PREFILL", False)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
     patch_all(monkeypatch, "executor", "DUMP_DIR", None)
     monkeypatch.setattr(executor, "MAX_STEPS", 30)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
