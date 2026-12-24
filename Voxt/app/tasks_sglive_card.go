@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
@@ -92,6 +93,31 @@ func (r *sgliveRun) showAsk() {
 		ask.Questions = []harness.Question{{ID: id, Text: open.Text}}
 	}
 	r.snap.State, r.snap.Asks = harness.Asking, []harness.Ask{ask}
+}
+
+// sgliveAsk is what the user allows, in app. about.What keeps its risky words
+// already (sglive.askText).
+func sgliveAsk(about sglive.Question, app string) string {
+	const most = 40
+	app = strings.Join(strings.Fields(app), " ")
+	if letters := []rune(app); len(letters) > most {
+		app = string(letters[:most]) + "…"
+	}
+	what, unnamed := about.What, about.Unnamed
+	if unnamed && what == "" {
+		what, unnamed = i18n.T("a button without a name"), false
+	}
+	ask := i18n.T("click %s", what)
+	if app != "" {
+		ask = i18n.T("click %s in %s", what, app)
+	}
+	switch {
+	case unnamed:
+		ask = i18n.T("%s (SGLive's words for a button without a name, on a checkout page)", ask)
+	case about.Checkout:
+		ask = i18n.T("%s (on a checkout page)", ask)
+	}
+	return ask
 }
 
 func sgliveDialReason(err error) harness.Reason {

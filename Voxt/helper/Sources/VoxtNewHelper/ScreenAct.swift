@@ -25,6 +25,7 @@ final class ScreenAct: @unchecked Sendable {
         /// The control's place in view.listed.
         let index: Int
         let labels: [String]
+        let presses: [ScreenPressed]
     }
 
     let gate = PressGate()
@@ -85,7 +86,7 @@ final class ScreenAct: @unchecked Sendable {
             front.out.logLine("debug", "screen.target: \(miss.result) in \(took): \(miss.message)")
             return ScreenTargetResult(miss)
         case .success(let press):
-            let made = Aim(id: UUID().uuidString, view: seen, index: index, labels: press.labels)
+            let made = Aim(id: UUID().uuidString, view: seen, index: index, labels: press.labels, presses: press.presses)
             let kept = lock.withLock { () -> Bool in
                 guard view?.id == seen.id else { return false } // a new look came meanwhile
                 aim = made
@@ -93,7 +94,7 @@ final class ScreenAct: @unchecked Sendable {
             }
             guard kept else { return ScreenTargetResult(.anotherView) }
             front.out.logLine("debug", "screen.target: \(press.labels.count) labels, \(press.via), in \(took)")
-            return ScreenTargetResult(target: made.id, labels: made.labels)
+            return ScreenTargetResult(target: made.id, press)
         }
     }
 
@@ -127,7 +128,8 @@ final class ScreenAct: @unchecked Sendable {
         func checked() -> Result<PressFound, ScreenMiss> {
             guard watch.alive else { return .failure(.notWatching) }
             let found = check(aim.view, aim.index, goOn: { [gate] in gate.stopped(job) == nil && monotonicMs() < deadline })
-            if case .success(let press) = found, !PressRules.judged(press.labels, by: aim.labels) { return .failure(.relabelled) }
+            if case .success(let press) = found,
+               !PressRules.judged(press.labels, by: aim.labels) || !PressRules.judged(press.presses, by: aim.presses) { return .failure(.relabelled) }
             return found
         }
         switch checked() {
@@ -256,4 +258,6 @@ extension AXTree: PressTree {
         default: return .unreadable
         }
     }
+
+    func url(_ e: AXUIElement) -> String? { Browser.address(read(e, kAXURLAttribute)) }
 }

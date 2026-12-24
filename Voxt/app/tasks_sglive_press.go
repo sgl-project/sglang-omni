@@ -5,6 +5,7 @@ package main
 // the steps and the risk are sglive.Hand's.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,8 @@ import (
 const (
 	// sgliveAskWait bounds one short request to the helper.
 	sgliveAskWait = 2 * time.Second
+	// sgliveTargetWait bounds screen.target. A page's tree can take 3 seconds to come.
+	sgliveTargetWait = 6 * time.Second
 	// sglivePressWait bounds one press with the helper's checks.
 	sglivePressWait = 10 * time.Second
 )
@@ -127,6 +130,7 @@ func (s *sgliveScreen) Look(ctx context.Context) (sglive.Look, error) {
 	if err := s.a.askHelper(ctx, proto.MethodScreenLook, proto.ScreenLookParams{Hide: os.Getpid()}, &got); err != nil {
 		return sglive.Look{}, screenError(err)
 	}
+	s.app = got.App
 	return sglive.Look(got), nil
 }
 
@@ -158,7 +162,7 @@ func (s *sgliveScreen) Front(ctx context.Context) {
 }
 
 func (s *sgliveScreen) Target(ctx context.Context, view string, control int) proto.ScreenTargetResult {
-	ctx, done := context.WithTimeout(ctx, sgliveAskWait)
+	ctx, done := context.WithTimeout(ctx, sgliveTargetWait)
 	defer done()
 	var got proto.ScreenTargetResult
 	params := proto.ScreenTargetParams{View: view, Action: proto.ScreenClick, Control: control}
@@ -168,7 +172,7 @@ func (s *sgliveScreen) Target(ctx context.Context, view string, control int) pro
 	return got
 }
 
-func (s *sgliveScreen) Confirm(ctx context.Context, label string) bool {
+func (s *sgliveScreen) Confirm(ctx context.Context, about sglive.Question) bool {
 	r, l := s.run, s.run.link
 	l.mu.Lock()
 	if l.run != r || ctx.Err() != nil {
@@ -178,7 +182,7 @@ func (s *sgliveScreen) Confirm(ctx context.Context, label string) bool {
 	l.presses++
 	id := s.request + "/press/" + strconv.Itoa(l.presses)
 	press := &sglivePress{answer: make(chan bool, 1), ask: harness.Ask{ID: id,
-		Step: harness.Step{ID: id, Tool: screenTool, Detail: "click " + label, Started: time.Now()}}}
+		Step: harness.Step{ID: id, Tool: screenTool, Detail: sgliveAsk(about, cmp.Or(s.app, s.target.Name)), Started: time.Now()}}}
 	r.press = press
 	r.showAsk()
 	r.touch()
