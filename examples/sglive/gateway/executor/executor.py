@@ -748,7 +748,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.resolve_control(action, entry, fence)
                             # Note (Jiaxin Deng): the history names the control. A bare "#3" means another control once the
                             # window changes, and the model then clicked "Add New Tab" a second time.
-                            line = f'{entry["role"]} "{entry["name"]}" ({action["action"]})'
+                            keys = action.get("modifiers")
+                            line = f'{entry["role"]} "{entry["name"]}" ({action["action"]}{f" with {keys}" if keys else ""})'
                         if action["action"] == "unreadable":
                             explanation = action.get(
                                 "message",
@@ -936,7 +937,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         # take before every later action of a reply.
                         aimed = action["action"] in AIMED and "x" in action
                         if MACOS:
-                            pressed = entry is not None and action["action"] != "drag"
+                            pressed = (
+                                entry is not None
+                                and action["action"] != "drag"
+                                and "modifiers" not in action
+                            )
                             recheck = (
                                 aimed
                                 and not pressed

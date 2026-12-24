@@ -305,8 +305,10 @@ def is_empty_layer(element: AXUIElementRef, control: AXUIElementRef) -> bool:
     return False
 
 
-def press_control(control: Control, x: float, y: float, double: bool) -> bool:
-    """Only post a mouse click when the control does not provide a press action."""
+def press_control(
+    control: Control, x: float, y: float, double: bool, held: bool = False
+) -> bool:
+    """Check the control and press it. False when it needs a mouse click: it has no press action, or a key is held."""
     element = control["element"]
     chain = []
     actual = hit(x, y)
@@ -346,6 +348,9 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
             else "nothing readable"
         )
         raise ControlMoved(f"Control is covered by {cover}; look again")
+    if held and not double:
+        # An accessibility press cannot carry a held key. A click on the label of a web control does.
+        return False
     error, actions = AX.AXUIElementCopyActionNames(element, None)
     if labelled and (double or error or "AXPress" not in (actions or ())):
         # A mouse click at the point would land on the label's element, not on the control that was checked.
