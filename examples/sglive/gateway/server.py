@@ -11,7 +11,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
-import httpx
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from gateway.browser_sender import BrowserSender
@@ -19,7 +18,7 @@ from gateway.config import settings
 from gateway.executor.options import DESKTOP, MACOS, VIEWPORT
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
-from gateway.session.gateway import Gateway
+from gateway.session.gateway import HTTP_LIMITS, Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, VOCABULARY
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
@@ -51,7 +50,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "Native audio playback is unsupported; use --front-ws off with --native-client."
         )
     if gateway.http.is_closed:
-        gateway.http = httpx.AsyncClient(timeout=60)
+        gateway.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
     else:
         pass
     gateway.ready_models = ()
