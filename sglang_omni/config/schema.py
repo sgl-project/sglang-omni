@@ -321,6 +321,8 @@ class ProcessConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     num_replicas: int = 1
     replica_devices: list[int] | None = None
+    # note (XXXXRT666): new requests fill a replica to this many before the next one gets any, which keeps the batches of a small load whole; None binds them round robin.
+    fill_requests: int | None = Field(default=None, ge=1)
 
     @field_validator("replica_devices", mode="before")
     @classmethod

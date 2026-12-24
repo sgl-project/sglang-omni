@@ -61,16 +61,31 @@ Qwen3-TTS replays prefills as CUDA graphs. Base and CustomVoice use the full bac
 | Knob | Meaning | Default |
 |---|---|---|
 | `--tts_engine.engine.cuda_graph_backend_prefill` | Prefill graph backend (`full`, `breakable` or `disabled`) | `full` on Base and CustomVoice, `breakable` on VoiceDesign |
-| `--tts_engine.engine.cuda_graph_bs_prefill` | Prefill token counts to capture | a ladder from `1` up to the chunked prefill size |
-| `--tts_engine.engine.cuda_graph_max_bs_prefill` | Cap for the ladder | the chunked prefill size |
+| `--tts_engine.engine.cuda_graph_bs_prefill` | Prefill token counts to capture | a ladder from `1` up to the cap |
+| `--tts_engine.engine.cuda_graph_max_bs_prefill` | Cap for the ladder | `8192`, or the chunked prefill size without mixed prefills |
 
 `full` captures the whole prefill transformer, attention included, as one graph per token count. `breakable` captures the layers in segments and runs attention between them. `full` needs the `fa3`, `fa4` or `flashinfer` attention backend. With another attention backend, Base and CustomVoice use `breakable`, and an explicit `full` fails at startup.
 
 On Hopper GPUs the full graph runs its prefill attention on `fa4` and holds every running request, unless you set `--tts_engine.engine.attention_backend`, `--tts_engine.engine.prefill_attention_backend` or an FP8 `--tts_engine.engine.kv_cache_dtype`. Decode keeps its own attention backend.
 
-The ladder reaches the chunked prefill size, which the server picks from the GPU's memory (8192 tokens on an 80 GB GPU), so prefills batched together under load still replay. It starts at `1` because a prompt that is already cached prefills a single token.
+The ladder reaches 8192 tokens, the most a prefill batch holds, so prefills batched together under load still replay. With mixed prefills off it reaches the chunked prefill size, which the server picks from the GPU's memory (also 8192 tokens on an 80 GB GPU). It starts at `1` because a prompt that is already cached prefills a single token.
 
 Opt out with `--tts_engine.engine.cuda_graph_backend_prefill disabled`. The default adds a few seconds of graph capture at startup. Setting `cuda_graph_max_bs_prefill` rebuilds the ladder up to the new cap, and declaring `cuda_graph_bs_prefill` yourself keeps your list as is.
+
+## Decode lookahead and mixed prefills
+
+On NVIDIA GPUs the engine launches each talker step before it reads the previous one. The semantic code, the code predictor and the next decode input run in one CUDA graph per batch size, and every request's sampling values, code history, position and pending text stay in GPU tables. A request that ends takes part in one extra step, whose result is dropped.
+
+A prefill also carries the running requests' next step, so admitting a request does not pause the others. Prompts are then never split into chunks.
+
+| Knob | Meaning | Default |
+|---|---|---|
+| `--tts_engine.factory.async_decode` | Launch a step before reading the previous one | `true`; NVIDIA GPUs with one engine rank |
+| `--tts_engine.factory.mixed_prefill_decode` | Let a prefill carry the running requests | `true`; needs `async_decode` |
+
+The first frame of a request is read after the scheduler has launched the step that follows it, so under load the first audio of a stream can come later than without the lookahead, while its later audio and its completion come sooner. Set both to `false` to get the step-by-step engine.
+
+A running request that joins a prefill is computed in the prefill graph, which rounds differently from the decode graph, so with a fixed `seed` its audio depends on which requests arrive meanwhile. With `mixed_prefill_decode` set to `false`, 256 seeded 1.7B CustomVoice requests kept their length at 4 concurrent requests, and 97% of them did at 16; with mixed prefills 64% and 25% did. The quality does not change: over 87,040 unseeded clips each at 64 concurrent requests, 0.29% did not match their text with and without the lookahead and mixed prefills.
 
 ## Prefill Admission Coalescing
 
@@ -128,7 +143,7 @@ sgl-omni serve \
   --vocoder.gpu_memory_fraction 0.12
 ```
 
-`--vocoder.process vocoder` composes with it (lower `tts_engine` to 0.72 and give the vocoder 0.15). Six SeedTTS samples at a fixed seed produced identical PCM in both layouts; the extra process costs its CUDA context plus the frontend weights.
+`--vocoder.process vocoder` composes with it (lower `tts_engine` to 0.72 and give the vocoder 0.15). On an H200, every Qwen3-TTS checkpoint takes this three-process layout by default, see [Default replica counts on an H200](../../basic_usage/mps_dp.md#default-replica-counts-on-an-h200). Six SeedTTS samples at a fixed seed produced identical PCM in both layouts; the extra process costs its CUDA context plus the frontend weights.
 
 ## Codec decoding defaults
 
@@ -180,7 +195,7 @@ Dynamic batching can change Qwen3-TTS codec and waveform outputs even when the p
 enable_deterministic_inference: true
 ```
 
-When enabled, the same prompt, reference audio, and seed produce byte-identical PCM across runtime batch sizes. This mode reduces throughput because it serializes reference preprocessing and vocoder decoding and disables both the initial and follow-up vocoder graph-capture paths (`initial_cuda_graph` and `followup_cuda_graph`), so it is disabled by default.
+When enabled, the same prompt, reference audio, and seed produce byte-identical PCM across runtime batch sizes. This mode reduces throughput because it serializes reference preprocessing and vocoder decoding, runs the engine without the decode lookahead and mixed prefills, and disables both the initial and follow-up vocoder graph-capture paths (`initial_cuda_graph` and `followup_cuda_graph`), so it is disabled by default.
 
 ## Optional CuTeDSL decode
 

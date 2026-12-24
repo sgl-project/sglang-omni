@@ -11,7 +11,7 @@ import time
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Iterable, Literal, TypeAlias, TypedDict
+from typing import TYPE_CHECKING, Iterable, Literal, Protocol, TypeAlias, TypedDict
 
 import torch
 from sglang.kernels.fused_op import get_fused_op_backend
@@ -44,6 +44,10 @@ from sglang_omni.models.qwen3_tts.cutedsl.runtime import (
     KV_HEADS,
     MAX_DECODE_ROWS,
     QTTS_BACKEND,
+)
+from sglang_omni.models.qwen3_tts.frame_state import (
+    TalkerFrameState,
+    semantic_candidate_count,
 )
 from sglang_omni.models.qwen3_tts.predictor_kernels import (
     gather_codec_embedding_and_add,
@@ -87,7 +91,10 @@ if TYPE_CHECKING:
         Qwen3TTSTalkerConfig,
     )
 
-    from sglang_omni.models.qwen3_tts.request_builders import VoicePrompt
+    from sglang_omni.models.qwen3_tts.request_builders import (
+        Qwen3TTSSGLangRequestData,
+        VoicePrompt,
+    )
 else:
     pass
 
@@ -110,6 +117,9 @@ PredictorGraphSignature: TypeAlias = tuple[
 ]
 PredictorGraphKey: TypeAlias = tuple[
     int, Literal["argmax", "sampled"], int, bool, bool, bool
+]
+FrameGraphKey: TypeAlias = tuple[
+    int, Literal["argmax", "sampled"], int, bool, bool, bool, int
 ]
 
 QTTS_PREDICTOR_GRAPH_ENV = "SGLANG_OMNI_QTTS_PREDICTOR_GRAPH"
@@ -308,6 +318,56 @@ class PredictorDecodeGraph:
         return self.result_codes[:live], self.summed_embeddings[:live]
 
 
+class FrameDecodeGraph:
+    """Device graph over one frame of a batch bucket: the semantic draw, the predictor chain and the write of the next decode inputs.
+
+    Everything but the talker's logits and hidden states is read from the request pool rows, whose row 0 serves the bucket's padding rows.
+    """
+
+    def __init__(
+        self,
+        batch_size: int,
+        *,
+        device: torch.device,
+        vocabulary_size: int,
+        hidden_size: int,
+        hidden_dtype: torch.dtype,
+    ) -> None:
+        self.batch_size = batch_size
+        self.logits = torch.zeros(
+            batch_size, vocabulary_size, dtype=torch.float32, device=device
+        )
+        self.talker_hidden = torch.zeros(
+            batch_size, hidden_size, dtype=hidden_dtype, device=device
+        )
+        self.pool_rows = torch.zeros(batch_size, dtype=torch.int64, device=device)
+        self.graph: ReplayableGraph | None = None
+
+    def replay(
+        self,
+        logits: torch.Tensor,
+        talker_hidden: torch.Tensor,
+        pool_rows: torch.Tensor,
+    ) -> None:
+        live = pool_rows.shape[0]
+        self.logits[:live].copy_(logits)
+        self.talker_hidden[:live].copy_(talker_hidden)
+        self.pool_rows[:live].copy_(pool_rows)
+        if live < self.batch_size:
+            self.pool_rows[live:].zero_()
+        else:
+            pass
+        self.graph.replay()
+
+
+class DeviceComputation(Protocol):
+    def __call__(self) -> None: ...
+
+
+class DeviceGraphCapture(Protocol):
+    def __call__(self) -> PredictorDecodeGraph | FrameDecodeGraph: ...
+
+
 class Qwen3TTSTalkerDecoderLayer(nn.Module):
     def __init__(
         self,
@@ -387,9 +447,9 @@ class Qwen3TTSTalkerTextModel(nn.Module):
         self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.cutedsl_layers: nn.ModuleList | None = None
 
-        max_batch_size = get_schedule().max_running_requests
+        # A row per request pool row, which counts one padding row beyond the running requests.
         self.decode_feedback_embedding = nn.Embedding(
-            max_batch_size,
+            get_schedule().max_running_requests + 1,
             config.hidden_size,
             device=self.codec_embedding.weight.device,
             dtype=self.codec_embedding.weight.dtype,
@@ -1220,8 +1280,15 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             server_args,
             max_batch_size=max_batch_size,
         )
-        self.predictor_graphs: dict[PredictorGraphKey, PredictorDecodeGraph] = {}
-        self.predictor_graph_disabled: set[PredictorGraphKey] = set()
+        self.predictor_graphs: dict[
+            PredictorGraphKey | FrameGraphKey, PredictorDecodeGraph | FrameDecodeGraph
+        ] = {}
+        self.predictor_graph_disabled: set[PredictorGraphKey | FrameGraphKey] = set()
+        # Set by the engine builder where the talker samples whole frames on the device.
+        self.frame_state: TalkerFrameState | None = None
+        self.frame_signatures: dict[
+            frozenset[tuple[bool, int, float, int]], tuple[PredictorGraphSignature, int]
+        ] = {}
         # note(ratish): None until the startup capture, which runs before the
         # KV pool is sized, or the first decode resolves it.
         self.predictor_graph_enabled: bool | None = None
@@ -1584,6 +1651,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         do_sample: bool,
         top_k: int,
         top_p: float,
+        semantic_top_k: int,
     ) -> int:
         """Capture the bucket ladder of the signatures a batch gets when its rows
         sample with these values, with and without argmax rows mixed in. Buckets
@@ -1620,14 +1688,20 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
                     continue
                 else:
                     pass
-                key = (bucket_size, *signature)
+                if self.frame_state is None:
+                    key = (bucket_size, *signature)
+                else:
+                    candidate_count = semantic_candidate_count(semantic_top_k)
+                    key = (bucket_size, *signature, candidate_count)
                 if key in self.predictor_graphs:
                     continue
+                elif self.frame_state is None:
+                    graph = self.capture_predictor_graph(bucket_size, signature)
                 else:
-                    pass
-                self.predictor_graphs[key] = self.capture_predictor_graph(
-                    bucket_size, signature
-                )
+                    graph = self.capture_frame_graph(
+                        bucket_size, signature, candidate_count
+                    )
+                self.predictor_graphs[key] = graph
                 self.predictor_graph_capture_count += 1
                 self.predictor_graph_startup_count += 1
         captured = len(self.predictor_graphs) - captured_before
@@ -1638,12 +1712,61 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         )
         return captured
 
-    @torch.no_grad()
     def capture_predictor_graph(
         self,
         bucket_size: int,
         signature: PredictorGraphSignature,
     ) -> PredictorDecodeGraph:
+        graph = PredictorDecodeGraph(
+            bucket_size,
+            signature,
+            device=self.predictor_device,
+            hidden_size=int(self.output_embeds.shape[-1]),
+            hidden_dtype=self.output_embeds.dtype,
+        )
+
+        def run_once() -> None:
+            graph.result_codes, graph.summed_embeddings = (
+                self.code_predictor_forward_incremental(
+                    graph.layer0_codes,
+                    graph.talker_hidden,
+                    semantic_positions=graph.semantic_positions,
+                )
+            )
+
+        graph.graph = self.capture_device_graph(bucket_size, signature, run_once)
+        if graph.result_codes is None or graph.summed_embeddings is None:
+            raise RuntimeError("Qwen3-TTS predictor graph captured no outputs")
+        else:
+            pass
+        return graph
+
+    def capture_frame_graph(
+        self, bucket_size: int, signature: PredictorGraphSignature, candidate_count: int
+    ) -> FrameDecodeGraph:
+        graph = FrameDecodeGraph(
+            bucket_size,
+            device=self.predictor_device,
+            vocabulary_size=self.vocab_size,
+            hidden_size=int(self.output_embeds.shape[-1]),
+            hidden_dtype=self.output_embeds.dtype,
+        )
+
+        def run_once() -> None:
+            self.compute_frame(
+                graph.logits, graph.talker_hidden, graph.pool_rows, candidate_count
+            )
+
+        graph.graph = self.capture_device_graph(bucket_size, signature, run_once)
+        return graph
+
+    @torch.no_grad()
+    def capture_device_graph(
+        self,
+        bucket_size: int,
+        signature: PredictorGraphSignature,
+        run_once: DeviceComputation,
+    ) -> ReplayableGraph:
         """One stream per talker for warmups and captures: the allocator only
         reuses a pool block on the stream that freed it. Automatic collection
         is off for the capture because a graph finalizer reached by the
@@ -1658,23 +1781,9 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             pass
         capture_stream = self.predictor_capture_stream
         current_stream = module.current_stream(device)
-        graph = PredictorDecodeGraph(
-            bucket_size,
-            signature,
-            device=device,
-            hidden_size=int(self.output_embeds.shape[-1]),
-            hidden_dtype=self.output_embeds.dtype,
-        )
         # note(ratish): the buffers are zero filled on the current stream and
         # layer0_codes is an embedding index, so the capture stream waits here.
         capture_stream.wait_stream(current_stream)
-
-        def run_once() -> tuple[torch.Tensor, torch.Tensor]:
-            return self.code_predictor_forward_incremental(
-                graph.layer0_codes,
-                graph.talker_hidden,
-                semantic_positions=graph.semantic_positions,
-            )
 
         gc_was_enabled = gc.isenabled()
         gc.disable()
@@ -1695,7 +1804,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
                     stream=capture_stream,
                     thread_local_errors=True,
                 ) as captured:
-                    graph.result_codes, graph.summed_embeddings = run_once()
+                    run_once()
         except Exception:
             # Note: (Jiaxin Deng) release the graph's private memory pool
             # eagerly; the raising object may linger on traceback frames.
@@ -1713,12 +1822,171 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
                 gc.enable()
             else:
                 pass
-        graph.graph = captured
-        if graph.result_codes is None or graph.summed_embeddings is None:
-            raise RuntimeError("Qwen3-TTS predictor graph captured no outputs")
+        return captured
+
+    def cached_device_graph(
+        self,
+        key: PredictorGraphKey | FrameGraphKey,
+        capture: DeviceGraphCapture,
+    ) -> PredictorDecodeGraph | FrameDecodeGraph | None:
+        """The key's graph, captured at its first use while the lazy budget lasts; None runs the step eagerly."""
+        if key in self.predictor_graph_disabled:
+            return None
+        else:
+            pass
+        graph = self.predictor_graphs.get(key)
+        if graph is None:
+            lazy_keys = len(self.predictor_graphs) - self.predictor_graph_startup_count
+            if lazy_keys >= _PREDICTOR_GRAPH_MAX_LAZY_KEYS:
+                self.predictor_graph_capacity_fallback_count += 1
+                if not self.predictor_graph_capacity_warned:
+                    self.predictor_graph_capacity_warned = True
+                    logger.warning(
+                        "Qwen3-TTS predictor graph cache holds %d keys beyond "
+                        "the startup set; falling back to eager execution for "
+                        "uncached key=%s",
+                        lazy_keys,
+                        key,
+                    )
+                else:
+                    pass
+                return None
+            else:
+                pass
+            try:
+                graph = capture()
+            except Exception:
+                self.predictor_graph_disabled.add(key)
+                self.predictor_graph_failure_count += 1
+                logger.warning(
+                    "Disabling Qwen3-TTS predictor graph for key=%s",
+                    key,
+                    exc_info=True,
+                )
+                if self.predictor_graph_failure_count >= _PREDICTOR_GRAPH_MAX_FAILURES:
+                    self.predictor_graph_enabled = False
+                    logger.warning(
+                        "Disabling Qwen3-TTS predictor graphs entirely "
+                        "after %d capture failures",
+                        self.predictor_graph_failure_count,
+                    )
+                else:
+                    pass
+                return None
+            self.predictor_graphs[key] = graph
+            self.predictor_graph_capture_count += 1
+            logger.info("Captured Qwen3-TTS predictor graph for key=%s", key)
         else:
             pass
         return graph
+
+    def embed_frames(self, frame_codes: torch.Tensor) -> torch.Tensor:
+        """Sum the codec embeddings of frame_codes [frames, codebooks] as the predictor chain accumulates them."""
+        embeddings = self.get_input_embeddings()(frame_codes[:, 0])
+        residual_embeddings = self.code_predictor.model.codec_embedding(
+            frame_codes[:, 1:]
+        )
+        for codebook_embeddings in residual_embeddings.unbind(1):
+            embeddings = embeddings + codebook_embeddings
+        return embeddings
+
+    def frame_signature(
+        self, request_data: list[Qwen3TTSSGLangRequestData]
+    ) -> tuple[PredictorGraphSignature, int]:
+        """The subtalker sampling signature of a batch and the candidate count of its semantic draw."""
+        sampling_kinds = frozenset(
+            (
+                data.subtalker_dosample,
+                data.subtalker_top_k,
+                data.subtalker_top_p,
+                data.req.sampling_params.top_k,
+            )
+            for data in request_data
+        )
+        cached = self.frame_signatures.get(sampling_kinds)
+        if cached is not None:
+            return cached
+        else:
+            pass
+        sampled_kinds = [kind for kind in sampling_kinds if kind[0]]
+        if sampled_kinds:
+            signature: PredictorGraphSignature = (
+                "sampled",
+                *predictor_signature_terms(
+                    [top_k for _, top_k, _, _ in sampled_kinds],
+                    [top_p for _, _, top_p, _ in sampled_kinds],
+                    int(self.config.code_predictor_config.vocab_size),
+                ),
+                len(sampled_kinds) < len(sampling_kinds),
+            )
+        else:
+            signature = ("argmax", 0, False, False, False)
+        resolved = (
+            signature,
+            semantic_candidate_count(max(kind[3] for kind in sampling_kinds)),
+        )
+        self.frame_signatures[sampling_kinds] = resolved
+        return resolved
+
+    def compute_frame(
+        self,
+        logits: torch.Tensor,
+        talker_hidden: torch.Tensor,
+        pool_rows: torch.Tensor,
+        candidate_count: int,
+    ) -> None:
+        """Sample a frame per batch row into output_codes and write its pool row's next decode input."""
+        batch_size = pool_rows.shape[0]
+        semantic_codes = self.sampled_token_ids[:batch_size]
+        self.frame_state.sample_semantic_codes(
+            logits,
+            pool_rows,
+            semantic_codes,
+            (
+                self.sub_temperature_tensor,
+                self.sub_top_p_tensor,
+                self.sub_top_k_tensor,
+                self.sub_sampling_seed_tensor,
+                self.sub_do_sample_tensor,
+            ),
+            candidate_count=candidate_count,
+        )
+        _, frame_embeddings = self.code_predictor_forward_incremental(
+            semantic_codes,
+            talker_hidden,
+            semantic_positions=self.frame_state.position_rows[:batch_size],
+        )
+        self.frame_state.store_feedback(frame_embeddings[:, 0], pool_rows)
+
+    @torch.no_grad()
+    def run_frame_step(
+        self,
+        logits: torch.Tensor,
+        talker_hidden: torch.Tensor,
+        pool_rows: torch.Tensor,
+        request_data: list[Qwen3TTSSGLangRequestData],
+    ) -> torch.Tensor:
+        """Sample a frame per request; the codes [requests, codebooks] live until the next step."""
+        batch_size = pool_rows.shape[0]
+        signature, candidate_count = self.frame_signature(request_data)
+        bucket_size = self.predictor_graph_bucket_size(batch_size)
+        if self.predictor_graph_enabled and bucket_size is not None:
+            graph = self.cached_device_graph(
+                (bucket_size, *signature, candidate_count),
+                lambda: self.capture_frame_graph(
+                    bucket_size, signature, candidate_count
+                ),
+            )
+        else:
+            graph = None
+        if graph is None:
+            self.predictor_eager_count += 1
+            with self.predictor_graph_capture_state(batch_size, signature):
+                self.compute_frame(logits, talker_hidden, pool_rows, candidate_count)
+        else:
+            self.predictor_graph_replay_count += 1
+            graph.replay(logits, talker_hidden, pool_rows)
+        return self.output_codes[:batch_size]
 
     def predictor_forward_graphed(
         self,
@@ -1766,53 +2034,12 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             return None
         else:
             pass
-        key = (bucket_size, *signature)
-        if key in self.predictor_graph_disabled:
-            return None
-        else:
-            pass
-        graph = self.predictor_graphs.get(key)
+        graph = self.cached_device_graph(
+            (bucket_size, *signature),
+            lambda: self.capture_predictor_graph(bucket_size, signature),
+        )
         if graph is None:
-            lazy_keys = len(self.predictor_graphs) - self.predictor_graph_startup_count
-            if lazy_keys >= _PREDICTOR_GRAPH_MAX_LAZY_KEYS:
-                self.predictor_graph_capacity_fallback_count += 1
-                if not self.predictor_graph_capacity_warned:
-                    self.predictor_graph_capacity_warned = True
-                    logger.warning(
-                        "Qwen3-TTS predictor graph cache holds %d keys beyond "
-                        "the startup set; falling back to eager execution for "
-                        "uncached key=%s",
-                        lazy_keys,
-                        key,
-                    )
-                else:
-                    pass
-                return None
-            else:
-                pass
-            try:
-                graph = self.capture_predictor_graph(bucket_size, signature)
-            except Exception:
-                self.predictor_graph_disabled.add(key)
-                self.predictor_graph_failure_count += 1
-                logger.warning(
-                    "Disabling Qwen3-TTS predictor graph for key=%s",
-                    key,
-                    exc_info=True,
-                )
-                if self.predictor_graph_failure_count >= _PREDICTOR_GRAPH_MAX_FAILURES:
-                    self.predictor_graph_enabled = False
-                    logger.warning(
-                        "Disabling Qwen3-TTS predictor graphs entirely "
-                        "after %d capture failures",
-                        self.predictor_graph_failure_count,
-                    )
-                else:
-                    pass
-                return None
-            self.predictor_graphs[key] = graph
-            self.predictor_graph_capture_count += 1
-            logger.info("Captured Qwen3-TTS predictor graph for key=%s", key)
+            return None
         else:
             pass
         result = graph.replay(layer0_codes, talker_hidden, semantic_positions)

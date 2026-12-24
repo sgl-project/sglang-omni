@@ -8,7 +8,7 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from types import FunctionType
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, ClassVar, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -19,7 +19,12 @@ from sglang.srt.arg_groups.model_override_base import (
 )
 from sglang.srt.mem_cache.allocator.base import BaseTokenToKVPoolAllocator
 from sglang.srt.model_executor.cuda_graph_config import Phase, with_phase
-from sglang.srt.runtime_context import get_model, get_platform, get_schedule
+from sglang.srt.runtime_context import (
+    get_model,
+    get_parallel,
+    get_platform,
+    get_schedule,
+)
 from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -31,11 +36,22 @@ from sglang_omni.models.qwen3_tts.config import (
     load_qwen3_tts_checkpoint_config,
     normalize_qwen3_tts_model_type,
 )
-from sglang_omni.models.qwen3_tts.model_runner import Qwen3TTSModelRunner
+from sglang_omni.models.qwen3_tts.frame_state import TalkerFrameState
+from sglang_omni.models.qwen3_tts.lookahead_model_runner import (
+    Qwen3TTSLookaheadModelRunner,
+)
+from sglang_omni.models.qwen3_tts.model_runner import (
+    CODEC_CONTROL_ID_COUNT,
+    Qwen3TTSModelRunner,
+)
 from sglang_omni.models.qwen3_tts.reference_encoder_cuda_graph import (
     DEFAULT_QWEN3_TTS_REFERENCE_ENCODER_BUCKET_FRAMES,
 )
 from sglang_omni.models.qwen3_tts.request_builders import Qwen3TTSSGLangRequestData
+from sglang_omni.models.qwen3_tts.sampling_kernels import (
+    FUSED_SAMPLER_VOCAB_SIZE,
+    has_triton_runtime,
+)
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.engine_factory import (
@@ -72,6 +88,8 @@ else:
 
 
 logger = logging.getLogger(__name__)
+
+MAX_PREFILL_TOKENS = 8192
 
 
 def is_truthy(value: object) -> bool:
@@ -229,11 +247,15 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
         CAPABILITIES.supports_breakable_prefill_cuda_graph
     )
     supports_full_prefill_cuda_graph = CAPABILITIES.supports_full_prefill_cuda_graph
+    # A talker whose next decode input waits for text from another stage decodes step by step.
+    supports_async_decode: ClassVar[bool] = True
 
     def __init__(
         self,
         *,
         attn_implementation: str | None = None,
+        async_decode: bool = True,
+        mixed_prefill_decode: bool = True,
         prefill_coalesce_requests: int = 0,
         prefill_coalesce_wait_ms: float = 60.0,
         reference_encoder_cuda_graph_bucket_frames: Sequence[int] = (
@@ -244,6 +266,10 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
         ),
     ) -> None:
         self.attn_implementation = attn_implementation
+        self.async_decode = async_decode and self.supports_async_decode
+        self.mixed_prefill_decode = (
+            mixed_prefill_decode and self.async_decode and current_platform.is_cuda()
+        )
         self.prefill_coalesce_requests = prefill_coalesce_requests
         self.prefill_coalesce_wait_ms = prefill_coalesce_wait_ms
         self.reference_encoder_cuda_graph_bucket_frames = tuple(
@@ -289,7 +315,7 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
             "disable_overlap_schedule": True,
             "enable_torch_compile": False,
             "mem_fraction_static": 0.85,
-            "max_prefill_tokens": 8192,
+            "max_prefill_tokens": MAX_PREFILL_TOKENS,
             "sampling_backend": (
                 "flashinfer" if current_platform.is_cuda() else "pytorch"
             ),
@@ -312,6 +338,12 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
         if model_type in {"base", "custom_voice"}:
             # note (Zhuofeng-Li): full prefill avoids host launches between layers.
             defaults["cuda_graph_backend_prefill"] = CudaGraphBackend.FULL
+        else:
+            pass
+        if self.mixed_prefill_decode:
+            # note (XXXXRT666): the running rows join whole prompts only, so no prompt is split; the graph ladder then needs its cap spelled out.
+            defaults["chunked_prefill_size"] = 0
+            defaults["cuda_graph_max_bs_prefill"] = MAX_PREFILL_TOKENS
         else:
             pass
         self.apply_platform_attention_defaults(defaults)
@@ -410,6 +442,21 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
                 checkpoint_dir
             ),
         )
+        self.async_decode = self.async_decode and self.can_sample_on_device(
+            model, server_args
+        )
+        if self.async_decode:
+            prompt_constants = model.build_prompt_constants()
+            model.frame_state = TalkerFrameState(
+                feedback_embeddings=model.decode_feedback_embedding.weight,
+                max_batch_size=model.output_codes.shape[0],
+                vocabulary_size=model.vocab_size,
+                eos_id=int(model.config.codec_eos_token_id),
+                silence_codec_ids=self.silence_codec_ids,
+                pad_text_row=prompt_constants.feedback_pad_embed.contiguous(),
+            )
+        else:
+            pass
         disable_cuda_graph = bool(resolved_view(server_args).disable_cuda_graph)
         request_builders.set_qwen3_tts_preprocessing_context(
             model=model,
@@ -434,13 +481,29 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
             pass
         # note(ratish): the bucket warmups also build cuDNN's attention plans,
         # which otherwise land inside the first serving step of each batch size.
-        subtalker = request_builders.resolve_subtalker_sampling(
+        generate_kwargs = (
             self.wrapper._merge_generate_kwargs()  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         )
+        subtalker = request_builders.resolve_subtalker_sampling(generate_kwargs)
         model.capture_predictor_graphs(
             do_sample=subtalker.do_sample,
             top_k=subtalker.top_k,
             top_p=subtalker.top_p,
+            semantic_top_k=int(generate_kwargs.get("top_k", 50)),
+        )
+
+    def can_sample_on_device(
+        self, model: Qwen3TTSTalker, server_args: ServerArgs
+    ) -> bool:
+        """Whether the fused frame kernels serve this talker: they are Triton kernels for one CUDA rank, a bfloat16 talker and a codec vocabulary of 2048 codes before the control ids."""
+        return (
+            current_platform.is_cuda()
+            and has_triton_runtime()
+            and int(get_parallel().tp_size) == 1
+            and model.decode_feedback_embedding.weight.dtype == torch.bfloat16
+            and model.config.vocab_size
+            == FUSED_SAMPLER_VOCAB_SIZE + CODEC_CONTROL_ID_COUNT
+            and not resolved_view(server_args).enable_mixed_chunk
         )
 
     def setup_model(
@@ -520,16 +583,22 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
         model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
     ) -> Qwen3TTSModelRunner:
-        model_runner_mod = importlib.import_module(
-            "sglang_omni.models.qwen3_tts.model_runner"
-        )
-
-        return model_runner_mod.Qwen3TTSModelRunner(
-            model_worker,
-            output_proc,
-            leading_silence_mask_frames=self.leading_silence_mask_frames,
-            silence_codec_ids=self.silence_codec_ids,
-        )
+        frame_state = model_worker.model_runner.model.frame_state
+        if frame_state is None:
+            return Qwen3TTSModelRunner(
+                model_worker,
+                output_proc,
+                leading_silence_mask_frames=self.leading_silence_mask_frames,
+                silence_codec_ids=self.silence_codec_ids,
+            )
+        else:
+            return Qwen3TTSLookaheadModelRunner(
+                model_worker,
+                output_proc,
+                leading_silence_mask_frames=self.leading_silence_mask_frames,
+                silence_codec_ids=self.silence_codec_ids,
+                frame_state=frame_state,
+            )
 
     def make_adapters(
         self, model: Qwen3TTSTalker | Qwen3TTSPromptFrontend | None
@@ -541,6 +610,7 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
             request_builders.make_qwen3_tts_scheduler_adapters(
                 model=model,
                 wrapper=self.wrapper,
+                samples_on_device=self.async_decode,
             )
         )
         return request_builder, result_adapter
@@ -551,6 +621,9 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
         # note (ratish): on the default stream the talker's steps run in order with the vocoder's whole-utterance decodes, so the talker takes a stream of its own, above the vocoder's.
         return {
             "stream_output_builder": self.stream_output_builder,
+            "enable_async_decode": self.async_decode,
+            "async_prefill": self.async_decode,
+            "mixed_prefill_decode": self.mixed_prefill_decode and self.async_decode,
             "prefill_coalesce_requests": self.prefill_coalesce_requests,
             "prefill_coalesce_wait_ms": self.prefill_coalesce_wait_ms,
             "should_run_top_priority_stream": current_platform.is_cuda(),

@@ -1921,8 +1921,28 @@ def store_prepared_qwen3_tts_payload(
     )
 
 
+def load_embedding_rows(
+    embeddings: list[torch.Tensor], *, device: torch.device, dtype: torch.dtype
+) -> tuple[torch.Tensor, ...]:
+    """Copy embeddings [rows, hidden] to the talker's device as slices of one tensor, without waiting for the steps its stream has queued."""
+    row_counts = [embedding.shape[0] for embedding in embeddings]
+    if device.type == "cuda" and all(
+        embedding.device.type == "cpu" for embedding in embeddings
+    ):
+        host_rows = torch.empty(
+            (sum(row_counts), embeddings[0].shape[1]), dtype=dtype, pin_memory=True
+        )
+        torch.cat(embeddings, out=host_rows)
+        rows = host_rows.to(device=device, non_blocking=True)
+    else:
+        rows = torch.cat(
+            [embedding.to(device=device, dtype=dtype) for embedding in embeddings]
+        )
+    return rows.split(row_counts)
+
+
 def load_prepared_qwen3_tts_request(
-    payload: StagePayload, *, model: PromptModel | None
+    payload: StagePayload, *, model: PromptModel | None, keeps_codes_on_host: bool
 ) -> Qwen3TTSPreparedRequest | None:
     """Inverse of _store_prepared_qwen3_tts_payload; clears the fields it consumed."""
 
@@ -1934,14 +1954,23 @@ def load_prepared_qwen3_tts_request(
     state = Qwen3TTSState.from_dict(data)
     codec_embedding_weight = model.model.codec_embedding.weight
     device, dtype = codec_embedding_weight.device, codec_embedding_weight.dtype
-    prompt_input_embeds = state.prepared_prompt_embeds.to(device=device, dtype=dtype)
-    trailing_text_hidden = state.prepared_text_tail.to(device=device, dtype=dtype)
-    ref_code = (
-        state.prepared_ref_code.to(device=device, dtype=torch.long)
-        if state.prepared_ref_code is not None
-        else None
+    pad_embed = state.prepared_pad_embed
+    prompt_input_embeds, trailing_text_hidden, pad_rows = load_embedding_rows(
+        [
+            state.prepared_prompt_embeds,
+            state.prepared_text_tail,
+            pad_embed.reshape(1, -1),
+        ],
+        device=device,
+        dtype=dtype,
     )
-    tts_pad_embed = state.prepared_pad_embed.to(device=device, dtype=dtype)
+    tts_pad_embed = pad_rows.reshape(pad_embed.shape)
+    if state.prepared_ref_code is None:
+        ref_code = None
+    else:
+        ref_code = state.prepared_ref_code.to(
+            device="cpu" if keeps_codes_on_host else device, dtype=torch.long
+        )
     input_ids_list = [int(token) for token in state.prepared_input_ids]
     gen_kwargs = dict(state.prepared_gen_kwargs or {})
     for name in _PREPARED_PAYLOAD_FIELDS:
@@ -1967,6 +1996,7 @@ def build_sglang_qwen3_tts_request(
     *,
     model: PromptModel,
     wrapper: object,
+    samples_on_device: bool,
 ) -> Qwen3TTSSGLangRequestData:
     del wrapper
 
@@ -1974,7 +2004,9 @@ def build_sglang_qwen3_tts_request(
 
     prepared = pop_prepared_qwen3_tts_request(payload)
     if prepared is None:
-        prepared = load_prepared_qwen3_tts_request(payload, model=model)
+        prepared = load_prepared_qwen3_tts_request(
+            payload, model=model, keeps_codes_on_host=samples_on_device
+        )
     else:
         pass
     if prepared is None:
@@ -2003,6 +2035,12 @@ def build_sglang_qwen3_tts_request(
     )
     temperature = sampling.temperature
     sampling_params = sampling.params
+    repetition_penalty = sampling_params.repetition_penalty
+    if samples_on_device:
+        # note (XXXXRT666): the frame kernel applies the penalty; left here, SGLang would keep its own history of host tokens a step late.
+        sampling_params.repetition_penalty = 1.0
+    else:
+        pass
 
     req = Req(
         rid=payload.request_id,
@@ -2031,6 +2069,7 @@ def build_sglang_qwen3_tts_request(
             gen_kwargs.get("max_new_tokens", QWEN3_TTS_DEFAULT_MAX_NEW_TOKENS)
         ),
         temperature=temperature,
+        repetition_penalty=repetition_penalty,
         output_ids=req.output_ids,
         req=req,
         ref_code=prepared.ref_code,
@@ -2157,7 +2196,7 @@ def apply_sglang_qwen3_tts_result(
 
 
 def make_qwen3_tts_scheduler_adapters(
-    *, model: PromptModel | None, wrapper: object
+    *, model: PromptModel | None, wrapper: object, samples_on_device: bool
 ) -> tuple[
     Callable[[StagePayload], Qwen3TTSSGLangRequestData],
     Callable[[Qwen3TTSSGLangRequestData], StagePayload],
@@ -2170,6 +2209,7 @@ def make_qwen3_tts_scheduler_adapters(
             payload,
             model=model,
             wrapper=wrapper,
+            samples_on_device=samples_on_device,
         )
 
     def result_adapter(data: Qwen3TTSSGLangRequestData) -> StagePayload:
