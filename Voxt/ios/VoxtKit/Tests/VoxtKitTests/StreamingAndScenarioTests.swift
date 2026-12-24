@@ -264,7 +264,7 @@ struct StreamingAndScenarioTests {
         host.handleCommand()
         #expect(await Self.waitUntil { channel.state()?.resultID == 2 })
         kb.refresh()
-        #expect(input.typed == ["Inserted text", "Inserted text"])
+        #expect(input.typed == ["Inserted text", " Inserted text"])
 
         // Cycle 3: Start in Field A -> dismiss -> user switches to Field B -> result delivered while away -> reopen in Field B -> safe recoveryText, NO blind insert!
         kb.press()

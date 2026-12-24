@@ -215,6 +215,17 @@ public final class KeyboardModel: ObservableObject {
     /// The stop sent, until the app has handled it: the keyboard shows the
     /// answer being written meanwhile.
     private var awaitingStop: Int?
+    /// How long after the app's heartbeat ran out a press still tries it before opening Voxt: it may only be busy, such
+    /// as loading a model. And how long a press waits for the app to take it.
+    var staleGrace: TimeInterval = 30
+    var startTimeout: TimeInterval = 6
+    /// When the app must have taken the last start, until it has.
+    private var startDeadline: Date?
+    /// The cancel sent for a start the app did not take in time: until the app reads it, a press opens Voxt.
+    private var unanswered: Int?
+    /// How long a recording goes on in the app after the keyboard left the screen.
+    var disappearGrace: Duration = .seconds(45)
+    private var disappearTimeout: Task<Void, Never>?
     private var observation: DarwinObservation?
     private var polling: Task<Void, Never>?
     private let updateHintStore: AppUpdateHintStore?
@@ -280,6 +291,7 @@ public final class KeyboardModel: ObservableObject {
     }
 
     deinit {
+        disappearTimeout?.cancel()
         polling?.cancel()
         verifyInsertionTask?.cancel()
         learnedNoticeTask?.cancel()
@@ -292,7 +304,10 @@ public final class KeyboardModel: ObservableObject {
     /// while briefly dismissed if the user returned to the same text field.
     public func appear() {
         onScreen = true
+        disappearTimeout?.cancel()
+        disappearTimeout = nil
         let now = Date()
+        try? channel?.keyboardAppeared(at: now)
         if usingInKeyboardBackend && inKeyboardProcessing {
             show(.processing(translating: choice == .translate))
         } else if input.isReadyForInput, let pending = consumePendingInKeyboardResult() {
@@ -369,8 +384,8 @@ public final class KeyboardModel: ObservableObject {
     }
 
     /// The keyboard left the screen: pause local observers and polling while
-    /// letting any active host recording continue uninterrupted (just like
-    /// screen-lock background recording), so returning to the keyboard resumes seamlessly.
+    /// letting any active host recording continue for `disappearGrace`, so a quick
+    /// return resumes seamlessly. After that it is cancelled, its audio kept in History.
     public func disappear() {
         onScreen = false
         pendingReturnCheck = true
@@ -437,6 +452,17 @@ public final class KeyboardModel: ObservableObject {
         if stage == .choosing {
             // Finger lifted or keyboard closed while choosing: keep listening in host.
             stage = .listening
+        }
+        if isConnectingMic { cancel() } // left before the app recorded: the press is given up
+        disappearTimeout?.cancel()
+        disappearTimeout = nil
+        if stage != nil {
+            let grace = disappearGrace
+            disappearTimeout = Task { [weak self] in
+                try? await Task.sleep(for: grace)
+                guard let self, !Task.isCancelled, !self.onScreen else { return }
+                self.cancel()
+            }
         }
     }
 
@@ -515,7 +541,10 @@ public final class KeyboardModel: ObservableObject {
             channel.appendKeyboardDiagnostic(event: "kb.webkit.start_refused")
             // Start refused: fall through immediately to Route A below.
         }
-        guard let state = hostState, hostAlive else {
+        let late = !hostAlive && hostState.map {
+            [.ready, .done, .failed].contains($0.phase) && now.timeIntervalSince($0.aliveUntil) < staleGrace
+        } == true
+        guard let state = hostState, hostAlive || late, unanswered == nil else {
             let reason = (hostState == nil || hostState?.phase == .off) ? "host_off" : "host_expired"
             channel.appendKeyboardDiagnostic(event: "kb.wake_app", detail: "reason=\(reason) expireDeltaMs=\(hostAgeMs)")
             channel.setPendingAutoRecord(PendingAutoRecord(feature: preferredChoice))
@@ -549,6 +578,7 @@ public final class KeyboardModel: ObservableObject {
             recordingDocumentID = input.documentIdentifier
             started = id
             stage = .choosing
+            isConnectingMic = late
             armHoldToTalk(pressedAt: now)
             choice = preferredChoice
             note = ""
@@ -620,6 +650,10 @@ public final class KeyboardModel: ObservableObject {
     /// Stops recording and has the app run the chosen feature.
     public func finish() {
         guard stage != nil else { return }
+        if isConnectingMic && !usingInKeyboardBackend {
+            cancel() // the app has recorded nothing yet
+            return
+        }
         stage = nil
         disarmHoldToTalk()
         liveTranscript = ""
@@ -961,7 +995,7 @@ public final class KeyboardModel: ObservableObject {
             refresh()
             return
         }
-        if let state = channel.state(), state.isAlive(at: Date()) {
+        if let state = channel.state(), state.isAlive(at: Date()), unanswered == nil {
             refresh()
             return
         }
@@ -1470,7 +1504,16 @@ public final class KeyboardModel: ObservableObject {
         if let replaced = insertion.replaced { input.insertText(replaced) }
     }
 
-    private func insert(_ text: String, at now: Field, allowRetryAndRecovery: Bool = true) {
+    /// An English answer after English text ("failing." then "Can you") gets one space; Chinese, and English after
+    /// Chinese, go in as they are.
+    static func spaced(_ text: String, after before: String?) -> String {
+        func latin(_ c: Character?) -> Bool { c.map { $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false }
+        guard let last = before?.last, latin(text.first), latin(last) || ".,!?;:".contains(last) else { return text }
+        return " " + text
+    }
+
+    private func insert(_ answer: String, at now: Field, allowRetryAndRecovery: Bool = true) {
+        let text = Self.spaced(answer, after: now.before)
         verifyInsertionTask?.cancel()
         verifyInsertionTask = nil
         input.insertText(text)
@@ -1538,7 +1581,9 @@ public final class KeyboardModel: ObservableObject {
     private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil, take: UUID? = nil) -> Int? {
         guard let channel else { return nil }
         let id = max(channel.command()?.id ?? 0, channel.state()?.command ?? 0) + 1
-        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take))) != nil else { return nil }
+        let deadline = action == .start ? Date().addingTimeInterval(startTimeout) : nil
+        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take, deadline: deadline))) != nil else { return nil }
+        startDeadline = deadline
         return id
     }
 
@@ -1610,9 +1655,35 @@ public final class KeyboardModel: ObservableObject {
                 note = state.message
             }
         }
-        guard state.isAlive(at: now) else {
+        let alive = state.isAlive(at: now)
+        if let id = unanswered {
+            guard state.command >= id else {
+                show(.off)
+                return
+            }
+            unanswered = nil
+        }
+        if let deadline = startDeadline, stage != nil {
+            if alive && state.command >= started {
+                startDeadline = nil
+                if isConnectingMic { startedAt = now }
+                isConnectingMic = false
+            } else if now >= deadline {
+                // Nobody took the press. The cancel keeps an app that wakes later from recording.
+                cancel()
+                unanswered = cancelled?.command
+                cancelled = nil
+                show(.off)
+                return
+            } else if isConnectingMic && state.phase != .off {
+                show(.recording(0))
+                return
+            }
+        }
+        guard alive else {
             if saved != nil { saved = nil }
             stage = nil
+            isConnectingMic = false
             liveTranscript = ""
             activeInputDevice = nil
             awaitingStop = nil
@@ -1634,7 +1705,7 @@ public final class KeyboardModel: ObservableObject {
             started = state.command
         }
         if stage != nil {
-            let ended = state.command >= started && [.processing, .done, .failed].contains(state.phase)
+            let ended = state.command >= started && [.processing, .done, .failed, .ready].contains(state.phase)
             if !ended {
                 // The app may not have started yet: the recording shows from the press.
                 if state.phase == .recording {

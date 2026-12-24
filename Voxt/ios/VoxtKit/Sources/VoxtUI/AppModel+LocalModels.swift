@@ -25,6 +25,25 @@ extension AppModel {
         aneModelManager.unloadWeightsNow()
     }
 
+    /// The keyboard came on screen: the models a release let go load now, so the press that follows overlaps the load.
+    /// Not right after a memory warning: the press loads them then, if one comes. A 4B inside its short memory backoff
+    /// is asked for once more when that ends, since the keyboard may stay up with no other trigger.
+    func keyboardAppeared(retry: Bool = false) {
+        keyboardRestore?.cancel()
+        keyboardRestore = nil
+        guard !dictating, !LocalEngines.asrReleasedForMemoryLately else { return }
+        prewarmANEModelIfActive()
+        guard let load = LocalEngines.preload(preparedSpeech), !retry else { return }
+        keyboardRestore = Task { [weak self] in
+            _ = try? await load.value
+            let r = LocalEngines.readiness
+            guard r.cleanup == .released(.memory), let at = r.cleanupRetryAt, at.timeIntervalSinceNow <= 30 else { return }
+            try? await Task.sleep(for: .seconds(max(0, at.timeIntervalSinceNow)))
+            guard !Task.isCancelled, let self, self.dictation?.active == true else { return }
+            self.keyboardAppeared(retry: true)
+        }
+    }
+
     /// The settings page's prepare, repair and try-again entry for the local models. A file gone from Models since
     /// launch, or since this run downloaded it, is downloaded again (the files still there are cloned, not fetched), and
     /// so is one the loader found damaged with its size intact (its SHA-256): only its bad chunks are fetched.

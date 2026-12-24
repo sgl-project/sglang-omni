@@ -571,6 +571,7 @@ public final class AppModel: ObservableObject {
             self.map { LocalModelStatus.waiting(LocalEngines.readiness, $0.settings.speech) } ?? ""
         }
         dictation?.onIdleEnd = { [weak self] in self?.releaseModelsBeforeSuspension() }
+        dictation?.onKeyboardAppeared = { [weak self] in self?.keyboardAppeared() }
         // the latest state, read on the main actor: hops from several loader threads may arrive out of order
         LocalEngines.readinessChanged = { [weak self] _ in
             Task { @MainActor in
@@ -776,7 +777,7 @@ public final class AppModel: ObservableObject {
         prewarmANEModelIfActive()
     }
 
-    private func prewarmANEModelIfActive() {
+    func prewarmANEModelIfActive() {
         let isANE = settings.speech.engine == .localANE
             || (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
         if isANE {
@@ -3456,6 +3457,8 @@ public final class AppModel: ObservableObject {
     }
 
     private var keyboardMicSyncTask: Task<Void, Never>?
+    /// The load a keyboard appearance asked for, and its one retry.
+    var keyboardRestore: Task<Void, Never>?
 
     /// Syncs the non-secret Developer Option snapshot (including pre-rendered Go
     /// `internal/compose` system prompts) for optional experimental in-keyboard capture.
