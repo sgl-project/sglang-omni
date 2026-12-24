@@ -153,6 +153,7 @@ class BarControl:
         if not active and not pending:
             had_speech = bool(self.speech)
             self.speech.clear()
+            self.utterance_loud_chunks = 0
             self.notify_speech_change()
             self.preroll.clear()
             self.carried = self.pending_audio = b""

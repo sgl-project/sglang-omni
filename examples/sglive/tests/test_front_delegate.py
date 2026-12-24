@@ -770,11 +770,17 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             self.gateway.start_delegated_task("call-submit", "Submit form", 0.0)
             await asyncio.wait_for(confirm_waiting.wait(), timeout=5)
 
-            # User says "确认"; local ASR approves the confirmation.
+            # User says "确认" (2 loud chunks); local ASR approves the confirmation.
+            await self.gateway.on_mic(loud_pcm)
             await self.gateway.on_mic(loud_pcm)
             for _ in range(6):
                 await self.gateway.on_mic(silent_pcm)
             await asyncio.wait_for(confirm_approved.wait(), timeout=5)
+
+            # A single loud chunk (cough) between "确认" and its delegate must not defeat the guard.
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
 
             # Front emits a delegate for that same "确认" utterance; it must not cancel the submit.
             self.gateway.start_delegated_task("call-dup-confirm", "确认", 0.0)
@@ -788,7 +794,8 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(submitted)
             self.assertEqual(len(started_tasks), 1)
 
-            # A newer voice utterance re-enables delegates normally.
+            # Sustained new speech (2+ loud chunks) re-enables delegates normally.
+            await self.gateway.on_mic(loud_pcm)
             await self.gateway.on_mic(loud_pcm)
             self.gateway.start_delegated_task("call-next", "Open next page", 0.0)
             await asyncio.sleep(0.05)
@@ -865,3 +872,141 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         by_id = {item["call_id"]: item["output"] for item in outputs}
         self.assertEqual(by_id["call-submit"], "Submitted.")
         self.assertIn("confirmation", by_id["call-dup-confirm"].lower())
+
+    async def test_delegate_after_voice_stop_is_dropped_even_in_new_response(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        started_a = asyncio.Event()
+        gate_a = asyncio.Event()
+        started_tasks: list[str] = []
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_tasks.append(prompt)
+            if 'asks: "Task A"' in prompt:
+                started_a.set()
+                await gate_a.wait()
+            return None
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(Executor, "run", fake_run),
+            patch.object(self.gateway, "transcribe", AsyncMock(return_value="停")),
+        ):
+            self.gateway.start_delegated_task("call-a", "Task A", 0.0)
+            await asyncio.wait_for(started_a.wait(), timeout=5)
+
+            # Front is mid-response when user says "停"; Task A stops.
+            self.gateway.front_response_id = "resp-1"
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.05)
+            self.assertIsNone(self.gateway.task)
+
+            # Front emits a delegate for that same "停" in a *new* response id; it must be dropped.
+            self.gateway.handle_front_function_call(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "response_id": "resp-2",
+                    "call_id": "call-stop-dup",
+                    "name": session_front.DELEGATE_FUNCTION_NAME,
+                    "arguments": json.dumps({"task": "停"}),
+                }
+            )
+            await asyncio.sleep(0.02)
+
+        self.assertEqual(len(started_tasks), 1)
+        self.assertIsNone(self.gateway.task)
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        by_id = {item["call_id"]: item["output"] for item in outputs}
+        self.assertIn("call-stop-dup", by_id)
+        self.assertIn("stopped", by_id["call-stop-dup"].lower())
+
+    async def test_delegate_after_ending_dictation_is_dropped(self) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        self.gateway.dictating = True
+        started_tasks: list[str] = []
+        typed_texts: list[str] = []
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_tasks.append(prompt)
+            return None
+
+        async def fake_type(text: str) -> None:
+            typed_texts.append(text)
+
+        self.page.keyboard.type = fake_type
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(Executor, "run", fake_run),
+            patch.object(
+                self.gateway,
+                "transcribe",
+                AsyncMock(return_value="你好世界，结束听写"),
+            ),
+        ):
+            await self.gateway.on_mic(loud_pcm)
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.05)
+
+            self.assertFalse(self.gateway.dictating)
+            self.assertEqual(typed_texts, ["你好世界，"])
+
+            # Front emits a delegate for that same speech after dictation ended; it must not run or retype.
+            self.gateway.start_delegated_task(
+                "call-dict-dup", "你好世界，结束听写", 0.0
+            )
+            await asyncio.sleep(0.02)
+
+        self.assertEqual(started_tasks, [])
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        by_id = {item["call_id"]: item["output"] for item in outputs}
+        self.assertIn("call-dict-dup", by_id)
+        self.assertIn("dictation", by_id["call-dict-dup"].lower())
+
+    async def test_delegated_task_broadcasts_look_route_and_terminal_ignored_and_error(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+
+        async def ignored_run(executor_self: object, prompt: str) -> str:
+            return routing.IGNORED
+
+        with patch.object(Executor, "run", ignored_run):
+            self.gateway.start_delegated_task("call-ign", "Nothing to click", 0.0)
+            await self.gateway.pending
+
+        broadcasted = [call.args[0] for call in self.gateway.broadcast.call_args_list]
+        task_events = [e for e in broadcasted if e.get("type") == "task"]
+        ignored_events = [e for e in broadcasted if e.get("type") == "ignored"]
+        self.assertEqual(task_events[-1]["route"], "look")
+        self.assertTrue(ignored_events[-1]["terminal"])
+
+        async def failing_run(executor_self: object, prompt: str) -> None:
+            raise RuntimeError("boom")
+
+        with patch.object(Executor, "run", failing_run):
+            self.gateway.start_delegated_task("call-err", "Crash task", 0.0)
+            await self.gateway.pending
+
+        broadcasted = [call.args[0] for call in self.gateway.broadcast.call_args_list]
+        error_events = [e for e in broadcasted if e.get("type") == "error"]
+        self.assertTrue(error_events[-1]["terminal"])

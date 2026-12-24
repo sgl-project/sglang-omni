@@ -20,7 +20,7 @@ from gateway.router import (
     route_request,
     shortcut_key,
 )
-from gateway.session.front import DELEGATE_FUNCTION_NAME, REQUEST_ID
+from gateway.session.front import REQUEST_ID
 from gateway.session.memory import EventKind
 from gateway.session.options import (
     EXECUTOR_MODEL,
@@ -86,10 +86,14 @@ class Routing:
                 )
             )
 
+    def mark_speech_consumed(self, reason: str) -> None:
+        self.consumed_speech_generation = self.utterance_generation
+        self.consumed_speech_reason = reason
+
     def speech_already_consumed_locally(self) -> bool:
         return (
             self.consumed_speech_generation is not None
-            and self.consumed_speech_generation == self.speech_generation
+            and self.consumed_speech_generation == self.utterance_generation
         )
 
     def start_delegated_task(
@@ -282,7 +286,7 @@ class Routing:
                 {
                     "type": "task",
                     "text": task_text,
-                    "route": DELEGATE_FUNCTION_NAME,
+                    "route": "look",
                     "call_id": call_id,
                 }
             )
@@ -294,7 +298,9 @@ class Routing:
             )
             result = await self.executor.run(prompt)
             if result == IGNORED:
-                await self.broadcast({"type": "ignored", "text": task_text})
+                await self.broadcast(
+                    {"type": "ignored", "text": task_text, "terminal": True}
+                )
                 await self.report_delegate_output(
                     call_id, "No screen action was needed."
                 )
@@ -318,7 +324,15 @@ class Routing:
             raise
         except Exception as exc:
             await self.broadcast(
-                {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
+                {
+                    "type": "error",
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "terminal": (
+                        self.task is asyncio.current_task()
+                        or self.task is None
+                        or self.task.done()
+                    ),
+                }
             )
             failure = f"Task failed: {type(exc).__name__}: {exc}"
             if self.delegate_call_id == call_id:
@@ -484,6 +498,8 @@ class Routing:
         partial = not final.is_set() and not stopping
         await self.broadcast({"type": "user_text", "text": text, "partial": partial})
         if stopping:
+            if not from_text:
+                self.mark_speech_consumed("Task stopped (voice).")
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
             await self.stop("voice", since)
             return
@@ -500,10 +516,7 @@ class Routing:
             # Note (Jiaxin Deng): routing an unclear reply such as "不可以" as a new request could submit anyway, so
             # anything but a plain yes only declines.
             if not from_text:
-                self.consumed_speech_generation = self.speech_generation
-                self.consumed_speech_reason = (
-                    "Confirmation was already handled by voice."
-                )
+                self.mark_speech_consumed("Confirmation was already handled by voice.")
             pending.set_result(bool(YES_WORDS.fullmatch(text)))
             return
         if question_id is not None or self.pending_question is not None:
@@ -524,8 +537,7 @@ class Routing:
             replacement = question_replacement(text)
             if replacement is None:
                 if not from_text:
-                    self.consumed_speech_generation = self.speech_generation
-                    self.consumed_speech_reason = (
+                    self.mark_speech_consumed(
                         "Clarification reply was already handled by voice."
                     )
                 await self.answer_question(question_id, text, publish_text=False)
@@ -536,6 +548,8 @@ class Routing:
                 text = replacement
             owner = self.executor
             # Note (Jinyan): only an explicit replacement leaves the suspended task; ordinary answers need no router.
+            if not text and not from_text:
+                self.mark_speech_consumed("Task stopped (voice).")
             await self.stop("superseded" if text else "voice", since)
             if (
                 not text
@@ -549,7 +563,9 @@ class Routing:
             ):
                 return
             partial = False
-        if not await self.dictate(text, since, final, partial=partial):
+        if not await self.dictate(
+            text, since, final, partial=partial, from_text=from_text
+        ):
             if not from_text and self.front_delegate_ready and self.front is not None:
                 return
             await self.broadcast({"type": "phase", "phase": "routing"})
@@ -713,6 +729,7 @@ class Routing:
         final: asyncio.Event,
         *,
         partial: bool = False,
+        from_text: bool = False,
     ) -> bool:
         """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these."""
         entering = None if self.dictating else DICTATION_ON.match(text)
@@ -722,6 +739,8 @@ class Routing:
         await self.commit_transcript(text, partial)
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
+        if not from_text:
+            self.mark_speech_consumed("Dictation was already handled by voice.")
         if entering:
             await self.begin_task(text, since, vision=False)
             self.dictating = True

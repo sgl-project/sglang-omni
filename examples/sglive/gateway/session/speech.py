@@ -72,6 +72,7 @@ class Speech:
         else:
             pass
         self.speech.clear()
+        self.utterance_loud_chunks = 0
         self.notify_speech_change()
 
     def hold(self) -> None:
@@ -235,6 +236,12 @@ class Speech:
                 self.pending = None
             self.speech.append(pcm)
             self.speech_generation += 1
+            if starting:
+                self.utterance_loud_chunks = 1
+            else:
+                self.utterance_loud_chunks += 1
+            if self.utterance_loud_chunks == 2:
+                self.utterance_generation += 1
             if self.screen and not self.screen_task:
                 self.screen_task = asyncio.create_task(self.prefill_screen(self.screen))
             self.silence_s = 0.0
@@ -295,6 +302,7 @@ class Speech:
             if self.silence_s >= VAD_SILENCE_S:
                 self.last_speech_end = time.perf_counter() - self.silence_s
                 self.speech = []
+                self.utterance_loud_chunks = 0
                 self.preroll.clear()
                 if self.pending:
                     self.utterance_final.set()

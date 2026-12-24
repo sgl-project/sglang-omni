@@ -105,6 +105,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.confirm_declined = False
         self.stop_generation = 0
         self.speech_generation = 0
+        self.utterance_generation = 0
+        self.utterance_loud_chunks = 0
         self.consumed_speech_generation: int | None = None
         self.consumed_speech_reason = ""
         self.speech_event = asyncio.Event()
