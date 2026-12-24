@@ -198,6 +198,7 @@ class ModelCalls:
         }
         content, yielded, self.thinking = "", 0, ""
         pending: dict[int, ToolCall] = {}
+        calls_finished = False
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
@@ -218,7 +219,7 @@ class ModelCalls:
                 else:
                     self.usage = data.get("usage") or self.usage
                     choices = data.get("choices", [])
-                if not choices or choices[0].get("index", 0) != 0:
+                if calls_finished or not choices or choices[0].get("index", 0) != 0:
                     continue
                 else:
                     choice = choices[0]
@@ -228,11 +229,11 @@ class ModelCalls:
                     for fragment in delta.get("tool_calls") or []:
                         part = ToolCallDelta.model_validate(fragment)
                         part.merge_into(pending)
-                    if choice.get("finish_reason") in ("stop", "tool_calls"):
-                        break
-                    elif choice.get("finish_reason"):
+                    finish = choice.get("finish_reason")
+                    if finish and finish not in ("stop", "tool_calls"):
                         raise ValueError("Incomplete tool call stream")
                     else:
+                        calls_finished = bool(finish)
                         continue
                 else:
                     content += delta.get("content") or ""
@@ -244,7 +245,7 @@ class ModelCalls:
                 if yielded == CALLS_PER_STEP:
                     break
             else:
-                if pending:
+                if pending and not calls_finished:
                     raise ValueError("Tool call stream ended without a finish marker")
         if pending:
             indices = sorted(pending)[:CALLS_PER_STEP]
@@ -482,10 +483,13 @@ class ModelCalls:
                 "in the same reply as the action that leaves it again\n"
             )
         self.draw_help, self.hold_help = await self.offers(task)
+        # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
+        shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
+        shown += history[-1:]
         return (
             f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor()}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
-            + ("\n".join(history[-12:]) or "none")
+            + ("\n".join(shown[-12:]) or "none")
         )
 
     async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
