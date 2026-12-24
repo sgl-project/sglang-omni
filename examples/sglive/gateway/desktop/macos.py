@@ -1059,6 +1059,9 @@ class DesktopPage:
                     execution_method = "pointer"
                 else:
                     execution_method = "accessibility"
+                if control and control.get("role") == "menu":
+                    # Note (Shuo Huang): a chosen item leaves its menu open for about 0.35 s, and the menu takes the next click.
+                    await asyncio.sleep(SETTLE_S)
                 return {
                     "execution_method": execution_method,
                     "desktop_point": target.point(action["x"], action["y"]),
