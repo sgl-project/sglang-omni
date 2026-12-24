@@ -110,6 +110,12 @@ final class FrontApps: @unchecked Sendable {
         }
     }
 
+    /// Before an exit: a later helper would take what is still on for another app's.
+    func releaseAllAccessibility(set: (AXUIElement, CFString, CFTypeRef) -> AXError = AXUIElementSetAttributeValue) {
+        manual.configure([])
+        releaseUnusedAccessibility(set: set)
+    }
+
     private func forgetAccessibility(pid: Int) {
         accessibilityLock.withLock { _ = enhanced.removeValue(forKey: pid) }
         manual.forget(pid: pid)

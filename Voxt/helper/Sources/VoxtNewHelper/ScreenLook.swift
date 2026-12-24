@@ -9,16 +9,20 @@ import VoxtNewHelperKit
 /// rules are ScreenRules'.
 final class ScreenLook: Sendable {
     /// What a look reads through Accessibility.
-    private struct View: Sendable {
+    private struct View: @unchecked Sendable {
         let title: String
-        let controls: [ScreenControl]
+        let listed: [ListedControl<AXUIElement>]
         let cut: Bool
     }
 
     private let front: FrontApps
+    private let acts: ScreenAct
     private let queue = DispatchQueue(label: "voxtnew.screen", qos: .userInitiated, attributes: .concurrent)
 
-    init(front: FrontApps) { self.front = front }
+    init(front: FrontApps, acts: ScreenAct) {
+        self.front = front
+        self.acts = acts
+    }
 
     /// Tries while a window slides in, or changes during the look.
     static let tries = 10
@@ -52,13 +56,15 @@ final class ScreenLook: Sendable {
             let after = await front.current()
             guard after.pid == app.pid, await onQueue({ Self.target(pid: app.pid) }) == target else { continue }
             guard jpeg.count <= ScreenRules.maxJPEG else { throw RPCError(Code.internal, "The picture of the screen is too large") }
-            front.out.logLine("debug", "screen.look: \(view.controls.count) controls in \(ms(listed - t0)), with the picture \(ms(done - t0))\(view.cut ? ", cut" : "")")
+            front.out.logLine("debug", "screen.look: \(view.listed.count) controls in \(ms(listed - t0)), with the picture \(ms(done - t0))\(view.cut ? ", cut" : "")")
             let size = target.imageSize
-            return ScreenLookResult(view: UUID().uuidString, window: target.id,
+            let id = UUID().uuidString
+            acts.see(SeenView(id: id, target: target, hide: p.hide, listed: view.listed))
+            return ScreenLookResult(view: id, window: target.id,
                                     app: ScreenRules.oneLine(app.name ?? "", limit: ScreenRules.maxName), title: view.title,
                                     size: [Double(target.display.width), Double(target.display.height)],
                                     imageSize: [size.width, size.height],
-                                    controls: view.controls, cut: view.cut, jpeg: jpeg)
+                                    controls: view.listed.map(\.control), cut: view.cut, jpeg: jpeg)
         }
         throw RPCError(Code.internal, "The front window is on no display or keeps changing")
     }
@@ -93,7 +99,7 @@ final class ScreenLook: Sendable {
         AXTree.timed(Browser.element(Browser.attribute(AXTree.app(pid), kAXFocusedWindowAttribute)))
     }
 
-    private static func target(pid: Int) -> ScreenTarget? {
+    static func target(pid: Int) -> ScreenTarget? {
         let focused = focusedWindow(pid_t(pid)).flatMap { AXTree().rect($0) }
         return ScreenTarget(pid: pid, windows: ScreenWindow.windows(pid: pid_t(pid)), focused: focused, displays: displays())
     }
@@ -117,7 +123,7 @@ final class ScreenLook: Sendable {
             title = ScreenRules.oneLine(AXTree().string(window, kAXTitleAttribute) ?? "", limit: ScreenRules.maxTitle)
             (listed, cut) = ScreenRules.controls(of: window, in: AXTree(), display: target.display, now: monotonicMs)
         }
-        return View(title: title, controls: listed.map(\.control), cut: cut)
+        return View(title: title, listed: listed, cut: cut)
     }
 }
 
@@ -125,6 +131,8 @@ final class ScreenLook: Sendable {
 /// reference only, so each element gets its own.
 struct AXTree: ScreenTree {
     static let timeout: Float = 0.25
+
+    var read: (AXUIElement, String) -> CFTypeRef? = Browser.attribute
 
     static func timed(_ e: AXUIElement?) -> AXUIElement? {
         if let e { AXUIElementSetMessagingTimeout(e, timeout) }
@@ -138,17 +146,17 @@ struct AXTree: ScreenTree {
     }
 
     func string(_ e: AXUIElement, _ attribute: String) -> String? {
-        let v = Browser.attribute(e, attribute)
+        let v = read(e, attribute)
         if let s = v as? String { return s }
         return (v as? NSAttributedString)?.string
     }
 
     func number(_ e: AXUIElement, _ attribute: String) -> Int? {
-        (Browser.attribute(e, attribute) as? NSNumber)?.intValue
+        (read(e, attribute) as? NSNumber)?.intValue
     }
 
     func elements(_ e: AXUIElement, _ attribute: String) -> [AXUIElement]? {
-        guard let found = Browser.attribute(e, attribute) as? [AXUIElement] else { return nil }
+        guard let found = read(e, attribute) as? [AXUIElement] else { return nil }
         for child in found { AXUIElementSetMessagingTimeout(child, Self.timeout) }
         return found
     }
@@ -156,9 +164,9 @@ struct AXTree: ScreenTree {
     func rect(_ e: AXUIElement) -> CGRect? {
         var origin = CGPoint.zero
         var size = CGSize.zero
-        guard let p = Browser.attribute(e, kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID(),
+        guard let p = read(e, kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID(),
               AXValueGetValue(p as! AXValue, .cgPoint, &origin),
-              let s = Browser.attribute(e, kAXSizeAttribute), CFGetTypeID(s) == AXValueGetTypeID(),
+              let s = read(e, kAXSizeAttribute), CFGetTypeID(s) == AXValueGetTypeID(),
               AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
         return CGRect(origin: origin, size: size)
     }
