@@ -37,6 +37,7 @@ final class ScreenLook: Sendable {
         guard CGPreflightScreenCaptureAccess() else {
             throw RPCError.denied(PermissionName.screenRecording, "Voxt may not record the screen")
         }
+        _ = await onQueue { [front] in front.comes { $0 != p.hide } }
         for _ in 0..<Self.tries {
             let app = await front.current()
             guard app.pid > 0 else { throw RPCError(Code.internal, "No app is in front") }

@@ -93,25 +93,25 @@ def ensure_private_state_root(root: Path) -> None:
     except FileExistsError:
         root_stat = root.lstat()
         if stat.S_ISLNK(root_stat.st_mode):
-            raise ValueError(f"MPS state root must not be a symlink: {root}")
+            raise ValueError(f"MPS state root must not be a symlink: {root}") from None
         else:
             pass
         if not stat.S_ISDIR(root_stat.st_mode):
-            raise ValueError(f"MPS state root is not a directory: {root}")
+            raise ValueError(f"MPS state root is not a directory: {root}") from None
         else:
             pass
         if root_stat.st_uid != os.getuid():
             raise ValueError(
                 f"MPS state root {root} is owned by uid {root_stat.st_uid}, "
                 f"not current uid {os.getuid()}"
-            )
+            ) from None
         else:
             pass
         mode = stat.S_IMODE(root_stat.st_mode)
         if mode != 0o700:
             raise ValueError(
                 f"MPS state root {root} has mode {mode:#05o}; expected 0o700"
-            )
+            ) from None
         else:
             pass
     else:

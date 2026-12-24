@@ -62,6 +62,8 @@ What each setting does: [docs/settings.md](docs/settings.md)
 
 To run speech recognition and the router on an Apple-silicon Mac, see [docs/local-mac.md](docs/local-mac.md).
 
+Once the microphone is on, the page lists the microphones and speakers and remembers your choice. If the chosen microphone delivers no sound at all for 3 s, for example because the browser's default is a virtual device, the page says so and names it. The speaker applies to spoken replies (`--front-ws` or `--tts-base-url`); its list is hidden in a browser that cannot choose one.
+
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with `CDP_PORT` set to the gateway's `--cdp-port`, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
 
@@ -99,7 +101,7 @@ python -m gateway --desktop
 
 In System Settings → Privacy & Security, give the terminal or app that launches the gateway access to Accessibility, Screen & System Audio Recording, and Input Monitoring. Restart that app after granting access. The browser requests microphone permission separately.
 
-For a native-only macOS session, also pass `--native-client`. The floating capsule connects through a local background client, so no browser window is needed and the preview page is not served. Microphone capture starts only when its icon is clicked; text input works while it is muted. If the floating controls exit unexpectedly, the native client stops microphone capture and disconnects. The included microphone component uses system AVFoundation and is built with `swiftc` on first use. An existing compatible capture helper can instead be selected with `--native-capture-helper`. Keep `--front-ws` off in native-only mode; realtime audio playback requires the browser client.
+For a native-only macOS session, also pass `--native-client`. The floating capsule connects through a local background client, so no browser window is needed and the preview page is not served. Microphone capture starts only when its icon is clicked; text input works while it is muted. If the floating controls exit unexpectedly, the native client stops microphone capture and disconnects. The included microphone component uses system AVFoundation voice processing to reduce speaker echo and is built with `swiftc` on first use. Pass `--no-native-mic-voice-processing` for raw capture with headphones or an incompatible device. An existing compatible capture helper can instead be selected with `--native-capture-helper`; its echo processing is independent of this option. Keep `--front-ws` off in native-only mode; realtime audio playback requires the browser client.
 
 On Windows, use PowerShell.
 

@@ -490,7 +490,7 @@ class Qwen3TTSDecodeHandle:
                     "Qwen3-TTS decode event and stream synchronization both failed; disabling CUDA decode and retaining the in-flight buffers",
                     exc_info=True,
                 )
-                raise event_exc
+                raise event_exc from None
             self.drop_views()
             slot.broken = True
             slot.busy = False
@@ -2449,7 +2449,7 @@ class Qwen3TTSStreamingVocoderScheduler(
                     "Qwen3-TTS decode launch failed and the decode stream could not be synchronized; disabling CUDA decode and retaining the in-flight buffers",
                     exc_info=True,
                 )
-                raise launch_exc
+                raise launch_exc from None
             if pinned:
                 slot.broken = True
                 slot.busy = False

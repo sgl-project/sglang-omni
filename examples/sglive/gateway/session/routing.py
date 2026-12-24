@@ -25,7 +25,7 @@ from gateway.router import (
     route_request,
     shortcut_key,
 )
-from gateway.session.front import REQUEST_ID
+from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.memory import EventKind
 from gateway.session.options import (
     EXECUTOR_MODEL,
@@ -50,7 +50,6 @@ from playwright.async_api import Error as PlaywrightError
 CONNECT_TIMEOUT_S = 5
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
-MAX_REQUEST_ID_CHARACTERS = 64
 # The words of Playwright and of the two desktop backends for a key they do not have.
 UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
 
@@ -68,14 +67,8 @@ def error_code(error: Exception) -> str:
 class Routing:
     """The part of the gateway that turns words into a task, a key press or dictation."""
 
-    def start_text(
-        self, text: str, received: float, request_id: str | None = None
-    ) -> None:
-        if (
-            not isinstance(request_id, str)
-            or not 0 < len(request_id) <= MAX_REQUEST_ID_CHARACTERS
-        ):
-            request_id = None
+    def start_text(self, text: str, received: float, request_id: object = None) -> None:
+        request_id = valid_request_id(request_id)
         self.cancel_pending = False
         self.hold()
         self.carried = self.pending_audio = b""
@@ -336,6 +329,8 @@ class Routing:
         if not await self.dictate(text, since, final, partial=partial):
             await self.broadcast({"type": "phase", "phase": "routing"})
             started = time.perf_counter()
+            self.request_target = self.input_target if DESKTOP else self.tabs.page.url
+            is_same_window = self.is_typed_window()
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
@@ -350,7 +345,9 @@ class Routing:
                 adopted = asyncio.Event()
 
                 async def emit(event: dict) -> None:
-                    await adopted.wait()
+                    # The screenshot of a run that is discarded later has been sent all the same.
+                    if event["type"] != "screen_upload":
+                        await adopted.wait()
                     await self.on_executor_event(event)
 
                 executor = self.make_executor(True, emit)
@@ -369,6 +366,7 @@ class Routing:
                     await self.tabs.describe(),
                     VOCABULARY,
                     EXECUTOR_REASONING,
+                    is_same_window,
                 )
                 draft = None
                 if self.listen_ahead:
@@ -412,6 +410,10 @@ class Routing:
                 previous_memory = deepcopy(self.memory) if look else None
                 self.memory.record(EventKind.INSTRUCTION, text)
                 request_number = self.memory.request_number
+                if route["action"] == "type_text":
+                    self.typed_target = self.request_target
+                else:
+                    pass
                 await self.broadcast(
                     {"type": "task", "text": text, "route": route["action"]}
                 )
@@ -462,18 +464,19 @@ class Routing:
                     await asyncio.gather(run, return_exceptions=True)
 
     def look_task(self, text: str) -> str:
-        session = self.session_text()
-        self.record("context_characters", len(session) if self.memory.lines() else 0)
+        # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.
+        entries = self.memory.lines()
+        self.record("context_characters", len("\n".join(entries)))
         names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
         # The session also holds what the executor typed, and a name it got wrong must not count as heard.
-        said = [line for line in session.splitlines() if line.startswith("User")]
+        said = [entry for entry in entries if entry.startswith("User")]
         heard = [name for name in names if name in "\n".join([*said, text])]
         examples = VOCABULARY
         if heard:
             # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
             others = [name for name in names if name not in heard]
             examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
-        return f'{self.look_head()}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(session)})'
+        return f'{self.look_head()}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(entries)})'
 
     def look_head(self) -> str:
         """The part of look_task that is known before the user has said anything."""
@@ -483,14 +486,14 @@ class Routing:
         return "\n".join(self.memory.lines()) or "(nothing yet)"
 
     @staticmethod
-    def revision_note(session: str) -> str:
+    def revision_note(entries: list[str]) -> str:
         # Note (Jiaxin Deng): a first request keeps main's wording; with the new one Qwen clicked a dropdown's option
         # instead of selecting it (s_track 0/3, from 3/3).
-        if session == "(nothing yet)":
+        if not entries:
             return "If the new words revise or continue an earlier request, carry on from the current state of the screen."
         # Note (Jiaxin Deng): stopped before its first search ran, the request was still dropped to "search vLLM" (0/6 with
         # LISTEN_AHEAD) until the note named the request it revises.
-        earlier = [line for line in session.splitlines() if line.startswith('User: "')]
+        earlier = [entry for entry in entries if entry.startswith('User: "')]
         request = (
             f"an earlier request ({earlier[-1][6:]})"
             if earlier
@@ -564,11 +567,21 @@ class Routing:
             )
         finally:
             if leaving and self.dictating:
-                self.dictating = False
+                self.dictating, self.typed_target = False, None
                 await self.broadcast({"type": "dictation", "on": False})
             else:
                 pass
         return True
+
+    def is_typed_window(self) -> bool:
+        """Whether this request is about the window or web page that the last dictated sentence was typed into."""
+        typed, current = self.typed_target, self.request_target
+        if MACOS and typed:
+            # Every input changes the rest of a macOS target.
+            return (typed.pid, typed.window) == (current.pid, current.window)
+        else:
+            # The window is unknown when a client types the words.
+            return typed is not None and typed == current
 
     async def fast(self, action: dict, route_ms: float) -> None:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
