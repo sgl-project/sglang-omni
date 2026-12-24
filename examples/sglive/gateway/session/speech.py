@@ -275,6 +275,10 @@ class Speech:
                         return
                 if self.tts is not None:
                     await self.tts.cancel("speech_started")
+                    if not self.speech:
+                        return
+                    else:
+                        pass
                 else:
                     pass
                 await self.broadcast({"type": "speech_started"})

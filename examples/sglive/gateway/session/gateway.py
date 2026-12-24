@@ -198,7 +198,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         request_id = REQUEST_ID.get()
         # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
         # A cancelled prefill can end after its request's "ended", which must stay the request's last event.
-        if request_id is not None and event["type"] not in ("stopped", "screen_upload"):
+        # Note (Zihao Wang): TTS playback can outlive its request or be stopped by a later one, so TTS events carry no request id.
+        if request_id is not None and event["type"] not in (
+            "stopped",
+            "screen_upload",
+            "tts_audio",
+            "tts_done",
+            "tts_stop",
+        ):
             event = {"request": request_id, **event}
         else:
             pass
