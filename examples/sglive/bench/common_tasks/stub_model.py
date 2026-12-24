@@ -98,8 +98,8 @@ class Handler(BaseHTTPRequestHandler):
             1
         ].splitlines()
         lines = self.server.next_lines(words, history)
-        if lines == "HTTP 500":
-            self.reply("text/plain", b"broken", 500)
+        if lines in ("HTTP 400", "HTTP 500"):
+            self.reply("text/plain", b"broken", int(lines.split()[1]))
             return
         time.sleep(STEP_S)
         chunk = {"choices": [{"delta": {"content": lines}}], "usage": usage}
