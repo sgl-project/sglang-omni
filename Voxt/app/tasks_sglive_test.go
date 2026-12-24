@@ -48,7 +48,7 @@ func speakToSGLive(t *testing.T, endpoint, words string, options ...string) (*se
 	a.useSGLive(endpoint)
 	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
 	a.speak()
-	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.Task, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 	a.pump("the draft", func() bool { return a.tasksUI.draft == words })
 	a.sendTask()
 	a.pump("the task", func() bool { return len(a.tasks.items) == 1 })

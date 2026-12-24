@@ -176,9 +176,9 @@ func (a *app) helperNotified(m proto.Message) {
 	case proto.MethodAppActivated:
 		var front proto.App
 		if m.DecodeParams(&front) == nil {
-			wasZoom := zoomApp(a.front.BundleID)
+			protected, finish := a.protectChat(), a.returnFinishes()
 			a.front = front
-			if wasZoom != zoomApp(front.BundleID) {
+			if protected != a.protectChat() || finish != a.returnFinishes() {
 				a.syncHotkeys()
 			}
 			a.frontChanged(front) // appenhance.go

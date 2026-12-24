@@ -42,13 +42,13 @@ func TestTaskDuringMeetingLeavesChatFocused(t *testing.T) {
 	s.pump("meeting", func() bool { return s.meetSnap.State == meeting.StateRecording })
 	tap(s, hotkey.Task, textEditApp)
 	s.pump("task", func() bool { return s.sess.State == session.Recording || s.sess.State.Ended() })
-	if !s.sess.Task || s.sess.State != session.Recording || !s.returnFinishes() || s.panel.keyed {
+	if !s.sess.Task || s.sess.State != session.Recording || s.returnFinishes() || s.panel.keyed {
 		t.Fatalf("task %s, focus %v, Return %v", s.sess.State, s.panel.keyed, s.returnFinishes())
 	}
 	s.pump("meeting microphone", func() bool {
 		return s.sess.LevelCount >= 8 && (len(s.meetSnap.Live) > 0 || len(s.meetSnap.Segments) > 0)
 	})
-	tap(s, hotkey.FinishID, textEditApp)
+	tap(s, hotkey.Task, textEditApp)
 	s.pump("task draft", func() bool { return s.sess.State.Ended() })
 	if s.tasksUI.draft == "" || s.panel.keyed || !s.panelVisible() || !s.meetingActive() {
 		t.Fatalf("task %s, focus %v, problem %v", s.sess.State, s.panel.keyed, s.sess.Problem)

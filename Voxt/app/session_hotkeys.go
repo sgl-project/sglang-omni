@@ -17,6 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meetdetect"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -299,11 +300,11 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	}
 }
 
-// Return ends recording, including task dictation, with Settings → Shortcuts'
-// switch on. The plan binds Finish then, and routing reads it for a
-// paste-last tap on the same key.
+// The Finish binding and paste-last routing must agree about Return.
+// A voice task that leaves the keyboard in chat also leaves Return there.
 func (a *app) returnFinishes() bool {
-	return a.sess.State == session.Recording && !a.sess.Note && a.prefs.Features.ReturnFinishes
+	return a.sess.State == session.Recording && !a.sess.Note && a.prefs.Features.ReturnFinishes &&
+		(!a.sess.Task || !a.leaveTaskKeyboardOutside())
 }
 
 // hotkeyPlan is what the settings' shortcuts become.
@@ -424,7 +425,6 @@ func (a *app) inCardApp(app proto.App) bool {
 	return app.BundleID == "" || isSelf(app) || strings.EqualFold(app.BundleID, a.answer.target.BundleID)
 }
 
-// Zoom chat can have the keyboard even when Voxt is not recording a meeting.
-func zoomApp(bundle string) bool { return bundle == "us.zoom.xos" || bundle == "zoom.us" }
+func meetingApp(bundle string) bool { return bundle == "zoom.us" || meetdetect.IsNative(bundle) }
 
-func (a *app) protectChat() bool { return a.meetingActive() || zoomApp(a.front.BundleID) }
+func (a *app) protectChat() bool { return a.meetingActive() || meetingApp(a.front.BundleID) }

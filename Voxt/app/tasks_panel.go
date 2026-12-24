@@ -128,13 +128,15 @@ func (a *app) panelOpenNext() {
 
 // panelDraft shows the draft in the panel, with the keyboard (rule 1): in
 // the card of the task it is for, or on its own.
-func (a *app) panelDraft() {
+func (a *app) panelDraft() { a.openTaskDraft(true) }
+
+func (a *app) openTaskDraft(focus bool) {
 	p, to := &a.panel, a.tasks.to
 	if to != "" {
 		p.include(to)
 	}
-	p.open, p.draft, p.keyed, p.current = true, true, true, to
-	a.tasksUI.focusDraft = true
+	p.open, p.draft, p.keyed, p.current = true, true, focus, to
+	a.tasksUI.focusDraft = focus
 	a.syncTaskPanel()
 }
 
@@ -442,12 +444,7 @@ func (a *app) taskMicrophone() {
 func (a *app) panelRecording() bool { return a.hotkeyPhase() != hotkey.Idle }
 
 func (a *app) panelSpokenDraft() {
-	if a.leaveTaskKeyboardOutside() {
-		a.tasksUI.focusDraft = false
-		a.syncTaskPanel()
-		return
-	}
-	a.panelDraft()
+	a.openTaskDraft(!a.leaveTaskKeyboardOutside())
 }
 
 // A shortcut can open a listening draft without ever taking focus.
@@ -456,5 +453,5 @@ func (a *app) leaveTaskKeyboardOutside() bool {
 	front, target := a.front.BundleID, a.sess.Target.BundleID
 	switched := front != "" && target != "" && front != target && !isSelf(a.front)
 	return !a.panel.keyed && (switched || a.sess.ID != "" && a.panel.blurredSession == a.sess.ID ||
-		(a.protectChat() || zoomApp(a.sess.Target.BundleID)) && a.panel.open && a.panel.draft && !a.tasksWatched())
+		a.protectChat() || meetingApp(target))
 }
