@@ -14,6 +14,7 @@
 #include "amphionlive/amphionlive_kernels.h"
 #include "amphionlive/amphionlive_perception.h"
 #include "amphionlive/amphionlive_session.h"
+#include "amphionlive/amphionlive_talker.h"
 #include "common/audio.h"
 #include "mlx/backend/metal/metal.h"
 #include "mlx/mlx.h"
@@ -140,102 +141,35 @@ void TestSystemPromptLanguageWithInstructions() {
   std::cout << "[PASS] TestSystemPromptLanguageWithInstructions\n";
 }
 
-void TestPerceptionStandalone(const std::filesystem::path &encoder_dir,
-                              const std::filesystem::path &vad_dir,
-                              const std::filesystem::path &wav_path) {
-  namespace mx = mlx::core;
-  amphionlive::AmphionLiveConfig cfg;
-  cfg.encoder_dir = encoder_dir;
-  cfg.vad_dir = vad_dir;
-  cfg.encoder_prime_frames = 76;
-  cfg.user_frame_lag = 1;
-  cfg.att_left_context = 56;
-  cfg.att_right_context = 1;
+void TestGpuTurnGateSafety() {
+  amphionlive::GpuTurnGate gate;
+  // 1) ThinkerGuard must release gpu_busy_ if an exception is thrown.
+  bool caught = false;
+  try {
+    amphionlive::GpuTurnGate::ThinkerGuard guard(&gate);
+    throw std::runtime_error("simulated thinker failure");
+  } catch (const std::runtime_error &) {
+    caught = true;
+  }
+  Expect(caught, "ThinkerGuard test should catch simulated error");
 
-  const auto pcm =
-      omni_common::DecodeWav(omni_common::ReadFile(wav_path), 16000);
+  std::atomic<bool> cancel{false};
+  bool ran = false;
+  const bool ok = gate.RunTalkerSlice(5.0, cancel, [&] { ran = true; });
+  Expect(ok && ran,
+         "GpuTurnGate must allow Talker slice after ThinkerGuard unwinds");
 
-  auto run_dtype = [&](const std::string &dtype_name, int bits) {
-    amphionlive::RuntimeOptions opts;
-    opts.encoder_dtype = dtype_name;
-    opts.encoder_bits = bits;
-    opts.async_eval_pipeline = false;
-
-    const auto t0 = std::chrono::steady_clock::now();
-    amphionlive::PerceptionEngine engine(cfg, opts);
-    const double load_ms = std::chrono::duration<double, std::milli>(
-                               std::chrono::steady_clock::now() - t0)
-                               .count();
-
-    auto state = engine.NewSession();
-    std::vector<mx::array> frames;
-    double enc_sum = 0.0;
-    int enc_calls = 0;
-    int speech_blocks = 0;
-
-    constexpr int kBlock = amphionlive::kFrameSamples;
-    for (size_t off = 0; off < pcm.size(); off += kBlock) {
-      std::vector<float> block(kBlock, 0.0f);
-      const size_t n = std::min<size_t>(kBlock, pcm.size() - off);
-      std::copy_n(pcm.data() + off, n, block.data());
-      auto out = engine.StepBlock(state, block.data(), kBlock);
-      if (out.is_listening_speech) {
-        ++speech_blocks;
-      }
-      if (out.encoder_ms > 0.01) {
-        enc_sum += out.encoder_ms;
-        ++enc_calls;
-      }
-      if (out.encoder_frame.has_value()) {
-        mx::eval(*out.encoder_frame);
-        frames.push_back(*out.encoder_frame);
-      }
-    }
-    Expect(!frames.empty(),
-           "Perception produced zero frames for " + dtype_name);
-    Expect(speech_blocks > 0, "VAD detected zero speech blocks");
-    const mx::array stacked = mx::stack(frames, 0);
-    mx::eval(stacked);
-    std::cout << "[PERCEPTION] dtype=" << dtype_name << " bits=" << bits
-              << " load+prime=" << load_ms << "ms"
-              << " frames=" << frames.size()
-              << " speech_blocks=" << speech_blocks
-              << " enc_calls=" << enc_calls
-              << " avg_enc=" << (enc_calls ? enc_sum / enc_calls : 0.0) << "ms"
-              << " amortized_per_80ms="
-              << (frames.empty() ? 0.0 : enc_sum / frames.size()) << "ms\n";
-    return stacked;
-  };
-
-  const mx::array ref_fp32 = run_dtype("fp32", 0);
-  const mx::array out_fp16 = run_dtype("fp16", 0);
-  const mx::array out_bf16 = run_dtype("bf16", 0);
-  const mx::array out_fp16_q8 = run_dtype("fp16", 8);
-
-  auto report_diff = [&](const std::string &label, const mx::array &cand) {
-    const mx::array diff = mx::abs(mx::subtract(ref_fp32, cand));
-    const mx::array max_abs = mx::max(diff);
-    const mx::array mean_abs = mx::mean(diff);
-    // Cosine similarity per frame
-    const mx::array dot = mx::sum(mx::multiply(ref_fp32, cand), -1);
-    const mx::array norm_a =
-        mx::sqrt(mx::add(mx::sum(mx::square(ref_fp32), -1), mx::array(1e-12f)));
-    const mx::array norm_b =
-        mx::sqrt(mx::add(mx::sum(mx::square(cand), -1), mx::array(1e-12f)));
-    const mx::array cos = mx::divide(dot, mx::multiply(norm_a, norm_b));
-    const mx::array min_cos = mx::min(cos);
-    const mx::array mean_cos = mx::mean(cos);
-    mx::eval({max_abs, mean_abs, min_cos, mean_cos});
-    std::cout << "[PARITY vs fp32] " << label
-              << " max_abs=" << max_abs.item<float>()
-              << " mean_abs=" << mean_abs.item<float>()
-              << " min_cos=" << min_cos.item<float>()
-              << " mean_cos=" << mean_cos.item<float>() << "\n";
-  };
-
-  report_diff("fp16", out_fp16);
-  report_diff("bf16", out_bf16);
-  report_diff("fp16+q8", out_fp16_q8);
+  // 2) RunTalkerSlice must also release gpu_busy_ when fn throws.
+  bool talker_caught = false;
+  try {
+    (void)gate.RunTalkerSlice(
+        5.0, cancel, [&] { throw std::runtime_error("talker slice error"); });
+  } catch (const std::runtime_error &) {
+    talker_caught = true;
+  }
+  Expect(talker_caught, "RunTalkerSlice should propagate exception");
+  { amphionlive::GpuTurnGate::ThinkerGuard guard(&gate); }
+  std::cout << "[PASS] TestGpuTurnGateSafety\n";
 }
 
 void TestDuplexHeadsCacheParity(const std::filesystem::path &model_dir,
@@ -250,35 +184,13 @@ void TestDuplexHeadsCacheParity(const std::filesystem::path &model_dir,
   const int D = cfg.encoder_dim;
 
   // Deterministic synthetic sequence: 100-token system prefix + 50 streaming
-  // frames
+  // frames. Verify single-shot batch FuseCached equals 1-token incremental
+  // FuseCached across fill-up (0..36) and steady state (37..49).
   mx::random::seed(42);
   const mx::array sys_emb =
       mx::astype(mx::random::normal({1, 100, H}), mx::bfloat16);
   const mx::array sys_zero = mx::zeros_like(sys_emb);
   const mx::array sys_open = mx::zeros({1, 100}, mx::bool_);
-
-  // 1. System prefix parity
-  auto [ref_sys, ref_sys_proj] =
-      heads.Fuse(sys_emb, sys_zero, sys_open, std::nullopt);
-  std::optional<mx::array> ref_hist =
-      mx::slice(ref_sys_proj, {0, 100 - heads.fusion_history_frames(), 0},
-                {1, 100, cfg.fusion_dim});
-  auto fuse_cache = heads.NewFusionCache();
-  const mx::array cached_sys =
-      heads.FuseCached(sys_emb, sys_zero, sys_open, fuse_cache);
-  mx::eval({ref_sys, *ref_hist, cached_sys});
-
-  const mx::array sys_diff = mx::max(mx::abs(mx::subtract(
-      mx::astype(ref_sys, mx::float32), mx::astype(cached_sys, mx::float32))));
-  mx::eval(sys_diff);
-  std::cout << "[HEADS PARITY] sys_prefill max_abs=" << sys_diff.item<float>()
-            << "\n";
-  Expect(sys_diff.item<float>() < 0.05f, "sys_prefill fusion cache drift!");
-
-  // 2. 50 streaming 1-token steps (covering fill-up 0..36 AND steady
-  // state 37..49)
-  auto yield_cache = heads.NewYieldCache();
-  std::optional<mx::array> ref_yield_hist;
 
   std::vector<mx::array> text_steps, user_steps, enc_steps, hid_steps;
   std::vector<bool> closed_steps;
@@ -296,125 +208,69 @@ void TestDuplexHeadsCacheParity(const std::filesystem::path &model_dir,
   mx::eval(enc_steps);
   mx::eval(hid_steps);
 
-  // Run stateless reference and time frames 37..49 (steady state)
-  std::vector<mx::array> ref_fused_out;
-  std::vector<float> ref_yield_out;
-  double ref_fuse_ms = 0.0, ref_yield_ms = 0.0;
-  for (int t = 0; t < 50; ++t) {
-    const mx::array cf = mx::array({closed_steps[t]}, {1, 1}, mx::bool_);
-    const auto t0 = std::chrono::steady_clock::now();
-    auto [f, p] = heads.Fuse(text_steps[t], user_steps[t], cf, ref_hist);
-    const mx::array comb = mx::concatenate({*ref_hist, p}, 1);
-    ref_hist =
-        mx::slice(comb, {0, comb.shape(1) - heads.fusion_history_frames(), 0},
-                  {1, comb.shape(1), cfg.fusion_dim});
-    mx::eval({f, *ref_hist});
-    const double df = std::chrono::duration<double, std::milli>(
-                          std::chrono::steady_clock::now() - t0)
-                          .count();
+  // Batch oracle: fuse entire 150-token sequence in one call
+  std::vector<mx::array> all_text = {sys_emb};
+  std::vector<mx::array> all_user = {sys_zero};
+  all_text.insert(all_text.end(), text_steps.begin(), text_steps.end());
+  all_user.insert(all_user.end(), user_steps.begin(), user_steps.end());
+  std::vector<bool> all_closed(100, false);
+  all_closed.insert(all_closed.end(), closed_steps.begin(), closed_steps.end());
+  std::vector<uint8_t> closed_u8(all_closed.begin(), all_closed.end());
+  const mx::array batch_closed =
+      mx::astype(mx::array(closed_u8.data(), {1, 150}, mx::uint8), mx::bool_);
+  auto batch_cache = heads.NewFusionCache();
+  const mx::array batch_fused =
+      heads.FuseCached(mx::concatenate(all_text, 1),
+                       mx::concatenate(all_user, 1), batch_closed, batch_cache);
+  mx::eval(batch_fused);
 
-    const auto t1 = std::chrono::steady_clock::now();
-    auto [yl, nyh] = heads.ReadoutYieldLogit(
-        hid_steps[t], enc_steps[t], ref_yield_hist, !closed_steps[t], "either");
-    ref_yield_hist = nyh;
-    mx::eval(yl);
-    const double dy = std::chrono::duration<double, std::milli>(
-                          std::chrono::steady_clock::now() - t1)
-                          .count();
-    if (t >= 37) {
-      ref_fuse_ms += df;
-      ref_yield_ms += dy;
-    }
-    ref_fused_out.push_back(f);
-    ref_yield_out.push_back(yl.item<float>());
-  }
+  // Incremental O(1) path
+  auto fuse_cache = heads.NewFusionCache();
+  auto yield_cache = heads.NewYieldCache();
+  mx::eval(heads.FuseCached(sys_emb, sys_zero, sys_open, fuse_cache));
 
-  // Run cached O(1) path and time frames 37..49
   float max_fuse_err = 0.0f;
-  float max_yield_err = 0.0f;
-  double cached_fuse_ms = 0.0, cached_yield_ms = 0.0;
+  std::vector<float> bf16_yield_out;
   for (int t = 0; t < 50; ++t) {
     const mx::array cf = mx::array({closed_steps[t]}, {1, 1}, mx::bool_);
-    const auto t0 = std::chrono::steady_clock::now();
-    mx::array f =
+    const mx::array f =
         heads.FuseCached(text_steps[t], user_steps[t], cf, fuse_cache);
-    mx::eval(f);
-    const double df = std::chrono::duration<double, std::milli>(
-                          std::chrono::steady_clock::now() - t0)
-                          .count();
-
-    const auto t1 = std::chrono::steady_clock::now();
-    mx::array yl = heads.ReadoutYieldLogitCached(
+    const mx::array yl = heads.ReadoutYieldLogitCached(
         hid_steps[t], enc_steps[t], yield_cache, !closed_steps[t], "either");
-    mx::eval(yl);
-    const double dy = std::chrono::duration<double, std::milli>(
-                          std::chrono::steady_clock::now() - t1)
-                          .count();
-    if (t >= 37) {
-      cached_fuse_ms += df;
-      cached_yield_ms += dy;
-    }
-    const mx::array fe =
-        mx::max(mx::abs(mx::subtract(mx::astype(ref_fused_out[t], mx::float32),
-                                     mx::astype(f, mx::float32))));
+    mx::eval({f, yl});
+    const mx::array ref_t =
+        mx::slice(batch_fused, {0, 100 + t, 0}, {1, 101 + t, H});
+    const mx::array fe = mx::max(mx::abs(mx::subtract(
+        mx::astype(ref_t, mx::float32), mx::astype(f, mx::float32))));
     mx::eval(fe);
     max_fuse_err = std::max(max_fuse_err, fe.item<float>());
-    max_yield_err =
-        std::max(max_yield_err, std::abs(ref_yield_out[t] - yl.item<float>()));
+    bf16_yield_out.push_back(yl.item<float>());
   }
+  std::cout << "[HEADS PARITY] 50 frames incremental vs batch max_fuse_err="
+            << max_fuse_err << "\n";
+  Expect(max_fuse_err < 0.08f, "incremental cached fusion drift vs batch");
 
-  const int n_steady = 13;
-  std::cout << "[HEADS PARITY] 50 frames max_fuse_err=" << max_fuse_err
-            << " max_yield_logit_err=" << max_yield_err << "\n";
-  std::cout << "[HEADS SPEED steady] stateless: fuse=" << ref_fuse_ms / n_steady
-            << "ms yield=" << ref_yield_ms / n_steady
-            << "ms total=" << (ref_fuse_ms + ref_yield_ms) / n_steady << "ms\n";
-  std::cout << "[HEADS SPEED steady] cached O(1): fuse="
-            << cached_fuse_ms / n_steady
-            << "ms yield=" << cached_yield_ms / n_steady
-            << "ms total=" << (cached_fuse_ms + cached_yield_ms) / n_steady
-            << "ms ("
-            << (ref_fuse_ms + ref_yield_ms) /
-                   std::max(1e-6, cached_fuse_ms + cached_yield_ms)
-            << "x speedup!)\n";
-  Expect(max_fuse_err < 0.08f, "cached fusion drift vs stateless");
-  Expect(max_yield_err < 0.08f, "cached yield logit drift vs stateless");
-
-  // Also test cached + Q8 heads speed & parity!
+  // Q8 cached parity vs BF16
   amphionlive::RuntimeOptions q8_opts;
   q8_opts.heads_bits = 8;
   amphionlive::DuplexHeads heads_q8(cfg, q8_opts, mx::bfloat16);
   auto fc_q8 = heads_q8.NewFusionCache();
   auto yc_q8 = heads_q8.NewYieldCache();
   mx::eval(heads_q8.FuseCached(sys_emb, sys_zero, sys_open, fc_q8));
-  double q8_fuse_ms = 0.0, q8_yield_ms = 0.0;
   float q8_max_yield_err = 0.0f;
   for (int t = 0; t < 50; ++t) {
     const mx::array cf = mx::array({closed_steps[t]}, {1, 1}, mx::bool_);
-    const auto t0 = std::chrono::steady_clock::now();
-    mx::array f = heads_q8.FuseCached(text_steps[t], user_steps[t], cf, fc_q8);
-    mx::eval(f);
-    const double df = std::chrono::duration<double, std::milli>(
-                          std::chrono::steady_clock::now() - t0)
-                          .count();
-    const auto t1 = std::chrono::steady_clock::now();
-    mx::array yl = heads_q8.ReadoutYieldLogitCached(
+    const mx::array f =
+        heads_q8.FuseCached(text_steps[t], user_steps[t], cf, fc_q8);
+    const mx::array yl = heads_q8.ReadoutYieldLogitCached(
         hid_steps[t], enc_steps[t], yc_q8, !closed_steps[t], "either");
-    mx::eval(yl);
-    const double dy = std::chrono::duration<double, std::milli>(
-                          std::chrono::steady_clock::now() - t1)
-                          .count();
-    if (t >= 37) {
-      q8_fuse_ms += df;
-      q8_yield_ms += dy;
-    }
+    mx::eval({f, yl});
     q8_max_yield_err = std::max(q8_max_yield_err,
-                                std::abs(ref_yield_out[t] - yl.item<float>()));
+                                std::abs(bf16_yield_out[t] - yl.item<float>()));
   }
-  std::cout << "[HEADS SPEED steady] cached+Q8: fuse=" << q8_fuse_ms / n_steady
-            << "ms yield=" << q8_yield_ms / n_steady
-            << "ms total=" << (q8_fuse_ms + q8_yield_ms) / n_steady
-            << "ms (max_yield_err=" << q8_max_yield_err << ")\n";
+  std::cout << "[HEADS PARITY] Q8 vs BF16 max_yield_err=" << q8_max_yield_err
+            << "\n";
+  Expect(q8_max_yield_err < 0.5f, "Q8 yield logit drift vs BF16");
 }
 
 void TestFusedMetalKernelsParity() {
@@ -608,8 +464,7 @@ void TestFusedMetalKernelsParity() {
     Expect(eo < 0.02f, "FusedAttnOutputGateT1 parity failed");
   }
 
-  // 6. FusedQmvQ4G64 & FusedQ4LmHeadArgmax (4-bit g=64 bf16 parity +
-  // bias/mask!)
+  // 6. FusedQ4LmHeadArgmax (4-bit g=64 bf16 parity + bias/mask!)
   {
     const int N = 4096, K = 4096;
     const mx::array x =
@@ -621,10 +476,6 @@ void TestFusedMetalKernelsParity() {
     const auto q = mx::quantize(wf, 64, 4);
     const mx::array ref =
         mx::quantized_matmul(x, q[0], q[1], q[2], true, 64, 4);
-    const mx::array got = amphionlive::FusedQmvQ4G64(x, q[0], q[1], q[2]);
-    const float eq = max_err(ref, got);
-    std::cout << "[KERNEL] FusedQmvQ4G64(4096x4096) max_err=" << eq << "\n";
-    Expect(eq < 0.05f, "FusedQmvQ4G64 parity failed");
 
     // Argmax without bias
     const mx::array x1 = mx::reshape(x, {1, K});
@@ -746,6 +597,7 @@ void TestQwen3TtsStreamingParity(const std::filesystem::path &tts_dir) {
 int main(int argc, char **argv) {
   TestToolCallXmlParser();
   TestSystemPromptLanguageWithInstructions();
+  TestGpuTurnGateSafety();
   if (mlx::core::metal::is_available()) {
     TestFusedMetalKernelsParity();
   } else {
@@ -754,8 +606,6 @@ int main(int argc, char **argv) {
 
   std::filesystem::path model_dir;
   std::filesystem::path encoder_dir;
-  std::filesystem::path vad_dir;
-  std::filesystem::path wav_path;
   std::filesystem::path talker_dir;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -763,16 +613,9 @@ int main(int argc, char **argv) {
       model_dir = argv[++i];
     } else if (arg == "--encoder-path" && i + 1 < argc) {
       encoder_dir = argv[++i];
-    } else if (arg == "--vad-path" && i + 1 < argc) {
-      vad_dir = argv[++i];
-    } else if (arg == "--wav" && i + 1 < argc) {
-      wav_path = argv[++i];
     } else if (arg == "--talker-model-path" && i + 1 < argc) {
       talker_dir = argv[++i];
     }
-  }
-  if (!encoder_dir.empty() && !wav_path.empty()) {
-    TestPerceptionStandalone(encoder_dir, vad_dir, wav_path);
   }
   if (!model_dir.empty() && !encoder_dir.empty()) {
     TestDuplexHeadsCacheParity(model_dir, encoder_dir);

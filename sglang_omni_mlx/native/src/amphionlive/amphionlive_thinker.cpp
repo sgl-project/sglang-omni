@@ -3,11 +3,8 @@
 #include "amphionlive/amphionlive_kernels.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <filesystem>
-#include <iomanip>
-#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -28,12 +25,9 @@ PreciseSwigluGraph(const std::vector<mx::array> &inputs) {
 }
 
 mx::array PreciseSwiglu(const mx::array &ref, const mx::array &gate,
-                        const mx::array &normed, bool compile) {
-  if (compile) {
-    static const auto compiled = mx::compile(PreciseSwigluGraph, true);
-    return compiled({ref, gate, normed})[0];
-  }
-  return PreciseSwigluGraph({ref, gate, normed})[0];
+                        const mx::array &normed) {
+  static const auto compiled = mx::compile(PreciseSwigluGraph, true);
+  return compiled({ref, gate, normed})[0];
 }
 
 std::vector<mx::array> DecayGraph(const std::vector<mx::array> &inputs) {
@@ -47,12 +41,9 @@ std::vector<mx::array> DecayGraph(const std::vector<mx::array> &inputs) {
 }
 
 mx::array ComputeDecay(const mx::array &a_log, const mx::array &a,
-                       const mx::array &dt_bias, bool compile) {
-  if (compile) {
-    static const auto compiled = mx::compile(DecayGraph, true);
-    return compiled({a_log, a, dt_bias})[0];
-  }
-  return DecayGraph({a_log, a, dt_bias})[0];
+                       const mx::array &dt_bias) {
+  static const auto compiled = mx::compile(DecayGraph, true);
+  return compiled({a_log, a, dt_bias})[0];
 }
 
 mx::array SliceLast(const mx::array &x, int begin, int end) {
@@ -121,12 +112,12 @@ LoadedBackbone LoadThinkerBackbone(const AmphionLiveConfig &cfg,
   const bool want_quant =
       !is_prequantized && (options.mlp_bits > 0 || options.attn_bits > 0 ||
                            options.lm_head_bits > 0);
-  const bool can_fuse = options.fuse_projections && !is_prequantized;
-  const bool can_fuse_prequant = options.fuse_projections && is_prequantized;
+  const bool can_fuse = !is_prequantized;
+  const bool can_fuse_prequant = is_prequantized;
   // Auto-detect whether Qwen3.5 RMSNorm weights already have +1.0 baked in
   // (mlx-lm converted checkpoints like AmphionLive-1.0-9B-MLX-4bit bake +1.0,
   // so input_layernorm mean is ~1.0; raw HF checkpoints have mean ~0.0).
-  bool pre_add_gain = is_hybrid && options.pre_add_norm_gain;
+  bool pre_add_gain = is_hybrid;
   bool norms_already_shifted = false;
 
   omni_common::WeightMap weights;
@@ -229,7 +220,9 @@ LoadedBackbone LoadThinkerBackbone(const AmphionLiveConfig &cfg,
         {
           const std::string gp = lp + ".mlp.gate_proj.weight";
           const std::string up = lp + ".mlp.up_proj.weight";
-          if (pending_fuse.count(gp) && pending_fuse.count(up)) {
+          if (pending_fuse.count(gp) && pending_fuse.count(up) &&
+              !weights.count(lp + ".mlp.gate_proj.bias") &&
+              !weights.count(lp + ".mlp.up_proj.bias")) {
             mx::array merged =
                 mx::concatenate({pending_fuse.at(gp), pending_fuse.at(up)}, 0);
             pending_fuse.erase(gp);
@@ -244,7 +237,10 @@ LoadedBackbone LoadThinkerBackbone(const AmphionLiveConfig &cfg,
           const std::string kp = lp + ".self_attn.k_proj.weight";
           const std::string vp = lp + ".self_attn.v_proj.weight";
           if (pending_fuse.count(qp) && pending_fuse.count(kp) &&
-              pending_fuse.count(vp)) {
+              pending_fuse.count(vp) &&
+              !weights.count(lp + ".self_attn.q_proj.bias") &&
+              !weights.count(lp + ".self_attn.k_proj.bias") &&
+              !weights.count(lp + ".self_attn.v_proj.bias")) {
             mx::array merged = mx::concatenate(
                 {pending_fuse.at(qp), pending_fuse.at(kp), pending_fuse.at(vp)},
                 0);
@@ -262,7 +258,11 @@ LoadedBackbone LoadThinkerBackbone(const AmphionLiveConfig &cfg,
           const std::string p3 = lp + ".linear_attn.in_proj_b.weight";
           const std::string p4 = lp + ".linear_attn.in_proj_a.weight";
           if (pending_fuse.count(p1) && pending_fuse.count(p2) &&
-              pending_fuse.count(p3) && pending_fuse.count(p4)) {
+              pending_fuse.count(p3) && pending_fuse.count(p4) &&
+              !weights.count(lp + ".linear_attn.in_proj_qkv.bias") &&
+              !weights.count(lp + ".linear_attn.in_proj_z.bias") &&
+              !weights.count(lp + ".linear_attn.in_proj_b.bias") &&
+              !weights.count(lp + ".linear_attn.in_proj_a.bias")) {
             mx::array merged =
                 mx::concatenate({pending_fuse.at(p1), pending_fuse.at(p2),
                                  pending_fuse.at(p3), pending_fuse.at(p4)},
@@ -309,9 +309,10 @@ LoadedBackbone LoadThinkerBackbone(const AmphionLiveConfig &cfg,
             name.ends_with(".post_attention_layernorm.weight") ||
             name.ends_with(".self_attn.q_norm.weight") ||
             name.ends_with(".self_attn.k_norm.weight")) {
-          arr = mx::astype(mx::add(mx::astype(arr, mx::float32),
-                                   mx::array(1.0f, mx::float32)),
-                           arr.dtype());
+          // Keep pre-added (1.0f + w) in float32 so small bf16 offsets near
+          // zero do not lose ~8 bits of mantissa precision around 1.0.
+          arr = mx::add(mx::astype(arr, mx::float32),
+                        mx::array(1.0f, mx::float32));
           norm_evals.push_back(arr);
         }
       }
@@ -328,7 +329,8 @@ LoadedBackbone LoadThinkerBackbone(const AmphionLiveConfig &cfg,
     auto fuse_quant_group = [&](const std::vector<std::string> &srcs,
                                 const std::string &dst) {
       for (const auto &s : srcs) {
-        if (!weights.count(s + ".weight") || !weights.count(s + ".scales")) {
+        if (!weights.count(s + ".weight") || !weights.count(s + ".scales") ||
+            weights.count(s + ".bias")) {
           return;
         }
       }
@@ -428,7 +430,7 @@ LoadedBackbone LoadThinkerBackbone(const AmphionLiveConfig &cfg,
 
 ThinkerModel::ThinkerModel(const AmphionLiveConfig &config,
                            const RuntimeOptions &options)
-    : config_(config), options_(options),
+    : config_(config),
       checkpoint_(omni_common::WeightMap{}, nlohmann::json::object()) {
   LoadedBackbone loaded = LoadThinkerBackbone(config, options);
   checkpoint_ = std::move(loaded.checkpoint);
@@ -510,16 +512,6 @@ mx::array ThinkerModel::EmbedTokenIds(const std::vector<int> &ids) const {
   return EmbedTokens(arr);
 }
 
-mx::array ThinkerModel::LinearT1(const mx::array &x,
-                                 const std::string &prefix) const {
-  // Empirical M5 roofline finding: inside the 32-layer pipelined graph, MLX's
-  // built-in qmv_fast achieves 34.9 ms backbone (vs 36.7 ms for custom R4V8),
-  // whereas our custom FusedQ4LmHeadArgmax beats MLX on the 248,320-row lm_head
-  // by -1.84 ms (4.15 ms vs 5.98 ms delta) by avoiding the 1 MB logits
-  // write+read!
-  return checkpoint_.Linear(x, prefix);
-}
-
 mx::array ThinkerModel::RmsNorm(const mx::array &x,
                                 const std::string &prefix) const {
   if (config_.backbone.is_hybrid()) {
@@ -530,15 +522,17 @@ mx::array ThinkerModel::RmsNorm(const mx::array &x,
 
 mx::array ThinkerModel::Qwen35Norm(const mx::array &x,
                                    const std::string &prefix) const {
+  const mx::array &w = checkpoint_.Weight(prefix + ".weight");
   if (norm_gain_pre_added_) {
-    // Weight already equals (w + 1.0) — run mx::fast::rms_norm directly with
-    // zero extra casts or elementwise adds!
-    return mx::fast::rms_norm(x, checkpoint_.Weight(prefix + ".weight"),
-                              config_.backbone.rms_norm_eps);
+    if (w.dtype() == mx::float32 && x.dtype() != mx::float32) {
+      return mx::astype(mx::fast::rms_norm(mx::astype(x, mx::float32), w,
+                                           config_.backbone.rms_norm_eps),
+                        x.dtype());
+    }
+    return mx::fast::rms_norm(x, w, config_.backbone.rms_norm_eps);
   }
   const mx::array gain =
-      mx::add(mx::astype(checkpoint_.Weight(prefix + ".weight"), mx::float32),
-              mx::array(1.0f, mx::float32));
+      mx::add(mx::astype(w, mx::float32), mx::array(1.0f, mx::float32));
   return mx::astype(mx::fast::rms_norm(mx::astype(x, mx::float32), gain,
                                        config_.backbone.rms_norm_eps),
                     x.dtype());
@@ -561,9 +555,11 @@ ThinkerModel::GatedDeltaLayer(const mx::array &x, const std::string &prefix,
   const int kernel = b.linear_conv_kernel_dim;
 
   const bool can_fuse_gdn_t1 =
-      checkpoint1_out == nullptr && options_.fused_metal_kernels &&
-      batch == 1 && time == 1 && fused_gdn_ && kernel == 4 && k_dim == v_dim &&
-      checkpoint_.Has(prefix + ".in_proj_all.weight");
+      checkpoint1_out == nullptr && batch == 1 && time == 1 && fused_gdn_ &&
+      kernel == 4 && k_dim == v_dim && k_dim <= 256 && (k_dim % 32 == 0) &&
+      std::abs(b.rms_norm_eps - 1e-6f) < 1e-12f &&
+      checkpoint_.Has(prefix + ".in_proj_all.weight") &&
+      !checkpoint_.Has(prefix + ".conv1d.bias");
   if (can_fuse_gdn_t1) {
     const mx::array all = checkpoint_.Linear(x, prefix + ".in_proj_all");
     const mx::array prev_conv = cache.conv_state.has_value()
@@ -584,7 +580,7 @@ ThinkerModel::GatedDeltaLayer(const mx::array &x, const std::string &prefix,
     const mx::array post = FusedGdnPostRmsSwigluT1(
         updated[0], all, checkpoint_.Weight(prefix + ".norm.weight"), conv_dim,
         v_heads, v_dim, b.rms_norm_eps);
-    return LinearT1(post, prefix + ".out_proj");
+    return checkpoint_.Linear(post, prefix + ".out_proj");
   }
 
   mx::array qkv = mx::zeros({1}, dtype_);
@@ -637,9 +633,9 @@ ThinkerModel::GatedDeltaLayer(const mx::array &x, const std::string &prefix,
                    mx::fast::rms_norm(k, std::nullopt, l2_eps));
 
   const mx::array beta = mx::sigmoid(b_in);
-  const mx::array decay = ComputeDecay(
-      checkpoint_.Weight(prefix + ".A_log"), a_in,
-      checkpoint_.Weight(prefix + ".dt_bias"), options_.compile_ops);
+  const mx::array decay =
+      ComputeDecay(checkpoint_.Weight(prefix + ".A_log"), a_in,
+                   checkpoint_.Weight(prefix + ".dt_bias"));
   const mx::array state =
       cache.recurrent_state.has_value()
           ? *cache.recurrent_state
@@ -647,24 +643,8 @@ ThinkerModel::GatedDeltaLayer(const mx::array &x, const std::string &prefix,
 
   mx::array gdu_y = mx::zeros({1}, dtype_);
   if (checkpoint1_out != nullptr && time >= 2) {
-#if defined(MLX_VERSION_NUMERIC) && MLX_VERSION_NUMERIC >= 34000
-    // MLX >= 0.34.0 native single-call gated_delta_update with state_at=1:
-    // returns state [2, B, Hv, Dv, Dk] in ONE kernel launch (no split/concat)!
-    const std::vector<mx::array> updated = mx::fast::gated_delta_update(
-        q, k, v, decay, beta, state, std::nullopt, /*state_at=*/1);
-    const mx::Shape s_shape = state.shape();
-    checkpoint1_out->recurrent_state = mx::reshape(
-        mx::slice(updated[1], {0, 0, 0, 0, 0},
-                  {1, s_shape[0], s_shape[1], s_shape[2], s_shape[3]}),
-        s_shape);
-    cache.recurrent_state = mx::reshape(
-        mx::slice(updated[1], {1, 0, 0, 0, 0},
-                  {2, s_shape[0], s_shape[1], s_shape[2], s_shape[3]}),
-        s_shape);
-    gdu_y = updated[0];
-#else
     // Split recurrence into [0:1] -> state_at_1 and [1:T] -> state_at_T.
-    // Zero extra weight reads; works on MLX 0.32.5 (Standard & NAX)!
+    // Zero extra weight reads; works on pinned MLX 0.32.5.
     const auto u0 = mx::fast::gated_delta_update(
         SliceAxis(q, 1, 0, 1), SliceAxis(k, 1, 0, 1), SliceAxis(v, 1, 0, 1),
         SliceAxis(decay, 1, 0, 1), SliceAxis(beta, 1, 0, 1), state);
@@ -675,7 +655,6 @@ ThinkerModel::GatedDeltaLayer(const mx::array &x, const std::string &prefix,
         SliceAxis(beta, 1, 1, time), u0[1]);
     cache.recurrent_state = u1[1];
     gdu_y = mx::concatenate({u0[0], u1[0]}, 1);
-#endif
   } else {
     const std::vector<mx::array> updated =
         mx::fast::gated_delta_update(q, k, v, decay, beta, state);
@@ -685,7 +664,7 @@ ThinkerModel::GatedDeltaLayer(const mx::array &x, const std::string &prefix,
 
   const mx::array normed = mx::fast::rms_norm(
       gdu_y, checkpoint_.Weight(prefix + ".norm.weight"), b.rms_norm_eps);
-  const mx::array gated = PreciseSwiglu(gdu_y, z, normed, options_.compile_ops);
+  const mx::array gated = PreciseSwiglu(gdu_y, z, normed);
   return checkpoint_.Linear(mx::reshape(gated, {batch, time, -1}),
                             prefix + ".out_proj");
 }
@@ -702,8 +681,9 @@ mx::array ThinkerModel::FullAttentionLayer(const mx::array &x,
   const int q_proj_out = heads * head_dim * (b.attn_output_gate ? 2 : 1);
   const int kv_proj_out = kv_heads * head_dim;
 
-  const bool can_fuse_attn_t1 = options_.fused_metal_kernels && batch == 1 &&
-                                time == 1 && fused_qkv_ && b.has_qk_norm &&
+  const bool can_fuse_attn_t1 = batch == 1 && time == 1 && fused_qkv_ &&
+                                b.has_qk_norm && head_dim <= 512 &&
+                                (head_dim % 32 == 0) &&
                                 checkpoint_.Has(prefix + ".qkv_proj.weight");
   if (can_fuse_attn_t1) {
     const mx::array qkv = checkpoint_.Linear(x, prefix + ".qkv_proj");
@@ -721,7 +701,7 @@ mx::array ThinkerModel::FullAttentionLayer(const mx::array &x,
     mx::array output = b.attn_output_gate
                            ? FusedAttnOutputGateT1(attended, prep.gate)
                            : mx::reshape(attended, {1, 1, heads * head_dim});
-    return LinearT1(output, prefix + ".o_proj");
+    return checkpoint_.Linear(output, prefix + ".o_proj");
   }
 
   mx::array q_raw = mx::zeros({1}, dtype_);
@@ -785,17 +765,12 @@ mx::array ThinkerModel::MlpLayer(const mx::array &x,
                                  const std::string &prefix) const {
   if (fused_mlp_ && checkpoint_.Has(prefix + ".gate_up_proj.weight")) {
     const mx::array gu = checkpoint_.Linear(x, prefix + ".gate_up_proj");
-    if (options_.fused_metal_kernels) {
-      return LinearT1(FusedSwigluSplit(gu), prefix + ".down_proj");
-    }
-    const int inter = config_.backbone.intermediate_size;
-    const mx::array gate = SliceLast(gu, 0, inter);
-    const mx::array up = SliceLast(gu, inter, 2 * inter);
-    return LinearT1(omni_common::Swiglu(gate, up), prefix + ".down_proj");
+    return checkpoint_.Linear(FusedSwigluSplit(gu), prefix + ".down_proj");
   }
   const mx::array gate = checkpoint_.Linear(x, prefix + ".gate_proj");
   const mx::array up = checkpoint_.Linear(x, prefix + ".up_proj");
-  return LinearT1(omni_common::Swiglu(gate, up), prefix + ".down_proj");
+  return checkpoint_.Linear(omni_common::Swiglu(gate, up),
+                            prefix + ".down_proj");
 }
 
 mx::array ThinkerModel::Logits(const mx::array &normed_hidden) const {
@@ -817,7 +792,7 @@ mx::array ThinkerModel::ArgmaxLogits(const mx::array &normed_hidden,
       has_separate_lm_head_ ? "lm_head"
                             : (has_output_projection_ ? "output_projection"
                                                       : "model.embed_tokens");
-  if (options_.custom_qmv_q4 && normed_hidden.shape(-1) % 256 == 0 &&
+  if (normed_hidden.shape(-1) % 256 == 0 &&
       checkpoint_.Has(lm_prefix + ".scales") &&
       checkpoint_.Has(lm_prefix + ".biases") &&
       !checkpoint_.Has(lm_prefix + ".bias")) {
@@ -832,25 +807,15 @@ mx::array ThinkerModel::ArgmaxLogits(const mx::array &normed_hidden,
   mx::array logits = Logits(normed_hidden);
   if (bias_idx >= 0 && bias_val != 0.0f) {
     const mx::array idx = mx::array({bias_idx}, {1}, mx::int32);
-    const mx::array updated = mx::add(mx::take(logits, idx, 0),
-                                      mx::array({bias_val}, {1}, mx::float32));
+    const mx::array updated =
+        (std::isinf(bias_val) && bias_val < 0.0f)
+            ? mx::array({-std::numeric_limits<float>::infinity()}, {1},
+                        mx::float32)
+            : mx::add(mx::take(logits, idx, 0),
+                      mx::array({bias_val}, {1}, mx::float32));
     logits = mx::put_along_axis(logits, idx, updated, 0);
   }
   return mx::argmax(logits, -1);
-}
-
-mx::array
-ThinkerModel::ArgmaxLogitsBatch(const mlx::core::array &normed_hiddens) const {
-  mx::array raw = mx::zeros({1}, dtype_);
-  if (has_separate_lm_head_) {
-    raw = checkpoint_.Linear(normed_hiddens, "lm_head");
-  } else if (has_output_projection_) {
-    raw = checkpoint_.Linear(normed_hiddens, "output_projection");
-  } else {
-    raw = checkpoint_.TiedProjection(normed_hiddens, "model.embed_tokens");
-  }
-  return mx::reshape(mx::argmax(mx::astype(raw, mx::float32), -1),
-                     {normed_hiddens.shape(1)});
 }
 
 mx::array ThinkerModel::ControlLogits(const mx::array &normed_hidden) const {
@@ -877,8 +842,9 @@ ThinkerModel::ForwardLast(const mx::array &embeddings,
   // Ultra-low-dispatch T=1 decode path: fuses every (residual_add + rms_norm)
   // pair across layers AND final norm into 1 Metal kernel per sublayer!
   const bool use_fused_add_norm =
-      options_.fused_metal_kernels && embeddings.shape(0) == 1 &&
-      seq_len == 1 && (!config_.backbone.is_hybrid() || norm_gain_pre_added_);
+      embeddings.shape(0) == 1 && seq_len == 1 &&
+      std::abs(config_.backbone.rms_norm_eps - 1e-6f) < 1e-12f &&
+      (!config_.backbone.is_hybrid() || norm_gain_pre_added_);
   if (use_fused_add_norm) {
     const float eps = config_.backbone.rms_norm_eps;
     mx::array normed = RmsNorm(hidden, "model.layers.0.input_layernorm");
@@ -989,286 +955,6 @@ void ThinkerModel::RollbackToCheckpoint1(
       caches[layer].attention.Trim(total_tokens - 1);
     }
   }
-}
-
-mx::array
-ThinkerModel::ForwardAllHidden(const mx::array &embeddings,
-                               std::vector<ThinkerLayerCache> &caches) const {
-  const int layers = config_.backbone.num_hidden_layers;
-  mx::array hidden = mx::astype(embeddings, dtype_);
-  for (int layer = 0; layer < layers; ++layer) {
-    const std::string prefix = "model.layers." + std::to_string(layer);
-    const mx::array normed = RmsNorm(hidden, prefix + ".input_layernorm");
-    const mx::array mixed =
-        is_linear_layer_[layer]
-            ? GatedDeltaLayer(normed, prefix + ".linear_attn", caches[layer])
-            : FullAttentionLayer(normed, prefix + ".self_attn",
-                                 caches[layer].attention);
-    const mx::array residual = mx::add(hidden, mixed);
-    hidden = mx::add(
-        residual,
-        MlpLayer(RmsNorm(residual, prefix + ".post_attention_layernorm"),
-                 prefix + ".mlp"));
-  }
-  return RmsNorm(hidden, "model.norm");
-}
-
-void ThinkerModel::ProfileSingleTokenStep(int kv_len, int iters) const {
-  const auto &b = config_.backbone;
-  auto caches = NewCaches();
-  // Seed caches with kv_len tokens so Full-Attn SDPA reflects real context!
-  if (kv_len > 0) {
-    const mx::array seed = mx::zeros({1, kv_len, b.hidden_size}, dtype_);
-    auto s = ForwardLast(seed, caches, false);
-    mx::eval(s.last_hidden);
-  }
-  const mx::array x1 = mx::zeros({1, 1, b.hidden_size}, dtype_);
-  mx::eval(x1);
-
-  auto time_fn = [&](auto &&fn, int warmup, int n) -> double {
-    for (int i = 0; i < warmup; ++i) {
-      fn();
-    }
-    const auto t0 = std::chrono::steady_clock::now();
-    for (int i = 0; i < n; ++i) {
-      fn();
-    }
-    return std::chrono::duration<double, std::milli>(
-               std::chrono::steady_clock::now() - t0)
-               .count() /
-           static_cast<double>(n);
-  };
-
-  // 1) Whole-step fused graph (no inter-layer syncs)
-  const double full_step_ms = time_fn(
-      [&]() {
-        auto r = ForwardLast(x1, caches, false);
-        const mx::array tok = ArgmaxLogits(r.last_hidden);
-        mx::eval({r.last_hidden, tok});
-        for (int l = 0; l < b.num_hidden_layers; ++l) {
-          if (!is_linear_layer_[l]) {
-            caches[l].attention.Trim(1);
-          }
-        }
-      },
-      5, iters);
-
-  const double no_lm_head_ms = time_fn(
-      [&]() {
-        auto r = ForwardLast(x1, caches, false);
-        mx::eval(r.last_hidden);
-        for (int l = 0; l < b.num_hidden_layers; ++l) {
-          if (!is_linear_layer_[l]) {
-            caches[l].attention.Trim(1);
-          }
-        }
-      },
-      5, iters);
-
-  const mx::array h1 = mx::zeros({1, b.hidden_size}, dtype_);
-  mx::eval(h1);
-  const double lm_head_ms = time_fn(
-      [&]() {
-        const mx::array tok = ArgmaxLogits(h1);
-        mx::eval(tok);
-      },
-      5, iters);
-  const double ctrl_lm_ms = time_fn(
-      [&]() {
-        const mx::array cl = ControlLogits(h1);
-        mx::eval(cl);
-      },
-      5, iters);
-
-  std::cout << std::fixed << std::setprecision(3);
-  std::cout << "\n=== Thinker C=1 T=1 & Multi-Token Profile (kv_len=" << kv_len
-            << ", iters=" << iters << ") ===\n";
-  std::cout << "  Full step (backbone+lm_head+argmax): " << full_step_ms
-            << " ms\n";
-  std::cout << "  Backbone only (no lm_head):          " << no_lm_head_ms
-            << " ms\n";
-  std::cout << "  lm_head + argmax standalone:         " << lm_head_ms
-            << " ms (delta=" << (full_step_ms - no_lm_head_ms) << " ms)\n";
-  std::cout << "  ControlLogits (3-row closed-slot):   " << ctrl_lm_ms
-            << " ms\n";
-
-  // Multi-token scaling (critical for T=2 spec, T=5/6 header, T=8 tool, T=250
-  // prefill & NAX A/B!)
-  std::cout
-      << "  --- Multi-Token Backbone Scaling (no lm_head / +last argmax) ---\n";
-  for (int t_len : {2, 5, 6, 8, 64, 250}) {
-    const mx::array xt = mx::zeros({1, t_len, b.hidden_size}, dtype_);
-    mx::eval(xt);
-    const int t_iters = (t_len >= 64) ? 5 : std::min(iters, 15);
-    const int t_warm = (t_len >= 64) ? 2 : 3;
-    const double t_bb = time_fn(
-        [&]() {
-          auto c_copy = caches;
-          auto r = ForwardLast(xt, c_copy, false);
-          mx::eval(r.last_hidden);
-        },
-        t_warm, t_iters);
-    double t_ckpt1 = 0.0;
-    if (t_len == 2 || t_len == 6) {
-      t_ckpt1 = time_fn(
-          [&]() {
-            auto c_copy = caches;
-            auto r = ForwardWithCheckpoint1(xt, c_copy);
-            mx::eval({r.first_hidden, r.last_hidden});
-          },
-          t_warm, t_iters);
-    }
-    std::cout << "    T=" << std::setw(3) << t_len << ": backbone=" << t_bb
-              << " ms (" << (t_bb / t_len) << " ms/tok)";
-    if (t_ckpt1 > 0.0) {
-      std::cout << " | ckpt1=" << t_ckpt1 << " ms";
-    }
-    std::cout << "\n";
-  }
-
-  // Find first linear (GDN) and first full-attention layer
-  int lin_idx = -1, attn_idx = -1;
-  for (int l = 0; l < b.num_hidden_layers; ++l) {
-    if (is_linear_layer_[l] && lin_idx < 0)
-      lin_idx = l;
-    if (!is_linear_layer_[l] && attn_idx < 0)
-      attn_idx = l;
-  }
-
-  if (lin_idx >= 0) {
-    const std::string lp = "model.layers." + std::to_string(lin_idx);
-    const std::string gp = lp + ".linear_attn";
-    const int n_lin = static_cast<int>(
-        std::count(is_linear_layer_.begin(), is_linear_layer_.end(), true));
-    auto c = caches[lin_idx];
-
-    const double gdn_whole_ms = time_fn(
-        [&]() {
-          const mx::array n = RmsNorm(x1, lp + ".input_layernorm");
-          const mx::array m = GatedDeltaLayer(n, gp, c);
-          mx::eval(m);
-        },
-        5, iters);
-    const double gdn_mlp_ms = time_fn(
-        [&]() {
-          const mx::array n = RmsNorm(x1, lp + ".post_attention_layernorm");
-          const mx::array m = MlpLayer(n, lp + ".mlp");
-          mx::eval(m);
-        },
-        5, iters);
-
-    // Sub-op breakdown of 1 GDN layer
-    const double in_proj_ms = time_fn(
-        [&]() {
-          if (fused_gdn_ && checkpoint_.Has(gp + ".in_proj_all.weight")) {
-            mx::eval(checkpoint_.Linear(x1, gp + ".in_proj_all"));
-          } else {
-            mx::eval({checkpoint_.Linear(x1, gp + ".in_proj_qkv"),
-                      checkpoint_.Linear(x1, gp + ".in_proj_z"),
-                      checkpoint_.Linear(x1, gp + ".in_proj_b"),
-                      checkpoint_.Linear(x1, gp + ".in_proj_a")});
-          }
-        },
-        5, iters);
-    const mx::array dummy_q = mx::zeros(
-        {1, 1, b.linear_num_key_heads, b.linear_key_head_dim}, dtype_);
-    const mx::array dummy_k = dummy_q;
-    const mx::array dummy_v = mx::zeros(
-        {1, 1, b.linear_num_value_heads, b.linear_value_head_dim}, dtype_);
-    const mx::array dummy_g =
-        mx::ones({1, 1, b.linear_num_value_heads}, mx::float32);
-    const mx::array dummy_b =
-        mx::ones({1, 1, b.linear_num_value_heads}, dtype_);
-    const mx::array dummy_s = *c.recurrent_state;
-    mx::eval({dummy_q, dummy_k, dummy_v, dummy_g, dummy_b, dummy_s});
-    const double gdu_ms = time_fn(
-        [&]() {
-          auto u = mx::fast::gated_delta_update(dummy_q, dummy_k, dummy_v,
-                                                dummy_g, dummy_b, dummy_s);
-          mx::eval(u);
-        },
-        5, iters);
-    const double out_proj_ms =
-        time_fn([&]() { mx::eval(checkpoint_.Linear(x1, gp + ".out_proj")); },
-                5, iters);
-
-    std::cout << "  --- GDN Layer (x" << n_lin << ") ---\n";
-    std::cout << "    1x GDN block:    " << gdn_whole_ms << " ms  (x" << n_lin
-              << " = " << gdn_whole_ms * n_lin << " ms)\n";
-    std::cout << "      in_proj:       " << in_proj_ms << " ms  (x" << n_lin
-              << " = " << in_proj_ms * n_lin << " ms)\n";
-    std::cout << "      gated_delta:   " << gdu_ms << " ms  (x" << n_lin
-              << " = " << gdu_ms * n_lin << " ms)\n";
-    std::cout << "      out_proj:      " << out_proj_ms << " ms  (x" << n_lin
-              << " = " << out_proj_ms * n_lin << " ms)\n";
-    std::cout << "      misc/glue:     "
-              << std::max(0.0, gdn_whole_ms - in_proj_ms - gdu_ms - out_proj_ms)
-              << " ms  (x" << n_lin << " = "
-              << std::max(0.0,
-                          gdn_whole_ms - in_proj_ms - gdu_ms - out_proj_ms) *
-                     n_lin
-              << " ms)\n";
-    std::cout << "    1x MLP block:    " << gdn_mlp_ms << " ms  (x"
-              << b.num_hidden_layers << " = "
-              << gdn_mlp_ms * b.num_hidden_layers << " ms)\n";
-  }
-
-  if (attn_idx >= 0) {
-    const std::string lp = "model.layers." + std::to_string(attn_idx);
-    const std::string ap = lp + ".self_attn";
-    const int n_attn = static_cast<int>(
-        std::count(is_linear_layer_.begin(), is_linear_layer_.end(), false));
-
-    const double attn_whole_ms = time_fn(
-        [&]() {
-          const mx::array n = RmsNorm(x1, lp + ".input_layernorm");
-          const mx::array m =
-              FullAttentionLayer(n, ap, caches[attn_idx].attention);
-          mx::eval(m);
-          caches[attn_idx].attention.Trim(1);
-        },
-        5, iters);
-    const double attn_mlp_ms = time_fn(
-        [&]() {
-          const mx::array n = RmsNorm(x1, lp + ".post_attention_layernorm");
-          const mx::array m = MlpLayer(n, lp + ".mlp");
-          mx::eval(m);
-        },
-        5, iters);
-    const double qkv_ms = time_fn(
-        [&]() {
-          if (fused_qkv_ && checkpoint_.Has(ap + ".qkv_proj.weight")) {
-            mx::eval(checkpoint_.Linear(x1, ap + ".qkv_proj"));
-          } else {
-            mx::eval({checkpoint_.Linear(x1, ap + ".q_proj"),
-                      checkpoint_.Linear(x1, ap + ".k_proj"),
-                      checkpoint_.Linear(x1, ap + ".v_proj")});
-          }
-        },
-        5, iters);
-    const double o_proj_ms = time_fn(
-        [&]() { mx::eval(checkpoint_.Linear(x1, ap + ".o_proj")); }, 5, iters);
-
-    std::cout << "  --- Full-Attn Layer (x" << n_attn << ") ---\n";
-    std::cout << "    1x Attn block:   " << attn_whole_ms << " ms  (x" << n_attn
-              << " = " << attn_whole_ms * n_attn << " ms)\n";
-    std::cout << "      qkv_proj:      " << qkv_ms << " ms  (x" << n_attn
-              << " = " << qkv_ms * n_attn << " ms)\n";
-    std::cout << "      o_proj:        " << o_proj_ms << " ms  (x" << n_attn
-              << " = " << o_proj_ms * n_attn << " ms)\n";
-    std::cout << "      sdpa+rope+qk:  "
-              << std::max(0.0, attn_whole_ms - qkv_ms - o_proj_ms) << " ms  (x"
-              << n_attn << " = "
-              << std::max(0.0, attn_whole_ms - qkv_ms - o_proj_ms) * n_attn
-              << " ms)\n";
-    if (lin_idx < 0) {
-      std::cout << "    1x MLP block:    " << attn_mlp_ms << " ms  (x"
-                << b.num_hidden_layers << " = "
-                << attn_mlp_ms * b.num_hidden_layers << " ms)\n";
-    }
-  }
-  std::cout << "====================================================\n"
-            << std::flush;
 }
 
 } // namespace amphionlive

@@ -49,20 +49,6 @@ double Mean(const std::vector<double> &v) {
          static_cast<double>(v.size());
 }
 
-std::string ReadTrimmedFile(const std::filesystem::path &path) {
-  std::ifstream in(path);
-  if (!in) {
-    throw std::runtime_error("Cannot read file: " + path.string());
-  }
-  std::string s((std::istreambuf_iterator<char>(in)),
-                std::istreambuf_iterator<char>());
-  while (!s.empty() &&
-         (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) {
-    s.pop_back();
-  }
-  return s;
-}
-
 void PrintUsage() {
   std::cerr
       << "Usage: amphionlive_probe --model-path DIR --encoder-path DIR "
@@ -91,40 +77,16 @@ void PrintUsage() {
          "(default 8)\n"
          "  --full-precision           Run encoder/heads in fp32 without "
          "quantization\n"
-         "  --baseline                 Disable default optimizations "
-         "(reference path)\n"
-         "  --no-fuse-projections      Disable load-time projection fusion\n"
-         "  --no-fast-fusion-cache     Disable O(1) banded KV-cache for "
-         "DuplexHeads\n"
-         "  --no-fused-metal-kernels   Disable custom fused Metal kernels\n"
-         "  --no-custom-qmv            Disable FusedQ4LmHeadArgmax\n"
-         "  --no-closed-slot-fast-lm   Disable 3-row closed-slot lm_head "
-         "pruning\n"
-         "  --no-spec-header           Disable T=6 speculative header "
-         "co-prefill\n"
-         "  --no-spec-dual-frame       Disable T=2 closed-slot dual-frame "
-         "lookahead\n"
-         "  --no-spec-tool-xml         Disable XML structural speculative "
-         "verification\n"
-         "  --no-talker-gpu-gate       Disable deadline-aware Talker GPU gate\n"
-         "  --gpu-clock-hold           Enable Metal GPU clock hold\n"
-         "  --no-compile               Disable mx::compile on small ops\n"
-         "  --no-async-eval            Force per-stage synchronous eval\n"
          "  --idle-pause               Enable idle pause after 37 silent "
          "frames\n"
          "  --paced                    Pace audio blocks at real-time 80 ms "
          "cadence\n"
          "  --subblock-ms N            Feed N ms sub-blocks for early "
          "Perception trigger\n"
-         "  --profile-ops              Print C=1 T=1 and multi-token scaling "
-         "profile\n"
-         "  --talker-backend STR       none | qwen3_tts | http (default none)\n"
+         "  --talker-backend STR       none | qwen3_tts (default none)\n"
          "  --talker-model-path DIR    Qwen3-TTS model dir (for qwen3_tts)\n"
          "  --speaker NAME             Speaker name (default serena)\n"
          "  --output-sample-rate HZ    24000 or 48000 (default 24000)\n"
-         "  --http-tts-url URL         HTTP TTS endpoint\n"
-         "  --http-tts-model MODEL     HTTP TTS model name\n"
-         "  --http-tts-key-file FILE   File containing API key\n"
          "  --output-wav FILE          Save synthesized Talker PCM to WAV\n"
          "  --dump-json FILE           Write structured metrics & events JSON\n"
          "  --verbose                  Print every frame event\n";
@@ -139,7 +101,6 @@ int main(int argc, char **argv) {
   std::filesystem::path wav_path;
   std::filesystem::path output_wav;
   std::filesystem::path dump_json;
-  std::filesystem::path http_key_file;
 
   amphionlive::RuntimeOptions opts;
   amphionlive::TalkerConfig talker_cfg;
@@ -148,8 +109,6 @@ int main(int argc, char **argv) {
   int warmup_frames = 6;
   int tail_silence_frames = 40;
   bool verbose = false;
-  bool profile_ops = false;
-  bool wired_limit = true;
   bool paced = false;
   int subblock_ms = 0;
 
@@ -195,89 +154,16 @@ int main(int argc, char **argv) {
     } else if (arg == "--encoder-bits") {
       opts.encoder_bits = std::stoi(need_val());
     } else if (arg == "--full-precision") {
+      omni_common::SetLoadTimeQuantization(false);
       opts.encoder_dtype = "fp32";
       opts.encoder_bits = 0;
       opts.heads_bits = 0;
-    } else if (arg == "--baseline") {
-      opts.encoder_dtype = "fp32";
-      opts.encoder_bits = 0;
-      opts.heads_bits = 0;
-      opts.fuse_projections = false;
-      opts.fast_fusion_cache = false;
-      opts.fused_metal_kernels = false;
-      opts.custom_qmv_q4 = false;
-      opts.closed_slot_fast_lm_head = false;
-      opts.spec_header_coprefill = false;
-      opts.spec_dual_frame = false;
-      opts.spec_tool_xml = false;
-      opts.talker_gpu_gate = false;
-      wired_limit = false;
-    } else if (arg == "--fuse-projections") {
-      opts.fuse_projections = true;
-    } else if (arg == "--no-fuse-projections") {
-      opts.fuse_projections = false;
-    } else if (arg == "--fast-fusion-cache") {
-      opts.fast_fusion_cache = true;
-    } else if (arg == "--no-fast-fusion-cache") {
-      opts.fast_fusion_cache = false;
-    } else if (arg == "--fused-metal-kernels") {
-      opts.fused_metal_kernels = true;
-    } else if (arg == "--no-fused-metal-kernels") {
-      opts.fused_metal_kernels = false;
-    } else if (arg == "--custom-qmv") {
-      opts.custom_qmv_q4 = true;
-    } else if (arg == "--no-custom-qmv") {
-      opts.custom_qmv_q4 = false;
-    } else if (arg == "--closed-slot-fast-lm-head") {
-      opts.closed_slot_fast_lm_head = true;
-    } else if (arg == "--no-closed-slot-fast-lm") {
-      opts.closed_slot_fast_lm_head = false;
-    } else if (arg == "--spec-header") {
-      opts.spec_header_coprefill = true;
-    } else if (arg == "--no-spec-header") {
-      opts.spec_header_coprefill = false;
-    } else if (arg == "--spec-dual-frame") {
-      opts.spec_dual_frame = true;
-    } else if (arg == "--no-spec-dual-frame") {
-      opts.spec_dual_frame = false;
-    } else if (arg == "--spec-tool-xml") {
-      opts.spec_tool_xml = true;
-    } else if (arg == "--no-spec-tool-xml") {
-      opts.spec_tool_xml = false;
-    } else if (arg == "--talker-gpu-gate") {
-      opts.talker_gpu_gate = true;
-    } else if (arg == "--no-talker-gpu-gate") {
-      opts.talker_gpu_gate = false;
-    } else if (arg == "--no-wired-limit") {
-      wired_limit = false;
-    } else if (arg == "--fast-all") {
-      opts.encoder_dtype = "fp16";
-      opts.encoder_bits = 8;
-      opts.heads_bits = 8;
-      opts.fuse_projections = true;
-      opts.fast_fusion_cache = true;
-      opts.fused_metal_kernels = true;
-      opts.custom_qmv_q4 = true;
-      opts.closed_slot_fast_lm_head = true;
-      opts.spec_header_coprefill = true;
-      opts.spec_dual_frame = true;
-      opts.spec_tool_xml = true;
-      opts.talker_gpu_gate = true;
-      wired_limit = true;
     } else if (arg == "--paced") {
       paced = true;
     } else if (arg == "--subblock-ms") {
       subblock_ms = std::stoi(need_val());
     } else if (arg == "--heads-bits") {
       opts.heads_bits = std::stoi(need_val());
-    } else if (arg == "--pre-add-norm-gain") {
-      opts.pre_add_norm_gain = true;
-    } else if (arg == "--gpu-clock-hold") {
-      opts.gpu_clock_hold = true;
-    } else if (arg == "--no-compile") {
-      opts.compile_ops = false;
-    } else if (arg == "--no-async-eval") {
-      opts.async_eval_pipeline = false;
     } else if (arg == "--idle-pause") {
       opts.idle_pause = true;
     } else if (arg == "--talker-backend") {
@@ -288,22 +174,12 @@ int main(int argc, char **argv) {
       talker_cfg.speaker = need_val();
     } else if (arg == "--output-sample-rate") {
       talker_cfg.output_sample_rate = std::stoi(need_val());
-    } else if (arg == "--http-tts-url") {
-      talker_cfg.http_url = need_val();
-    } else if (arg == "--http-tts-model") {
-      talker_cfg.http_model = need_val();
-    } else if (arg == "--http-tts-key-file") {
-      http_key_file = need_val();
     } else if (arg == "--output-wav") {
       output_wav = need_val();
     } else if (arg == "--dump-json") {
       dump_json = need_val();
     } else if (arg == "--verbose") {
       verbose = true;
-    } else if (arg == "--profile-ops") {
-      profile_ops = true;
-    } else if (arg == "--wired-limit") {
-      wired_limit = true;
     } else {
       std::cerr << "Unknown argument: " << arg << "\n";
       PrintUsage();
@@ -315,12 +191,9 @@ int main(int argc, char **argv) {
     PrintUsage();
     return 1;
   }
-  if (!http_key_file.empty()) {
-    talker_cfg.http_api_key = ReadTrimmedFile(http_key_file);
-  }
 
   mlx::core::set_cache_limit(1024ULL * 1024ULL * 1024ULL * 2ULL); // 2 GiB
-  if (wired_limit && mlx::core::metal::is_available()) {
+  if (mlx::core::metal::is_available()) {
     // get_memory_limit() defaults to 1.5x max_recommended_working_set_size;
     // cap wired limit at 0.55x (~82% of recommended working set).
     const size_t limit = static_cast<size_t>(
@@ -337,9 +210,6 @@ int main(int argc, char **argv) {
   const double load_ms = std::chrono::duration<double, std::milli>(
                              std::chrono::steady_clock::now() - t_load0)
                              .count();
-  if (profile_ops) {
-    engine.thinker().ProfileSingleTokenStep(256, 30);
-  }
 
   // Prepare 16 kHz input audio samples
   std::vector<float> audio;
@@ -406,7 +276,7 @@ int main(int argc, char **argv) {
 
   amphionlive::GpuTurnGate gpu_gate;
   amphionlive::GpuTurnGate *gate_ptr =
-      opts.talker_gpu_gate ? &gpu_gate : nullptr;
+      (talker_cfg.backend == "qwen3_tts") ? &gpu_gate : nullptr;
 
   amphionlive::TalkerStream talker_stream(
       talker_engine,
@@ -475,48 +345,64 @@ int main(int argc, char **argv) {
         }
         const bool needs_gpu =
             gate_ptr && session.WillSubBlockTriggerEncoder(take);
-        if (needs_gpu)
-          gate_ptr->BeginThinker();
+        amphionlive::GpuTurnGate::ThinkerGuard sub_guard(
+            needs_gpu ? gate_ptr : nullptr, block_release);
         session.FeedAudioSubBlock(blk_ptr + fed, take);
-        if (needs_gpu)
-          gate_ptr->EndThinker(block_release);
         fed += take;
         ++sub_idx;
       }
-      if (gate_ptr)
-        gate_ptr->BeginThinker();
-      fr = session.StepBufferedBlock(blk_ptr, amphionlive::kFrameSamples,
-                                     is_last);
+      {
+        amphionlive::GpuTurnGate::ThinkerGuard guard(gate_ptr, next_release);
+        fr = session.StepBufferedBlock(blk_ptr, amphionlive::kFrameSamples,
+                                       is_last);
+        if (fr.reply_started && fr.reply_id.has_value()) {
+          if (!got_first_reply) {
+            got_first_reply = true;
+            first_reply_time = std::chrono::steady_clock::now();
+          }
+          talker_stream.StartReply(*fr.reply_id);
+        }
+        if (!fr.reply_text_delta.empty() && fr.reply_id.has_value()) {
+          talker_stream.PushTextDelta(*fr.reply_id, fr.reply_text_delta);
+        }
+        if (fr.yield_fired) {
+          ++yield_count;
+          talker_stream.Interrupt(fr.reply_id.value_or(-1));
+        }
+        if (fr.reply_finished) {
+          if (fr.reply_id.has_value() && !fr.yield_fired) {
+            talker_stream.FinishReply(*fr.reply_id);
+          }
+          replies.push_back(fr.reply_text);
+        }
+      }
     } else {
       if (paced) {
         std::this_thread::sleep_until(block_release);
       }
-      if (gate_ptr)
-        gate_ptr->BeginThinker();
+      amphionlive::GpuTurnGate::ThinkerGuard guard(gate_ptr, next_release);
       fr = session.StepBlock(blk_ptr, amphionlive::kFrameSamples, is_last);
-    }
-    if (fr.reply_started && fr.reply_id.has_value()) {
-      if (!got_first_reply) {
-        got_first_reply = true;
-        first_reply_time = std::chrono::steady_clock::now();
+      if (fr.reply_started && fr.reply_id.has_value()) {
+        if (!got_first_reply) {
+          got_first_reply = true;
+          first_reply_time = std::chrono::steady_clock::now();
+        }
+        talker_stream.StartReply(*fr.reply_id);
       }
-      talker_stream.StartReply(*fr.reply_id);
-    }
-    if (!fr.reply_text_delta.empty() && fr.reply_id.has_value()) {
-      talker_stream.PushTextDelta(*fr.reply_id, fr.reply_text_delta);
-    }
-    if (fr.yield_fired) {
-      ++yield_count;
-      talker_stream.Interrupt(fr.reply_id.value_or(-1));
-    }
-    if (fr.reply_finished) {
-      if (fr.reply_id.has_value() && !fr.yield_fired) {
-        talker_stream.FinishReply(*fr.reply_id);
+      if (!fr.reply_text_delta.empty() && fr.reply_id.has_value()) {
+        talker_stream.PushTextDelta(*fr.reply_id, fr.reply_text_delta);
       }
-      replies.push_back(fr.reply_text);
+      if (fr.yield_fired) {
+        ++yield_count;
+        talker_stream.Interrupt(fr.reply_id.value_or(-1));
+      }
+      if (fr.reply_finished) {
+        if (fr.reply_id.has_value() && !fr.yield_fired) {
+          talker_stream.FinishReply(*fr.reply_id);
+        }
+        replies.push_back(fr.reply_text);
+      }
     }
-    if (gate_ptr)
-      gate_ptr->EndThinker(next_release);
     if (fr.has_frame) {
       ++active_frames;
       total_ms.push_back(fr.timing.total_ms);
@@ -592,10 +478,8 @@ int main(int argc, char **argv) {
       << ", H=" << cfg.backbone.hidden_size << ")\n"
       << "Quant/Opts:     mlp=" << opts.mlp_bits << "b attn=" << opts.attn_bits
       << "b lm_head=" << opts.lm_head_bits << "b enc=" << opts.encoder_dtype
-      << "/" << opts.encoder_bits << "b fuse=" << opts.fuse_projections
-      << " gain=" << opts.pre_add_norm_gain << " clk=" << opts.gpu_clock_hold
-      << " async=" << opts.async_eval_pipeline
-      << " talker=" << talker_cfg.backend << "\n"
+      << "/" << opts.encoder_bits << "b heads=" << opts.heads_bits
+      << "b talker=" << talker_cfg.backend << "\n"
       << "Load time:      " << load_ms
       << " ms | System prefill: " << sys_prefill_ms << " ms\n"
       << "Frames:         " << active_frames << " active (" << total_blocks
@@ -642,10 +526,7 @@ int main(int argc, char **argv) {
         {"lm_head_bits", opts.lm_head_bits},
         {"encoder_dtype", opts.encoder_dtype},
         {"encoder_bits", opts.encoder_bits},
-        {"fuse_projections", opts.fuse_projections},
-        {"pre_add_norm_gain", opts.pre_add_norm_gain},
-        {"gpu_clock_hold", opts.gpu_clock_hold},
-        {"async_eval_pipeline", opts.async_eval_pipeline},
+        {"heads_bits", opts.heads_bits},
         {"talker_backend", talker_cfg.backend},
         {"load_ms", load_ms},
         {"sys_prefill_ms", sys_prefill_ms},

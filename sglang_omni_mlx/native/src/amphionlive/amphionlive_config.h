@@ -94,21 +94,6 @@ struct RuntimeOptions {
   int encoder_bits = 8;
   int heads_bits = 8;
 
-  // Verified default optimizations (each overrideable for ablation/debugging):
-  bool fuse_projections = true;
-  bool compile_ops = true;
-  bool gpu_clock_hold = false;
-  bool async_eval_pipeline = true;
-  bool pre_add_norm_gain = true;
-  bool fast_fusion_cache = true;
-  bool fused_metal_kernels = true;
-  bool custom_qmv_q4 = true;
-  bool closed_slot_fast_lm_head = true;
-  bool spec_header_coprefill = true;
-  bool spec_dual_frame = true;
-  bool spec_tool_xml = true;
-  bool talker_gpu_gate = true;
-
   // Runtime behavior:
   bool idle_pause = false;
   int max_context_tokens = 16384;

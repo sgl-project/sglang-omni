@@ -1,58 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "amphionlive/amphionlive_talker.h"
 
-#include <curl/curl.h>
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <typeinfo>
 
 #include "common/audio.h"
 #include "common/generation.h"
-#include "nlohmann/json.hpp"
 #include "qwen3_tts/qwen3_tts_codec.h"
 
 namespace amphionlive {
 
 namespace {
 
-bool EndsWithClausePunctuation(const std::string &s) {
+bool IsWordBoundaryStart(const std::string &s) {
   if (s.empty()) {
     return false;
   }
-  const char last = s.back();
-  if (last == '.' || last == '!' || last == '?' || last == ',' || last == ';' ||
-      last == ':' || last == '\n') {
-    return true;
-  }
-  // UTF-8 Chinese punctuation: ，。！？；：、
-  static const char *kZhPunct[] = {
-      "\xef\xbc\x8c", "\xe3\x80\x82", "\xef\xbc\x81", "\xef\xbc\x9f",
-      "\xef\xbc\x9b", "\xef\xbc\x9a", "\xe3\x80\x81"};
-  for (const char *p : kZhPunct) {
-    const size_t len = std::strlen(p);
-    if (s.size() >= len && s.compare(s.size() - len, len, p) == 0) {
-      return true;
-    }
-  }
-  return false;
+  const unsigned char c = static_cast<unsigned char>(s[0]);
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c >= 0x80;
 }
 
-std::string TrimWhitespace(const std::string &s) {
-  size_t start = 0;
-  while (start < s.size() && (s[start] == ' ' || s[start] == '\t' ||
-                              s[start] == '\n' || s[start] == '\r')) {
-    ++start;
+bool EndsWithFlushBoundary(const std::string &s) {
+  if (s.empty()) {
+    return false;
   }
-  size_t end = s.size();
-  while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' ||
-                         s[end - 1] == '\n' || s[end - 1] == '\r')) {
-    --end;
+  const unsigned char last = static_cast<unsigned char>(s.back());
+  if (last == '.' || last == '!' || last == '?' || last == ',' || last == ';' ||
+      last == ':' || last == '\n' || last == ' ' || last >= 0x80) {
+    return true;
   }
-  return s.substr(start, end - start);
+  return false;
 }
 
 std::vector<float> Upsample2xLinear(const std::vector<float> &in) {
@@ -72,63 +54,6 @@ std::vector<float> Upsample2xLinear(const std::vector<float> &in) {
 std::vector<uint8_t> FloatToPcm16Bytes(const std::vector<float> &samples) {
   const std::string bytes = omni_common::Pcm16Bytes(samples);
   return std::vector<uint8_t>(bytes.begin(), bytes.end());
-}
-
-struct CurlStreamContext {
-  int reply_id = 0;
-  const std::atomic<bool> *cancel = nullptr;
-  TalkerStream::AudioCallback *callback = nullptr;
-  std::vector<uint8_t> residual;
-  std::chrono::steady_clock::time_point t0;
-  bool got_first = false;
-  int src_rate = 24000;
-  int dst_rate = 24000;
-};
-
-size_t CurlWriteCallback(char *ptr, size_t size, size_t nmemb, void *userdata) {
-  auto *ctx = static_cast<CurlStreamContext *>(userdata);
-  const size_t total = size * nmemb;
-  if (ctx->cancel && ctx->cancel->load()) {
-    return 0; // aborts curl immediately
-  }
-  ctx->residual.insert(ctx->residual.end(), reinterpret_cast<uint8_t *>(ptr),
-                       reinterpret_cast<uint8_t *>(ptr) + total);
-  const size_t even = (ctx->residual.size() / 2) * 2;
-  if (even > 0 && ctx->callback && *ctx->callback) {
-    TalkerAudioChunk chunk;
-    chunk.reply_id = ctx->reply_id;
-    if (!ctx->got_first) {
-      ctx->got_first = true;
-      chunk.ttfa_ms = std::chrono::duration<double, std::milli>(
-                          std::chrono::steady_clock::now() - ctx->t0)
-                          .count();
-    }
-    if (ctx->src_rate == 24000 && ctx->dst_rate == 48000) {
-      const size_t n = even / 2;
-      std::vector<float> f(n);
-      for (size_t i = 0; i < n; ++i) {
-        int16_t s = 0;
-        std::memcpy(&s, ctx->residual.data() + 2 * i, 2);
-        f[i] = static_cast<float>(s) / 32768.0f;
-      }
-      chunk.pcm16_bytes = FloatToPcm16Bytes(Upsample2xLinear(f));
-    } else {
-      chunk.pcm16_bytes.assign(ctx->residual.begin(),
-                               ctx->residual.begin() +
-                                   static_cast<std::ptrdiff_t>(even));
-    }
-    ctx->residual.erase(ctx->residual.begin(),
-                        ctx->residual.begin() +
-                            static_cast<std::ptrdiff_t>(even));
-    (*ctx->callback)(chunk);
-  }
-  return total;
-}
-
-int CurlProgressCallback(void *clientp, curl_off_t, curl_off_t, curl_off_t,
-                         curl_off_t) {
-  auto *ctx = static_cast<CurlStreamContext *>(clientp);
-  return (ctx->cancel && ctx->cancel->load()) ? 1 : 0;
 }
 
 } // namespace
@@ -189,7 +114,7 @@ bool GpuTurnGate::RunTalkerSlice(double est_ms, const std::atomic<bool> &cancel,
           gpu_busy_ = true;
           break;
         }
-        // Sleep until just past next_release_ (or until Thinker wakes us)
+        // Sleep until just past next_release_ (or until Thinker wakes us).
         const auto wake_at = next_release_ + std::chrono::milliseconds(16);
         cv_.wait_until(lk, wake_at);
         continue;
@@ -246,6 +171,7 @@ TalkerEngine::TalkerEngine(const TalkerConfig &config) : config_(config) {
     }
     qwen3_tts_model_ =
         std::make_unique<qwen3_tts::Qwen3TtsModel>(config_.qwen3_tts_dir);
+    voices_ = qwen3_tts_model_->speaker_names();
     for (const std::string &lang :
          {config_.language, std::string("english"), std::string("chinese")}) {
       if (streaming_prefixes_.contains(lang)) {
@@ -259,8 +185,6 @@ TalkerEngine::TalkerEngine(const TalkerConfig &config) : config_(config) {
       streaming_prefixes_.emplace(
           lang, qwen3_tts_model_->PrepareStreamingPrefix(prefix_prompt));
     }
-  } else if (config_.backend == "http") {
-    curl_global_init(CURL_GLOBAL_DEFAULT);
   } else if (config_.backend != "none") {
     throw std::invalid_argument("Unsupported talker backend: " +
                                 config_.backend);
@@ -299,11 +223,14 @@ void TalkerEngine::Warmup() const {
 
 TalkerStream::TalkerStream(const TalkerEngine &engine, AudioCallback on_audio,
                            SpeakingCallback on_speaking, GpuTurnGate *gpu_gate,
-                           std::string session_language)
+                           std::string session_language,
+                           std::string speaker_override)
     : engine_(engine), on_audio_(std::move(on_audio)),
       on_speaking_(std::move(on_speaking)), gpu_gate_(gpu_gate),
-      tts_language_(TalkerEngine::ResolveTtsLanguage(
-          session_language, engine.config().language)) {
+      tts_language_(TalkerEngine::ResolveTtsLanguage(session_language,
+                                                     engine.config().language)),
+      speaker_(speaker_override.empty() ? engine.config().speaker
+                                        : std::move(speaker_override)) {
   if (engine_.config().backend != "none") {
     worker_ = std::thread(&TalkerStream::WorkerLoop, this);
   }
@@ -316,6 +243,7 @@ TalkerStream::~TalkerStream() {
     if (current_cancel_) {
       current_cancel_->store(true);
     }
+    pending_text_.clear();
     if (active_stream_) {
       std::lock_guard<std::mutex> qlk(active_stream_->mu);
       active_stream_->cancelled = true;
@@ -340,120 +268,95 @@ TalkerStream::~TalkerStream() {
   }
 }
 
+void TalkerStream::FlushPendingTextToStreamLocked(
+    const qwen3_tts::Qwen3TtsModel *tts,
+    const std::shared_ptr<ReplyTokenQueue> &stream) {
+  if (!tts || !stream || pending_text_.empty()) {
+    return;
+  }
+  const std::vector<int> ids = tts->EncodeTextDelta(pending_text_);
+  pending_text_.clear();
+  if (ids.empty()) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> qlk(stream->mu);
+    for (int id : ids) {
+      stream->tokens.push_back(id);
+    }
+  }
+  stream->cv.notify_one();
+}
+
 void TalkerStream::StartReply(int reply_id) {
-  if (engine_.config().backend == "none") {
+  if (engine_.config().backend != "qwen3_tts") {
     return;
   }
   std::lock_guard<std::mutex> lk(mutex_);
   if (active_stream_) {
+    FlushPendingTextToStreamLocked(engine_.qwen3_tts(), active_stream_);
     std::lock_guard<std::mutex> qlk(active_stream_->mu);
     active_stream_->finished = true;
     active_stream_->cv.notify_all();
     active_stream_.reset();
   }
   active_reply_id_ = reply_id;
-  text_buffer_.clear();
-  if (engine_.config().backend == "qwen3_tts") {
-    active_stream_ = std::make_shared<ReplyTokenQueue>();
-    queue_.push_back(ClauseJob{reply_id, "", true, active_stream_});
-    cv_.notify_one();
-  }
-}
-
-void TalkerStream::FlushBufferLocked(bool force_final) {
-  const std::string trimmed = TrimWhitespace(text_buffer_);
-  if (trimmed.empty()) {
-    if (force_final && active_reply_id_ >= 0) {
-      queue_.push_back(ClauseJob{active_reply_id_, "", true, nullptr});
-      cv_.notify_one();
-    }
-    text_buffer_.clear();
-    return;
-  }
-  queue_.push_back(ClauseJob{active_reply_id_, trimmed, force_final, nullptr});
-  text_buffer_.clear();
+  pending_text_.clear();
+  active_stream_ = std::make_shared<ReplyTokenQueue>();
+  queue_.push_back(ReplyJob{reply_id, active_stream_});
   cv_.notify_one();
 }
 
 void TalkerStream::PushTextDelta(int reply_id, const std::string &delta) {
-  if (engine_.config().backend == "none" || delta.empty()) {
+  if (engine_.config().backend != "qwen3_tts" || delta.empty()) {
     return;
   }
-  if (engine_.config().backend == "qwen3_tts") {
-    const auto *tts = engine_.qwen3_tts();
-    if (!tts) {
-      return;
-    }
-    const std::vector<int> ids = tts->EncodeTextDelta(delta);
-    if (ids.empty()) {
-      return;
-    }
-    std::shared_ptr<ReplyTokenQueue> stream;
-    {
-      std::lock_guard<std::mutex> lk(mutex_);
-      if (active_reply_id_ != reply_id || !active_stream_) {
-        if (active_stream_) {
-          std::lock_guard<std::mutex> qlk(active_stream_->mu);
-          active_stream_->finished = true;
-          active_stream_->cv.notify_all();
-        }
-        active_reply_id_ = reply_id;
-        active_stream_ = std::make_shared<ReplyTokenQueue>();
-        queue_.push_back(ClauseJob{reply_id, "", true, active_stream_});
-        cv_.notify_one();
-      }
-      stream = active_stream_;
-    }
-    {
-      std::lock_guard<std::mutex> qlk(stream->mu);
-      for (int id : ids) {
-        stream->tokens.push_back(id);
-      }
-    }
-    stream->cv.notify_one();
+  const auto *tts = engine_.qwen3_tts();
+  if (!tts) {
     return;
   }
-
   std::lock_guard<std::mutex> lk(mutex_);
-  if (active_reply_id_ != reply_id) {
+  if (active_reply_id_ != reply_id || !active_stream_) {
+    if (active_stream_) {
+      FlushPendingTextToStreamLocked(tts, active_stream_);
+      std::lock_guard<std::mutex> qlk(active_stream_->mu);
+      active_stream_->finished = true;
+      active_stream_->cv.notify_all();
+    }
     active_reply_id_ = reply_id;
-    text_buffer_.clear();
+    pending_text_.clear();
+    active_stream_ = std::make_shared<ReplyTokenQueue>();
+    queue_.push_back(ReplyJob{reply_id, active_stream_});
+    cv_.notify_one();
   }
-  const int min_chars = std::max(4, engine_.config().min_clause_chars);
-  // BPE tokens carry leading spaces (" capital"), so flush before appending
-  // the next word once the buffer reaches min_chars.
-  if (!text_buffer_.empty() &&
-      static_cast<int>(text_buffer_.size()) >= min_chars && delta[0] == ' ') {
-    FlushBufferLocked(false);
+  // Buffer subword fragments across word boundaries so Qwen3-TTS's BPE
+  // tokenizer sees intact words/contractions/numbers instead of split pieces.
+  if (!pending_text_.empty() && IsWordBoundaryStart(delta)) {
+    FlushPendingTextToStreamLocked(tts, active_stream_);
   }
-  text_buffer_ += delta;
-  if (EndsWithClausePunctuation(text_buffer_) ||
-      (static_cast<int>(text_buffer_.size()) >= min_chars &&
-       text_buffer_.back() == ' ')) {
-    FlushBufferLocked(false);
+  pending_text_ += delta;
+  if (EndsWithFlushBoundary(pending_text_)) {
+    FlushPendingTextToStreamLocked(tts, active_stream_);
   }
 }
 
 void TalkerStream::FinishReply(int reply_id) {
-  if (engine_.config().backend == "none") {
+  if (engine_.config().backend != "qwen3_tts") {
     return;
   }
   std::lock_guard<std::mutex> lk(mutex_);
   if (active_reply_id_ != reply_id) {
     return;
   }
-  if (engine_.config().backend == "qwen3_tts") {
-    if (active_stream_) {
-      {
-        std::lock_guard<std::mutex> qlk(active_stream_->mu);
-        active_stream_->finished = true;
-      }
-      active_stream_->cv.notify_all();
-      active_stream_.reset();
+  if (active_stream_) {
+    FlushPendingTextToStreamLocked(engine_.qwen3_tts(), active_stream_);
+    {
+      std::lock_guard<std::mutex> qlk(active_stream_->mu);
+      active_stream_->finished = true;
     }
-    return;
+    active_stream_->cv.notify_all();
+    active_stream_.reset();
   }
-  FlushBufferLocked(true);
 }
 
 void TalkerStream::Interrupt(int reply_id) {
@@ -463,7 +366,7 @@ void TalkerStream::Interrupt(int reply_id) {
   {
     std::lock_guard<std::mutex> lk(mutex_);
     if (reply_id < 0 || active_reply_id_ == reply_id) {
-      text_buffer_.clear();
+      pending_text_.clear();
       if (active_stream_) {
         std::lock_guard<std::mutex> qlk(active_stream_->mu);
         active_stream_->cancelled = true;
@@ -514,10 +417,10 @@ void TalkerStream::EmitPcmFloat(int reply_id, const std::vector<float> &samples,
   on_audio_(chunk);
 }
 
-void TalkerStream::SynthesizeQwen3Tts(const ClauseJob &job,
+void TalkerStream::SynthesizeQwen3Tts(const ReplyJob &job,
                                       const std::atomic<bool> &cancel) {
   const auto *tts = engine_.qwen3_tts();
-  if (!tts || (!job.token_stream && job.text.empty())) {
+  if (!tts || !job.token_stream) {
     return;
   }
   try {
@@ -538,7 +441,7 @@ void TalkerStream::SynthesizeQwen3Tts(const ClauseJob &job,
       const int n = static_cast<int>(pending_frames.size());
       // On the first 1-frame chunk of a reply, allow up to ~3 ms overlap into
       // the next open-slot Thinker frame (~40 ms out of 80 ms) so TTFA finishes
-      // in the opening frame's slack (~22 ms) instead of waiting +55 ms.
+      // in the opening frame's slack instead of waiting for the next slot.
       const double est_ms = (!emitted_first && n == 1)
                                 ? 2.0
                                 : (5.0 + 1.0 * static_cast<double>(n));
@@ -583,100 +486,43 @@ void TalkerStream::SynthesizeQwen3Tts(const ClauseJob &job,
       }
     };
 
-    if (job.token_stream) {
-      const qwen3_tts::SpeechPrompt prefix_prompt = tts->BuildStreamingPrompt(
-          engine_.config().speaker, tts_language_, "");
-      auto next_token = [&]() -> qwen3_tts::StreamingTextToken {
-        std::unique_lock<std::mutex> qlk(job.token_stream->mu);
-        job.token_stream->cv.wait(qlk, [&] {
-          return cancel.load() || job.token_stream->cancelled ||
-                 !job.token_stream->tokens.empty() ||
-                 job.token_stream->finished;
-        });
-        if (cancel.load() || job.token_stream->cancelled) {
-          return {qwen3_tts::StreamingTextToken::Kind::kCancelled, 0};
-        }
-        if (!job.token_stream->tokens.empty()) {
-          const int id = job.token_stream->tokens.front();
-          job.token_stream->tokens.pop_front();
-          return {qwen3_tts::StreamingTextToken::Kind::kToken, id};
-        }
-        return {qwen3_tts::StreamingTextToken::Kind::kEndOfText, 0};
-      };
-      tts->GenerateStreaming(prefix_prompt, sampling, /*max_frames=*/600,
-                             cancel, next_token, on_frame, step_wrapper,
-                             engine_.streaming_prefix(tts_language_));
-    } else {
-      qwen3_tts::SpeechPrompt prompt = tts->BuildPrompt(
-          job.text, engine_.config().speaker, tts_language_, "");
-      prompt.text_up_front = false;
-      tts->Generate(prompt, sampling, /*max_frames=*/400, cancel, on_frame,
-                    step_wrapper);
-    }
+    const qwen3_tts::SpeechPrompt prefix_prompt =
+        tts->BuildStreamingPrompt(speaker_, tts_language_, "");
+    const qwen3_tts::Qwen3TtsModel::StreamingPrefix *cached_prefix =
+        (speaker_ == engine_.config().speaker)
+            ? engine_.streaming_prefix(tts_language_)
+            : nullptr;
+    auto next_token = [&]() -> qwen3_tts::StreamingTextToken {
+      std::unique_lock<std::mutex> qlk(job.token_stream->mu);
+      job.token_stream->cv.wait(qlk, [&] {
+        return cancel.load() || job.token_stream->cancelled ||
+               !job.token_stream->tokens.empty() || job.token_stream->finished;
+      });
+      if (cancel.load() || job.token_stream->cancelled) {
+        return {qwen3_tts::StreamingTextToken::Kind::kCancelled, 0};
+      }
+      if (!job.token_stream->tokens.empty()) {
+        const int id = job.token_stream->tokens.front();
+        job.token_stream->tokens.pop_front();
+        return {qwen3_tts::StreamingTextToken::Kind::kToken, id};
+      }
+      return {qwen3_tts::StreamingTextToken::Kind::kEndOfText, 0};
+    };
+    tts->GenerateStreaming(prefix_prompt, sampling, /*max_frames=*/600, cancel,
+                           next_token, on_frame, step_wrapper, cached_prefix);
     decode_pending();
   } catch (const omni_common::GenerationCancelled &) {
     // Expected on barge-in interrupt
   } catch (const std::exception &e) {
-    std::cerr << "[amphionlive_talker] qwen3_tts error: " << e.what()
-              << std::endl;
+    // Log exception type only, never generated text.
+    std::cerr << "[amphionlive_talker] qwen3_tts failed: " << typeid(e).name()
+              << "\n";
   }
-}
-
-void TalkerStream::SynthesizeHttp(const ClauseJob &job,
-                                  const std::atomic<bool> &cancel) {
-  if (job.text.empty() || cancel.load()) {
-    return;
-  }
-  CURL *curl = curl_easy_init();
-  if (!curl) {
-    return;
-  }
-  const nlohmann::json body = {
-      {"model", engine_.config().http_model},
-      {"input", job.text},
-      {"response_format", "pcm"},
-      {"stream", true},
-  };
-  const std::string payload = body.dump();
-
-  struct curl_slist *headers = nullptr;
-  headers = curl_slist_append(headers, "Content-Type: application/json");
-  if (!engine_.config().http_api_key.empty()) {
-    const std::string auth =
-        "Authorization: Bearer " + engine_.config().http_api_key;
-    headers = curl_slist_append(headers, auth.c_str());
-  }
-
-  CurlStreamContext ctx;
-  ctx.reply_id = job.reply_id;
-  ctx.cancel = &cancel;
-  ctx.callback = &on_audio_;
-  ctx.t0 = std::chrono::steady_clock::now();
-  ctx.src_rate = engine_.config().http_sample_rate;
-  ctx.dst_rate = engine_.config().output_sample_rate;
-
-  curl_easy_setopt(curl, CURLOPT_URL, engine_.config().http_url.c_str());
-  curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-  curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
-  curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE,
-                   static_cast<long>(payload.size()));
-  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteCallback);
-  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
-  curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-  curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, CurlProgressCallback);
-  curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &ctx);
-  curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
-  curl_easy_setopt(curl, CURLOPT_PROXY,
-                   ""); // bypass local proxy for api.mosi.cn
-
-  (void)curl_easy_perform(curl);
-  curl_slist_free_all(headers);
-  curl_easy_cleanup(curl);
 }
 
 void TalkerStream::WorkerLoop() {
   while (true) {
-    ClauseJob job;
+    ReplyJob job;
     std::shared_ptr<std::atomic<bool>> cancel;
     {
       std::unique_lock<std::mutex> lk(mutex_);
@@ -691,15 +537,13 @@ void TalkerStream::WorkerLoop() {
       current_cancel_ = cancel;
     }
 
-    if (on_speaking_ && (!job.text.empty() || job.token_stream != nullptr)) {
+    if (on_speaking_ && job.token_stream != nullptr) {
       on_speaking_(true, job.reply_id);
     }
     if (engine_.config().backend == "qwen3_tts") {
       SynthesizeQwen3Tts(job, *cancel);
-    } else if (engine_.config().backend == "http") {
-      SynthesizeHttp(job, *cancel);
     }
-    if (job.is_last_clause && !cancel->load()) {
+    if (!cancel->load()) {
       if (on_audio_) {
         TalkerAudioChunk done;
         done.reply_id = job.reply_id;

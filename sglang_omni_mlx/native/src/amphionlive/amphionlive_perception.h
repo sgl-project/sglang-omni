@@ -16,6 +16,7 @@
 
 #include "amphionlive/amphionlive_config.h"
 #include "common/layers.h"
+#include "common/nemo_features.h"
 #include "mlx/mlx.h"
 #include "silero_vad/silero_vad.h"
 
@@ -103,7 +104,6 @@ public:
 
   int encoder_dim() const { return hidden_size_; }
   int num_layers() const { return num_layers_; }
-  const std::string &dtype_name() const { return options_.encoder_dtype; }
 
 private:
   mlx::core::array ExtractMel(const float *samples, int sample_count) const;
@@ -124,7 +124,6 @@ private:
   int RequiredChunkSamples(int end_mel_frame) const;
 
   AmphionLiveConfig config_;
-  RuntimeOptions options_;
   mlx::core::Dtype compute_dtype_ = mlx::core::float32;
 
   // Mel frontend parameters
@@ -133,8 +132,7 @@ private:
   int n_fft_ = 512;
   int win_length_ = 400;
   float preemphasis_ = 0.97f;
-  mlx::core::array mel_filters_;
-  mlx::core::array hann_window_;
+  std::unique_ptr<omni_common::NemoFeatureExtractor> mel_extractor_;
 
   // Encoder geometry
   int num_layers_ = 24;

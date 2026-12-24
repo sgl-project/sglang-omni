@@ -284,34 +284,6 @@ AmphionLiveEngine::AmphionLiveEngine(const AmphionLiveConfig &config,
   if (config_.header_frames == 0 || config_.header_frames == 1) {
     header_tail_.assign(header_ids_.begin() + 1, header_ids_.end());
   }
-  // Precompute structural XML draft templates for lossless RunToolBurst
-  // speculative verification (strip trailing '>' in case BPE merges '>Word').
-  tool_delegate_prefix_ids_ =
-      tokenizer_.Encode("<tool_call><function=delegate><parameter=text>");
-  const std::vector<int> gt_tok = tokenizer_.Encode(">");
-  if (!tool_delegate_prefix_ids_.empty() && !gt_tok.empty() &&
-      tool_delegate_prefix_ids_.back() == gt_tok[0]) {
-    tool_delegate_prefix_ids_.pop_back();
-  }
-  if (tool_delegate_prefix_ids_.size() < 2 ||
-      tool_delegate_prefix_ids_[0] != config_.tool_open_token_id) {
-    tool_delegate_prefix_ids_.clear();
-  }
-  tool_close_suffix_ids_ =
-      tokenizer_.Encode("</parameter></function></tool_call>");
-  if (tool_close_suffix_ids_.size() < 2 ||
-      tool_close_suffix_ids_.back() != config_.tool_close_token_id) {
-    tool_close_suffix_ids_.clear();
-  }
-  if (options_.gpu_clock_hold) {
-    gpu_clock_hold_ = std::make_unique<omni_common::GpuClockHold>();
-  }
-}
-
-void AmphionLiveEngine::TouchGpuClock() const {
-  if (gpu_clock_hold_) {
-    gpu_clock_hold_->Touch();
-  }
 }
 
 void AmphionLiveEngine::WarmupShaders() const {
@@ -319,8 +291,6 @@ void AmphionLiveEngine::WarmupShaders() const {
   auto caches = thinker_.NewCaches();
   auto fuse_cache = heads_.NewFusionCache();
   auto yield_cache = heads_.NewYieldCache();
-  std::optional<mx::array> fuse_hist;
-  std::optional<mx::array> yield_hist;
 
   // 1) System-like multi-token prefill (length = header_ids.size() + 2)
   std::vector<int> seed_ids = header_ids_;
@@ -330,14 +300,8 @@ void AmphionLiveEngine::WarmupShaders() const {
   const mx::array zero_u = mx::zeros_like(seed_emb);
   const mx::array open_m =
       mx::zeros({1, static_cast<int>(seed_ids.size())}, mx::bool_);
-  mx::array fused_seed = mx::zeros({1}, thinker_.dtype());
-  if (options_.fast_fusion_cache) {
-    fused_seed = heads_.FuseCached(seed_emb, zero_u, open_m, fuse_cache);
-  } else {
-    auto [fs, ps] = heads_.Fuse(seed_emb, zero_u, open_m, std::nullopt);
-    fused_seed = fs;
-    fuse_hist = ps;
-  }
+  const mx::array fused_seed =
+      heads_.FuseCached(seed_emb, zero_u, open_m, fuse_cache);
   auto f0 = thinker_.ForwardLast(fused_seed, caches, true);
   // Warm up put_along_axis scatter (used by start_pad_bias & decision burst!)
   const mx::array pad_idx = mx::array({cfg.pad_token_id}, {1}, mx::int32);
@@ -355,56 +319,29 @@ void AmphionLiveEngine::WarmupShaders() const {
                   {1, 1, cfg.backbone.hidden_size});
   const mx::array t1 = thinker_.EmbedTokenIds({cfg.pad_token_id});
   const mx::array c1 = mx::array({true}, {1, 1}, mx::bool_);
-  mx::array f_step = mx::zeros({1}, thinker_.dtype());
-  if (options_.fast_fusion_cache) {
-    f_step = heads_.FuseCached(t1, u1, c1, fuse_cache);
-  } else {
-    auto [fs, ps] = heads_.Fuse(t1, u1, c1, fuse_hist);
-    f_step = fs;
-    fuse_hist = ps;
-  }
+  const mx::array f_step = heads_.FuseCached(t1, u1, c1, fuse_cache);
   auto f1 = thinker_.ForwardLast(f_step, caches, true);
   const mx::array tok1 = mx::argmax(f1.last_logits, -1);
-  mx::array yl_closed = mx::zeros({}, mx::float32);
-  mx::array yl_open = mx::zeros({}, mx::float32);
-  if (options_.fast_fusion_cache) {
-    yl_closed =
-        heads_.ReadoutYieldLogitCached(f1.last_hidden, enc1, yield_cache, false,
-                                       cfg.decode_preset.yield_readout);
-    yl_open =
-        heads_.ReadoutYieldLogitCached(f1.last_hidden, enc1, yield_cache, true,
-                                       cfg.decode_preset.yield_readout);
-  } else {
-    auto [yc, yh1] =
-        heads_.ReadoutYieldLogit(f1.last_hidden, enc1, yield_hist, false,
-                                 cfg.decode_preset.yield_readout);
-    auto [yo, yh2] = heads_.ReadoutYieldLogit(f1.last_hidden, enc1, yh1, true,
-                                              cfg.decode_preset.yield_readout);
-    yl_closed = yc;
-    yl_open = yo;
-  }
+  const mx::array yl_closed =
+      heads_.ReadoutYieldLogitCached(f1.last_hidden, enc1, yield_cache, false,
+                                     cfg.decode_preset.yield_readout);
+  const mx::array yl_open = heads_.ReadoutYieldLogitCached(
+      f1.last_hidden, enc1, yield_cache, true, cfg.decode_preset.yield_readout);
 
-  // 3) Header burst FuseOpenText + multi-token extend ForwardLast +
+  // 3) Header burst FuseOpenTextCached + multi-token extend ForwardLast +
   //    custom ArgmaxLogits / ControlLogits / ForwardWithCheckpoint1 warmup!
   const mx::array hdr_emb = thinker_.EmbedTokenIds(header_ids_);
-  mx::array fused_hdr = options_.fast_fusion_cache
-                            ? heads_.FuseOpenTextCached(hdr_emb, fuse_cache)
-                            : heads_.FuseOpenText(hdr_emb, fuse_hist).fused;
+  const mx::array fused_hdr = heads_.FuseOpenTextCached(hdr_emb, fuse_cache);
   auto f_hdr = thinker_.ForwardLast(fused_hdr, caches, false);
   const mx::array tok_hdr =
       thinker_.ArgmaxLogits(f_hdr.last_hidden, cfg.pad_token_id,
                             -std::numeric_limits<float>::infinity());
   const mx::array ctrl_w = thinker_.ControlLogits(f1.last_hidden);
 
-  std::vector<mx::array> warm_evals = {tok0,    tok1,    yl_closed,
-                                       yl_open, tok_hdr, ctrl_w};
-  if (options_.spec_header_coprefill || options_.spec_dual_frame) {
-    const mx::array pair_emb = mx::concatenate({f_step, f_step}, 1);
-    auto ck = thinker_.ForwardWithCheckpoint1(pair_emb, caches);
-    warm_evals.push_back(ck.first_hidden);
-    warm_evals.push_back(ck.last_hidden);
-  }
-  mx::eval(warm_evals);
+  const mx::array pair_emb = mx::concatenate({f_step, f_step}, 1);
+  auto ck = thinker_.ForwardWithCheckpoint1(pair_emb, caches);
+  mx::eval({tok0, tok1, yl_closed, yl_open, tok_hdr, ctrl_w, ck.first_hidden,
+            ck.last_hidden});
   mx::clear_cache();
 }
 
@@ -470,33 +407,11 @@ AmphionLiveSession::AmphionLiveSession(const AmphionLiveEngine &engine)
     : engine_(engine), preset_(engine.config().decode_preset),
       previous_token_id_(engine.config().pad_token_id) {}
 
-void AmphionLiveSession::AppendFusionHistory(const mx::array &projected) {
-  const int max_hist = engine_.heads().fusion_history_frames();
-  if (max_hist <= 0) {
-    fusion_history_.reset();
-    return;
-  }
-  if (!fusion_history_.has_value()) {
-    const int len = projected.shape(1);
-    const int start = std::max(0, len - max_hist);
-    fusion_history_ =
-        mx::slice(projected, {0, start, 0}, {1, len, projected.shape(2)});
-  } else {
-    const mx::array combined =
-        mx::concatenate({*fusion_history_, projected}, 1);
-    const int len = combined.shape(1);
-    const int start = std::max(0, len - max_hist);
-    fusion_history_ =
-        mx::slice(combined, {0, start, 0}, {1, len, combined.shape(2)});
-  }
-}
-
 double
 AmphionLiveSession::Start(const std::string &mode, const std::string &language,
                           const std::string &instructions,
                           const std::optional<DecodePreset> &preset_override) {
   const auto t0 = std::chrono::steady_clock::now();
-  engine_.TouchGpuClock();
   preset_ = preset_override.value_or(engine_.config().decode_preset);
   perception_state_ = engine_.perception().NewSession();
   caches_ = engine_.thinker().NewCaches();
@@ -509,8 +424,6 @@ AmphionLiveSession::Start(const std::string &mode, const std::string &language,
   in_header_ = false;
   reply_counter_ = 0;
   active_reply_.reset();
-  fusion_history_.reset();
-  yield_audio_history_.reset();
   fusion_kv_cache_ = engine_.heads().NewFusionCache();
   yield_kv_cache_ = engine_.heads().NewYieldCache();
   pending_inserts_.clear();
@@ -524,9 +437,8 @@ AmphionLiveSession::Start(const std::string &mode, const std::string &language,
   recent_users_.clear();
   pending_barge_frames_.clear();
   pending_replay_users_.clear();
-  is_idle_paused_ = false;
   quiet_frames_since_reply_ = 0;
-  talker_speaking_ = false;
+  ClearTalkerSpeaking();
   yielded_reply_ids_.clear();
   spec_next_.reset();
 
@@ -542,37 +454,24 @@ AmphionLiveSession::Start(const std::string &mode, const std::string &language,
   const mx::array zero_user = mx::zeros_like(sys_emb);
   const mx::array open_mask =
       mx::zeros({1, static_cast<int>(sys_ids.size())}, mx::bool_);
-  mx::array fused_sys = mx::zeros({1}, engine_.thinker().dtype());
-  if (engine_.options().fast_fusion_cache) {
-    fused_sys = engine_.heads().FuseCached(sys_emb, zero_user, open_mask,
-                                           fusion_kv_cache_);
-  } else {
-    auto [fs, proj_sys] =
-        engine_.heads().Fuse(sys_emb, zero_user, open_mask, std::nullopt);
-    fused_sys = std::move(fs);
-    AppendFusionHistory(proj_sys);
-  }
+  const mx::array fused_sys = engine_.heads().FuseCached(
+      sys_emb, zero_user, open_mask, fusion_kv_cache_);
 
   // Prefill Thinker caches with system prompt (no logits needed yet!)
   auto prefill_res = engine_.thinker().ForwardLast(fused_sys, caches_,
                                                    /*compute_logits=*/false);
   mx::eval(prefill_res.last_hidden);
-  if (fusion_history_.has_value()) {
-    mx::eval(*fusion_history_);
+  std::vector<mx::array> kv_eval;
+  for (const auto &k : fusion_kv_cache_.keys) {
+    if (k.has_value())
+      kv_eval.push_back(*k);
   }
-  if (engine_.options().fast_fusion_cache) {
-    std::vector<mx::array> kv_eval;
-    for (const auto &k : fusion_kv_cache_.keys) {
-      if (k.has_value())
-        kv_eval.push_back(*k);
-    }
-    for (const auto &v : fusion_kv_cache_.values) {
-      if (v.has_value())
-        kv_eval.push_back(*v);
-    }
-    if (!kv_eval.empty())
-      mx::eval(kv_eval);
+  for (const auto &v : fusion_kv_cache_.values) {
+    if (v.has_value())
+      kv_eval.push_back(*v);
   }
+  if (!kv_eval.empty())
+    mx::eval(kv_eval);
   position_count_ = static_cast<int>(sys_ids.size());
   return ElapsedMs(t0);
 }
@@ -589,33 +488,45 @@ bool AmphionLiveSession::InsertMessage(const std::string &role,
   const int remaining =
       engine_.options().max_context_tokens - position_count_ - pending_len -
       static_cast<int>(pending_replay_users_.size()) - 1 - burst_reserve;
-  if (role == "tool" && static_cast<int>(ids.size()) > remaining) {
+  if (static_cast<int>(ids.size()) > remaining) {
     return false;
   }
   pending_inserts_.push_back(ids);
-  is_idle_paused_ = false;
   quiet_frames_since_reply_ = 0;
   return true;
 }
 
 void AmphionLiveSession::UpdateTalkerSpeaking(bool speaking,
                                               std::optional<int> reply_id) {
-  if (!speaking && reply_id.has_value() && active_reply_.has_value() &&
-      *reply_id != active_reply_->reply_id) {
-    return;
+  std::lock_guard<std::mutex> lk(talker_state_mu_);
+  if (speaking) {
+    talker_speaking_ = true;
+    talker_speaking_reply_id_ = reply_id.value_or(-1);
+  } else if (!reply_id.has_value() || talker_speaking_reply_id_ < 0 ||
+             talker_speaking_reply_id_ == *reply_id) {
+    talker_speaking_ = false;
+    talker_speaking_reply_id_ = -1;
   }
-  talker_speaking_ = speaking;
-  if (!talker_speaking_ && active_reply_.has_value() &&
-      active_reply_->text_finished) {
-    active_reply_.reset();
-  }
+}
+
+bool AmphionLiveSession::IsTalkerSpeakingFor(int reply_id) const {
+  std::lock_guard<std::mutex> lk(talker_state_mu_);
+  return talker_speaking_ && (talker_speaking_reply_id_ < 0 ||
+                              talker_speaking_reply_id_ == reply_id);
+}
+
+void AmphionLiveSession::ClearTalkerSpeaking() {
+  std::lock_guard<std::mutex> lk(talker_state_mu_);
+  talker_speaking_ = false;
+  talker_speaking_reply_id_ = -1;
 }
 
 bool AmphionLiveSession::IsReplySpeaking() const {
   return active_reply_.has_value() &&
          yielded_reply_ids_.count(active_reply_->reply_id) == 0 &&
          !active_reply_->speech_pending &&
-         (talker_speaking_ || !active_reply_->text_finished);
+         (IsTalkerSpeakingFor(active_reply_->reply_id) ||
+          !active_reply_->text_finished);
 }
 
 bool AmphionLiveSession::IsSpeechAt(int block_index, bool over_reply) const {
@@ -646,8 +557,7 @@ bool AmphionLiveSession::IsHeaderSpecWindow(int frame_idx) const {
   }
   const int since = frame_idx - *last_voice_frame_;
   // Start speculative T=6 header co-prefill after 5 quiet frames (400 ms) so
-  // intra-utterance pauses keep T=2 dual-frame speed while both early confident
-  // replies (delegation blk 40) and bias-window replies avoid double-forward!
+  // reply-opening frames avoid a double 9B backbone forward (~89 ms > 80 ms).
   return since >= 5 && since <= preset_.bias_window_end_frames;
 }
 
@@ -809,7 +719,7 @@ void AmphionLiveSession::FinalizeFrameTransition(FrameResult &res,
       res.reply_text = engine_.tokenizer().Decode(active_reply_->token_ids,
                                                   /*skip_special_tokens=*/true);
       active_reply_.reset();
-      talker_speaking_ = false;
+      ClearTalkerSpeaking();
     }
   } else if (engine_.header_tail().empty()) {
     if (final_token_id == cfg.im_start_token_id) {
@@ -824,73 +734,12 @@ void AmphionLiveSession::FinalizeFrameTransition(FrameResult &res,
   ++frame_index_;
 }
 
-bool AmphionLiveSession::TrySpeculativeToolDraft(const std::vector<int> &draft,
-                                                 std::vector<int> &tool_tokens,
-                                                 int &next_in) {
-  if (!engine_.options().spec_tool_xml ||
-      !engine_.options().fast_fusion_cache || draft.size() < 2 ||
-      draft[0] != next_in) {
-    return false;
-  }
-  // Snapshot caches & fusion KV before speculative batched pass (O(1) refcopy)
-  const auto caches_snap = caches_;
-  const auto fuse_snap = fusion_kv_cache_;
-
-  const mx::array draft_emb = engine_.thinker().EmbedTokenIds(draft);
-  const mx::array fused_draft =
-      engine_.heads().FuseOpenTextCached(draft_emb, fusion_kv_cache_);
-  const mx::array all_h =
-      engine_.thinker().ForwardAllHidden(fused_draft, caches_);
-  const mx::array preds_arr = engine_.thinker().ArgmaxLogitsBatch(all_h);
-  mx::eval(preds_arr);
-  const int *preds = preds_arr.data<int>();
-
-  const size_t n = draft.size();
-  size_t match_end = 0;
-  while (match_end + 1 < n && preds[match_end] == draft[match_end + 1]) {
-    ++match_end;
-  }
-
-  if (match_end + 1 == n) {
-    // 100% of speculative draft accepted!
-    for (size_t i = 1; i < n; ++i) {
-      tool_tokens.push_back(draft[i]);
-    }
-    position_count_ += static_cast<int>(n);
-    next_in = preds[n - 1];
-    return true;
-  }
-
-  // Partial match (0..match_end): rollback to snapshot and commit ONLY the
-  // accepted prefix draft[0..match_end] in 1 clean pass!
-  caches_ = caches_snap;
-  fusion_kv_cache_ = fuse_snap;
-  std::vector<int> accepted(draft.begin(),
-                            draft.begin() +
-                                static_cast<std::ptrdiff_t>(match_end + 1));
-  const mx::array acc_emb = engine_.thinker().EmbedTokenIds(accepted);
-  const mx::array fused_acc =
-      engine_.heads().FuseOpenTextCached(acc_emb, fusion_kv_cache_);
-  auto acc_fwd = engine_.thinker().ForwardLast(fused_acc, caches_, false);
-  mx::eval(acc_fwd.last_hidden);
-  for (size_t i = 1; i <= match_end; ++i) {
-    tool_tokens.push_back(draft[i]);
-  }
-  position_count_ += static_cast<int>(match_end + 1);
-  next_in = preds[match_end];
-  return true;
-}
-
 void AmphionLiveSession::RunToolBurst(FrameResult &res, int opening_token_id) {
   const auto &cfg = engine_.config();
   std::vector<int> tool_tokens = {opening_token_id};
   int next_in = opening_token_id;
-  bool tried_prefix = false;
-  bool tried_suffix = false;
-  const auto &prefix_draft = engine_.tool_delegate_prefix_ids();
-  const auto &suffix_draft = engine_.tool_close_suffix_ids();
 
-  auto finish_tool_call = [&](bool already_fed_close_tok) {
+  auto finish_tool_call = [&]() {
     const std::string raw =
         engine_.tokenizer().Decode(tool_tokens, /*skip_special_tokens=*/false);
     std::string err;
@@ -908,25 +757,14 @@ void AmphionLiveSession::RunToolBurst(FrameResult &res, int opening_token_id) {
         (!active_reply_.has_value() || !active_reply_->token_ids.empty() ||
          active_reply_->text_finished);
     if (close_tool_msg) {
-      if (!already_fed_close_tok) {
-        const mx::array close_emb =
-            engine_.thinker().EmbedTokenIds({cfg.tool_close_token_id});
-        mx::array close_step = mx::zeros({1}, engine_.thinker().dtype());
-        if (engine_.options().fast_fusion_cache) {
-          close_step =
-              engine_.heads().FuseOpenTextCached(close_emb, fusion_kv_cache_);
-        } else {
-          const auto close_fused =
-              engine_.heads().FuseOpenText(close_emb, fusion_history_);
-          fusion_history_ = close_fused.history;
-          close_step = close_fused.fused;
-        }
-        auto close_fwd =
-            engine_.thinker().ForwardLast(close_step, caches_,
-                                          /*compute_logits=*/false);
-        mx::eval(close_fwd.last_hidden);
-        ++position_count_;
-      }
+      const mx::array close_emb =
+          engine_.thinker().EmbedTokenIds({cfg.tool_close_token_id});
+      const mx::array close_step =
+          engine_.heads().FuseOpenTextCached(close_emb, fusion_kv_cache_);
+      auto close_fwd = engine_.thinker().ForwardLast(close_step, caches_,
+                                                     /*compute_logits=*/false);
+      mx::eval(close_fwd.last_hidden);
+      ++position_count_;
       is_open_ = false;
       FinalizeFrameTransition(res, cfg.im_end_token_id);
       return;
@@ -935,73 +773,14 @@ void AmphionLiveSession::RunToolBurst(FrameResult &res, int opening_token_id) {
   };
 
   while (true) {
-    int tok = -1;
-    // 1) Lossless structural XML prefix speculation:
-    //    `<tool_call><function=delegate><parameter=text` (8 tokens in 1 pass!)
-    if (!tried_prefix && !prefix_draft.empty() && next_in == prefix_draft[0]) {
-      tried_prefix = true;
-      if (TrySpeculativeToolDraft(prefix_draft, tool_tokens, next_in)) {
-        tok = next_in;
-      }
-    }
-    // 2) Lossless structural XML suffix speculation when `</` (or BPE-merged
-    //    token ending in `</`, such as `.</` = 3786!) appears:
-    //    `</parameter></function></tool_call>` (5-6 tokens in 1 pass!)
-    if (tok < 0 && !tried_suffix && suffix_draft.size() >= 2) {
-      bool matches_close_start = (next_in == suffix_draft[0]);
-      if (!matches_close_start && next_in >= 0) {
-        const std::string piece = engine_.tokenizer().Decode(
-            {next_in}, /*skip_special_tokens=*/false);
-        if (piece.size() >= 2 &&
-            piece.compare(piece.size() - 2, 2, "</") == 0) {
-          matches_close_start = true;
-        }
-      }
-      if (matches_close_start) {
-        tried_suffix = true;
-        const bool close_tool_msg =
-            cfg.fused_call_after_reply &&
-            (!active_reply_.has_value() || !active_reply_->token_ids.empty() ||
-             active_reply_->text_finished);
-        std::vector<int> s_draft;
-        s_draft.reserve(suffix_draft.size());
-        s_draft.push_back(next_in);
-        const size_t tail_end =
-            close_tool_msg ? suffix_draft.size() : (suffix_draft.size() - 1);
-        for (size_t i = 1; i < tail_end; ++i) {
-          s_draft.push_back(suffix_draft[i]);
-        }
-        const size_t before_sz = tool_tokens.size();
-        if (TrySpeculativeToolDraft(s_draft, tool_tokens, next_in)) {
-          if (close_tool_msg &&
-              tool_tokens.size() == before_sz + s_draft.size() - 1 &&
-              tool_tokens.back() == cfg.tool_close_token_id) {
-            finish_tool_call(/*already_fed_close_tok=*/true);
-            return;
-          }
-          tok = next_in;
-        }
-      }
-    }
-
-    if (tok < 0) {
-      const mx::array emb = engine_.thinker().EmbedTokenIds({next_in});
-      mx::array fused_step = mx::zeros({1}, engine_.thinker().dtype());
-      if (engine_.options().fast_fusion_cache) {
-        fused_step = engine_.heads().FuseOpenTextCached(emb, fusion_kv_cache_);
-      } else {
-        const auto open_fused =
-            engine_.heads().FuseOpenText(emb, fusion_history_);
-        fusion_history_ = open_fused.history;
-        fused_step = open_fused.fused;
-      }
-      const auto fwd =
-          engine_.thinker().ForwardLast(fused_step, caches_, false);
-      ++position_count_;
-      const mx::array tok_arr = engine_.thinker().ArgmaxLogits(fwd.last_hidden);
-      mx::eval(tok_arr);
-      tok = tok_arr.item<int>();
-    }
+    const mx::array emb = engine_.thinker().EmbedTokenIds({next_in});
+    const mx::array fused_step =
+        engine_.heads().FuseOpenTextCached(emb, fusion_kv_cache_);
+    const auto fwd = engine_.thinker().ForwardLast(fused_step, caches_, false);
+    ++position_count_;
+    const mx::array tok_arr = engine_.thinker().ArgmaxLogits(fwd.last_hidden);
+    mx::eval(tok_arr);
+    const int tok = tok_arr.item<int>();
 
     if (tok == cfg.pad_token_id || tok == cfg.im_start_token_id ||
         tok == cfg.im_end_token_id || tok == cfg.tool_open_token_id) {
@@ -1017,7 +796,7 @@ void AmphionLiveSession::RunToolBurst(FrameResult &res, int opening_token_id) {
     }
     tool_tokens.push_back(tok);
     if (tok == cfg.tool_close_token_id) {
-      finish_tool_call(/*already_fed_close_tok=*/false);
+      finish_tool_call();
       return;
     }
     if (static_cast<int>(tool_tokens.size()) >= kDefaultMaxToolTokens) {
@@ -1070,16 +849,8 @@ void AmphionLiveSession::RunHeaderAndDecisionBurst(FrameResult &res) {
   burst_ids.insert(burst_ids.end(), tail.begin(), tail.end());
 
   const mx::array burst_emb = engine_.thinker().EmbedTokenIds(burst_ids);
-  mx::array fused_burst_arr = mx::zeros({1}, engine_.thinker().dtype());
-  if (engine_.options().fast_fusion_cache) {
-    fused_burst_arr =
-        engine_.heads().FuseOpenTextCached(burst_emb, fusion_kv_cache_);
-  } else {
-    const auto fused_burst =
-        engine_.heads().FuseOpenText(burst_emb, fusion_history_);
-    fusion_history_ = fused_burst.history;
-    fused_burst_arr = fused_burst.fused;
-  }
+  const mx::array fused_burst_arr =
+      engine_.heads().FuseOpenTextCached(burst_emb, fusion_kv_cache_);
 
   is_open_ = true;
   in_header_ = true;
@@ -1122,7 +893,6 @@ FrameResult AmphionLiveSession::StepBufferedBlock(const float *block_samples,
                                                   int block_sample_count,
                                                   bool eos) {
   const auto t_total = std::chrono::steady_clock::now();
-  engine_.TouchGpuClock();
   const PerceptionOutput perc = engine_.perception().FinalizeBufferedBlock(
       perception_state_, block_samples, block_sample_count);
   return StepFrameCore(perc, eos, t_total);
@@ -1131,7 +901,6 @@ FrameResult AmphionLiveSession::StepBufferedBlock(const float *block_samples,
 FrameResult AmphionLiveSession::StepBlock(const float *samples,
                                           int sample_count, bool eos) {
   const auto t_total = std::chrono::steady_clock::now();
-  engine_.TouchGpuClock();
   const PerceptionOutput perc =
       engine_.perception().StepBlock(perception_state_, samples, sample_count);
   return StepFrameCore(perc, eos, t_total);
@@ -1161,6 +930,30 @@ FrameResult AmphionLiveSession::StepFrameCore(
     return res;
   }
 
+  if (active_reply_.has_value() && active_reply_->text_finished &&
+      !IsTalkerSpeakingFor(active_reply_->reply_id)) {
+    active_reply_.reset();
+  }
+
+  // Enforce Thinker KV context limit to bound unified memory on long sessions.
+  const int reserve_step = static_cast<int>(engine_.header_ids().size()) + 4;
+  if (position_count_ + reserve_step >= engine_.options().max_context_tokens) {
+    res.context_exhausted = true;
+    if (active_reply_.has_value() && !active_reply_->text_finished) {
+      active_reply_->text_finished = true;
+      res.reply_id = active_reply_->reply_id;
+      res.reply_finished = true;
+      res.reply_done_reason = "max_patches";
+      res.reply_text =
+          engine_.tokenizer().Decode(active_reply_->token_ids, true);
+      if (!IsTalkerSpeakingFor(active_reply_->reply_id)) {
+        active_reply_.reset();
+      }
+    }
+    res.timing.total_ms = ElapsedMs(t_total);
+    return res;
+  }
+
   // Idle pause check
   const bool can_pause = engine_.options().idle_pause &&
                          !active_reply_.has_value() && !is_open_ &&
@@ -1168,13 +961,11 @@ FrameResult AmphionLiveSession::StepFrameCore(
                          !yield_consumed_ && pending_replay_users_.empty();
   if (can_pause) {
     if (perc.is_listening_speech) {
-      is_idle_paused_ = false;
       quiet_frames_since_reply_ = 0;
     } else {
       ++quiet_frames_since_reply_;
       if (quiet_frames_since_reply_ > kIdlePauseQuietFrames) {
         spec_next_.reset();
-        is_idle_paused_ = true;
         res.idle_paused = true;
         res.frame_index = frame_index_++;
         res.timing.total_ms = ElapsedMs(t_total);
@@ -1182,33 +973,31 @@ FrameResult AmphionLiveSession::StepFrameCore(
       }
     }
   } else {
-    is_idle_paused_ = false;
     quiet_frames_since_reply_ = 0;
   }
 
   res.has_frame = true;
   res.frame_index = frame_index_;
   const auto &cfg = engine_.config();
-  const auto &opts = engine_.options();
   const mx::array &encoder_frame = *perc.encoder_frame; // [1024]
 
   // Helper to resolve 3-row closed-slot control logits into an exact token ID.
-  // Theorem: when pad_logit + bias >= max(im_start_logit, tool_open_logit),
-  // full-vocab argmax CANNOT be im_start or tool_open, and closed-slot fusion
-  // discards text_embeddings — so returning pad_token_id is 100% bit-exact!
+  // Theorem: when pad_logit + bias strictly exceeds max(im_start_logit,
+  // tool_open_logit) beyond bf16 rounding margin, full-vocab argmax CANNOT be
+  // im_start or tool_open (including ties where im_start_id < pad_id), and
+  // closed-slot fusion discards text_embeddings — so returning pad_token_id is
+  // bit-exact. Near ties fall through to exact full-vocab ArgmaxLogits.
   auto resolve_closed_control = [&](const mx::array &ctrl_arr,
-                                    const mx::array &hidden_1h, bool bias_open,
-                                    bool skip_full_verify) -> int {
+                                    const mx::array &hidden_1h,
+                                    bool bias_open) -> int {
     const float *c = ctrl_arr.data<float>();
     const float pad_bias = bias_open ? preset_.start_pad_bias : 0.0f;
     const float pad_v = c[0] + pad_bias;
     const float im_v = c[1];
     const float tool_v = c[2];
-    if (pad_v >= im_v && pad_v >= tool_v) {
+    const float margin = std::max(1e-3f, std::abs(pad_v) * 0.02f);
+    if (pad_v > im_v + margin && pad_v > tool_v + margin) {
       return cfg.pad_token_id;
-    }
-    if (skip_full_verify) {
-      return (im_v >= tool_v) ? cfg.im_start_token_id : cfg.tool_open_token_id;
     }
     const mx::array exact_tok = engine_.thinker().ArgmaxLogits(
         hidden_1h, bias_open ? cfg.pad_token_id : -1, pad_bias);
@@ -1246,8 +1035,8 @@ FrameResult AmphionLiveSession::StepFrameCore(
     mx::eval({ctrl_arr, y_prob_arr});
 
     const float yield_prob = y_prob_arr.item<float>();
-    const int sampled_tok = resolve_closed_control(
-        ctrl_arr, hit.hidden, bias_open, /*skip_full_verify=*/false);
+    const int sampled_tok =
+        resolve_closed_control(ctrl_arr, hit.hidden, bias_open);
     res.timing.yield_ms = ElapsedMs(t_yld);
     res.sampled_token_id = sampled_tok;
     res.yield_prob = yield_prob;
@@ -1275,8 +1064,9 @@ FrameResult AmphionLiveSession::StepFrameCore(
       bias_open_now || IsHeaderSpecWindow(res.frame_index);
 
   // Path 1: speculative T=6 header co-prefill during post-speech reply window.
-  if (opts.spec_header_coprefill && opts.fast_fusion_cache && clean_closed &&
-      header_spec_now && !engine_.header_tail().empty() &&
+  // Without co-prefill, an opening frame runs 9B twice (~42 + 46 = 88 ms > 80
+  // ms SLO); fusing slot0 + assistant header reads weights once (~52 ms).
+  if (clean_closed && header_spec_now && !engine_.header_tail().empty() &&
       engine_.decision_with_word() &&
       previous_token_id_ != cfg.im_start_token_id) {
     const auto t_fuse = std::chrono::steady_clock::now();
@@ -1315,13 +1105,10 @@ FrameResult AmphionLiveSession::StepFrameCore(
         ckpt.first_hidden, encoder_frame, yield_kv_cache_,
         /*text_frame=*/false, preset_.yield_readout);
     const mx::array y_prob_arr = mx::sigmoid(y_logit);
-    // Evaluate control logits, yield prob, and last_hidden (materializes T=6
-    // caches)
     mx::eval({ctrl_arr, y_prob_arr, ckpt.last_hidden});
     const float yield_prob = y_prob_arr.item<float>();
     const int sampled_tok = resolve_closed_control(ctrl_arr, ckpt.first_hidden,
-                                                   /*bias_open=*/bias_open_now,
-                                                   /*skip_full_verify=*/false);
+                                                   /*bias_open=*/bias_open_now);
     res.timing.yield_ms = ElapsedMs(t_yld);
     res.sampled_token_id = sampled_tok;
     res.yield_prob = yield_prob;
@@ -1329,7 +1116,6 @@ FrameResult AmphionLiveSession::StepFrameCore(
     const auto t_burst = std::chrono::steady_clock::now();
     res.yield_fired = AdvanceYieldDecision(yield_prob, false, false, 0);
     if (!res.yield_fired && sampled_tok == cfg.im_start_token_id) {
-      // SPECULATIVE HEADER HIT! Caches & fusion KV are ALREADY at t=6!
       position_count_ += static_cast<int>(joint_emb.shape(1));
       is_open_ = true;
       in_header_ = true;
@@ -1339,7 +1125,6 @@ FrameResult AmphionLiveSession::StepFrameCore(
       mx::eval(first_tok_arr);
       EmitFirstDecisionToken(res, first_tok_arr.item<int>());
     } else {
-      // Speculative header rejected: exact rollback to t=1!
       engine_.thinker().RollbackToCheckpoint1(
           caches_, std::move(ckpt.gdn_checkpoint1),
           static_cast<int>(joint_emb.shape(1)));
@@ -1358,8 +1143,8 @@ FrameResult AmphionLiveSession::StepFrameCore(
 
   // Path 2: T=2 dual-frame closed-slot speculation using the second encoder
   // frame.
-  if (opts.spec_dual_frame && opts.fast_fusion_cache && clean_closed &&
-      !header_spec_now && !perception_state_.ready_frames.empty() &&
+  if (clean_closed && !header_spec_now &&
+      !perception_state_.ready_frames.empty() &&
       previous_token_id_ != cfg.im_start_token_id) {
     const auto t_fuse = std::chrono::steady_clock::now();
     const mx::array &next_enc = perception_state_.ready_frames.front();
@@ -1414,9 +1199,8 @@ FrameResult AmphionLiveSession::StepFrameCore(
     ++position_count_;
 
     const float yield_prob = y_prob_arr.item<float>();
-    const int sampled_tok =
-        resolve_closed_control(ctrl_arr, ckpt.first_hidden, /*bias_open=*/false,
-                               /*skip_full_verify=*/false);
+    const int sampled_tok = resolve_closed_control(ctrl_arr, ckpt.first_hidden,
+                                                   /*bias_open=*/bias_open_now);
     res.timing.yield_ms = ElapsedMs(t_yld);
     res.sampled_token_id = sampled_tok;
     res.yield_prob = yield_prob;
@@ -1441,7 +1225,7 @@ FrameResult AmphionLiveSession::StepFrameCore(
     return res;
   }
 
-  // Path 3: standard single-frame path (open speaking, replay, inserts).
+  // Path 2: standard single-frame path (open speaking, replay, inserts).
   const auto t_fuse = std::chrono::steady_clock::now();
   std::vector<mx::array> input_blocks;
 
@@ -1453,15 +1237,8 @@ FrameResult AmphionLiveSession::StepFrameCore(
     const std::vector<int> pads(static_cast<size_t>(rlen), cfg.pad_token_id);
     const mx::array pad_embs = engine_.thinker().EmbedTokenIds(pads);
     const mx::array closed = mx::ones({1, rlen}, mx::bool_);
-    if (opts.fast_fusion_cache) {
-      input_blocks.push_back(engine_.heads().FuseCached(
-          pad_embs, replay_users, closed, fusion_kv_cache_));
-    } else {
-      const auto [fused_r, proj_r] =
-          engine_.heads().Fuse(pad_embs, replay_users, closed, fusion_history_);
-      AppendFusionHistory(proj_r);
-      input_blocks.push_back(fused_r);
-    }
+    input_blocks.push_back(engine_.heads().FuseCached(
+        pad_embs, replay_users, closed, fusion_kv_cache_));
     pending_replay_users_.clear();
   }
 
@@ -1476,15 +1253,8 @@ FrameResult AmphionLiveSession::StepFrameCore(
     const mx::array zeros = mx::zeros_like(ins_embs);
     const mx::array open =
         mx::zeros({1, static_cast<int>(flat_ids.size())}, mx::bool_);
-    if (opts.fast_fusion_cache) {
-      input_blocks.push_back(
-          engine_.heads().FuseCached(ins_embs, zeros, open, fusion_kv_cache_));
-    } else {
-      const auto [fused_i, proj_i] =
-          engine_.heads().Fuse(ins_embs, zeros, open, fusion_history_);
-      AppendFusionHistory(proj_i);
-      input_blocks.push_back(fused_i);
-    }
+    input_blocks.push_back(
+        engine_.heads().FuseCached(ins_embs, zeros, open, fusion_kv_cache_));
   }
 
   // 3) Current 80 ms frame slot
@@ -1509,15 +1279,8 @@ FrameResult AmphionLiveSession::StepFrameCore(
       consumed ? engine_.heads().ControlEmbedding(kYieldControlSlot)
                : engine_.thinker().EmbedTokenIds({input_tok});
   const mx::array closed_flag = mx::array({is_closed_slot}, {1, 1}, mx::bool_);
-  if (opts.fast_fusion_cache) {
-    input_blocks.push_back(engine_.heads().FuseCached(
-        slot_text_emb, user_emb, closed_flag, fusion_kv_cache_));
-  } else {
-    const auto [fused_slot, proj_slot] = engine_.heads().Fuse(
-        slot_text_emb, user_emb, closed_flag, fusion_history_);
-    AppendFusionHistory(proj_slot);
-    input_blocks.push_back(fused_slot);
-  }
+  input_blocks.push_back(engine_.heads().FuseCached(
+      slot_text_emb, user_emb, closed_flag, fusion_kv_cache_));
 
   if (preset_.replay_barge_in) {
     recent_users_.push_back({res.frame_index, user_emb, is_closed_slot});
@@ -1533,21 +1296,17 @@ FrameResult AmphionLiveSession::StepFrameCore(
   const mx::array step_embeds = input_blocks.size() == 1
                                     ? input_blocks[0]
                                     : mx::concatenate(input_blocks, 1);
-  if (!opts.async_eval_pipeline) {
-    mx::eval(step_embeds);
-  }
   res.timing.fusion_ms = ElapsedMs(t_fuse);
 
   // Stage 1b: Thinker Backbone forward + exact closed-slot fast lm_head or
-  // full ArgmaxLogits (using custom FusedQ4LmHeadArgmax when enabled!).
+  // full ArgmaxLogits (using custom FusedQ4LmHeadArgmax when 4-bit g=64).
   const auto t_bb = std::chrono::steady_clock::now();
   const auto fwd = engine_.thinker().ForwardLast(step_embeds, caches_,
                                                  /*compute_logits=*/false);
   position_count_ += step_embeds.shape(1);
 
-  const bool use_closed_fast_lm = !consumed && opts.closed_slot_fast_lm_head &&
-                                  !is_open_ && !in_header_ &&
-                                  !active_reply_.has_value();
+  const bool use_closed_fast_lm =
+      !consumed && !is_open_ && !in_header_ && !active_reply_.has_value();
   const bool apply_pad_bias = !consumed && preset_.start_pad_bias != 0.0f &&
                               bias_open_now && !is_open_ && !in_header_;
 
@@ -1561,26 +1320,13 @@ FrameResult AmphionLiveSession::StepFrameCore(
           apply_pad_bias ? preset_.start_pad_bias : 0.0f);
     }
   }
-
-  if (!opts.async_eval_pipeline) {
-    mx::eval({sampled_or_ctrl, fwd.last_hidden});
-  }
   res.timing.backbone_ms = ElapsedMs(t_bb);
 
   // Stage 1c: CausalAudioYieldHead readout (SINGLE GPU sync per 80 ms frame!)
   const auto t_yld = std::chrono::steady_clock::now();
-  mx::array yield_logit = mx::zeros({}, mx::float32);
-  if (opts.fast_fusion_cache) {
-    yield_logit = engine_.heads().ReadoutYieldLogitCached(
-        fwd.last_hidden, encoder_frame, yield_kv_cache_,
-        /*text_frame=*/!is_closed_slot, preset_.yield_readout);
-  } else {
-    const auto [yl, next_yield_hist] = engine_.heads().ReadoutYieldLogit(
-        fwd.last_hidden, encoder_frame, yield_audio_history_,
-        /*text_frame=*/!is_closed_slot, preset_.yield_readout);
-    yield_logit = yl;
-    yield_audio_history_ = next_yield_hist;
-  }
+  const mx::array yield_logit = engine_.heads().ReadoutYieldLogitCached(
+      fwd.last_hidden, encoder_frame, yield_kv_cache_,
+      /*text_frame=*/!is_closed_slot, preset_.yield_readout);
   const mx::array yield_prob_arr = mx::sigmoid(yield_logit);
 
   mx::eval({sampled_or_ctrl, yield_prob_arr});
@@ -1589,8 +1335,7 @@ FrameResult AmphionLiveSession::StepFrameCore(
   if (!consumed) {
     if (use_closed_fast_lm) {
       sampled_tok = resolve_closed_control(sampled_or_ctrl, fwd.last_hidden,
-                                           apply_pad_bias,
-                                           /*skip_full_verify=*/false);
+                                           apply_pad_bias);
     } else {
       sampled_tok = sampled_or_ctrl.item<int>();
     }
@@ -1605,7 +1350,7 @@ FrameResult AmphionLiveSession::StepFrameCore(
   int tok = consumed ? cfg.pad_token_id : sampled_tok;
 
   if (active_reply_.has_value() && active_reply_->text_finished &&
-      !talker_speaking_) {
+      !IsTalkerSpeakingFor(active_reply_->reply_id)) {
     active_reply_.reset();
   }
   const bool speaking = IsReplySpeaking();
@@ -1628,7 +1373,7 @@ FrameResult AmphionLiveSession::StepFrameCore(
         res.reply_text =
             engine_.tokenizer().Decode(active_reply_->token_ids,
                                        /*skip_special_tokens=*/true);
-        if (!talker_speaking_) {
+        if (!IsTalkerSpeakingFor(active_reply_->reply_id)) {
           active_reply_.reset();
         }
       } else {
@@ -1657,7 +1402,7 @@ FrameResult AmphionLiveSession::StepFrameCore(
     res.reply_finished = true;
     res.reply_done_reason = "session_end";
     res.reply_text = engine_.tokenizer().Decode(active_reply_->token_ids, true);
-    if (!talker_speaking_) {
+    if (!IsTalkerSpeakingFor(active_reply_->reply_id)) {
       active_reply_.reset();
     }
   }
@@ -1668,21 +1413,20 @@ FrameResult AmphionLiveSession::StepFrameCore(
 }
 
 FrameResult AmphionLiveSession::FinishEos() {
-  FrameResult res;
+  const auto t0 = std::chrono::steady_clock::now();
   const PerceptionOutput perc =
       engine_.perception().DrainEos(perception_state_);
   if (perc.encoder_frame.has_value()) {
-    // Feed a zero-sample EOS flush? No, we already have the buffered frame,
-    // simply close active reply on EOS.
-    res.frame_index = perc.frame_index;
+    return StepFrameCore(perc, /*eos=*/true, t0);
   }
+  FrameResult res;
   if (active_reply_.has_value() && !active_reply_->text_finished) {
     active_reply_->text_finished = true;
     res.reply_id = active_reply_->reply_id;
     res.reply_finished = true;
     res.reply_done_reason = "session_end";
     res.reply_text = engine_.tokenizer().Decode(active_reply_->token_ids, true);
-    if (!talker_speaking_) {
+    if (!IsTalkerSpeakingFor(active_reply_->reply_id)) {
       active_reply_.reset();
     }
   }

@@ -2,10 +2,12 @@
 // Native /v1/realtime WebSocket handler and capabilities for AmphionLive-1.0.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -18,13 +20,16 @@
 namespace amphionlive {
 
 nlohmann::json Capabilities(int output_sample_rate,
-                            const std::string &talker_backend);
+                            const std::string &talker_backend,
+                            const std::vector<std::string> &voices = {});
 
 class AmphionLiveRealtimeSession : public omni_server::RealtimeConnection {
 public:
   AmphionLiveRealtimeSession(const AmphionLiveEngine &engine,
                              const TalkerEngine &talker,
                              omni_server::TranscriptionWorker &worker,
+                             GpuTurnGate *shared_gpu_gate,
+                             std::atomic<bool> *active_session_flag,
                              Sender sender);
   ~AmphionLiveRealtimeSession() override;
 
@@ -46,13 +51,15 @@ private:
   const AmphionLiveEngine &engine_;
   const TalkerEngine &talker_engine_;
   omni_server::TranscriptionWorker &worker_;
+  GpuTurnGate *gpu_gate_ = nullptr;
+  std::atomic<bool> *active_session_flag_ = nullptr;
+  bool owns_session_slot_ = false;
 
   std::unique_ptr<AmphionLiveSession> session_;
-  std::unique_ptr<GpuTurnGate> gpu_gate_;
-  std::unique_ptr<TalkerStream> talker_;
 
   bool started_ = false;
   bool ended_ = false;
+  bool context_exhausted_ = false;
   int64_t accepted_input_samples_ = 0;
   int unit_count_ = 0;
   std::vector<float> pending_samples_;
@@ -71,7 +78,12 @@ private:
   std::string pending_close_status_;
   std::string pending_close_reason_;
   std::string pending_close_text_;
+  std::set<int> finished_talker_reply_ids_;
   std::set<std::string> unanswered_call_ids_;
+
+  // Declared LAST so its worker thread joins BEFORE response_mutex_, session_,
+  // and callback-accessed state are destroyed.
+  std::unique_ptr<TalkerStream> talker_;
 };
 
 } // namespace amphionlive

@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Native MLX server for AmphionLive-1.0: 80 ms full-duplex spoken dialogue on
-// /v1/realtime with pluggable Talker backends (qwen3_tts, http, or none).
+// /v1/realtime with co-resident Qwen3-TTS or text-only Talker.
 // Usage:
 //   amphionlive_server --model-path DIR [--encoder-path DIR] [--vad-path DIR]
-//       [--talker-backend none|qwen3_tts|http] [--talker-model-path DIR]
-//       [--speaker NAME] [--output-sample-rate 24000|48000] [--mode
-//       qa|delegation]
-//       [--language en|zh] [--idle-pause 0|1] [--full-precision] [--host H]
-//       [--port P]
+//       [--talker-backend none|qwen3_tts] [--talker-model-path DIR]
+//       [--speaker NAME] [--output-sample-rate 24000|48000]
+//       [--mode qa|delegation] [--language en|zh] [--idle-pause 0|1]
+//       [--full-precision] [--host H] [--port P]
 //   amphionlive_server --supervised --model-kind amphionlive
 //       --model-directory DIR [--host H] [--port P]
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -39,18 +38,15 @@ int HandleCapabilities(mg_connection *connection, void *data) {
   return 200;
 }
 
-std::string ReadTrimmedFile(const std::filesystem::path &path) {
-  std::ifstream in(path);
-  if (!in) {
-    throw std::runtime_error("Cannot open file: " + path.string());
+bool ParseBoolFlag(const char *flag, const std::string &v) {
+  if (v == "1" || v == "true") {
+    return true;
   }
-  std::string s((std::istreambuf_iterator<char>(in)),
-                std::istreambuf_iterator<char>());
-  while (!s.empty() &&
-         (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) {
-    s.pop_back();
+  if (v == "0" || v == "false") {
+    return false;
   }
-  return s;
+  throw std::invalid_argument(std::string(flag) +
+                              " must be 0, 1, true or false");
 }
 
 class AmphionLiveServedModel : public asr_service::ServedModel {
@@ -61,7 +57,8 @@ public:
                          int warmup_frames)
       : engine_(cfg, opts), talker_(talker_cfg),
         capabilities_(amphionlive::Capabilities(talker_.output_sample_rate(),
-                                                talker_cfg.backend)
+                                                talker_cfg.backend,
+                                                talker_.voices())
                           .dump()) {
     mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
     if (mlx::core::metal::is_available()) {
@@ -82,6 +79,16 @@ public:
     }
   }
 
+  void ReleaseIdleMemory() override {
+    // Do not call mx::synchronize()/mx::clear_cache() while a realtime session
+    // (and its background TalkerStream thread) is active on the default Metal
+    // stream; release memory only once all sessions are closed and joined.
+    if (session_active_.load(std::memory_order_acquire)) {
+      return;
+    }
+    asr_service::ServedModel::ReleaseIdleMemory();
+  }
+
   asr_service::Transcription
   Prepare(std::vector<float>, const asr_service::FormFields &) const override {
     throw std::logic_error("amphionlive serves /v1/realtime only");
@@ -90,10 +97,12 @@ public:
 
   void AddHandlers(mg_context *context,
                    omni_server::TranscriptionWorker &worker) override {
-    realtime_ = [this,
-                 &worker](omni_server::RealtimeConnection::Sender sender) {
+    amphionlive::GpuTurnGate *gate =
+        (talker_.config().backend == "qwen3_tts") ? &gpu_gate_ : nullptr;
+    realtime_ = [this, &worker,
+                 gate](omni_server::RealtimeConnection::Sender sender) {
       return std::make_shared<amphionlive::AmphionLiveRealtimeSession>(
-          engine_, talker_, worker, std::move(sender));
+          engine_, talker_, worker, gate, &session_active_, std::move(sender));
     };
     asr_service::AddRealtimeHandler(context, realtime_);
     mg_set_request_handler(context, "/v1/realtime/capabilities$",
@@ -103,6 +112,8 @@ public:
 private:
   amphionlive::AmphionLiveEngine engine_;
   amphionlive::TalkerEngine talker_;
+  amphionlive::GpuTurnGate gpu_gate_;
+  std::atomic<bool> session_active_{false};
   std::string capabilities_;
   asr_service::RealtimeFactory realtime_;
 };
@@ -115,7 +126,6 @@ int main(int argc, char **argv) {
   std::filesystem::path contract_path;
   amphionlive::RuntimeOptions opts;
   amphionlive::TalkerConfig talker_cfg;
-  std::filesystem::path http_key_file;
   int warmup_frames = 4;
 
   asr_service::ServedKind kind;
@@ -130,59 +140,9 @@ int main(int argc, char **argv) {
        [&](const std::string &v) { opts.attn_bits = std::stoi(v); }},
       {"--lm-head-bits",
        [&](const std::string &v) { opts.lm_head_bits = std::stoi(v); }},
-      {"--encoder-dtype",
-       [&](const std::string &v) { opts.encoder_dtype = v; }},
-      {"--encoder-bits",
-       [&](const std::string &v) { opts.encoder_bits = std::stoi(v); }},
-      {"--heads-bits",
-       [&](const std::string &v) { opts.heads_bits = std::stoi(v); }},
-      {"--fast-fusion-cache",
-       [&](const std::string &v) {
-         opts.fast_fusion_cache = (v != "0" && v != "false");
-       }},
-      {"--fused-metal-kernels",
-       [&](const std::string &v) {
-         opts.fused_metal_kernels = (v != "0" && v != "false");
-       }},
-      {"--custom-qmv",
-       [&](const std::string &v) {
-         opts.custom_qmv_q4 = (v != "0" && v != "false");
-       }},
-      {"--closed-slot-fast-lm-head",
-       [&](const std::string &v) {
-         opts.closed_slot_fast_lm_head = (v != "0" && v != "false");
-       }},
-      {"--spec-header",
-       [&](const std::string &v) {
-         opts.spec_header_coprefill = (v != "0" && v != "false");
-       }},
-      {"--spec-dual-frame",
-       [&](const std::string &v) {
-         opts.spec_dual_frame = (v != "0" && v != "false");
-       }},
-      {"--spec-tool-xml",
-       [&](const std::string &v) {
-         opts.spec_tool_xml = (v != "0" && v != "false");
-       }},
-      {"--talker-gpu-gate",
-       [&](const std::string &v) {
-         opts.talker_gpu_gate = (v != "0" && v != "false");
-       }},
-      {"--fuse-projections",
-       [&](const std::string &v) {
-         opts.fuse_projections = (v != "0" && v != "false");
-       }},
-      {"--pre-add-norm-gain",
-       [&](const std::string &v) {
-         opts.pre_add_norm_gain = (v != "0" && v != "false");
-       }},
-      {"--gpu-clock-hold",
-       [&](const std::string &v) {
-         opts.gpu_clock_hold = (v != "0" && v != "false");
-       }},
       {"--idle-pause",
        [&](const std::string &v) {
-         opts.idle_pause = (v != "0" && v != "false");
+         opts.idle_pause = ParseBoolFlag("--idle-pause", v);
        }},
       {"--mode", [&](const std::string &v) { opts.default_mode = v; }},
       {"--language", [&](const std::string &v) { opts.default_language = v; }},
@@ -197,31 +157,26 @@ int main(int argc, char **argv) {
        [&](const std::string &v) {
          talker_cfg.output_sample_rate = std::stoi(v);
        }},
-      {"--http-tts-url",
-       [&](const std::string &v) { talker_cfg.http_url = v; }},
-      {"--http-tts-model",
-       [&](const std::string &v) { talker_cfg.http_model = v; }},
-      {"--http-tts-key-file", [&](const std::string &v) { http_key_file = v; }},
   };
 
   kind.check_flags = [&]() {
     if (warmup_frames < 0) {
       throw std::invalid_argument("--warmup-frames must be >= 0");
     }
-    if (opts.encoder_dtype != "fp32" && opts.encoder_dtype != "fp16" &&
-        opts.encoder_dtype != "bf16") {
-      throw std::invalid_argument("--encoder-dtype must be fp32, fp16 or bf16");
+    if (!vad_path.empty() && !std::filesystem::is_directory(vad_path)) {
+      throw std::invalid_argument("--vad-path must be an existing directory");
     }
-    if (opts.encoder_bits != 0 && opts.encoder_bits != 8) {
-      throw std::invalid_argument("--encoder-bits must be 0 or 8");
-    }
-    if (opts.heads_bits != 0 && opts.heads_bits != 8) {
-      throw std::invalid_argument("--heads-bits must be 0 or 8");
-    }
-    if (talker_cfg.backend != "none" && talker_cfg.backend != "qwen3_tts" &&
-        talker_cfg.backend != "http") {
-      throw std::invalid_argument(
-          "--talker-backend must be none, qwen3_tts or http");
+    auto check_bits = [](const char *flag, int bits) {
+      if (bits != 0 && bits != 4 && bits != 6 && bits != 8) {
+        throw std::invalid_argument(std::string(flag) +
+                                    " must be 0, 4, 6 or 8");
+      }
+    };
+    check_bits("--mlp-bits", opts.mlp_bits);
+    check_bits("--attn-bits", opts.attn_bits);
+    check_bits("--lm-head-bits", opts.lm_head_bits);
+    if (talker_cfg.backend != "none" && talker_cfg.backend != "qwen3_tts") {
+      throw std::invalid_argument("--talker-backend must be none or qwen3_tts");
     }
     if (talker_cfg.backend == "qwen3_tts" && talker_cfg.qwen3_tts_dir.empty()) {
       throw std::invalid_argument(
@@ -246,9 +201,6 @@ int main(int argc, char **argv) {
       opts.encoder_dtype = "fp32";
       opts.encoder_bits = 0;
       opts.heads_bits = 0;
-    }
-    if (!http_key_file.empty()) {
-      talker_cfg.http_api_key = ReadTrimmedFile(http_key_file);
     }
     const auto cfg = amphionlive::AmphionLiveConfig::Load(
         model_dir, encoder_path, vad_path, contract_path);
