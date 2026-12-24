@@ -25,6 +25,7 @@ from torch._dynamo.utils import counters
 
 from sglang_omni.models.fun_cosyvoice3 import dspark_draft, dspark_worker
 from sglang_omni.models.fun_cosyvoice3.dspark_draft import (
+    DECODE_BURST_ROUNDS,
     DRAFT_ARCHITECTURE,
     DRAFT_TOKENS_PER_STEP,
     MASK_TOKEN_ID,
@@ -56,6 +57,7 @@ from sglang_omni.models.fun_cosyvoice3.model_runner import (
     FunCosyVoice3ModelRunner,
 )
 from sglang_omni.models.fun_cosyvoice3.sglang_model import TOTAL_VOCAB_SIZE, VOCAB_SIZE
+from sglang_omni.platforms import current_platform
 from sglang_omni.sampling.speculative_noise import (
     ACCEPTANCE_NOISE_SEED_SALT,
     DRAFT_NOISE_SEED_SALT,
@@ -1165,12 +1167,15 @@ def test_dspark_draft_reserves_its_verify_windows_in_the_kv_pool_cap(
     assert overrides["speculative_algorithm"] == "DSPARK"
     assert overrides["speculative_draft_model_path"] == materialized_draft
     assert overrides["speculative_dspark_block_size"] == DRAFT_TOKENS_PER_STEP
+    rounds = DECODE_BURST_ROUNDS if current_platform.is_cuda() else 1
     assert overrides["max_total_tokens"] == 32 * (
-        builder.context_length + 2 * (DRAFT_TOKENS_PER_STEP + 1)
+        builder.context_length + 2 * rounds * (DRAFT_TOKENS_PER_STEP + 1)
     )
     assert builder.infra_kwargs() == {
         "supports_speculative_decoding": True,
         "speculative_worker_class": FunCosyVoice3DSparkWorker,
+        "enable_async_decode": True,
+        "should_run_top_priority_stream": current_platform.is_cuda(),
     }
 
 

@@ -10,9 +10,10 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Protocol
 
+import numpy as np
 import torch
 from sglang.srt.model_executor.runner.base_cuda_graph_runner import freeze_gc
-from sglang.srt.utils import get_available_gpu_memory
+from sglang.srt.utils import get_available_gpu_memory, is_pin_memory_available
 
 from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
 
@@ -107,3 +108,34 @@ class SolveGraphCapture:
             output = solve()
         self.device_module.synchronize(self.device)
         return graph, output
+
+
+class StagedUploads:
+    """Host vectors filled in turn and copied to one device vector. A vector is reused
+    after its copy has run, which the stream does before the graph that reads it."""
+
+    # note (XXXXRT): inference tensors, as the prefix warmup's are; others would compile the Flow's solve again at its first capture.
+    @torch.inference_mode()
+    def __init__(self, size: int, device: torch.device) -> None:
+        self.device_vector = torch.zeros(size, dtype=torch.int64, device=device)
+        self.host_vectors = [
+            torch.empty(
+                size, dtype=torch.int64, pin_memory=is_pin_memory_available(device)
+            )
+            for _ in range(2)
+        ]
+        device_module = torch.get_device_module(device)
+        self.copy_done = [device_module.Event() for _ in self.host_vectors]
+        self.turn = 0
+
+    def next_host_vector(self) -> np.ndarray:
+        self.turn = 1 - self.turn
+        self.copy_done[self.turn].synchronize()
+        return self.host_vectors[self.turn].numpy()
+
+    @torch.inference_mode()
+    def upload(self, size: int) -> None:
+        self.device_vector[:size].copy_(
+            self.host_vectors[self.turn][:size], non_blocking=True
+        )
+        self.copy_done[self.turn].record()

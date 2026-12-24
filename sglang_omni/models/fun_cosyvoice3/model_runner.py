@@ -54,6 +54,8 @@ class FunCosyVoice3ModelRunner(ModelRunner):
     model: FunCosyVoice3SGLangModel
     # The DSpark worker verifies against this runner's own sampler, penalty included.
     speculative_repetition_penalty_owner = "draft_worker"
+    # The worker keeps every request's sampling state on the device.
+    supports_speculative_async_decode: bool = True
 
     def __init__(
         self,
