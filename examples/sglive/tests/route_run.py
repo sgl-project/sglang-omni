@@ -384,6 +384,41 @@ CASE_SETS: dict[str, list[RouteCase]] = {
     ],
     "browser": [
         RouteCase(
+            ('User: "把姓名填好，再选场次"', "  you: click 姓名", "  you: type 陈平"),
+            "",
+            "小王，点一下右边的按钮。",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            ('User: "把姓名填好，再选场次"', "  you: click 姓名", "  you: type 陈平"),
+            "",
+            "点一下右边的按钮。",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Chats (active)  [2] Mail",
+            "给小王发个消息。",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Docs (active)  [2] Mail",
+            "Maya, please click Save.",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Docs (active)  [2] Mail",
+            "Click Save and send the document to Maya.",
+            "look",
+            {},
+        ),
+        RouteCase(
             (),
             "Tabs: [1] Mail (active)  [2] 2048",
             "切换到 2048",
