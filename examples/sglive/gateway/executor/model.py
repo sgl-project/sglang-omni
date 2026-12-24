@@ -6,13 +6,17 @@ import asyncio
 import json
 import re
 from contextlib import aclosing
+from typing import Literal
 
 import anthropic
 import httpx
 from gateway.executor.actions import (
     EXECUTOR_PARAMETERS,
+    KIMI_TOOLS_CLOSE,
+    KIMI_TOOLS_PREFIX,
     TOOL_CALL,
     ActionText,
+    extract_kimi_action_lines,
     is_command,
     parse_action,
     parse_tool_call,
@@ -306,6 +310,7 @@ class ModelCalls:
         held: list[str] = []
         question: list[str] = []
         fenced = False
+        kimi_state: Literal["none", "open", "closed"] = "none"
         try:
             if review is not None:
                 proposed = (
@@ -336,19 +341,76 @@ class ModelCalls:
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
                     pending += action_text.feed(delta)
-                    while "</think>" in pending and not self.reasoning:
-                        # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
-                        # unfinished work. As a stop string it would also end a model that thinks before it acts.
-                        before, _, after = pending.partition("</think>")
-                        leaked = bool(yielded or done) or any(
-                            map(is_command, before.splitlines())
+                    while True:
+                        if kimi_state == "open":
+                            if KIMI_TOOLS_CLOSE in pending:
+                                kimi_state = "closed"
+                                continue
+                            else:
+                                break
+                        elif kimi_state == "closed":
+                            close_end = pending.find(KIMI_TOOLS_CLOSE) + len(
+                                KIMI_TOOLS_CLOSE
+                            )
+                            think_index = (
+                                pending.find("</think>", close_end)
+                                if not self.reasoning
+                                else -1
+                            )
+                            if think_index == -1:
+                                break
+                            elif yielded or done is not None:
+                                leaked = True
+                                pending = pending[:think_index]
+                                break
+                            else:
+                                kimi_state = "none"
+                                pending = pending[think_index + len("</think>") :]
+                                continue
+                        else:
+                            pass
+                        think_index = (
+                            pending.find("</think>") if not self.reasoning else -1
                         )
-                        pending = before if leaked else after
-                    while (
-                        done is None
-                        and "\n" in pending
-                        and (held or question or yielded < MAX_LINES)
-                    ):
+                        newline_index = (
+                            pending.find("\n")
+                            if done is None
+                            and (held or question or yielded < MAX_LINES)
+                            else -1
+                        )
+                        kimi_index = (
+                            pending.find(KIMI_TOOLS_PREFIX)
+                            if done is None and not held and not question
+                            else -1
+                        )
+                        if (
+                            kimi_index != -1
+                            and (newline_index == -1 or kimi_index < newline_index)
+                            and (think_index == -1 or kimi_index < think_index)
+                            and not is_command(pending[:kimi_index] + KIMI_TOOLS_PREFIX)
+                        ):
+                            pending = pending[kimi_index:]
+                            kimi_state = "open"
+                            continue
+                        elif think_index != -1 and (
+                            newline_index == -1 or think_index < newline_index
+                        ):
+                            # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
+                            # unfinished work. As a stop string it would also end a model that thinks before it acts.
+                            before = pending[:think_index]
+                            after = pending[think_index + len("</think>") :]
+                            leaked = bool(yielded or done) or any(
+                                map(is_command, before.splitlines())
+                            )
+                            pending = before if leaked else after
+                            if leaked:
+                                break
+                            else:
+                                continue
+                        elif newline_index == -1:
+                            break
+                        else:
+                            pass
                         line, _, pending = pending.partition("\n")
                         fence = line.strip().startswith("```")
                         if question:
@@ -404,6 +466,15 @@ class ModelCalls:
             # A reply cut off after its done line still has that answer.
             if done is None:
                 raise
+        if kimi_state != "none":
+            if not yielded:
+                for action, call in self.read_kimi_actions(pending):
+                    yield action, call
+            else:
+                pass
+            return
+        else:
+            pass
         if question:
             if not is_command(pending, in_text=True) and not pending.strip().startswith(
                 "```"
@@ -646,6 +717,48 @@ class ModelCalls:
                 pass
         # no_effect takes three spaces in the history for the start of a note.
         return action, "\n".join(" ".join(line.split()) for line in lines).strip()
+
+    def read_kimi_actions(self, tools_text: str) -> list[tuple[dict, str]]:
+        """Validate a closed Kimi tools block atomically; return nothing if any call is invalid."""
+        lines = extract_kimi_action_lines(tools_text)
+        if lines is None:
+            return []
+        else:
+            parsed_actions: list[tuple[dict, str]] = []
+        for line in lines:
+            if not is_command(line):
+                return []
+            else:
+                cleaned = line.strip().strip("`").strip()
+                kind, _, rest = cleaned.partition(" ")
+                if kind in ("type", "append"):
+                    action, call = self.read_text([line])
+                else:
+                    action, call = self.read_line(line)
+            if action["action"] == "unreadable":
+                return []
+            elif len(action) == 1 and rest.strip():
+                return []
+            elif kind not in (
+                "done",
+                "done.",
+                "done。",
+                "type_json",
+                "append_json",
+            ) and any(
+                value == "" for field, value in action.items() if field != "element"
+            ):
+                return []
+            else:
+                parsed_actions.append((action, call))
+        trimmed: list[tuple[dict, str]] = []
+        for action, call in parsed_actions[:MAX_LINES]:
+            trimmed.append((action, call))
+            if action["action"] in ("done", "question"):
+                break
+            else:
+                pass
+        return trimmed
 
     def read_line(self, line: str) -> tuple[dict, str]:
         action = self.read_action(line)

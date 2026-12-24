@@ -35,6 +35,22 @@ TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTA
 XML_POINT = re.compile(
     r"\s*[\[(]?\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(-?\d+(?:\.\d+)?)\s*[\])]?\s*"
 )
+KIMI_TOOLS_PREFIX = "<|open|>tools"
+KIMI_TOOLS_CLOSE = "<|close|>tools"
+KIMI_TOOLS_BLOCK = re.compile(
+    r"^<\|open\|>tools\s*<\|sep\|>(.*)<\|close\|>tools(?:\s|<\|sep\|>)*$",
+    re.DOTALL,
+)
+KIMI_CALL_BLOCK = re.compile(
+    r"(?:\s|<\|sep\|>)*<\|open\|>call\s+([^<]+?)<\|sep\|>(.*?)<\|close\|>call(?:\s|<\|sep\|>)*",
+    re.DOTALL,
+)
+KIMI_SINGLE_ARGUMENT = re.compile(
+    r"^(?:\s|<\|sep\|>)*<\|open\|>argument\s+([^<]+?)<\|sep\|>(.*?)<\|close\|>argument(?:\s|<\|sep\|>)*$",
+    re.DOTALL,
+)
+KIMI_ATTRIBUTE = re.compile(r'([A-Za-z_]\w*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
+KIMI_MARKERS = ("<|open|>", "<|close|>", "<|sep|>")
 EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
 
 
@@ -305,6 +321,72 @@ def parse_action(line: str) -> dict:
         return {"action": kind}
     else:
         raise ValueError(f"unparseable action line: {line!r}")
+
+
+def parse_kimi_attributes(attribute_text: str) -> dict[str, str] | None:
+    """Parse key=value attributes on a Kimi call or argument header."""
+    if KIMI_ATTRIBUTE.sub("", attribute_text).strip():
+        return None
+    else:
+        attributes: dict[str, str] = {}
+        for name, double_quoted, single_quoted in KIMI_ATTRIBUTE.findall(
+            attribute_text
+        ):
+            if name in attributes:
+                return None
+            else:
+                attributes[name] = double_quoted or single_quoted
+        return attributes
+
+
+def extract_kimi_action_lines(tools_text: str) -> list[str] | None:
+    """Extract one single-line action string per call from a closed Kimi tools block."""
+    block_match = KIMI_TOOLS_BLOCK.fullmatch(tools_text)
+    if block_match is None:
+        return None
+    else:
+        body = block_match.group(1)
+        lines: list[str] = []
+        position = 0
+    while position < len(body):
+        call_match = KIMI_CALL_BLOCK.match(body, position)
+        if call_match is None:
+            return None
+        else:
+            call_attributes = parse_kimi_attributes(call_match.group(1))
+            argument_match = KIMI_SINGLE_ARGUMENT.fullmatch(call_match.group(2))
+        if (
+            call_attributes is None
+            or call_attributes.get("tool") != "computer"
+            or argument_match is None
+        ):
+            return None
+        else:
+            argument_attributes = parse_kimi_attributes(argument_match.group(1))
+            action_value = argument_match.group(2)
+        if (
+            argument_attributes is None
+            or argument_attributes.get("key") != "action"
+            or argument_attributes.get("type", "string") != "string"
+            or any(marker in action_value for marker in KIMI_MARKERS)
+        ):
+            return None
+        else:
+            # Strip only ASCII CR/LF and spaces so JSON U+2028/U+2029 stay intact.
+            line = action_value.strip(" \t\r\n")
+        if not line or "\n" in line or "\r" in line:
+            return None
+        else:
+            kind = line.strip("`").strip().partition(" ")[0]
+        if kind not in ("type_json", "append_json") and line.splitlines() != [line]:
+            return None
+        else:
+            lines.append(line)
+            position = call_match.end()
+    if not lines:
+        return None
+    else:
+        return lines
 
 
 # Clicks on a control whose label reads like one of these pause for user confirmation.

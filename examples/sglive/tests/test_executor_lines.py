@@ -3052,3 +3052,510 @@ def test_parse_action_scroll_rejects_invalid(line: str) -> None:
 def test_scroll_prompts_document_direction() -> None:
     assert "positive down, negative up" in executor_prompts.BROWSER_LINES
     assert "positive down, negative up" in executor_prompts.DESKTOP_LINES
+
+
+def kimi_call(
+    *arguments: tuple[str, str, str], index: int = 1, tool: str | None = "computer"
+) -> str:
+    body = "<|sep|>".join(
+        f'<|open|>argument key="{name}" type="{kind}"<|sep|>{value}<|close|>argument'
+        for name, kind, value in arguments
+    )
+    tool_attr = f'tool="{tool}" ' if tool is not None else ""
+    return f'<|open|>call {tool_attr}index="{index}"<|sep|>{body}<|sep|><|close|>call'
+
+
+def kimi_tools(*calls: str, closed: bool = True) -> str:
+    suffix = "<|sep|><|close|>tools" if closed else "<|sep|>"
+    return "<|open|>tools<|sep|>" + "<|sep|>".join(calls) + suffix
+
+
+async def collect_ask_model(
+    monkeypatch: pytest.MonkeyPatch,
+    deltas: list[str],
+    *,
+    model_name: str = "local",
+    image_size: tuple[int, int] = (1280, 800),
+) -> list[tuple[dict, str]]:
+    async def reply(*args: object) -> AsyncIterator[str]:
+        for delta in deltas:
+            yield delta
+
+    actor = Executor("", model_name, Tabs([Mock()]), AsyncMock(), AsyncMock())
+    actor.image_size = image_size
+    monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
+    monkeypatch.setattr(actor, "deltas", reply)
+    return [pair async for pair in actor.ask_model(None, "t", [], "", b"")]
+
+
+@pytest.mark.parametrize(
+    ("deltas", "expected"),
+    [
+        (
+            [
+                "I need to read the sum from the Sum tab first."
+                + kimi_tools(kimi_call(("action", "string", "click #11")))
+            ],
+            [({"action": "click", "id": 11}, "click #11")],
+        ),
+        (
+            list(
+                "I need to read the sum from the Sum tab first."
+                + kimi_tools(kimi_call(("action", "string", "click #11")))
+            ),
+            [({"action": "click", "id": 11}, "click #11")],
+        ),
+        (
+            [
+                'Prose.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument type="string" key="action"<|sep|>type hello world<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools"
+            ],
+            [({"action": "type", "text": "hello world"}, "type hello world")],
+        ),
+        (
+            [
+                '<|open|>tools<|sep|><|open|>call tool="computer"<|sep|>'
+                '<|open|>argument key="action"<|sep|>key Command+s<|close|>argument'
+                "<|close|>call<|close|>tools"
+            ],
+            [({"action": "key", "key": "Command+s"}, "key Command+s")],
+        ),
+        (
+            [
+                "Let me check.\n<|open|>tools\n<|sep|>\n"
+                '<|open|>call tool="computer" index="1"<|sep|>\n'
+                '<|open|>argument key="action" type="string"<|sep|>\n'
+                "scroll 500\n"
+                "<|close|>argument<|sep|>\n"
+                "<|close|>call<|sep|>\n"
+                "<|close|>tools"
+            ],
+            [({"action": "scroll", "dy": 500}, "scroll 500")],
+        ),
+        (
+            [
+                kimi_tools(
+                    kimi_call(
+                        ("action", "string", 'type_json "line 1\\nline 2\u2028end"')
+                    )
+                )
+            ],
+            [
+                (
+                    {"action": "type", "text": "line 1\nline 2\u2028end"},
+                    'type_json "line 1\\nline 2\\u2028end"',
+                )
+            ],
+        ),
+        (
+            [kimi_tools(kimi_call(("action", "string", "done The sum is 42")))],
+            [({"action": "done", "answer": "The sum is 42"}, "done The sum is 42")],
+        ),
+        (
+            [
+                kimi_tools(
+                    kimi_call(("action", "string", "click #5"), index=1),
+                    kimi_call(("action", "string", "type hello"), index=2),
+                )
+            ],
+            [
+                ({"action": "click", "id": 5}, "click #5"),
+                ({"action": "type", "text": "hello"}, "type hello"),
+            ],
+        ),
+        (
+            [
+                kimi_tools(
+                    kimi_call(("action", "string", "question Which tab?"), index=1),
+                    kimi_call(("action", "string", "click #11"), index=2),
+                )
+            ],
+            [({"action": "question", "text": "Which tab?"}, "question Which tab?")],
+        ),
+    ],
+)
+def test_kimi_tool_call_extracts_valid_action_commands(
+    monkeypatch: pytest.MonkeyPatch,
+    deltas: list[str],
+    expected: list[tuple[dict, str]],
+) -> None:
+    """Issue #5942: Kimi sometimes wraps a valid SGLive line in its own tool-call markup."""
+    assert asyncio.run(collect_ask_model(monkeypatch, deltas)) == expected
+
+
+def test_kimi_tool_call_scales_pixel_coordinates_and_respects_notes_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Extracted Kimi commands use the same pixel scaling and notes gating as normal lines."""
+    reply = kimi_tools(kimi_call(("action", "string", "click 640 400 Sum")))
+    actions = asyncio.run(
+        collect_ask_model(
+            monkeypatch,
+            [reply],
+            model_name="deepseek-v3",
+            image_size=(1280, 800),
+        )
+    )
+    assert actions == [
+        (
+            {"action": "click", "x": 500, "y": 500, "element": "Sum"},
+            "click 640 400 Sum",
+        )
+    ]
+
+    note_reply = kimi_tools(
+        kimi_call(("action", "string", "note sum is 42"), index=1),
+        kimi_call(("action", "string", "click #11"), index=2),
+    )
+    patch_all(monkeypatch, "executor", "NOTES", False)
+    assert asyncio.run(collect_ask_model(monkeypatch, [note_reply])) == []
+    patch_all(monkeypatch, "executor", "NOTES", True)
+    assert asyncio.run(collect_ask_model(monkeypatch, [note_reply])) == [
+        ({"action": "note", "text": "sum is 42"}, "note sum is 42"),
+        ({"action": "click", "id": 11}, "click #11"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I need to see the sum first. Let me switch to the Sum tab."
+        + kimi_tools(
+            kimi_call(
+                ("action", "string", "click"),
+                ("coordinate", "array", "[123, 50]"),
+            )
+        ),
+        "Let me switch tabs.\n<|open|>tools\n<|sep|>\n"
+        '<|open|>call tool="computer" index="1"<|sep|>\n'
+        '<|open|>argument key="action" type="string"<|sep|>\n'
+        "click\n<|close|>argument<|sep|>\n"
+        '<|open|>argument key="coordinate" type="array"<|sep|>\n'
+        "[123, 50]\n<|close|>argument<|sep|>\n"
+        "<|close|>call<|sep|>\n<|close|>tools",
+        kimi_tools(
+            kimi_call(
+                ("action", "string", "click #11"),
+                ("coordinate", "array", "[123, 50]"),
+            )
+        ),
+        kimi_tools(
+            kimi_call(
+                ("coordinate", "array", "[123, 50]"),
+                ("action", "string", "click #11"),
+            )
+        ),
+        "<|open|>tools\n<|sep|>\n"
+        '<|open|>call tool="computer" index="1"<|sep|>\n'
+        '<|open|>argument key="action" type="string"<|sep|>\n'
+        "type\n<|close|>argument<|sep|>\n"
+        '<|open|>argument key="text" type="string"<|sep|>\n'
+        "hello\n<|close|>argument<|sep|>\n"
+        "<|close|>call<|sep|>\n<|close|>tools",
+        kimi_tools(kimi_call(("action", "string", "click"))),
+        kimi_tools(kimi_call(("action", "string", "scroll"))),
+        kimi_tools(kimi_call(("action", "string", "type"))),
+        kimi_tools(kimi_call(("action", "string", "key"))),
+        kimi_tools(kimi_call(("action", "string", "open"))),
+        kimi_tools(kimi_call(("action", "string", "wait 5"))),
+        kimi_tools(kimi_call(("action", "string", "left_click"))),
+        kimi_tools(kimi_call(("action", "string", 'type_json "cut off'))),
+        kimi_tools(kimi_call(("action", "string", "click #11"), tool="lookup")),
+        kimi_tools(kimi_call(("action", "string", "click #11"), tool=None)),
+        '<|open|>tools<|sep|><|open|>call<|sep|><|open|>argument key="action" type="string"<|sep|>click #11<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools',
+        kimi_tools(
+            kimi_call(
+                ("action", "string", "click #11"),
+                ("action", "string", "click #12"),
+            )
+        ),
+        kimi_tools(kimi_call(("action", "array", '["click", 123, 50]'))),
+        kimi_tools(kimi_call(("command", "string", "click #11"))),
+        "Switching now."
+        + kimi_tools(kimi_call(("action", "string", "click #11")), closed=False),
+        '<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+        '<|open|>argument key="action" type="string"<|sep|>click #11<|close|>argument<|sep|>',
+        '<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+        '<|open|>argument key="action" type="string"<|sep|>click #1',
+        '<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+        '<|open|>argument key="action" type="string"<|sep|>click #11<|close|>argument<|sep|>'
+        '<|open|>argument key="coordinate" type="array"<|sep|>[123, 50]<|close|>call<|sep|><|close|>tools',
+        kimi_tools(
+            kimi_call(("action", "string", "click #1"), index=1),
+            kimi_call(
+                ("action", "string", "click"),
+                ("coordinate", "array", "[123, 50]"),
+                index=2,
+            ),
+        ),
+        kimi_tools(
+            kimi_call(
+                ("action", "string", "click"),
+                ("coordinate", "array", "[123, 50]"),
+                index=1,
+            ),
+            kimi_call(("action", "string", "click #1"), index=2),
+        ),
+        "<|open|>tools<|sep|>"
+        + kimi_call(("action", "string", "click #1"), index=1)
+        + '<|sep|><|open|>call tool="computer" index="2"<|sep|>'
+        '<|open|>argument key="action" type="string"<|sep|>click #2',
+        kimi_tools(
+            kimi_call(
+                ("action", "string", "click"),
+                ("coordinate", "array", "[123, 50]"),
+            )
+        )
+        + "\ndone Clicked the Sum tab",
+        kimi_tools(kimi_call(("action", "string", "click #1\u2028key Enter"))),
+        kimi_tools(kimi_call(("action", "string", "click #1\u2029key Enter"))),
+        kimi_tools(kimi_call(("action", "string", "click #1\vkey Enter"))),
+        kimi_tools(kimi_call(("action", "string", "click #1\fkey Enter"))),
+        kimi_tools(kimi_call(("action", "string", "click #1\x85key Enter"))),
+        "<|open|>tools<|sep|>\n"
+        '<|open|>call tool="computer" index="1"<|sep|>\n'
+        '<|open|>argument key="action" type="string"<|sep|>\n'
+        'type_json "</think>"\n'
+        "<|close|>argument<|sep|><|close|>call<|sep|>\n"
+        '<|open|>call tool="computer" index="2"<|sep|>\n'
+        '<|open|>argument key="action" type="string"<|sep|>\n'
+        "click #1\n"
+        "<|close|>argument<|sep|>\n"
+        '<|open|>argument key="coordinate" type="array"<|sep|>\n'
+        "[123, 50]\n"
+        "<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools",
+        "I should call the computer tool with action click #11.",
+    ],
+)
+def test_kimi_tool_call_rejects_separate_coordinates_invalid_and_truncated_forms(
+    monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    """Issue #5942: unsafe, non-computer, incomplete, or unclosed Kimi calls yield no action."""
+    assert asyncio.run(collect_ask_model(monkeypatch, [reply])) == []
+    assert asyncio.run(collect_ask_model(monkeypatch, list(reply))) == []
+
+
+def test_kimi_tool_call_preserves_think_blocks_and_literal_text_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kimi markers inside think blocks, text continuations, or indented commands stay literal."""
+    literal_marker = kimi_tools(kimi_call(("action", "string", "click #11")))
+
+    think_reply = f"<think>\n{literal_marker}\n</think>\nclick #1\n"
+    assert asyncio.run(collect_ask_model(monkeypatch, [think_reply])) == [
+        ({"action": "click", "id": 1}, "click #1")
+    ]
+
+    closing_think_replies = [
+        f"I need to read the sum.{literal_marker}\n</think>\nclick #1\n",
+        f"click{literal_marker}\n</think>\nclick #1\n",
+        "<|open|>tools\n<|sep|>\n"
+        '<|open|>call tool="computer" index="1"<|sep|>\n'
+        '<|open|>argument key="action" type="string"<|sep|>\n'
+        "click #11\n<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools\n"
+        "</think>\nclick #1\n",
+    ]
+    for reply in closing_think_replies:
+        expected = [({"action": "click", "id": 1}, "click #1")]
+        assert asyncio.run(collect_ask_model(monkeypatch, [reply])) == expected
+        assert asyncio.run(collect_ask_model(monkeypatch, list(reply))) == expected
+
+    think_in_json_reply = kimi_tools(
+        kimi_call(("action", "string", 'type_json "</think>"'))
+    )
+    expected_think_json = [
+        ({"action": "type", "text": "</think>"}, 'type_json "</think>"')
+    ]
+    assert (
+        asyncio.run(collect_ask_model(monkeypatch, [think_in_json_reply]))
+        == expected_think_json
+    )
+    assert (
+        asyncio.run(collect_ask_model(monkeypatch, list(think_in_json_reply)))
+        == expected_think_json
+    )
+
+    continuation_reply = f"type Example:\n{literal_marker}\n"
+    assert asyncio.run(collect_ask_model(monkeypatch, [continuation_reply])) == [
+        (
+            {"action": "type", "text": f"Example:\n{literal_marker}"},
+            f"type Example:\n{literal_marker}",
+        )
+    ]
+
+    literal_reply = f"type_json {json.dumps(literal_marker)}\n"
+    assert asyncio.run(collect_ask_model(monkeypatch, [literal_reply])) == [
+        ({"action": "type", "text": literal_marker}, literal_reply.strip())
+    ]
+
+    tab_done_reply = f"\tdone Saw {literal_marker}\n"
+    assert asyncio.run(collect_ask_model(monkeypatch, [tab_done_reply])) == [
+        ({"action": "done", "answer": f"Saw {literal_marker}"}, tab_done_reply.strip())
+    ]
+
+
+def test_kimi_form2_triggers_retry_and_never_clicks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #5942: invalid or unclosed Kimi blocks dispatch zero clicks and retry once under #5628."""
+    form1 = "I need to read the sum first." + kimi_tools(
+        kimi_call(("action", "string", "click #1"))
+    )
+    form2 = "Let me switch tabs." + kimi_tools(
+        kimi_call(
+            ("action", "string", "click"),
+            ("coordinate", "array", "[123, 50]"),
+        )
+    )
+    valid_then_form2 = kimi_tools(
+        kimi_call(("action", "string", "click #1"), index=1),
+        kimi_call(
+            ("action", "string", "click"),
+            ("coordinate", "array", "[123, 50]"),
+            index=2,
+        ),
+    )
+    unclosed_tools = kimi_tools(
+        kimi_call(("action", "string", "click #1")), closed=False
+    )
+    newline_sep_form2 = (
+        "Let me switch tabs.\n<|open|>tools\n<|sep|>\n"
+        '<|open|>call tool="computer" index="1"<|sep|>\n'
+        '<|open|>argument key="action" type="string"<|sep|>\n'
+        "click\n<|close|>argument<|sep|>\n"
+        '<|open|>argument key="coordinate" type="array"<|sep|>\n'
+        "[123, 50]\n<|close|>argument<|sep|>\n"
+        "<|close|>call<|sep|>\n<|close|>tools"
+    )
+
+    async def run_desktop_replies(
+        replies: list[str], *, chunked: bool = False
+    ) -> tuple[str | None, list[dict], list[str], list[dict]]:
+        prompts: list[str] = []
+        events: list[dict] = []
+        dispatched: list[dict] = []
+        page = Mock()
+        page.foreground.return_value = Mock(
+            display_id=1, size=(1280, 800), image_size=(1280, 800)
+        )
+        page.apps_on_other_screens.return_value = []
+        page.title = AsyncMock(return_value="Sheet")
+        page.page_ready = AsyncMock()
+        page.focus.return_value = None
+        page.screenshot = AsyncMock(return_value=b"frame")
+        page.elements = AsyncMock(
+            return_value=[{"role": "button", "name": "Sum", "rect": (100, 40, 60, 24)}]
+        )
+
+        async def act(target, action: dict, entry, **kwargs) -> dict:
+            dispatched.append(action.copy())
+            return {}
+
+        page.act = AsyncMock(side_effect=act)
+
+        async def emit(event: dict) -> None:
+            events.append(event)
+
+        async def deltas(self, client, image, text: str) -> AsyncIterator[str]:
+            prompts.append(text)
+            reply_text = replies[len(prompts) - 1]
+            if chunked:
+                for character in reply_text:
+                    yield character
+            else:
+                yield reply_text
+
+        patch_all(monkeypatch, "executor", "DESKTOP", True)
+        patch_all(monkeypatch, "executor", "MACOS", True)
+        patch_all(monkeypatch, "executor", "looks_same", lambda *args: False)
+        monkeypatch.setattr(Executor, "deltas", deltas)
+        monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+        runner = Executor("", "local", Tabs([page]), emit, AsyncMock(return_value=True))
+        runner.may_act.set()
+        runner.allowed = AsyncMock(return_value=True)
+        runner.moved_on = AsyncMock(return_value=False)
+        answer = await runner.run("Read the sum")
+        return answer, events, prompts, dispatched
+
+    answer, events, prompts, dispatched = asyncio.run(
+        run_desktop_replies([form1, "done 42"])
+    )
+    assert answer == "42"
+    assert len(prompts) == 2
+    assert [action["action"] for action in dispatched] == ["click"]
+
+    for bad_reply in (form2, valid_then_form2, unclosed_tools, newline_sep_form2):
+        for chunked in (False, True):
+            answer, events, prompts, dispatched = asyncio.run(
+                run_desktop_replies(
+                    [bad_reply, "click #1\n", "done 42"], chunked=chunked
+                )
+            )
+            assert answer == "42"
+            assert len(prompts) == 3
+            assert prompts[1] == prompts[0] + executor_prompts.NO_ACTION_NOTE
+            assert [action["action"] for action in dispatched] == ["click"]
+            assert not [e for e in events if e.get("type") == "action_feedback"]
+
+            answer, events, prompts, dispatched = asyncio.run(
+                run_desktop_replies([bad_reply, bad_reply], chunked=chunked)
+            )
+            assert answer is None
+            assert len(prompts) == 2
+            assert dispatched == []
+            assert [
+                e for e in events if e["type"] in ("action", "action_feedback", "done")
+            ] == [
+                {
+                    "type": "done",
+                    "status": "failed",
+                    "answer": "The model wrote no command for this request.",
+                }
+            ]
+
+    newline_form2_click1 = newline_sep_form2.replace("\nclick\n", "\nclick #1\n")
+    non_computer_multiline = (
+        "<|open|>tools\n<|sep|>\n"
+        '<|open|>call tool="lookup" index="1"<|sep|>\n'
+        '<|open|>argument key="action" type="string"<|sep|>\n'
+        "click #1\n<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools"
+    )
+    truncated_multiline = (
+        "<|open|>tools\n<|sep|>\n"
+        '<|open|>call tool="computer" index="1"<|sep|>\n'
+        '<|open|>argument key="action" type="string"<|sep|>\n'
+        "click #1\n<|close|>argument<|sep|>"
+    )
+    think_then_form2 = (
+        "<|open|>tools<|sep|>\n"
+        '<|open|>call tool="computer" index="1"<|sep|>\n'
+        '<|open|>argument key="action" type="string"<|sep|>\n'
+        'type_json "</think>"\n<|close|>argument<|sep|><|close|>call<|sep|>\n'
+        '<|open|>call tool="computer" index="2"<|sep|>\n'
+        '<|open|>argument key="action" type="string"<|sep|>\n'
+        "click #1\n<|close|>argument<|sep|>\n"
+        '<|open|>argument key="coordinate" type="array"<|sep|>\n'
+        "[123, 50]\n<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools"
+    )
+    for prefix, notes_enabled in (
+        ("progress Checking\n", False),
+        ("note sum is 42\n", True),
+    ):
+        patch_all(monkeypatch, "executor", "NOTES", notes_enabled)
+        for trailing_block in (
+            newline_sep_form2,
+            newline_form2_click1,
+            non_computer_multiline,
+            truncated_multiline,
+            think_then_form2,
+        ):
+            for chunked in (False, True):
+                answer, events, prompts, dispatched = asyncio.run(
+                    run_desktop_replies(
+                        [prefix + trailing_block, "done 42"], chunked=chunked
+                    )
+                )
+                assert answer == "42"
+                assert dispatched == []
+                assert not [e for e in events if e.get("type") == "action_feedback"]
