@@ -106,7 +106,7 @@ class Questions:
             self.tabs.page.monitor.client_process_id = self.client_process_id
         try:
             text = question.strip()
-            self.memory.record(EventKind.DIALOGUE, f"Question: {text}")
+            self.memory.record(EventKind.QUESTION, text)
             await self.broadcast(
                 {
                     "type": "assistant_message",
@@ -187,7 +187,7 @@ class Questions:
                 {"type": "question_answered", "id": question_id, "text": text}
             )
             if self.owns_question(question_id, pending):
-                self.memory.record(EventKind.DIALOGUE, f"User reply: {text}")
+                self.memory.record(EventKind.REPLY, text)
                 pending.set_result(text)
         finally:
             if self.question_replying is pending:
