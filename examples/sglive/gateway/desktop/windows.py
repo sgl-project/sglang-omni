@@ -50,7 +50,15 @@ KEYS = {
     "end": keyboard.Key.end,
     "pageup": keyboard.Key.page_up,
     "pagedown": keyboard.Key.page_down,
-    **{f"f{n}": getattr(keyboard.Key, f"f{n}") for n in range(1, 13)},
+    "insert": keyboard.Key.insert,
+    "printscreen": keyboard.Key.print_screen,
+    "capslock": keyboard.Key.caps_lock,
+    "numlock": keyboard.Key.num_lock,
+    "scrolllock": keyboard.Key.scroll_lock,
+    "pause": keyboard.Key.pause,
+    "contextmenu": keyboard.Key.menu,
+    "menu": keyboard.Key.menu,
+    **{f"f{n}": getattr(keyboard.Key, f"f{n}") for n in range(1, 25)},
 }
 
 
@@ -74,10 +82,43 @@ user32.SetClipboardData.restype, user32.SetClipboardData.argtypes = wintypes.HAN
     wintypes.UINT,
     wintypes.HANDLE,
 ]
+user32.RegisterClipboardFormatW.restype = wintypes.UINT
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+user32.GetClipboardSequenceNumber.argtypes = []
 UNICODE_TEXT = 13
+DWORD_ZERO = b"\x00\x00\x00\x00"
+# Clipboard history, cloud clipboard and clipboard managers skip items marked with these formats (Microsoft Learn).
+UNRECORDED_CLIPBOARD_FORMATS = (
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "CanIncludeInClipboardHistory",
+    "CanUploadToCloudClipboard",
+)
 
 
-def swap_clipboard(text: str | None) -> str | None:
+def write_clipboard_bytes(format_id: int, payload: bytes) -> None:
+    handle = kernel32.GlobalAlloc(0x0002, len(payload))
+    if not handle:
+        raise PlaywrightError("could not allocate clipboard memory")
+    locked = kernel32.GlobalLock(handle)
+    if not locked:
+        kernel32.GlobalFree(handle)
+        raise PlaywrightError("could not lock clipboard memory")
+    try:
+        ctypes.memmove(locked, payload, len(payload))
+    finally:
+        kernel32.GlobalUnlock(handle)
+    if not user32.SetClipboardData(format_id, handle):
+        kernel32.GlobalFree(handle)
+        raise PlaywrightError("could not write to the clipboard")
+
+
+def swap_clipboard(
+    text: str | None,
+    *,
+    exclude_from_history: bool = False,
+    expected_sequence: int | None = None,
+) -> str | None:
     """Puts text on the clipboard (None empties it) and returns the text that was there."""
     for _ in range(20):
         if user32.OpenClipboard(None):
@@ -86,6 +127,11 @@ def swap_clipboard(text: str | None) -> str | None:
     else:
         raise PlaywrightError("the clipboard is busy")
     try:
+        if (
+            expected_sequence is not None
+            and user32.GetClipboardSequenceNumber() != expected_sequence
+        ):
+            return None
         previous = None
         if handle := user32.GetClipboardData(UNICODE_TEXT):
             locked = kernel32.GlobalLock(handle)
@@ -97,21 +143,11 @@ def swap_clipboard(text: str | None) -> str | None:
         if not user32.EmptyClipboard():
             raise PlaywrightError("could not clear the clipboard")
         if text is not None:
-            data = ctypes.create_unicode_buffer(text)
-            handle = kernel32.GlobalAlloc(0x0002, ctypes.sizeof(data))
-            if not handle:
-                raise PlaywrightError("could not allocate clipboard memory")
-            locked = kernel32.GlobalLock(handle)
-            if not locked:
-                kernel32.GlobalFree(handle)
-                raise PlaywrightError("could not lock clipboard memory")
-            try:
-                ctypes.memmove(locked, data, ctypes.sizeof(data))
-            finally:
-                kernel32.GlobalUnlock(handle)
-            if not user32.SetClipboardData(UNICODE_TEXT, handle):
-                kernel32.GlobalFree(handle)
-                raise PlaywrightError("could not write to the clipboard")
+            write_clipboard_bytes(UNICODE_TEXT, text.encode("utf-16-le") + b"\x00\x00")
+            if exclude_from_history:
+                for format_name in UNRECORDED_CLIPBOARD_FORMATS:
+                    if format_id := user32.RegisterClipboardFormatW(format_name):
+                        write_clipboard_bytes(format_id, DWORD_ZERO)
         return previous
     finally:
         user32.CloseClipboard()
@@ -220,18 +256,31 @@ class DesktopKeyboard:
         await asyncio.sleep(
             0.12
             if len(keys) == 1
-            and names[0] not in ("win", "enter", "return", "tab", "escape", "esc")
+            and names[0]
+            not in (
+                "win",
+                "enter",
+                "return",
+                "tab",
+                "escape",
+                "esc",
+                "contextmenu",
+                "menu",
+                "printscreen",
+            )
             else SETTLE_S
         )
 
     async def type(self, text: str) -> None:
         # Note (Jiaxin Deng): pasted, not keyed. Key presses pass through an active Chinese input method ("SGLang Omni"
         # came out as "SGL昂O模拟") and injected Unicode packets lost characters in Notepad ("SGLang 示示").
-        previous = swap_clipboard(text)
+        previous = swap_clipboard(text, exclude_from_history=True)
+        # CloseClipboard synthesizes legacy text formats and bumps the sequence number, so read it after swap_clipboard.
+        owned_sequence = user32.GetClipboardSequenceNumber()
         try:
             await self.press("control+v")
         finally:
-            swap_clipboard(previous)
+            swap_clipboard(previous, expected_sequence=owned_sequence or None)
 
     async def type_keys(self, text: str) -> None:
         self.controller.type(text)
@@ -256,10 +305,12 @@ class DesktopPage:
         self, type: str = "jpeg", quality: int = 70, timeout: float = 0
     ) -> bytes:
         def grab() -> bytes:
-            image = (
-                ImageGrab.grab()
-                .convert("RGB")
-                .resize((VIEWPORT["width"], VIEWPORT["height"]))
+            try:
+                screen = ImageGrab.grab()
+            except OSError as error:
+                raise PlaywrightError(f"Screen capture failed: {error}") from error
+            image = screen.convert("RGB").resize(
+                (VIEWPORT["width"], VIEWPORT["height"])
             )
             buffer = io.BytesIO()
             image.save(buffer, "JPEG", quality=quality)
@@ -343,6 +394,11 @@ WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 LLKHF_INJECTED = 0x10
 LLMHF_INJECTED = 0x01
+# Windows promotes a touch or pen contact to mouse messages whose extra information carries this signature
+# (MI_WP_SIGNATURE in Microsoft's "System Events and Mouse Messages"). A touch or pen contact arrives flagged
+# injected, like this program's own clicks through pynput, whose extra information is 0.
+MI_WP_SIGNATURE = 0xFF515700
+SIGNATURE_MASK = 0xFFFFFF00
 MOUSE_INTERRUPTS = (
     mouse.Listener.WM_LBUTTONDOWN,
     mouse.Listener.WM_RBUTTONDOWN,
@@ -353,8 +409,16 @@ MOUSE_INTERRUPTS = (
 )
 
 
+def is_user_pointer(event) -> bool:
+    """Whether a mouse hook event is the user's: from a device, or a touch or pen contact, not other injected input."""
+    return (
+        not event.flags & LLMHF_INJECTED
+        or ((event.dwExtraInfo or 0) & SIGNATURE_MASK) == MI_WP_SIGNATURE
+    )
+
+
 def on_physical_input(callback) -> tuple:
-    """Call callback(is_escape) for physical key presses, mouse clicks and scrolling."""
+    """Call callback(is_escape) for physical key presses, mouse clicks, taps and scrolling."""
 
     def key_filter(message: int, data) -> bool:
         if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
@@ -364,7 +428,7 @@ def on_physical_input(callback) -> tuple:
         return True
 
     def mouse_filter(message: int, data) -> bool:
-        if message in MOUSE_INTERRUPTS and not data.flags & LLMHF_INJECTED:
+        if message in MOUSE_INTERRUPTS and is_user_pointer(data):
             callback(False)
         else:
             pass

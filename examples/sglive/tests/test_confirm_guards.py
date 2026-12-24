@@ -7,6 +7,7 @@ import httpx
 import pytest
 from gateway.executor import browser as executor_browser
 from gateway.executor import options
+from gateway.executor.actions import is_checkout
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
@@ -433,6 +434,47 @@ def test_enter_in_a_field_is_judged_by_its_submit_button_not_by_what_is_around_i
     )
 
 
+@pytest.mark.parametrize("option", ["B", "missing"])
+def test_select_closes_a_native_picker_even_on_a_misheard_option(option: str) -> None:
+    """The open picker covered the next checkbox when the model retried a selection."""
+
+    async def check(page) -> None:
+        if not await page.evaluate("CSS.supports('selector(:open)')"):
+            pytest.skip("Chromium cannot report an open picker")
+        else:
+            pass
+        dropdown = page.locator("select")
+        await dropdown.click()
+        assert await dropdown.evaluate("e=>e.matches(':open')")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": option}
+        if option == "missing":
+            with pytest.raises(PlaywrightError, match="no option"):
+                await runner.execute(action)
+            assert await dropdown.input_value() == "A"
+        else:
+            await runner.execute(action)
+            assert await dropdown.input_value() == option
+        assert not await dropdown.evaluate("e=>e.matches(':open')")
+
+    run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
+
+
+def test_select_leaves_a_closed_picker_alone() -> None:
+    async def check(page) -> None:
+        await page.focus("select")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        assert await page.locator("select").input_value() == "B"
+        assert await page.title() == ""
+
+    run_on_page(
+        f'<select style="{PLACE}"><option>A<option>B</select>'
+        "<script>onkeydown = event => document.title = event.key</script>",
+        check,
+    )
+
+
 def test_a_dropdown_on_a_busy_page_is_waited_for() -> None:
     async def check(page) -> None:
         await page.evaluate(
@@ -493,3 +535,237 @@ def test_a_frame_that_does_not_answer_is_asked_about() -> None:
             await asyncio.wait_for(select, timeout=5)
 
     run_on_page("", check)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://checkout.stubhub.com/secure/start?id=1",
+        "https://pay.example.com/",
+        "https://www.shop.com/checkout",
+        "https://www.shop.com/en/Checkout.html",
+        "https://www.shop.com/checkouts/c/a1/information",
+        "https://www.shop.com/check-out/shipping",
+        "https://www.shop.com/secure-checkout",
+        "https://www.paypal.com/checkoutnow?token=1",
+        "https://www.shop.com/checkout-step-one.html",
+        "https://www.shop.com/order/payment?step=2",
+        "https://www.shop.com/payments/1",
+        "https://www.shop.com/place_order",
+        "https://www.shop.com/placeOrder",
+        "https://www.shop.com/#/checkout?step=1",
+        "https://www.shop.com/#!/payment",
+        "https://www.shop.com/checkout-external",
+        "https://www.shop.com/checkout;jsessionid=1A2B",
+        "https://www.shop.com/checkout.jsp;jsessionid=1A2B",
+        "https://buy.stripe.com/test_1a2b",
+        "https://donate.stripe.com/test_1a2b",
+        "https://book.stripe.com/test_1a2b",
+        "https://cashier.alipay.com/standard/lightpay.htm",
+        "https://www.travel.com/packages/paris/checkout",
+        "https://www.charity.org/support/payment",
+    ],
+)
+def test_a_checkout_page_is_known_by_its_address(url: str) -> None:
+    assert is_checkout(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.stubhub.com/denver-nuggets-tickets/event/1?sort=price",
+        "https://www.shop.com/cart",
+        "https://www.shop.com/search?q=checkout&next=/checkout",
+        "https://www.shop.com/faq#payment",
+        "https://www.shop.com/docs/payments",
+        "https://docs.stripe.com/payments/checkout",
+        "https://en.wikipedia.org/wiki/Payment",
+        "https://github.com/actions/checkout",
+        "https://gitee.com/actions/checkout",
+        "https://support.google.com/pay/answer/1",
+        "https://stackoverflow.com/questions/tagged/payment",
+        "https://www.npmjs.com/package/checkout",
+        "https://github.com/orgs/shop/packages/container/checkout",
+        "https://support.shop.com/checkout",
+        "https://buy.shop.com/phones",
+        "https://git-scm.com/docs/git-checkout",
+        "https://www.atlassian.com/git/tutorials/git-checkout",
+        "https://www.paypal.com/myaccount",
+        "https://news.site.com/how-payments-work",
+        "http://127.0.0.1:8900/testpage/form.html",
+        "file:///Users/me/checkout/index.html",
+        "about:blank",
+        "",
+    ],
+)
+def test_a_page_that_only_mentions_a_checkout_is_not_one(url: str) -> None:
+    assert not is_checkout(url)
+
+
+SHOP, TICKETS = "https://checkout.shop.test/start", "https://www.shop.test/tickets"
+START = f'<button type=button style="{PLACE}"><b>Start</b></button>'
+
+
+def on_shop(pages: dict[str, str], check) -> None:
+    """Runs check on the first of these pages, each at its address; nothing leaves the machine."""
+
+    async def opened(page) -> None:
+        async def answer(route) -> None:
+            await route.fulfill(
+                content_type="text/html; charset=utf-8",
+                body=pages[route.request.url],
+            )
+
+        await page.route("**/*", answer)
+        await page.goto(next(iter(pages)))
+        await check(page)
+
+    run_on_page("", opened)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "click", "x": 40, "y": 40, "element": "Start"},
+        {"action": "double_click", "x": 40, "y": 40},
+        {"action": "enter"},
+        {"action": "key", "key": "Space"},
+        {"action": "hold", "key": "Enter", "ms": 100},
+    ],
+)
+@pytest.mark.parametrize("url,asks", [(SHOP, True), (TICKETS, False)])
+def test_any_button_of_a_checkout_page_asks_first(
+    url: str, asks: bool, action: dict
+) -> None:
+    async def check(page) -> None:
+        questions: list[dict] = []
+
+        async def confirm(question: dict) -> bool:
+            questions.append(question)
+            return False
+
+        if "x" not in action:
+            await page.keyboard.press("Tab")
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert await runner.allowed(dict(action), None) != asks
+        assert [(q["target"], q["checkout"]) for q in questions] == (
+            [("Start", True)] if asks else []
+        )
+
+    on_shop({url: START}, check)
+
+
+FRAME = f'<iframe style="{PLACE};border:0" src="URL"></iframe>'
+
+
+@pytest.mark.parametrize(
+    "pages,asks",
+    [
+        ({SHOP: FRAME.replace("URL", TICKETS), TICKETS: START}, True),
+        ({TICKETS: FRAME.replace("URL", SHOP), SHOP: START}, True),
+        # The checkout is in a frame of the page, but the button is not in that frame.
+        (
+            {
+                TICKETS: START + f'<iframe src="{SHOP}" style="margin-top:99px">',
+                SHOP: "",
+            },
+            False,
+        ),
+    ],
+)
+def test_a_button_in_a_frame_is_judged_by_the_pages_it_is_in(
+    pages: dict[str, str], asks: bool
+) -> None:
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        click = {"action": "click", "x": 40, "y": 40}
+        assert await runner.allowed(click, None) != asks
+
+    on_shop(pages, check)
+
+
+@pytest.mark.parametrize(
+    "content,asks",
+    [
+        (f'<input type=submit value="Continue" style="{PLACE}">', True),
+        (f'<div role=button style="{PLACE}">Continue</div>', True),
+        (f'<a href="#" role=button style="{PLACE}">Continue</a>', True),
+        (f'<button style="{PLACE}">Cancel order</button>', True),
+        (f'<button style="{PLACE}">Back</button>', False),
+        (f'<button style="{PLACE}">Back to cart</button>', False),
+        (f'<button style="{PLACE}">Cancel</button>', False),
+        (f'<button style="{PLACE}" aria-label="Close">\u00d7</button>', False),
+        *(
+            (f'<button style="{PLACE}">{label}</button>', False)
+            for label in ("返回", "取消", "关闭")
+        ),
+        (f'<a href="#" style="{PLACE}">Terms</a>', False),
+        (f'<input style="{PLACE}">', False),
+        (f'<textarea style="{PLACE}"></textarea>', False),
+        (f'<input type=radio style="{PLACE}">', False),
+        (f'<label style="{PLACE}"><input type=radio>Express</label>', False),
+        (f'<select style="{PLACE}"><option>1</select>', False),
+        (f'<button role=tab style="{PLACE}">Card</button>', False),
+        (f'<button role=radio style="{PLACE}">Card</button>', False),
+        (f'<button role=combobox style="{PLACE}">Country</button>', False),
+        (f'<button aria-haspopup=listbox style="{PLACE}">Country</button>', False),
+        (f'<p style="{PLACE}">You have 10 minutes</p>', False),
+    ],
+)
+def test_only_a_button_that_goes_on_asks_on_a_checkout_page(
+    content: str, asks: bool
+) -> None:
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        click = {"action": "click", "x": 40, "y": 40}
+        assert await runner.allowed(click, None) != asks
+        assert await runner.allowed({"action": "scroll", "dy": 300}, None)
+
+    on_shop({SHOP: content}, check)
+
+
+@pytest.mark.parametrize(
+    "content,key,asks",
+    [
+        ("<input>", "Enter", True),
+        ("<input type=tel>", "Return", True),
+        ("<form><input><button>Continue</button></form>", "Enter", True),
+        ("<input>", "Space", False),
+        ("<input>", "Tab", False),
+        ("<textarea></textarea>", "Enter", False),
+        ("<input type=radio>", "Enter", False),
+    ],
+)
+@pytest.mark.parametrize("url", [SHOP, TICKETS])
+def test_enter_in_a_field_of_a_checkout_page_asks_first(
+    url: str, content: str, key: str, asks: bool
+) -> None:
+    async def check(page) -> None:
+        await page.keyboard.press("Tab")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        press = {"action": "key", "key": key}
+        assert await runner.allowed(press, None) != (asks and url == SHOP)
+
+    on_shop({url: content}, check)
+
+
+def test_the_next_step_of_a_checkout_is_not_called_a_repeat() -> None:
+    async def check(page) -> None:
+        asked: list[dict] = []
+
+        async def confirm(action: dict) -> bool:
+            asked.append(action)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        for _ in range(2):
+            click = {"action": "click", "x": 40, "y": 40, "element": "Continue"}
+            assert await runner.allowed(click, None)
+        assert len(asked) == 2 and not any("again" in action for action in asked)
+
+    on_shop({SHOP: START.replace("Start", "Continue")}, check)

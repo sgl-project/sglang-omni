@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+import unicodedata
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -17,17 +18,32 @@ import Quartz as Q
 import ScreenCaptureKit as SC
 from gateway.bar.state import BarProcess
 from gateway.desktop import accessibility as ax
+from gateway.desktop.macos_app_lookup import (
+    APP_LOOKUP_TIMEOUT_S,
+    find_app_by_display_name,
+)
 from gateway.desktop.macos_input import (
     InputMonitor,
     click,
     drag,
+    hold,
+    hover,
     keypress,
+    modifier_flags,
     scroll,
     type_characters,
     window_frames,
 )
-from gateway.executor.actions import RISKY, split_shortcut
+from gateway.executor.actions import (
+    LEAVES,
+    RISKY,
+    is_checkout,
+    presses_focused,
+    split_shortcut,
+)
+from gateway.executor.browser import check_hold_time
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 APP_IDS = {
     "textedit": "com.apple.TextEdit",
@@ -39,6 +55,7 @@ APP_IDS = {
     "chrome": "com.google.Chrome",
 }
 IMAGE_WIDTH = 1280
+CAPTURE_TRIES = 3
 # The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
 SETTLE_S = 0.4
 KEY_SETTLE_S = 0.12
@@ -61,6 +78,109 @@ CHROMIUM_PREFIXES = (
 PAGE_WAIT_S = 3
 # Long enough for the gateway to read a stop that is already in its socket.
 READ_STOP_S = 0.001
+
+
+TARGET_ROLE_MAP = {
+    "button": {"button", "link", "menu", "tab", "item"},
+    "link": {"link"},
+    "checkbox": {"checkbox"},
+    "radio": {"radio"},
+    "dropdown": {"dropdown"},
+    "field": {"field", "text"},
+    "input": {"field", "text"},
+    "textbox": {"field", "text"},
+    "textarea": {"text", "field"},
+    "menu": {"menu"},
+    "tab": {"tab", "tabs"},
+    "按钮": {"button", "link", "menu", "tab", "item"},
+    "链接": {"link"},
+    "复选框": {"checkbox"},
+    "单选框": {"radio"},
+    "下拉框": {"dropdown"},
+    "输入框": {"field", "text"},
+    "文本框": {"text", "field"},
+    "菜单": {"menu"},
+    "标签页": {"tab", "tabs"},
+}
+CHINESE_ROLE_SUFFIX = re.compile(
+    r"(按钮|链接|复选框|单选框|下拉框|输入框|文本框|菜单|标签页)(?=\W*$)"
+)
+ROLE_SUFFIX = re.compile(rf"(.*?)\s*\b({'|'.join(TARGET_ROLE_MAP)})\W*")
+CONTROL_WORD = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
+# These can be all that tells two controls apart, as in C# and C++ or A+ and A-. The hyphen of Sign-in is not one.
+CONTROL_SYMBOL = re.compile(r"[+#<>]|(?<!\w)-|-(?!\w)")
+# A symbol that stands alone at either end is often an icon, as in + New and Next >.
+EDGE_SYMBOL = re.compile(r"^[+#<>-]+ | [+#<>-]+$")
+DASHES = str.maketrans("\u2212\u2013\u2014", "---")
+# NFKC would spell the trademark and service marks out as letters.
+MARKS = str.maketrans("", "", "\u2122\u2120")
+
+
+def comparable_name(name: str) -> str:
+    """Fold case, spaces, full-width forms and the kinds of dash, and keep every other symbol."""
+    folded = unicodedata.normalize("NFKC", name.translate(MARKS)).translate(DASHES)
+    return " ".join(folded.split()).casefold()
+
+
+def compatible_symbols(first: str, second: str) -> bool:
+    """Whether two names have the same symbols, or one has none or only an icon more."""
+    symbols, other = CONTROL_SYMBOL.findall(first), CONTROL_SYMBOL.findall(second)
+    return (
+        not symbols
+        or not other
+        or symbols == other
+        or first == EDGE_SYMBOL.sub("", second)
+        or second == EDGE_SYMBOL.sub("", first)
+    )
+
+
+def parse_target_name(name: str) -> tuple[str, str | None, set[str] | None]:
+    """Return the literal name plus optional (described name, compatible roles) for a trailing role word."""
+    literal = name.removeprefix("the ")
+    normalized = (
+        literal.replace("radio button", "radio")
+        .replace("text box", "textbox")
+        .replace("text area", "textarea")
+    )
+    described = ROLE_SUFFIX.fullmatch(CHINESE_ROLE_SUFFIX.sub(r" \1", normalized))
+    if described and described[1]:
+        return literal, described[1], TARGET_ROLE_MAP[described[2]]
+    else:
+        return literal, None, None
+
+
+def matching_controls(name: str, controls: Sequence[dict]) -> list[dict]:
+    """Prefer a literal control name before interpreting a trailing role word."""
+    name = comparable_name(name)
+    if not name:
+        return []
+    exact = [entry for entry in controls if comparable_name(entry["name"]) == name]
+    if exact:
+        return exact
+    literal, described, roles = parse_target_name(name)
+    for wanted, wanted_roles in ((literal, None), (described, roles)):
+        if wanted is None:
+            continue
+        words = CONTROL_WORD.findall(wanted)
+        same_name = []
+        same_words = []
+        for entry in controls:
+            if wanted_roles and entry["role"] not in wanted_roles:
+                continue
+            listed = comparable_name(entry["name"])
+            if listed == wanted:
+                same_name.append(entry)
+            elif (
+                words
+                and CONTROL_WORD.findall(listed) == words
+                and compatible_symbols(wanted, listed)
+            ):
+                same_words.append(entry)
+            else:
+                pass
+        if same_name or same_words:
+            return same_name or same_words
+    return []
 
 
 @dataclass(frozen=True)
@@ -161,6 +281,25 @@ def front_window(
     )
 
 
+def on_screen_windows() -> list[dict]:
+    return Q.CGWindowListCopyWindowInfo(
+        Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
+        Q.kCGNullWindowID,
+    )
+
+
+def active_displays() -> dict[int, ax.Rectangle]:
+    error, ids, _ = Q.CGGetActiveDisplayList(32, None, None)
+    if error or not ids:
+        raise PlaywrightError("No active display")
+    displays = {}
+    for display_id in ids:
+        rect = Q.CGDisplayBounds(display_id)
+        x, y = rect.origin
+        displays[display_id] = x, y, x + rect.size.width, y + rect.size.height
+    return displays
+
+
 def screenshot(
     target: Target, quality: int, *, hidden_process_id: int | None, timeout: float = 0
 ) -> bytes:
@@ -175,7 +314,7 @@ def screenshot(
         try:
             return result.result(timeout=remaining_seconds)
         except TimeoutError as exc:
-            raise PlaywrightError("Screen capture timed out") from exc
+            raise PlaywrightTimeoutError("Screen capture timed out") from exc
 
     with objc.autorelease_pool():
         content_result = Future()
@@ -243,7 +382,7 @@ def front_app() -> AppKit.NSRunningApplication:
     return app
 
 
-async def open_app(name: str) -> None:
+async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None:
     workspace = AppKit.NSWorkspace.sharedWorkspace()
     bundle = APP_IDS.get(name.casefold())
     url = workspace.URLForApplicationWithBundleIdentifier_(bundle) if bundle else None
@@ -252,6 +391,18 @@ async def open_app(name: str) -> None:
         if url or not candidate or "/" in candidate:
             break
         path = workspace.fullPathForApplication_(candidate)
+        if path:
+            url = AppKit.NSURL.fileURLWithPath_(path)
+    if not url:
+        try:
+            path = await asyncio.wait_for(
+                asyncio.to_thread(find_app_by_display_name, name),
+                timeout=APP_LOOKUP_TIMEOUT_S,
+            )
+        except asyncio.TimeoutError:
+            await still_ours()
+            raise PlaywrightError(f"Application lookup timed out: {name!r}")
+        await still_ours()
         if path:
             url = AppKit.NSURL.fileURLWithPath_(path)
     if not url or url.pathExtension() != "app":
@@ -303,20 +454,9 @@ class DesktopPage:
                 ax.ask_for_page(pid)
                 self.building.add(pid)
         focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
-        error, ids, _ = Q.CGGetActiveDisplayList(32, None, None)
-        if error or not ids:
-            raise PlaywrightError("No active display")
-        displays = {}
-        for display_id in ids:
-            rect = Q.CGDisplayBounds(display_id)
-            x, y = rect.origin
-            displays[display_id] = x, y, x + rect.size.width, y + rect.size.height
+        displays = active_displays()
         window_id, bounds = front_window(
-            Q.CGWindowListCopyWindowInfo(
-                Q.kCGWindowListOptionOnScreenOnly
-                | Q.kCGWindowListExcludeDesktopElements,
-                Q.kCGNullWindowID,
-            ),
+            on_screen_windows(),
             pid,
             ax.bounds(focused) if focused else None,
             displays.values(),
@@ -335,6 +475,34 @@ class DesktopPage:
         return Target(
             pid, window_id, bounds, display_id, displays[selected], generation
         )
+
+    def apps_on_other_screens(self) -> list[str]:
+        """The other applications with a window on a display that the screenshot does not show, front to back."""
+        displays = active_displays()
+        if len(displays) == 1:
+            return []
+        target = self.foreground()
+        names = []
+        for item in on_screen_windows():
+            pid, rect = item["kCGWindowOwnerPID"], item["kCGWindowBounds"]
+            x, y = rect["X"], rect["Y"]
+            bounds = (x, y, x + rect["Width"], y + rect["Height"])
+            if (
+                item["kCGWindowLayer"] == 0
+                and pid != target.pid
+                and display_for_window(bounds, displays) != target.display_id
+            ):
+                app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
+                    pid
+                )
+                # Helpers without a Dock icon also own windows, often invisible ones.
+                if (
+                    app
+                    and app.activationPolicy()
+                    == AppKit.NSApplicationActivationPolicyRegular
+                ):
+                    names.append(app.localizedName())
+        return list(dict.fromkeys(names))
 
     async def page_ready(self, target: Target) -> bool:
         """Waits once per browser for the page that foreground() asked for; until then it has no controls and no focus."""
@@ -366,13 +534,23 @@ class DesktopPage:
         *,
         target: Target | None = None,
     ) -> bytes:
-        return await asyncio.to_thread(
-            screenshot,
-            target or self.foreground(),
-            quality,
-            hidden_process_id=self.hidden_process_id,
-            timeout=timeout,
-        )
+        target = target or self.foreground()
+        # Note (Jiaxin Deng): macOS sometimes answers too late, and one late answer ended the whole task.
+        # A caller with its own timeout has no time for another try.
+        tries = 1 if timeout else CAPTURE_TRIES
+        while True:
+            tries -= 1
+            try:
+                return await asyncio.to_thread(
+                    screenshot,
+                    target,
+                    quality,
+                    hidden_process_id=self.hidden_process_id,
+                    timeout=timeout,
+                )
+            except PlaywrightTimeoutError:
+                if not tries:
+                    raise
 
     async def elements(self, target: Target) -> list[ax.Control]:
         return await asyncio.to_thread(ax.controls, target.pid, target.display)
@@ -419,11 +597,7 @@ class DesktopPage:
             if not on_grid(action):
                 return None
             element = ax.hit(*target.point(action["x"], action["y"]))
-        elif action["action"] == "enter" or (
-            action["action"] in ("key", "press_key")
-            and str(action.get("key") or "").strip().lower()
-            in ("enter", "return", "numpadenter", "space")
-        ):
+        elif presses_focused(action):
             element = ax.focus(target.pid)
         else:
             return None
@@ -432,6 +606,38 @@ class DesktopPage:
         labels = ax.pressed_labels(element)
         risky = (text for text in labels if RISKY.search(text))
         return element, next(risky, labels[0] if labels else "")
+
+    @staticmethod
+    def presses_checkout(
+        hit: tuple[AX.AXUIElementRef, str], enter: bool = False
+    ) -> bool:
+        """Whether a hit presses a button of a checkout page, other than one that leaves it, or Enter in a field."""
+        if enter and ax.attribute(hit[0], "AXRole") in ax.LINE_ROLES:
+            return any(map(is_checkout, ax.page_urls(hit[0])))
+        button = ax.pressed_button(hit[0])
+        return (
+            button is not None
+            and not LEAVES.search(ax.label(button))
+            and any(map(is_checkout, ax.page_urls(button)))
+        )
+
+    @staticmethod
+    def buttons_within(
+        target: Target, action: dict, hits: tuple, controls: Sequence[ax.Control]
+    ) -> list[tuple[AX.AXUIElementRef, str]]:
+        """The listed buttons at a clicked point that lie inside the element the hit test answered with."""
+        if action["action"] not in ("click", "double_click") or not on_grid(action):
+            return []
+        found = []
+        for control in controls:
+            if control["role"] == "button" and hits and hits[0]:
+                x, y = target.point(action["x"], action["y"])
+                left, top, right, bottom = control["rect"]
+                x, y = x - target.display[0], y - target.display[1]
+                if left <= x < right and top <= y < bottom:
+                    if ax.contains(hits[0][0], control["element"]):
+                        found.append((control["element"], control["name"]))
+        return found
 
     def check(self, target: Target) -> None:
         if (
@@ -449,14 +655,35 @@ class DesktopPage:
 
     async def type_text(self, target: Target, text: str) -> None:
         element = ax.focus(target.pid)
-        ax.check_input(element)
+        ax.check_input(element, for_typing=True)
         if element is None or not target.window:
             raise PlaywrightError("No focused text target")
-        if not is_chromium(target.pid):
+        chromium = is_chromium(target.pid)
+        _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
+        if role in (
+            *ax.PRESSED_ROLES,
+            *ax.TEXT_ROLES,
+            "AXWebArea",
+            "AXList",
+            "AXStaticText",
+            "AXOutline",
+            "AXCheckBox",
+            "AXRadioButton",
+        ) and not ax.accepts_text(
+            element, role, for_typing=True, allow_paste_only=not chromium
+        ):
+            raise PlaywrightError(
+                "No editable field has focus. Check the app and click the intended field before typing."
+            )
+        elif not chromium:
             state = ax.text_state(element)
             if ax.insert(element, text):
                 await ax.wait_for_insert(element, state)
                 return
+            else:
+                pass
+        else:
+            pass
         before = ax.selection(element)
         if before is None and ARITHMETIC.fullmatch(text):
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
@@ -465,7 +692,7 @@ class DesktopPage:
             return
         with ax.Paste(text):
             self.check(target)
-            ax.check_input(element)
+            ax.check_input(element, for_typing=True)
             if ax.focus(target.pid) != element:
                 raise PlaywrightError("Text focus changed before paste")
             keypress("Command+v")
@@ -483,12 +710,18 @@ class DesktopPage:
         action: dict,
         control: ax.Control,
         double: bool,
+        held: bool,
         still_ours: Callable[[], Awaitable[None]],
     ) -> bool:
         """Press a listed control, reading its place once more when it moved since the screenshot."""
+        chromium = is_chromium(target.pid)
         try:
             return ax.press_control(
-                control, *target.point(action["x"], action["y"]), double
+                control,
+                *target.point(action["x"], action["y"]),
+                double,
+                held,
+                chromium=chromium,
             )
         except ax.ControlMoved:
             found = await asyncio.to_thread(ax.controls, target.pid, target.display)
@@ -510,7 +743,11 @@ class DesktopPage:
             y=round((top + bottom) / 2 / height * 1000),
         )
         return ax.press_control(
-            same[0], *target.point(action["x"], action["y"]), double
+            same[0],
+            *target.point(action["x"], action["y"]),
+            double,
+            held,
+            chromium=chromium,
         )
 
     def panel_overlaps(
@@ -519,7 +756,7 @@ class DesktopPage:
         bar = self.pointer_bar
         if bar is None:
             return False
-        if action["action"] == "scroll":
+        if action["action"] == "scroll" and "x" not in action:
             point = self.pointer_location()
             if point is None:
                 return False
@@ -593,7 +830,7 @@ class DesktopPage:
 
     def same_hits(self, target: Target, before: tuple, after: tuple) -> bool:
         """In Chromium, a button and the text in it are the same target. A page and a control in it are not, and
-        neither is a risky control that the check before did not see.
+        neither is a risky control, or a button of a checkout page, that the check before did not see.
         """
 
         def is_same(a, b) -> bool:
@@ -602,6 +839,8 @@ class DesktopPage:
             if not (a and b) or self.is_page(a) or self.is_page(b):
                 return False
             if RISKY.search(b[1]) and not RISKY.search(a[1]):
+                return False
+            if self.presses_checkout(b) and not self.presses_checkout(a):
                 return False
             return ax.contains(a[0], b[0]) or ax.contains(b[0], a[0])
 
@@ -613,6 +852,9 @@ class DesktopPage:
     async def settled_action_hits(
         self, target: Target, action: dict
     ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
+        if action["action"] == "scroll":
+            # Note (Jiaxin Deng): it presses nothing, and a point off the grid fails in act, where the model sees the error.
+            return (None,)
         if action["action"] in ("click", "double_click", "drag") and not on_grid(
             action
         ):
@@ -636,6 +878,7 @@ class DesktopPage:
         action: dict,
         control: ax.Control | None = None,
         *,
+        listed_controls: Sequence[ax.Control] = (),
         may_act: asyncio.Event | None = None,
         stopped: asyncio.Event | None = None,
         expected_hits: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
@@ -643,7 +886,7 @@ class DesktopPage:
     ) -> dict[str, str | tuple[float, float] | None] | None:
         kind = action["action"]
 
-        async def still_ours() -> None:
+        def check_target() -> None:
             if target.generation != self.monitor.generation:
                 raise PlaywrightError(
                     "User took control before click"
@@ -651,6 +894,9 @@ class DesktopPage:
                     else "Action interrupted by user input"
                 )
             self.check(target)
+
+        async def still_ours() -> None:
+            check_target()
             if expected_hits is not None:
                 hits = await self.settled_action_hits(target, action)
                 if not self.same_hits(target, expected_hits, hits):
@@ -673,7 +919,7 @@ class DesktopPage:
         async with self.pointer_guard(target, action):
             await still_ours()
             if kind == "open_app":
-                await open_app(action["name"])
+                await open_app(action["name"], still_ours)
                 await asyncio.sleep(SETTLE_S)
             elif kind in ("type", "type_text"):
                 await self.type_text(target, action["text"])
@@ -691,20 +937,147 @@ class DesktopPage:
                 modifiers, name = split_shortcut(key)
                 fast = not modifiers and name not in SLOW_KEYS
                 await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
+            elif kind == "hold":
+                check_hold_time(action["ms"])
+                ax.check_input(ax.focus(target.pid))
+                await hold(action["key"], action["ms"], check_target)
+                await asyncio.sleep(KEY_SETTLE_S)
             elif kind in ("click", "double_click"):
                 double = kind == "double_click"
+                # Control means "add this one" as in the browser: a real Control-click is a right click on a Mac.
+                held = [
+                    "command" if key in ("control", "ctrl") else key
+                    for key in action.get("modifiers", "").lower().split("+")
+                    if key
+                ]
+                if control is None and listed_controls:
+                    matches = matching_controls(
+                        action.get("element", ""), listed_controls
+                    )
+                    screen_x, screen_y = target.point(action["x"], action["y"])
+                    local_x = screen_x - target.display[0]
+                    local_y = screen_y - target.display[1]
+                    if matches and not any(
+                        left <= local_x < right and top <= local_y < bottom
+                        for entry in matches
+                        for left, top, right, bottom in [entry["rect"]]
+                    ):
+                        hit = self.hit(target, action)
+                        element = hit[0] if hit is not None else None
+                        background = element is not None and ax.attribute(
+                            element, "AXRole"
+                        ) in (*ax.PAGE_ROLES, "AXGroup")
+                        if background and ax.attribute(element, "AXRole") == "AXGroup":
+                            children = ax.attribute(element, "AXChildren")
+                            if (
+                                children
+                                and len(children) == 1
+                                and ax.attribute(children[0], "AXRole")
+                                in ("AXStaticText", "AXImage")
+                            ):
+                                background = False
+                            else:
+                                pass
+                        else:
+                            pass
+                        wrong_control = ""
+                        for _ in range(ax.MAX_DEPTH):
+                            if element is None:
+                                background = False
+                                break
+                            else:
+                                role = ax.attribute(element, "AXRole")
+                            if role in (
+                                *ax.PRESSED_ROLES,
+                                "AXCheckBox",
+                                "AXRadioButton",
+                                "AXTextField",
+                                "AXTextArea",
+                                "AXComboBox",
+                            ):
+                                hit_name = (
+                                    ax.explicit_label(element)
+                                    if role in ax.UNNAMED
+                                    else ax.label(element)
+                                )
+                                label = " ".join(hit_name.split()).casefold()
+                                if label and not any(
+                                    " ".join(entry["name"].split()).casefold() == label
+                                    for entry in matches
+                                ):
+                                    wrong_control = hit_name
+                                else:
+                                    pass
+                                background = False
+                                break
+                            elif role in ax.PAGE_ROLES:
+                                break
+                            elif background:
+                                error, actions = AX.AXUIElementCopyActionNames(
+                                    element, None
+                                )
+                                if error or "AXPress" in (actions or ()):
+                                    background = False
+                                    break
+                                else:
+                                    pass
+                            else:
+                                pass
+                            element = ax.attribute(element, "AXParent")
+                        else:
+                            background = False
+                        if background or wrong_control:
+                            hit_description = (
+                                f"hits {wrong_control!r}"
+                                if wrong_control
+                                else "hits background"
+                            )
+                            raise PlaywrightError(
+                                f"Click missed {action['element']!r}: the point is outside its listed bounds and {hit_description}; look again"
+                            )
+                        else:
+                            pass
+                    elif matches and not double:
+                        hit = self.hit(target, action)
+                        element = hit[0] if hit is not None else None
+                        if element is not None and ax.attribute(element, "AXRole") in (
+                            "AXStaticText",
+                            "AXImage",
+                        ):
+                            element = ax.attribute(element, "AXParent")
+                        else:
+                            pass
+                        control = next(
+                            (
+                                entry
+                                for entry in matches
+                                if entry["role"] in ax.SAME_ANYWHERE
+                                and entry["element"] == element
+                            ),
+                            None,
+                        )
+                    else:
+                        pass
+                else:
+                    pass
                 if control is None or not await self.press_listed(
-                    target, action, control, double, still_ours
+                    target, action, control, double, bool(held), still_ours
                 ):
                     if target.generation != self.monitor.generation:
                         raise PlaywrightError("User took control before click")
                     await still_ours()
                     await click(
-                        *target.point(action["x"], action["y"]), double, still_ours
+                        *target.point(action["x"], action["y"]),
+                        double,
+                        still_ours,
+                        modifier_flags(held),
                     )
                     execution_method = "pointer"
                 else:
                     execution_method = "accessibility"
+                if control and control.get("role") == "menu":
+                    # Note (Shuo Huang): a chosen item leaves its menu open for about 0.35 s, and the menu takes the next click.
+                    await asyncio.sleep(SETTLE_S)
                 return {
                     "execution_method": execution_method,
                     "desktop_point": target.point(action["x"], action["y"]),
@@ -716,7 +1089,12 @@ class DesktopPage:
                 await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":
-                point = self.pointer_position(target)
+                if "x" in action:
+                    point = target.point(action["x"], action["y"])
+                    await hover(*point)
+                    await still_ours()
+                else:
+                    point = self.pointer_position(target)
                 scroll(action["dy"])
                 await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer", "desktop_point": point}

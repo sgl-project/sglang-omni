@@ -7,6 +7,7 @@ type dictionaryActions interface {
 	setDictionaryASRHints(on bool)
 	setDictionaryGlossary(on bool)
 	setDictionaryLearn(on bool)
+	setDictionaryAutoAdd(on bool)
 	openDictionaryTranscribe()
 	importTerms()
 	importLegacy()

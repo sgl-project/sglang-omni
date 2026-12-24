@@ -24,21 +24,29 @@ STOP_SENTENCE = re.compile(
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
 # "打开第一首歌。听一下。" ends in a real request.
 MISHEARD_STOP = re.compile(r"\W*(?:听(?:一下)?\W*)+")
+YES_WORD = (
+    r"(?:确认(?:发送)?|确定|是的|好的|ok(?:ay)?|yes(?:,? send it)?|confirm|go ahead)"
+)
+# note (Wilson Zheng): people say yes twice, as in "Yes. Go ahead."; any other word, or a comma at the end, still declines.
 YES_WORDS = re.compile(
-    r"\s*(?:确认(?:发送)?|确定|是的|好的|ok(?:ay)?|yes(?:,? send it)?|confirm|go ahead)[\s。.!！]*",
-    re.IGNORECASE,
+    rf"\s*{YES_WORD}(?:[\s，,。.!！]*{YES_WORD})*[\s。.!！]*", re.IGNORECASE
 )
 QUESTION_FILLER = re.compile(
     r"[\s，,。.!！？?；;:：]*(?:(?:嗯+|呃+|啊+|那个|uh+|um+|hmm+)[\s，,。.!！？?；;:：]*)+",
     re.IGNORECASE,
 )
 QUESTION_REPLACEMENT = re.compile(
-    r"^\s*(?:算了(?:吧)?|换(?:个|一个)任务|never\s*mind\b)[\s，,。.!！:：;；]*(.*)$",
+    r"^\s*(?:(?P<task_switch>换(?:个|一个)任务|new\s+task)(?=\s*(?:[，,。.!！:：;；]|$))"
+    r"|算了(?:吧)?|never\s*mind\b)[\s，,。.!！:：;；]*(?P<request>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_SPACE = r"[^\S\r\n]+"
 DICTATION_PAUSE = r"[ \t,，]+"
+# Spoken particles and thanks around a Chinese command are not dictated text: 开始听写吧, 结束听写，谢谢。
+DICTATION_PARTICLES = r"(?:吧|啊|呀|哇|啦|嘛|哦|呗)"
+DICTATION_THANKS = r"(?:谢谢|多谢|感谢|谢了|谢啦)"
+DICTATION_LEAD_WORDS = r"(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s)"
 DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank[ \t]+you)"
 # note (CruxZhou): After a separator, a dot can start a word or number such as .NET or .5.
 DICTATION_START_PUNCTUATION = r"(?!(?<=[^\w.])\.[A-Za-z0-9_])[，,。.!！:：;；]"
@@ -47,9 +55,13 @@ DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
 # to stop dictation" stay ordinary text. Comma-separated courtesies are only stripped at a sentence end so opening
 # dictated words like "please, don't forget." stay intact.
 DICTATION_ON = re.compile(
-    rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}(?:\s|{DICTATION_START_PUNCTUATION})*"
-    rf"|(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){DICTATION_SEPARATOR}+)*"
-    rf"(?:(?:start|begin|enter|turn on){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:start|begin){DICTATION_SPACE}dictating)"
+    rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
+    rf"(?:{DICTATION_PARTICLES}(?={DICTATION_SEPARATOR}|$))?"
+    rf"(?:(?:\s|{DICTATION_START_PUNCTUATION})*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?(?={DICTATION_SEPARATOR}*$))?"
+    rf"(?:\s|{DICTATION_START_PUNCTUATION})*"
+    rf"|(?:{DICTATION_LEAD_WORDS}{DICTATION_SEPARATOR}+)*"
+    rf"(?:(?:start|begin|enter|turn on|enable){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:start|begin){DICTATION_SPACE}dictating"
+    rf"|dictation(?:{DICTATION_SPACE}mode)?{DICTATION_SPACE}on)"
     rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
     rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
     rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
@@ -63,12 +75,22 @@ DICTATION_OFF = re.compile(
     r"""(?:(?:^|(?<=[，,。.!！?？:：;；、…”’」』"'\n]))\s*|[ \t\u3000]+)"""
     r"(?:(?:请你?|麻烦你?|帮我|我要|现在|那就|好[的了]?|嗯)[ \t,，]*){0,4}"
     rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕))"
+    rf"(?:{DICTATION_PARTICLES})?"
+    rf"(?:{DICTATION_SEPARATOR}*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?)?"
     r"""[^\w?？"'“”‘’「」『』]*$"""
-    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.)(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE}){{0,3}}"
-    rf"(?:(?:stop|end|finish|exit|leave|turn off){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating)"
+    r"""|(?:^|(?<=[，,。.!！?？:：;；…\n])|(?<=[。.!！?？…]["'”’」』]))\s*"""
+    rf"(?:(?<!\.){DICTATION_LEAD_WORDS}{DICTATION_PAUSE}){{0,3}}"
+    rf"(?:(?:stop|end|finish|exit|leave|turn off|disable){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating"
+    rf"|dictation(?:{DICTATION_SPACE}mode)?{DICTATION_SPACE}off"
+    rf"|(?:i['’]m{DICTATION_SPACE}|i{DICTATION_SPACE}am{DICTATION_SPACE})?done{DICTATION_SPACE}(?:dictating|with{DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation))"
     rf"""(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？"'“”‘’「」『』]*$""",
     re.IGNORECASE,
 )
+
+
+def match_dictation_start(text: str) -> re.Match[str] | None:
+    """Match on a copy whose character offsets still index the original text."""
+    return DICTATION_ON.match(text.replace("\u00a0", " "))
 
 
 def only_vocabulary(text: str) -> bool:

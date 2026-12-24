@@ -23,6 +23,7 @@ PCM_FRAME_BYTES = 4096
 STARTUP_SECONDS = 30
 STOP_SECONDS = 2
 NATIVE_CAPTURE_HELPER = settings.native_capture_helper
+NATIVE_MIC_VOICE_PROCESSING = settings.native_mic_voice_processing
 
 
 class NativeDesktopClient:
@@ -197,7 +198,11 @@ class NativeDesktopClient:
                 if self.ready is not None and not self.ready.done():
                     self.ready.set_result(None)
             elif message.startswith("ERROR ") and not self.stopping:
-                await self.capture_failed(message.removeprefix("ERROR "))
+                await self.capture_failed(
+                    "麦克风回声消除无法启动，请检查输入输出设备；仍可输入文字指令。"
+                    if message == "ERROR voice processing unavailable"
+                    else message.removeprefix("ERROR ")
+                )
         if not self.stopping and self.ready is not None and not self.ready.done():
             await self.capture_failed("无法打开麦克风，请检查系统麦克风权限。")
 
@@ -232,8 +237,14 @@ class NativeDesktopClient:
         self.audio_ready.clear()
         self.capture_stopped.clear()
         self.ready = asyncio.get_running_loop().create_future()
+        arguments = (
+            []
+            if self.helper_protocol or NATIVE_MIC_VOICE_PROCESSING
+            else ["--no-voice-processing"]
+        )
         self.process = await asyncio.create_subprocess_exec(
             executable,
+            *arguments,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=(
