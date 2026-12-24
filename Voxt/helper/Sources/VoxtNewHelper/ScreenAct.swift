@@ -188,7 +188,8 @@ final class ScreenAct: @unchecked Sendable {
     /// Whether and how the control can be pressed now. goOn is asked before
     /// each read, so that a stopped act ends soon.
     private func check(_ seen: SeenView, _ index: Int, goOn: @escaping () -> Bool) -> Result<PressFound, ScreenMiss> {
-        guard front.cached?.pid == seen.target.pid, ScreenLook.target(pid: seen.target.pid) == seen.target else {
+        guard front.comes({ $0 == seen.target.pid }, goOn: goOn),
+              ScreenLook.target(pid: seen.target.pid) == seen.target else {
             return .failure(.anotherView)
         }
         let reader = PressReader(goOn: goOn)
