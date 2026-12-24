@@ -95,7 +95,11 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
                             if macos
                             else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome, or Slay the Spire 2 for 杀戮尖塔2"
                         ),
-                    }
+                    },
+                    "rest": {
+                        "type": "string",
+                        "description": "What to do in the application once it is open, or an empty string",
+                    },
                 },
             ),
         )
@@ -436,6 +440,9 @@ async def route_request(
         else:
             return {"action": "look"}
     route.pop("click_count", None)
+    if route["action"] == "open_app" and re.search(r"\w", route.pop("rest", "")):
+        # Small models open the app whatever OPEN_APP_RULE says, but they do name what they would drop.
+        return {"action": "look"}
     if route["action"] == "dictate":
         # Note (Jiaxin Deng): the typed text is cut from the transcript, never regenerated: this model miscopies
         # characters, and decoding a long dictation would cost about 13 ms a token.
