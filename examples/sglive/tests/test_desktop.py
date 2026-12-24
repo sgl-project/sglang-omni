@@ -393,8 +393,9 @@ def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> N
         ("Enter+Tab", True),
         ("Command+Backspace+Tab", True),
         ("Command+Option+Escape+Tab", True),
+        # The focus of this desktop is outside a text field.
+        ("Backspace", True),
         # Ordinary editing, navigation and zoom shortcuts must not ask.
-        ("Backspace", False),
         ("Option+Backspace", False),
         ("Alt+Backspace", False),
         ("Control+Backspace", False),
@@ -3120,9 +3121,20 @@ def test_macos_plus_and_numpad_enter_settle_pacing(
             True,
         ),
         ("Command+Backspace", {}, {}, {}, False, True),
+        # Backspace deletes the selected message of a mail app or file, as Delete does.
+        (
+            "Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            False,
+        ),
+        ("Backspace", {"AXRole": "AXTable", "AXEnabled": True}, {}, {}, True, True),
+        ("Backspace", {}, {}, {}, False, True),
     ],
 )
-def test_macos_command_backspace_asks_only_outside_text_field(
+def test_macos_backspace_asks_only_outside_text_field(
     quartz_page,
     monkeypatch: pytest.MonkeyPatch,
     key: str,
@@ -3132,7 +3144,7 @@ def test_macos_command_backspace_asks_only_outside_text_field(
     has_focus: bool,
     asks: bool,
 ) -> None:
-    """Plain Command+Backspace must not prompt in editable macOS text fields but must fail closed outside them."""
+    """Backspace, alone or with Command, must not prompt in editable macOS text fields but must fail closed outside them."""
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", True)
     page, target, _ = quartz_page
