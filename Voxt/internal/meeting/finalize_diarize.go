@@ -50,7 +50,13 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 	// pause threshold every pause would start a new request, and the
 	// fixed per-request cost would dominate a pause-rich track.
 	p.PauseMin = diarizeChunkMax
-	chunks := PlanChunks(speech, len(pcm)/2, p)
+	var pause pauseFinder
+	if independent {
+		pause = func(from, limit int) (int, bool) {
+			return quietBoundary(pcm, speech, rate, from, limit)
+		}
+	}
+	chunks := planChunks(speech, len(pcm)/2, p, pause)
 	var out []Segment
 	var carry strings.Builder
 	var covered time.Duration // the earlier chunks returned audio up to here
@@ -78,6 +84,11 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 			// The answer ran past its budget (a loop, or speech denser than
 			// the budget allows for): its halves each get their own.
 			mid := (ch.Start + ch.End) / 2
+			if pause != nil {
+				if at, ok := pause(ch.Start+diarizeChunkMin*rate, mid); ok {
+					mid = at
+				}
+			}
 			chunks = slices.Replace(chunks, i, i+1, Chunk{Start: ch.Start, End: mid}, Chunk{Start: mid, End: ch.End})
 			i--
 			continue
