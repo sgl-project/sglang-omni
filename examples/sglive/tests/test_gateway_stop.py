@@ -901,6 +901,58 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.gateway.carried + self.gateway.pending_audio, b"")
 
 
+@pytest.mark.parametrize("ending", ["empty", "error", "disconnect"])
+def test_late_partial_stop_cannot_pause_a_resumed_task(
+    ending: Literal["empty", "error", "disconnect"],
+) -> None:
+    """A late partial 'stop' held the executor again after speech ended without a route."""
+
+    async def run() -> None:
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def transcribe(pcm: bytes, sample: str = "asr_ms") -> str:
+            if sample == "partial_asr_ms":
+                started.set()
+                try:
+                    await resume.wait()
+                except asyncio.CancelledError:
+                    pass
+                return "stop"
+            elif ending == "error":
+                raise httpx.ReadTimeout("final transcription")
+            else:
+                return ""
+
+        with patched("session", "LISTEN_AHEAD", True):
+            gateway = Gateway()
+        await gateway.http.aclose()
+        gateway.broadcast = AsyncMock()
+        gateway.transcribe = transcribe
+        gateway.executor = gateway.make_executor(True, gateway.on_executor_event)
+        gateway.executor.may_act.set()
+        loud = array("h", [2000] * 2048).tobytes()
+        for _ in range(8):
+            await gateway.on_mic(loud)
+        await asyncio.wait_for(started.wait(), timeout=5)
+        partial = gateway.partials.job
+        assert not gateway.executor.may_act.is_set()
+        if ending == "disconnect":
+            socket = AsyncMock(headers={})
+            socket.receive.return_value = {"type": "websocket.disconnect"}
+            with patch.object(server, "gateway", gateway):
+                await server.client_socket(socket)
+        else:
+            for _ in range(5):
+                await gateway.on_mic(bytes(4096))
+            await asyncio.wait_for(gateway.pending, timeout=5)
+        assert gateway.executor.may_act.is_set()
+        resume.set()
+        await asyncio.wait_for(partial, timeout=5)
+        assert gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
 def test_a_trace_that_cannot_be_written_is_ignored(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(speech, "VAD_TRACE", str(tmp_path / "missing" / "vad.log"))
     speech.trace("asr '停'")
