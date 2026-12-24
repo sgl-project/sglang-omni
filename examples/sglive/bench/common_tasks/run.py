@@ -54,6 +54,7 @@ UNMEASURED = {
     "ok": False,
     "state_ok": None,
     "note": "",
+    "check_raised": None,
     "error": None,
     "ending": None,
     "answer": "",
@@ -360,10 +361,13 @@ async def run_once(
             # Only what was answered to the last words counts.
             if event["type"] in ("said", "done"):
                 env.answer = event.get("answer", "")
+        check_raised = False
         try:
             state_ok, note = await judge(task, env)
         except Exception as failure:
+            # The run error stays whatever the gateway already reported.
             state_ok, note = False, f"the check raised {failure!r}"[:300]
+            check_raised = True
         client.inbox.put_nowait({"type": "websocket.disconnect"})
         await asyncio.wait([connection])
     leftovers = asyncio.all_tasks() - others - {asyncio.current_task()}
@@ -377,6 +381,7 @@ async def run_once(
         "ok": state_ok and error is None,
         "state_ok": state_ok,
         "note": note,
+        "check_raised": check_raised,
         "error": error,
         "answer": env.answer,
         "interrupt_to_stop_ms": [
