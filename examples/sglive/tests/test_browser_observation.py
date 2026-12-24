@@ -22,7 +22,6 @@ from gateway.executor.screen import (
     spatial_visual_change,
 )
 from gateway.executor.targets import changed_under
-from gateway.session import speech
 from PIL import Image
 from playwright.async_api import async_playwright
 
@@ -34,8 +33,6 @@ def offline(monkeypatch):
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
     monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
-    monkeypatch.setattr(executor, "LISTEN_AHEAD", False)
-    monkeypatch.setattr(speech, "LISTEN_PREFILL", False)
     monkeypatch.setattr(browser, "DRAFT_STEPS", False)
     monkeypatch.setattr(executor, "DESKTOP", False)
     monkeypatch.setattr(executor, "STYLE", "line")
@@ -1290,8 +1287,6 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                     assert blue > 220 and red < 30
                 if invalidation == "navigation":
                     assert captured == prefix + [released[0], frames[1], frames[2]]
-                else:
-                    pass
             else:
                 assert captured == prefix + [released[0], frames[1], frames[2]]
 
@@ -1299,44 +1294,42 @@ def test_releasing_frame_is_handed_to_next_decision_once(
 
 
 @pytest.mark.parametrize(
-    "flag,prefill,desktop,style,listen,draft,listen_prefill,eligible",
+    "event_driven,desktop,style,draft_resolved,eligible",
     [
-        (True, False, False, "line", False, False, False, True),
-        (False, False, False, "line", False, False, False, False),
-        (True, True, False, "line", False, False, False, True),
-        (True, False, True, "line", False, False, False, False),
-        (True, False, False, "tools", False, False, False, False),
-        (True, False, False, "line", True, False, False, False),
-        (True, False, False, "line", False, True, False, False),
-        (True, False, False, "line", False, False, True, True),
-        (True, True, False, "line", False, False, True, True),
+        (True, False, "line", None, True),
+        (False, False, "line", None, False),
+        (True, True, "line", None, False),
+        (True, False, "tools", None, False),
+        (True, False, "line", False, True),
+        (True, False, "line", True, True),
     ],
     ids=[
         "browser",
         "disabled",
-        "executor-prefill",
         "desktop",
         "tools",
-        "listen-ahead",
-        "adopted-draft",
-        "listen-prefill",
-        "both-prefills",
+        "pending-adoption",
+        "resolved-adoption",
     ],
 )
 def test_adaptive_wait_eligibility_and_prompt(
-    monkeypatch, flag, prefill, desktop, style, listen, draft, listen_prefill, eligible
-):
-    monkeypatch.setattr(executor, "EVENT_DRIVEN", flag)
-    monkeypatch.setattr(browser, "DRAFT_STEPS", prefill)
+    monkeypatch: pytest.MonkeyPatch,
+    event_driven: bool,
+    desktop: bool,
+    style: Literal["line", "tools"],
+    draft_resolved: bool | None,
+    eligible: bool,
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
     monkeypatch.setattr(executor, "DESKTOP", desktop)
     monkeypatch.setattr(executor, "STYLE", style)
-    monkeypatch.setattr(executor, "LISTEN_AHEAD", listen)
-    monkeypatch.setattr(speech, "LISTEN_PREFILL", listen_prefill)
 
-    async def run():
+    async def run() -> None:
         runner = runner_for(None)
-        if draft:
+        if draft_resolved is not None:
             runner.drafted = asyncio.get_running_loop().create_future()
+            if draft_resolved:
+                runner.drafted.set_result({"action": "click", "x": 10, "y": 10})
 
         async def step_text(*args):
             return "request"

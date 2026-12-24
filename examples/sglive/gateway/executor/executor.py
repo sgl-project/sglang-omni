@@ -70,7 +70,6 @@ REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 
 EVENT_DRIVEN = os.environ.get("EXECUTOR_EVENT_DRIVEN", "0") == "1"
-LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
 WAIT_INSTRUCTION = (
     "wait                 the requested task is active but the page or opponent is not ready; "
     "wait for a new observation and decide again. Do not use ignore or done just because no action is available."
@@ -235,13 +234,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         return self.tabs.page
 
     def adaptive_wait_enabled(self) -> bool:
-        return (
-            EVENT_DRIVEN
-            and not DESKTOP
-            and STYLE == "line"
-            and not LISTEN_AHEAD
-            and self.drafted is None
-        )
+        return EVENT_DRIVEN and not DESKTOP and STYLE == "line"
 
     def line_system_prompt(self) -> str:
         prompt = super().line_system_prompt()
@@ -282,9 +275,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         wait_pace = WaitPace() if self.adaptive_wait_enabled() else None
         if EVENT_DRIVEN and wait_pace is None:
-            logger.warning(
-                "Adaptive WAIT is unavailable outside browser line mode or with listen-ahead or an active draft"
-            )
+            logger.warning("Adaptive WAIT is unavailable outside browser line mode")
         pending_frame: tuple[WaitCapture, ScreenSample] | None = None
         observed_wait_index = None
         last_successful_click: dict[str, str | int | float] | None = None

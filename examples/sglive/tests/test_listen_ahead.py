@@ -11,8 +11,9 @@ import anthropic
 import httpx
 import pytest
 from gateway.executor import browser as executor_browser
-from gateway.executor import options, prefill
+from gateway.executor import executor, options, prefill, wait
 from gateway.executor.executor import Executor
+from gateway.executor.requests import data_url
 from gateway.executor.tabs import Tabs
 from gateway.session import listen_ahead, routing
 from gateway.session.gateway import Gateway
@@ -340,9 +341,14 @@ def test_ignore_after_a_draft_keeps_the_action_in_memory() -> None:
 
 
 @pytest.mark.parametrize("same", [True, False])
-def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
+def test_held_draft_keeps_the_rest_of_the_speculative_step(
+    monkeypatch: pytest.MonkeyPatch, same: bool
+) -> None:
     """The step's own first action is not repeated; a step that starts differently is dropped and planned again."""
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
     state: dict = {"requests": []}
+    released_images: list[str] = []
+    request_images: list[str] = []
 
     async def check(session: Session) -> None:
         x, y = await session.grid("#name")
@@ -350,6 +356,19 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
         state["step"] = state["draft"] if same else "scroll 200"
         await session.draft("fill the name")
         state["requests"].clear()
+        request_images.clear()
+
+        adaptive_wait = wait.WaitPace.wait
+
+        async def observe(self, capture):
+            await session.page.evaluate("document.body.style.background = 'black'")
+            released = await adaptive_wait(self, capture)
+            assert released is not None
+            released_images.append(data_url(released.data))
+            await session.page.evaluate("document.body.style.background = 'blue'")
+            return released
+
+        monkeypatch.setattr(wait.WaitPace, "wait", observe)
         with patch.object(routing, "SPECULATE", True):
             await session.say_final("fill the name with Ada")
         assert await session.clicks() == ["name"]
@@ -357,16 +376,19 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
         kinds = [
             (event["action"]["action"], event.get("from_draft")) for event in actions
         ]
-        assert kinds == [("click", True)] + ([("type", None)] if same else [])
+        assert kinds == [("click", True)] + ([("type", None)] if same else []) + [
+            ("wait", None)
+        ]
         assert await session.page.input_value("#name") == ("Ada" if same else "")
         # The next request sees the draft's action as done, and there is no other first step.
-        assert len(state["requests"]) == 2
+        assert len(state["requests"]) == 3
         assert (
             "click"
             in state["requests"][1].split(
                 "Actions already done for what the user now says:"
             )[1]
         )
+        assert released_images == request_images[-1:]
 
     def script(text: str) -> str:
         state["requests"].append(text)
@@ -375,11 +397,12 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
         return state["draft"]
 
     async def deltas(self, client, image: str, text: str):
+        request_images.append(image)
         if text.endswith("Actions already done for what the user now says:\nnone"):
             yield script(text)
         else:
             state["requests"].append(text)
-            yield "done ok"
+            yield "wait" if len(state["requests"]) == 2 else "done ok"
 
     run(check, script, deltas=deltas)
 
@@ -411,8 +434,11 @@ def run_with_ada(check, state: dict) -> None:
     run(prepared, None, deltas=deltas)
 
 
-def test_late_first_screenshot_does_not_call_the_draft_ineffective() -> None:
+def test_late_first_screenshot_does_not_call_the_draft_ineffective(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The speculative step may see the page only after the draft's click; that frame is no "before" picture."""
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
     state: dict = {}
 
     async def check(session: Session) -> None:
@@ -515,7 +541,10 @@ def test_model_time_leaves_out_the_wait_for_the_draft() -> None:
     run_with_ada(check, {})
 
 
-def test_refused_draft_leaves_the_speculative_step_in_place() -> None:
+def test_refused_draft_leaves_the_speculative_step_in_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
     state: dict = {}
 
     async def check(session: Session) -> None:
