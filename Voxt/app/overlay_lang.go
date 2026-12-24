@@ -89,11 +89,18 @@ func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, pa
 // meeting card's modes and More, the Rewrite card's Add), with the line
 // under it that hint is, if any; danger: it discards something.
 func menuRow(context *ui.Context, name, hint string, chosen, danger bool) bool {
+	return menuRowWithTooltip(context, name, hint, chosen, danger, "")
+}
+
+func menuRowWithTooltip(context *ui.Context, name, hint string, chosen, danger bool, tip string) bool {
 	height := float32(ovLangRowH)
 	if hint != "" {
 		height = meetingOvMenuRowH
 	}
 	button := ui.ButtonBase(context).Height(height).Padding(0, 10).Radius(8).Shrink(0).Label(name).Checked(chosen)
+	if tip != "" {
+		button.Tooltip(tip)
+	}
 	if button.Hovered() {
 		button.Background(ovInk(context, 0.08))
 	}
