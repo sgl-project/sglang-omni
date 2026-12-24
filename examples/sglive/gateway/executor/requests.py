@@ -24,9 +24,10 @@ def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
 
 def uses_sglang_extensions(model: str) -> bool:
     """Whether this model's server is sglang/vLLM-style and accepts its Chat Completions extensions, as
-    opposed to OpenAI's hosted API, which rejects unrecognized fields outright."""
+    opposed to OpenAI's hosted API, which rejects unrecognized fields outright. gpt-oss is an open-weight
+    model commonly self-served by sglang, not OpenAI's own naming for a hosted one."""
     name = model.strip().lower().rsplit("/", 1)[-1]
-    return not name.startswith("gpt-")
+    return not name.startswith("gpt-") or name.startswith("gpt-oss")
 
 
 def with_reasoning(body: dict, reasoning: str | None) -> dict:
@@ -36,12 +37,12 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
-    elif not uses_sglang_extensions(body["model"]):
-        body.pop("chat_template_kwargs", None)
-    if not uses_sglang_extensions(body["model"]) and isinstance(
-        body.get("stream_options"), dict
-    ):
-        body["stream_options"].pop("continuous_usage_stats", None)
+    if not uses_sglang_extensions(body["model"]):
+        if not reasoning:
+            body.pop("chat_template_kwargs", None)
+        body.pop("priority", None)
+        if isinstance(body.get("stream_options"), dict):
+            body["stream_options"].pop("continuous_usage_stats", None)
     return body
 
 

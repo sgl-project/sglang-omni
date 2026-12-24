@@ -346,7 +346,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_openai_hosted_model_drops_sglang_extensions(self) -> None:
         """A gpt-* vision model gets no chat_template_kwargs or continuous_usage_stats: OpenAI's hosted
-        Chat Completions API rejects both as unrecognized fields. Another model keeps them.
+        Chat Completions API rejects both as unrecognized fields. A self-served gpt-oss model, matching
+        the gpt- prefix but not actually OpenAI's hosted API, keeps them, like any other model.
         """
         bodies = []
 
@@ -355,7 +356,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             bodies.append(body)
             return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
 
-        for model in ("gpt-4o", "test"):
+        for model in ("gpt-4o", "openai/gpt-oss-120b", "test"):
             agent = Executor(
                 "https://api.openai.com/v1",
                 model,
@@ -366,14 +367,42 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             transport = httpx.MockTransport(respond)
             async with httpx.AsyncClient(transport=transport) as client:
                 _ = [part async for part in agent.deltas(client, "image", "test")]
-        openai_body, other_body = bodies
+        openai_body, gpt_oss_body, other_body = bodies
         self.assertNotIn("chat_template_kwargs", openai_body)
         self.assertNotIn(
             "continuous_usage_stats", openai_body.get("stream_options", {})
         )
         self.assertIn("include_usage", openai_body.get("stream_options", {}))
-        self.assertIn("chat_template_kwargs", other_body)
-        self.assertIn("continuous_usage_stats", other_body.get("stream_options", {}))
+        for kept in (gpt_oss_body, other_body):
+            self.assertIn("chat_template_kwargs", kept)
+            self.assertIn("continuous_usage_stats", kept.get("stream_options", {}))
+
+    async def test_router_drops_sglang_only_priority_for_openai(self) -> None:
+        """The router's priority field is SGLang-specific too; OpenAI's hosted API rejects it the same way."""
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            message = {"content": None, "tool_calls": []}
+            return httpx.Response(200, json={"choices": [{"message": message}]})
+
+        for model in ("gpt-4o", "test"):
+            gateway = Gateway()
+            await gateway.http.aclose()
+            gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            gateway.tabs = Tabs([AsyncMock()])
+            final = asyncio.Event()
+            final.set()
+            with (
+                patched("session", "EXECUTOR_MODEL", model),
+                patch.object(gateway, "begin_task", AsyncMock()),
+            ):
+                await gateway.route_utterance("compare these", None, final)
+            await gateway.http.aclose()
+        openai_body, other_body = bodies
+        self.assertNotIn("priority", openai_body)
+        self.assertEqual(openai_body.get("temperature"), 0)
+        self.assertEqual(other_body.get("priority"), 100)
 
     async def test_router_reasoning_effort(self) -> None:
         """--executor-reasoning reaches the routing request; unset, that request is unchanged."""
