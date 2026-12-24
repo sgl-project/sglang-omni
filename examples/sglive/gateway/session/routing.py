@@ -161,9 +161,9 @@ class Routing:
             )
             return
         if self.matches_consumed_delegate(task_text):
-            reason = self.consumed_speech_reason
-            self.clear_consumed_speech()
-            asyncio.create_task(self.send_delegate_output(call_id, reason))
+            asyncio.create_task(
+                self.send_delegate_output(call_id, self.consumed_speech_reason)
+            )
             return
         self.clear_consumed_speech()
         if self.speech and self.silence_s > 0.0:
@@ -313,7 +313,6 @@ class Routing:
                         outcome = "Dictation mode is active; ignored delegated task."
                     elif self.matches_consumed_delegate(task_text):
                         outcome = self.consumed_speech_reason
-                        self.clear_consumed_speech()
                     else:
                         outcome = "Task stopped (voice)."
                     await self.send_delegate_output(call_id, outcome)

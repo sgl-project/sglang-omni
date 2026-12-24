@@ -907,7 +907,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.05)
             self.assertIsNone(self.gateway.task)
 
-            # Front emits a delegate for that same "停" in a *new* response id; it must be dropped.
+            # Front emits two delegates for that same "停" in a *new* response id; both must be dropped.
             self.gateway.handle_front_function_call(
                 {
                     "type": "response.function_call_arguments.done",
@@ -915,6 +915,15 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
                     "call_id": "call-stop-dup",
                     "name": session_front.DELEGATE_FUNCTION_NAME,
                     "arguments": json.dumps({"task": "停"}),
+                }
+            )
+            self.gateway.handle_front_function_call(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "response_id": "resp-2",
+                    "call_id": "call-stop-dup-2",
+                    "name": session_front.DELEGATE_FUNCTION_NAME,
+                    "arguments": json.dumps({"task": "点击提交"}),
                 }
             )
             await asyncio.sleep(0.02)
@@ -929,6 +938,8 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         by_id = {item["call_id"]: item["output"] for item in outputs}
         self.assertIn("call-stop-dup", by_id)
         self.assertIn("stopped", by_id["call-stop-dup"].lower())
+        self.assertIn("call-stop-dup-2", by_id)
+        self.assertIn("stopped", by_id["call-stop-dup-2"].lower())
 
     async def test_delegate_after_ending_dictation_is_dropped(self) -> None:
         self.gateway.front = AsyncMock()
