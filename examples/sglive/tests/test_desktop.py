@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ctypes
+import importlib
 import io
 import json
 import socket
 import subprocess
 import sys
 import time
+import types
 from array import array
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -1313,10 +1316,137 @@ def test_windows_keyboard_press_supports_plus_shortcuts(
     ):
         with pytest.raises(PlaywrightError, match="unknown key"):
             asyncio.run(desktop_keyboard.press(invalid))
-    for non_modifier in ("Space++", "Space+plus", "a++", "Enter++"):
+    for non_modifier in (
+        "Space++",
+        "Space+plus",
+        "Space+a",
+        "a++",
+        "a+b",
+        "Enter++",
+        "Enter+a",
+        "Tab+c",
+    ):
         with pytest.raises(PlaywrightError, match="unknown modifier"):
             asyncio.run(desktop_keyboard.press(non_modifier))
     assert events == []
+
+
+def test_windows_keyboard_press_rejects_non_modifier_prefixes_cross_platform(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise DesktopKeyboard.press modifier validation on any OS without Win32."""
+    events: list[tuple[str, object]] = []
+
+    class FakeKey:
+        ctrl = "ctrl"
+        shift = "shift"
+        alt = "alt"
+        cmd = "cmd"
+        enter = "enter"
+        esc = "esc"
+        tab = "tab"
+        backspace = "backspace"
+        delete = "delete"
+        space = "space"
+        left = "left"
+        right = "right"
+        up = "up"
+        down = "down"
+        home = "home"
+        end = "end"
+        page_up = "page_up"
+        page_down = "page_down"
+        insert = "insert"
+        print_screen = "print_screen"
+        caps_lock = "caps_lock"
+        num_lock = "num_lock"
+        scroll_lock = "scroll_lock"
+        pause = "pause"
+        menu = "menu"
+        for _n in range(1, 25):
+            locals()[f"f{_n}"] = f"f{_n}"
+
+    class FakeKeyCode:
+        @staticmethod
+        def from_vk(vk: int) -> tuple[str, int]:
+            return ("vk", vk)
+
+    class FakeController:
+        def press(self, key: object) -> None:
+            events.append(("press", key))
+
+        def release(self, key: object) -> None:
+            events.append(("release", key))
+
+    fake_keyboard = types.SimpleNamespace(
+        Key=FakeKey, KeyCode=FakeKeyCode, Controller=FakeController
+    )
+    fake_mouse = types.SimpleNamespace(
+        Button=types.SimpleNamespace(left="left"),
+        Controller=FakeController,
+        Listener=types.SimpleNamespace(
+            WM_LBUTTONDOWN=1,
+            WM_RBUTTONDOWN=2,
+            WM_MBUTTONDOWN=3,
+            WM_XBUTTONDOWN=4,
+            WM_MOUSEWHEEL=5,
+            WM_MOUSEHWHEEL=6,
+        ),
+    )
+    fake_pynput = types.ModuleType("pynput")
+    fake_pynput.keyboard = fake_keyboard  # type: ignore[attr-defined]
+    fake_pynput.mouse = fake_mouse  # type: ignore[attr-defined]
+    fake_windll = MagicMock()
+
+    monkeypatch.setitem(sys.modules, "pynput", fake_pynput)
+    monkeypatch.setattr(ctypes, "windll", fake_windll, raising=False)
+    desktop_pkg = importlib.import_module("gateway.desktop")
+    previous_module = sys.modules.get("gateway.desktop.windows")
+    had_attr = hasattr(desktop_pkg, "windows")
+    previous_attr = getattr(desktop_pkg, "windows", None)
+    sys.modules.pop("gateway.desktop.windows", None)
+    try:
+        win_mod = importlib.import_module("gateway.desktop.windows")
+
+        async def no_sleep(_seconds: float) -> None:
+            return None
+
+        monkeypatch.setattr(win_mod.asyncio, "sleep", no_sleep)
+        kb = win_mod.DesktopKeyboard()
+
+        for non_modifier in ("Space+a", "a+b", "Enter+a", "Tab+c", "Space++"):
+            with pytest.raises(PlaywrightError, match="unknown modifier"):
+                asyncio.run(kb.press(non_modifier))
+        assert events == []
+
+        asyncio.run(kb.press("Control+a"))
+        assert events == [
+            ("press", "ctrl"),
+            ("press", "a"),
+            ("release", "a"),
+            ("release", "ctrl"),
+        ]
+        events.clear()
+        asyncio.run(kb.press("Control+Shift++"))
+        assert events == [
+            ("press", "ctrl"),
+            ("press", "shift"),
+            ("press", ("vk", win_mod.VK_OEM_PLUS)),
+            ("release", ("vk", win_mod.VK_OEM_PLUS)),
+            ("release", "shift"),
+            ("release", "ctrl"),
+        ]
+    finally:
+        if previous_module is None:
+            sys.modules.pop("gateway.desktop.windows", None)
+        else:
+            sys.modules["gateway.desktop.windows"] = previous_module
+        if had_attr:
+            desktop_pkg.windows = previous_attr  # type: ignore[attr-defined]
+        elif hasattr(desktop_pkg, "windows"):
+            del desktop_pkg.windows  # type: ignore[attr-defined]
+        else:
+            pass
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
