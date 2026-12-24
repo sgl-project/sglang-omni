@@ -2,12 +2,15 @@
 """SherryOmni 1.0 conditioning for the native Talker and Code2Wav schedulers."""
 
 import json
+import re
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from queue import Queue
 
 import numpy as np
 import torch
+from num2words import num2words
 from safetensors import safe_open
 from transformers import AutoTokenizer
 
@@ -28,6 +31,8 @@ from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
+NUMERAL_PREFIXES = {"es": "El número es ", "en": "The number is "}
+
 
 def pcm16(data):
     samples = np.frombuffer(data["audio_waveform"], dtype=np.float32)
@@ -35,6 +40,25 @@ def pcm16(data):
         raise ValueError("Invalid SherryOmni audio output")
     else:
         return np.rint(samples * 32768).clip(-32768, 32767).astype("<i2").tobytes()
+
+
+def spoken_numeral(text: str, audio_config: Mapping[str, object]) -> str | None:
+    """Render an opted-in standalone integer without editing the reply."""
+    locale = audio_config.get("language")
+    if (
+        audio_config.get("verbalize_numbers") is not True
+        or not isinstance(locale, str)
+        or not re.fullmatch(r"0|[1-9][0-9]{0,2}", text)
+    ):
+        return None
+    else:
+        pass
+    language = locale.lower().partition("-")[0]
+    prefix = NUMERAL_PREFIXES.get(language)
+    if prefix is None:
+        return None
+    else:
+        return f"{prefix}{num2words(int(text), lang=language)}."
 
 
 def speech_tokens(prompt: str, decision: Decision, encode, max_prefill: int):
@@ -224,12 +248,16 @@ class SherrySpeech(SGLangGenerationEngineBuilder[SGLangARRequestData]):
 
         @torch.no_grad()
         def build(payload):
+            audio_config = payload.request.metadata.get("audio_config") or {}
+            numeral_phrase = None
             if "speech_tokens" in payload.data:
                 user, answer = payload.data["speech_tokens"]
             else:
+                visible_text = payload.data["text"]
+                numeral_phrase = spoken_numeral(visible_text, audio_config)
                 user, answer = speech_tokens(
                     payload.data["prompt"],
-                    Decision("", payload.data["text"]),
+                    Decision("", numeral_phrase or visible_text),
                     self.encode,
                     self.context_length - 2048,
                 )
@@ -237,17 +265,18 @@ class SherrySpeech(SGLangGenerationEngineBuilder[SGLangARRequestData]):
             # decode allowance. Bound generation before streaming, not after.
             params = payload.request.params
             frame_limit = params.get(
-                "talker_max_new_tokens", min(2048, 24 + 8 * len(answer))
+                "talker_max_new_tokens",
+                48 if numeral_phrase else min(2048, 24 + 8 * len(answer)),
             )
             if not isinstance(frame_limit, int) or not 1 <= frame_limit <= 2048:
                 raise ValueError("talker_max_new_tokens must be in [1, 2048]")
             else:
                 pass
-            audio_config = payload.request.metadata.get("audio_config") or {}
             voice = params.get("voice", audio_config.get("voice", "dave")).lower()
-            # note (JoseCarlosGarcia95): A higher penalty reduces repetitive codec runs on labels with little text conditioning.
+            # note (JoseCarlosGarcia95): Short labels and numeral phrases use the tested repetition penalty.
             repetition_penalty = params.get(
-                "talker_repetition_penalty", 1.15 if len(answer) <= 2 else 1.05
+                "talker_repetition_penalty",
+                1.15 if numeral_phrase or len(answer) <= 2 else 1.05,
             )
             speaker = talker["speaker_id"][voice]
             special = [

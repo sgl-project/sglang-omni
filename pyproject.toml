@@ -58,6 +58,7 @@ dependencies = [
     "librosa>=0.11.0",
     "soxr>=0.3.7",
     "sentencepiece>=0.2.0",   # PersonaPlex / Moshi text tokenizer
+    "num2words==0.5.14",       # SherryOmni spoken numeral normalization
     "pandas",
     "tabulate",
     "typer>=0.9.0",

@@ -140,6 +140,26 @@ The Thinker applies the supplied sampling controls and stop strings in
 the native scheduler. A matched stop string is excluded from both the
 visible reply and the Talker input.
 
+### Read standalone integers aloud
+
+Opt in with `audio.verbalize_numbers` and an explicit `audio.language`.
+For example:
+
+```json
+{
+  "voice": "dave",
+  "format": "pcm16",
+  "language": "es-ES",
+  "verbalize_numbers": true
+}
+```
+
+For a standalone integer from 0 to 999, this keeps the text reply `17`
+and sends `El número es diecisiete.` to the Talker. English (`en` or a tag
+such as `en-GB`) uses `The number is seventeen.`. With the option off, an
+unsupported or absent language, leading zeros, or a reply that contains
+other text, the Talker receives the original answer.
+
 ## Thinker only
 
 Run the following example in a dedicated process with SGLang 1.0.0,
