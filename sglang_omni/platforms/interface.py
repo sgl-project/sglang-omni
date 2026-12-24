@@ -319,7 +319,8 @@ class OmniPlatform(DeviceMixin):
         """Check if current platform support torchaudio.functional.resample"""
         return True
 
-    def supports_graph_captured_fft(self) -> bool:
+    def supports_graph_captured_fft(self, n_fft: int | None = None) -> bool:
+        """Whether a device graph records an n_fft-point FFT, or any FFT when n_fft is None."""
         return True
 
     def supports_paged_fa3(self, device: torch.device) -> bool:
@@ -335,6 +336,14 @@ class OmniPlatform(DeviceMixin):
 
     def supports_graph_captured_host_read(self) -> bool:
         """Whether a capture tolerates a body that reads a tensor on the host."""
+        return True
+
+    def get_stream_priority(self, requested_priority: int) -> int:
+        """The priority a stream requested at requested_priority is created at."""
+        return requested_priority
+
+    def supports_graph_replay_after_memory_remap(self) -> bool:
+        """Whether a graph still replays once stage offload swapped the pages it reads."""
         return True
 
     def get_torch_profiler(self) -> TorchProfiler:

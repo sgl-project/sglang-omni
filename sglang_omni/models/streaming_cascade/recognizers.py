@@ -702,9 +702,9 @@ class RealtimeWebSocketRecognizer(UtteranceRecognizer):
                 pass
         try:
             encoded = exchange.receive.result()
-        except ConnectionClosed:
+        except ConnectionClosed as exc:
             if exchange.final_text is None:
-                raise RuntimeError("closed before the final transcript")
+                raise RuntimeError("closed before the final transcript") from exc
             else:
                 return {"type": "session.closed"}
         exchange.receive = asyncio.ensure_future(websocket.recv())

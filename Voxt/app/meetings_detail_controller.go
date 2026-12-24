@@ -29,7 +29,6 @@ type meetingDetail struct {
 	chat         []meeting.ChatMessage
 	loading      bool
 	loadPending  bool
-	busy         bool
 	correcting   bool
 	err          string
 	playback     meetingDetailPlayback
@@ -43,6 +42,7 @@ func (a *app) openMeetingDetail(id string) {
 	if id == "" {
 		return
 	}
+	a.flushMeetingContext()
 	a.stopMeetingPlayback()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.mv.detail = &meetingDetail{id: id, loading: true, audioProbe: 1}
@@ -189,17 +189,21 @@ func (a *app) rebuildMeetingDetail() {
 		a.mv.translator = i18n.NewTranslator(i18n.Locale())
 	}
 	a.mv.detailMTD, a.mv.detailActive, a.mv.detailFinishing = a.meetingMTDInstalled(), a.meetingActive(), a.meetingFinishingSince(detail.id)
+	a.mv.detailPercent = a.meetingFinishingPercent(detail.id)
 	a.mv.detailView = buildMeetingDetailViewState(a.mv.translator, meetingDetailStateInput{
 		Meeting: detail.meeting, Segments: detail.segments, Chat: detail.chat,
-		Loading: detail.loading, Answering: detail.busy, Correcting: detail.correcting,
+		Loading: detail.loading, Answering: a.mv.followUps[detail.id] != nil, Correcting: detail.correcting,
 		Error: detail.err, CanUseLLM: len(a.installed(local.LLM)) > 0,
-		MeetingActive: a.mv.detailActive, FinishingSince: a.mv.detailFinishing, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
+		MeetingActive: a.mv.detailActive, FinishingSince: a.mv.detailFinishing, FinishingPercent: a.mv.detailPercent, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
 		ReadingFont:    settings.ResolveFont(a.prefs.Appearance.Font),
 		OnNeuralEngine: a.meetingANEOn(),
 		Playback: meetingPlaybackStateInput{
 			Position: detail.playback.pos, Playing: detail.playback.playing, Highlight: detail.playback.highlight,
 		},
 	})
+	if draft := a.mv.followUps[detail.id]; draft != nil {
+		a.mv.detailView.DraftAnswer = draft.String()
+	}
 	a.applySummaryTyping(a.mv.detailView, detail.meeting)
 	a.mv.locale = i18n.Locale()
 }
@@ -222,27 +226,44 @@ func (a *app) askMeetingFollowUp(id, question string) {
 	if a.meetMgr == nil || id == "" || question == "" || a.mv.detail == nil || a.mv.detail.id != id {
 		return
 	}
-	a.mv.detail.busy = true
+	if a.mv.followUps[id] != nil {
+		return
+	}
+	if a.mv.followUps == nil {
+		a.mv.followUps = make(map[string]*strings.Builder)
+	}
+	draft := new(strings.Builder)
+	a.mv.followUps[id] = draft
 	a.rebuildMeetingDetail()
 	a.async(func() {
-		if err := a.meetMgr.AnswerMeetingFollowUp(context.Background(), id, question); err != nil {
+		err := a.meetMgr.AnswerMeetingFollowUp(context.Background(), id, question, func(delta string) {
 			a.post(func() {
-				if a.mv.detail != nil && a.mv.detail.id == id {
-					a.mv.detail.busy = false
-					a.rebuildMeetingDetail()
+				if a.mv.followUps[id] != draft {
+					return
 				}
-				a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: "follow-up: " + err.Error()})
+				draft.WriteString(delta)
+				// Update only the answer, keeping long transcripts out of the token path.
+				if view := a.mv.detailView; view != nil && view.ID == id {
+					view.DraftAnswer = draft.String()
+				}
 			})
-			return
-		}
+		})
 		a.post(func() {
-			if a.mv.detail != nil && a.mv.detail.id == id {
-				a.mv.detail.busy = false
-				if a.mvUI.detail != nil {
-					a.mvUI.detail.question = ""
-				}
+			delete(a.mv.followUps, id)
+			if err != nil {
+				a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: "follow-up: " + err.Error()})
 			}
-			a.openMeetingDetail(id)
+			if a.mv.detail == nil || a.mv.detail.id != id {
+				return
+			}
+			if err != nil {
+				a.rebuildMeetingDetail()
+				return
+			}
+			if ui := a.mvUI.detail; ui != nil && strings.TrimSpace(ui.question) == question {
+				ui.question = ""
+			}
+			a.loadMeetingDetail(id)
 		})
 	})
 }
@@ -268,6 +289,15 @@ func (a *app) regenerateMeetingSummary(id string) {
 
 func (a *app) openMeetingSpeechModels() {
 	a.navigate(modelsPath)
+}
+
+// openMeetingDictionary opens the Dictionary page from the meeting card's
+// More menu (the main window may be hidden) or from a meeting's page.
+func (a *app) openMeetingDictionary() {
+	a.meetOvUI.menu = meetingMenuNone
+	a.syncMeetingOverlay()
+	a.showMainWindow()
+	a.navigate("/dictionary")
 }
 
 func (a *app) openMeetingLanguageModels() {
@@ -375,12 +405,27 @@ func storeSegmentsToExport(rows []store.MeetingSegment) []meeting.ExportSegment 
 }
 
 // meetingFinishingSince: when the meeting id began finishing, while the
-// live meeting is that one and finishing; zero otherwise.
+// live meeting is that one and finishing, or while its final pass runs
+// again from its page; zero otherwise (a meeting a crash left finishing).
 func (a *app) meetingFinishingSince(id string) time.Time {
-	if a.meetSnap.ID != id || a.meetSnap.State != meeting.StateFinishing {
-		return time.Time{}
+	if a.meetSnap.ID == id && a.meetSnap.State == meeting.StateFinishing {
+		return a.meetSnap.Since
 	}
-	return a.meetSnap.Since
+	if a.meetFinishing != nil {
+		if since, _, ok := a.meetFinishing(id); ok {
+			return since
+		}
+	}
+	return time.Time{}
+}
+
+// meetingFinishingPercent: how far meeting id's final pass is, 0 to 100.
+func (a *app) meetingFinishingPercent(id string) int {
+	if a.meetFinishing == nil {
+		return 0
+	}
+	_, progress, _ := a.meetFinishing(id)
+	return int(progress * 100)
 }
 
 func meetingSpeakerNames(names map[string]string) string {

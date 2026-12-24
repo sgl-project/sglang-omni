@@ -43,6 +43,8 @@ _AUDIO_PAD = "<|audio_pad|>"
 _AUDIO_START = "<|audio_start|>"
 _AUDIO_END = "<|audio_end|>"
 _SPECIAL_TOKEN_RE = re.compile(r"<\|(?:im_start|im_end|endoftext)\|>")
+# note (Wilson Zheng): CJK Unified Ideographs and Extension A pick the Chinese hotword label.
+HAN_CHARACTER_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _WHISPER_ENCODER_STRIDE = 2
 DEFAULT_TEMPERATURE = 0.0
 DEFAULT_TOP_P = 0.95
@@ -248,6 +250,8 @@ def prompt_from_payload(
     else:
         pass
 
+    keyterms: object = params.get("keyterms", [])
+    assert isinstance(keyterms, list), keyterms
     input_text: object = params.get("prompt")
     if isinstance(inputs, dict):
         input_text = inputs.get("prompt", inputs.get("text", input_text))
@@ -261,17 +265,30 @@ def prompt_from_payload(
     else:
         pass
     input_text = input_text or ""
-    if _AUDIO_PAD in input_text:
+    if _AUDIO_PAD in input_text and keyterms:
+        raise ValueError(
+            "keyterms cannot extend a prompt that already holds the audio placeholder"
+        )
+    elif _AUDIO_PAD in input_text:
         return str(input_text)
     else:
         pass
 
     if not str(input_text).strip():
-        if default_prompt is not None:
+        if default_prompt is not None and not keyterms:
             return default_prompt
         else:
             pass
         input_text = DEFAULT_TRANSCRIBE_DIARIZE_PROMPT
+    else:
+        pass
+    if keyterms:
+        hotword_label = (
+            "热词提示："
+            if HAN_CHARACTER_PATTERN.search(str(input_text))
+            else " Hotwords: "
+        )
+        input_text = f"{input_text}{hotword_label}{', '.join(keyterms)}"
     else:
         pass
 

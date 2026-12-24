@@ -31,6 +31,9 @@ const (
 	closeWait = 3 * time.Second // each step of the end
 	// TaskModel is the model requested from the official DeepSeek provider.
 	TaskModel = "deepseek-v4-flash"
+	// CompatibleKeyEnv is separate from the official account and its balance checks.
+	CompatibleKeyEnv   = "VOXT_TASK_KEY"
+	compatibleProvider = "voxt-task"
 )
 
 // process is a running dsh.
@@ -81,8 +84,12 @@ func (s *Session) open() error {
 	s.mu.Lock()
 	s.started = p
 	s.mu.Unlock()
+	provider, model := "deepseek-official", TaskModel
+	if s.cfg.BaseURL != "" {
+		provider, model = compatibleProvider, s.cfg.Model
+	}
 	err = p.call(ctx, "initialize", map[string]any{
-		"cwd": s.cfg.Dir, "provider": "deepseek-official", "model": TaskModel,
+		"cwd": s.cfg.Dir, "provider": provider, "model": model,
 		"approvalRequests": true, "capabilities": map[string]any{"userQuestions": true},
 	})
 	id := s.Snapshot().ID
@@ -122,7 +129,7 @@ func startProcess(ctx context.Context, cfg Config, handle func(incoming), ended 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dir, patch, err := pluginDir()
+	dir, patch, err := pluginDir(cfg)
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
@@ -131,7 +138,7 @@ func startProcess(ctx context.Context, cfg Config, handle func(incoming), ended 
 	cmd := exec.Command(cfg.Command[0], args...)
 	cmd.Dir = cfg.Dir
 	cmd.Env = append(environ(cfg), startedBy+dir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // keep task services separate from the user’s processes
+	cmd.SysProcAttr = newSession() // keep task services separate from the user’s processes
 	stdin, err1 := cmd.StdinPipe()
 	stdout, err2 := cmd.StdoutPipe()
 	stderr, err3 := cmd.StderrPipe()
@@ -173,7 +180,10 @@ func startProcess(ctx context.Context, cfg Config, handle func(incoming), ended 
 
 // pluginDir makes a folder only this user reads, with the plugin and the
 // patch that loads it. Its path is short: a socket's holds 104 bytes.
-func pluginDir() (dir, patch string, err error) {
+func pluginDir(cfg Config) (dir, patch string, err error) {
+	if (cfg.BaseURL == "") != (cfg.Model == "") {
+		return "", "", errors.New("incomplete task model")
+	}
 	if dir, err = os.MkdirTemp("/tmp", "dsh-"); err != nil {
 		return "", "", err
 	}
@@ -183,6 +193,19 @@ func pluginDir() (dir, patch string, err error) {
 	code := filepath.Join(dir, "index.mjs")
 	patch = filepath.Join(dir, "patch.yml")
 	yml := "- insert:\n    - id: voxt-host\n      name: " + code + "\n      config: {socket: " + filepath.Join(dir, "s") + "}\n"
+	if cfg.BaseURL != "" {
+		// The SDK profile already mounts llm-pi-ai. Add only this process's
+		// route. JSON quoting keeps the address and model inert in YAML.
+		route := map[string]any{
+			"api": "openai-completions", "baseURL": cfg.BaseURL, "apiKeyEnv": CompatibleKeyEnv,
+			"models": []map[string]string{{"id": cfg.Model}},
+		}
+		data, err := json.Marshal(map[string]any{"providers": map[string]any{compatibleProvider: route}})
+		if err != nil {
+			return dir, patch, err
+		}
+		yml += "- id: llm-pi-ai\n  config: " + string(data) + "\n"
+	}
 	return dir, patch, errors.Join(os.WriteFile(code, plugin, 0o600), os.WriteFile(patch, []byte(yml), 0o600))
 }
 
@@ -202,6 +225,11 @@ func environ(cfg Config) []string {
 		env = slices.DeleteFunc(env, func(kv string) bool {
 			name, _, _ := strings.Cut(kv, "=")
 			return !slices.Contains(needed, strings.ToUpper(name))
+		})
+	}
+	if cfg.BaseURL != "" {
+		env = slices.DeleteFunc(env, func(kv string) bool {
+			return strings.HasPrefix(kv, "DEEPSEEK_API_KEY=") || strings.HasPrefix(kv, CompatibleKeyEnv+"=")
 		})
 	}
 	env = append(env, cfg.Env...)
@@ -270,7 +298,7 @@ func (p *process) stderr() string {
 	return strings.Join(p.tail, "\n")
 }
 
-func (p *process) kill(sig syscall.Signal) { _ = syscall.Kill(-p.cmd.Process.Pid, sig) }
+func (p *process) kill(sig syscall.Signal) { _ = signalGroup(p.cmd.Process.Pid, sig) }
 
 // close ends it. It saves the conversation when it is let to end by
 // itself: killed right after an answer, it had lost that answer.

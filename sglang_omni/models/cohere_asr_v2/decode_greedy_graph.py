@@ -19,11 +19,9 @@ from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
 from sglang.srt.runtime_context import get_parallel
 
 from sglang_omni.model_runner.base import ModelRunner, request_suppress_tokens
+from sglang_omni.model_runner.decode_graph_indices import DecodeGraphIndices
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
-from sglang_omni.models.cohere_asr_v2.decode_graph_indices import (
-    CohereAsrV2DecodeGraphIndices,
-)
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import (
     RequestDataInput,
@@ -42,7 +40,7 @@ class CohereAsrV2GreedyGraphIds:
         *,
         max_rows: int,
         device: torch.device,
-        graph_indices: CohereAsrV2DecodeGraphIndices | None,
+        graph_indices: DecodeGraphIndices | None,
     ) -> None:
         # note (0xjeffro): replays write these in place, and capture runs under inference mode, so they are made as normal tensors up front.
         with torch.inference_mode(False):
@@ -266,7 +264,7 @@ def install_cohere_asr_v2_greedy_graph_ids(
     sglang_runner: SGLModelRunner,
     *,
     model_name: str,
-    graph_indices: CohereAsrV2DecodeGraphIndices | None,
+    graph_indices: DecodeGraphIndices | None,
 ) -> CohereAsrV2GreedyGraphIds | None:
     """Make the decode graphs record the greedy argmax, before they are captured, where the sampler would return it."""
     if get_parallel().tp_size != 1:

@@ -16,10 +16,12 @@ type sessionSlotViewState struct {
 }
 
 type settingsExperimentalViewState struct {
-	TasksOn    bool                   `json:"tasks_on,omitempty"`
-	TasksBusy  bool                   `json:"tasks_busy,omitempty"`
-	Sessions   []sessionSlotViewState `json:"sessions"`
-	SessionsOn bool                   `json:"sessions_on,omitempty"`
+	TasksOn   bool `json:"tasks_on,omitempty"`
+	TasksBusy bool `json:"tasks_busy,omitempty"`
+	// SGLive: tasks go to an SGLive gateway; nil without one.
+	SGLive     *sgliveSettingsViewState `json:"sglive,omitempty"`
+	Sessions   []sessionSlotViewState   `json:"sessions"`
+	SessionsOn bool                     `json:"sessions_on,omitempty"`
 	// SessionsUnsaved: sessions are on with Privacy's history off, so
 	// they end when Voxt quits.
 	SessionsUnsaved bool `json:"sessions_unsaved,omitempty"`
@@ -29,7 +31,23 @@ type settingsExperimentalViewState struct {
 	PowerSaving powerSavingViewState `json:"power_saving"`
 }
 
+type sgliveSettingsViewState struct {
+	ScreenRecording permissionRowViewState `json:"screen_recording"`
+	Accessibility   permissionRowViewState `json:"accessibility"`
+}
+
+// buildSGLiveSettingsViewState leaves both permissions unknown. The gateway
+// needs them and does not report them, and Voxt's own say nothing about it.
+func buildSGLiveSettingsViewState(translator *i18n.Translator) *sgliveSettingsViewState {
+	row := permissionRowViewState{Status: translator.T("Check in System Settings"), Tip: translator.T("Voxt cannot read the permissions of another app."), Open: true}
+	state := &sgliveSettingsViewState{ScreenRecording: row, Accessibility: row}
+	state.ScreenRecording.SettingsURL = privacyScreenCapture
+	state.Accessibility.SettingsURL = privacyAccessibility
+	return state
+}
+
 type settingsExperimentalStateInput struct {
+	SGLive            bool // tasks go to an SGLive gateway
 	Features          settings.Features
 	HelperRecordsKeys bool
 	KeepHistory       bool
@@ -52,6 +70,9 @@ func buildSettingsExperimentalViewState(translator *i18n.Translator, input setti
 		SessionsUnsaved: input.Features.SessionsOn && !input.KeepHistory,
 		Tuning:          buildTuningViewState(translator, input.Tuning),
 		PowerSaving:     buildPowerSavingViewState(translator, input),
+	}
+	if input.SGLive {
+		state.SGLive = buildSGLiveSettingsViewState(translator)
 	}
 	for i, id := range hotkey.Sessions {
 		if id != hotkey.SessionNext {

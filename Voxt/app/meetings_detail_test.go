@@ -443,7 +443,7 @@ func waitLoadingLine(tester *ui.Tester, want string) {
 
 // Transcribe again shows only for a finished meeting that still has its
 // recording (by default it is deleted once transcribed: the item then
-// had nothing to work on), and the menu only with an item in it.
+// had nothing to work on); the menu always shows, for Dictionary….
 func TestMeetingDetailReprocessNeedsRecording(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	for _, tc := range []struct {
@@ -455,7 +455,7 @@ func TestMeetingDetailReprocessNeedsRecording(t *testing.T) {
 		continueProcessing bool
 	}{
 		{"finished, recording deleted", store.MeetingDone, "", true, false, true, false},
-		{"finished, recording deleted, no language model", store.MeetingDone, "", false, false, false, false},
+		{"finished, recording deleted, no language model", store.MeetingDone, "", false, false, true, false}, // Dictionary… alone
 		{"finished, recording kept", store.MeetingDone, "m1", false, true, true, false},
 		{"interrupted, recording kept", store.MeetingInterrupted, "m1", false, false, true, true},
 	} {
@@ -466,6 +466,14 @@ func TestMeetingDetailReprocessNeedsRecording(t *testing.T) {
 			t.Errorf("%s: reprocess %v, menu %v, continue %v; want %v, %v, %v", tc.name,
 				state.CanReprocess, state.ShowMore, state.CanContinue, tc.reprocess, tc.more, tc.continueProcessing)
 		}
+	}
+	// While the pass runs again the page says so, with how far it is, and offers no second start.
+	state := buildMeetingDetailViewState(translator, meetingDetailStateInput{
+		Meeting:        store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: store.MeetingModeMeeting, Audio: "m1"},
+		FinishingSince: time.Date(2026, 12, 20, 11, 30, 0, 0, time.UTC), FinishingPercent: 37,
+	})
+	if state.CanContinue || state.Working == nil || state.Working.Doing != "finishing" || state.Working.Percent != 37 {
+		t.Errorf("running pass: continue %v, working %+v", state.CanContinue, state.Working)
 	}
 }
 
@@ -511,5 +519,11 @@ func TestMeetingFinishingTimerStart(t *testing.T) {
 	a.meetSnap.State = meeting.StateRecording
 	if got := a.meetingFinishingSince("m1"); !got.IsZero() {
 		t.Fatalf("a recording meeting shows a finishing timer from %v", got)
+	}
+	// Continue processing on an earlier meeting: its pass runs outside the live meeting.
+	again := began.Add(time.Hour)
+	a.meetFinishing = func(id string) (time.Time, float64, bool) { return again, 0.42, id == "old" }
+	if got := a.meetingFinishingSince("old"); !got.Equal(again) || a.meetingFinishingPercent("old") != 42 {
+		t.Fatalf("an earlier meeting's pass: since %v, %d%%", got, a.meetingFinishingPercent("old"))
 	}
 }

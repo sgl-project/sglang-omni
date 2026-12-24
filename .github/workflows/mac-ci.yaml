@@ -66,7 +66,7 @@ jobs:
   preflight:
     name: mac-ci-gate
     needs: [secbot-gate]
-    if: always() && needs.secbot-gate.result != 'cancelled'
+    if: always() && !cancelled() && needs.secbot-gate.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -179,7 +179,12 @@ jobs:
   native-runtime:
     name: native runtime (build + protocol)
     needs: [preflight]
-    if: needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_mac == 'true' && needs.preflight.outputs.run_native_runtime == 'true'
+    if: >-
+      (success() || ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !cancelled())) &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
+      needs.preflight.outputs.run_mac == 'true' &&
+      needs.preflight.outputs.run_native_runtime == 'true'
     # A fresh 15-core VM per job: a cold MLX build takes about 2.5 min there and about 15 min on macos-26.
     runs-on: [mlx-pr]
     timeout-minutes: 30
@@ -283,7 +288,12 @@ jobs:
   voxtnew-swift:
     name: Voxt helper tests
     needs: [preflight]
-    if: needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_mac == 'true' && needs.preflight.outputs.run_voxt_helper == 'true'
+    if: >-
+      (success() || ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !cancelled())) &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
+      needs.preflight.outputs.run_mac == 'true' &&
+      needs.preflight.outputs.run_voxt_helper == 'true'
     runs-on: macos-26
     timeout-minutes: 45
     permissions:

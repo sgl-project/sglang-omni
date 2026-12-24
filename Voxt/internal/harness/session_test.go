@@ -1,3 +1,5 @@
+//go:build !windows
+
 package harness
 
 import (
@@ -663,5 +665,21 @@ func TestPermissionDoesNotSurviveRuntimeReplacement(t *testing.T) {
 	}
 	if now := until(t, current, "at rest", rested); now.Result != "rejected" {
 		t.Fatal(now.Result)
+	}
+}
+
+func TestPluginListPages(t *testing.T) {
+	s := fake(t, func(cfg *Config) { cfg.Approve = true })
+	for _, input := range []string{`{"action":"list_plugins"}`, `{"action":"list_plugins","limit":100,"offset":25}`} {
+		say(t, s, "plugin "+input)
+		now := until(t, s, "page", func(n Snapshot) bool { return rested(n) || n.State == Asking })
+		if now.Result != "allowed-once" || len(now.Asks) != 0 {
+			t.Fatalf("page: %+v", now)
+		}
+	}
+	say(t, s, `plugin {"action":"install_bundle","target":"example"}`)
+	now := until(t, s, "installation", func(n Snapshot) bool { return rested(n) || n.State == Asking })
+	if len(now.Asks) != 1 {
+		t.Fatalf("installation: %+v", now)
 	}
 }

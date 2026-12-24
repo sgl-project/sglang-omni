@@ -92,11 +92,15 @@ report	fix	symptom	level	check
 #4573	#4573	The detected-meeting card has no direct action to persistently stop detection	L	TestMeetingDetectOff
 #4926	#4926	Rewrite card says "Recognising…" while the spoken instruction is polished, and nothing when the polish fails	L	TestRewriteCardSaysThePolish
 #4930	#4930	A long translation on the answer card shows no scroll bar, so it looks cut off	L	TestAnswerCardShowsScrollThumb
+#4939	#5449	On macOS 15 a meeting cannot record system audio: the tap has no format ("Stream out of range for tap")	M	TestMacHelperIdleSystemLevels
 #4953	#4955	Settings → Permissions never says System audio recording is allowed: "Asked: check System Settings" after Allow, "Unknown" again after a restart	L	TestPermissionsMeetingSystemAudio
 #4911	#4912	Qwen3-ASR echoes of dictionary terms separated by full stops escape the echo filter	L	TestFinalEcho
 #5158	#5158	An English word or number put right into the head-start answer loses the space the answer keeps between Chinese and English	L	TestHeadMatch
 #5187	#5220	Transcribe pastes a streamed cleanup error instead of the recognized speech and logs a successful request	L	TestCleanupErrorEnvelope
+#5224	#5247	A pause in a long Qwen3-ASR dictation writes the speech context, or invented words, into the text	L	TestSpeechFreeParts
 #5239	#5240	A delayed editor read can paste the previous clipboard after a caret-only change or no readable field	L	testLatePasteboardRead
+#5226	#5231	Voxt discards recognized speech when the cleanup model reaches its token limit before returning visible text	L	TestCleanupProtocolFallback
+#5275	#5449	On macOS 15 a meeting cannot record system audio although System Settings allows Voxt to	M	TestMacHelperIdleSystemLevels
 #5289	#5289	Clearing spoken text blocks switching tasks or leaves an empty draft	L	TestTaskClearedSpeechSwitch
 #5289	#5289	Switching tabs leaves the microphone on the previous task	L	TestTaskTabsKeepDraft
 #5289	#5289	Late speech for a new task overwrites a follow-up	L	TestTaskLateNewSpeech
@@ -126,3 +130,22 @@ report	fix	symptom	level	check
 #5289	#5289	A filtered list loses results started from the panel	L	TestTaskListPanelResult
 #5289	#5289	Direct sends duplicate the conversation on the Tasks page	L	TestTaskListDirectSend
 #5289	#5289	Sending a voice follow-up after refusing an automatically opened approval hides Stop	L	TestTaskCardVoiceAfterRefusal
+#5532	#5532	Tasks settings only offer preset shortcuts and Off	L	TestTaskCustomShortcut
+#5532	#5532	Dragging a folded task result opens it instead of moving it	L	TestTaskPanelCapsuleDrag
+#5532	#5532	The expanded task card can only be dragged by a small part of its header	L	TestTaskPanelDragRegions
+#5532	#5532	The task panel flashes when a click resizes it during drawing	L	TestTaskPanelResizeAfterClickFrame
+#5532	#5532	Task tabs omit the numbers shown on the session strip	L	TestTaskTabNumbers
+#5532	#5532	Double-clicking a task tab cannot rename it without changing the request	L	TestTaskPanelRename
+#5532	#5532	Open and copy a single web address in a multi-link task reply	L	TestTaskReplyLinks
+#5532	#5532	Saving a custom task shortcut leaves the recorder listening for the next chord	L	TestTaskTypedShortcut
+#5532	#5532	Dismiss a folded task panel without losing history or follow-ups	L	TestTaskPanelDismissCapsule
+#5532	#5532	Hide the folded capsule without disabling voice follow-ups	L	TestTaskCapsuleSetting
+#5532	#5532	Keep approval prompts available when the task capsule is off	L	TestTaskCapsuleOffAllowsApproval
+#5532	#5532	Show temporary results and failures with the task capsule off	L	TestTaskResultNotice
+#5532	#5532	Open the chosen result without losing other grouped replies	L	TestTaskResultOpen
+#5532	#5532	Move a task result without opening it or snapping back on a new reply	L	TestTaskResultDrag
+#4695	#4696	A streaming recording without speech past the silence hold inserts the dictionary's speech context	L	TestNoSpeechNotSent
+#5474	#5476	Ending a meeting while its pause is still stopping the tracks fails with "meeting: not found" and leaves it paused	L	TestPauseAndFinishEndTheMergedStreamOnce
+#5473	#5478	Diff misses a link pointed at another target of the same length within one clock tick	L	TestDiff
+#5339	#5340	A meeting summary cut short at the model's output limit shows as raw JSON titled "Transcript Summary"	L	TestParseSummaryCutShort
+#5274	#5653	Adding Return when recording starts drops the held shortcut's release	M	testLongPressReleaseAfterBindingsChange

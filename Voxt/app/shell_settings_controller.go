@@ -92,7 +92,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	a.prefs = new
 	a.resolveOverlayFace()
 	a.familySettingsChanged(old, new) // family.go: the shared settings, the manifest
-	if (old.Dictionary.Learn && !new.Dictionary.Learn) || (old.Dictionary.Enabled && !new.Dictionary.Enabled) {
+	if (old.Dictionary.AutoAdd && !new.Dictionary.AutoAdd) || (old.Dictionary.Learn && !new.Dictionary.Learn) || (old.Dictionary.Enabled && !new.Dictionary.Enabled) {
 		a.learner.Stop() // learn_link.go: nothing read from now on, nothing proposed
 	}
 	if old.General.Language != new.General.Language {
@@ -112,6 +112,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		a.keepSessions()   // history off: the saved sessions go at once
 		a.overlaySync()
 		if !new.Privacy.KeepHistory {
+			a.clearTaskResults()
 			a.forgetTasks() // tasks_forget.go
 			a.saveTasks()
 		}
@@ -266,7 +267,11 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 	}
 	state := a.dialogCache.state
 	if !state.Open {
+		a.tasks.askSGLive = false // closing Settings leaves tasks off
 		return state
+	}
+	if a.tasks.askSGLive {
+		state.SGLiveAsk = sgliveNotice(i18n.CurrentTranslator())
 	}
 	switch strings.TrimPrefix(state.Path, "/") {
 	case "general":
@@ -281,6 +286,9 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 	case "language-models":
 		a.lastSettings = "language-models"
 		section := a.remotePageModel()
+		if a.router.Path() == tasksPath {
+			section.TaskModelHint = i18n.T("Task models must support the OpenAI Chat Completions API, streaming and tool calls.")
+		}
 		state.Remote = &section
 	case "permissions":
 		a.lastSettings = "permissions"

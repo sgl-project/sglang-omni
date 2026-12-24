@@ -326,9 +326,8 @@ func TestTasksPageBackup(t *testing.T) {
 }
 
 // TestTasksPageAsksFirst: the page's line leads to Settings → Tasks, the
-// one place of its switch. Off, a task runs without
-// asking; on, the line says so, the next one asks, and its request is
-// shown whole and answered once.
+// one place of its switch. When enabled, the next task asks and its
+// request is shown whole and answered once.
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	click(t, tt, "Change…")
@@ -347,7 +346,7 @@ func TestTasksPageAsksFirst(t *testing.T) {
 	}
 	a.settingsOpen = false
 	frames(tt)
-	if !a.prefs.Features.TaskAsk || !has(tt, "· Asks before changing other files") {
+	if !a.prefs.Features.TaskAsk || !hasExact(tt, "Task folder: ~/Voxt Tasks") {
 		t.Fatalf("the switch: %+v, %q", a.prefs.Features, tt.Texts())
 	}
 	item := send(t, a, tt, "write a file")
@@ -605,11 +604,12 @@ func TestTasksNeedTheKeyOfModels(t *testing.T) {
 	a.tasksUI.draft = "look"
 	a.sendTask()
 	frames(tt)
-	if len(*runs) != 0 || a.tasksUI.draft != "look" || !has(tt, "Tasks need a DeepSeek API key.") {
+	if len(*runs) != 0 || a.tasksUI.draft != "look" || !has(tt, "Choose task model") {
 		t.Fatalf("without a key: %d sent, draft %q, %q", len(*runs), a.tasksUI.draft, tt.Texts())
 	}
-	click(t, tt, "Add the key")
-	if a.shownPath() != remotePath || !a.provDlg.open || a.provDlg.id != "deepseek" {
+	click(t, tt, "Choose task model")
+	click(t, tt, "DeepSeek · Add API key…")
+	if a.shownPath() != tasksPath || !a.provDlg.open || a.provDlg.id != "deepseek" {
 		t.Errorf("Add the key: on %s, dialog %+v", a.shownPath(), a.provDlg.providerDialogLocalUI)
 	}
 }
