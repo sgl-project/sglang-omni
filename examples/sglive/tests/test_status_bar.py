@@ -42,6 +42,7 @@ from gateway.bar.state import (
     Phase,
     appkit_display_point,
     cursor_panel_geometry,
+    describe,
     panel_anchor,
     panel_origin,
     read_views,
@@ -1241,3 +1242,28 @@ def test_disconnect_clears_pointer_lock_so_reconnect_stays_interactive() -> None
     assert stale.pointer_ack_id is None and stale.interactive
     relocked = bar.apply({"type": "pointer_lock", "id": 2})
     assert relocked.pointer_ack_id == 2 and not relocked.interactive
+
+
+@pytest.mark.parametrize(
+    ("action", "english", "chinese"),
+    [
+        ({"action": "tab", "index": 2}, "switch to tab 2", "切换到标签页 2"),
+        (
+            {"action": "append", "text": "more text"},
+            "append more text",
+            "追加 more text",
+        ),
+        ({"action": "append", "text": ""}, "append", "追加"),
+        (
+            {"action": "goto", "url": "https://example.com"},
+            "go to https://example.com",
+            "打开 https://example.com",
+        ),
+        ({"action": "goto", "url": ""}, "go to", "打开"),
+    ],
+)
+def test_describe_formats_browser_tab_append_and_goto(
+    action: dict[str, object], english: str, chinese: str
+) -> None:
+    assert describe(action, chinese=False) == english
+    assert describe(action, chinese=True) == chinese
