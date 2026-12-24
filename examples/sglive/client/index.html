@@ -642,6 +642,7 @@ ws.onmessage = (message) => {
     if (taskRoute !== "look" && taskRoute !== "dictation" && taskActive) finishTask(status === "failed" ? "failed" : "completed", status === "failed" ? "操作失败" : "已执行", e.message || describe(e.action));
     else if (taskActive && taskRoute === "look") setTaskState("working", status === "failed" ? "操作失败，正在重新评估…" : "正在检查结果…");
   }
+  if (e.type === "action_text" && actionRows.has(e.action_id)) actionRows.get(e.action_id).description.textContent = describe(e.action);
   if (e.type === "action_feedback") {
     if (e.status === "skipped") $("confirm").style.display = "none";
     const row = actionRows.get(e.action_id) || pendingAction || addAction(e.action, e.action_id);

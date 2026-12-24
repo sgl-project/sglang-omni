@@ -11,6 +11,7 @@ from typing import Protocol
 
 import AppKit
 import Quartz as Q
+from gateway.desktop.macos_keyboard_layout import characters_with_command
 from gateway.executor.actions import split_shortcut
 from playwright.async_api import Error as PlaywrightError
 
@@ -44,6 +45,7 @@ KEYS = {
         )
     },
 }
+PRINTING_KEY_CODES = [key_code for name, key_code in KEYS.items() if len(name) == 1]
 # Symbols typed with Shift on the ANSI keyboard, each with the key it shares.
 SHIFTED_KEYS = dict(zip('~!@#$%^&*()_+{}|:"<>?', "\u00601234567890-=[]\\;',./"))
 MODIFIERS = {
@@ -89,6 +91,57 @@ def post(event: Q.CGEventRef) -> None:
     Q.CGEventPost(Q.kCGHIDEventTap, event)
 
 
+def create_key_downs(
+    names: list[str], flags: int, can_move: bool
+) -> list[Q.CGEventRef]:
+    """A key-down for each name, all checked before any is posted. The review read the names, so with Command a key that gives another letter is refused; a named key such as Left only when it gives q or w."""
+    events = [Q.CGEventCreateKeyboardEvent(None, KEYS[name], True) for name in names]
+    if not flags & Q.kCGEventFlagMaskCommand:
+        return events
+    else:
+        keyboard_type = Q.CGEventGetIntegerValueField(
+            events[0], Q.kCGKeyboardEventKeyboardType
+        )
+        key_codes = [*PRINTING_KEY_CODES, *(KEYS[name] for name in names)]
+        # Read once, so that one layout judges every name.
+        characters = characters_with_command(key_codes, keyboard_type)
+    for index, name in enumerate(names):
+        character = characters[KEYS[name]]
+        if len(name) > 1:
+            # Left or Space means the key itself, so it is never moved to another one.
+            is_refused = character in ("q", "w")
+        elif character == name:
+            is_refused = False
+        elif can_move and name in characters.values():
+            key_code = next(
+                key_code for key_code in characters if characters[key_code] == name
+            )
+            events[index] = Q.CGEventCreateKeyboardEvent(None, key_code, True)
+            is_refused = False
+        else:
+            # A symbol falls back to its place: on a French keyboard no key gives 1 with Command, and its place gives &.
+            is_refused = (
+                name.isalpha()
+                or not character
+                or (character.isascii() and character.isalpha())
+            )
+        if is_refused:
+            raise PlaywrightError(
+                f"Command+{name} was not pressed: its key gives {character!r} in the keyboard layout in use"
+            )
+        else:
+            pass
+    # Apple does not promise that every new event has the same keyboard type.
+    if any(
+        Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeyboardType)
+        != keyboard_type
+        for event in events
+    ):
+        raise PlaywrightError("The keyboard type changed; nothing was pressed")
+    else:
+        return events
+
+
 def keypress(combo: str) -> None:
     modifiers, key = split_shortcut(combo)
     flags = 0
@@ -100,11 +153,13 @@ def keypress(combo: str) -> None:
     if key not in KEYS or any(name not in MODIFIERS for name in modifiers):
         raise PlaywrightError(f"Unknown macOS shortcut {combo!r}")
     flags |= modifier_flags(modifiers)
-    for down in (True, False):
-        event = Q.CGEventCreateKeyboardEvent(None, KEYS[key], down)
+    [key_down] = create_key_downs([key], flags, can_move=True)
+    key_code = Q.CGEventGetIntegerValueField(key_down, Q.kCGKeyboardEventKeycode)
+    key_up = Q.CGEventCreateKeyboardEvent(None, key_code, False)
+    for event, held_flags in ((key_down, flags), (key_up, 0)):
         # Note (Shuo Huang): macOS keeps the modifiers of the last key event as held. A key-up that still carries Command
         # turns every later click into a Command-click, which neither activates a window nor moves the caret.
-        Q.CGEventSetFlags(event, flags if down else 0)
+        Q.CGEventSetFlags(event, held_flags)
         post(event)
 
 
@@ -118,11 +173,12 @@ async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) 
     flags = 0
     for name in names[: -len(keys)]:
         flags |= MODIFIERS[name]
+    # hold is for games, so a key keeps its place on the ANSI keyboard, whatever letter it has.
+    key_downs = create_key_downs(keys, flags, can_move=False)
     clock = asyncio.get_running_loop().time
     pressed: list[str] = []
     try:
-        for name in keys:
-            event = Q.CGEventCreateKeyboardEvent(None, KEYS[name], True)
+        for name, event in zip(keys, key_downs):
             Q.CGEventSetFlags(event, flags)
             pressed.append(name)
             post(event)

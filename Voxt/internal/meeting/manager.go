@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
 	"sync"
 	"time"
 
@@ -51,13 +52,15 @@ type Manager struct {
 	segIdx     int
 	segWrites  sync.WaitGroup // segments on their way to the store
 	// compressing are the kept recordings being compressed (compressLater).
-	compressing  sync.WaitGroup
-	translator   *LiveTranslator
-	captions     chan captionJob
-	captionLimit time.Duration
-	captionStop  context.CancelFunc // the caption worker and its log
-	plain        [2]string          // the transcript's translation (target, main) while captions show
-	diag         captionDiag
+	compressing      sync.WaitGroup
+	translator       *LiveTranslator
+	captions         chan captionJob
+	captionLimit     time.Duration
+	captionStop      context.CancelFunc // the caption worker and its log
+	captionGen       uint64             // retry unfinished captions after a target change
+	translationCache [2]string          // target and automatic main language, retained while off
+	translationMu    sync.Mutex         // order writes and target changes, before mu
+	diag             captionDiag
 	// speechLang is SetSpeechLang's language, once speechLangSet.
 	speechLang    string
 	speechLangSet bool
@@ -471,28 +474,6 @@ func (m *Manager) nextJob(src Source) string {
 	defer m.mu.Unlock()
 	m.jobGen++
 	return fmt.Sprintf("%s/%s/%d", m.id, src, m.jobGen)
-}
-
-// SetTranslate toggles live translation: target is the language ("" =
-// off); main is the user's main language when target is Automatic, so a
-// line already in target goes into main (LiveTranslator.Main).
-func (m *Manager) SetTranslate(id, target, main string) error {
-	m.mu.Lock()
-	if err := m.requireID(id); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	if m.snap.Presenting && target == "" {
-		m.mu.Unlock()
-		return fmt.Errorf("meeting: presentation captions require a target language")
-	}
-	m.snap.Translate = target
-	m.translateMain = main
-	m.refreshTranslatorTarget()
-	s := m.snap
-	m.mu.Unlock()
-	m.notify(s)
-	return nil
 }
 
 func (m *Manager) requireID(id string) error {

@@ -89,15 +89,9 @@
         "selected": true
       },
       {
-        "id": "translate",
-        "title": "实时翻译",
-        "hint": "每句附上译文",
-        "selected": false
-      },
-      {
         "id": "captions",
         "title": "字幕",
-        "hint": "字幕条，原文和译文，像屏幕上的字幕",
+        "hint": "在字幕条中显示最新一句",
         "selected": false
       },
       {
