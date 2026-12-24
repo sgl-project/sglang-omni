@@ -48,15 +48,21 @@ enum TaskPaste {
 
     /// Never retry a failed directed paste through the global keyboard.
     static func post(to pid: pid_t) -> Bool {
+        let events = events()
+        for event in events { event.postToPid(pid) }
+        return !events.isEmpty
+    }
+
+    /// ⌘V down and up; empty when macOS made none.
+    static func events() -> [CGEvent] {
         let source = CGEventSource(stateID: .hidSystemState)
         let key = CGKeyCode(kVK_ANSI_V)
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return false }
+              let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return [] }
         for event in [down, up] {
             event.flags = .maskCommand
             event.setIntegerValueField(.eventSourceUserData, value: InjectedEvent.marker)
-            event.postToPid(pid)
         }
-        return true
+        return [down, up]
     }
 }

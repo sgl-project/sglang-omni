@@ -27,6 +27,11 @@ ROLES = {
     UIA.UIA_SplitButtonControlTypeId: "button",
     UIA.UIA_TreeItemControlTypeId: "item",
 }
+TOGGLE_STATES = {
+    UIA.ToggleState_Off: " [unchecked]",
+    UIA.ToggleState_On: " [checked]",
+    UIA.ToggleState_Indeterminate: " [mixed]",
+}
 # COM objects stay on the thread that made them, so every read happens on this one thread.
 THREAD = ThreadPoolExecutor(max_workers=1, initializer=comtypes.CoInitialize)
 STATE: dict = {}
@@ -41,6 +46,8 @@ def setup() -> None:
         UIA.UIA_NamePropertyId,
         UIA.UIA_ControlTypePropertyId,
         UIA.UIA_BoundingRectanglePropertyId,
+        UIA.UIA_ToggleToggleStatePropertyId,
+        UIA.UIA_SelectionItemIsSelectedPropertyId,
     ):
         request.AddProperty(prop)
     condition = None
@@ -68,7 +75,7 @@ def focused() -> str:
 
 
 def read(window: int) -> list[dict]:
-    """Named, enabled, on-screen controls of a window: role, name and screen rectangle. Runs on THREAD."""
+    """Named, enabled, on-screen controls with their state and screen rectangle. Runs on THREAD."""
     if not STATE:
         setup()
     root = STATE["automation"].ElementFromHandle(window)
@@ -81,10 +88,24 @@ def read(window: int) -> list[dict]:
         name = " ".join((element.CachedName or "").split())[:MAX_NAME]
         rect = element.CachedBoundingRectangle
         if name and rect.right > rect.left and rect.bottom > rect.top:
+            role = ROLES[element.CachedControlType]
+            # Note (Damon1934): UIA's default for an unsupported toggle would mark plain buttons as unchecked.
+            selected = element.GetCachedPropertyValueEx(
+                UIA.UIA_SelectionItemIsSelectedPropertyId, True
+            )
+            if role == "radio" and isinstance(selected, bool):
+                state = " [checked]" if selected else " [unchecked]"
+            else:
+                toggle = element.GetCachedPropertyValueEx(
+                    UIA.UIA_ToggleToggleStatePropertyId, True
+                )
+                state = TOGGLE_STATES.get(toggle, "") if isinstance(toggle, int) else ""
+                state += " [selected]" if selected is True else ""
             elements.append(
                 {
-                    "role": ROLES[element.CachedControlType],
+                    "role": role,
                     "name": name,
+                    "state": state,
                     "rect": (rect.left, rect.top, rect.right, rect.bottom),
                 }
             )

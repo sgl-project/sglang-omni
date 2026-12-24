@@ -14,6 +14,7 @@ final class ScreenRulesTests: XCTestCase {
         var visible: [String]?
         var strings: [String: String] = [:]
         var numbers: [String: Int] = ["AXEnabled": 1]
+        var links: [String: String] = [:]
     }
 
     struct Tree: ScreenTree {
@@ -30,6 +31,7 @@ final class ScreenRulesTests: XCTestCase {
         func elements(_ e: String, _ attribute: String) -> [String]? {
             attribute == "AXVisibleChildren" ? nodes[e]?.visible : nodes[e]?.children
         }
+        func element(_ e: String, _ attribute: String) -> String? { nodes[e]?.links[attribute] }
         func rect(_ e: String) -> CGRect? { nodes[e]?.rect }
     }
 
@@ -63,6 +65,30 @@ final class ScreenRulesTests: XCTestCase {
             XCTAssertEqual(found.listed.map(\.element), want, content)
             XCTAssertFalse(found.cut)
         }
+    }
+
+    /// System Settings names its switches and pop-up buttons only by the text beside them.
+    func testATextBesideAControlNamesIt() {
+        func named(_ role: String, _ y: CGFloat, by title: String, own: String? = nil, subrole: String = "", value: Int = 1) -> Node {
+            Node(role: role, title: own, rect: CGRect(x: 60, y: y, width: 40, height: 20), strings: ["AXSubrole": subrole],
+                 numbers: ["AXEnabled": 1, "AXValue": value], links: ["AXTitleUIElement": title])
+        }
+        let found = look([
+            "window": Node(role: "AXWindow", children: ["hide", "size", "button", "own", "field", "gone"]),
+            "text": Node(role: "AXStaticText", strings: ["AXValue": "Hide  the Dock"]),
+            "titled": Node(role: "AXStaticText", title: "Size"),
+            "secret": Node(role: "AXTextField", strings: ["AXValue": "what the user wrote"]),
+            "hide": named("AXCheckBox", 10, by: "text", subrole: "AXSwitch"),
+            "size": named("AXPopUpButton", 40, by: "titled"),
+            "button": named("AXButton", 70, by: "text", subrole: "AXSwitch", value: 0),
+            "own": named("AXCheckBox", 100, by: "text", own: "Own name"),
+            "field": named("AXCheckBox", 130, by: "secret"),
+            "gone": named("AXCheckBox", 160, by: "missing"),
+        ])
+        let want = [("checkbox", "Hide the Dock", "checked"), ("dropdown", "Size", ""), ("checkbox", "Hide the Dock", "unchecked"),
+                    ("checkbox", "Own name", "checked")]
+        XCTAssertEqual(found.listed.map(\.element), ["hide", "size", "button", "own"])
+        XCTAssertEqual(found.listed.map { "\($0.control.role) \($0.control.name) \($0.control.state)" }, want.map { "\($0.0) \($0.1) \($0.2)" })
     }
 
     func testAPageComesFirstAndAFullToolbarCannotCrowdItOut() {
