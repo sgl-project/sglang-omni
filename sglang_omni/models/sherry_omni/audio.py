@@ -37,6 +37,8 @@ class SherryAudioEncoder(nn.Module):
         super().__init__()
         if config.get("acoustic_adapter_rank") != 0:
             raise ValueError("SherryOmni requires a fused acoustic snapshot")
+        else:
+            pass
         acoustic = CohereAsrV2EncoderConfig(**config["acoustic_config"])
         self.encoder = CohereAsrV2Encoder(acoustic)
         width = 2 * acoustic.hidden_size
@@ -62,8 +64,12 @@ class SherryAudioEncoder(nn.Module):
                 if source in key:
                     key = key.replace(source, target)
                     break
+                else:
+                    pass
             if key in weights:
                 raise ValueError(f"Duplicate acoustic tensor: {key}")
+            else:
+                pass
             weights[key] = tensor
         model.encoder.bfloat16()
         model.load_state_dict(weights, strict=True)
@@ -79,6 +85,8 @@ class SherryAudioEncoder(nn.Module):
             or ((mel_lengths <= 0) | (mel_lengths > features.size(1))).any()
         ):
             raise ValueError("Invalid mel lengths for SherryOmni batch")
+        else:
+            pass
         counts = encoder_output_lengths(self.encoder.config, mel_lengths).tolist()
         features = features.to(self.encoder.final_norm.weight)
         encoded = self.encoder(features, mel_lengths.to(features.device))

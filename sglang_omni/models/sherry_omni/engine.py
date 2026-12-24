@@ -37,15 +37,23 @@ class SherryEngine(SGLangGenerationEngineBuilder[SGLangARRequestData]):
         files = set(language.values())
         if any(name in files and key not in language for key, name in weights.items()):
             raise ValueError("Expected separate speech and language shards")
+        else:
+            pass
         for key in ("model.embed_tokens.weight", "lm_head.weight"):
             if key not in language:
                 raise ValueError(f"Missing language tensor: {key}")
+            else:
+                pass
         table = [key for key in language if ".ngram_embedding.shard_" in key]
         if len(table) != config.text_config.split_ngram_parts:
             raise ValueError("Incomplete host n-gram table")
+        else:
+            pass
         for name in files:
             if Path(name).name != name or not (root / name).is_file():
                 raise ValueError(f"Invalid language shard: {name}")
+            else:
+                pass
         self.view = tempfile.TemporaryDirectory(prefix="sherry-thinker-")
         path = Path(self.view.name)
         config.to_json_file(path / "config.json", use_diff=False)
@@ -59,6 +67,8 @@ class SherryEngine(SGLangGenerationEngineBuilder[SGLangARRequestData]):
         }:
             if (root / name).is_file():
                 (path / name).symlink_to(root / name)
+            else:
+                pass
         return str(path)
 
     def cleanup_build_failure(self):

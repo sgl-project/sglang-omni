@@ -20,7 +20,11 @@ def thinker_config(snapshot: dict) -> Qwen4ExpConfig:
     if quantization:
         if quantization["quant_method"] not in ("fp8", "modelopt"):
             raise ValueError("Unsupported SherryOmni expert quantization")
+        else:
+            pass
         text["ple_embedding_dtype"] = "float8_e4m3fn"
+    else:
+        pass
     config = Qwen4ExpConfig(
         text_config=text,
         language_model_only=True,
@@ -28,6 +32,8 @@ def thinker_config(snapshot: dict) -> Qwen4ExpConfig:
     )
     if quantization:
         config.quantization_config = quantization.copy()
+    else:
+        pass
     return config
 
 
@@ -40,6 +46,8 @@ def build_request(
 ) -> Req:
     if any(token < 0 or token >= vocab_size for token in tokens):
         raise ValueError("Token outside SherryOmni vocabulary")
+    else:
+        pass
     prompt = prepare_prompt(tokens, clips, sampling.max_new_tokens)
     request = Req(
         rid=request_id,
@@ -61,6 +69,8 @@ def build_request(
                 for start, clip in prompt.spans
             ],
         )
+    else:
+        pass
     return request
 
 
@@ -82,6 +92,8 @@ class SherryThinker(Qwen4ExpForConditionalGeneration):
             return super().forward(
                 input_ids, positions, forward_batch, pp_proxy_tensors=pp_proxy_tensors
             )
+        else:
+            pass
         input_embeds = self.model.embed_tokens(input_ids)
         cursor = 0
         for media, start, length in zip(
@@ -98,6 +110,8 @@ class SherryThinker(Qwen4ExpForConditionalGeneration):
                         item.offsets[0][0],
                         item.precomputed_embeddings,
                     )
+            else:
+                pass
             cursor += length
         hidden = self.model(
             input_ids=input_ids,
