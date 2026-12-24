@@ -566,14 +566,33 @@ class DesktopPage:
 
     async def type_text(self, target: Target, text: str) -> None:
         element = ax.focus(target.pid)
-        ax.check_input(element)
+        ax.check_input(element, for_typing=True)
         if element is None or not target.window:
             raise PlaywrightError("No focused text target")
-        if not is_chromium(target.pid):
+        chromium = is_chromium(target.pid)
+        _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
+        if role in (
+            *ax.PRESSED_ROLES,
+            *ax.TEXT_ROLES,
+            "AXWebArea",
+            "AXList",
+            "AXCheckBox",
+            "AXRadioButton",
+        ) and not ax.accepts_text(
+            element, role, for_typing=True, allow_paste_only=not chromium
+        ):
+            raise PlaywrightError(
+                "No editable field has focus. Check the app and click the intended field before typing."
+            )
+        elif not chromium:
             state = ax.text_state(element)
             if ax.insert(element, text):
                 await ax.wait_for_insert(element, state)
                 return
+            else:
+                pass
+        else:
+            pass
         before = ax.selection(element)
         if before is None and ARITHMETIC.fullmatch(text):
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
@@ -582,7 +601,7 @@ class DesktopPage:
             return
         with ax.Paste(text):
             self.check(target)
-            ax.check_input(element)
+            ax.check_input(element, for_typing=True)
             if ax.focus(target.pid) != element:
                 raise PlaywrightError("Text focus changed before paste")
             keypress("Command+v")
@@ -604,9 +623,14 @@ class DesktopPage:
         still_ours: Callable[[], Awaitable[None]],
     ) -> bool:
         """Press a listed control, reading its place once more when it moved since the screenshot."""
+        chromium = is_chromium(target.pid)
         try:
             return ax.press_control(
-                control, *target.point(action["x"], action["y"]), double, held
+                control,
+                *target.point(action["x"], action["y"]),
+                double,
+                held,
+                chromium=chromium,
             )
         except ax.ControlMoved:
             found = await asyncio.to_thread(ax.controls, target.pid, target.display)
@@ -628,7 +652,11 @@ class DesktopPage:
             y=round((top + bottom) / 2 / height * 1000),
         )
         return ax.press_control(
-            same[0], *target.point(action["x"], action["y"]), double, held
+            same[0],
+            *target.point(action["x"], action["y"]),
+            double,
+            held,
+            chromium=chromium,
         )
 
     def panel_overlaps(
@@ -913,6 +941,25 @@ class DesktopPage:
                             )
                         else:
                             pass
+                    elif matches and not double:
+                        hit = self.hit(target, action)
+                        element = hit[0] if hit is not None else None
+                        if element is not None and ax.attribute(element, "AXRole") in (
+                            "AXStaticText",
+                            "AXImage",
+                        ):
+                            element = ax.attribute(element, "AXParent")
+                        else:
+                            pass
+                        control = next(
+                            (
+                                entry
+                                for entry in matches
+                                if entry["role"] in ax.SAME_ANYWHERE
+                                and entry["element"] == element
+                            ),
+                            None,
+                        )
                     else:
                         pass
                 else:

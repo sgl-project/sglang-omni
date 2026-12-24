@@ -391,6 +391,7 @@ func (a *app) draftSent(words string) {
 	} else if rest, ok := strings.CutPrefix(draft, words+"\n"); ok {
 		a.tasksUI.draft = strings.TrimSpace(rest)
 	}
+	a.syncTaskComposing()
 }
 
 // taskContext is what a task is told of the user's screen: the text

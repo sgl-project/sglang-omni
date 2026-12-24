@@ -52,11 +52,15 @@ def router_prompt(desktop: bool, macos: bool) -> str:
         "ignore: not a request for the {target}: a remark, thanks, agreement, a filler or fragment such as 那个 or 嗯, or speech to someone else. "
         "You do not see the screen. A question that {page} could answer (a time, a price, an amount, a name, how something "
         "is done) and a wish that {page} could carry out are requests even when they do not mention the {target}: call look."
-        "\nA dictation runs on with no command words. When the last entries of the session are typed text and the "
-        "window is one that takes text, whatever the user says next is more of it, however short or odd: a list "
-        "marker (第一条), a fragment, a question, a remark, a sentence that merely mentions an app or a key. "
-        "It stops being dictation only when the words tell the computer to do something: open or switch to an "
-        "app, click or find something, change or delete what is already written, save, send, play."
+        # Note (Yihao Quan): the ignore and look rules name remarks and questions too, so Qwen3.8-27B did not type dictated
+        # ones, nor other sentences when the text before them was in another language.
+        "\nA dictation runs on with no command words, and this comes before the rules for ignore and look. When the "
+        "last entries of the session are typed text and the window is one that takes text, whatever the user says next "
+        "is more of it, in the same language or another, however short or odd: a list marker (第一条), a fragment, a "
+        "question (written down, not answered), a remark, a sentence that merely mentions an app or a key. "
+        "It stops being dictation only when the words tell the computer to do something (open or switch to an "
+        "app, click or find something, change or delete what is already written, save, send, play) or are plainly "
+        "meant for someone in the room."
     )
 
 
@@ -95,7 +99,11 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
                             if macos
                             else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome, or Slay the Spire 2 for 杀戮尖塔2"
                         ),
-                    }
+                    },
+                    "rest": {
+                        "type": "string",
+                        "description": "What to do in the application once it is open, or an empty string",
+                    },
                 },
             ),
         )
@@ -149,18 +157,25 @@ DICTATE = re.compile(
 )
 # "写上明天见，然后保存" and "Type hello and press Enter" ask for a key after the text. The router model types the whole
 # sentence, with its thinking off, so these go straight to the agent that sees the screen.
+# The recognizer writes Command+S also as "command S" and "Command 加 S".
+SHORTCUT = (
+    r"(?:(?:command|cmd|control|ctrl|option|alt|shift)[\s+＋加-]*)+"
+    r"(?:[a-z0-9]|enter|return|回车)"
+)
 TYPE_THEN_ACT = re.compile(
     POLITE
-    + r"(?:再|接着|继续)?(?:打字|输入|键入|写[，,:：\s]|[写打记加](?:上|下|一?[句个])).+"
+    + r"(?:在[^，,。；;]{1,20}里面?)?(?:再|接着|继续)?(?:打字|输入|键入|写[，,:：\s]|[写打记加](?:上|下|一?[句个])).+"
     # A bare 再 or 并 before a send word is often part of the text: 写下请大家修改后再提交
     + r"(?:(?:[，,。；;\s]|然后|接着)(?:并且?)?再?(?:按(?:一下|下)?)?(?:发送|发出去|提交|保存|存一下|换行|回车|关掉|关闭)"
-    + r"|并且?(?:按(?:一下|下)?)?(?:保存|存一下|换行|回车|关掉|关闭))"
+    + r"|并且?(?:按(?:一下|下)?)?(?:保存|存一下|换行|回车|关掉|关闭)"
+    + rf"|(?:[，,。；;\s]|然后|接着)(?:并且?)?再?按(?:一下|下)?\s*{SHORTCUT}\s*键?\s*(?:来)?(?:发送|提交|保存|存一下|关掉|关闭)?)"
     + r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$",
-    re.DOTALL,
+    re.IGNORECASE | re.DOTALL,
 )
 ENGLISH_TYPE_THEN_ACT = re.compile(
     r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+\S.*(?:,|\band|\bthen)\s+"
     r"(?:(?:press|hit)\s+(?:the\s+)?(?:enter|return|send|submit|save)(?:\s+(?:key|button))?"
+    rf"|(?:press|hit)\s+{SHORTCUT}(?:\s+to\s+(?:save|send|submit|close)(?:\s+(?:it|this|the\s+(?:file|document|window|note|message)))?)?"
     r"|(?:save|send|submit|close)(?:\s+(?:it|this|(?:the|this)\s+(?:file|document|window|note|message)))?)"
     r"(?:\s+for\s+me)?[.!\s]*$",
     re.IGNORECASE | re.ASCII | re.DOTALL,
@@ -429,6 +444,9 @@ async def route_request(
         else:
             return {"action": "look"}
     route.pop("click_count", None)
+    if route["action"] == "open_app" and re.search(r"\w", route.pop("rest", "")):
+        # Small models open the app whatever OPEN_APP_RULE says, but they do name what they would drop.
+        return {"action": "look"}
     if route["action"] == "dictate":
         # Note (Jiaxin Deng): the typed text is cut from the transcript, never regenerated: this model miscopies
         # characters, and decoding a long dictation would cost about 13 ms a token.

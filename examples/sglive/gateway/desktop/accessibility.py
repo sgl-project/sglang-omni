@@ -6,7 +6,7 @@ import asyncio
 import ctypes
 import time
 from collections import deque
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import AppKit
 import ApplicationServices as AX
@@ -46,6 +46,8 @@ PRESSED_ROLES = (
     "AXMenuButton",
     "AXPopUpButton",
 )
+# Listed roles that do the same wherever they are clicked; in a field the point places the caret.
+SAME_ANYWHERE = ("button", "link", "menu", "checkbox", "radio")
 TEXT_ROLES = ("AXTextField", "AXTextArea", "AXSearchField", "AXComboBox")
 EDITABLE_ATTRIBUTES = (AX.kAXIsEditableAttribute, "AXEditable")
 OPTIONAL_ATTRIBUTE_ERRORS = (
@@ -88,6 +90,7 @@ class Control(TypedDict):
     rect: Rectangle
     element: AXUIElementRef
     state: str
+    in_page: NotRequired[bool]
 
 
 def attribute(
@@ -230,6 +233,7 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                         name=name,
                         element=element,
                         state=state,
+                        in_page=in_page,
                         rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                     )
                 )
@@ -304,9 +308,15 @@ def is_empty_layer(element: AXUIElementRef, control: AXUIElementRef) -> bool:
 
 
 def press_control(
-    control: Control, x: float, y: float, double: bool, held: bool = False
+    control: Control,
+    x: float,
+    y: float,
+    double: bool,
+    held: bool = False,
+    *,
+    chromium: bool = False,
 ) -> bool:
-    """Check the control and press it. False when it needs a mouse click: it has no press action, or a key is held."""
+    """Check the control and press it. False when the caller should use the pointer."""
     element = control["element"]
     chain = []
     actual = hit(x, y)
@@ -346,6 +356,22 @@ def press_control(
             else "nothing readable"
         )
         raise ControlMoved(f"Control is covered by {cover}; look again")
+    # In a fresh Chromium page AXPress can return success without sending a DOM click.
+    # Choose the pointer before pressing. Retrying an uncertain press could submit twice.
+    if (
+        chromium
+        and direct
+        and control.get("in_page")
+        and control["role"] == "button"
+        and (
+            not chain
+            or (
+                len(chain) == 1
+                and attribute(chain[0], "AXRole") in ("AXStaticText", "AXImage")
+            )
+        )
+    ):
+        return False
     if held and not double:
         # An accessibility press cannot carry a held key. A click on the label of a web control does.
         return False
@@ -363,8 +389,20 @@ def press_control(
         return False
     if not error:
         error = AX.AXUIElementPerformAction(element, "AXPress")
-        if error == AX.kAXErrorCannotComplete:
-            raise Unanswered("The app did not answer AXPress; look again before acting")
+        if error == AX.kAXErrorActionUnsupported and not labelled:
+            # Nothing was pressed, so a mouse click cannot be the second one.
+            return False
+        elif error not in (
+            AX.kAXErrorSuccess,
+            AX.kAXErrorActionUnsupported,
+            AX.kAXErrorInvalidUIElement,
+        ):
+            # AppKit also answers kAXErrorFailure for a button that acted and then raised.
+            raise Unanswered(
+                "The app did not confirm AXPress; look again before acting"
+            )
+        else:
+            pass
     if error:
         raise PlaywrightError("Could not verify AXPress; look again before acting")
     return True
@@ -379,52 +417,92 @@ def is_settable(element: AXUIElementRef, name: str) -> bool | None:
     return bool(writable) if error == AX.kAXErrorSuccess else None
 
 
-def optional_attribute(element: AXUIElementRef, name: str) -> tuple[
+def optional_attribute(
+    element: AXUIElementRef, name: str, *, for_typing: bool = False
+) -> tuple[
     bool,
     str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None,
 ]:
-    """Read an optional AX attribute, returning ok=False on unexpected errors such as timeouts."""
+    """Read an optional AX attribute, distinguishing a missing value from a failed read."""
     error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    if for_typing and error == AX.kAXErrorCannotComplete:
+        error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    else:
+        pass
     if error == AX.kAXErrorSuccess:
         return True, value
-    if error in OPTIONAL_ATTRIBUTE_ERRORS:
+    elif error in OPTIONAL_ATTRIBUTE_ERRORS:
         return True, None
-    return False, None
+    elif for_typing and error == AX.kAXErrorCannotComplete and name != "AXSubrole":
+        # Note (ethanzhao): A missing flag can leave a field writable. An unreadable subrole could hide a password field.
+        return True, None
+    else:
+        return False, None
 
 
 def is_text_field(element: AXUIElementRef | None) -> bool:
     """Whether the focused macOS element accepts text editing."""
     if element is None:
         return False
-    ok, enabled = optional_attribute(element, "AXEnabled")
+    else:
+        ok, subrole = optional_attribute(element, "AXSubrole")
+        return (
+            ok
+            and subrole != "AXSecureTextField"
+            and accepts_text(element, attribute(element, "AXRole"))
+        )
+
+
+def accepts_text(
+    element: AXUIElementRef,
+    role: str | None,
+    *,
+    for_typing: bool = False,
+    allow_paste_only: bool = False,
+) -> bool:
+    """Check editability after ruling out secure input."""
+    ok, enabled = optional_attribute(element, "AXEnabled", for_typing=for_typing)
     if not ok or (enabled is not None and not enabled):
         return False
-    ok, subrole = optional_attribute(element, "AXSubrole")
-    if not ok or subrole == "AXSecureTextField":
-        return False
+    else:
+        pass
     explicit_editable = False
     for name in EDITABLE_ATTRIBUTES:
-        ok, editable = optional_attribute(element, name)
+        ok, editable = optional_attribute(element, name, for_typing=for_typing)
         if not ok or (editable is not None and not editable):
             return False
-        if editable is not None:
+        elif editable is not None:
             explicit_editable = True
+        else:
+            pass
     if explicit_editable:
         return True
-    ok, role = optional_attribute(element, "AXRole")
-    if not ok or role not in TEXT_ROLES:
+    elif role not in TEXT_ROLES:
         return False
-    return (
-        is_settable(element, "AXValue") is True
-        or is_settable(element, "AXSelectedText") is True
-    )
+    else:
+        return (
+            allow_paste_only
+            or is_settable(element, "AXValue") is True
+            or is_settable(element, "AXSelectedText") is True
+        )
 
 
-def check_input(element: AXUIElementRef | None) -> None:
-    if secure_input() or (
-        element is not None and attribute(element, "AXSubrole") == "AXSecureTextField"
-    ):
+def check_input(element: AXUIElementRef | None, *, for_typing: bool = False) -> None:
+    secure = secure_input()
+    if not secure and element is not None:
+        ok, subrole = optional_attribute(element, "AXSubrole", for_typing=for_typing)
+        if for_typing and not ok:
+            raise PlaywrightError(
+                "Could not check whether the focused field is a password field"
+            )
+        else:
+            secure = subrole == "AXSecureTextField"
+    else:
+        pass
+    if secure:
         raise PlaywrightError("Secure input is active; take over manually")
+    else:
+        pass
 
 
 def insert(element: AXUIElementRef, text: str) -> bool:

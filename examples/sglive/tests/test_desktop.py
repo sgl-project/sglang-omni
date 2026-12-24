@@ -1398,6 +1398,19 @@ def test_windows_elements_caches_empty_result_from_successful_read(
     read_controls.assert_called_once_with(99)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows capture")
+def test_a_failed_windows_capture_is_a_screen_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", Mock(side_effect=OSError("no screen"))
+    )
+    with pytest.raises(PlaywrightError, match="no screen") as failed:
+        asyncio.run(page.screenshot())
+    assert routing.error_code(failed.value) == "screen"
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
 @pytest.mark.parametrize(
     "pid,kind,target,acts",
@@ -1412,14 +1425,16 @@ def test_windows_elements_caches_empty_result_from_successful_read(
         ("77", "LeftMouseDown", 77, False),
     ],
 )
-def test_only_input_on_the_client_answers_a_confirmation(
+@pytest.mark.parametrize("asks", ["confirm_request", "assistant_message"])
+def test_only_input_on_the_client_answers_what_the_gateway_asks(
     monkeypatch: pytest.MonkeyPatch,
+    asks: str,
     pid: int | str | None,
     kind: str,
     target: int,
     acts: bool,
 ) -> None:
-    """Other input during the question stops the task, so a yes cannot act on what the user changed meanwhile."""
+    """Other input meanwhile stops the task, so a yes cannot act on what the user changed."""
     q = macos_input.Q
     monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
     monitor.generation = 0
@@ -1450,11 +1465,16 @@ def test_only_input_on_the_client_answers_a_confirmation(
         asked, finished = asyncio.Event(), asyncio.Event()
 
         async def record(event: dict) -> None:
-            if event["type"] == "confirm_request":
+            if event["type"] == asks:
                 asked.set()
-            elif event["type"] in ("action", "stopped"):
+            elif event["type"] in ("action", "done", "stopped"):
                 finished.set()
 
+        async def ask(agent: Executor, task: str) -> None:
+            page.actions.append(await agent.ask("Which day?"))
+            await agent.emit({"type": "done", "answer": ""})
+
+        monkeypatch.setattr(Executor, "run", ask)
         monkeypatch.setattr(gateway, "broadcast", record)
         monkeypatch.setattr(server, "gateway", gateway)
         patch_all(monkeypatch, "session", "DESKTOP", True)
@@ -1465,7 +1485,13 @@ def test_only_input_on_the_client_answers_a_confirmation(
         monkeypatch.setattr(
             routing,
             "route_request",
-            AsyncMock(return_value={"action": "press_key", "key": "Command+w"}),
+            AsyncMock(
+                return_value=(
+                    {"action": "press_key", "key": "Command+w"}
+                    if asks == "confirm_request"
+                    else {"action": "look"}
+                )
+            ),
         )
 
         def send(**event) -> None:
@@ -1479,7 +1505,10 @@ def test_only_input_on_the_client_answers_a_confirmation(
         await asyncio.wait_for(asked.wait(), 1)
         monitor.receive(None, event_kind, None, None)
         await asyncio.sleep(0)
-        send(type="confirm", id=gateway.confirmation_id, ok=True)
+        if asks == "confirm_request":
+            send(type="confirm", id=gateway.confirmation_id, ok=True)
+        else:
+            send(type="question_response", id=gateway.question_id, text="press_key")
         await asyncio.wait_for(finished.wait(), 1)
         assert page.actions == (["press_key"] if acts else [])
         assert monitor.client_process_id is None
@@ -1556,7 +1585,11 @@ def test_drag_onto_risky_destination_requires_confirmation_and_binds_both_endpoi
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 def test_secure_input_never_writes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ax, "secure_input", lambda: False)
-    monkeypatch.setattr(ax, "attribute", lambda element, name: "AXSecureTextField")
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, name, out: (0, "AXSecureTextField"),
+    )
     with pytest.raises(PlaywrightError, match="Secure input"):
         ax.check_input(1)
     monkeypatch.setattr(ax, "secure_input", lambda: True)
@@ -1603,6 +1636,28 @@ def test_clipboard_managers_are_told_to_skip_pasted_text(
         assert markers.isdisjoint(board.types())
     finally:
         board.releaseGlobally()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("pixels", [400, -400])
+def test_a_scroll_does_not_look_like_a_mouse_wheel(
+    monkeypatch: pytest.MonkeyPatch, pixels: int
+) -> None:
+    """Apps that smooth the mouse wheel took the whole scroll, and the step still reported success."""
+    quartz = macos_input.Q
+    sent = []
+    monkeypatch.setattr(quartz, "CGEventPost", lambda tap, event: sent.append(event))
+    macos_input.scroll(pixels)
+    fields = [
+        quartz.kCGScrollWheelEventPointDeltaAxis1,
+        quartz.kCGScrollWheelEventIsContinuous,
+        quartz.kCGScrollWheelEventScrollCount,
+        quartz.kCGEventSourceUserData,
+    ]
+    assert [
+        [quartz.CGEventGetIntegerValueField(event, field) for field in fields]
+        for event in sent
+    ] == [[-pixels, 1, 1, macos_input.MARKER]]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
@@ -1834,6 +1889,56 @@ def test_macos_shortcut_supports_plus_and_numpad_enter(
     ):
         with pytest.raises(PlaywrightError, match="Unknown macOS shortcut"):
             macos_input.keypress(invalid)
+    assert sent == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_macos_shortcut_holds_shift_for_shifted_symbols(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Symbols typed with Shift, such as key ? and key *, used to raise and waste a step."""
+    quartz = macos_input.Q
+    sent = []
+    monkeypatch.setattr(quartz, "CGEventPost", lambda tap, event: sent.append(event))
+    shift = quartz.kCGEventFlagMaskShift
+    command = quartz.kCGEventFlagMaskCommand
+
+    shortcuts = [
+        (symbol, unshifted, shift)
+        for symbol, unshifted in zip(
+            '~!@#$%^&*()_{}|:"<>?', "\u00601234567890-[]\\;',./"
+        )
+    ] + [
+        ("Command+?", "/", command | shift),
+        ("Shift+?", "/", shift),
+        ("Command+Shift+{", "[", command | shift),
+        ("/", "/", 0),
+        ("Shift+/", "/", shift),
+        ("Command+,", ",", command),
+    ]
+    for shortcut, unshifted, expected_flags in shortcuts:
+        sent.clear()
+        macos_input.keypress(shortcut)
+        assert [quartz.CGEventGetType(event) for event in sent] == [
+            quartz.kCGEventKeyDown,
+            quartz.kCGEventKeyUp,
+        ]
+        assert [
+            quartz.CGEventGetIntegerValueField(event, quartz.kCGKeyboardEventKeycode)
+            for event in sent
+        ] == [macos_input.KEYS[unshifted]] * 2
+        # The key-up must not carry Shift: macOS would keep it held for the clicks that follow.
+        assert [quartz.CGEventGetFlags(event) for event in sent] == [expected_flags, 0]
+        assert all(
+            quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
+            == macos_input.MARKER
+            for event in sent
+        )
+
+    sent.clear()
+    for unknown in ("??", "\u20ac", "Command+\u00a7", "?+a"):
+        with pytest.raises(PlaywrightError, match="Unknown macOS shortcut"):
+            macos_input.keypress(unknown)
     assert sent == []
 
 
@@ -2916,6 +3021,124 @@ def test_text_that_does_not_appear_may_still_be_typed(
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
+    "chromium,attributes,writable,accepts_paste",
+    [
+        (True, {"AXRole": "AXWebArea"}, False, False),
+        (True, {"AXRole": "AXButton"}, False, False),
+        (False, {"AXRole": "AXList"}, False, False),
+        (True, {"AXRole": "AXTextField"}, False, False),
+        (False, {"AXRole": "AXTextField", "AXEditable": False}, False, False),
+        (False, {"AXRole": "AXTextArea", "AXEnabled": False}, False, False),
+        (True, {"AXRole": "AXTextField"}, True, True),
+        (True, {"AXRole": "AXTextArea"}, True, True),
+        (False, {"AXRole": "AXTextArea"}, False, True),
+        (True, {"AXRole": "AXGroup"}, False, True),
+    ],
+)
+def test_typing_after_a_missed_click(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: bool,
+    attributes: dict[str, str | bool],
+    writable: bool,
+    accepts_paste: bool,
+) -> None:
+    """After a missed click, typing into the page sent a paste and reported success."""
+    page, target, events = quartz_page
+    paste = MagicMock()
+    monkeypatch.setattr(ax, "Paste", paste)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    selection = None if attributes["AXRole"] == "AXList" else (0, 0)
+    monkeypatch.setattr(ax, "selection", lambda element: selection)
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, name, out: (0, attributes.get(name)),
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementIsAttributeSettable",
+        lambda element, name, out: (0, writable),
+    )
+    typing = page.act(target, {"action": "type", "text": "534263"})
+    if accepts_paste:
+        asyncio.run(typing)
+        paste.assert_called_once_with("534263")
+        assert events.count("key") == 1
+    else:
+        with pytest.raises(PlaywrightError, match="focus"):
+            asyncio.run(typing)
+        paste.assert_not_called()
+        assert "key" not in events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "role,attribute,failed_reads,answer,accepts_paste",
+    [
+        ("AXTextField", "AXEnabled", (1,), False, False),
+        ("AXTextField", "AXEnabled", (1, 2), False, True),
+        ("AXTextField", "AXSubrole", (1,), None, True),
+        ("AXTextField", "AXSubrole", (1,), "AXSecureTextField", False),
+        ("AXGroup", "AXSubrole", (1, 2), None, False),
+        ("AXTextField", "AXSubrole", (2, 3), None, False),
+        ("AXTextField", "AXIsEditable", (1,), False, False),
+        ("AXTextField", "AXEditable", (1, 2), False, True),
+        ("AXWebArea", "AXRole", (1,), "AXWebArea", False),
+    ],
+)
+def test_typing_when_a_field_read_times_out(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+    attribute: str,
+    failed_reads: tuple[int, ...],
+    answer: str | bool | None,
+    accepts_paste: bool,
+) -> None:
+    """A single timed-out accessibility read stopped typing into a writable field."""
+    page, target, events = quartz_page
+    paste = MagicMock()
+    reads = 0
+
+    def read_field(element: int, name: str, out: None) -> tuple[int, str | bool | None]:
+        nonlocal reads
+        if name == attribute:
+            reads += 1
+            if reads in failed_reads:
+                return ax.AX.kAXErrorCannotComplete, None
+            else:
+                return 0, answer
+        elif name == "AXRole":
+            return 0, role
+        else:
+            return ax.AX.kAXErrorAttributeUnsupported, None
+
+    monkeypatch.setattr(ax, "Paste", paste)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", read_field)
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementIsAttributeSettable", lambda element, name, out: (0, True)
+    )
+    typing = page.act(target, {"action": "type", "text": "hello"})
+    if accepts_paste:
+        asyncio.run(typing)
+        paste.assert_called_once_with("hello")
+        assert events.count("key") == 1
+    else:
+        with pytest.raises(PlaywrightError, match="focus|Secure input"):
+            asyncio.run(typing)
+        assert "key" not in events
+        if 1 in failed_reads:
+            paste.assert_not_called()
+        else:
+            paste.assert_called_once_with("hello")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
     "bundle,chromium",
     [
         ("com.google.Chrome", True),
@@ -3209,6 +3432,7 @@ def test_page_controls_come_first_and_a_full_toolbar_cannot_crowd_them_out(
     found = ax.controls(1, (0, 0, 100, 100))
     assert [control["name"] for control in found][:2] == ["buy", "tool0"]
     assert len(found) == ax.MAX_CONTROLS
+    assert found[0]["in_page"] and not found[1]["in_page"]
 
 
 @pytest.fixture
@@ -3240,7 +3464,12 @@ def quartz_page(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(asyncio, "sleep", sleep)
     monkeypatch.setattr(ax, "focus", lambda pid: None)
-    monkeypatch.setattr(ax, "check_input", lambda element: None)
+    monkeypatch.setattr(ax, "secure_input", lambda: False)
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, name, out: (ax.AX.kAXErrorAttributeUnsupported, None),
+    )
     return page, target, log
 
 
@@ -3330,6 +3559,170 @@ def test_a_click_hovers_and_holds_so_a_game_sees_it(quartz_page) -> None:
     page, target, log = quartz_page
     asyncio.run(page.act(target, {"action": "click", "x": 500, "y": 500}))
     assert log == ["move", macos_input.HOVER_S, "down", macos_input.HOLD_S, "up"]
+
+
+@pytest.fixture
+def app_control(monkeypatch: pytest.MonkeyPatch):
+    """One listed control of an app that acts on AXPress and then gives the answer a test sets."""
+    tree = {
+        "control": {"AXRole": "AXButton", "AXParent": "window"},
+        "text": {"AXRole": "AXStaticText", "AXParent": "control"},
+        "close": {"AXRole": "AXButton", "AXParent": "control"},
+        "window": {"AXRole": "AXWindow"},
+    }
+    app = {"at": "control", "answer": 0, "presses": 0}
+
+    def attribute(element, key):
+        return True if key == "AXEnabled" else tree[element].get(key)
+
+    def press(element, name) -> int:
+        app["presses"] += 1
+        return app["answer"]
+
+    monkeypatch.setattr(ax, "hit", lambda x, y: app["at"])
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(ax, "label", lambda element: app["name"])
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, ["AXPress"])
+    )
+    monkeypatch.setattr(ax.AX, "AXUIElementPerformAction", press)
+    return app
+
+
+def app_entry(role: str, name: str) -> ax.Control:
+    return ax.Control(
+        element="control", name=name, role=role, rect=(40, 40, 60, 60), state=""
+    )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("by_id", [False, True])
+@pytest.mark.parametrize(
+    "chromium,in_page,at,method",
+    [
+        (True, True, "control", "pointer"),
+        (True, True, "text", "pointer"),
+        (True, False, "control", "accessibility"),
+        (False, True, "control", "accessibility"),
+    ],
+)
+def test_chromium_page_button_uses_one_pointer_click(
+    quartz_page,
+    app_control,
+    monkeypatch: pytest.MonkeyPatch,
+    by_id: bool,
+    chromium: bool,
+    in_page: bool,
+    at: str,
+    method: str,
+) -> None:
+    page, target, log = quartz_page
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
+    app_control.update(name="Green", at=at)
+    control = app_entry("button", "Green")
+    control["in_page"] = in_page
+    result = asyncio.run(
+        page.act(
+            target,
+            {"action": "click", "x": 500, "y": 500, "element": "Green"},
+            control if by_id else None,
+            listed_controls=[control],
+        )
+    )
+    assert result["execution_method"] == method
+    assert app_control["presses"] == (method == "accessibility")
+    assert log.count("down") == log.count("up") == (method == "pointer")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("role,name", [("checkbox", "Wi-Fi"), ("button", "Send")])
+@pytest.mark.parametrize(
+    "answer,unsure",
+    [
+        ("kAXErrorSuccess", False),
+        ("kAXErrorCannotComplete", True),
+        # AppKit answers this when the button acted and then raised.
+        ("kAXErrorFailure", True),
+    ],
+)
+def test_a_press_that_may_have_reached_the_app_is_not_repeated_by_the_pointer(
+    quartz_page, app_control, role: str, name: str, answer: str, unsure: bool
+) -> None:
+    """A second press would switch Wi-Fi back or send the mail twice."""
+    page, target, log = quartz_page
+    app_control.update(name=name, answer=getattr(ax.AX, answer))
+    press = page.act(
+        target, {"action": "click", "x": 500, "y": 500}, app_entry(role, name)
+    )
+    if unsure:
+        with pytest.raises(executor_checks.Unanswered):
+            asyncio.run(press)
+    else:
+        assert asyncio.run(press)["execution_method"] == "accessibility"
+    assert (app_control["presses"], log) == (1, [])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("taken_over", [False, True])
+def test_a_press_the_control_does_not_support_uses_the_pointer_once(
+    quartz_page, app_control, monkeypatch: pytest.MonkeyPatch, taken_over: bool
+) -> None:
+    page, target, log = quartz_page
+    app_control.update(name="Send")
+
+    def refuse(element, name) -> int:
+        page.monitor.generation += taken_over
+        return ax.AX.kAXErrorActionUnsupported
+
+    monkeypatch.setattr(ax.AX, "AXUIElementPerformAction", refuse)
+    click = page.act(
+        target, {"action": "click", "x": 500, "y": 500}, app_entry("button", "Send")
+    )
+    if taken_over:
+        with pytest.raises(PlaywrightError, match="User took control"):
+            asyncio.run(click)
+        assert log == []
+    else:
+        assert asyncio.run(click)["execution_method"] == "pointer"
+        assert (log.count("down"), log.count("up")) == (1, 1)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "kind,role,at,element,method",
+    [
+        ("click", "button", "control", "Save", "accessibility"),
+        ("click", "button", "text", "the Save button", "accessibility"),
+        # The point says where the caret goes.
+        ("click", "field", "control", "Save", "pointer"),
+        ("double_click", "button", "control", "Save", "pointer"),
+        ("click", "button", "window", "Save", "pointer"),
+        # A button of its own inside the listed one, as in a browser tab.
+        ("click", "radio", "close", "Save", "pointer"),
+        ("click", "button", "control", "Print", "pointer"),
+    ],
+)
+def test_a_coordinate_click_on_a_listed_control_leaves_the_pointer_alone(
+    quartz_page,
+    app_control,
+    kind: str,
+    role: str,
+    at: str,
+    element: str,
+    method: str,
+) -> None:
+    page, target, log = quartz_page
+    app_control.update(name="Save", at=at)
+    observation = asyncio.run(
+        page.act(
+            target,
+            {"action": kind, "element": element, "x": 500, "y": 500},
+            listed_controls=[app_entry(role, "Save")],
+        )
+    )
+    assert observation["execution_method"] == method
+    assert app_control["presses"] == (method == "accessibility")
+    assert ("down" in log, "move" in log) == ((method == "pointer",) * 2)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
@@ -3517,7 +3910,7 @@ def test_a_stop_that_arrives_during_the_last_check_prevents_the_click(
     monkeypatch.setattr(asyncio, "sleep", REAL_SLEEP)
     page.pointer_bar, checks = None, []
 
-    def press(*args) -> bool:
+    def press(*args, chromium: bool) -> bool:
         if listed:
             log.append("down")
         return listed
@@ -3897,7 +4290,7 @@ def test_a_moved_control_is_read_again_once(
 
     pressed = []
 
-    def press(control, x, y, double, held) -> bool:
+    def press(control, x, y, double, held, *, chromium) -> bool:
         if control["rect"][0] == 10:
             raise ax.ControlMoved("Control changed")
         pressed.append((x, y))

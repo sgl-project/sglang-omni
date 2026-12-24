@@ -44,6 +44,8 @@ KEYS = {
         )
     },
 }
+# Symbols typed with Shift on the ANSI keyboard, each with the key it shares.
+SHIFTED_KEYS = dict(zip('~!@#$%^&*()_+{}|:"<>?', "\u00601234567890-=[]\\;',./"))
 MODIFIERS = {
     "cmd": Q.kCGEventFlagMaskCommand,
     "command": Q.kCGEventFlagMaskCommand,
@@ -88,9 +90,11 @@ def post(event: Q.CGEventRef) -> None:
 def keypress(combo: str) -> None:
     modifiers, key = split_shortcut(combo)
     flags = 0
-    if key == "+":
-        key = "="
+    if key in SHIFTED_KEYS:
+        key = SHIFTED_KEYS[key]
         flags |= Q.kCGEventFlagMaskShift
+    else:
+        pass
     if key not in KEYS or any(name not in MODIFIERS for name in modifiers):
         raise PlaywrightError(f"Unknown macOS shortcut {combo!r}")
     flags |= modifier_flags(modifiers)
@@ -238,7 +242,10 @@ async def drag(
 
 
 def scroll(pixels: int) -> None:
-    post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels))
+    event = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels)
+    # Mos, an app that smooths the mouse wheel, takes an event without this count for the wheel, and nothing scrolled.
+    Q.CGEventSetIntegerValueField(event, Q.kCGScrollWheelEventScrollCount, 1)
+    post(event)
 
 
 def window_frames(
