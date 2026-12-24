@@ -3435,6 +3435,153 @@ def test_page_controls_come_first_and_a_full_toolbar_cannot_crowd_them_out(
     assert found[0]["in_page"] and not found[1]["in_page"]
 
 
+# A switch as macOS 26 and macOS 27 report it.
+SWITCHES = (
+    {"AXRole": "AXCheckBox"},
+    {"AXRole": "AXButton", "AXSubrole": "AXSwitch"},
+)
+
+
+def show_tree(monkeypatch: pytest.MonkeyPatch, tree: dict[str, dict]) -> None:
+    """Answers accessibility reads from a tree of plain attributes; rect stands for the place."""
+    parents = {
+        child: name
+        for name, node in tree.items()
+        for child in node.get("AXChildren", ())
+    }
+    tree["app"] = {"AXFocusedWindow": "window"}
+    monkeypatch.setattr(ax.AX, "AXUIElementCreateApplication", lambda pid: "app")
+    monkeypatch.setattr(ax.AX, "AXUIElementSetAttributeValue", lambda *args: 0)
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, name: (
+            parents.get(element) if name == "AXParent" else tree[element].get(name)
+        ),
+    )
+    monkeypatch.setattr(ax, "bounds", lambda element: tree[element].get("rect"))
+
+
+def settings_tree(
+    content: str = "AXGroup", switch: dict[str, str] | None = None
+) -> dict[str, dict]:
+    """System Settings as it answers: rows and switches have no title and do not say whether they are enabled."""
+    texts = {
+        "general": {"AXRole": "AXStaticText", "AXValue": "Appearance"},
+        "login": {"AXRole": "AXStaticText", "AXValue": "Open at Login"},
+        "secret": {
+            "AXRole": "AXTextField",
+            "AXSubrole": "AXSecureTextField",
+            "AXValue": "hunter2",
+        },
+        "icon": {"AXRole": "AXImage"},
+    }
+    tree = {
+        "window": {"AXRole": "AXWindow", "AXChildren": ["content"]},
+        "content": {"AXRole": content, "AXChildren": ["list", "add", "off"]},
+        "list": {
+            "AXRole": "AXOutline",
+            "AXChildren": [f"{name} row" for name in texts],
+        },
+        "add": {"AXRole": "AXButton", "AXTitle": "Add", "rect": (0, 90, 20, 99)},
+        "off": {
+            "AXRole": "AXButton",
+            "AXTitle": "Remove",
+            "AXEnabled": False,
+            "rect": (20, 90, 40, 99),
+        },
+        "switch": {
+            **(switch or {"AXRole": "AXCheckBox"}),
+            "AXEnabled": True,
+            "AXValue": 1,
+            "rect": (80, 12, 90, 18),
+        },
+    }
+    for index, (name, text) in enumerate(texts.items()):
+        tree[name] = text
+        tree[f"{name} cell"] = {"AXRole": "AXCell", "AXChildren": [name]}
+        tree[f"{name} row"] = {
+            "AXRole": "AXRow",
+            "AXChildren": [f"{name} cell"],
+            "rect": (0, index * 10, 100, index * 10 + 10),
+        }
+    tree["login cell"]["AXChildren"].append("switch")
+    return tree
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("content", ["AXGroup", "AXWebArea"])
+@pytest.mark.parametrize("switch", SWITCHES)
+def test_a_row_and_its_switch_are_listed_by_the_text_in_the_row(
+    monkeypatch: pytest.MonkeyPatch, content: str, switch: dict[str, str]
+) -> None:
+    show_tree(monkeypatch, settings_tree(content, switch))
+    listed = [
+        (control["role"], control["name"], control["state"])
+        for control in ax.controls(1, (0, 0, 100, 100))
+    ]
+    # A click on a row of a plain table in a page does nothing, and a page can have a checkbox in every row.
+    native = [
+        ("checkbox", "Open at Login", " [checked]"),
+        ("row", "Appearance", ""),
+        ("row", "Open at Login", ""),
+    ]
+    assert sorted(listed) == sorted(
+        [("button", "Add", ""), *(native if content == "AXGroup" else [])]
+    )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("on_screen", [10, 70])
+def test_a_long_list_keeps_places_for_the_buttons(
+    monkeypatch: pytest.MonkeyPatch, on_screen: int
+) -> None:
+    rows = [f"row{index}" for index in range(ax.MAX_VISITS * 2)]
+    tree = {
+        "window": {"AXRole": "AXWindow", "AXChildren": ["list", "group"]},
+        "list": {
+            "AXRole": "AXTable",
+            "AXChildren": [*rows, "header"],
+            "AXVisibleRows": rows[-on_screen:],
+            "AXHeader": "header",
+        },
+        "header": {"AXRole": "AXGroup", "AXChildren": ["sort"]},
+        "sort": {"AXRole": "AXButton", "AXTitle": "Date", "rect": (0, 0, 9, 9)},
+        "group": {"AXRole": "AXGroup", "AXChildren": ["reply"]},
+        "reply": {"AXRole": "AXButton", "AXTitle": "Reply", "rect": (0, 0, 9, 9)},
+    }
+    for row in rows:
+        tree[row] = {"AXRole": "AXRow", "AXTitle": row, "rect": (0, 0, 9, 9)}
+    show_tree(monkeypatch, tree)
+    names = [control["name"] for control in ax.controls(1, (0, 0, 100, 100))]
+    assert {"Reply", "Date"} == set(names[:2])
+    assert names[2:] == rows[-on_screen:][: ax.MAX_CONTROLS - 2]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_a_listed_row_is_clicked_with_the_mouse_while_it_shows_the_same_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tree = settings_tree()
+    show_tree(monkeypatch, tree)
+    monkeypatch.setattr(ax, "hit", lambda x, y: "general")
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, ["AXShowMenu"])
+    )
+    row = next(
+        control
+        for control in ax.controls(1, (0, 0, 100, 100))
+        if control["name"] == "Appearance"
+    )
+    assert ax.in_place(row, 50, 5)
+    # False leaves the click to the mouse: a row has no press action.
+    assert ax.press_control(row, 50, 5, False) is False
+    tree["general"]["AXValue"] = "Erase All Content"
+    assert not ax.in_place(row, 50, 5)
+    with pytest.raises(ax.ControlMoved):
+        ax.press_control(row, 50, 5, False)
+
+
 @pytest.fixture
 def quartz_page(monkeypatch: pytest.MonkeyPatch):
     """A desktop page whose events, sleeps and lookups are recorded in order; nothing reaches the real desktop."""
@@ -3771,6 +3918,51 @@ def test_a_coordinate_click_on_a_listed_control_leaves_the_pointer_alone(
     assert observation["execution_method"] == method
     assert app_control["presses"] == (method == "accessibility")
     assert ("down" in log, "move" in log) == ((method == "pointer",) * 2)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("switch", SWITCHES)
+@pytest.mark.parametrize(
+    "at,x,method",
+    [
+        ("switch", 850, "accessibility"),
+        # A press on the row or its text selects the row and does not switch.
+        ("login", 200, "pointer"),
+        ("login row", 500, "pointer"),
+    ],
+)
+def test_a_coordinate_click_in_a_row_presses_only_the_switch(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    switch: dict[str, str],
+    at: str,
+    x: int,
+    method: str,
+) -> None:
+    page, target, log = quartz_page
+    show_tree(monkeypatch, settings_tree(switch=switch))
+    pressed = []
+    monkeypatch.setattr(ax, "hit", lambda x, y: at)
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyActionNames",
+        lambda element, out: (0, ["AXPress"] if element == "switch" else []),
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementPerformAction",
+        lambda element, name: pressed.append(element) or 0,
+    )
+    observation = asyncio.run(
+        page.act(
+            target,
+            {"action": "click", "element": "Open at Login", "x": x, "y": 150},
+            listed_controls=ax.controls(1, (0, 0, 100, 100)),
+        )
+    )
+    assert observation["execution_method"] == method
+    assert pressed == (["switch"] if method == "accessibility" else [])
+    assert ("down" in log) == (method == "pointer")
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
