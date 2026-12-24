@@ -170,12 +170,16 @@ def test_another_port_is_taken_while_a_gateway_has_the_usual_one(monkeypatch) ->
         assert voxt_mac.free_port() not in (0, other.getsockname()[1])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="has no SIGHUP")
 def test_the_gateway_is_stopped_also_if_it_does_not_listen(monkeypatch) -> None:
     monkeypatch.setattr(voxt_mac, "STOP_S", 0.5)
     deaf = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(flush=True); time.sleep(60)"
     process = subprocess.Popen([sys.executable, "-c", deaf], stdout=subprocess.PIPE)
     process.stdout.readline()
-    before = {number: signal.getsignal(number) for number in (1, 2, 15)}
+    before = {
+        number: signal.getsignal(number)
+        for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+    }
     try:
         voxt_mac.stop(process)
     finally:
