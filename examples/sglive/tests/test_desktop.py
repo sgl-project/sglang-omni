@@ -5287,6 +5287,8 @@ def test_desktop_count_matches_a_renamed_group(monkeypatch, desktop):
         ("the Green button", "Green", "button", "AXButton", "Blue"),
         ("Green按钮", "Green", "button", "AXButton", "Blue"),
         ("绿色按钮", "绿色", "button", "AXButton", "Blue"),
+        ("the + button", "+", "button", "AXButton", "-"),
+        ("+按钮", "+", "button", "AXButton", "-"),
         ("Search text box", "Search", "field", "AXButton", "Blue"),
         ("搜索输入框", "搜索", "field", "AXButton", "Blue"),
         ("Green", "Green", "button", "AXTextField", "Search"),
@@ -5503,6 +5505,74 @@ def test_background_guard_uses_display_relative_control_bounds(
         )
     )
     assert posted_events.count("down") == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "name,wanted,pointed_at",
+    [
+        ("A+ button", "A+", "A-"),
+        ("A- button", "A\u2212", "A+"),
+        ("C# button", "C#", "C++"),
+        ("+5 button", "+5", "-5"),
+    ],
+)
+def test_named_click_tells_names_with_the_same_letters_apart(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    wanted: str,
+    pointed_at: str,
+) -> None:
+    """The point is on a listed button, but not on the one that the model names."""
+    page, target, posted_events = quartz_page
+    controls = [
+        {
+            "role": "button",
+            "name": listed,
+            "rect": rect,
+            "element": element,
+            "state": "",
+        }
+        for element, listed, rect in [
+            (1, pointed_at, (20, 40, 40, 60)),
+            (2, wanted, (60, 40, 80, 60)),
+        ]
+    ]
+    monkeypatch.setattr(page, "hit", lambda target, action: (1, pointed_at))
+    attributes = {"AXRole": "AXButton", "AXTitle": pointed_at}
+    monkeypatch.setattr(ax, "attribute", lambda element, key: attributes.get(key))
+    press_control = Mock(return_value=True)
+    monkeypatch.setattr(ax, "press_control", press_control)
+    with pytest.raises(PlaywrightError, match="Click missed"):
+        asyncio.run(
+            page.act(
+                target,
+                {"action": "click", "element": name, "x": 300, "y": 500},
+                listed_controls=controls,
+            )
+        )
+    press_control.assert_not_called()
+    assert "down" not in posted_events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "name,listed",
+    [
+        ("Save button", "Save\u2026"),
+        ("New button", "+ New"),
+        ("Next > button", "Next"),
+        ("Sign in button", "Sign-in"),
+        ("the Green button.", "Green"),
+        ("\uff0b button", "+"),
+    ],
+)
+def test_named_click_ignores_symbols_that_only_one_name_has(
+    name: str, listed: str
+) -> None:
+    control = {"role": "button", "name": listed}
+    assert macos.matching_controls(name, [control]) == [control]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

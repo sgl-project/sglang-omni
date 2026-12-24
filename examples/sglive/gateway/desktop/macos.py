@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
@@ -99,61 +100,68 @@ TARGET_ROLE_MAP = {
 CHINESE_ROLE_SUFFIX = re.compile(
     r"(按钮|链接|复选框|单选框|下拉框|输入框|文本框|菜单|标签页)(?=\W*$)"
 )
+ROLE_SUFFIX = re.compile(rf"(.*?)\s*\b({'|'.join(TARGET_ROLE_MAP)})\W*")
 CONTROL_WORD = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
+# These can be all that tells two controls apart, as in C# and C++ or A+ and A-. The hyphen of Sign-in is not one.
+CONTROL_SYMBOL = re.compile(r"[+#<>]|(?<!\w)-|-(?!\w)")
+DASHES = str.maketrans("\u2212\u2013\u2014", "---")
 
 
-def parse_target_name(name: str) -> tuple[list[str], list[str] | None, set[str] | None]:
-    """Return literal tokens plus optional (name tokens, compatible roles) for a trailing role word."""
-    literal = CONTROL_WORD.findall(name.lower())
-    if literal and literal[0] == "the":
-        literal = literal[1:]
-    else:
-        pass
+def comparable_name(name: str) -> str:
+    """Fold case, spaces, full-width forms and the kinds of dash, and keep every other symbol."""
+    folded = unicodedata.normalize("NFKC", name).translate(DASHES)
+    return " ".join(folded.split()).casefold()
+
+
+def parse_target_name(name: str) -> tuple[str, str | None, set[str] | None]:
+    """Return the literal name plus optional (described name, compatible roles) for a trailing role word."""
+    literal = name.removeprefix("the ")
     normalized = (
-        name.strip()
-        .lower()
-        .replace("radio button", "radio")
+        literal.replace("radio button", "radio")
         .replace("text box", "textbox")
         .replace("text area", "textarea")
     )
-    normalized = CHINESE_ROLE_SUFFIX.sub(r" \1", normalized)
-    tokens = CONTROL_WORD.findall(normalized)
-    if tokens and tokens[0] == "the":
-        tokens = tokens[1:]
-    else:
-        pass
-    if len(tokens) >= 2 and tokens[-1] in TARGET_ROLE_MAP:
-        return literal, tokens[:-1], TARGET_ROLE_MAP[tokens[-1]]
+    described = ROLE_SUFFIX.fullmatch(CHINESE_ROLE_SUFFIX.sub(r" \1", normalized))
+    if described and described[1]:
+        return literal, described[1], TARGET_ROLE_MAP[described[2]]
     else:
         return literal, None, None
 
 
 def matching_controls(name: str, controls: Sequence[dict]) -> list[dict]:
     """Prefer a literal control name before interpreting a trailing role word."""
-    name = " ".join(name.split()).casefold()
+    name = comparable_name(name)
     if not name:
         return []
-    exact = [
-        entry
-        for entry in controls
-        if " ".join(entry["name"].split()).casefold() == name
-    ]
+    exact = [entry for entry in controls if comparable_name(entry["name"]) == name]
     if exact:
         return exact
     literal, described, roles = parse_target_name(name)
-    if not literal:
-        return []
-    literal_matches = []
-    role_matches = []
-    for entry in controls:
-        words = CONTROL_WORD.findall(entry["name"].lower())
-        if words == literal:
-            literal_matches.append(entry)
-        elif roles and entry["role"] in roles and words == described:
-            role_matches.append(entry)
-        else:
-            pass
-    return literal_matches or role_matches
+    for wanted, wanted_roles in ((literal, None), (described, roles)):
+        if wanted is None:
+            continue
+        words = CONTROL_WORD.findall(wanted)
+        symbols = CONTROL_SYMBOL.findall(wanted)
+        same_name = []
+        same_words = []
+        for entry in controls:
+            if wanted_roles and entry["role"] not in wanted_roles:
+                continue
+            listed = comparable_name(entry["name"])
+            listed_symbols = CONTROL_SYMBOL.findall(listed)
+            if listed == wanted:
+                same_name.append(entry)
+            elif (
+                words
+                and CONTROL_WORD.findall(listed) == words
+                and (not symbols or not listed_symbols or symbols == listed_symbols)
+            ):
+                same_words.append(entry)
+            else:
+                pass
+        if same_name or same_words:
+            return same_name or same_words
+    return []
 
 
 @dataclass(frozen=True)
