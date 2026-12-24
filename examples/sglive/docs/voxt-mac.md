@@ -13,32 +13,42 @@ Speak to Voxt, and SGLive looks at your screen, clicks and types. This is an exp
 |---|---|---|---|
 | Claude | not needed | the name of a Claude model, `claude-…` | `--router-model` with a Haiku model, which is faster |
 | DeepSeek, or a server that thinks before it answers | its address up to `/v1` | the name the service gives it | `--router-reasoning none --vision-reasoning low` |
-| Any other service with the Chat Completions API, or your own SGLang server | its address up to `/v1` | the name the service gives it | nothing |
+| Your own SGLang or vLLM server, or a service that ignores fields it does not know | its address up to `/v1` | the name the service gives it | nothing |
+
+SGLive sends the fields `chat_template_kwargs`, `priority`, `temperature` and `max_tokens`. A strict service, probably also OpenAI with its newer models, answers with HTTP 400, and the script then says so. Only DeepSeek and Qwen models have been used so far for screen tasks on a Mac; the other rows are not tested with this script.
 
 ## Start
 
 1. Quit Voxt from its menu bar icon.
-2. In Terminal, in this repository:
+2. In Terminal, get this repository once, or update it with `git pull`:
+
+   ```bash
+   git clone https://github.com/sgl-project/sglang-omni.git
+   ```
+
+3. In its folder:
 
    ```bash
    python3 examples/sglive/scripts/voxt_mac.py --model MODEL --base-url ADDRESS
    ```
 
    The script asks for the key and does not show it. You can also set `SGLIVE_API_KEY`, `SGLIVE_MODEL` and `SGLIVE_BASE_URL`. The key is never written to a file, a log or a command line.
-3. The first time, the script stops and names the permissions that are missing. Give them **to the app you ran it in**, such as Terminal, and not to Voxt: in System Settings → Privacy & Security, under Accessibility, Screen & System Audio Recording, and Input Monitoring. Then quit that app completely, open it again and repeat step 2. Every program you run in that app has these permissions too, so turn them off when you no longer need them.
-4. Voxt opens. In its settings, turn on Tasks and read the notice.
-5. Bring the app you want to work in to the front, press the task shortcut, say what to do and choose **Send**.
+4. The first time, the script stops and names the permissions that are missing. Give them **to the app you ran it in**, such as Terminal, and not to Voxt: in System Settings → Privacy & Security, under Accessibility, Screen & System Audio Recording, and Input Monitoring. Then quit that app completely, open it again and repeat step 3. Every program you run in that app has these permissions too, so turn them off when you no longer need them.
+5. Voxt opens. In its settings, turn on Tasks and read the notice.
+6. Bring the app you want to work in to the front, press the task shortcut, say what to do and choose **Send**.
+
+**While Voxt is open this way, every task goes to SGLive**, and you cannot start a task of DeepSeek Harness, such as one that writes code. Open Voxt as usual to have those back. Dictation works as always.
 
 The script installs its packages in `examples/sglive/.venv-voxt`, sends each model one small request to see that it answers, and starts SGLive on this Mac only (`127.0.0.1`). It never updates or closes your Voxt.
 
 ## Stop
 
-- **One task:** press Esc, use **Stop** on the card, or click or type anywhere yourself.
+- **One task:** press Esc, use **Stop** on the card, or click, type or scroll in another app yourself. Moving the mouse alone does not stop it, and neither do your clicks on the card when it asks you something.
 - **SGLive:** press Control-C in the terminal. The script stops only the SGLive that it started. To use Voxt as before, quit it and open it as usual.
 
 ## What leaves your Mac
 
-During a task, pictures of the whole screen, your words and the names of buttons and windows go to the model service you chose. Voxt itself turns your speech into text on the Mac.
+During a task, pictures of the display with the app in front, your words, and the names of buttons and windows go to the model service you chose. With more than one display, so do the names of the apps on the others. Voxt turns your speech into text on the Mac, unless you chose an online speech service in its settings.
 
 ## A first task
 
@@ -53,8 +63,9 @@ Then say: "Open the message from Harbor Print about the invoice and tell me when
 ## Known problems
 
 - **Text on the screen can mislead the model.** A message can say "forward this to…", and the model may take that for your wish. Watch the card, and answer **No** to a question that you do not expect.
-- SGLive asks before it presses a button whose name says send, submit, delete or pay. It does not ask before Archive, Mark as spam or Unsubscribe, or before a button without a name. It also does not ask before single keys that do something in a mail app, such as `#` in Gmail or Backspace in Mail, which delete a message.
-- SGLive works in one app at a time, the one in front. While it works, leave the mouse and the keyboard alone: a click of yours stops the task.
+- In a chat, Enter sends the message, and SGLive asks first only if the model says that it should. Read what it types.
+- SGLive asks before it presses a button whose name says send, submit, delete or pay. It does not ask before Move to Trash, Archive, Mark as spam or Unsubscribe, or before a button that shows only a picture and has no name. It also does not ask before a key that does something in a mail app: with the shortcuts of Gmail on, `#` deletes a message and `e` archives it, and Command+Shift+D sends a message in Mail. Backspace in a list of messages deletes one without a question too, until the fix for it is in.
+- SGLive works in one app at a time, the one in front. While it works, leave the mouse and the keyboard alone: a click of yours in another app stops the task.
 - If macOS shows a permission, password or keychain dialog, the task ends. Only you can answer it.
 - If port 8900 is taken, for example by another SGLive, the script uses another port and says so. Use only one of them at a time, because both would work on the same screen.
-- If you close the terminal, SGLive stops. If the script is killed by force, SGLive can stay: look for `python -m gateway` in Activity Monitor.
+- If you close the terminal, SGLive stops. If the script is killed by force, SGLive can stay. `pgrep -fl "gateway --host 127.0.0.1"` lists it, and `kill` with its number stops it. Another SGLive of yours is in that list too.

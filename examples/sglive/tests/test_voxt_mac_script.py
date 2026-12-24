@@ -1,7 +1,11 @@
 import importlib.util
+import json
+import signal
 import socket
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -64,7 +68,15 @@ def test_the_key_is_in_the_environment_of_the_gateway_only(
 
 
 @pytest.mark.parametrize(
-    "address", ["example.com/v1", f"https://me:{KEY}@a.example/v1", "file:///v1"]
+    "address",
+    [
+        f"https://me:{KEY}@a.example/v1",
+        f"https://a.example/v1?key={KEY}",
+        f"{KEY}@a.example/v1",
+        KEY,
+        "http://[x/v1",
+        "file:///v1",
+    ],
 )
 def test_an_address_that_cannot_work_or_holds_a_key_is_refused(
     monkeypatch, address: str
@@ -74,6 +86,80 @@ def test_an_address_that_cannot_work_or_holds_a_key_is_refused(
     with pytest.raises(voxt_mac.Refused) as refused:
         voxt_mac.model_settings(arguments)
     assert KEY not in str(refused.value)
+
+
+def test_an_unknown_option_is_refused_without_its_value(capsys) -> None:
+    with pytest.raises(SystemExit):
+        voxt_mac.parse(["--api-key", KEY])
+    assert KEY not in capsys.readouterr().err
+
+
+def test_a_status_says_what_to_change() -> None:
+    assert "key" in voxt_mac.explain(voxt_mac.VISION, 401)
+    assert "pictures" in voxt_mac.explain(voxt_mac.VISION, 400)
+    assert "pictures" not in voxt_mac.explain(voxt_mac.ROUTER, 400)
+    assert "HTTP 503" in voxt_mac.explain(voxt_mac.ROUTER, 503)
+
+
+@pytest.mark.parametrize("model", ["claude-nope", "other"])
+def test_a_refusal_never_shows_the_reply_of_the_service(
+    monkeypatch, capfd, model: str
+) -> None:
+    """The service sorts requests, and refuses the picture with the key in its reply."""
+
+    class Service(BaseHTTPRequestHandler):
+        def log_message(self, *arguments) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            is_router = body["model"] == "router"
+            reply = {"choices": [{"message": {"content": ""}}]} if is_router else KEY
+            content = json.dumps(reply).encode()
+            self.send_response(200 if is_router else 404)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Service)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("SGLIVE_API_KEY", KEY)
+    address = f"http://127.0.0.1:{server.server_port}/v1"
+    chosen = ["--model", model, "--router-model", "router", "--base-url", address]
+    launch, environment = voxt_mac.model_settings(voxt_mac.parse(chosen))
+    # Only the request, without the permissions of this Mac.
+    code = (
+        "import sys, runpy; script = runpy.run_path(sys.argv.pop(1));"
+        "script['check'].__globals__['missing_permissions'] = lambda: [];"
+        "sys.exit(script['check']())"
+    )
+    launch.remove("--desktop")
+    command = [sys.executable, "-c", code, str(PATH), "--check", *launch]
+    checked = subprocess.run(command, env=environment, capture_output=True, text=True)
+    server.shutdown()
+    server.server_close()
+    assert checked.returncode == 1, checked.stderr
+    assert "sees the screen: the address or the name of the model" in checked.stderr
+    assert KEY not in checked.stderr + checked.stdout
+    assert "Traceback" not in checked.stderr
+
+
+def test_a_proxy_is_not_asked_about_this_mac(monkeypatch) -> None:
+    class Gateway(BaseHTTPRequestHandler):
+        def log_message(self, *arguments) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("no_proxy", "")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    assert voxt_mac.is_up(server.server_port)
+    server.shutdown()
+    server.server_close()
 
 
 def test_another_port_is_taken_while_a_gateway_has_the_usual_one(monkeypatch) -> None:
@@ -89,6 +175,11 @@ def test_the_gateway_is_stopped_also_if_it_does_not_listen(monkeypatch) -> None:
     deaf = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(flush=True); time.sleep(60)"
     process = subprocess.Popen([sys.executable, "-c", deaf], stdout=subprocess.PIPE)
     process.stdout.readline()
-    voxt_mac.stop(process)
+    before = {number: signal.getsignal(number) for number in (1, 2, 15)}
+    try:
+        voxt_mac.stop(process)
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
     assert process.poll() is not None
     process.stdout.close()

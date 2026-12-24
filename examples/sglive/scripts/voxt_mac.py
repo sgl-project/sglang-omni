@@ -47,6 +47,9 @@ CLAUDE_URL = "https://api.anthropic.com/v1"
 FIRST_PORT = 8900
 START_S = 60
 STOP_S = 10
+ROUTER, VISION = "The model that sorts requests", "The model that sees the screen"
+# All that Voxt gets of this terminal, where a key can be in any other variable.
+FOR_VOXT = ("HOME", "LANG", "LOGNAME", "PATH", "TMPDIR", "USER")
 
 
 class Refused(Exception):
@@ -133,9 +136,14 @@ def model_settings(arguments: argparse.Namespace) -> tuple[list[str], dict[str, 
     address = arguments.base_url or (CLAUDE_URL if is_claude(model) else "")
     address = address or input("Address of the model service, up to /v1: ").strip()
     address = address.rstrip("/")
-    parts = urlsplit(address)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise Refused(f"The address must begin with http:// or https://: {address!r}")
+    try:
+        parts = urlsplit(address)
+        is_web = parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        is_web = False
+    if not is_web:
+        # Not repeated here: it can be a key, entered at the wrong question.
+        raise Refused("The address must be like https://host/v1.")
     if parts.username or parts.password or parts.query:
         raise Refused("Put the key in SGLIVE_API_KEY, not in the address.")
     router = arguments.router_model or model
@@ -206,6 +214,7 @@ def missing_permissions() -> list[str]:
 
 async def ask_models() -> None:
     """One small request to each model, exactly as the gateway sends them, with a white picture."""
+    import anthropic
     import httpx
     from gateway.executor.requests import data_url
     from gateway.router import route_request
@@ -222,22 +231,23 @@ async def ask_models() -> None:
 
     try:
         router = gateway.make_executor(False, ignore, refuse)
-        step = "the model that sorts requests"
+        step = ROUTER
         await route_request(
             *(gateway.http, router.base_url, router.model),
             *("Nothing to do yet.", [], "", "", router.reasoning),
         )
         vision = gateway.make_executor(True, ignore, refuse)
-        step = "the model that sees the screen"
+        step = VISION
         picture = io.BytesIO()
         Image.new("RGB", (640, 400), "white").save(picture, "JPEG")
         image = data_url(picture.getvalue())
         async for _ in vision.deltas(gateway.http, image, "Nothing to do yet."):
             break
     except httpx.HTTPStatusError as error:
-        await error.response.aread()
         raise Refused(explain(step, error.response.status_code)) from None
-    except httpx.HTTPError as error:
+    except anthropic.APIStatusError as error:
+        raise Refused(explain(step, error.status_code)) from None
+    except (httpx.HTTPError, anthropic.APIError) as error:
         raise Refused(f"{step}: no connection ({type(error).__name__}).") from None
     except ValueError as error:
         raise Refused(f"{step}: the reply cannot be read ({error}).") from None
@@ -246,9 +256,11 @@ async def ask_models() -> None:
 
 
 def explain(step: str, status: int) -> str:
+    """What to change, for a status of the service."""
     # Note (Jiaxin Deng): never the body of the reply, some services repeat a part of the key in it.
     reasons = {
-        400: "the service refuses the request. Can this model see pictures?",
+        400: "the service does not accept what SGLive sends. "
+        + ("Can this model see pictures?" if step == VISION else "Try another one."),
         401: "the key is wrong or missing.",
         403: "the key may not use this model.",
         404: "the address or the name of the model is wrong.",
@@ -282,8 +294,10 @@ def check() -> int:
 
 
 def is_up(port: int) -> bool:
+    # A proxy in the environment does not reach this Mac.
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=2):
+        with direct.open(f"http://127.0.0.1:{port}/metrics", timeout=2):
             return True
     except (urllib.error.URLError, OSError):
         return False
@@ -291,6 +305,8 @@ def is_up(port: int) -> bool:
 
 def stop(gateway: subprocess.Popen) -> None:
     """Ends only the gateway that this script started, with time to let go of held keys."""
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, signal.SIG_IGN)
     if gateway.poll() is None:
         gateway.terminate()
         try:
@@ -331,13 +347,15 @@ def run(app: Path, python: Path, launch: list[str], environment: dict[str, str])
             time.sleep(0.2)
         address = f"ws://127.0.0.1:{port}/ws"
         opened = ["open", "--env", f"VOXTNEW_SGLIVE={address}", str(app)]
-        if subprocess.run(opened).returncode:
+        shared = {name: os.environ[name] for name in FOR_VOXT if name in os.environ}
+        if subprocess.run(opened, env=shared).returncode:
             raise Refused(f"macOS could not open {app}; see above.")
         print(
-            f"Voxt is open and its tasks go to SGLive ({address}).\n"
+            f"Voxt is open with SGLive ({address}).\n"
             "Turn on Tasks in the settings of Voxt, bring the app to work in to the front, "
-            "press the task shortcut and speak.\n"
-            "A click or a key of yours stops a task. Control-C here stops SGLive.\n"
+            "press the task shortcut and speak. All tasks go to SGLive until you quit "
+            "Voxt and open it as usual.\n"
+            "A click, a key or scrolling of yours stops a task. Control-C here stops SGLive.\n"
             f"Its log is {log}."
         )
         code = gateway.wait()
@@ -363,7 +381,11 @@ def parse(arguments: list[str]) -> argparse.Namespace:
     add("--router-model", help="a faster model to sort requests (default: --model)")
     add("--router-reasoning", help="reasoning effort of the router, such as none")
     add("--vision-reasoning", help="reasoning effort of --model, such as low")
-    return parser.parse_args(arguments)
+    parsed, unknown = parser.parse_known_args(arguments)
+    if unknown:
+        # Without the values, one of which can be a key.
+        parser.error("unknown option; see --help. The key is no option.")
+    return parsed
 
 
 def main() -> int:
