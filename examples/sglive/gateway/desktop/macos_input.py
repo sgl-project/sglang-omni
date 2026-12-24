@@ -403,7 +403,12 @@ class InputMonitor:
             ):
                 return
             # A key Voxt posts, such as the Command+V of a dictation, changes the screen, but the user did not take over.
-            if mark == VOXT_MARKER and kind == Q.kCGEventKeyDown and not is_escape:
+            if (
+                mark == VOXT_MARKER
+                and kind == Q.kCGEventKeyDown
+                and not is_escape
+                and not is_bar_input
+            ):
                 return
             self.callback(is_escape, is_bar_input)
 
