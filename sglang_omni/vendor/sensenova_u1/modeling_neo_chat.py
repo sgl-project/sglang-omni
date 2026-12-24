@@ -2,7 +2,7 @@
 
 import contextlib
 import math
-from typing import List, Optional, Tuple, Union
+from typing import ClassVar, List, Optional, Tuple, Union
 
 import torch.utils.checkpoint
 from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload import (
@@ -220,6 +220,8 @@ def _randn_with_seed(shape, *, device, dtype, seed: int | list[int]) -> torch.Te
 
 
 class NEOChatModel(PreTrainedModel, LayerwiseOffloadableModuleMixin):
+    param_names_mapping: ClassVar[dict[str, str]] = {}
+    lora_param_names_mapping: ClassVar[dict[str, str]] = {}
     layer_names: list[str] = ["language_model.model.layers"]
     sample_image_noise = staticmethod(_randn_with_seed)
     config_class = NEOChatConfig

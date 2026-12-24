@@ -11,5 +11,6 @@ titlesonly: true
 ../ellsa2.md
 ../irodori_tts.md
 ../miburi.md
+../sensenova_lora.md
 ../sglive.md
 ```
