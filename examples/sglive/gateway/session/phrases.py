@@ -36,7 +36,8 @@ QUESTION_FILLER = re.compile(
     re.IGNORECASE,
 )
 QUESTION_REPLACEMENT = re.compile(
-    r"^\s*(?:算了(?:吧)?|换(?:个|一个)任务|never\s*mind\b)[\s，,。.!！:：;；]*(.*)$",
+    r"^\s*(?:(?P<task_switch>换(?:个|一个)任务|new\s+task)(?=\s*(?:[，,。.!！:：;；]|$))"
+    r"|算了(?:吧)?|never\s*mind\b)[\s，,。.!！:：;；]*(?P<request>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"

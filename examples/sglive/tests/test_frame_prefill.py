@@ -121,21 +121,28 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         for before, after in zip(warm, steps[1:]):
             self.assertEqual(after["reasoning_effort"], "low")
             self.assertEqual(
-                after["max_tokens"], 300 + executor_requests.REASONING_TOKENS
+                after["max_tokens"],
+                executor_requests.LINE_MAX_TOKENS + executor_requests.REASONING_TOKENS,
             )
             self.assertEqual({**before, "max_tokens": after["max_tokens"]}, after)
         self.assertEqual([metric.prefilled for metric in metrics], [False, True])
 
     async def test_prefill_is_off_by_default(self) -> None:
         bodies, metrics = await self.run_task(prefill=False)
-        self.assertEqual([body["max_tokens"] for body in bodies], [300] * 3)
+        self.assertEqual(
+            [body["max_tokens"] for body in bodies],
+            [executor_requests.LINE_MAX_TOKENS] * 3,
+        )
         self.assertEqual([metric.prefilled for metric in metrics], [None, None])
 
     async def test_moving_screen_costs_one_prefill_a_settle(self) -> None:
         # Each screen is seen by the step and again right before its click; the early frame between two is of neither.
         shots = iter([jpeg(shade) for shade in (0, 0, 25, 50, 50, 75, 100)])
         bodies, metrics = await self.run_task(prefill=True, shots=shots)
-        self.assertEqual([body["max_tokens"] for body in bodies], [300, 1, 300, 1, 300])
+        limit = executor_requests.LINE_MAX_TOKENS
+        self.assertEqual(
+            [body["max_tokens"] for body in bodies], [limit, 1, limit, 1, limit]
+        )
         self.assertEqual([metric.prefilled for metric in metrics], [False, False])
 
     async def test_busy_server_gets_no_prefill(self) -> None:
@@ -144,7 +151,10 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
                 # The second rank is the busy one.
                 loads = httpx.Response(200, json={"loads": [{count: 0}, {count: 1}]})
                 bodies, metrics = await self.run_task(prefill=True, loads=loads)
-                self.assertEqual([body["max_tokens"] for body in bodies], [300] * 3)
+                self.assertEqual(
+                    [body["max_tokens"] for body in bodies],
+                    [executor_requests.LINE_MAX_TOKENS] * 3,
+                )
                 self.assertEqual(
                     [metric.prefilled for metric in metrics], [False, False]
                 )

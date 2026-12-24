@@ -253,7 +253,7 @@ class PageChecks:
             and (
                 sensitive
                 or action["action"]
-                in ("type", "type_text", "key", "press_key", "enter")
+                in ("type", "type_text", "key", "press_key", "enter", "hold")
             )
             and (
                 self.page.focus(target) != focus
