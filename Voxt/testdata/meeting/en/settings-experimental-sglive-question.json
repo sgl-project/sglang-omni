@@ -874,6 +874,6 @@
         "warning": "This build does not support the Neural Engine. Meetings use the speech model."
       }
     },
-    "sglive_ask": "During a task, the SGLive gateway can take pictures of your whole screen. It sends them, your request and the names of buttons and windows to the model set in the gateway. Voxt does not know which model that is. If the model runs elsewhere, this data leaves your Mac.\nClose anything you do not want to share. The gateway can also click and type in your apps."
+    "sglive_ask": "During a task, the SGLive gateway can take pictures of your whole screen. It sends them, your request and the names of buttons and windows to the model set in the gateway. The gateway's settings choose the model, and Voxt cannot show which one. If the model runs elsewhere, this data leaves your Mac.\nClose anything you do not want to share. The gateway can also click and type in your apps."
   }
 }
