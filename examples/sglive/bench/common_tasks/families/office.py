@@ -268,7 +268,8 @@ def add_parking(after: str, new_paragraph: bool = True) -> Script:
     async def script(env: Env) -> None:
         if new_paragraph:
             await env.click(block(after))
-            await env.press("End")
+            await env.press("ControlOrMeta+a")
+            await env.press("ArrowRight")
             await env.press("Enter")
             await env.type(".block:focus", PARKING)
         else:

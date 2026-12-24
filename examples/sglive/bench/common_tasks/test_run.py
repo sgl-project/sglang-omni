@@ -262,7 +262,7 @@ def test_held_keys_select_several_files() -> None:
             browser = await playwright.chromium.launch()
             async with open_task(browser, task) as env:
                 rows, seen = env.page.locator("#rows tr"), []
-                for row, key in ((0, None), (2, "Control"), (4, "Shift")):
+                for row, key in ((0, None), (2, "ControlOrMeta"), (4, "Shift")):
                     await rows.nth(row).click(modifiers=[key] if key else [])
                     marks = await rows.evaluate_all(
                         "rows => rows.map(row => row.classList.contains('chosen'))"

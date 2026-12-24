@@ -265,18 +265,11 @@ class Env:
         await asyncio.sleep(PAUSE_S)
 
     async def choose(self, target: Target, label: str) -> None:
-        """Picks an option of a native select with the mouse and the arrow keys."""
+        """Clicks a native select and picks an option as the gateway does."""
         x, y = await self.point(target)
         await self.begin({"action": "select", **grid(x, y), "option": label})
-        options = await self.locate(target).evaluate(
-            "e => [...e.options].filter(o => !o.disabled || o.selected).map(o => [o.label, o.selected])"
-        )
-        labels = [name for name, _ in options]
-        steps = labels.index(label) - [chosen for _, chosen in options].index(True)
         await self.page.mouse.click(x, y)
-        for _ in range(abs(steps)):
-            await self.page.keyboard.press("ArrowDown" if steps > 0 else "ArrowUp")
-        await self.page.keyboard.press("Enter")
+        await self.locate(target).select_option(label=label)
         await asyncio.sleep(PAUSE_S)
 
     async def drag(
