@@ -117,6 +117,7 @@ type Snapshot struct {
 	LiveSystemEnd   time.Duration `json:"-"`
 	Segments        []Segment
 	Translate       string
+	AutomaticTarget bool
 	Presenting      bool
 	Captions        []Caption
 	CaptionMissed   bool
@@ -189,6 +190,8 @@ type Config struct {
 	// Context is what the language model corrects a transcript with;
 	// nil for none.
 	Context func(ctx context.Context) TranscriptContext
+	// SpeechSettings supplies the same prompt preferences as dictation.
+	SpeechSettings func() (settings.Settings, string)
 	// LLM opens the language model for summary and live translation.
 	LLM func(ctx context.Context, id string) (SummaryChat, error)
 	// LLMIsLocal says whether the language model id is served on this Mac

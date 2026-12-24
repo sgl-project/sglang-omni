@@ -11,6 +11,7 @@
 
 namespace omni_common {
 
+std::string FromUtf8Lossy(const std::string &bytes);
 bool IsUnicodeSpace(uint32_t code_point);
 std::vector<uint32_t> CodePoints(const std::string &text);
 // Appends code_point to out as UTF-8.

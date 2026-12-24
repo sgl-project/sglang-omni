@@ -39,3 +39,8 @@ func cardRow(c *ui.Context, s string) ui.Element {
 func cardLabel(c *ui.Context, s string, ink ui.Color) ui.Element {
 	return ui.Text(c, s).FontSize(layout.CardHintSize).FontWeight(600).TextColor(ink)
 }
+
+// cardTranslation emphasizes the translated line below the original.
+func cardTranslation(c *ui.Context, s string) ui.Element {
+	return ui.Text(c, s).FontSize(meetingOvTranslationSize).TextColor(ovText(c))
+}

@@ -204,3 +204,15 @@ func TestMeetingOverlayTranslation(t *testing.T) {
 		t.Fatalf("body %d with translations, %d without: want taller", withTranslation, without)
 	}
 }
+
+func TestMeetingOverlayTranslationWrapsAtLargerSize(t *testing.T) {
+	text := strings.Repeat("This is a long translated sentence. ", 4)
+	width := meetingOvWidths[0] - 2*layout.CardPadX - layout.CardInset
+	rows := []meetingOverlayTranscriptRow{{Text: text}}
+	source := meetingOverlayBodyHeight(rows, width)
+	rows[0].Translation = text
+	translation := meetingOverlayBodyHeight(rows, width) - source - 2
+	if translation <= source {
+		t.Fatalf("same text needs more height as a translation: got %d, source %d", translation, source)
+	}
+}

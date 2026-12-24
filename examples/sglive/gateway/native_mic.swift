@@ -10,7 +10,7 @@ let startupTimeoutSeconds: Double = 4
 let voiceProcessingEnabled = !CommandLine.arguments.contains("--no-voice-processing")
 
 func report(_ message: String) {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
+    _ = try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
 }
 
 func configureMicrophoneConverter(_ converter: AVAudioConverter, voiceProcessing: Bool) {

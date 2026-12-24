@@ -18,6 +18,7 @@ from gateway.executor.actions import (
 )
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.page_scripts import (
+    ADDRESSES_JS,
     BUTTONS,
     DESCRIBE_JS,
     IN_PLACE_JS,
@@ -72,7 +73,7 @@ class PageChecks:
 
     def resolve_control(self, action: dict, entry: dict, fence) -> None:
         left, top, right, bottom = entry["rect"]
-        width, height = fence.size if MACOS else self.page.mouse.size
+        width, height = fence.size if MACOS or CLIENT else self.page.mouse.size
         action.update(
             element=entry["name"],
             x=round((left + right) / 2 / width * 1000),
@@ -123,7 +124,12 @@ class PageChecks:
             and self.page.is_text_field(focus)
         ):
             key_risky = False
-        named = bool(RISKY.search(str(action.get("element", ""))) or key_risky)
+        # The model's mark can only add a question; without it every check below still counts.
+        named = bool(
+            action.get("ask")
+            or RISKY.search(str(action.get("element", "")))
+            or key_risky
+        )
         activates = presses_focused(action)
         # Note (Jiaxin Deng): the model reaches Send with Tab then Enter, which sent mail unconfirmed in the browser;
         # on Windows the focused control's name is all there is to judge by.
@@ -245,6 +251,19 @@ class PageChecks:
                 "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
+    async def addresses(self, action: dict) -> list[str]:
+        """The email addresses typed next to the button that a browser action presses, if it presses one."""
+        # Note (Wilson Zheng): fields only. A mail site that turns a recipient into a chip shows no address here.
+        if DESKTOP or not ("x" in action or presses_focused(action)):
+            return []
+        else:
+            try:
+                point = self.pixel(action) if "x" in action else ()
+                # Without an element, read_pressed answers with an empty label.
+                return [a for a in await self.read_pressed(ADDRESSES_JS, *point) if a]
+            except PlaywrightError:
+                return []
+
     async def allowed(
         self,
         action: dict,
@@ -265,6 +284,11 @@ class PageChecks:
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
         risky = await self.is_risky(action, focus) or risky_hit is not None
+        switch = None
+        if MACOS and not risky:
+            switch = self.page.security_switch(target, action, hits, self.table, entry)
+            if switch is not None:
+                risky, hit = True, (None, switch)
         if MACOS and not risky and action["action"] != "drag":
             # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
             if entry is None:
@@ -288,6 +312,14 @@ class PageChecks:
         )
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
+            if addresses := await self.addresses(action):
+                # Note (Wilson Zheng): Qwen made up an address and pressed Send, and the question only said "Send".
+                shown = ", ".join(addresses[:3])
+                more = f" +{len(addresses) - 3}" if len(addresses) > 3 else ""
+                name = action.get("target") or action.get("element") or ""
+                prompt = {**prompt, "target": f"{name} ({shown}{more})".strip()}
+            else:
+                pass
             if any(same_target(done, action) for done in self.irreversible):
                 prompt = {**prompt, "again": True}
             if not await self.confirm(prompt):
@@ -305,6 +337,9 @@ class PageChecks:
         ):
             raise PlaywrightError("The confirmation target changed")
         if DESKTOP and self.page.foreground() != target:
+            if MACOS:
+                # A routed action has no later look that would say why.
+                self.page.leave_system_prompts()
             raise PlaywrightError("Foreground window changed; action cancelled")
         if (
             MACOS
@@ -320,8 +355,12 @@ class PageChecks:
         ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         self.approved_desktop_hits = hits if MACOS else None
-        self.approved_desktop_text_focus = focus if exempted_line_delete else None
-        if sensitive and not checkout and not action.get("disabled"):
+        is_typing = MACOS and action["action"] in ("type", "type_text")
+        self.approved_desktop_text_focus = (
+            focus if is_typing or exempted_line_delete else None
+        )
+        # A switch can be turned back, and pressing it again does the opposite.
+        if sensitive and not checkout and not switch and not action.get("disabled"):
             self.irreversible.append(action)
         return True
 
@@ -331,6 +370,31 @@ class PageChecks:
             return await asyncio.wait_for(reading, timeout=1)
         except asyncio.TimeoutError:
             raise PlaywrightError("The page did not answer") from None
+
+    async def in_text_field(self) -> bool:
+        """Whether the focus is in an input or textarea, which keeps a text the way it is typed."""
+        try:
+            found = await self.answered(
+                self.read_pressed("e=>[!!e?.matches('input,textarea')]")
+            )
+        except PlaywrightError:
+            return False
+        else:
+            return found[0]
+
+    async def holds(self, text: str) -> bool:
+        """Whether the editor with the focus still has every line of text. Puts the caret at the end of its line."""
+        if "\n" not in text or await self.in_text_field():
+            return True
+        else:
+            # note (Haoling Pu): Chromium can leave the caret one character early for each line break it inserted between paragraphs.
+            found = await self.answered(
+                self.read_pressed(
+                    "e=>{e?.ownerDocument.getSelection().modify('move','forward','paragraphboundary');"
+                    "return [e?.innerText??'']}"
+                )
+            )
+            return "".join(text.split()) in "".join(found[0].split())
 
     async def held(self, script: str) -> JSHandle | None:
         """What a script reads from the page, kept in the page until release; None while the page cannot be read."""
@@ -404,8 +468,9 @@ class PageChecks:
                 self.page.evaluate(IN_PLACE_JS, [layout, points, again or acted, again])
             )
         except PlaywrightError:
-            # The layout went away with its page.
-            return None
+            # Navigation invalidates the saved layout. A different page can have
+            # an identical button at the same pixels, so take another look.
+            return False
 
     def listed_place(self, action: dict, target) -> bool | None:
         """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""

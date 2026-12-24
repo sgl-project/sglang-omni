@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import AsyncIterator
 from contextlib import aclosing
 
 import anthropic
 import httpx
 from gateway.executor.actions import (
     EXECUTOR_PARAMETERS,
+    LINE_COMMANDS,
     TOOL_CALL,
     ActionText,
     is_command,
@@ -18,7 +20,7 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.click_review import ClickReview
-from gateway.executor.options import DESKTOP, NOTES, STYLE, dump
+from gateway.executor.options import CLIENT, DESKTOP, NOTES, STYLE, dump
 from gateway.executor.page_scripts import OFFERS_JS
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
@@ -30,6 +32,7 @@ from gateway.executor.prompts import (
     MOUSE_HOLD_HELP,
     NO_ACTION_NOTE,
     SYSTEM_PROMPT,
+    app_note,
     pixel_coords_sentence,
     tools_definitions,
     tools_prompt,
@@ -54,6 +57,56 @@ from playwright.async_api import Error as PlaywrightError
 KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
 REQUEST = "Request: "
+# Waits before a step looks again after a lost reply; one more in a row ends the task.
+LOST_REPLY_WAITS_S = (1, 5, 20)
+LONGEST_WAIT_S = 60
+# A longer text is typed in parts of at least this many characters while the model is still writing it.
+TEXT_PART_CHARS = 40
+# A part ends after punctuation or before a space, never inside a word, an emoji or a half-written closing tag.
+# note (Haoling Pu): more text must follow a part, as some chat boxes take a line break that is typed alone for Enter and send the message.
+TEXT_PART = re.compile(
+    r".*(?:(?<=[,.;:!?，。；：！？、])|(?<=[^\s`])(?=\s))(?=\s*\S)", re.DOTALL
+)
+# The start of a JSON string, up to the last character or escape that is complete.
+JSON_TEXT_START = re.compile(
+    r'"(?:[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*'
+)
+
+
+def last_part(typed: str, action: dict, call: str) -> tuple[dict, str]:
+    """A finished command without the start of its text that is typed already."""
+    if not typed:
+        return action, call
+    elif action["action"] == "unreadable":
+        action["message"] = (
+            "The JSON string is incomplete or invalid and may have been cut off by the token limit. "
+            f"Its text is entered up to {typed[-60:]!r}. Do not type that again; continue after it with append_json."
+        )
+        return action, call
+    else:
+        return {
+            "action": action["action"],
+            "text": action["text"][len(typed) :],
+            "inserted": call.startswith(("type_json ", "append_json ")),
+            "typed": typed,
+            "final": True,
+        }, call
+
+
+def text_line(command: str, text: str) -> str:
+    """The line of a type or append command as the history shows it."""
+    if command.endswith("_json"):
+        payload = (
+            json.dumps(text, ensure_ascii=False)
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
+        return f"{command} {payload}"
+    else:
+        # no_effect takes three spaces in the history for the start of a note.
+        return "\n".join(
+            " ".join(line.split()) for line in f"{command} {text}".split("\n")
+        ).strip()
 
 
 def pixel_to_grid(value: int, span: int) -> int:
@@ -69,8 +122,43 @@ def pixel_to_grid(value: int, span: int) -> int:
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
 
 
+def wait_after(error: Exception, lost_replies: int) -> float | None:
+    """How long to wait before asking again; None when asking again would not help."""
+    response = getattr(error, "response", None)
+    if lost_replies >= len(LOST_REPLY_WAITS_S) or isinstance(
+        error, (httpx.TimeoutException, anthropic.APITimeoutError)
+    ):
+        return None
+    elif response is None:
+        return LOST_REPLY_WAITS_S[lost_replies]
+    elif response.status_code == 504 or (
+        response.status_code != 429 and response.status_code < 500
+    ):
+        return None
+    else:
+        asked = response.headers.get("retry-after", "")
+        wait_s = max(
+            LOST_REPLY_WAITS_S[lost_replies], int(asked) if asked.isdecimal() else 0
+        )
+        return wait_s if wait_s <= LONGEST_WAIT_S else None
+
+
 class ModelCalls:
     """The part of the executor that talks to the model."""
+
+    lost_reply: Exception | None = None
+
+    async def until_lost(
+        self, response: AsyncIterator[tuple[dict, str | dict]]
+    ) -> AsyncIterator[tuple[dict, str | dict]]:
+        """The actions of a reply; a break ends them early and is kept in lost_reply."""
+        self.lost_reply = None
+        try:
+            async with aclosing(response) as actions:
+                async for action in actions:
+                    yield action
+        except (httpx.HTTPError, anthropic.APIError) as error:
+            self.lost_reply = error
 
     def clarified_task(self, task: str) -> str:
         if not self.clarifications:
@@ -287,7 +375,9 @@ class ModelCalls:
         shot: bytes,
         review: ClickReview | None = None,
         note: str = "",
+        in_parts: bool = False,
     ):
+        """in_parts: a long text comes as several actions, each with the text typed before it, while it is written."""
         image = data_url(shot)
         if STYLE == "tools":
             self.dump_told(outcome or task)
@@ -305,6 +395,8 @@ class ModelCalls:
         # A type or append line and the lines of its text after it, until the next command.
         held: list[str] = []
         question: list[str] = []
+        # The text of the unfinished type or append command that has been yielded.
+        typed = ""
         fenced = False
         try:
             if review is not None:
@@ -367,8 +459,8 @@ class ModelCalls:
                             held.append(line.rstrip())
                             continue
                         elif held:
-                            yield self.read_text(held)
-                            held = []
+                            yield last_part(typed, *self.read_text(held))
+                            held, typed = [], ""
                             if yielded == MAX_LINES:
                                 return
                         fenced = fenced or fence
@@ -386,7 +478,8 @@ class ModelCalls:
                         elif is_command(line):
                             yielded += 1
                             action, call = self.read_line(line)
-                            yield action, call
+                            yield last_part(typed, action, call)
+                            typed = ""
                             if action["action"] == "unreadable" and call.split(" ", 1)[
                                 0
                             ] in (
@@ -400,6 +493,40 @@ class ModelCalls:
                         return
                     if leaked:
                         break
+                    elif in_parts and done is None and not question:
+                        command, text = self.text_so_far(held, pending)
+                        part = TEXT_PART.match(text, len(typed))
+                        # The caret is put back at the end of the last line, so it must not be left above that line.
+                        if (
+                            part
+                            and len(part[0]) >= TEXT_PART_CHARS
+                            and len(part[0].rpartition("\n")[2]) > part[0].count("\n")
+                        ):
+                            if (
+                                not typed
+                                and command.startswith("append")
+                                and not await self.in_text_field()
+                            ):
+                                # A rich editor may drop some lines, and only type can enter the whole text again.
+                                in_parts = False
+                                continue
+                            else:
+                                pass
+                            action = {
+                                "action": command.removesuffix("_json"),
+                                "text": part[0],
+                                "inserted": command.endswith("_json"),
+                            }
+                            if typed:
+                                action |= {"typed": typed, "final": False}
+                            else:
+                                pass
+                            typed += part[0]
+                            yield action, text_line(command, typed)
+                        else:
+                            pass
+                    else:
+                        pass
         except (httpx.HTTPError, anthropic.APIError):
             # A reply cut off after its done line still has that answer.
             if done is None:
@@ -418,7 +545,8 @@ class ModelCalls:
             if not is_command(pending, in_text=True):
                 held.append(pending)
                 pending = ""
-            yield self.read_text(held)
+            yield last_part(typed, *self.read_text(held))
+            typed = ""
         if done is not None:
             answer = (
                 (parse_action(done)["answer"] + "\n" + pending)
@@ -430,7 +558,7 @@ class ModelCalls:
                 done.strip() + "\n" + pending
             ).strip()
         elif is_command(pending) and yielded < MAX_LINES:
-            yield self.read_line(pending)
+            yield last_part(typed, *self.read_line(pending))
 
     async def ask_for_action(
         self,
@@ -446,7 +574,11 @@ class ModelCalls:
         # adds a note. It is not in the history, so later steps never see it.
         for note in ("", NO_ACTION_NOTE):
             answered = False
-            reply = self.ask_model(client, task, history, outcome, shot, review, note)
+            # The desktop checks the focus once per action; a draft is compared with the whole first action.
+            in_parts = not DESKTOP and self.drafted is None
+            reply = self.ask_model(
+                client, task, history, outcome, shot, review, note, in_parts
+            )
             async with aclosing(reply) as stream:
                 async for action, call in stream:
                     answered = True
@@ -455,9 +587,13 @@ class ModelCalls:
                 return
 
     async def offers(self, task: str) -> tuple[str, str]:
-        """The help on draw and on holding the mouse button, each only where the page or the request calls for it."""
-        if DESKTOP:
+        """The help on draw and on holding the mouse button, each only where the page or the request calls for it; on the desktop, the notes on the application in front."""
+        if CLIENT:
             return "", ""
+        elif DESKTOP:
+            return "", app_note(await self.tabs.describe())
+        else:
+            pass
         try:
             offered = str(
                 await asyncio.wait_for(
@@ -620,6 +756,25 @@ class ModelCalls:
             self.cut_off = True
         return [choice["delta"].get("content") or "" for choice in choices]
 
+    def text_so_far(self, held: list[str], pending: str) -> tuple[str, str]:
+        """The type or append command that is still being written, and the start of its text that no later word can change."""
+        command, _, payload = (held[0] if held else pending).strip(" `").partition(" ")
+        if command in ("type_json", "append_json"):
+            written = JSON_TEXT_START.match(payload)
+            return command, json.loads(written[0] + '"') if written else ""
+        elif command not in ("type", "append"):
+            return command, ""
+        else:
+            word = re.split(r"[\s`]", pending.lstrip(), maxsplit=1)[0].rstrip(".。")
+            if held and any(name.startswith(word) for name in (*LINE_COMMANDS, "ask")):
+                # This line can still become the next command.
+                lines = list(held)
+            else:
+                lines = [*held, pending]
+            text = self.read_text(lines)[0].get("text", "")
+            # A quote at the start may open a JSON string, which plain type and append refuse.
+            return command, "" if text.lstrip().startswith('"') else text
+
     def read_text(self, lines: list[str]) -> tuple[dict, str]:
         while len(lines) > 1 and not lines[-1].strip(" `"):
             lines.pop()
@@ -652,12 +807,7 @@ class ModelCalls:
         kind = line.strip().strip("`").strip().partition(" ")[0]
         if kind in ("type_json", "append_json"):
             if action["action"] != "unreadable":
-                payload = (
-                    json.dumps(action["text"], ensure_ascii=False)
-                    .replace("\u2028", "\\u2028")
-                    .replace("\u2029", "\\u2029")
-                )
-                return action, f"{kind} {payload}"
+                return action, text_line(kind, action["text"])
             else:
                 return action, " ".join(line.split())
         else:

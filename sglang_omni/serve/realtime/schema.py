@@ -238,6 +238,8 @@ class SessionExtension(TypedDict, total=False):
     max_slice_nums: Annotated[int, Field(ge=1)]
     stack_frames: Annotated[int, Field(ge=1)]
     avatar: AvatarConfig
+    # Options of the deployment's own engine by name, for an engine that takes them per session (Sophon-Realtime v2)
+    engine: dict[str, object]
 
 
 class FunctionTool(TypedDict, total=False):
@@ -371,6 +373,17 @@ class ConversationItemCreateEvent(ClientEvent):
     item: FunctionCallOutputItem
 
 
+# The longest text a client asks the session to speak
+MAX_SPOKEN_TEXT_LENGTH = 4000
+
+
+class SayEvent(ClientEvent):
+    """Words the session speaks verbatim in its voice, after what it is saying now."""
+
+    type: Literal["sglang.say"]
+    text: str = Field(min_length=1, max_length=MAX_SPOKEN_TEXT_LENGTH)
+
+
 class SessionCommandEvent(ClientEvent):
     type: Literal[
         "input_audio_buffer.clear",
@@ -388,6 +401,7 @@ CLIENT_EVENT: TypeAdapter[
     | ImageAppendEvent
     | ConversationItemTruncateEvent
     | ConversationItemCreateEvent
+    | SayEvent
     | SessionCommandEvent
 ] = TypeAdapter(
     Annotated[
@@ -396,6 +410,7 @@ CLIENT_EVENT: TypeAdapter[
         | ImageAppendEvent
         | ConversationItemTruncateEvent
         | ConversationItemCreateEvent
+        | SayEvent
         | SessionCommandEvent,
         Field(discriminator="type"),
     ]

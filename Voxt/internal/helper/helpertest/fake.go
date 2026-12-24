@@ -56,6 +56,7 @@ package helpertest
 //	events=PATH      once the tap is installed, play a script: JSON lines
 //	                 {"afterMs":N,"method":"hotkey.event","params":{…}}, any notification;
 //	                 an app.activated line also brings its app to the front (the user moved on)
+//	events-once      a restarted helper does not play events= again
 //	press=ID         once the tap is installed, binding ID fires (a trigger, with Front)
 //	front=BUNDLE     the app in front (default com.tinyspeck.slackmacgap, Slack, pid 812)
 //	selection=TEXT   textio.selection reads TEXT through Accessibility
@@ -101,6 +102,9 @@ package helpertest
 //	                 Shot(pid) for any pid but 0); screen.look too (screen.go)
 //	screen-act=R     screen.act comes to R (default done): user_input (the user's input
 //	                 comes first, with screen.userInput) or hang (until job.cancel)
+//	screen-page=URL  a click on any control of the look presses the button Start of
+//	                 the page URL too
+//	screen-icon=1    that button has no name
 //	clipboard-image  clipboard.image answers ClipImage (else no picture)
 //	clipboard-too-large  clipboard.image rejects the source as too large
 //	clipboard-error  clipboard.image fails

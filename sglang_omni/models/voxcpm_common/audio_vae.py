@@ -212,7 +212,7 @@ class Snake1d(nn.Module):
             HAS_TRITON
             and self.alpha_flat is not None
             and self.reciprocal_alpha_flat is not None
-            and x.is_cuda
+            and x.device.type in ("cuda", "xpu")
             and x.ndim == 3
         ):
             return apply_fused_snake1d(x, self.alpha_flat, self.reciprocal_alpha_flat)

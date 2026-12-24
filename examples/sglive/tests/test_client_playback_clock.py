@@ -289,10 +289,14 @@ assert.equal(contexts[0].closed, 0);
 sendAudio(0.25);
 assert.deepEqual(contexts[0].starts, [0, 0.5]);
 
-// TTS audio stops immediately on speech_started and drops late chunks.
+// TTS audio keeps playing on speech_started; the gateway sends tts_stop when it interrupts.
 speak(1);
 speak(1);
 emit({ type: "speech_started" });
+assert.equal(contexts[0].closed, 0);
+speak(1);
+assert.equal(contexts[0].closed, 0);
+emit({ type: "tts_stop", speech_id: 1 });
 assert.equal(contexts[0].closed, 1);
 speak(1);
 assert.equal(contexts.length, 1);
@@ -436,6 +440,11 @@ async function run() {
   emit({ type: "action_feedback", action_id: 2, status: "no_effect", message: "No effect" });
   assert.equal(status(1), "no_effect");
   assert.equal(row(0).children[0].textContent, "点击「Open」");
+  emit({ type: "action_started", action_id: 3, action: { action: "type", text: "Dear" } });
+  emit({ type: "action", action_id: 3, action: { action: "type", text: "Dear" }, status: "succeeded" });
+  emit({ type: "action_text", action_id: 3, action: { action: "type", text: "Dear team" } });
+  assert.equal(row(2).children[0].textContent, "输入 「Dear team」");
+  assert.equal(status(2), "succeeded");
   emit({ type: "ignored", text: "呃" });
   assert.equal(taskState(), "working");
   emit({ type: "ignored", text: "打开日历", reason: "interrupted_by_speech" });
@@ -616,7 +625,7 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
 LATE_WORKLET_SCENARIO_JS = r"""
 const assert = require("assert").strict;
 const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
-const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
+const track = Object.assign(new EventTarget(), { stopped: 0, stop() { this.stopped++; }, getSettings: () => ({}) });
 sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => ({ getTracks: () => [track] }) } };
 let finishModule, reachedModule;
 const modulePending = new Promise(resolve => { reachedModule = resolve; });
@@ -635,6 +644,7 @@ async function run() {
   const opening = emit({ type: "mic_control", active: true });
   await modulePending;
   if ("__ENDING__" === "mute") await emit({ type: "mic_control", active: false });
+  else if ("__ENDING__" === "unplug") track.dispatchEvent(new Event("ended"));
   else activeWs.close();
   finishModule();
   await opening;
@@ -1203,7 +1213,7 @@ class ClientPlaybackClockTest(unittest.TestCase):
     def test_tts_discards_late_chunks_after_gateway_or_local_stop(self) -> None:
         self.assertEqual(self.run_client_harness(TTS_STOP_JS), {"passed": True})
 
-    def test_speech_started_interrupts_playback_without_waiting_for_stop(self) -> None:
+    def test_speech_started_does_not_stop_tts_by_itself(self) -> None:
         self.assertEqual(self.run_client_harness(TTS_BARGE_IN_JS), {"passed": True})
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
@@ -1333,9 +1343,9 @@ console.log(JSON.stringify({ passed: true }));
             self.run_client_harness(NATIVE_FALLBACK_SCENARIO_JS), {"passed": True}
         )
 
-    def test_late_worklet_setup_cannot_restart_muted_or_closed_capture(self) -> None:
+    def test_late_worklet_setup_cannot_restart_cancelled_capture(self) -> None:
         """Finishing asynchronous worklet loading must not resurrect a cancelled mic."""
-        for ending in ("mute", "close"):
+        for ending in ("mute", "close", "unplug"):
             with self.subTest(ending=ending):
                 self.assertEqual(
                     self.run_client_harness(

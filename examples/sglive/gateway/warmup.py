@@ -21,6 +21,13 @@ from PIL import Image
 
 # Note (Jiaxin Deng): a hybrid model's cache keeps a state only where two prompts part, so the two of a pair part right after what every request shares: the router's at the session, the executor's at the screenshot.
 REQUESTS = ("Nothing to do yet.", "Still nothing to do.")
+TYPED = [
+    line
+    for request in REQUESTS
+    for line in (f'User: "{request}"', f"  you: type_text {request}")
+]
+# Note (Yihao Quan): a running dictation has a prompt of its own, so it gets a pair of its own. A session keeps its newest lines and can begin with either kind.
+SESSIONS = ([], TYPED[:1], TYPED[:2], TYPED[1:])
 SECOND_OF_SILENCE = bytes(2 * 16000)
 YIELD_CHECK_S = 0.05
 MODEL_ORDER = ("router", "executor", "asr")
@@ -65,7 +72,7 @@ async def warm_models(
     if routes:
         router_report = "warm"
         try:
-            for request, session in zip(REQUESTS, ([], [f'User: "{REQUESTS[0]}"'])):
+            for request, session in zip(REQUESTS * 2, SESSIONS):
                 with suppress(ValueError):
                     await route_request(
                         gateway.http,

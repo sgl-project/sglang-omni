@@ -397,7 +397,14 @@ func TestFinalErrors(t *testing.T) {
 	t.Run("start fails", func(t *testing.T) {
 		f := newFake(t, omnitest.Opts{Mode: omnitest.ModeFail}, nil)
 		_, err := f.asr(t, ASRFast).Transcribe(ctx, asr.FileRequest{Audio: pcm})
-		if asr.KindOf(err) != asr.KindServer || !strings.Contains(err.Error(), "model load failed: fake") {
+		if asr.KindOf(err) != asr.KindServer || !strings.Contains(err.Error(), "model load failed: fake") || errors.Is(err, asr.ErrNoGPU) {
+			t.Errorf("%v", err)
+		}
+	})
+	t.Run("no GPU", func(t *testing.T) {
+		f := newFake(t, omnitest.Opts{Mode: omnitest.ModeNoGPU}, nil)
+		_, err := f.asr(t, ASRFast).Transcribe(ctx, asr.FileRequest{Audio: pcm})
+		if !errors.Is(err, asr.ErrNoGPU) || !strings.Contains(err.Error(), "none found") {
 			t.Errorf("%v", err)
 		}
 	})
