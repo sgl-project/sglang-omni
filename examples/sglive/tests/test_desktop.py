@@ -3303,15 +3303,24 @@ def test_a_click_with_a_held_key_uses_the_pointer(
         lambda tap, event: flags.append(quartz.CGEventGetFlags(event) & keys),
     )
 
-    async def press_listed(*args) -> bool:
-        pressed.append(True)
-        return True
-
-    monkeypatch.setattr(page, "press_listed", press_listed)
+    monkeypatch.setattr(ax, "hit", lambda x, y: "row")
+    monkeypatch.setattr(ax, "attribute", lambda element, key: True)
+    monkeypatch.setattr(ax, "label", lambda element: "Budget")
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, ["AXPress"])
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementPerformAction",
+        lambda element, name: pressed.append(True) or ax.AX.kAXErrorSuccess,
+    )
+    control = ax.Control(
+        element="row", name="Budget", role="button", rect=(0, 0, 9, 9), state=""
+    )
     action = {"action": "click", "x": 500, "y": 500}
     if modifiers:
         action["modifiers"] = modifiers
-    asyncio.run(page.act(target, action, {"name": "Budget"}))
+    asyncio.run(page.act(target, action, control))
     if modifiers:
         # The last events let go of the keys: macOS would keep them held for the clicks that follow.
         released = [0] * len(modifiers.split("+"))
@@ -3319,6 +3328,60 @@ def test_a_click_with_a_held_key_uses_the_pointer(
     else:
         # A listed control is still pressed without the pointer.
         assert (flags, pressed) == ([], [True])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("modifiers", ["Command", "Shift", None])
+@pytest.mark.parametrize("point,accepted", [("popup", False), ("label", True)])
+def test_a_click_with_a_held_key_checks_what_covers_the_control(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    modifiers: str | None,
+    point: str,
+    accepted: bool,
+) -> None:
+    """With a held key, a click on a covered control clicked the popup over it and reported success."""
+    page, target, log = quartz_page
+    tree = {
+        "box": {"AXParent": "row", "AXRole": "AXCheckBox", "label": "Row 2"},
+        "label": {"AXParent": "row", "AXRole": "AXStaticText", "label": "Row 2"},
+        "row": {"AXParent": "page", "AXRole": "AXGroup"},
+        "popup": {"AXParent": "page", "AXRole": "AXList", "label": "Tips"},
+        "page": {"AXRole": "AXWebArea"},
+    }
+    tree["box"]["AXEnabled"] = True
+    pressed = []
+    monkeypatch.setattr(ax, "hit", lambda x, y: point)
+    monkeypatch.setattr(ax, "attribute", lambda element, key: tree[element].get(key))
+    monkeypatch.setattr(ax, "label", lambda element: tree[element].get("label", ""))
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, ["AXPress"])
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementPerformAction",
+        lambda element, name: pressed.append(element) or ax.AX.kAXErrorSuccess,
+    )
+    control = ax.Control(
+        element="box", name="Row 2", role="checkbox", rect=(0, 0, 9, 9), state=""
+    )
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [control])
+    monkeypatch.setattr(
+        macos_input.Q, "CGEventPost", lambda tap, event: log.append("sent")
+    )
+    action = {"action": "click", "x": 50, "y": 50}
+    if modifiers:
+        action["modifiers"] = modifiers
+    if accepted:
+        asyncio.run(page.act(target, action, control))
+        assert ("sent" in log, pressed) == (
+            bool(modifiers),
+            [] if modifiers else ["box"],
+        )
+    else:
+        with pytest.raises(ax.ControlMoved, match="Control is covered by AXList"):
+            asyncio.run(page.act(target, action, control))
+        assert ("sent" in log, pressed) == (False, [])
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
@@ -3778,7 +3841,7 @@ def test_a_moved_control_is_read_again_once(
 
     pressed = []
 
-    def press(control, x, y, double) -> bool:
+    def press(control, x, y, double, held) -> bool:
         if control["rect"][0] == 10:
             raise ax.ControlMoved("Control changed")
         pressed.append((x, y))

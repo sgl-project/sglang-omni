@@ -600,12 +600,13 @@ class DesktopPage:
         action: dict,
         control: ax.Control,
         double: bool,
+        held: bool,
         still_ours: Callable[[], Awaitable[None]],
     ) -> bool:
         """Press a listed control, reading its place once more when it moved since the screenshot."""
         try:
             return ax.press_control(
-                control, *target.point(action["x"], action["y"]), double
+                control, *target.point(action["x"], action["y"]), double, held
             )
         except ax.ControlMoved:
             found = await asyncio.to_thread(ax.controls, target.pid, target.display)
@@ -627,7 +628,7 @@ class DesktopPage:
             y=round((top + bottom) / 2 / height * 1000),
         )
         return ax.press_control(
-            same[0], *target.point(action["x"], action["y"]), double
+            same[0], *target.point(action["x"], action["y"]), double, held
         )
 
     def panel_overlaps(
@@ -916,13 +917,8 @@ class DesktopPage:
                         pass
                 else:
                     pass
-                # An accessibility press cannot carry a held key.
-                if (
-                    held
-                    or control is None
-                    or not await self.press_listed(
-                        target, action, control, double, still_ours
-                    )
+                if control is None or not await self.press_listed(
+                    target, action, control, double, bool(held), still_ours
                 ):
                     if target.generation != self.monitor.generation:
                         raise PlaywrightError("User took control before click")
