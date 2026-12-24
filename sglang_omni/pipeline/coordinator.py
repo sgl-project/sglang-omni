@@ -988,8 +988,14 @@ class Coordinator(SessionGraphRunner):
 
         future = self.completion_futures[request_id]
         try:
-            result = await future
-            return result
+            return await future
+        except asyncio.CancelledError:
+            # A completion can wake this task just before its caller cancels it.
+            if future.done() and not future.cancelled() and future.exception() is None:
+                discard_saved_media(future.result())
+            else:
+                pass
+            raise
         finally:
             await self.release_submission(request_id, future)
 
@@ -1510,12 +1516,12 @@ class Coordinator(SessionGraphRunner):
         if len(expected_terminal_stages) <= 1:
             info.state = RequestState.COMPLETED
             info.result = msg.result
-            if request_id in self.completion_futures:
-                future = self.completion_futures[request_id]
-                if not future.done():
-                    future.set_result(msg.result)
-                else:
-                    pass
+            future = self.completion_futures.get(request_id)
+            if future is not None and not future.done():
+                future.set_result(msg.result)
+            elif request_id not in self.stream_queues:
+                # The submitter can be gone while its abort is still in flight.
+                discard_saved_media(msg.result)
             else:
                 pass
             self.requests.pop(request_id, None)
