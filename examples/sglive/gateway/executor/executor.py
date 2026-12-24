@@ -1104,7 +1104,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             }
                         )
                         # On a Mac, a listed control is checked as it is pressed, and a capture is too slow (60-120 ms) to
-                        # take before every later action of a reply.
+                        # take before every later action of a reply: only one that lands on no listed control needs it.
                         aimed = action["action"] in AIMED and "x" in action
                         if MACOS:
                             pressed = (
@@ -1149,20 +1149,28 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 }
                             )
                             break
-                        moved = recheck and await self.moved_on(
-                            shot,
-                            action,
-                            fence,
-                            focused,
-                            layout,
-                            aim,
-                            fresh_look,
-                            len(results) > communication_results,
-                        )
+                        moved = False
                         if MACOS and aimed and not pressed and not recheck:
-                            moved = self.listed_place(action, fence) is False
+                            # Note (Jiaxin Deng): compared with the shot that the model saw, as a later one already shows what
+                            # this reply changed.
+                            place = self.listed_place(action, fence)
+                            moved, recheck = place is False, place is None
                         else:
                             pass
+                        moved = (
+                            moved
+                            or recheck
+                            and await self.moved_on(
+                                shot,
+                                action,
+                                fence,
+                                focused,
+                                layout,
+                                aim,
+                                fresh_look,
+                                len(results) > communication_results,
+                            )
+                        )
                         if self.stopped.is_set():
                             return None
                         started = time.perf_counter()
@@ -1185,7 +1193,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             if client_outcome == "user_spoke":
                                 # The user's words are no sign of a screen that keeps changing.
                                 skips = 0
-                            elif CLIENT and len(results) > communication_results:
+                            elif (CLIENT or MACOS) and len(
+                                results
+                            ) > communication_results:
                                 # An earlier action of this reply was done, and may have moved the rest.
                                 skips = 1
                             else:
