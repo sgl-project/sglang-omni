@@ -1,0 +1,96 @@
+name: GPU Timing A/B
+
+on:
+  workflow_dispatch:
+    inputs:
+      order:
+        description: Sequential execution order on one dual-H100 runner
+        required: true
+        type: choice
+        default: AB
+        options:
+          - AB
+          - BA
+      mode:
+        description: Coverage mode for the instrumented arm
+        required: true
+        type: choice
+        default: record
+        options:
+          - record
+          - enforce
+
+permissions:
+  contents: read
+
+env:
+  OMNI_CI_HOME: /data/omni-ci/run-${{ github.run_id }}
+
+jobs:
+  gpu-timing-ab:
+    name: gpu-timing-ab
+    if: github.repository == 'sgl-project/sglang-omni' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, h100]
+    timeout-minutes: 120
+    container:
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      options: >-
+        --rm
+        -e NVIDIA_VISIBLE_DEVICES
+        -e OMNI_CI_CPUSET
+        -v /dev/shm:/dev/shm
+        -v /data/omni-ci:/data/omni-ci
+        -v /data/cache/huggingface:/github/home/.cache/huggingface
+        -v /data/cache/huggingface:/root/.cache/huggingface
+    steps:
+      - name: Checkout code
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/omni-setup
+        with:
+          venv-name: omni
+          install-deps: "true"
+
+      - name: Build Rust router
+        shell: bash
+        run: bash .github/scripts/prepare_rust_router.sh build
+
+      - name: Require two CUDA devices
+        shell: bash
+        run: |
+          count="$("${OMNI_CI_PYTHON}" -c 'import torch; print(torch.cuda.device_count())')"
+          test "${count}" -ge 2
+
+      - name: Run one timing pair
+        id: pair
+        shell: bash
+        env:
+          GPU_TIMING_ORDER: ${{ inputs.order }}
+          GPU_COVERAGE_MODE: ${{ inputs.mode }}
+          TORCHINDUCTOR_CACHE_DIR: /data/omni-ci/sglang-cache/inductor-unit-test-accelerator
+        run: |
+          source omni/bin/activate
+          export PYTHONPATH=$PWD
+          bash .github/scripts/run_gpu_timing_ab.sh -- \
+            "${OMNI_CI_PYTHON}" -m scripts.ci.utils.run_accelerator_unit_tests \
+            --runner-module scripts.ci.utils.run_parallel_accelerator_pytest \
+            --partition-model-file .github/unit_test_accelerator_durations.json
+
+      - name: Upload instrumented trace
+        if: always() && steps.pair.outputs.trace_started == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gpu-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Cleanup CI home
+        if: always() && steps.checkout.outcome == 'success'
+        uses: ./.github/actions/omni-cleanup-host
+        with:
+          ci-home: ${{ env.OMNI_CI_HOME }}
