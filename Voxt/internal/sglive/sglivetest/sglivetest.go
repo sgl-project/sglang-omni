@@ -31,11 +31,14 @@ func Lines(t *testing.T, path string) []string {
 // gets the lines after it.
 const Broken = "broken"
 
+// ready is in the first line that a gateway sends.
+const ready = `"type": "ready"`
+
 // Serve plays lines to one client and returns the address to dial. It checks
-// each message of the client against the recording. It says ready first, also if
-// the lines do not, and then sends a frame, as an older gateway does. The client's
-// own request ids replace the recorded ones. A composing message that the lines
-// do not have is skipped: when it comes depends on the user.
+// each message of the client against the recording. It says ready first, that of a
+// browser if the lines do not, and then sends a frame, as an older gateway does.
+// The client's own request ids replace the recorded ones. A composing message that
+// the lines do not have is skipped: when it comes depends on the user.
 func Serve(t *testing.T, lines []string) string {
 	t.Helper()
 	var mu sync.Mutex // guards lines
@@ -52,8 +55,6 @@ func Serve(t *testing.T, lines []string) string {
 				t.Errorf("send %.80s: %v", text, err)
 			}
 		}
-		send(`{"type":"ready","screen":"browser"}`)
-		send(`{"type":"frame","jpeg":"` + strings.Repeat("A", 1<<20) + `"}`)
 		mu.Lock()
 		part := lines
 		if i := slices.Index(lines, Broken); i >= 0 {
@@ -63,13 +64,18 @@ func Serve(t *testing.T, lines []string) string {
 		}
 		last := lines == nil
 		mu.Unlock()
+		if len(part) > 0 && strings.Contains(part[0], ready) {
+			send(part[0][2:])
+			part = part[1:]
+		} else {
+			send(`{"type":"ready","screen":"browser"}`)
+		}
+		send(`{"type":"frame","jpeg":"` + strings.Repeat("A", 1<<20) + `"}`)
 		ids := strings.NewReplacer()
 		var pairs []string // a recorded id, and the client's for it
 		for _, line := range part {
 			if text, ok := strings.CutPrefix(line, "< "); ok {
-				if !strings.Contains(text, `"type": "ready"`) {
-					send(ids.Replace(text))
-				}
+				send(ids.Replace(text))
 				continue
 			}
 			var a, b map[string]any

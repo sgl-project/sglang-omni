@@ -114,6 +114,11 @@ class Settings(BaseModel):
     )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
+    client_screen: bool = option(
+        False,
+        "screen",
+        "let the connected Voxt app read and operate its screen, in place of this process (experiment)",
+    )
     headed: bool = option(False, "screen", "show the browser window")
     browser_profile: str | None = option(
         None, "screen", "folder that keeps the browser's sign-ins between runs"

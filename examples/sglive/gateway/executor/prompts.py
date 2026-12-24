@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from gateway.executor.options import DESKTOP, MACOS, NOTES, VIEWPORT
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, VIEWPORT
 from gateway.tool_calls import ToolDefinition
 
-COMPUTER = "Mac" if MACOS else "Windows computer"
-SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
+COMPUTER = "Mac" if MACOS or CLIENT else "Windows computer"
+SHORTCUTS = "Command+s, Command+w" if MACOS or CLIENT else "Control+s, Alt+F4"
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
 # Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
@@ -131,7 +131,7 @@ SYSTEM_PROMPT = (
         + NOTE_RULE,
         calls=CALLS_PER_STEP,
         computer=COMPUTER,
-        editor="TextEdit" if MACOS else "notepad",
+        editor="TextEdit" if MACOS or CLIENT else "notepad",
         shortcuts=SHORTCUTS,
     )
     .format(calls=CALLS_PER_STEP)
@@ -162,7 +162,7 @@ DESKTOP_PROMPT = (
     + BATCH_RULE
     + (
         "Use open_app to launch applications. Use Command for Mac shortcuts. "
-        if MACOS
+        if MACOS or CLIENT
         else "To open an application press the Win key, type its name and press Enter. "
     )
     + "Typing goes to the focused window. Call answer "
@@ -278,7 +278,7 @@ if DESKTOP:
             or (MACOS and entry["function"]["name"] == "hold")
         ],
     ]
-    if MACOS:
+    if MACOS or CLIENT:
         TOOLS.append(
             tool(
                 "open_app",

@@ -35,7 +35,7 @@ func main() {
 // request sent while a task runs replaces it. An interrupt stops the task and
 // quits.
 func run(ctx context.Context, url string, in io.Reader, out io.Writer, interrupts <-chan os.Signal) error {
-	client, err := sglive.Dial(ctx, url)
+	client, err := sglive.Dial(ctx, url, false)
 	if err != nil {
 		return err
 	}
@@ -120,7 +120,7 @@ func command(ctx context.Context, client *sglive.Client, turn *sglive.Turn, line
 		}
 		id := rand.Text()
 		turn.Sent(id)
-		return client.SendText(ctx, id, line)
+		return client.SendText(ctx, id, line, "")
 	}
 }
 

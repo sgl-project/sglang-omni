@@ -9,7 +9,7 @@ import string
 import httpx
 from gateway.executor.actions import TOOL_CALL, parse_tool_call
 from gateway.executor.executor import MAX_STEPS
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import executor_headers, with_reasoning
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
@@ -119,8 +119,8 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
     return tools
 
 
-ROUTER_PROMPT = router_prompt(DESKTOP, MACOS)
-ROUTER_TOOLS = router_tools(DESKTOP, MACOS)
+ROUTER_PROMPT = router_prompt(DESKTOP, MACOS or CLIENT)
+ROUTER_TOOLS = router_tools(DESKTOP, MACOS or CLIENT)
 
 EXPLICIT_CLICK_COUNT = os.environ.get("EXPLICIT_CLICK_COUNT") == "1"
 CLICK_COUNT_TOOL = tool(
@@ -239,7 +239,7 @@ ENGLISH_WINDOWS_APPS: dict[str, str] = {
 
 
 def shortcut_key(letter: str) -> str:
-    if MACOS:
+    if MACOS or CLIENT:
         return f"Command+{letter}"
     elif not DESKTOP:
         return f"ControlOrMeta+{letter}"
@@ -307,8 +307,8 @@ TAB_NUMBERS: dict[str, int] = {
 
 def instant(text: str) -> dict[str, str | int] | None:
     phrase = text.strip().rstrip("。.!！ ")
-    chinese_apps = MACOS_APPS if MACOS else WINDOWS_APPS
-    english_apps = ENGLISH_MACOS_APPS if MACOS else ENGLISH_WINDOWS_APPS
+    chinese_apps = MACOS_APPS if MACOS or CLIENT else WINDOWS_APPS
+    english_apps = ENGLISH_MACOS_APPS if MACOS or CLIENT else ENGLISH_WINDOWS_APPS
     if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
         return {"action": "press_key", "key": shortcut_key("z")}
     elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
@@ -369,8 +369,10 @@ async def route_request(
 ) -> dict:
     if (route := instant(text)) is not None:
         return route
-    tools = router_tools(DESKTOP, MACOS)
-    target = ("Mac" if MACOS else "Windows computer") if DESKTOP else "web browser"
+    tools = router_tools(DESKTOP, MACOS or CLIENT)
+    target = (
+        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    )
     session = "\n".join(log) or "(nothing yet)"
     body = {
         "model": model,
@@ -386,7 +388,7 @@ async def route_request(
         "messages": [
             {
                 "role": "system",
-                "content": router_prompt(DESKTOP, MACOS).format(
+                "content": router_prompt(DESKTOP, MACOS or CLIENT).format(
                     target=target,
                     page="the screen" if DESKTOP else "a page",
                     vocabulary=vocabulary,
