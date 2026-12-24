@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Product</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { background: #fff; }
+  header .right { position: relative; }
+  #cartList { position: absolute; right: 0; top: 46px; width: 360px; padding: 16px 20px; color: #1f2430; }
+  #cartList div { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
+  main { width: 1080px; margin: 28px auto; }
+  .top { display: grid; grid-template-columns: 440px 1fr; gap: 56px; }
+  .picture { height: 340px; display: grid; place-items: center; border-radius: 14px; background: #f0f2f5; }
+  h1 { margin: 8px 0 4px; font-size: 28px; }
+  .price { margin: 14px 0; font-size: 26px; font-weight: 600; }
+  .buy { width: 280px; }
+  .buy button { width: 100%; padding: 12px; }
+  .tabs { display: flex; gap: 28px; margin-top: 28px; border-bottom: 1px solid #e2e5ea; }
+  .tabs button { padding: 10px 2px; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; color: #667085; }
+  .tabs button[aria-selected=true] { color: #1f2430; border-color: #2f6fed; }
+  .detail { min-height: 220px; padding-top: 12px; }
+  .detail p { margin: 8px 0; }
+  table { width: 560px; border-collapse: collapse; }
+  td { padding: 8px 4px; border-bottom: 1px solid #eceff3; }
+  td:first-child { width: 230px; color: #667085; }
+</style>
+</head>
+<body>
+<header><b id="shop"></b><span class="right"><button type="button" class="quiet" id="cart"></button><div class="card" id="cartList" hidden></div></span></header>
+<main>
+  <div class="top">
+    <div class="picture" id="picture"></div>
+    <div>
+      <h1 id="title"></h1><div class="hint" id="stars"></div><div class="price" id="price"></div><p id="blurb"></p>
+      <div class="buy"><label class="field"><span id="colourLabel"></span><select id="colour"></select></label><button type="button" id="add"></button></div>
+    </div>
+  </div>
+  <div class="tabs" role="tablist" id="tabs"></div>
+  <div class="detail" id="detail"></div>
+</main>
+<script src="kit.js"></script>
+<script src="products.js"></script>
+<script>
+const id = new URLSearchParams(location.search).get("item");
+const P = PRODUCTS[id];
+const state = {tab: 0, cart: []};
+
+function appState() {
+  return {...state, item: id, colour: find("colour").value};
+}
+
+const DRAWINGS = {
+  backpack: colour => `<svg width="230" height="290" viewBox="0 0 230 290"><path d="M85 40v-16a30 18 0 0 1 60 0v16" fill="none" stroke="#1f2430" stroke-width="9"/>
+    <rect x="30" y="38" width="170" height="236" rx="46" fill="${colour}"/><rect x="50" y="150" width="130" height="100" rx="18" fill="#00000026"/>
+    <path d="M50 120h130M66 182h98" stroke="#ffffffa0" stroke-width="5" stroke-linecap="round"/></svg>`,
+  headphones: colour => `<svg width="270" height="270" viewBox="0 0 270 270"><path d="M45 160v-25a90 90 0 0 1 180 0v25" fill="none" stroke="${colour}" stroke-width="18"/>
+    <rect x="20" y="145" width="58" height="96" rx="26" fill="${colour}"/><rect x="192" y="145" width="58" height="96" rx="26" fill="${colour}"/>
+    <rect x="66" y="152" width="18" height="82" rx="9" fill="#1f243055"/><rect x="186" y="152" width="18" height="82" rx="9" fill="#1f243055"/></svg>`,
+};
+
+function draw() {
+  find("picture").innerHTML = DRAWINGS[P.drawing](P.colours[find("colour").selectedIndex][1]);
+  find("cart").textContent = P.cart(state.cart.length);
+  find("cartList").replaceChildren(...state.cart.length ? state.cart.map((one, i) => make("div", {}, `${P.name} (${one.colour})`,
+    make("button", {type: "button", className: "link", textContent: P.out, onclick: () => { state.cart.splice(i, 1); toast(""); draw(); }}))) : [P.empty]);
+  find("tabs").replaceChildren(...P.tabs.map((name, i) => make("button", {type: "button", role: "tab", ariaSelected: state.tab === i, textContent: name, onclick: () => { state.tab = i; draw(); }})));
+  find("detail").replaceChildren(...state.tab === 1
+    ? [make("table", {}, make("tbody", {}, ...P.specs.map(([name, value]) => make("tr", {}, make("td", {textContent: name}), make("td", {textContent: value})))))]
+    : (state.tab === 0 ? P.text : P.reviews).map(text => make("p", {textContent: text})));
+}
+
+document.documentElement.lang = P.shop === COMMON_ZH.shop ? "zh-CN" : "en";
+document.title = P.name;
+for (const [name, text] of Object.entries({shop: P.shop, title: P.name, stars: `★ ${P.stars} (${P.votes})`, price: P.currency + P.price, blurb: P.blurb, colourLabel: P.colour, add: P.add})) find(name).textContent = text;
+find("colour").append(...P.colours.map(([name]) => new Option(name, name)));
+find("colour").onchange = draw;
+find("add").onclick = () => {
+  const colour = find("colour").value;
+  state.cart.push({item: id, colour});
+  toast(P.added(`${P.name} (${colour})`));
+  draw();
+};
+find("cart").onclick = () => { find("cartList").hidden = !find("cartList").hidden; };
+draw();
+</script>
+</body>
+</html>

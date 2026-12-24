@@ -10,8 +10,13 @@ from unittest.mock import patch
 import anthropic
 import httpx
 import pytest
-from gateway import executor, listen_ahead, server
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser as executor_browser
+from gateway.executor import options, prefill
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session import listen_ahead, routing
+from gateway.session.gateway import Gateway
+from patching import patched
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
@@ -38,8 +43,8 @@ class Session:
         self.router_texts: list[str] = []
         self.events: list[dict] = []
         self.asked: list[dict] = []
-        with patch.object(server, "LISTEN_AHEAD", listen_ahead):
-            self.gateway = server.Gateway()
+        with patched("session", "LISTEN_AHEAD", listen_ahead):
+            self.gateway = Gateway()
         self.gateway.tabs = Tabs([page])
         self.gateway.broadcast = self.record
         self.gateway.ask_confirm = self.decline
@@ -81,8 +86,8 @@ class Session:
     async def grid(self, selector: str) -> tuple[int, int]:
         box = await self.page.locator(selector).bounding_box()
         return (
-            round((box["x"] + box["width"] / 2) / executor.VIEWPORT["width"] * 1000),
-            round((box["y"] + box["height"] / 2) / executor.VIEWPORT["height"] * 1000),
+            round((box["x"] + box["width"] / 2) / options.VIEWPORT["width"] * 1000),
+            round((box["y"] + box["height"] / 2) / options.VIEWPORT["height"] * 1000),
         )
 
     async def draft(self, text: str) -> None:
@@ -122,7 +127,7 @@ def run(check, script, listen_ahead: bool = True, deltas=None) -> None:
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            page = await browser.new_page(viewport=executor.VIEWPORT)
+            page = await browser.new_page(viewport=options.VIEWPORT)
             await page.set_content(PAGE)
             session = Session(page, listen_ahead)
             await session.start()
@@ -134,7 +139,7 @@ def run(check, script, listen_ahead: bool = True, deltas=None) -> None:
 
     with (
         patch.object(Executor, "deltas", deltas or reply),
-        patch.object(executor, "SETTLE_S", 0),
+        patch.object(executor_browser, "SETTLE_S", 0),
     ):
         asyncio.run(main())
 
@@ -153,6 +158,20 @@ async def pause(session: Session) -> asyncio.Task:
         request = request or session.gateway.pending
         await asyncio.sleep(0.03)
     return request
+
+
+def test_dictation_start_with_nonbreaking_space_does_not_draft() -> None:
+    """A partial start command should not be planned as a browser action."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        try:
+            planner = listen_ahead.ListenAhead(gateway)
+            assert not planner.can_draft("Start dictation\u00a0please.")
+        finally:
+            await gateway.http.aclose()
+
+    asyncio.run(run())
 
 
 def test_flag_off_changes_nothing() -> None:
@@ -189,13 +208,104 @@ def test_partial_transcript_starts_a_draft() -> None:
     run(check, lambda text: state["line"])
 
 
-def test_draft_is_performed_at_commit_without_the_router() -> None:
+@pytest.mark.parametrize("end", ["continue", "final", "stop", "repeat", "dictating"])
+def test_busy_planner_keeps_only_the_latest_partial(end: str) -> None:
+    async def check(session: Session) -> None:
+        listener = session.gateway.listen_ahead
+        first = "fill the name"
+        latest = "fill the name with Ada"
+        await listener.hear(first, False)
+        job = listener.job
+        await asyncio.sleep(0)
+        await listener.hear("fill the name with Al", False)
+        await listener.hear(latest, False)
+        if end == "stop":
+            await listener.hear("stop", False)
+            with pytest.raises(asyncio.CancelledError):
+                await job
+            assert not session.of("draft")
+            return
+        if end == "final":
+            await listener.hear(latest, True)
+        elif end == "dictating":
+            session.gateway.dictating = True
+        elif end == "repeat":
+            await listener.hear(first, False)
+        await asyncio.wait_for(job, 10)
+        expected = [first, latest] if end == "continue" else [first]
+        assert [event["text"] for event in session.of("draft")] == expected
+        assert await session.clicks() == []
+        assert not session.of("action")
+
+    run(check, lambda text: "scroll 200")
+
+
+def test_late_partial_cannot_start_a_draft_after_the_final_transcript() -> None:
+    async def check(session: Session) -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def transcribe(pcm, sample):
+            started.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                pass
+            return "click the name field"
+
+        gateway = session.gateway
+        gateway.transcribe = transcribe
+        gateway.partials.feed([LOUD], listen_ahead.PARTIAL_EVERY_S)
+        job = gateway.partials.job
+        await asyncio.wait_for(started.wait(), 5)
+        await gateway.listen_ahead.hear("scroll down", True)
+        release.set()
+        await asyncio.wait_for(job, 5)
+        if gateway.listen_ahead.job:
+            await asyncio.wait_for(gateway.listen_ahead.job, 5)
+        assert not session.of("draft")
+
+    run(check, lambda text: "scroll 200")
+
+
+@pytest.mark.parametrize("queued", [True, False])
+def test_draft_checks_a_direction_added_at_the_end(queued: bool) -> None:
+    state = {}
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            '<button id="left">Left</button><button id="right">Right</button>'
+            "<script>window.clicks=[]; document.onclick=e=>clicks.push(e.target.id)</script>"
+        )
+        for name in ("left", "right"):
+            x, y = await session.grid(f"#{name}")
+            state[name] = f"click {x} {y} {name.title()}"
+        session.verdict = "no"
+        listener = session.gateway.listen_ahead
+        await listener.hear("Click the button", False)
+        if not queued:
+            await asyncio.wait_for(listener.job, 10)
+        await listener.hear("Click the button on", False)
+        await asyncio.wait_for(listener.job, 10)
+        assert len(session.of("draft")) == 2
+        await session.say_final("Click the button on the right")
+        assert await session.clicks() == ["right"]
+        assert session.calls["verify"] == 1
+
+    run(check, lambda text: state["right" if "on the right" in text else "left"])
+
+
+@pytest.mark.parametrize("queued", [True, False])
+def test_draft_is_performed_at_commit_without_the_router(queued: bool) -> None:
     state: dict = {}
 
     async def check(session: Session) -> None:
         x, y = await session.grid("#name")
         state["line"] = f"click {x} {y} Name"
-        await session.draft("fill the name")
+        if queued:
+            await session.gateway.listen_ahead.hear("fill the name", False)
+        else:
+            await session.draft("fill the name")
         await session.draft("fill the name with Alan")
         assert await session.clicks() == []
         session.router_delay_s = 30
@@ -206,9 +316,27 @@ def test_draft_is_performed_at_commit_without_the_router() -> None:
         assert actions[0].get("from_draft") is True
         assert actions[0].get("status") == "succeeded"
         assert (await session.clicks())[0] == "name"
-        assert session.calls["verify"] == 0
+        assert session.calls["verify"] == (1 if queued else 0)
 
     run(check, lambda text: state["line"])
+
+
+def test_ignore_after_a_draft_keeps_the_action_in_memory() -> None:
+    """The draft may have clicked before the executor's first reply is ignore."""
+    replies: list[str] = []
+
+    async def check(session: Session) -> None:
+        x, y = await session.grid("#name")
+        replies.extend([f"click {x} {y} Name", "ignore"])
+        await session.draft("Click the name field")
+        with patch.object(routing, "SPECULATE", False):
+            await session.say_final("Click the name field")
+        assert await session.clicks() == ["name"]
+        assert session.of("ignored")
+        assert session.gateway.memory.lines()[0] == 'User: "Click the name field"'
+        assert "click" in session.gateway.memory.lines()[1]
+
+    run(check, lambda text: replies.pop(0))
 
 
 @pytest.mark.parametrize("same", [True, False])
@@ -222,7 +350,7 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
         state["step"] = state["draft"] if same else "scroll 200"
         await session.draft("fill the name")
         state["requests"].clear()
-        with patch.object(server, "SPECULATE", True):
+        with patch.object(routing, "SPECULATE", True):
             await session.say_final("fill the name with Ada")
         assert await session.clicks() == ["name"]
         actions = session.of("action")
@@ -274,7 +402,7 @@ def run_with_ada(check, state: dict) -> None:
         x, y = await session.grid("#name")
         state.update(draft=f"click {x} {y} Name", requests=[])
         await session.draft("fill the name")
-        with patch.object(server, "SPECULATE", True):
+        with patch.object(routing, "SPECULATE", True):
             await check(session)
         assert await session.clicks() == ["name"]
         assert await session.page.input_value("#name") == "Ada"
@@ -351,7 +479,7 @@ def test_planning_again_does_not_warm_frames_for_the_failed_run() -> None:
     state: dict = {"fail": httpx.ReadError("dropped")}
     warmed_after_close: list[bool] = []
 
-    class Prefill(executor.FramePrefill):
+    class Prefill(prefill.FramePrefill):
         closed = False
 
         def warm(self, body: dict) -> None:
@@ -362,9 +490,9 @@ def test_planning_again_does_not_warm_frames_for_the_failed_run() -> None:
 
     async def check(session: Session) -> None:
         with (
-            patch.object(executor, "FramePrefill", Prefill),
-            patch.object(executor, "PREFILL", True),
-            patch.object(executor, "SETTLE_S", 0.3),
+            patched("executor", "FramePrefill", Prefill),
+            patch.object(executor_browser, "DRAFT_STEPS", True),
+            patch.object(executor_browser, "SETTLE_S", 0.3),
         ):
             await session.say_final("fill the name with Ada")
         assert len(state["requests"]) > 1 and True not in warmed_after_close
@@ -395,7 +523,7 @@ def test_refused_draft_leaves_the_speculative_step_in_place() -> None:
         state["line"] = f"click {x} {y} Name"
         await session.draft("fill the name")
         session.verdict = "no"
-        with patch.object(server, "SPECULATE", True):
+        with patch.object(routing, "SPECULATE", True):
             await session.say_final("focus the name box")
         assert await session.clicks() == ["name"]
         assert not session.of("action")[0].get("from_draft")
@@ -769,9 +897,13 @@ def test_first_step_after_a_draft_click_waits_for_the_page() -> None:
             )
             return await screenshot(self)
 
-        with patch.object(executor, "SETTLE_S", 0.4):
-            with patch.object(Executor, "screenshot", timed):
-                await session.say_final("fill the name")
+        # An early frame of --draft-steps comes before the page has settled.
+        with (
+            patch.object(executor_browser, "DRAFT_STEPS", False),
+            patch.object(executor_browser, "SETTLE_S", 0.4),
+            patch.object(Executor, "screenshot", timed),
+        ):
+            await session.say_final("fill the name")
         # NaN before the click: only the screenshots taken after it are timed.
         after = [ms for ms in state["steps"] if ms is not None and ms == ms]
         assert after and after[0] >= 380
@@ -820,6 +952,8 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
 
         async def describe(self) -> str:
             return "1. Example"
+
+        describe_for_executor = describe
 
     async def noop(*args, **kwargs) -> None:
         return None
@@ -872,7 +1006,7 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
                 )
 
         with (
-            patch.object(executor, "STYLE", style),
+            patched("executor", "STYLE", style),
             patch.object(Executor, "deltas", fake_deltas),
             patch.object(Executor, "ask_tools_model", fake_tools),
             patch.object(Executor, "settle", noop),

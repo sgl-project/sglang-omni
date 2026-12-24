@@ -27,7 +27,7 @@ from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass
 from functools import partial
 from itertools import islice
-from typing import Any, Callable, Generic, Literal, cast
+from typing import Any, Callable, Generic, Literal
 
 import sglang.srt.runtime_context as runtime_context
 import torch
@@ -5721,8 +5721,13 @@ class OmniScheduler(Generic[RequestDataT]):
             return local
         else:
             # note (zhumengzhiren): Only the entry rank owns deferred results. Even an idle follower participates.
-            gathered = cast(list[list[str]], self.tp_all_gather_objects(local))
-            return sorted({rid for requests in gathered for rid in requests})
+            gathered_ids: set[str] = set()
+            for rank_requests in self.tp_all_gather_objects(local):
+                assert isinstance(rank_requests, list)
+                for request_id in rank_requests:
+                    assert isinstance(request_id, str)
+                    gathered_ids.add(request_id)
+            return sorted(gathered_ids)
 
     def can_update_active_requests(self, previously_paused: bool | None = None) -> bool:
         engine_paused = (

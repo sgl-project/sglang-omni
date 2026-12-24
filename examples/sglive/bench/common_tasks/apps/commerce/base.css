@@ -1,0 +1,33 @@
+* { box-sizing: border-box; }
+:root { --accent: #0f766e; --soft: #e6f4f2; --ink: #1d2433; --muted: #5d6b82; --line: #dfe3ea; }
+body { margin: 0; font: 16px/1.5 system-ui, "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; background: #f5f6f8; color: var(--ink); }
+body.locked { overflow: hidden; }
+h1 { margin: 0 0 16px; font-size: 26px; }
+h2 { margin: 0 0 12px; font-size: 19px; }
+h3 { margin: 0 0 8px; font-size: 16px; }
+p { margin: 0 0 10px; }
+small { color: var(--muted); font-size: 14px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; padding: 9px 16px; border: 1px solid #c5ccd8; border-radius: 8px; background: #fff; white-space: nowrap; }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.link { padding: 4px 0; border: 0; background: none; color: var(--accent); }
+button.chosen { background: var(--soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+input[type=text], select, textarea { width: 100%; padding: 9px 12px; border: 1px solid #c5ccd8; border-radius: 8px; background: #fff; }
+input[type=radio], input[type=checkbox] { width: 18px; height: 18px; margin: 0; flex: none; accent-color: var(--accent); }
+input[type=range] { width: 100%; margin: 4px 0; accent-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.panel { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+.option { display: flex; align-items: center; gap: 10px; padding: 6px 0; cursor: pointer; }
+.option small { margin-left: auto; }
+.row { display: flex; align-items: center; gap: 12px; }
+.spread { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.stack > * + * { margin-top: 14px; }
+.total { font-size: 19px; font-weight: 700; border-top: 1px solid var(--line); padding-top: 12px; }
+.problem { color: #b42318; }
+.good { color: #067647; }
+.stepper { display: inline-flex; align-items: center; border: 1px solid #c5ccd8; border-radius: 8px; background: #fff; overflow: hidden; }
+.stepper button { width: 38px; height: 36px; padding: 0; border: 0; border-radius: 0; font-size: 20px; }
+.stepper output, .stepper input[type=text] { width: 42px; padding: 4px 0; border: 0; border-radius: 0; text-align: center; font-weight: 600; }
+.picture { display: grid; place-items: center; background: #f1f3f6; border-radius: 10px; }
+.picture svg { width: 70%; height: 86%; }

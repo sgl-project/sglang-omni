@@ -9,12 +9,15 @@ from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, Mock, patch
 
 from gateway import server
-from gateway.executor import Tabs
+from gateway.executor.tabs import Tabs
+from gateway.session import gateway
+from gateway.session.gateway import Gateway
+from patching import patched
 
 
 class PreviewTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.gateway = server.Gateway()
+        self.gateway = Gateway()
         self.addAsyncCleanup(self.gateway.http.aclose)
         self.page = AsyncMock(url="about:blank")
         self.page.title.return_value = "Mail"
@@ -22,12 +25,12 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.tabs = Tabs([self.page])
         self.socket = AsyncMock(headers={})
         self.enterContext(patch.object(server, "gateway", self.gateway))
-        self.enterContext(patch.object(server, "FRONT_WS", ""))
-        self.enterContext(patch.object(server, "DESKTOP", False))
-        self.enterContext(patch.object(server, "SESSION_LOG", os.devnull))
+        self.enterContext(patched("session", "FRONT_WS", ""))
+        self.enterContext(patched("session", "DESKTOP", False))
+        self.enterContext(patch.object(gateway, "SESSION_LOG", os.devnull))
 
     async def tick(self, count: int = 1) -> None:
-        with patch.object(server, "asyncio", wraps=asyncio) as clock:
+        with patched("session", "asyncio", wraps=asyncio) as clock:
             clock.sleep = AsyncMock(side_effect=[None] * count)
             with self.assertRaises(StopAsyncIteration):
                 await self.gateway.frame_loop()
@@ -90,12 +93,18 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             self.page.screenshot.assert_awaited_once()
             self.page.screenshot.reset_mock()
             self.gateway.front = AsyncMock()
-            with patch.object(server, "time", Mock(monotonic=Mock(return_value=100))):
+            with patched(
+                "session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)
+            ):
                 await self.tick(2)
             self.page.screenshot.assert_awaited_once()
             self.page.title.assert_not_awaited()
             self.gateway.front.send.assert_awaited_once()
-            self.socket.send_text.assert_not_awaited()
+            events = [json.loads(c.args[0]) for c in self.socket.send_text.mock_calls]
+            upload = {"type": "screen_upload", "id": events[0]["id"]}
+            self.assertEqual(
+                events, [{**upload, "state": "start"}, {**upload, "state": "end"}]
+            )
 
         await self.connect(messages())
 
@@ -131,7 +140,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             return b"stale"
 
         self.page.screenshot.side_effect = navigate
-        with patch.object(server, "time", Mock(monotonic=Mock(return_value=100))):
+        with patched("session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)):
             await self.tick(2)
         self.gateway.front.send.assert_awaited_once()
         frame = json.loads(self.gateway.front.send.await_args.args[0])

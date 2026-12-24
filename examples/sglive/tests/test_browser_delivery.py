@@ -8,17 +8,20 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from gateway import server
-from gateway.executor import Tabs
+from gateway.executor.tabs import Tabs
+from gateway.session import gateway
+from gateway.session.gateway import Gateway
+from patching import patched
 
 
 class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.gateway = server.Gateway()
+        self.gateway = Gateway()
         self.addAsyncCleanup(self.gateway.http.aclose)
         self.enterContext(patch.object(server, "gateway", self.gateway))
-        self.enterContext(patch.object(server, "DESKTOP", False))
-        self.enterContext(patch.object(server, "FRONT_WS", ""))
-        self.enterContext(patch.object(server, "SESSION_LOG", os.devnull))
+        self.enterContext(patched("session", "DESKTOP", False))
+        self.enterContext(patched("session", "FRONT_WS", ""))
+        self.enterContext(patch.object(gateway, "SESSION_LOG", os.devnull))
         self.blocked = asyncio.Event()
         self.release = asyncio.Event()
         self.slow = await self.connect(slow=True)
@@ -66,7 +69,7 @@ class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(self.fast.sent.get(), 1), first)
 
     async def preview_ticks(self, count: int) -> None:
-        with patch.object(server, "asyncio", wraps=asyncio) as clock:
+        with patched("session", "asyncio", wraps=asyncio) as clock:
             clock.sleep = AsyncMock(side_effect=[None] * count)
             with self.assertRaises(StopAsyncIteration):
                 await self.gateway.frame_loop()
@@ -106,7 +109,7 @@ class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
         page.screenshot.reset_mock()
         page.title.reset_mock()
         self.gateway.front = AsyncMock()
-        with patch.object(server, "time", Mock(monotonic=Mock(return_value=100))):
+        with patched("session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)):
             await self.preview_ticks(3)
         page.screenshot.assert_awaited_once()
         page.title.assert_not_awaited()

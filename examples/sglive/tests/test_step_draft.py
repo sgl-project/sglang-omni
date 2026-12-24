@@ -7,8 +7,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from gateway import executor
-from gateway.executor import Executor, FramePrefill, Tabs
+from gateway.executor import browser, prompts
+from gateway.executor import requests as executor_requests
+from gateway.executor.executor import Executor
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.tabs import Tabs
 from test_frame_prefill import jpeg
 
 DONE = b"data: [DONE]\n\n"
@@ -80,7 +83,7 @@ class Run:
         self.confirm = AsyncMock(return_value=False)
         self.emit = AsyncMock()
         self.agent = Executor(
-            "https://example.org/v1",
+            "http://127.0.0.1:1/v1",
             "test",
             Tabs([self.page] * tabs),
             self.emit,
@@ -141,14 +144,16 @@ class Run:
 
 @pytest.fixture(autouse=True)
 def flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(executor, "PREFILL", True)
-    monkeypatch.setattr(executor, "DRAFT", True)
+    monkeypatch.setattr(browser, "DRAFT_STEPS", True)
 
 
 def test_same_request_uses_the_draft() -> None:
     run = Run([FIRST, "done drafted"])
     assert asyncio.run(run.answer()) == "drafted"
-    assert [body["max_tokens"] for body in run.bodies] == [300, 300]
+    assert [body["max_tokens"] for body in run.bodies] == [
+        executor_requests.LINE_MAX_TOKENS,
+        executor_requests.LINE_MAX_TOKENS,
+    ]
     assert [event["drafted"] for event in run.events("done")] == [True]
 
 
@@ -171,12 +176,15 @@ def test_live_stream_error_discards_the_last_line(text: str) -> None:
     assert not run.events("done")
 
 
-def test_draft_without_an_action_is_asked_again() -> None:
-    run = Run([FIRST, "", "done fresh"])
+@pytest.mark.parametrize("draft", ["", "<think>\nclick 90 90 example\n"])
+def test_draft_without_an_action_is_asked_again(draft: str) -> None:
+    """An example in an unfinished think block used to cause an extra click."""
+    run = Run([FIRST, draft, "done fresh"])
     assert asyncio.run(run.answer()) == "fresh"
+    assert run.clicks == 1
     drafted, again = (body["messages"][-1]["content"] for body in run.bodies[1:])
     assert again[0] == drafted[0]
-    assert again[1]["text"] == drafted[1]["text"] + executor.NO_ACTION_NOTE
+    assert again[1]["text"] == drafted[1]["text"] + prompts.NO_ACTION_NOTE
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
@@ -287,24 +295,18 @@ def test_title_change_after_the_claim_drops_the_draft(
     assert "Inbox" in text[1] and "Sent" in text[2]
 
 
-def test_off_only_prefills(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(executor, "DRAFT", False)
-    run = Run([FIRST, "x", "done ok"])
+@pytest.mark.parametrize(
+    ("draft_steps", "base_url"),
+    [(False, "http://127.0.0.1:1/v1"), (True, "https://example.org/v1")],
+    ids=["off", "hosted"],
+)
+def test_no_draft_when_off_or_at_a_hosted_endpoint(
+    monkeypatch: pytest.MonkeyPatch, draft_steps: bool, base_url: str
+) -> None:
+    """A hosted endpoint may charge for a draft that is thrown away."""
+    monkeypatch.setattr(browser, "DRAFT_STEPS", draft_steps)
+    run = Run([FIRST, "done ok"])
+    run.agent.base_url = base_url
     assert asyncio.run(run.answer()) == "ok"
-    assert [body["max_tokens"] for body in run.bodies] == [300, 1, 300]
+    assert len(run.bodies) == 2
     assert "drafted" not in run.actions[0]
-    assert run.events("done") == [
-        {"type": "done", "status": "completed", "answer": "ok"}
-    ]
-
-
-def test_draft_without_prefill_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(executor, "PREFILL", False)
-    runs = []
-    for draft in (True, False):
-        monkeypatch.setattr(executor, "DRAFT", draft)
-        runs.append(Run([FIRST, "done ok"]))
-        assert asyncio.run(runs[-1].answer()) == "ok"
-    assert len(runs[0].bodies) == 2
-    assert runs[0].bodies == runs[1].bodies
-    assert "drafted" not in runs[0].actions[0]

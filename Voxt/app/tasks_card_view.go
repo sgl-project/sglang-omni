@@ -63,8 +63,14 @@ func taskCardStatus(c *ui.Context, task *taskViewState) {
 		if task.Running {
 			status += " · " + task.Time
 		}
+		if task.Sends {
+			status += " · " + i18n.T("Sending the screen")
+		}
 		ui.Text(c, status).FontSize(12).TextColor(k.Text2).SingleLine()
 	})
+	if task.Hint != "" {
+		ui.Text(c.Key("hint"), task.Hint).FontSize(12.5).TextColor(k.Text2).Shrink(0)
+	}
 }
 
 // taskTurns are the earlier turns, above what taskCardBody shows, which

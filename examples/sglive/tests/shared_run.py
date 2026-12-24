@@ -18,8 +18,16 @@ import httpx
 from playwright.async_api import Browser, async_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from gateway import executor, server
-from gateway.executor import VIEWPORT, Tabs
+from gateway import server
+from gateway.executor import browser as executor_browser
+from gateway.executor import executor
+from gateway.executor import prefill as executor_prefill
+from gateway.executor import requests as executor_requests
+from gateway.executor.options import VIEWPORT
+from gateway.executor.tabs import Tabs
+from gateway.session import options, routing, speech
+from gateway.session.gateway import Gateway
+from patching import patched_all
 
 PAGE = """
 <style>
@@ -96,9 +104,9 @@ class ServerLoad:
         while True:
             try:
                 reply = await client.get(
-                    f"{server.EXECUTOR_URL}/loads",
-                    headers=executor.executor_headers(),
-                    timeout=executor.LOADS_TIMEOUT_S,
+                    f"{options.EXECUTOR_URL}/loads",
+                    headers=executor_requests.executor_headers(),
+                    timeout=executor_prefill.LOADS_TIMEOUT_S,
                 )
                 if reply.status_code in (401, 403, 404, 405):
                     self.errors += 1
@@ -109,7 +117,7 @@ class ServerLoad:
             await asyncio.sleep(0.2)
 
 
-class Session(server.Gateway):
+class Session(Gateway):
     """Record the gateway events for one isolated page without a WebSocket."""
 
     def __init__(self) -> None:
@@ -241,8 +249,8 @@ def summary(rows: list[Result]) -> dict[str, int | dict[str, float] | None]:
 
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-url", default=server.EXECUTOR_URL)
-    parser.add_argument("--model", default=server.EXECUTOR_MODEL)
+    parser.add_argument("--base-url", default=options.EXECUTOR_URL)
+    parser.add_argument("--model", default=options.EXECUTOR_MODEL)
     parser.add_argument("--sessions", type=int, nargs="+", default=[1, 2, 4, 8, 16])
     parser.add_argument(
         "--modes",
@@ -271,15 +279,15 @@ async def main() -> None:
         or args.timeout <= 0
     ):
         parser.error("sessions, rounds and timeout must be positive")
-    if server.DESKTOP or server.LISTEN_AHEAD:
+    if server.DESKTOP or speech.LISTEN_AHEAD:
         parser.error("use browser mode with LISTEN_AHEAD disabled")
     endpoint = args.base_url.rstrip("/")
     async with async_playwright() as playwright, AsyncExitStack() as stack:
         browser = await playwright.chromium.launch()
         stack.push_async_callback(browser.close)
         stack.enter_context(
-            patch.multiple(
-                server,
+            patched_all(
+                "session",
                 VISION_URL=endpoint,
                 EXECUTOR_URL=endpoint,
                 VISION_MODEL=args.model,
@@ -295,9 +303,9 @@ async def main() -> None:
                     load = ServerLoad() if args.collect_loads else None
                     with (
                         patch.object(
-                            server, "SPECULATE", mode in ("speculate", "both")
+                            routing, "SPECULATE", mode in ("speculate", "both")
                         ),
-                        patch.multiple(executor, PREFILL=draft, DRAFT=draft),
+                        patch.object(executor_browser, "DRAFT_STEPS", draft),
                     ):
                         rows = await batch(
                             browser, count, args.timeout, args.late_change, load

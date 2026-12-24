@@ -20,12 +20,10 @@ from dotenv import load_dotenv  # noqa: E402
 from gateway import config  # noqa: E402
 
 config.settings = config.Settings(desktop=True)
-from gateway.executor import (  # noqa: E402
-    GRID_COORDS,
-    SYSTEM_PROMPT,
-    is_command,
-    parse_action,
-)
+from gateway.executor.actions import is_command  # noqa: E402
+from gateway.executor.actions import parse_action  # noqa: E402
+from gateway.executor.prompts import GRID_COORDS  # noqa: E402
+from gateway.executor.prompts import SYSTEM_PROMPT  # noqa: E402
 from PIL import Image  # noqa: E402
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
