@@ -18,14 +18,22 @@ type AudioCleanRequest struct {
 
 // AudioCleanReport mirrors dsp.Report with JSON tags for the Swift bridge.
 type AudioCleanReport struct {
-	HighPass bool    `json:"highPass"`
-	Level    bool    `json:"level"`
-	FloorDB  float64 `json:"floorDB"`
-	SpeechDB float64 `json:"speechDB"`
-	PeakDB   float64 `json:"peakDB"`
-	GainDB   float64 `json:"gainDB"`
-	Limited  int     `json:"limited"`
-	Clipped  int     `json:"clipped"`
+	HighPass        bool    `json:"highPass"`
+	Level           bool    `json:"level"`
+	FloorDB         float64 `json:"floorDB"`
+	SpeechDB        float64 `json:"speechDB"`
+	PeakDB          float64 `json:"peakDB"`
+	GainDB          float64 `json:"gainDB"`
+	Limited         int     `json:"limited"`
+	Clipped         int     `json:"clipped"`
+	DenoiseBypassed bool    `json:"denoiseBypassed"`
+	DenoiseWetMix   float64 `json:"denoiseWetMix"`
+	DenoiseTrigger  string  `json:"denoiseTrigger,omitempty"`
+	VADSidechain    bool    `json:"vadSidechain"`
+	PreFloorDB      float64 `json:"preFloorDB"`
+	PreSNRDB        float64 `json:"preSNRDB"`
+	PostSNRDB       float64 `json:"postSNRDB"`
+	NoiseDropDB     float64 `json:"noiseDropDB"`
 }
 
 // AudioCleanResult returns the cleaned PCM16 bytes and acoustic metrics.
@@ -48,14 +56,22 @@ func CleanAudio(req AudioCleanRequest) (AudioCleanResult, error) {
 	return AudioCleanResult{
 		PCMBase64: base64.StdEncoding.EncodeToString(res.PCM),
 		Report: AudioCleanReport{
-			HighPass: res.Report.HighPass,
-			Level:    res.Report.Level,
-			FloorDB:  res.Report.FloorDB,
-			SpeechDB: res.Report.SpeechDB,
-			PeakDB:   res.Report.PeakDB,
-			GainDB:   res.Report.GainDB,
-			Limited:  res.Report.Limited,
-			Clipped:  res.Report.Clipped,
+			HighPass:        res.Report.HighPass,
+			Level:           res.Report.Level,
+			FloorDB:         res.Report.FloorDB,
+			SpeechDB:        res.Report.SpeechDB,
+			PeakDB:          res.Report.PeakDB,
+			GainDB:          res.Report.GainDB,
+			Limited:         res.Report.Limited,
+			Clipped:         res.Report.Clipped,
+			DenoiseBypassed: res.Report.DenoiseBypassed,
+			DenoiseWetMix:   res.Report.DenoiseWetMix,
+			DenoiseTrigger:  res.Report.DenoiseTrigger,
+			VADSidechain:    res.Report.VADSidechain,
+			PreFloorDB:      res.Report.PreFloorDB,
+			PreSNRDB:        res.Report.PreSNRDB,
+			PostSNRDB:       res.Report.PostSNRDB,
+			NoiseDropDB:     res.Report.NoiseDropDB,
 		},
 	}, nil
 }

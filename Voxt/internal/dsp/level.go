@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp/gtcrn"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
@@ -135,15 +136,38 @@ func ProcessFile(pcm []byte, rate int, p Params, vp vad.Params) File {
 	}
 	p = p.Resolved()
 	var rep Report
+	rep.DenoiseBypassed = true
+	rep.DenoiseTrigger = "bypass"
 	out := pcm
 	if !p.HighPassOff {
 		hp := NewHighPass(rate, p.HighPassHz)
 		out = hp.Process(pcm)
 		rep.HighPass, rep.Clipped = true, hp.Clipped
 	}
-	an := vad.Analyze(out, rate, vp)
+	vadBus := out
+	if !p.DenoiseOff && rate == gtcrn.SampleRate {
+		asrPCM, vadPCM, drep, err := gtcrn.ProcessSplitPCM16(out, p.Denoise)
+		if err == nil {
+			rep.DenoiseBypassed = drep.Bypassed
+			rep.DenoiseWetMix = drep.WetMix
+			rep.DenoiseTrigger = drep.Trigger
+			rep.VADSidechain = drep.VADSidechain
+			rep.PreFloorDB = drep.FloorDB
+			rep.PreSNRDB = drep.SNRDB
+			if !drep.Bypassed {
+				out = asrPCM
+				vadBus = vadPCM
+				postFloor, _, postSNR := gtcrn.EstimateFloorAndSNRDB(out)
+				rep.PostSNRDB = postSNR
+				rep.NoiseDropDB = max(0, drep.FloorDB-postFloor)
+			} else {
+				rep.PostSNRDB = drep.SNRDB
+			}
+		}
+	}
+	an := vad.Analyze(vadBus, rate, vp)
 	both := an
-	if rep.HighPass {
+	if rep.HighPass || !rep.DenoiseBypassed {
 		both = vad.Merge(an, vad.Analyze(pcm, rate, vp))
 	}
 	rep.FloorDB = an.FloorDB
@@ -163,7 +187,7 @@ func ProcessFile(pcm []byte, rate int, p Params, vp vad.Params) File {
 		}
 		out, rep.Limited = dst, lim.n
 	}
-	if !rep.HighPass && !rep.Level {
+	if !rep.HighPass && rep.DenoiseBypassed && !rep.Level {
 		out = append([]byte(nil), pcm[:len(pcm)/2*2]...)
 	}
 	return File{PCM: out, Analysis: both, Filtered: an, Report: rep}

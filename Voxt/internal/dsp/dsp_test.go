@@ -303,9 +303,9 @@ func TestExtremes(t *testing.T) {
 	if f := ProcessFile(zero, rate, Params{}, vad.Params{}); !bytes.Equal(f.PCM, zero) {
 		t.Error("zeros changed")
 	}
-	// Both stages off: a copy.
+	// All stages off: a copy.
 	pcm := toPCM(sine(sec(1), 50, -20, 0))
-	f := ProcessFile(pcm, rate, Params{HighPassOff: true, LevelOff: true}, vad.Params{})
+	f := ProcessFile(pcm, rate, Params{HighPassOff: true, DenoiseOff: true, LevelOff: true}, vad.Params{})
 	if !bytes.Equal(f.PCM, pcm) || &f.PCM[0] == &pcm[0] {
 		t.Error("off: not a copy")
 	}
