@@ -1616,15 +1616,33 @@ def test_total_backlog_cap_fails_the_longest_idle_reader(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("aborted", [False, True])
-def test_late_chunk_cannot_evict_another_reader(aborted: bool) -> None:
+async def fail_with_unavailable_abort(
+    coordinator: Coordinator,
+    control_plane: RecordingCoordinatorControlPlane,
+    request_id: str,
+) -> None:
+    async def unavailable_abort(msg: AbortMessage) -> None:
+        raise RuntimeError("abort transport unavailable")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(control_plane, "broadcast_abort", unavailable_abort)
+        await coordinator.handle_completion(
+            CompleteMessage(request_id, "decode", False, error="decode failed")
+        )
+    assert coordinator.requests[request_id].state == RequestState.FAILED
+
+
+@pytest.mark.parametrize("end", ["completed", "aborted", "failed"])
+def test_late_chunk_cannot_evict_another_reader(end: str) -> None:
     async def run() -> None:
         coordinator, control_plane = backlog_coordinator(max_total_backlog_bytes=10)
         live = await open_stream_and_take_one(coordinator, "live", 2)
         ending = await open_stream_and_take_one(coordinator, "ending", 2)
         queued = audio_chunk("live", 6)
         await coordinator.handle_stream(queued)
-        if aborted:
+        if end == "failed":
+            await fail_with_unavailable_abort(coordinator, control_plane, "ending")
+        elif end == "aborted":
             await coordinator.abort("ending")
         else:
             await coordinator.handle_completion(audio_completion("ending", 2))
@@ -1633,15 +1651,16 @@ def test_late_chunk_cannot_evict_another_reader(aborted: bool) -> None:
         await coordinator.handle_stream(audio_chunk("ending", 6))
         assert await anext(live) == queued
         assert coordinator.health()["stream_delivery"]["failed_stream_count"] == 0
-        if aborted:
-            with pytest.raises(RuntimeError, match="aborted"):
+        if end != "completed":
+            with pytest.raises(RuntimeError, match=end):
                 await anext(ending)
         else:
             assert await anext(ending) == audio_completion("ending", 2)
             await ending.aclose()
         assert coordinator.health()["stream_delivery"]["stream_backlog_bytes"] == 0
+        assert "ending" not in coordinator.requests
         assert [msg.request_id for msg in control_plane.aborts] == (
-            ["ending"] if aborted else []
+            ["ending"] if end != "completed" else []
         )
         await live.aclose()
 
@@ -1781,16 +1800,13 @@ def test_backlog_cap_reaches_a_reader_whose_failed_request_is_still_owned() -> N
         stream = await open_stream_and_take_one(coordinator, "req-1", 4)
         await coordinator.handle_stream(audio_chunk("req-1", 4))
 
-        async def unavailable_abort(msg: AbortMessage) -> None:
-            raise RuntimeError("abort transport unavailable")
+        await fail_with_unavailable_abort(coordinator, control_plane, "req-1")
 
-        control_plane.broadcast_abort = unavailable_abort
-        await coordinator.handle_completion(
-            CompleteMessage("req-1", "decode", False, error="boom")
-        )
-        assert coordinator.requests["req-1"].state == RequestState.FAILED
-
-        await coordinator.handle_stream(audio_chunk("req-1", 8))
+        # Bytes queued before the failure still count against the cap.
+        other, first = await open_stream(coordinator, "req-2")
+        await coordinator.handle_stream(audio_chunk("req-2", 8))
+        assert await first == audio_chunk("req-2", 8)
+        await other.aclose()
 
         with pytest.raises(QueueFullError):
             await asyncio.wait_for(anext(stream), timeout=1)
