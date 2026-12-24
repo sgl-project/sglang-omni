@@ -1147,6 +1147,132 @@ def test_windows_touch_and_pen_taps_count_as_the_user(
     assert interruptions == expected
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+@pytest.mark.parametrize(
+    "pid,kind,target,confirm_acts,question_acts",
+    [
+        (77, "LeftMouseDown", 77, True, True),
+        (77, "LeftMouseDown", 78, False, False),
+        (77, "ScrollWheel", 77, True, True),
+        (77, "ScrollWheel", 78, False, False),
+        (77, "KeyDown", 77, True, True),
+        (77, "KeyDown", 78, False, False),
+        (77, "Escape", 77, False, False),
+        (None, "LeftMouseDown", 77, False, True),
+        ("77", "LeftMouseDown", 77, False, True),
+    ],
+)
+@pytest.mark.parametrize("asks", ["confirm_request", "assistant_message"])
+def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
+    monkeypatch: pytest.MonkeyPatch,
+    asks: str,
+    pid: int | str | None,
+    kind: str,
+    target: int,
+    confirm_acts: bool,
+    question_acts: bool,
+) -> None:
+    """When a Windows client names its process in hello, only input on its windows is exempt during prompts."""
+    acts = confirm_acts if asks == "confirm_request" else question_acts
+    user32 = Mock()
+    user32.GetForegroundWindow.return_value = 500
+    user32.WindowFromPoint.return_value = 500
+
+    def get_window_pid(window: int, out_pid) -> int:
+        out_pid._obj.value = target
+        return 1
+
+    user32.GetWindowThreadProcessId.side_effect = get_window_pid
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+
+    async def run() -> None:
+        gateway = Gateway()
+        with (
+            patch("gateway.desktop.windows.keyboard.Listener") as keyboard_listener,
+            patch("gateway.desktop.windows.mouse.Listener") as mouse_listener,
+        ):
+            listeners = on_physical_input(gateway.on_input)
+
+        key_filter = keyboard_listener.call_args.kwargs["win32_event_filter"]
+        mouse_filter = mouse_listener.call_args.kwargs["win32_event_filter"]
+        page = Desktop(monitor=listeners)
+        page.keyboard = Mock(
+            press=AsyncMock(side_effect=lambda key: page.actions.append("press_key"))
+        )
+        gateway.tabs = Tabs([page])
+        inbox: asyncio.Queue[dict] = asyncio.Queue()
+        asked, finished = asyncio.Event(), asyncio.Event()
+
+        async def record(event: dict) -> None:
+            if event["type"] == asks:
+                asked.set()
+            elif event["type"] in ("action", "done", "stopped"):
+                finished.set()
+
+        async def ask(agent: Executor, task: str) -> None:
+            page.actions.append(await agent.ask("Which day?"))
+            await agent.emit({"type": "done", "answer": ""})
+
+        monkeypatch.setattr(Executor, "run", ask)
+        monkeypatch.setattr(gateway, "broadcast", record)
+        monkeypatch.setattr(server, "gateway", gateway)
+        patch_all(monkeypatch, "session", "DESKTOP", True)
+        patch_all(monkeypatch, "session", "MACOS", False)
+        patch_all(monkeypatch, "session", "FRONT_WS", "")
+        monkeypatch.setattr(server, "own_page", lambda socket: True)
+        monkeypatch.setattr(server, "local_client", lambda socket: True)
+        monkeypatch.setattr(
+            routing,
+            "route_request",
+            AsyncMock(
+                return_value=(
+                    {"action": "press_key", "key": "Alt+F4"}
+                    if asks == "confirm_request"
+                    else {"action": "look"}
+                )
+            ),
+        )
+
+        def send(**event) -> None:
+            inbox.put_nowait({"type": "websocket.receive", "text": json.dumps(event)})
+
+        client = asyncio.create_task(
+            server.client_socket(AsyncMock(receive=AsyncMock(side_effect=inbox.get)))
+        )
+        send(type="hello", pid=pid)
+        send(type="text", text="close the window")
+        await asyncio.wait_for(asked.wait(), 1)
+        if kind in ("KeyDown", "Escape"):
+            key_filter(
+                windows_desktop.WM_KEYDOWN,
+                Mock(flags=0, vkCode=0x1B if kind == "Escape" else 0x41),
+            )
+        else:
+            message = (
+                windows_desktop.mouse.Listener.WM_LBUTTONDOWN
+                if kind == "LeftMouseDown"
+                else windows_desktop.mouse.Listener.WM_MOUSEWHEEL
+            )
+            mouse_filter(
+                message,
+                Mock(flags=0, dwExtraInfo=None, pt=Mock(x=100, y=200)),
+            )
+        await asyncio.sleep(0)
+        if asks == "confirm_request":
+            send(type="confirm", id=gateway.confirmation_id, ok=True)
+        else:
+            send(type="question_response", id=gateway.question_id, text="press_key")
+        await asyncio.wait_for(finished.wait(), 1)
+        assert page.actions == (["press_key"] if acts else [])
+        assert getattr(listeners, "client_process_id", None) is None
+        inbox.put_nowait({"type": "websocket.disconnect"})
+        await client
+        assert gateway.client_process_id is None
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
 def test_windows_click_releases_button_when_cancelled_during_hold(
     monkeypatch: pytest.MonkeyPatch,
