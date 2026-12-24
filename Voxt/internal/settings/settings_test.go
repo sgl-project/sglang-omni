@@ -752,14 +752,14 @@ func TestStrictShortcutsDefault(t *testing.T) {
 // install and saved when off; a document from before version 7, which
 // left it out when off, keeps it off, and one that had it on keeps it on.
 func TestLearnOnForFreshInstalls(t *testing.T) {
-	if s, err := Migrate(nil); err != nil || !s.Dictionary.Learn {
+	if s, err := Migrate(nil); err != nil || !s.Dictionary.Learn || s.Dictionary.AutoAdd {
 		t.Fatalf("fresh install: learn %t %v", s.Dictionary.Learn, err)
 	}
 	for doc, want := range map[string]bool{
 		`{"version":6,"dictionary":{"enabled":true}}`:              false,
 		`{"version":6,"dictionary":{"enabled":true,"learn":true}}`: true,
 	} {
-		if s, err := Migrate([]byte(doc)); err != nil || s.Dictionary.Learn != want {
+		if s, err := Migrate([]byte(doc)); err != nil || s.Dictionary.Learn != want || s.Dictionary.AutoAdd {
 			t.Errorf("%s: learn %t, want %t (%v)", doc, s.Dictionary.Learn, want, err)
 		}
 	}

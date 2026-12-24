@@ -136,8 +136,8 @@ class Speech:
                     shot = None
                 if shot and self.speech:
                     screen.head = self.look_head()
-                    for body in screen.bodies(shot):
-                        if not screen.inflight:
+                    for body in await screen.bodies(shot):
+                        if self.speech and not screen.inflight:
                             screen.warm(body)
             await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
 
@@ -249,6 +249,10 @@ class Speech:
                     await self.broadcast(event)
                     if not self.speech:
                         return
+                if self.tts is not None:
+                    await self.tts.cancel("speech_started")
+                else:
+                    pass
                 await self.broadcast({"type": "speech_started"})
         elif not self.speech:
             self.preroll.append(pcm)

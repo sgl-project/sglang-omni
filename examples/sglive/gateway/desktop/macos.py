@@ -624,9 +624,14 @@ class DesktopPage:
         still_ours: Callable[[], Awaitable[None]],
     ) -> bool:
         """Press a listed control, reading its place once more when it moved since the screenshot."""
+        chromium = is_chromium(target.pid)
         try:
             return ax.press_control(
-                control, *target.point(action["x"], action["y"]), double, held
+                control,
+                *target.point(action["x"], action["y"]),
+                double,
+                held,
+                chromium=chromium,
             )
         except ax.ControlMoved:
             found = await asyncio.to_thread(ax.controls, target.pid, target.display)
@@ -648,7 +653,11 @@ class DesktopPage:
             y=round((top + bottom) / 2 / height * 1000),
         )
         return ax.press_control(
-            same[0], *target.point(action["x"], action["y"]), double, held
+            same[0],
+            *target.point(action["x"], action["y"]),
+            double,
+            held,
+            chromium=chromium,
         )
 
     def panel_overlaps(

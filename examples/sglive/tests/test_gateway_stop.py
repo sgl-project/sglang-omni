@@ -577,7 +577,14 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(pending, timeout=5)
         self.assertEqual(
             self.errors(),
-            [{"type": "error", "message": "ReadTimeout: routing", "terminal": True}],
+            [
+                {
+                    "type": "error",
+                    "message": "ReadTimeout: routing",
+                    "code": "model",
+                    "terminal": True,
+                }
+            ],
         )
         self.assertIsNone(self.gateway.pending)
 

@@ -9,6 +9,7 @@ import sys
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
 from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
+from gateway.executor.screen import MOUSE_HOLD_LINE
 from gateway.tool_calls import parse_tool_integer, tool_action, tool_parameters
 
 # After these the screenshot the remaining calls were planned on no longer shows the screen.
@@ -19,6 +20,8 @@ ENDS_STEP = (
     "scroll",
     "drag",
     "hold",
+    "draw",
+    "long_press",
     "open_app",
     "wait",
     "done",
@@ -47,6 +50,7 @@ LINE_COMMANDS = (
     "click",
     "double",
     "drag",
+    "draw",
     "open",
     "type",
     "append",
@@ -65,7 +69,9 @@ LINE_COMMANDS = (
     "question",
 )
 # The model sometimes copies the word NAME out of the action forms, alone or in front of the real label.
-COPIED_NAME = re.compile(r"^((?:click|double|drag)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)")
+COPIED_NAME = re.compile(
+    r"^((?:click|double|drag|hold)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)"
+)
 # "1,000" may be one number with a thousands comma, so a drag never reads it as two.
 DRAG_NUMBER = r"(?!-?\d,\d{3}(?!\d))(-?\d+)"
 DRAG_POINT = rf"{DRAG_NUMBER}(?:\s*,\s*|\s+){DRAG_NUMBER}"
@@ -76,6 +82,7 @@ DRAG_COORDINATES_LINE = re.compile(
     rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}(?:\s+(.*))?$",
     re.IGNORECASE,
 )
+DRAW_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\S.*)$")
 SCROLL_AT_LINE = re.compile(rf"^{DRAG_POINT}(?:\s*,\s*|\s+)([+-]?\d+)(?:\s+.*)?$")
 HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join(BROWSER_KEYS)})|\S)"
 HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
@@ -97,8 +104,13 @@ def is_command(line: str, in_text: bool = False) -> bool:
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
         )
+    elif kind == "draw":
+        return not DESKTOP and bool(DRAW_LINE.match(rest.strip()))
     elif kind == "hold":
-        return (MACOS or not DESKTOP) and bool(HOLD_LINE.match(rest.strip()))
+        arguments = rest.strip()
+        if not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
+            return True
+        return (MACOS or not DESKTOP) and bool(HOLD_LINE.match(arguments))
     else:
         return kind in LINE_COMMANDS
 
@@ -168,6 +180,21 @@ def parse_action(line: str) -> dict:
             "to_x": int(coordinates_match.group(3)),
             "to_y": int(coordinates_match.group(4)),
             "element": (coordinates_match.group(5) or "").strip(),
+        }
+    elif kind == "draw" and (drawing := DRAW_LINE.match(rest)):
+        return {
+            "action": "draw",
+            "x": int(drawing[1]),
+            "y": int(drawing[2]),
+            "element": drawing[3],
+        }
+    elif kind == "hold" and (held := MOUSE_HOLD_LINE.match(rest)):
+        return {
+            "action": "long_press",
+            "x": int(held[1]),
+            "y": int(held[2]),
+            "ms": int(held[3]),
+            "element": (held[4] or "").strip(),
         }
     elif kind == "open":
         return {"action": "open_app", "name": rest}
@@ -297,7 +324,7 @@ def presses_focused(action: dict) -> bool:
 
 
 # Actions that land on a point of the screenshot they were planned on.
-AIMED = ("click", "double_click", "drag", "select")
+AIMED = ("click", "double_click", "drag", "draw", "long_press", "select")
 
 
 def same_action(a: dict, b: dict) -> bool:

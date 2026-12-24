@@ -544,6 +544,31 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.steps[0]["messages"][0], self.warm[0]["messages"][0])
 
+    async def test_the_screen_is_sent_with_the_help_that_step_0_gets(self) -> None:
+        for offered, heard, shared in (
+            (["draw", False], "draw a circle", True),
+            ([False, "hold"], "start it", True),
+            ([False, False], "hold the button", False),
+        ):
+            with self.subTest(offered=offered):
+                self.warm.clear()
+                self.steps.clear()
+                self.log.clear()
+                self.replies = iter(["type hello", "done ok"])
+                self.page.evaluate.return_value = offered
+                self.heard = heard
+                await self.gateway.on_mic(LOUD)
+                await self.until(lambda: "end 1" in self.log)
+                await self.finish()
+                warm, step = (
+                    bodies[0]["messages"][0] for bodies in (self.warm, self.steps)
+                )
+                self.assertEqual(warm == step, shared)
+                self.assertNotEqual(step["content"], prompts.SYSTEM_PROMPT)
+                self.assertEqual(self.prefilled()[0], shared)
+                await self.gateway.stop("button")
+                self.gateway.memory.reset()
+
     def test_the_gateway_does_not_start_together_with_listen_ahead(self) -> None:
         started = subprocess.run(
             [sys.executable, "-c", "import gateway.server"],
