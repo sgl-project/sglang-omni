@@ -52,11 +52,15 @@ def router_prompt(desktop: bool, macos: bool) -> str:
         "ignore: not a request for the {target}: a remark, thanks, agreement, a filler or fragment such as 那个 or 嗯, or speech to someone else. "
         "You do not see the screen. A question that {page} could answer (a time, a price, an amount, a name, how something "
         "is done) and a wish that {page} could carry out are requests even when they do not mention the {target}: call look."
-        "\nA dictation runs on with no command words. When the last entries of the session are typed text and the "
-        "window is one that takes text, whatever the user says next is more of it, however short or odd: a list "
-        "marker (第一条), a fragment, a question, a remark, a sentence that merely mentions an app or a key. "
-        "It stops being dictation only when the words tell the computer to do something: open or switch to an "
-        "app, click or find something, change or delete what is already written, save, send, play."
+        # Note (Yihao Quan): the ignore and look rules name remarks and questions too, so Qwen3.8-27B did not type dictated
+        # ones, nor other sentences when the text before them was in another language.
+        "\nA dictation runs on with no command words, and this comes before the rules for ignore and look. When the "
+        "last entries of the session are typed text and the window is one that takes text, whatever the user says next "
+        "is more of it, in the same language or another, however short or odd: a list marker (第一条), a fragment, a "
+        "question (written down, not answered), a remark, a sentence that merely mentions an app or a key. "
+        "It stops being dictation only when the words tell the computer to do something (open or switch to an "
+        "app, click or find something, change or delete what is already written, save, send, play) or are plainly "
+        "meant for someone in the room."
     )
 
 
