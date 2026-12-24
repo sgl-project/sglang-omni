@@ -10,8 +10,11 @@ import anthropic
 import httpx
 from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
+from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import CLIENT, DESKTOP, MACOS
+from gateway.executor.requests import executor_headers
+from gateway.remote import client_result
 from gateway.router import (
     ENGLISH_NEWLINE,
     ENGLISH_SELECT_ALL,
@@ -40,8 +43,10 @@ from gateway.session.phrases import (
     match_dictation_start,
 )
 from gateway.session.questions import question_replacement
+from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
 
+CONNECT_TIMEOUT_S = 5
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
 MAX_REQUEST_ID_CHARACTERS = 64
@@ -136,6 +141,31 @@ class Routing:
         )
         return executor
 
+    async def connect_early(self) -> None:
+        """Opens the connections of the router and the first step while the user is still talking; listing the models costs no tokens."""
+        separate = VISION_URL != EXECUTOR_URL
+        servers = (
+            (EXECUTOR_URL, EXECUTOR_MODEL, "EXECUTOR_API_KEY"),
+            (
+                VISION_URL,
+                VISION_MODEL,
+                "VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
+            ),
+        )
+        # note (Wilson Zheng): a server that is down fails the request itself, which reports it.
+        await asyncio.gather(
+            *(
+                self.http.get(
+                    f"{url}/models",
+                    headers=executor_headers(key_variable),
+                    timeout=CONNECT_TIMEOUT_S,
+                )
+                for url, model, key_variable in servers
+                if not is_own_server(url) and not model.startswith("claude-")
+            ),
+            return_exceptions=True,
+        )
+
     async def begin_task(
         self,
         text: str,
@@ -179,6 +209,8 @@ class Routing:
     ) -> None:
         REQUEST_ID.set(request_id)
         try:
+            if CLIENT and not self.tabs.page.ready:
+                raise PlaywrightError("The connected client does not answer calls")
             if isinstance(utterance, bytes):
                 await self.broadcast({"type": "phase", "phase": "recognizing"})
             if carried_bytes:
@@ -308,6 +340,7 @@ class Routing:
             # failed 3/7 that way.
             if (
                 SPECULATE
+                and not CLIENT
                 and instant(text) is None
                 and not (self.task and not self.task.done())
             ):
@@ -464,7 +497,8 @@ class Routing:
         partial: bool = False,
     ) -> bool:
         """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these."""
-        entering = None if self.dictating else match_dictation_start(text)
+        # Note (Jiaxin Deng): each task of the client begins with the phrase, also while the mode is still on.
+        entering = match_dictation_start(text) if CLIENT or not self.dictating else None
         if not self.dictating and not entering:
             return False
         await final.wait()
@@ -541,8 +575,22 @@ class Routing:
         if not await self.executor.allowed(action, target, focus):
             return
         started = time.perf_counter()
+        result = {"status": "succeeded"}
         try:
-            if MACOS:
+            if CLIENT:
+                outcome, message = await self.act_on_client(action)
+                if outcome == "declined":
+                    await self.on_executor_event({"type": "declined", "action": action})
+                    return
+                elif outcome in ("stopped", "user_input"):
+                    return
+                elif outcome == "unchanged":
+                    result = {"status": "uncertain", "message": message}
+                elif outcome == "unsure":
+                    raise Unanswered(message)
+                elif outcome != "done":
+                    raise PlaywrightError(message)
+            elif MACOS:
                 if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
                     return
                 await page.act(
@@ -580,7 +628,11 @@ class Routing:
                     "model_ms": route_ms,
                     "exec_ms": (time.perf_counter() - started) * 1000,
                     "prompt_tokens": None,
-                    "status": "failed",
+                    "status": (
+                        "uncertain"
+                        if CLIENT and isinstance(exc, Unanswered)
+                        else "failed"
+                    ),
                     "message": str(exc)[:200],
                     "summary": self.summary(),
                 }
@@ -595,7 +647,7 @@ class Routing:
                 "model_ms": route_ms,
                 "exec_ms": (time.perf_counter() - started) * 1000,
                 "prompt_tokens": None,
-                "status": "succeeded",
+                **result,
             }
         )
         # Fast actions already record their result in memory as an action.
@@ -607,3 +659,10 @@ class Routing:
                 "dictation": self.dictating,
             }
         )
+
+    async def act_on_client(self, action: dict) -> tuple[str, str]:
+        outcome, message = client_result(await self.tabs.page.act(action))
+        if outcome == "user_spoke" and await self.executor.allowed(action, None):
+            # Note (Jiaxin Deng): nothing was done and nothing was planned from the screen, so once more is safe.
+            outcome, message = client_result(await self.tabs.page.act(action))
+        return outcome, message

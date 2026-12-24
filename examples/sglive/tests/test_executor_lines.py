@@ -937,7 +937,7 @@ def test_a_page_that_changes_while_the_user_confirms_is_not_clicked(
         # The first Send never happened, so the second one is not a repeat.
         assert len(prompts) == 2 and "again" not in prompts[1]
 
-    async def allowed(self, action: dict, target, focus=None) -> bool:
+    async def allowed(self, action: dict, target, focus=None, entry=None) -> bool:
         async def confirm(prompt: dict) -> bool:
             prompts.append(prompt)
             if len(prompts) == 1:
@@ -1621,6 +1621,38 @@ def test_a_dead_button_beside_a_clock_is_stuck_but_a_counter_is_not(
     events: list[dict] = []
     replies = ["click 420 420 Add"] * wanted + ["done"]
     run_script(monkeypatch, replies, check, html, events=events)
+
+
+@pytest.mark.parametrize(
+    "turn,counts,rounds",
+    [
+        ("click 420 420 Add\nwait", False, 3),
+        # A digit is too small a change for the note after a wait, but the clicks work.
+        ("click 420 420 Add\nwait", True, 6),
+        # Waiting for an opponent is not a loop.
+        ("wait", False, 6),
+    ],
+)
+def test_a_dead_click_followed_by_a_wait_is_stuck(
+    monkeypatch: pytest.MonkeyPatch, turn: str, counts: bool, rounds: int
+) -> None:
+    html = f"""<p style="position:absolute;left:40%;top:36%">Add</p><b id=count>0</b>
+    <script>window.clicks = 0; onclick = () => {{ clicks++; if ({str(counts).lower()}) count.textContent = clicks }}</script>"""
+
+    async def still(self) -> None:
+        pass
+
+    async def check(page, runner, answer, texts) -> None:
+        assert (
+            len([m for m in runner.metrics if m.action["action"] == "wait"]) == rounds
+        )
+        assert (events[-1].get("status") == "stuck") == (rounds == 3)
+        if rounds == 3:
+            assert events[-1]["answer"] == "Stuck: 'click 420 420 Add' has no effect."
+
+    events: list[dict] = []
+    monkeypatch.setattr(Executor, "wait_still", still)
+    run_script(monkeypatch, [turn] * 6 + ["done"], check, html, events=events)
 
 
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
@@ -2439,8 +2471,7 @@ def test_long_json_fits_the_model_request_before_writing_document(
         )
 
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
-    monkeypatch.setattr(executor_browser, "PREFILL", False)
-    monkeypatch.setattr(model, "DRAFT", False)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
     async def run() -> None:
         async with async_playwright() as playwright:
@@ -2523,3 +2554,31 @@ def test_the_dump_shows_what_the_model_was_told_and_whether_the_screen_changed(
 
     replies = ["click 100 900 Nothing"] * 2 + ["done"]
     run_script(monkeypatch, replies, check, "<p>Still</p>")
+
+
+@pytest.mark.parametrize(
+    "line,expected_dy",
+    [
+        ("scroll 500", 500),
+        ("scroll -1000", -1000),
+        ("scroll DY 500", 500),
+        ("scroll DY -1000", -1000),
+        ("scroll dy=-250", -250),
+    ],
+)
+def test_parse_action_scroll_offset(line: str, expected_dy: int) -> None:
+    assert executor_actions.parse_action(line) == {
+        "action": "scroll",
+        "dy": expected_dy,
+    }
+
+
+@pytest.mark.parametrize("line", ["scroll", "scroll DY", "scroll down"])
+def test_parse_action_scroll_rejects_invalid(line: str) -> None:
+    with pytest.raises(ValueError):
+        executor_actions.parse_action(line)
+
+
+def test_scroll_prompts_document_direction() -> None:
+    assert "positive down, negative up" in executor_prompts.BROWSER_LINES
+    assert "positive down, negative up" in executor_prompts.DESKTOP_LINES

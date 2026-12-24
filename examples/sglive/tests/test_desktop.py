@@ -13,6 +13,7 @@ import time
 from array import array
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
@@ -39,6 +40,7 @@ from gateway.session.gateway import Gateway
 from patching import patch_all
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 if sys.platform == "darwin":
     import AppKit
@@ -57,6 +59,12 @@ class Desktop:
     editable_focus: bool = False
     actions: list[str] = field(default_factory=list)
     monitor: Mock = field(default_factory=lambda: Mock(generation=0))
+
+    def presses_checkout(self, hit, enter: bool = False) -> bool:
+        return False
+
+    def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
+        return []
 
     def foreground(self) -> int:
         return self.window
@@ -592,6 +600,44 @@ def test_capture_shares_timeout_between_callbacks(
     )
     content.result.assert_called_once_with(timeout=1)
     image.result.assert_called_once_with(timeout=0.25)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
+@pytest.mark.parametrize(
+    "late,timeout,tries,succeeds",
+    [(2, 0, 3, True), (3, 0, 3, False), (1, 1000, 1, False)],
+)
+def test_a_late_capture_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+    late: int,
+    timeout: float,
+    tries: int,
+    succeeds: bool,
+) -> None:
+    error = PlaywrightTimeoutError("Screen capture timed out")
+    capture = Mock(side_effect=[error] * late + [b"jpeg"])
+    monkeypatch.setattr(macos, "screenshot", capture)
+    page = Mock(hidden_process_id=None)
+    looking = macos.DesktopPage.screenshot(page, target=Mock(), timeout=timeout)
+    if succeeds:
+        assert asyncio.run(looking) == b"jpeg"
+    else:
+        with pytest.raises(PlaywrightTimeoutError):
+            asyncio.run(looking)
+    assert capture.call_count == tries
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
+def test_a_capture_that_fails_otherwise_is_not_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    capture = Mock(side_effect=PlaywrightError("Display disconnected during capture"))
+    monkeypatch.setattr(macos, "screenshot", capture)
+    with pytest.raises(PlaywrightError, match="disconnected"):
+        asyncio.run(
+            macos.DesktopPage.screenshot(Mock(hidden_process_id=None), target=Mock())
+        )
+    capture.assert_called_once()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
@@ -1235,6 +1281,63 @@ def test_windows_keyboard_press_supports_plus_shortcuts(
     assert events == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+@pytest.mark.parametrize(
+    "combo", ["Insert", "PrintScreen", "Shift+F13", "ContextMenu", "Menu"]
+)
+def test_windows_keyboard_press_accepts_more_playwright_key_names(
+    monkeypatch: pytest.MonkeyPatch, combo: str
+) -> None:
+    events: list[tuple[str, object]] = []
+    sleeps: list[float] = []
+
+    class RecordingController:
+        def press(self, key: object) -> None:
+            events.append(("press", key))
+
+        def release(self, key: object) -> None:
+            events.append(("release", key))
+
+    async def record_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    expected = {
+        "Insert": [windows_desktop.keyboard.Key.insert],
+        "PrintScreen": [windows_desktop.keyboard.Key.print_screen],
+        "Shift+F13": [
+            windows_desktop.keyboard.Key.shift,
+            windows_desktop.keyboard.Key.f13,
+        ],
+        "ContextMenu": [windows_desktop.keyboard.Key.menu],
+        "Menu": [windows_desktop.keyboard.Key.menu],
+    }[combo]
+    expected_sleep = 0.12 if combo == "Insert" else windows_desktop.SETTLE_S
+    monkeypatch.setattr(
+        windows_desktop.keyboard, "Controller", lambda: RecordingController()
+    )
+    monkeypatch.setattr(windows_desktop.asyncio, "sleep", record_sleep)
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    asyncio.run(desktop_keyboard.press(combo))
+    assert events == [
+        *[("press", key) for key in expected],
+        *[("release", key) for key in reversed(expected)],
+    ]
+    assert sleeps == [expected_sleep]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_keyboard_press_rejects_an_unknown_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = Mock()
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", lambda: controller)
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    with pytest.raises(PlaywrightError, match="unknown key"):
+        asyncio.run(desktop_keyboard.press("NotAKey"))
+    controller.press.assert_not_called()
+    controller.release.assert_not_called()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
 @pytest.mark.parametrize(
     "failure, expect_free",
@@ -1411,6 +1514,27 @@ def test_a_failed_windows_capture_is_a_screen_error(
     assert routing.error_code(failed.value) == "screen"
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
+@pytest.mark.parametrize(
+    "momentum,stops", [(0, 1), (2, 0)], ids=["fingers", "momentum"]
+)
+def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
+    momentum: int, stops: int
+) -> None:
+    q = macos_input.Q
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.callback = Mock()
+    monitor.generation = 0
+    monitor.ignored_process_id = monitor.client_process_id = None
+    event = q.CGEventCreateScrollWheelEvent(None, q.kCGScrollEventUnitPixel, 1, -5)
+    q.CGEventSetIntegerValueField(event, q.kCGScrollWheelEventMomentumPhase, momentum)
+
+    monitor.receive(None, q.kCGEventScrollWheel, event, None)
+
+    assert monitor.callback.call_count == stops
+    assert monitor.generation == 1, "the page moved, so a planned click looks again"
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
 @pytest.mark.parametrize(
     "pid,kind,target,acts",
@@ -1451,6 +1575,7 @@ def test_only_input_on_the_client_answers_what_the_gateway_asks(
         q.kCGEventSourceUserData: 0,
         q.kCGKeyboardEventKeycode: macos_input.KEYS["escape" if escape else "a"],
         q.kCGEventTargetUnixProcessID: target,
+        q.kCGScrollWheelEventMomentumPhase: 0,
     }
     monkeypatch.setattr(q, "CGEventGetIntegerValueField", lambda _, key: fields[key])
     monkeypatch.setattr(macos_input, "process_at", lambda x, y: target)
@@ -3293,6 +3418,204 @@ def test_a_click_on_the_text_in_a_risky_button_asks_first(
     assert confirm.await_count == asks
 
 
+CHECKOUT_TREE = {
+    "text in Start": ("AXStaticText", "", "Start"),
+    "Start": ("AXButton", "Start", "form"),
+    "Back": ("AXButton", "Back", "form"),
+    "Terms": ("AXLink", "Terms", "form"),
+    "field": ("AXTextField", "Email", "form"),
+    "radio": ("AXRadioButton", "Express", "form"),
+    "dropdown": ("AXPopUpButton", "Country", "form"),
+    "text": ("AXStaticText", "You have 10 minutes", "form"),
+    "form": ("AXGroup", "Your tickets", "page"),
+    "page": ("AXWebArea", "Tickets", "window"),
+    "Reload": ("AXButton", "Reload this page", "window"),
+    "window": ("AXWindow", "Tickets", None),
+}
+
+
+def show_page(monkeypatch: pytest.MonkeyPatch, url: str | None) -> None:
+    keys = {"AXRole": 0, "AXTitle": 1, "AXParent": 2}
+
+    def attribute(element: str, name: str) -> str | None:
+        if name == "AXURL":
+            return url if element == "page" else None
+        return CHECKOUT_TREE[element][keys[name]] if name in keys else None
+
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "url,point,asks",
+    [
+        ("https://checkout.stubhub.com/start", "Start", True),
+        ("https://checkout.stubhub.com/start", "text in Start", True),
+        *(
+            ("https://checkout.stubhub.com/start", point, False)
+            for point in (
+                "Back",
+                "Terms",
+                "field",
+                "radio",
+                "dropdown",
+                "text",
+                "form",
+                "page",
+                "Reload",  # the browser's own button
+            )
+        ),
+        ("https://www.stubhub.com/event/1", "Start", False),
+        (None, "Start", False),
+    ],
+)
+@pytest.mark.parametrize("kind", ["click", "enter"])
+def test_a_button_of_a_checkout_page_asks_first(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str | None,
+    point: str,
+    asks: bool,
+    kind: str,
+) -> None:
+    # Enter in a field submits it; a click only puts the cursor there.
+    asks = asks or (point == "field" and kind == "enter")
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    show_page(monkeypatch, url)
+    monkeypatch.setattr(ax, "hit", lambda x, y: point)
+    focused = point if kind == "enter" else None
+    monkeypatch.setattr(ax, "focus", lambda pid: focused)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> bool:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        action = {"action": kind} | ({"x": 5, "y": 5} if kind == "click" else {})
+        return await runner.allowed(action, target, focused)
+
+    assert asyncio.run(run()) != asks
+    assert confirm.await_count == asks
+    if asks:
+        question = confirm.await_args.args[0]
+        name = "Email" if point == "field" else "Start"
+        assert (question["target"], question["checkout"]) == (name, True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("name,asks", [("Start", True), ("Back", False)])
+def test_a_listed_checkout_button_asks_when_the_hit_is_the_group_around_it(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, name: str, asks: bool
+) -> None:
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    show_page(monkeypatch, "https://checkout.stubhub.com/start")
+    monkeypatch.setattr(ax, "hit", lambda x, y: "form")
+    monkeypatch.setattr(ax, "focus", lambda pid: None)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> bool:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        action = {"action": "click"}
+        entry = {"role": "button", "name": name, "element": name, "rect": (0, 0, 9, 9)}
+        runner.resolve_control(action, entry, target)
+        return await runner.allowed(action, target, entry=entry)
+
+    assert asyncio.run(run()) != asks
+    assert confirm.await_count == asks
+    if asks:
+        assert confirm.await_args.args[0]["target"] == name
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("groups", [1, 2, 99])
+@pytest.mark.parametrize(
+    "url,name,asks",
+    [
+        ("https://checkout.stubhub.com/start", "Start", True),
+        ("https://checkout.stubhub.com/start", "Back", False),
+        ("https://www.stubhub.com/event/1", "Start", False),
+    ],
+)
+def test_a_checkout_button_clicked_by_position_asks_when_the_hit_is_the_group_around_it(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    groups: int,
+    url: str,
+    name: str,
+    asks: bool,
+) -> None:
+    """The hit test answers with the group this many times, then with the button."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    show_page(monkeypatch, url)
+    answers = iter(["form"] * groups)
+    monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, name))
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    async def run() -> bool:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        runner.table = [
+            {"role": "button", "name": name, "element": name, "rect": (0, 0, 9, 9)},
+            {
+                "role": "button",
+                "name": "Next",
+                "element": "Start",
+                "rect": (9, 0, 20, 9),
+            },
+        ]
+        return await runner.allowed({"action": "click", "x": 50, "y": 50}, target)
+
+    assert asyncio.run(run()) != asks
+    assert confirm.await_count == asks
+    if asks:
+        assert confirm.await_args.args[0]["target"] == name
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "url,then,pressed",
+    [
+        ("https://checkout.stubhub.com/start", "Start", False),
+        ("https://checkout.stubhub.com/start", "Back", True),
+        ("https://www.stubhub.com/event/1", "Start", True),
+    ],
+)
+def test_a_checkout_button_found_only_at_the_press_is_not_pressed(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, url: str, then: str, pressed: bool
+) -> None:
+    """Chromium's first guess can be the group around the button, which was not asked about."""
+    page, target, log = quartz_page
+    page.pointer_bar = None
+    show_page(monkeypatch, url)
+    answers = iter(["form"])
+    monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, then))
+    click = {"action": "click", "x": 500, "y": 500}
+
+    async def run() -> None:
+        hits = await page.action_hits(target, click)
+        await page.act(target, click, expected_hits=hits)
+
+    if pressed:
+        asyncio.run(run())
+    else:
+        with pytest.raises(PlaywrightError, match="Action target changed"):
+            asyncio.run(run())
+    assert ("down" in log) is pressed
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
     "role,name",
@@ -3580,6 +3903,33 @@ def test_a_listed_row_is_clicked_with_the_mouse_while_it_shows_the_same_text(
     assert not ax.in_place(row, 50, 5)
     with pytest.raises(ax.ControlMoved):
         ax.press_control(row, 50, 5, False)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_the_chosen_one_of_several_buttons_is_listed_as_selected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def attribute(element, key):
+        if key == "AXFocusedWindow":
+            return "window"
+        if key == "AXChildren":
+            return ["Light", "Dark"] if element == "window" else None
+        if key == "AXRole":
+            return "AXWindow" if element == "window" else "AXButton"
+        if key == "AXSelected":
+            return True if element == "Light" else None
+        return key == "AXEnabled" or None
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCreateApplication", lambda pid: "app")
+    monkeypatch.setattr(ax.AX, "AXUIElementSetAttributeValue", lambda *args: 0)
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(ax, "label", lambda element: element)
+    monkeypatch.setattr(ax, "bounds", lambda element: (10, 10, 20, 20))
+    found = ax.controls(1, (0, 0, 100, 100))
+    assert [control["name"] + control["state"] for control in found] == [
+        "Light [selected]",
+        "Dark",
+    ]
 
 
 @pytest.fixture
@@ -4508,6 +4858,170 @@ def test_an_action_waits_for_the_screen_to_follow(
     assert log[-1] == getattr(macos, settle)
 
 
+@pytest.mark.parametrize(
+    "line,point",
+    [
+        ("scroll 950 500 300", (950, 500)),
+        ("scroll 950,500 300", (950, 500)),
+        ("scroll 950, 500, 300 Buy tickets", (950, 500)),
+        ("scroll 300", None),
+        ("scroll 950 500", "unreadable"),
+    ],
+)
+def test_a_scroll_line_says_where(
+    monkeypatch: pytest.MonkeyPatch, line: str, point
+) -> None:
+    where = {"x": point[0], "y": point[1]} if isinstance(point, tuple) else {}
+    for desktop in (True, False):
+        patch_all(monkeypatch, "executor", "DESKTOP", desktop)
+        # The browser prompt has only the form without a place.
+        if point == "unreadable" or (where and not desktop):
+            with pytest.raises(ValueError):
+                executor_actions.parse_action(line)
+        else:
+            assert executor_actions.parse_action(line) == {
+                "action": "scroll",
+                **where,
+                "dy": 300,
+            }
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_a_scroll_moves_the_pointer_to_its_place_without_a_click(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, log = quartz_page
+    quartz, posted = macos_input.Q, []
+    post = quartz.CGEventPost
+
+    def record(tap, event) -> None:
+        posted.append(event)
+        post(tap, event)
+
+    monkeypatch.setattr(quartz, "CGEventPost", record)
+    action = {"action": "scroll", "x": 900, "y": 500, "dy": 300}
+    result = asyncio.run(page.act(target, action))
+    assert log == ["move", macos_input.HOVER_S, "wheel", macos.SETTLE_S]
+    assert tuple(quartz.CGEventGetLocation(posted[0])) == (90, 50)
+    assert result["desktop_point"] == (90, 50)
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.callback, monitor.generation = Mock(), 0
+    for event in posted:
+        monitor.receive(None, quartz.CGEventGetType(event), event, None)
+    monitor.callback.assert_not_called()
+    assert monitor.generation == 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_input_during_the_hover_cancels_a_scroll(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, log = quartz_page
+
+    async def user_clicks(seconds: float) -> None:
+        page.monitor.generation += seconds == macos_input.HOVER_S
+
+    monkeypatch.setattr(asyncio, "sleep", user_clicks)
+    with pytest.raises(PlaywrightError, match="interrupted by user input"):
+        asyncio.run(
+            page.act(target, {"action": "scroll", "x": 900, "y": 500, "dy": 300})
+        )
+    assert log == ["move"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_a_scroll_waits_for_the_panel_over_its_place(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, _ = quartz_page
+    page.pointer_bar = Mock(process=Mock(pid=42))
+    monkeypatch.setattr(
+        macos, "window_frames", lambda *args, **kwargs: [(80, 40, 100, 60)]
+    )
+    # The pointer itself is away from the panel.
+    monkeypatch.setattr(macos.Q, "CGEventGetLocation", lambda _: (5.0, 5.0))
+    scroll = {"action": "scroll", "x": 900, "y": 500, "dy": 300}
+    assert page.panel_overlaps(target, scroll)
+    assert not page.panel_overlaps(target, {**scroll, "x": 100})
+    assert not page.panel_overlaps(target, {"action": "scroll", "dy": 300})
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("x", [900, 1200])
+def test_a_scroll_never_asks_first(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, x: int
+) -> None:
+    """Neither for what is under its place nor for the name after it; a place off the display fails as it is done."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, log = quartz_page
+    page.pointer_bar = Mock(process=Mock(pid=42))
+    monkeypatch.setattr(macos, "window_frames", lambda *args, **kwargs: [])
+    monkeypatch.setattr(ax, "hit", lambda x, y: "Buy now")
+    monkeypatch.setattr(ax, "pressed_labels", lambda element: [element])
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+    runner.may_act.set()
+    action = runner.read_action(f"scroll {x} 500 300 Buy now")
+    assert asyncio.run(runner.allowed(action, target))
+    confirm.assert_not_awaited()
+    run = page.act(target, action, expected_hits=runner.approved_desktop_hits)
+    if x > 1000:
+        with pytest.raises(PlaywrightError, match="outside the captured display"):
+            asyncio.run(run)
+        assert not log
+    else:
+        asyncio.run(run)
+        assert "wheel" in log
+
+
+def test_only_the_desktop_scroll_tool_takes_a_place() -> None:
+    """The tool lists are made at import, so each mode is read in a process of its own."""
+    script = (
+        "import sys; from gateway import config; config.settings = config.from_command_line();"
+        "from gateway.executor import actions; from gateway.tool_calls import ToolCall;"
+        "call = ToolCall(function={'name': 'scroll', 'arguments': sys.stdin.read()});"
+        "print(call.action(actions.EXECUTOR_PARAMETERS))"
+    )
+    for mode, arguments in (
+        ("--desktop", {"x": 750, "y": 500, "dy": 300}),
+        ("--no-desktop", {"dy": 300}),
+    ):
+        reply = subprocess.run(
+            [sys.executable, "-c", script, mode],
+            input=json.dumps(arguments),
+            cwd=Path(gateway.__path__[0]).parent,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert reply.stdout.strip() == str({"action": "scroll", **arguments})
+
+
+def test_a_windows_scroll_moves_the_pointer_to_its_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+    mouse = Mock(wheel=AsyncMock())
+    agent = Executor(
+        "", "deepseek-chat", Tabs([Mock(mouse=mouse)]), AsyncMock(), AsyncMock()
+    )
+    agent.image_size = (1280, 800)
+    asyncio.run(agent.execute(agent.read_action("scroll 960 200 300")))
+    assert [call[0] for call in mouse.mock_calls] == ["move", "wheel"]
+    mouse.move.assert_called_once_with(960, 200)
+    mouse.wheel.assert_awaited_once_with(0, 300)
+    mouse.reset_mock()
+    with pytest.raises(PlaywrightError, match="outside the captured display"):
+        asyncio.run(agent.execute(agent.read_action("scroll 1400 200 300")))
+    asyncio.run(agent.execute(agent.read_action("scroll 300")))
+    mouse.move.assert_not_called()
+    mouse.wheel.assert_awaited_once_with(0, 300)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
     "fresh,clicked",
@@ -5025,6 +5539,8 @@ def test_desktop_count_matches_a_renamed_group(monkeypatch, desktop):
         ("the Green button", "Green", "button", "AXButton", "Blue"),
         ("Green按钮", "Green", "button", "AXButton", "Blue"),
         ("绿色按钮", "绿色", "button", "AXButton", "Blue"),
+        ("the + button", "+", "button", "AXButton", "-"),
+        ("+按钮", "+", "button", "AXButton", "-"),
         ("Search text box", "Search", "field", "AXButton", "Blue"),
         ("搜索输入框", "搜索", "field", "AXButton", "Blue"),
         ("Green", "Green", "button", "AXTextField", "Search"),
@@ -5241,6 +5757,82 @@ def test_background_guard_uses_display_relative_control_bounds(
         )
     )
     assert posted_events.count("down") == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "name,wanted,pointed_at",
+    [
+        ("A+ button", "A+", "A-"),
+        ("A- button", "A\u2212", "A+"),
+        ("C# button", "C#", "C++"),
+        ("+5 button", "+5", "-5"),
+        ("Add #3 button", "+ Add #3", "+ Add #4"),
+        ("+ Add #3 button", "+ Add #3", "- Add #3"),
+        ("+ C+ button", "+ C+", "+ C++ >"),
+    ],
+)
+def test_named_click_tells_names_with_the_same_letters_apart(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    wanted: str,
+    pointed_at: str,
+) -> None:
+    """The point is on a listed button, but not on the one that the model names."""
+    page, target, posted_events = quartz_page
+    controls = [
+        {
+            "role": "button",
+            "name": listed,
+            "rect": rect,
+            "element": element,
+            "state": "",
+        }
+        for element, listed, rect in [
+            (1, pointed_at, (20, 40, 40, 60)),
+            (2, wanted, (60, 40, 80, 60)),
+        ]
+    ]
+    monkeypatch.setattr(page, "hit", lambda target, action: (1, pointed_at))
+    attributes = {"AXRole": "AXButton", "AXTitle": pointed_at}
+    monkeypatch.setattr(ax, "attribute", lambda element, key: attributes.get(key))
+    press_control = Mock(return_value=True)
+    monkeypatch.setattr(ax, "press_control", press_control)
+    with pytest.raises(PlaywrightError, match="Click missed"):
+        asyncio.run(
+            page.act(
+                target,
+                {"action": "click", "element": name, "x": 300, "y": 500},
+                listed_controls=controls,
+            )
+        )
+    press_control.assert_not_called()
+    assert "down" not in posted_events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "name,listed",
+    [
+        ("Save button", "Save\u2026"),
+        ("New button", "+ New"),
+        ("Next > button", "Next"),
+        ("Sign in button", "Sign-in"),
+        ("the Green button.", "Green"),
+        ("\uff0b button", "+"),
+        ("Add #3 button", "+ Add #3"),
+        ("+ Add #3", "Add #3"),
+        ("Page #2", "Page #2 >"),
+        ("Word", "Word\u2122"),
+        ("Word\u2122 button", "Word"),
+    ],
+)
+def test_named_click_ignores_symbols_that_only_one_name_has(
+    name: str, listed: str
+) -> None:
+    control = {"role": "button", "name": listed}
+    assert macos.matching_controls(name, [control]) == [control]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

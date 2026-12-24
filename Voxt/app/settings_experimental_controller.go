@@ -8,7 +8,7 @@ import (
 
 func (a *app) experimentalSettingsModel() settingsExperimentalViewState {
 	state := buildSettingsExperimentalViewState(i18n.CurrentTranslator(), settingsExperimentalStateInput{
-		Features: a.prefs.Features, HelperRecordsKeys: a.helperRecordsKeys(), KeepHistory: a.prefs.Privacy.KeepHistory,
+		SGLive: a.tasks.sglive, Features: a.prefs.Features, HelperRecordsKeys: a.helperRecordsKeys(), KeepHistory: a.prefs.Privacy.KeepHistory,
 		Tuning: a.prefs.Tuning, ANEStatus: a.modelStatus, ANEWarm: a.warm, ANEBin: a.aneBinFound(),
 		ANESpeakers: a.aneSpeakersLoaded(), MeetingActive: a.meetSnap.State.Active(),
 	})

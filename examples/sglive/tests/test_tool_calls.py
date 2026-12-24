@@ -472,6 +472,107 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(route, {"action": "ignore"})
 
+    async def test_xml_route_validation_matches_structured_tool_calls(self) -> None:
+        """XML routing calls must obey active tool schemas, optional skip, and multi-call fallback."""
+        invalid_xml_calls = (
+            "<function=switch_tab></function>",
+            "<function=switch_tab><parameter=index>1</parameter><parameter=action>look</parameter></function>",
+            "<function=open_app><parameter=name>Safari</parameter></function>",
+            "<function=key></function>",
+            "<function=repeat_click><parameter=total>7</parameter></function>",
+            "<function=dictate><parameter=extra>1</parameter></function>",
+        )
+        with (
+            patch.object(router, "EXPLICIT_CLICK_COUNT", False),
+            patch.object(router, "DESKTOP", False),
+        ):
+            for xml_content in invalid_xml_calls:
+                with (
+                    self.subTest(xml_content=xml_content),
+                    self.assertRaises(ValueError),
+                ):
+                    await self.route({"content": xml_content, "tool_calls": []})
+            with self.subTest(case="content-filter"), self.assertRaises(ValueError):
+                await self.route(
+                    {"content": "<function=ignore></function>", "tool_calls": []},
+                    "content_filter",
+                )
+        for label, message in (
+            (
+                "xml-no-skip",
+                {"content": "<function=dictate></function>", "tool_calls": []},
+            ),
+            (
+                "json-no-skip",
+                {
+                    "tool_calls": [
+                        {
+                            "id": "a",
+                            "type": "function",
+                            "function": {"name": "dictate", "arguments": "{}"},
+                        }
+                    ]
+                },
+            ),
+        ):
+            with self.subTest(case=label):
+                dictated = await self.route(message)
+                self.assertEqual(
+                    dictated, {"action": "type_text", "text": "帮我写，Hello"}
+                )
+        ambiguous_route = await self.route(
+            {
+                "content": "<function=ignore></function><function=look></function>",
+                "tool_calls": [],
+            }
+        )
+        self.assertEqual(ambiguous_route, {"action": "look"})
+        with patch.object(router, "EXPLICIT_CLICK_COUNT", True):
+            valid_repeat = await self.route(
+                {
+                    "content": "<function=repeat_click><parameter=total>7</parameter></function>",
+                    "tool_calls": [],
+                }
+            )
+            self.assertEqual(valid_repeat, {"action": "look", "click_count": (7, 1)})
+            missing_total = await self.route(
+                {"content": "<function=repeat_click></function>", "tool_calls": []}
+            )
+            self.assertEqual(missing_total, {"action": "look"})
+
+    async def test_xml_executor_calls_validate_schema_and_coordinates(self) -> None:
+        """XML executor calls must reject invalid schemas, keep decimal x intact, and unpack point pairs."""
+        invalid_xml_calls = (
+            "<function=key></function>",
+            "<function=click><parameter=x>500</parameter></function>",
+            "<function=click><parameter=x>500.5</parameter></function>",
+            "<function=click><parameter=x>1e400</parameter><parameter=y>300</parameter></function>",
+            "<function=click><parameter=x>1</parameter><parameter=y>2</parameter><parameter=action>done</parameter></function>",
+            "<function=unknown></function>",
+        )
+        for xml_content in invalid_xml_calls:
+            with self.subTest(xml_content=xml_content), self.assertRaises(ValueError):
+                await self.stream_actions(event({"content": xml_content}, "stop"))
+        for xml_content, expected_action in (
+            (
+                "<function=click><parameter=x>500.5</parameter><parameter=y>300</parameter></function>",
+                {"action": "click", "x": 500, "y": 300},
+            ),
+            (
+                "<function=click><parameter=x>[500, 300]</parameter></function>",
+                {"action": "click", "x": 500, "y": 300},
+            ),
+            (
+                "<function=click><parameter=x>[500, 300]</parameter><parameter=y>300</parameter></function>",
+                {"action": "click", "x": 500, "y": 300},
+            ),
+        ):
+            with self.subTest(xml_content=xml_content):
+                actions = await self.stream_actions(
+                    event({"content": xml_content}, "stop")
+                )
+                self.assertEqual(actions, [expected_action])
+
     async def test_invalid_route_is_not_a_screen_request(self) -> None:
         """An invalid structured call must not trigger an unrelated action."""
         for arguments in (
@@ -1404,6 +1505,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.screenshot = AsyncMock(return_value=b"shot")
         page.title = AsyncMock(return_value="Google Chrome — New Tab")
         page.apps_on_other_screens = MagicMock(return_value=[])
+        page.buttons_within = MagicMock(return_value=[])
 
         async def record_act(
             fence,
@@ -1457,6 +1559,65 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         tool_messages = [m for m in seen_messages[1] if m["role"] == "tool"]
         self.assertIn("57 70", tool_messages[0]["content"])
         self.assertNotIn("45 97", tool_messages[0]["content"])
+
+    async def test_deepseek_xml_tool_call_formats_pixel_history_and_validates_schema(
+        self,
+    ) -> None:
+        """DeepSeek XML tool calls in tools style must pass the schema through tool_line."""
+        page = AsyncMock()
+        page.url = "https://example.org"
+        page.title = AsyncMock(return_value="Example")
+        page.evaluate = AsyncMock(return_value=["", False, False])
+        screenshot_buffer = io.BytesIO()
+        Image.new("RGB", (1280, 800), (255, 255, 255)).save(screenshot_buffer, "JPEG")
+        screenshot_bytes = screenshot_buffer.getvalue()
+        seen_messages: list[list[dict[str, JsonValue]]] = []
+        xml_click = (
+            "<function=click><parameter=x>640</parameter>"
+            "<parameter=y>400</parameter></function>"
+        )
+        xml_done = "<function=answer><parameter=content>done</parameter></function>"
+        replies = iter(
+            (
+                event({"content": xml_click}, "stop") + "data: [DONE]\n\n",
+                event({"content": xml_done}, "stop") + "data: [DONE]\n\n",
+            )
+        )
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            seen_messages.append(json.loads(request.content)["messages"])
+            return httpx.Response(200, text=next(replies))
+
+        agent = Executor(
+            "https://example.org/v1",
+            "deepseek-flash",
+            Tabs([page]),
+            AsyncMock(),
+            AsyncMock(return_value=True),
+        )
+        agent.may_act.set()
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        with (
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
+            patch.object(executor_browser, "SETTLE_S", 0),
+            patch.object(httpx, "AsyncClient", return_value=client),
+            patch.object(agent, "screenshot", return_value=screenshot_bytes),
+            patched("executor", "looks_same", return_value=False),
+            patch.object(checks, "changed_under", return_value=False),
+        ):
+            result = await agent.run("Click the center")
+
+        self.assertEqual(result, "done")
+        page.mouse.click.assert_awaited_once_with(640.0, 400.0)
+        tool_messages = [m for m in seen_messages[1] if m["role"] == "tool"]
+        self.assertIn("640 400", tool_messages[0]["content"])
+        self.assertNotIn("500 500", tool_messages[0]["content"])
+        with self.assertRaises(ValueError):
+            agent.tool_line(
+                {"action": "click", "x": 500, "y": 500},
+                "<function=click><parameter=x>640</parameter></function>",
+            )
 
     async def test_pixel_to_grid_preserves_out_of_bounds_coordinates(self) -> None:
         self.assertLess(executor_model.pixel_to_grid(-1, 2560), 0)

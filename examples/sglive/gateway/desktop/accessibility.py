@@ -6,6 +6,7 @@ import asyncio
 import ctypes
 import time
 from collections import deque
+from collections.abc import Iterator
 from typing import NotRequired, TypedDict
 
 import AppKit
@@ -48,7 +49,9 @@ PRESSED_ROLES = (
 )
 # Listed roles that do the same wherever they are clicked; in a field the point places the caret.
 SAME_ANYWHERE = ("button", "link", "menu", "checkbox", "radio")
-TEXT_ROLES = ("AXTextField", "AXTextArea", "AXSearchField", "AXComboBox")
+# Fields of one line, where Enter submits.
+LINE_ROLES = ("AXTextField", "AXSearchField", "AXComboBox")
+TEXT_ROLES = (*LINE_ROLES, "AXTextArea")
 EDITABLE_ATTRIBUTES = (AX.kAXIsEditableAttribute, "AXEditable")
 OPTIONAL_ATTRIBUTE_ERRORS = (
     AX.kAXErrorAttributeUnsupported,
@@ -186,6 +189,30 @@ def pressed_labels(element: AXUIElementRef) -> list[str]:
     return [text for text in labels if text]
 
 
+def pressed_button(element: AXUIElementRef) -> AXUIElementRef | None:
+    """The button that a press on an element presses; None for any other control."""
+    for _ in range(MAX_VISITS):
+        role = attribute(element, "AXRole")
+        if role == "AXButton":
+            return element
+        element = attribute(element, "AXParent")
+        if element is None or role in ROLES or role in PAGE_ROLES:
+            break
+    return None
+
+
+def page_urls(element: AXUIElementRef) -> Iterator[str]:
+    """The addresses of the page an element is in and of the pages around it; none for the browser's own controls."""
+    for _ in range(MAX_VISITS):
+        if attribute(element, "AXRole") == "AXWebArea":
+            url = attribute(element, "AXURL")
+            if url is not None:
+                yield str(url)
+        element = attribute(element, "AXParent")
+        if element is None:
+            break
+
+
 def bounds(element: AXUIElementRef) -> Rectangle | None:
     position = attribute(element, "AXPosition")
     size = attribute(element, "AXSize")
@@ -288,6 +315,9 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                     state = {1: " [checked]", 0: " [unchecked]"}.get(
                         attribute(element, "AXValue"), ""
                     )
+                elif attribute(element, "AXSelected"):
+                    # Note (Wilson Zheng): System Settings draws choices such as Light and Dark as buttons, and without this the model clicked the chosen one again.
+                    state = " [selected]"
                 group = (
                     found
                     if in_page or raw_role == "AXWebArea"

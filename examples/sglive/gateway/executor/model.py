@@ -20,7 +20,6 @@ from gateway.executor.actions import (
 from gateway.executor.click_review import ClickReview
 from gateway.executor.options import DESKTOP, NOTES, STYLE, dump
 from gateway.executor.page_scripts import OFFERS_JS
-from gateway.executor.prefill import DRAFT
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
     DRAW_LINE_HELP,
@@ -117,7 +116,7 @@ class ModelCalls:
                 if axis in shown and axis in raw:
                     shown[axis] = int(float(raw[axis]))
         else:
-            raw = parse_tool_call(call)
+            raw = parse_tool_call(call, EXECUTOR_PARAMETERS)
             for axis in ("x", "y", "to_x", "to_y"):
                 if axis in shown and axis in raw:
                     shown[axis] = raw[axis]
@@ -243,7 +242,9 @@ class ModelCalls:
                 while yielded < min(len(calls), CALLS_PER_STEP):
                     call = "<function={}>{}</function>".format(*calls[yielded])
                     yielded += 1
-                    yield self.from_pixels(parse_tool_call(call)), call
+                    yield self.from_pixels(
+                        parse_tool_call(call, EXECUTOR_PARAMETERS)
+                    ), call
                 if yielded == CALLS_PER_STEP:
                     break
             else:
@@ -560,7 +561,7 @@ class ModelCalls:
                         raise
                     await asyncio.sleep(0.5)
         body = self.request(line_body(self.model, image, text, system, max_tokens))
-        if DRAFT and self.prefill:
+        if self.prefill:
             draft = self.prefill.take(body)
             self.used_draft = bool(draft)
             for raw in draft:

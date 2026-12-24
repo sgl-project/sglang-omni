@@ -5,10 +5,13 @@ import contextlib
 import socket
 import struct
 import time
+from array import array
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from gateway.session.gateway import Gateway
+from patching import patch_all
 
 PAUSE_S = 30
 
@@ -86,3 +89,33 @@ def test_request_on_a_connection_the_server_just_closed_is_sent_again(
 
     assert asyncio.run(run()) == "ok"
     assert connections == 2
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [("https://models.example/v1", 2), ("http://127.0.0.1:1/v1", 0)],
+    ids=["hosted", "own server"],
+)
+def test_speech_opens_the_connections_of_the_coming_request(
+    monkeypatch: pytest.MonkeyPatch, url: str, expected: int
+) -> None:
+    """The first request after a long pause waited about 0.6 s for its connection, once the user had stopped talking."""
+    patch_all(monkeypatch, "session", "EXECUTOR_URL", url)
+    patch_all(monkeypatch, "session", "VISION_URL", url)
+    paths: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(200, json={})
+
+    async def run() -> None:
+        gateway = Gateway()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            gateway.http = client
+            loud = array("h", [5000] * 2048).tobytes()
+            await gateway.on_mic(loud)
+            await gateway.on_mic(loud)
+            await gateway.connecting
+
+    asyncio.run(run())
+    assert paths == ["/v1/models"] * expected

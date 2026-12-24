@@ -101,6 +101,13 @@ INNERMOST_JS = (
 )
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
+# Whether a press on an element presses a button, and not a link, a field, a tab, a radio button or a dropdown.
+PRESSES_BUTTON_JS = (
+    "e=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    "if(e.matches('button,a,input,select,textarea,[role=button]'))return e.matches('button:not([role]),[role=button],"
+    "input[type=submit],input[type=button],input[type=image]')&&!e.matches('[aria-haspopup=true],[aria-haspopup=menu],"
+    "[aria-haspopup=listbox]');return false}"
+)
 # Roles that scripts give to rows of a list too, so a long text in one is content, not a label.
 ROLES = "summary,[role=menuitem],[role=link],[role=tab],[role=switch],[role=option]"
 # up() is closest() through shadow roots: from an icon component to the button around it. The label of a button component

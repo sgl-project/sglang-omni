@@ -60,12 +60,14 @@ A launch argument wins over the file. A misspelled name stops the start. API key
 
 What each setting does: [docs/settings.md](docs/settings.md)
 
+To run speech recognition and the router on an Apple-silicon Mac, see [docs/local-mac.md](docs/local-mac.md).
+
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with `CDP_PORT` set to the gateway's `--cdp-port`, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
 
 To compare executors on a task with one right answer at every step, start the gateway with `--cdp-port 9222` and run `CDP_PORT=9222 python tests/minesweeper_run.py ws://127.0.0.1:8900/ws 0 solo`. Close the web client first: the session memory is cleared only when no client is connected, so with it open the next game's model reads the clicks of the last one. The script plays one of three fixed Minesweeper boards (`0` easy, `1` medium, `2` hard), either alone (`solo`) or one requested cell at a time (`guided`, which leaves out the reasoning), and prints the first wrong click and whether the model chose the wrong cell or missed the one it named, the distance from the cell's centre, the time of each step and `RESULT PASS` or `FAIL`.
 
-Set `EXECUTOR_EVENT_DRIVEN=1` to let explicit browser WAIT wake on a visible change. This is off by default and applies to browser line mode without prefill, listen-ahead or an active draft. Repeated early wakes slow the wake rate. A later WAIT can add up to 0.5 seconds to its normal 1.5-second deadline to make up time saved by earlier wakes. Ordinary actions use the standard execution path.
+Set `EXECUTOR_EVENT_DRIVEN=1` to let explicit browser WAIT wake on a visible change. This is off by default and applies to browser line mode without listen-ahead or an active draft, and turns off `--draft-steps`. Repeated early wakes slow the wake rate. A later WAIT can add up to 0.5 seconds to its normal 1.5-second deadline to make up time saved by earlier wakes. Ordinary actions use the standard execution path.
 
 ### Concurrent browser sessions
 
@@ -134,6 +136,7 @@ The code is in `gateway/`:
 * `session/`: what one session does. Speech, spoken phrases, routing, questions, the status bar's buttons, the realtime voice, memory and listen-ahead each have a file.
 * `executor/`: what one task does. Prompts, action parsing, screenshot comparison, page scripts, model calls, checks before an action, and clicking and typing each have a file. `executor.py` has the loop.
 * `desktop/` and `bar/`: the parts for macOS and Windows.
+* `remote.py`: the screen of a connected Voxt app, with `--client-screen`.
 
 
 * **Router** (`gateway/router.py`): each utterance goes to ASR, then one text-only call decides: stop, chat, a fast
@@ -152,11 +155,11 @@ The code is in `gateway/`:
 * **Session memory** (`gateway/session/memory.py`): what was said and done in the session so far. The newest 16 events stay word for word, and the router reads only those, as before. The executor reads all of it: an older request folds to its instruction, in full, and one line for its outcome, and consecutive dictation folds to one line. Over the size limit of 2000 characters the memory gives up interrupted requests first, then dictation, then the detail of outcomes (a finished request keeps a `you: done` line), and the oldest instructions last. No model is called for this. The memory is cleared when the last client disconnects.
 * **Status bar** (`gateway/bar/`): in desktop mode the page with the captions is behind the application being operated, so a small process of its own draws them above every window. The gateway sends it the events it sends the client. A browser started with `--headed` gets the same bar.
 * **Emergency stop**: the STOP button, Esc, a physical key, click or scroll on the desktop, or saying "停" / "等等" / "stop".
-* **Confirmation** pauses actions recognized as send, post, submit, order, transfer, delete or pay. Only a plain yes ("确认", "好的", "yes", "OK") approves; any
+* **Confirmation** pauses actions recognized as send, post, submit, order, transfer, delete or pay. On a checkout or payment page, known by its address in the browser mode and on a Mac, it also pauses any button except one that leaves the page, such as Back or Cancel, and Enter in a one-line field. Only a plain yes ("确认", "好的", "yes", "OK") approves; any
   other reply declines and is not taken as a new request. The browser mode also accepts a button click.
 * **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that
   page must be opened as `localhost`, `127.0.0.1` or `::1`, so a local reverse proxy with another host name is refused.
-* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile. `--desktop`
+* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile unless `--browser-profile` names one. `--desktop`
   operates your real desktop; run it on a machine and account you are willing to hand over.
 
 ## Results, gaps

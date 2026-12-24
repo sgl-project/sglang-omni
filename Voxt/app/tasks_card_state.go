@@ -111,6 +111,7 @@ type taskStateInput struct {
 	NoDiff               bool
 	CanInsert            bool // there is an app to put the answer in
 	Paused               bool // it waits while the user speaks or writes (tasks_sglive.go)
+	NoRepeat             bool // its words must not go out again by themselves (tasks_sglive_screen.go)
 	Reports              bool // the answer only says what it did to files
 	Files                []foldersnap.Change
 	Undo                 taskUndo
@@ -164,6 +165,12 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	// too: its own button only leads there.
 	task.CanContinue = s.State == harness.Stopped || s.State == taskInterrupted && s.ID != "" ||
 		task.Problem != nil && task.Problem.Action != taskFixContinue
+	if in.NoRepeat {
+		task.CanContinue = false
+		if task.Problem != nil && task.Problem.Action == taskFixContinue {
+			task.Problem.Button, task.Problem.Action = "", ""
+		}
+	}
 	for _, ask := range s.Asks {
 		task.Asks = append(task.Asks, buildTaskAsk(translator, ask, in))
 	}

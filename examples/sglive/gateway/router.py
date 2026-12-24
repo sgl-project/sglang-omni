@@ -7,9 +7,9 @@ import re
 import string
 
 import httpx
-from gateway.executor.actions import parse_tool_call
+from gateway.executor.actions import TOOL_CALL, parse_tool_call
 from gateway.executor.executor import MAX_STEPS
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import executor_headers, with_reasoning
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
@@ -119,8 +119,8 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
     return tools
 
 
-ROUTER_PROMPT = router_prompt(DESKTOP, MACOS)
-ROUTER_TOOLS = router_tools(DESKTOP, MACOS)
+ROUTER_PROMPT = router_prompt(DESKTOP, MACOS or CLIENT)
+ROUTER_TOOLS = router_tools(DESKTOP, MACOS or CLIENT)
 
 EXPLICIT_CLICK_COUNT = os.environ.get("EXPLICIT_CLICK_COUNT") == "1"
 CLICK_COUNT_TOOL = tool(
@@ -150,9 +150,15 @@ CLICK_COUNT_PARAMETERS = tool_parameters([CLICK_COUNT_TOOL, SEQUENCE_TOOL])
 # Instant commands, after Freefall's grammar: exact phrasings resolved with no model call. Anything longer or
 # vaguer falls through to the model.
 POLITE = r"^(?:请|麻烦你?|帮我|帮忙|给我)*"
+DICTATE_PREFIX = POLITE + r"(?:再|接着|继续)?"
+# note (XinhhD): What follows 输入框 (input field) or 输入法 (input method) distinguishes them from typing 框架 or 法语.
+INPUT_FIELD_OR_METHOD = re.compile(
+    DICTATE_PREFIX
+    + r"输入(?:框[里内中填]|法(?:切换|[切换改][到回成]|改为)|[框法](?:在|的|怎么|如何))"
+)
 DICTATE = re.compile(
-    POLITE
-    + r"(?:再|接着|继续)?(?:打字|输入|键入|写上|写下|写一句话?|打一句话?|写[，,:：\s])[，,:：\s]*(.+)$",
+    DICTATE_PREFIX
+    + r"(?:打字|输入|键入|写上|写下|写一句话?|打一句话?|写[，,:：\s])[，,:：\s]*(.+)$",
     re.DOTALL,
 )
 # "写上明天见，然后保存" and "Type hello and press Enter" ask for a key after the text. The router model types the whole
@@ -233,7 +239,7 @@ ENGLISH_WINDOWS_APPS: dict[str, str] = {
 
 
 def shortcut_key(letter: str) -> str:
-    if MACOS:
+    if MACOS or CLIENT:
         return f"Command+{letter}"
     elif not DESKTOP:
         return f"ControlOrMeta+{letter}"
@@ -301,8 +307,8 @@ TAB_NUMBERS: dict[str, int] = {
 
 def instant(text: str) -> dict[str, str | int] | None:
     phrase = text.strip().rstrip("。.!！ ")
-    chinese_apps = MACOS_APPS if MACOS else WINDOWS_APPS
-    english_apps = ENGLISH_MACOS_APPS if MACOS else ENGLISH_WINDOWS_APPS
+    chinese_apps = MACOS_APPS if MACOS or CLIENT else WINDOWS_APPS
+    english_apps = ENGLISH_MACOS_APPS if MACOS or CLIENT else ENGLISH_WINDOWS_APPS
     if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
         return {"action": "press_key", "key": shortcut_key("z")}
     elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
@@ -340,7 +346,11 @@ def instant(text: str) -> dict[str, str | int] | None:
         }
     elif TYPE_THEN_ACT.match(phrase) or ENGLISH_TYPE_THEN_ACT.match(phrase):
         return {"action": "look"}
-    elif DESKTOP and (match := DICTATE.match(text.strip())):
+    elif (
+        DESKTOP
+        and (match := DICTATE.match(text.strip()))
+        and not INPUT_FIELD_OR_METHOD.match(phrase)
+    ):
         # Only on the desktop, where typing goes to whatever has the cursor; a browser field has to be found first.
         return {"action": "type_text", "text": match.group(1)}
     else:
@@ -359,8 +369,10 @@ async def route_request(
 ) -> dict:
     if (route := instant(text)) is not None:
         return route
-    tools = router_tools(DESKTOP, MACOS)
-    target = ("Mac" if MACOS else "Windows computer") if DESKTOP else "web browser"
+    tools = router_tools(DESKTOP, MACOS or CLIENT)
+    target = (
+        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    )
     session = "\n".join(log) or "(nothing yet)"
     body = {
         "model": model,
@@ -376,7 +388,7 @@ async def route_request(
         "messages": [
             {
                 "role": "system",
-                "content": router_prompt(DESKTOP, MACOS).format(
+                "content": router_prompt(DESKTOP, MACOS or CLIENT).format(
                     target=target,
                     page="the screen" if DESKTOP else "a page",
                     vocabulary=vocabulary,
@@ -400,17 +412,34 @@ async def route_request(
     choice = choices[0]
     if choice.get("finish_reason") == "length":
         return {"action": "look"}
+    elif choice.get("finish_reason") == "content_filter":
+        raise ValueError("Incomplete routing tool call")
+    else:
+        pass
     message = choice.get("message")
     if not isinstance(message, dict):
         raise ValueError("Expected a routing message")
+    active_parameters = tool_parameters(tools)
     calls = message.get("tool_calls")
     if calls is None or calls == []:
-        try:
-            route = parse_tool_call(message.get("content") or "")
-        except AttributeError:
+        content = message.get("content") or ""
+        xml_calls = (
+            TOOL_CALL.findall(content.split("</think>")[-1])
+            if isinstance(content, str)
+            else []
+        )
+        if len(xml_calls) != 1:
             return {"action": "look"}
-    elif choice.get("finish_reason") == "content_filter":
-        raise ValueError("Incomplete routing tool call")
+        else:
+            call_name, call_body = xml_calls[0]
+            xml_call = f"<function={call_name}>{call_body}</function>"
+            if EXPLICIT_CLICK_COUNT and call_name in CLICK_COUNT_PARAMETERS:
+                try:
+                    route = parse_tool_call(xml_call, CLICK_COUNT_PARAMETERS)
+                except ValueError:
+                    return {"action": "look"}
+            else:
+                route = parse_tool_call(xml_call, active_parameters)
     elif not isinstance(calls, list):
         raise ValueError("Expected a list of routing tool calls")
     elif len(calls) > 1:
@@ -423,7 +452,7 @@ async def route_request(
             except ValueError:
                 return {"action": "look"}
         else:
-            route = call.action(tool_parameters(tools))
+            route = call.action(active_parameters)
     if route["action"] in CLICK_COUNT_PARAMETERS:
         fields = CLICK_COUNT_PARAMETERS[route["action"]]
         if (
@@ -465,6 +494,7 @@ async def route_request(
             instruction is not None
             and instruction.end() <= len(skip)
             and text[: len(skip)].casefold() == skip.casefold()
+            and not INPUT_FIELD_OR_METHOD.match(text)
         )
         rest = (text[len(skip) :] if skip_instruction else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.

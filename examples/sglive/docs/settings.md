@@ -41,9 +41,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 ## Speed
 
-* Set `EXECUTOR_PREFILL=1` to prefill a screenshot while a click settles. In browser mode, in line style, with a non-Claude model, the executor sends an early frame with the next step's prompt and `max_tokens=1`. If the next step sends the same frame, it reuses its KV cache. When SGLang's `/v1/loads` shows other requests, nothing is sent, because on a busy server a prefill slows every session down.
-
-* Set `EXECUTOR_DRAFT=1` with `EXECUTOR_PREFILL=1` to let that request write its whole reply. The next step uses the finished reply only if it would send exactly the same request, with every action check and confirmation unchanged. The step's `action` and `done` events then carry `drafted`, and `cached_tokens` is the drafted request's own count, so it is low on a hit.
+* `--draft-steps` (on by default): in browser mode, in line style, with a non-Claude model on a server at `localhost` or a loopback or private IP address, the executor sends an early frame with the next step's prompt while a click settles. The next step uses the finished reply only if it would send exactly the same request, with every action check and confirmation unchanged. If only the text differs, it still reuses the screenshot's KV cache. When SGLang's `/v1/loads` shows other requests, nothing is sent, because on a busy server an early request slows every session down. The step's `action` and `done` events carry `drafted`, and `cached_tokens` is the drafted request's own count, so it is low on a hit.
 
 * Set `LISTEN_PREFILL=1` to prefill the current screen and session text while the user speaks, so the first screenshot step mostly prefills the new words. It serves microphone requests in browser mode and line style, and only when `--vision-base-url` is a loopback or private address, so a hosted endpoint never gets these requests. Each new frame costs up to two extra image requests, and none are sent while the server has other requests. At most 12 are sent per utterance, and a request with a 0.6 s pause in it, or a correction, is more than one utterance. The gateway does not start with both this and `LISTEN_AHEAD=1`. A server with a small Mamba state pool may gain nothing.
 
@@ -58,10 +56,13 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 ## Screen, logs and the rest
 
 * Pass `--desktop` to operate the Mac or Windows desktop. See [Desktop setup](../README.md#desktop-setup) for permissions and additional dependencies.
+* Pass `--client-screen` to let the connected [Voxt](../../../Voxt/docs/sglive.md) app act on its Mac in place of this process, which then needs no permissions, browser or status bar (an experiment, off by default). It can only type dictated text so far. Tasks that need the screen and single keys end with an error.
 
 * `--asr-base-url`, `--asr-model`, `--front-ws` (off by default), `--start-url`, `--vocabulary` (names the recognizer tends to
   mangle), `--headed` to watch the browser window (with the status bar of [Desktop setup](../README.md#desktop-setup)), `--dump-dir` to keep every screenshot and, in `log.txt`, what the model was told at each step, how much the screen had changed and what was done (in desktop mode the session log goes there too; it all shows your screen and your words), `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode),
   `--vad-trace <file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
   in an `utterances/` folder beside it, never deleted.
+
+* `--browser-profile` (browser mode): a folder that keeps the browser's cookies and sign-ins between runs. Start once with `--headed` and sign in to the sites you want to use by voice. Use a folder of its own, never the profile of your everyday browser, and protect it like a password: a copy or a synced backup gives the sign-ins away. It needs a loopback `--host`. The agent then acts with your accounts: actions recognized as send, submit, delete or pay still ask first, everything else does not.
 
 * `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in `examples/sglive`). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.

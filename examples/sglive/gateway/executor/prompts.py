@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from gateway.executor.options import DESKTOP, MACOS, NOTES, VIEWPORT
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, VIEWPORT
 from gateway.tool_calls import ToolDefinition
 
-COMPUTER = "Mac" if MACOS else "Windows computer"
-SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
+COMPUTER = "Mac" if MACOS or CLIENT else "Windows computer"
+SHORTCUTS = "Command+s, Command+w" if MACOS or CLIENT else "Control+s, Alt+F4"
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
 # Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
@@ -45,7 +45,7 @@ type_json JSON_STRING    replaces the focused field with one complete JSON strin
 append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
-scroll DY
+scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        a short, important update for the user, not routine clicks; then continue
@@ -66,7 +66,7 @@ type TEXT            types literal single-line TEXT at the cursor; no JSON quote
 type_json JSON_STRING    types one complete decoded JSON string at the cursor, preserving whitespace; encode newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short complete type_json chunks
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
-scroll DY
+scroll X Y DY        scrolls what is at X Y by DY pixels (positive down, negative up, for example scroll 640 400 500); no click is needed first
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
@@ -131,7 +131,7 @@ SYSTEM_PROMPT = (
         + NOTE_RULE,
         calls=CALLS_PER_STEP,
         computer=COMPUTER,
-        editor="TextEdit" if MACOS else "notepad",
+        editor="TextEdit" if MACOS or CLIENT else "notepad",
         shortcuts=SHORTCUTS,
     )
     .format(calls=CALLS_PER_STEP)
@@ -162,7 +162,7 @@ DESKTOP_PROMPT = (
     + BATCH_RULE
     + (
         "Use open_app to launch applications. Use Command for Mac shortcuts. "
-        if MACOS
+        if MACOS or CLIENT
         else "To open an application press the Win key, type its name and press Enter. "
     )
     + "Typing goes to the focused window. Call answer "
@@ -234,7 +234,9 @@ TOOLS = [
         {**XY, "option": {"type": "string"}},
     ),
     tool(
-        "scroll", "Scroll the page vertically by dy pixels", {"dy": {"type": "integer"}}
+        "scroll",
+        "Scroll the page vertically by dy pixels (positive down, negative up)",
+        {"dy": {"type": "integer"}},
     ),
     tool("goto", "Open a URL", {"url": {"type": "string"}}),
     tool(
@@ -264,15 +266,19 @@ if DESKTOP:
             "Drag from (x, y) to (to_x, to_y) coordinates",
             {**ELEMENT, **XY, **DRAG_END_XY},
         ),
+        tool(
+            "scroll",
+            "Scroll what is at (x, y) vertically by dy pixels; no click is needed first",
+            {**XY, "dy": {"type": "integer"}},
+        ),
         *[
             entry
             for entry in TOOLS
-            if entry["function"]["name"]
-            in ("type", "key", "scroll", "answer", "ignore")
+            if entry["function"]["name"] in ("type", "key", "answer", "ignore")
             or (MACOS and entry["function"]["name"] == "hold")
         ],
     ]
-    if MACOS:
+    if MACOS or CLIENT:
         TOOLS.append(
             tool(
                 "open_app",
