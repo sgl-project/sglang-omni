@@ -19,6 +19,7 @@ from gateway.executor.screen import (
     OPENING_NOTE,
     REPEATED_BATCHES,
     STOPPED_NOTE,
+    WAITED_NOTE,
     ScreenSample,
     looks_same,
     no_effect,
@@ -413,7 +414,7 @@ class BrowserActions:
         note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
-        if observed_wait and note == "NOTHING HAPPENED: it is your move":
+        if observed_wait and note == WAITED_NOTE:
             note = ""
         if (
             note
