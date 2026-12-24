@@ -294,18 +294,27 @@ class Speech:
                 and self.tts is not None
                 and not self.is_tts_interrupted_by_voice
             ):
+                was_below_minimum = (
+                    self.tts_barge_in_speech_seconds < TTS_BARGE_IN_MIN_SECONDS
+                )
                 self.tts_barge_in_speech_seconds += seconds
-                if self.tts_barge_in_speech_seconds >= TTS_BARGE_IN_MIN_SECONDS:
-                    # Note (sglive): cancel also blocks a replacement reply while the previous stream closes.
+                # Note (sglive): crossing the threshold must cancel a pending replacement even between streams.
+                if self.tts_barge_in_speech_seconds >= TTS_BARGE_IN_MIN_SECONDS and (
+                    starting or was_below_minimum or self.tts.active_state is not None
+                ):
                     self.is_tts_interrupted_by_voice = True
-                    await self.tts.cancel("speech_started")
+                    interrupted = await self.tts.cancel("speech_started")
+                    if not utterance or self.speech is not utterance:
+                        return
+                    elif interrupted is None and TTS_BARGE_IN_MIN_SECONDS > 0:
+                        self.is_tts_interrupted_by_voice = False
+                    else:
+                        pass
                 else:
                     pass
             else:
                 pass
-            if not utterance or self.speech is not utterance:
-                return
-            elif starting:
+            if starting:
                 await self.broadcast({"type": "speech_started"})
             else:
                 pass

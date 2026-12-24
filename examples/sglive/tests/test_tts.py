@@ -335,6 +335,20 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             "reason": "speech_started",
         }
 
+    async def test_barge_in_stops_a_reply_started_after_the_minimum(self) -> None:
+        """A reply could talk over the user if no TTS was playing at the threshold."""
+        loud = array("h", [2000] * 2048).tobytes()
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 0.2):
+            for _ in range(3):
+                await self.gateway.on_mic(loud)
+            await self.synthesizer.speak("Hello world.", "done")
+            await self.finish_stream()
+            for _ in range(3):
+                await self.gateway.on_mic(loud)
+        assert [event for event in self.events if event["type"] == "tts_stop"] == [
+            {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"}
+        ]
+
     async def test_quiet_chunk_resets_the_barge_in_minimum(self) -> None:
         """A pause inside an utterance must break the continuous-speech minimum."""
         await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
