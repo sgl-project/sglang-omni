@@ -7,7 +7,7 @@ import re
 import string
 
 import httpx
-from gateway.executor.actions import parse_tool_call
+from gateway.executor.actions import TOOL_CALL, parse_tool_call
 from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.executor.prompts import tool
@@ -400,17 +400,34 @@ async def route_request(
     choice = choices[0]
     if choice.get("finish_reason") == "length":
         return {"action": "look"}
+    elif choice.get("finish_reason") == "content_filter":
+        raise ValueError("Incomplete routing tool call")
+    else:
+        pass
     message = choice.get("message")
     if not isinstance(message, dict):
         raise ValueError("Expected a routing message")
+    active_parameters = tool_parameters(tools)
     calls = message.get("tool_calls")
     if calls is None or calls == []:
-        try:
-            route = parse_tool_call(message.get("content") or "")
-        except AttributeError:
+        content = message.get("content") or ""
+        xml_calls = (
+            TOOL_CALL.findall(content.split("</think>")[-1])
+            if isinstance(content, str)
+            else []
+        )
+        if len(xml_calls) != 1:
             return {"action": "look"}
-    elif choice.get("finish_reason") == "content_filter":
-        raise ValueError("Incomplete routing tool call")
+        else:
+            call_name, call_body = xml_calls[0]
+            xml_call = f"<function={call_name}>{call_body}</function>"
+            if EXPLICIT_CLICK_COUNT and call_name in CLICK_COUNT_PARAMETERS:
+                try:
+                    route = parse_tool_call(xml_call, CLICK_COUNT_PARAMETERS)
+                except ValueError:
+                    return {"action": "look"}
+            else:
+                route = parse_tool_call(xml_call, active_parameters)
     elif not isinstance(calls, list):
         raise ValueError("Expected a list of routing tool calls")
     elif len(calls) > 1:
@@ -423,7 +440,7 @@ async def route_request(
             except ValueError:
                 return {"action": "look"}
         else:
-            route = call.action(tool_parameters(tools))
+            route = call.action(active_parameters)
     if route["action"] in CLICK_COUNT_PARAMETERS:
         fields = CLICK_COUNT_PARAMETERS[route["action"]]
         if (

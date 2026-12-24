@@ -117,7 +117,7 @@ class ModelCalls:
                 if axis in shown and axis in raw:
                     shown[axis] = int(float(raw[axis]))
         else:
-            raw = parse_tool_call(call)
+            raw = parse_tool_call(call, EXECUTOR_PARAMETERS)
             for axis in ("x", "y", "to_x", "to_y"):
                 if axis in shown and axis in raw:
                     shown[axis] = raw[axis]
@@ -243,7 +243,9 @@ class ModelCalls:
                 while yielded < min(len(calls), CALLS_PER_STEP):
                     call = "<function={}>{}</function>".format(*calls[yielded])
                     yielded += 1
-                    yield self.from_pixels(parse_tool_call(call)), call
+                    yield self.from_pixels(
+                        parse_tool_call(call, EXECUTOR_PARAMETERS)
+                    ), call
                 if yielded == CALLS_PER_STEP:
                     break
             else:

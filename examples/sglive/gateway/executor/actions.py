@@ -12,7 +12,7 @@ from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
 from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
-from gateway.tool_calls import parse_tool_integer, tool_action, tool_parameters
+from gateway.tool_calls import tool_parameters, validate_tool_call
 
 # After these the screenshot the remaining calls were planned on no longer shows the screen.
 ENDS_STEP = (
@@ -31,6 +31,9 @@ ENDS_STEP = (
 )
 TOOL_CALL = re.compile(r"<function=(\w+)>(.*?)</function>", re.DOTALL)
 TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTALL)
+XML_POINT = re.compile(
+    r"\s*[\[(]?\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(-?\d+(?:\.\d+)?)\s*[\])]?\s*"
+)
 EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
 
 
@@ -69,17 +72,25 @@ class ActionText:
                     return text
 
 
-def parse_tool_call(content: str) -> dict:
-    name, body = TOOL_CALL.search(content.split("</think>")[-1]).groups()
+def parse_tool_call(
+    content: str, parameters: dict[str, dict[str, str]]
+) -> dict[str, str | int]:
+    match = TOOL_CALL.search(content.split("</think>")[-1])
+    if match is None:
+        raise ValueError("No tool call in content")
+    else:
+        name, body = match.groups()
     arguments = {key: value for key, value in TOOL_PARAMETER.findall(body)}
-    numbers = re.findall(r"-?\d+", arguments.get("x", ""))
-    if len(numbers) == 2:
-        # Qwen sometimes writes the point as one list in x.
-        arguments["x"], arguments["y"] = numbers
-    for key in ("x", "y", "to_x", "to_y", "dy", "index", "ms"):
-        if key in arguments:
-            arguments[key] = parse_tool_integer(name, key, arguments[key])
-    return tool_action(name, arguments)
+    if "x" in arguments:
+        point_match = XML_POINT.fullmatch(arguments["x"])
+        if point_match is not None:
+            # Qwen sometimes writes the point as one list in x, with or without y.
+            arguments["x"], arguments["y"] = point_match.groups()
+        else:
+            pass
+    else:
+        pass
+    return validate_tool_call(name, arguments, parameters)
 
 
 LINE_COMMANDS = (
