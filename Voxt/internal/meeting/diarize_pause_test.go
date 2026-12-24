@@ -18,7 +18,9 @@ func TestIndependentPauseBoundary(t *testing.T) {
 	}{
 		{name: "finishes after target", gapMS: 400, startMS: 128000, natural: true},
 		{name: "straddles target", gapMS: 400, startMS: 119800, natural: true},
-		{name: "past grace", gapMS: 400, startMS: 136000},
+		{name: "long turn", gapMS: 600, startMS: 163000, natural: true},
+		{name: "last possible pause", gapMS: 400, startMS: 179600, natural: true},
+		{name: "past grace", gapMS: 400, startMS: 181000},
 		{name: "quiet", gapMS: 400, startMS: 116000, natural: true},
 		{name: "standard", gapMS: 400, startMS: 116000, standard: true},
 		{name: "short", gapMS: 380, startMS: 116000},
@@ -27,14 +29,14 @@ func TestIndependentPauseBoundary(t *testing.T) {
 		{name: "crosses limit", gapMS: 900, startMS: 119600, natural: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pcm := make([]byte, 150*asr.BytesPerSecond)
+			pcm := make([]byte, 200*asr.BytesPerSecond)
 			lo, hi := tc.startMS*rate/1000, (tc.startMS+tc.gapMS)*rate/1000
 			if tc.loud {
 				for i := lo + rate/5; i < lo+rate/5+rate/50; i++ {
 					pcm[2*i+1] = 12
 				}
 			}
-			speech := []vad.Segment{{End: lo}, {Start: hi, End: 150 * rate}}
+			speech := []vad.Segment{{End: lo}, {Start: hi, End: 200 * rate}}
 			d := &seqDiarizer{results: []asr.Result{
 				{Segments: []asr.SpeakerSegment{{Speaker: "S01", Start: 101 * time.Second, End: 102 * time.Second, Text: "好的"}}},
 				{Segments: []asr.SpeakerSegment{{Speaker: "S02", Start: 3 * time.Second, End: 4 * time.Second, Text: "继续讨论"}}},
@@ -45,7 +47,7 @@ func TestIndependentPauseBoundary(t *testing.T) {
 			}
 			end := len(d.requests[0].Audio) / 2
 			start := (len(pcm) - len(d.requests[1].Audio)) / 2
-			target := 135
+			target := 180
 			if tc.standard {
 				target = 120
 			}
@@ -77,33 +79,34 @@ func TestIndependentPauseRetry(t *testing.T) {
 // hours of quiet joins have moved the cuts away from the wall clock.
 func TestIndependentLongTrackCoverage(t *testing.T) {
 	const rate = 1000
-	const stride = 113 * rate
-	const count = 64
-	p := DefaultChunkParams()
-	p.Rate, p.MaxDur, p.PauseMin = rate, diarizeChunkMax, diarizeChunkMax
-	total := count * stride
-	pcm := make([]byte, 2*total)
-	var speech []vad.Segment
-	for i := 0; i < count; i++ {
-		speech = append(speech, vad.Segment{Start: i*stride + rate/5, End: (i+1)*stride - rate/5})
-	}
-	chunks := diarizeChunks(pcm, speech, rate, true)
-	if len(chunks) != count {
-		t.Fatalf("got %d windows, want %d", len(chunks), count)
-	}
-	for i, ch := range chunks {
-		if ch.Start > speech[i].Start || ch.End < speech[i].End || ch.End-ch.Start > p.maxSamples()+2*p.padSamples() {
-			t.Fatalf("window %d: %+v missed speech %+v or exceeded budget", i, ch, speech[i])
+	for _, stride := range []int{113 * rate, 164 * rate} {
+		const count = 64
+		p := DefaultChunkParams()
+		p.Rate, p.MaxDur, p.PauseMin = rate, diarizeChunkMax+independentGrace, diarizeChunkMax
+		total := count * stride
+		pcm := make([]byte, 2*total)
+		var speech []vad.Segment
+		for i := 0; i < count; i++ {
+			speech = append(speech, vad.Segment{Start: i*stride + rate/5, End: (i+1)*stride - rate/5})
 		}
-		if i > 0 && chunks[i-1].End-ch.Start != 2*p.padSamples() {
-			t.Fatalf("window %d: playback gap or unexpected overlap", i)
+		chunks := diarizeChunks(pcm, speech, rate, true)
+		if len(chunks) != count {
+			t.Fatalf("got %d windows, want %d", len(chunks), count)
+		}
+		for i, ch := range chunks {
+			if ch.Start > speech[i].Start || ch.End < speech[i].End || ch.End-ch.Start > p.maxSamples()+2*p.padSamples() {
+				t.Fatalf("window %d: %+v missed speech %+v or exceeded budget", i, ch, speech[i])
+			}
+			if i > 0 && chunks[i-1].End-ch.Start != 2*p.padSamples() {
+				t.Fatalf("window %d: playback gap or unexpected overlap", i)
+			}
 		}
 	}
 }
 
 func TestIndependentKeepsFinalTurn(t *testing.T) {
 	const rate = asr.SampleRate
-	for _, seconds := range []int{121, 130, 135} {
+	for _, seconds := range []int{121, 130, 135, 155, 179, 180} {
 		pcm := make([]byte, seconds*asr.BytesPerSecond)
 		chunks := diarizeChunks(pcm, []vad.Segment{{End: seconds * rate}}, rate, true)
 		if len(chunks) != 1 || chunks[0] != (Chunk{End: seconds * rate}) {
