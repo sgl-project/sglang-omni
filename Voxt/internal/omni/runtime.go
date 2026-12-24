@@ -28,7 +28,6 @@ const ServerBinary = "bin/qwen3_asr_server"
 
 // Timeouts and limits of a Runtime (Config's zero values).
 const (
-	DefaultStartTimeout = 180 * time.Second // Voxt's: a cold first load compiles Metal kernels
 	DefaultIdleTimeout  = 10 * time.Minute
 	DefaultStallTimeout = 15 * time.Second
 	shutdownGrace       = 5 * time.Second

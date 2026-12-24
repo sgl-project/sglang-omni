@@ -403,18 +403,6 @@ mx::array WhisperModel::Decode(const mx::array &token_ids, int start_position,
   }
 }
 
-void KeepCacheRows(std::vector<DecoderLayerCache> &caches,
-                   const mx::array &rows) {
-  for (auto &cache : caches) {
-    cache.self_attention.KeepRows(rows);
-    if (cache.cross_keys.has_value()) {
-      cache.cross_keys = mx::take(*cache.cross_keys, rows, 0);
-      cache.cross_values = mx::take(*cache.cross_values, rows, 0);
-    } else {
-    }
-  }
-}
-
 void TruncateCaches(std::vector<DecoderLayerCache> &caches, int token_count) {
   for (auto &cache : caches) {
     cache.self_attention.Trim(

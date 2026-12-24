@@ -1,24 +1,29 @@
 # SPDX-License-Identifier: Apache-2.0
 """Thinker requests of Sophon-Realtime (speech in, reply text out) and their results.
 
-A request is either one speech clip with optional instructions (system prompt) and prompt (text before the speech), or a chat conversation in which every input_audio part stands where it was said. A thinker option turn_question asks the turn question instead, assistant_prefix continues words already spoken, and say makes the reply exactly the given text.
+A request is either one speech clip with optional instructions (system prompt) and prompt (text before the speech), or a chat conversation in which every input_audio part stands where it was said. A thinker option turn_question asks the turn question instead (turn_question_version 3: the six-option question), assistant_prefix continues words already spoken, and say makes the reply exactly the given text. For a conversation, enable_thinking opens a thought, and assistant_reasoning puts a thought in the reply's think block, closed (the reply goes on after it) or, with reasoning_open, open (the thought goes on).
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
 import json
+import re
 import time
 from dataclasses import dataclass
 
 import numpy as np
 import torch
+from PIL import Image
 from sglang.srt.managers.schedule_batch import (
     Modality,
     MultimodalDataItem,
     MultimodalInputs,
     Req,
 )
+from sglang.srt.multimodal.mrope_rope_index import get_rope_index
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
 
@@ -57,7 +62,7 @@ from sglang_omni.utils.audio import audio_fingerprint, audio_fingerprint_int, lo
 AUDIO_SOURCE_NAME = "Sophon-Realtime"
 MAX_CLIP_SECONDS = 120
 MAX_CONVERSATION_SECONDS = 600
-CHAT_ROLES = ("system", "user", "assistant")
+CHAT_ROLES = ("system", "user", "assistant", "tool")
 DEFAULT_LANGUAGE = "zh"
 
 
@@ -73,6 +78,8 @@ class SophonThinkerRequestData(SGLangARRequestData):
     forced_token_ids: list[int] | None = None
     # The talker speaks this reply while it is written
     is_spoken: bool = False
+    # The v2 speaker's first clause of a reply (an empty assistant prefix)
+    opens_reply: bool = False
     engine_start_seconds: float = 0.0
 
 
@@ -109,12 +116,71 @@ def sophon_audio_source(payload: StagePayload) -> object:
     return resolve_audio_source(payload)
 
 
+THINK_OPEN = "<think>\n"
+EMPTY_THOUGHT = "<think>\n\n</think>\n\n"
+
+
+def with_reasoning(prompt: str, reasoning: str, is_closed: bool) -> str:
+    """The generation prompt with this thought in its think block: closed, the reply goes on after it (Sophon-Realtime v2's speaker); open, the thought goes on."""
+    if prompt.endswith(EMPTY_THOUGHT):
+        head = prompt[: -len(EMPTY_THOUGHT)]
+    elif prompt.endswith(THINK_OPEN):
+        head = prompt[: -len(THINK_OPEN)]
+    else:
+        head = prompt
+    if is_closed:
+        return head + THINK_OPEN + reasoning.strip() + "\n</think>\n\n"
+    else:
+        return head + THINK_OPEN + reasoning
+
+
+IMAGE_PLACEHOLDER = "<|image|>"
+MEDIA_PLACEHOLDER = re.compile(
+    "(" + re.escape(AUDIO_PLACEHOLDER) + "|" + re.escape(IMAGE_PLACEHOLDER) + ")"
+)
+MAX_IMAGES = 4
+
+
+def image_bytes(part: ChatMessage) -> bytes:
+    """An image_url part's image: a data URL (or bare base64), never fetched from the network."""
+    image_url = part.get("image_url")
+    url = image_url.get("url") if isinstance(image_url, dict) else image_url
+    if not isinstance(url, str) or not url:
+        raise ValueError("an image_url part needs a data URL")
+    elif url.startswith("data:"):
+        return base64.b64decode(url.split(",", 1)[1])
+    elif url.startswith(("http://", "https://", "file:")):
+        raise ValueError("Sophon-Realtime takes images as data URLs")
+    else:
+        return base64.b64decode(url)
+
+
+@dataclass(kw_only=True)
+class SophonVision:
+    """What the request builder needs of the vision tower: its image processor and the tokens around an image."""
+
+    image_processor: object
+    image_token_id: int
+    vision_start_token_id: int
+    vision_end_token_id: int
+    spatial_merge_size: int
+
+    def __call__(self, image: Image.Image) -> tuple[torch.Tensor, torch.Tensor, int]:
+        """Pixel patches, their (t, h, w) grid and the number of image tokens."""
+        processed = self.image_processor(images=[image], return_tensors="pt")
+        grid_thw = processed["image_grid_thw"]
+        tokens = int(grid_thw.prod()) // self.spatial_merge_size**2
+        return processed["pixel_values"], grid_thw, tokens
+
+
 @dataclass(kw_only=True)
 class RenderedPrompt:
     text: str
     clips: list[np.ndarray]
     is_conversation: bool
     option_order: list[int] | None
+    # The clips and images in the order of their placeholders in text
+    media: list[np.ndarray | Image.Image] | None = None
 
 
 @dataclass(kw_only=True)
@@ -125,11 +191,29 @@ class SophonThinkerRequestBuilder:
     max_new_tokens: int
     context_length: int
     stop_token_ids: list[int]
+    vision: SophonVision | None = None
 
-    def chat_template(self, messages: list[dict[str, str]]) -> str:
-        return self.tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
-        )
+    def chat_template(
+        self,
+        messages: list[dict[str, str]],
+        enable_thinking: bool = False,
+        tools: list[dict[str, object]] | None = None,
+    ) -> str:
+        if tools:
+            return self.tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=enable_thinking,
+                tools=tools,
+            )
+        else:
+            return self.tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=enable_thinking,
+            )
 
     def single_clip_prompt(
         self, payload: StagePayload, params: dict[str, object]
@@ -145,6 +229,7 @@ class SophonThinkerRequestBuilder:
             question, option_order = turn_question(
                 str(params.get("language") or DEFAULT_LANGUAGE),
                 str(params.get("assistant_said") or ""),
+                int(params.get("turn_question_version") or 1),
             )
             return RenderedPrompt(
                 text=self.chat_template([{"role": "user", "content": question}]),
@@ -176,6 +261,7 @@ class SophonThinkerRequestBuilder:
         """The whole conversation, each input_audio part one audio placeholder where it stands."""
         rendered: list[dict[str, str]] = []
         clips: list[np.ndarray] = []
+        media: list[np.ndarray | Image.Image] = []
         for message in messages:
             role = message.get("role")
             if role not in CHAT_ROLES:
@@ -194,12 +280,28 @@ class SophonThinkerRequestBuilder:
                             target_sample_rate=INPUT_SAMPLE_RATE_HZ,
                         )
                     )
+                    media.append(clips[-1])
                     content += AUDIO_PLACEHOLDER
+                elif part.get("type") == "image_url":
+                    if self.vision is None:
+                        raise ValueError(
+                            "this Sophon-Realtime checkpoint has no vision tower"
+                        )
+                    else:
+                        pass
+                    media.append(
+                        Image.open(io.BytesIO(image_bytes(part))).convert("RGB")
+                    )
+                    content += IMAGE_PLACEHOLDER
                 else:
                     pass
             rendered.append({"role": str(role), "content": content})
         conversation_samples = sum(len(clip) for clip in clips)
-        if conversation_samples > MAX_CONVERSATION_SECONDS * INPUT_SAMPLE_RATE_HZ:
+        if len(media) - len(clips) > MAX_IMAGES:
+            raise ValueError(
+                f"Sophon-Realtime takes up to {MAX_IMAGES} images per conversation"
+            )
+        elif conversation_samples > MAX_CONVERSATION_SECONDS * INPUT_SAMPLE_RATE_HZ:
             raise ValueError(
                 f"Sophon-Realtime accepts up to {MAX_CONVERSATION_SECONDS} s of audio per conversation"
             )
@@ -211,10 +313,53 @@ class SophonThinkerRequestBuilder:
             )
         else:
             pass
-        text = self.chat_template(rendered) + str(params.get("assistant_prefix") or "")
-        return RenderedPrompt(
-            text=text, clips=clips, is_conversation=True, option_order=None
+        tools = params.get("tools")
+        text = self.chat_template(
+            rendered,
+            enable_thinking=bool(params.get("enable_thinking")),
+            tools=tools if isinstance(tools, list) else None,
         )
+        reasoning = params.get("assistant_reasoning")
+        if isinstance(reasoning, str):
+            text = with_reasoning(
+                text, reasoning, is_closed=not params.get("reasoning_open")
+            )
+        else:
+            pass
+        text += str(params.get("assistant_prefix") or "")
+        return RenderedPrompt(
+            text=text,
+            clips=clips,
+            is_conversation=True,
+            option_order=None,
+            media=media,
+        )
+
+    def image_item(
+        self, image: Image.Image, input_ids: list[int], rope_ids: list[int]
+    ) -> tuple[MultimodalDataItem, torch.Tensor]:
+        """Appends one image's tokens, vision start, pads and vision end, and returns its item and grid."""
+        vision = self.vision
+        assert vision is not None
+        pixel_values, grid_thw, tokens = vision(image)
+        image_item = MultimodalDataItem(
+            modality=Modality.IMAGE,
+            hash=int.from_bytes(
+                hashlib.blake2b(image.tobytes(), digest_size=8).digest(), "big"
+            ),
+            feature=pixel_values,
+            model_specific_data={"image_grid_thw": grid_thw},
+        )
+        image_item.set_pad_value()
+        input_ids.append(vision.vision_start_token_id)
+        rope_ids.append(vision.vision_start_token_id)
+        image_start = len(input_ids)
+        image_item.offsets = [(image_start, image_start + tokens - 1)]
+        input_ids.extend([image_item.pad_value] * tokens)
+        rope_ids.extend([vision.image_token_id] * tokens)
+        input_ids.append(vision.vision_end_token_id)
+        rope_ids.append(vision.vision_end_token_id)
+        return image_item, grid_thw
 
     def __call__(self, payload: StagePayload) -> SophonThinkerRequestData:
         params = thinker_params(payload)
@@ -223,18 +368,34 @@ class SophonThinkerRequestBuilder:
             prompt = self.conversation_prompt(messages, params)
         else:
             prompt = self.single_clip_prompt(payload, params)
-        pieces = prompt.text.split(AUDIO_PLACEHOLDER)
-        if len(pieces) != len(prompt.clips) + 1:
+        media = prompt.media if prompt.media is not None else list(prompt.clips)
+        # The text between placeholders: even indices are text, odd ones the placeholders.
+        pieces = MEDIA_PLACEHOLDER.split(prompt.text)
+        if len(pieces) != 2 * len(media) + 1:
             raise ValueError(
-                f"the prompt holds {len(pieces) - 1} audio placeholders for {len(prompt.clips)} clips"
+                f"the prompt holds {len(pieces) // 2} media placeholders for {len(media)} clips and images"
             )
         else:
             pass
         input_ids = self.tokenizer.encode(pieces[0], add_special_tokens=False)
+        # The ids the multimodal rotary positions are computed from: image tokens are image_token_id there.
+        rope_ids = list(input_ids)
         audio_items: list[MultimodalDataItem] = []
+        image_grids: list[torch.Tensor] = []
         fingerprints: list[str] = []
         audio_tokens = 0
-        for clip, text_after in zip(prompt.clips, pieces[1:]):
+        for item, text_after in zip(media, pieces[2::2]):
+            if isinstance(item, Image.Image):
+                assert self.vision is not None
+                image_item, grid_thw = self.image_item(item, input_ids, rope_ids)
+                audio_items.append(image_item)
+                image_grids.append(grid_thw)
+                text_ids = self.tokenizer.encode(text_after, add_special_tokens=False)
+                input_ids.extend(text_ids)
+                rope_ids.extend(text_ids)
+                continue
+            else:
+                clip = item
             chunks = self.audio_processor(clip)
             fingerprints.append(audio_fingerprint(clip))
             audio_item = MultimodalDataItem(
@@ -250,9 +411,10 @@ class SophonThinkerRequestBuilder:
             audio_start = len(input_ids)
             audio_item.offsets = [(audio_start, audio_start + chunks.num_tokens - 1)]
             input_ids.extend([audio_item.pad_value] * chunks.num_tokens)
-            input_ids.extend(
-                self.tokenizer.encode(text_after, add_special_tokens=False)
-            )
+            rope_ids.extend([self.audio_token_id] * chunks.num_tokens)
+            text_ids = self.tokenizer.encode(text_after, add_special_tokens=False)
+            input_ids.extend(text_ids)
+            rope_ids.extend(text_ids)
             audio_items.append(audio_item)
             audio_tokens += chunks.num_tokens
 
@@ -279,6 +441,28 @@ class SophonThinkerRequestBuilder:
                 mm_items=audio_items, num_image_tokens=audio_tokens
             )
             mm_inputs.audio_token_id = self.audio_token_id
+            # note (BKtensor): the Qwen3.5 backbone of v2 rotates by multimodal positions; speech takes text positions, as in training, images their grid.
+            if image_grids:
+                assert self.vision is not None
+                mm_inputs.im_token_id = self.vision.image_token_id
+                positions, delta = get_rope_index(
+                    self.vision.spatial_merge_size,
+                    self.vision.image_token_id,
+                    -1,
+                    self.vision.vision_start_token_id,
+                    "qwen3_5",
+                    input_ids=torch.tensor([rope_ids], dtype=torch.long),
+                    image_grid_thw=torch.cat(image_grids),
+                )
+                mm_inputs.mrope_positions = positions[:, 0, :].to(torch.int64)
+                mm_inputs.mrope_position_delta = delta.reshape(1, 1).to(torch.int64)
+            else:
+                mm_inputs.mrope_positions = (
+                    torch.arange(len(input_ids), dtype=torch.int64)
+                    .unsqueeze(0)
+                    .repeat(3, 1)
+                )
+                mm_inputs.mrope_position_delta = torch.zeros((1, 1), dtype=torch.int64)
         else:
             mm_inputs = None
         # A turn question is read greedily from its first token and a said text is forced, so only a free reply takes the sampling options.
@@ -324,6 +508,7 @@ class SophonThinkerRequestBuilder:
             option_order=prompt.option_order,
             forced_token_ids=forced_token_ids,
             is_spoken=wants_speech(payload),
+            opens_reply=params.get("assistant_prefix") == "",
             engine_start_seconds=time.perf_counter(),
         )
 

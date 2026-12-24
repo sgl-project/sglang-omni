@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Files</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .shell { display: grid; grid-template-columns: 224px 1fr; }
+  nav { position: sticky; top: 56px; align-self: start; height: calc(100vh - 56px); padding: 16px 12px; border-right: 1px solid var(--line); }
+  nav button { display: flex; align-items: center; gap: 12px; width: 100%; margin-bottom: 2px; padding: 9px 12px; border: 1px solid transparent; border-radius: 8px; background: none; text-align: left; }
+  nav button.here { background: #dfe9fd; font-weight: 600; }
+  nav button.trash { margin-top: 14px; }
+  main { background: #fff; min-height: calc(100vh - 56px); padding-bottom: 32px; user-select: none; }
+  #tools { position: sticky; top: 56px; z-index: 3; display: flex; align-items: center; gap: 10px; height: 64px; padding: 0 24px; background: #fff; }
+  #place { display: flex; align-items: center; gap: 6px; margin-right: auto; font-size: 18px; font-weight: 600; }
+  #place button { padding: 2px 6px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--soft); }
+  #count { color: var(--soft); }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+  th { position: sticky; top: 120px; z-index: 2; height: 38px; padding: 0 10px; background: #f8f9fb; border-block: 1px solid var(--line); text-align: left; font-weight: 400; color: var(--soft); }
+  th button { padding: 4px 6px; margin-left: -6px; border: 0; background: none; color: inherit; }
+  th button.on { color: #1d2433; font-weight: 600; }
+  td { height: 43px; padding: 0 10px; border-bottom: 1px solid #eef0f3; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  tr.chosen td { background: #edf3fe; }
+  th:first-child, td:first-child { width: 56px; padding-left: 24px; }
+  input[type=checkbox] { width: 18px; height: 18px; margin: 0; vertical-align: middle; }
+  .name { display: inline-flex; align-items: center; gap: 12px; padding: 4px 0; border: 0; background: none; color: #1d2433; }
+  .icon { flex: none; display: inline-block; width: 34px; height: 22px; border-radius: 4px; color: #fff; font: 700 10px/22px system-ui, sans-serif; text-align: center; }
+  .icon.folder { width: 26px; height: 19px; margin-inline: 4px; background: #f0b43c; border-radius: 2px 4px 4px 4px; position: relative; }
+  .icon.folder::before { content: ""; position: absolute; left: 0; top: -4px; width: 12px; height: 5px; border-radius: 3px 3px 0 0; background: #f0b43c; }
+  .icon.bin { width: 26px; margin-inline: 4px; background: #8a94a6; }
+  .more { width: 36px; height: 30px; border: 0; border-radius: 6px; background: none; font-weight: 700; color: var(--soft); }
+  .empty { padding: 72px; text-align: center; color: var(--soft); }
+  .over, tr.over td { outline: 2px solid var(--accent); outline-offset: -2px; background: #dfe9fd !important; }
+  #carried { position: fixed; z-index: 20; padding: 7px 14px; border-radius: 8px; background: #1d2433; color: #fff; pointer-events: none; }
+  #menu { position: fixed; z-index: 10; width: 168px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 8px 24px #1d243326; }
+  #menu button { display: block; width: 100%; padding: 8px 12px; border: 0; border-radius: 6px; background: none; text-align: left; }
+  dialog { width: 460px; padding: 24px; border: 0; border-radius: 14px; box-shadow: 0 16px 48px #1d243340; }
+  dialog::backdrop { background: #1d243366; }
+  dialog .field { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+  dialog .field > :first-child { flex: 1; min-width: 0; }
+  dialog p { margin-top: 12px; color: var(--soft); }
+  dialog .error { min-height: 22px; margin-top: 6px; color: #c9372c; }
+  dialog .buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<header class="bar"><b data-say="Files|文件"></b><p id="notice" role="status"></p></header>
+<div class="shell">
+  <nav id="side"></nav>
+  <main>
+    <div id="tools"></div>
+    <table id="list"><thead id="head"></thead><tbody id="rows"></tbody></table>
+    <p id="empty" class="empty" data-say="This folder is empty|这个文件夹是空的"></p>
+  </main>
+</div>
+<div id="menu" hidden></div>
+<div id="carried" hidden></div>
+<dialog id="dialog"></dialog>
+<script src="ui.js"></script>
+<script src="files_data.js"></script>
+<script>
+const KINDS = {
+  pdf: ["PDF document|PDF 文档", "#d9483b"], docx: ["Document|文档", "#2f6fed"], xlsx: ["Spreadsheet|表格", "#1f9d5b"],
+  txt: ["Text|文本", "#7a8394"], jpg: ["Image|图片", "#8b5cf6"], png: ["Image|图片", "#8b5cf6"], mp4: ["Video|视频", "#e0662b"],
+  mov: ["Video|视频", "#e0662b"], mp3: ["Audio|音频", "#0f9fb0"], zip: ["Archive|压缩包", "#a16a1c"], iso: ["Disk image|磁盘镜像", "#5b6475"],
+};
+const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+const root = {name: say("My files|我的文件"), folder: true};
+const trash = {name: say("Trash|回收站"), folder: true, parent: root};
+const items = [];
+let current = root, chosen = new Set(), last = null, sort = {by: "name", down: false}, asked = null, drag = null;
+
+for (const [place, contents] of Object.entries(FILES[LANGUAGE])) {
+  const parent = place === "" ? root : place === trash.name ? trash : items.find(item => path(item) === place);
+  for (const [name, size, modified] of contents) {
+    const item = {name, size, modified, parent, folder: size === undefined};
+    if (parent === trash) item.from = root;
+    items.push(item);
+    item.start = path(item);
+  }
+}
+
+function path(item) {
+  if (item === root) return "";
+  const above = item.parent ? path(item.parent) : null;
+  return above === null ? null : above ? `${above}/${item.name}` : item.name;
+}
+
+function appState() {
+  const field = find("dialog").querySelector("input, select");
+  return {
+    changed: Object.fromEntries(items.filter(item => item.start && path(item) !== item.start).map(item => [item.start, path(item)])),
+    created: items.filter(item => !item.start && path(item) !== null).map(path),
+    folder: path(current), chosen: items.filter(item => chosen.has(item)).map(path), sort,
+    dialog: find("dialog").open ? {kind: asked, value: field && field.value} : null, menu: !find("menu").hidden,
+  };
+}
+
+function when(modified) {
+  const [year, month, day, hour, minute] = modified.split(/\D/);
+  if (year !== "2026") return LANGUAGE === "zh" ? `${year}年${+month}月${+day}日` : `${MONTHS[month - 1]} ${+day}, ${year}`;
+  if (LANGUAGE === "zh") return `${+month}月${+day}日 ${hour}:${minute}`;
+  return `${MONTHS[month - 1]} ${+day}, ${hour % 12 || 12}:${minute} ${hour < 12 ? "AM" : "PM"}`;
+}
+
+function big(kilobytes) {
+  if (kilobytes >= 1048576) return `${(kilobytes / 1048576).toFixed(1)} GB`;
+  if (kilobytes >= 1024) return `${(kilobytes / 1024).toFixed(kilobytes < 102400 ? 1 : 0)} MB`;
+  return `${kilobytes} KB`;
+}
+
+const ending = item => item.folder ? "" : item.name.slice(item.name.lastIndexOf("."));
+const countOf = some => LANGUAGE === "zh" ? ` ${some.length} 个项目` : some.length === 1 ? "1 item" : `${some.length} items`;
+const named = some => some.length === 1 ? (LANGUAGE === "zh" ? `“${some[0].name}”` : `"${some[0].name}"`) : countOf(some);
+const inside = (item, folder) => !!folder && (item === folder || inside(item, folder.parent));
+
+function listed() {
+  const order = {
+    name: (a, b) => a.name.localeCompare(b.name, LANGUAGE),
+    modified: (a, b) => (a.modified || "").localeCompare(b.modified || ""),
+    size: (a, b) => (a.size || 0) - (b.size || 0),
+  }[sort.by];
+  return items.filter(item => item.parent === current)
+    .sort((a, b) => b.folder - a.folder || (sort.down ? order(b, a) : order(a, b)) || order(a, b));
+}
+
+function open(folder) {
+  current = folder;
+  chosen.clear();
+  scrollTo(0, 0);
+  draw();
+}
+
+function move(some, folder, notice) {
+  const moving = some.filter(item => item.parent !== folder && !inside(item, folder));
+  for (const item of moving) {
+    if (folder === trash) item.from = item.parent;
+    item.parent = folder;
+  }
+  chosen.clear();
+  find("notice").textContent = moving.length ? notice : "";
+  draw();
+}
+
+const moveTo = (some, folder) =>
+  move(some, folder, LANGUAGE === "zh" ? `已将${named(some)}移到“${folder.name}”` : `Moved ${named(some)} to ${folder.name}`);
+
+function ask(kind, title, body, action, danger, done) {
+  asked = kind;
+  const error = make("div", {className: "error"});
+  const go = make("button", {className: danger ? "main danger" : "main", textContent: action});
+  find("dialog").replaceChildren(make("form", {
+    onsubmit: event => {
+      event.preventDefault();
+      const problem = done();
+      if (problem) error.textContent = problem;
+      else find("dialog").close();
+    },
+  }, make("h2", {textContent: title}), body, error, make("div", {className: "buttons"},
+    make("button", {type: "button", className: "plain", textContent: say("Cancel|取消"), onclick: () => find("dialog").close()}), go)));
+  find("dialog").showModal();
+  (find("dialog").querySelector("input, select") || go).focus();
+}
+
+function askName(kind, title, action, item, done) {
+  const field = make("input", {type: "text", autocomplete: "off", ariaLabel: say("Name|名称")});
+  field.value = item.name.slice(0, item.name.length - ending(item).length);
+  ask(kind, title, make("div", {className: "field"}, field, ending(item)), action, false, () => {
+    let name = field.value.trim();
+    if (ending(item) && name.toLowerCase().endsWith(ending(item))) name = name.slice(0, -ending(item).length);
+    if (!name) return say("Enter a name|请输入名称");
+    name += ending(item);
+    const taken = items.some(other => other !== item && other.parent === current && other.name === name);
+    if (taken) return say("That name is taken|这个名称已被使用");
+    done(name);
+    draw();
+  });
+  field.select();
+}
+
+function newFolder() {
+  askName("new folder", say("New folder|新建文件夹"), say("Create|创建"), {name: say("New folder|新建文件夹"), folder: true}, name => {
+    items.push({name, parent: current, folder: true});
+    find("notice").textContent = say("Folder created|文件夹已创建");
+  });
+}
+
+function rename() {
+  const [item] = chosen;
+  askName("rename", say("Rename|重命名"), say("Rename|重命名"), item, name => {
+    item.name = name;
+    find("notice").textContent = say("Renamed|已重命名");
+  });
+}
+
+function chooseFolder() {
+  const some = [...chosen];
+  const folders = [root, ...items.filter(item => item.folder && !inside(item, trash) && !some.some(one => inside(one, item)))];
+  const field = make("select", {ariaLabel: say("Folder|文件夹")}, ...folders.map(folder => new Option(path(folder) || root.name)));
+  // Note (Jiaxin Deng): Enter would open the list again, over the button; while the list is open its keys do not come here.
+  field.onkeydown = event => { if (event.key === "Enter") { event.preventDefault(); field.form.requestSubmit(); } };
+  const title = LANGUAGE === "zh" ? `将${named(some)}移动到` : `Move ${named(some)} to`;
+  ask("move", title, make("div", {className: "field"}, field), say("Move|移动"), false, () => moveTo(some, folders[field.selectedIndex]));
+}
+
+function askDelete(some = [...chosen]) {
+  ask("delete", LANGUAGE === "zh" ? `删除${named(some)}？` : `Delete ${named(some)}?`,
+    make("p", {textContent: say("You can still restore it from Trash.|删除后可以在回收站里还原。")}), say("Delete|删除"), true,
+    () => move(some, trash, LANGUAGE === "zh" ? `已删除${named(some)}` : `Deleted ${named(some)}`));
+}
+
+function askPurge(kind, some) {
+  ask(kind, LANGUAGE === "zh" ? `彻底删除${named(some)}？` : `Delete ${named(some)} forever?`,
+    make("p", {textContent: say("This cannot be undone.|此操作无法撤销。")}), say("Delete forever|彻底删除"), true, () => {
+      for (const item of some) item.parent = null;
+      chosen.clear();
+      find("notice").textContent = LANGUAGE === "zh" ? `已彻底删除${named(some)}` : `Deleted ${named(some)} forever`;
+      draw();
+    });
+}
+
+function restore() {
+  const some = [...chosen];
+  for (const item of some) item.parent = item.from;
+  chosen.clear();
+  find("notice").textContent = say("Restored|已还原");
+  draw();
+}
+
+function openMenu(event, item) {
+  if (!chosen.has(item)) chosen = new Set([item]);
+  draw();
+  const menu = find("menu");
+  menu.replaceChildren(...actionButtons(""));
+  menu.hidden = false;
+  menu.style.left = `${event.clientX - 160}px`;
+  menu.style.top = `${Math.min(event.clientY + 14, innerHeight - menu.offsetHeight - 12)}px`;
+}
+
+const actions = () => current === trash
+  ? [[say("Restore|还原"), restore], [say("Delete forever|彻底删除"), () => askPurge("purge", [...chosen])]]
+  : [[say("Rename|重命名"), rename], [say("Move to…|移动到…"), chooseFolder], [say("Delete|删除"), () => askDelete()]];
+
+const actionButtons = className => actions().map(([label, act]) =>
+  make("button", {className, textContent: label, onclick: act, disabled: !chosen.size || (act === rename && chosen.size > 1)}));
+
+function sideButton(folder, icon) {
+  return make("button", {
+    dropFolder: folder, onclick: () => open(folder),
+    className: [current === folder && "here", folder === trash && "trash", "drop"].filter(Boolean).join(" "),
+  }, make("span", {className: `icon ${icon}`}), folder.name);
+}
+
+function drawTools() {
+  const trail = [];
+  for (let folder = current; folder; folder = folder.parent) trail.unshift(folder);
+  const place = make("div", {id: "place"}, ...trail.flatMap(folder => folder === current
+    ? [make("span", {textContent: folder.name})]
+    : [make("button", {textContent: folder.name, className: "drop", dropFolder: folder, onclick: () => open(folder)}), "›"]));
+  const count = make("span", {id: "count"});
+  if (chosen.size) count.textContent = LANGUAGE === "zh" ? `已选 ${chosen.size} 项` : `${chosen.size} selected`;
+  const whole = current === trash
+    ? make("button", {
+      className: "plain", textContent: say("Empty Trash|清空回收站"), disabled: !listed().length, onclick: () => askPurge("empty", listed()),
+    })
+    : make("button", {className: "main", textContent: say("New folder|新建文件夹"), onclick: newFolder});
+  find("tools").replaceChildren(place, count, ...actionButtons("plain"), whole);
+}
+
+function drawHead(shown) {
+  const header = (by, label, width) => {
+    const on = sort.by === by;
+    const cell = make("th", {}, make("button", {
+      className: on ? "on" : "", textContent: say(label) + (on ? (sort.down ? " ↓" : " ↑") : ""),
+      // Note (Jiaxin Deng): whoever sorts by date or size looks for the newest or the largest, so these come first.
+      onclick: () => { sort = {by, down: on ? !sort.down : by !== "name"}; draw(); },
+    }));
+    cell.style.width = width;
+    return cell;
+  };
+  const all = make("input", {type: "checkbox", ariaLabel: say("Select all|全选"), checked: !!shown.length && chosen.size === shown.length});
+  all.onchange = () => { chosen = new Set(all.checked ? shown : []); keepFocus(find("list"), draw); };
+  const kind = make("th", {textContent: say("Kind|类型")}), more = make("th");
+  kind.style.width = "150px";
+  more.style.width = "72px";
+  find("head").replaceChildren(make("tr", {}, make("th", {}, all),
+    header("name", "Name|名称", "auto"), header("modified", "Modified|修改时间", "180px"), header("size", "Size|大小", "120px"), kind, more));
+}
+
+function choose(item, isRange) {
+  const shown = listed(), ends = [shown.indexOf(last), shown.indexOf(item)].sort((a, b) => a - b);
+  if (isRange && ends[0] >= 0) chosen = new Set(shown.slice(ends[0], ends[1] + 1));
+  else { chosen.has(item) ? chosen.delete(item) : chosen.add(item); last = item; }
+  draw();
+}
+
+function drawRow(item) {
+  const [kind, color] = item.folder ? ["Folder|文件夹"] : KINDS[ending(item).slice(1)];
+  const icon = make("span", {className: item.folder ? "icon folder" : "icon", textContent: item.folder ? "" : ending(item).slice(1).toUpperCase()});
+  if (color) icon.style.background = color;
+  const box = make("input", {type: "checkbox", checked: chosen.has(item), ariaLabel: `${say("Select|选择")} ${item.name}`});
+  box.onclick = event => { event.stopPropagation(); if (event.shiftKey) { event.preventDefault(); choose(item, true); } };
+  box.onchange = () => { chosen.has(item) ? chosen.delete(item) : chosen.add(item); last = item; keepFocus(find("list"), draw); };
+  const name = make(item.folder ? "button" : "span", {className: "name"}, icon, item.name);
+  const canOpen = item.folder && current !== trash;
+  if (canOpen) name.onclick = event => { if (event.shiftKey || event.ctrlKey || event.metaKey) return; event.stopPropagation(); if (event.detail < 2) open(item); };
+  const more = make("button", {className: "more", textContent: "⋯", ariaLabel: `${say("More for|更多操作")} ${item.name}`});
+  more.onclick = event => { event.stopPropagation(); openMenu(event, item); };
+  const row = make("tr", {
+    className: chosen.has(item) ? "chosen" : "",
+    // Note (Jiaxin Deng): the second click of a double click opens the row the first one chose. After a click that
+    // opened a folder it is over some row of that folder, which nobody meant.
+    onclick: event => {
+      if (event.shiftKey || event.ctrlKey || event.metaKey) choose(item, event.shiftKey);
+      else if (event.detail < 2) { chosen = new Set([item]); last = item; draw(); } else if (canOpen && chosen.has(item)) open(item);
+    },
+    onpointerdown: event => { drag = {item, x: event.clientX, y: event.clientY, started: false}; },
+  }, make("td", {}, box), make("td", {}, name), make("td", {textContent: item.modified ? when(item.modified) : "–"}),
+    make("td", {textContent: item.folder ? "–" : big(item.size)}), make("td", {textContent: say(kind)}), make("td", {}, more));
+  if (item.folder) Object.assign(row, {dropFolder: item}).classList.add("drop");
+  return row;
+}
+
+function draw() {
+  const shown = listed();
+  find("menu").hidden = true;
+  find("side").replaceChildren(sideButton(root, "folder"),
+    ...items.filter(item => item.folder && item.parent === root).map(folder => sideButton(folder, "folder")), sideButton(trash, "bin"));
+  drawTools();
+  drawHead(shown);
+  find("rows").replaceChildren(...shown.map(drawRow));
+  find("empty").hidden = shown.length > 0;
+}
+
+function dropAt(event) {
+  return document.elementFromPoint(event.clientX, event.clientY)?.closest(".drop");
+}
+
+addEventListener("pointermove", event => {
+  if (!drag || (!drag.started && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 8)) return;
+  drag.started = true;
+  drag.some = chosen.has(drag.item) ? [...chosen] : [drag.item];
+  document.querySelector(".over")?.classList.remove("over");
+  dropAt(event)?.classList.add("over");
+  find("carried").hidden = false;
+  find("carried").textContent = named(drag.some);
+  find("carried").style.left = `${event.clientX + 14}px`;
+  find("carried").style.top = `${event.clientY + 14}px`;
+});
+addEventListener("pointerup", event => {
+  const {started, some} = drag || {}, folder = started && dropAt(event)?.dropFolder;
+  drag = null;
+  find("carried").hidden = true;
+  document.querySelector(".over")?.classList.remove("over");
+  if (!folder || some.includes(folder)) return;
+  if (folder === trash && current !== trash) askDelete(some);
+  else moveTo(some, folder);
+});
+addEventListener("pointerdown", event => {
+  if (!find("menu").contains(event.target)) find("menu").hidden = true;
+});
+find("menu").addEventListener("click", () => { find("menu").hidden = true; });
+addEventListener("keydown", event => { if (event.key === "Escape") find("menu").hidden = true; });
+
+openPage("Files|文件");
+draw();
+</script>
+</body>
+</html>

@@ -1,5 +1,7 @@
 {
+  "Auto-learned · Delete to undo": "自动学习 · 删除可撤销",
   "Task model": "任务模型",
+  "Paused": "已暂停",
   "Could not open the backup folder.": "无法打开备份文件夹。",
   "%.1f s": "%.1f 秒",
   "%d hour ago": "%d 小时前",
@@ -278,6 +280,7 @@
   "Only your mic is recorded. Use Meetings.": "录不到其他 App 的声音，请打开会议模式。",
   "This term is in the dictionary already.": "词典里已经有这个词条了。",
   "This version of Voxt cannot run the model yet.": "这个版本的 Voxt 还不能运行这个模型。",
+  "This computer has no graphics card the local speech models can run on. On Windows they need an NVIDIA GeForce RTX 20 series or newer, with a current driver.": "这台电脑没有能运行本地语音识别模型的显卡。Windows 上需要 NVIDIA GeForce RTX 20 系列或更新的显卡，并装好最新的驱动。",
   "Today": "今天",
   "Total %s": "总计 %s",
   "Transcribe": "转录",

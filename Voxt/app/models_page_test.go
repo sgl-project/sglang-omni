@@ -713,3 +713,15 @@ func TestSpeechContextNoteWithoutTaker(t *testing.T) {
 		t.Errorf("Rewrite on Qwen3-ASR still has the note: %q", tt.Texts())
 	}
 }
+
+// TestModelNotBuiltHidden: a local model the platform's runtime does not
+// serve (Windows: all but Qwen3-ASR and Silero) is not listed.
+func TestModelNotBuiltHidden(t *testing.T) {
+	t.Cleanup(func() { omniRuns = func(string) bool { return true } })
+	omniRuns = func(id string) bool { return id != models.ASRWhisperTurbo }
+	whisper, _ := models.Lookup(models.ASRWhisperTurbo)
+	qwen, _ := models.Lookup(models.ASRFast)
+	if modelShown(whisper, models.Status{}) || !modelShown(qwen, models.Status{}) {
+		t.Error("Whisper listed, or Qwen3-ASR not")
+	}
+}

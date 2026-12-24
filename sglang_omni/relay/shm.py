@@ -161,8 +161,8 @@ class ShmGetOperation(ShmOperation):
         try:
             try:
                 existing_shm = _shm.SharedMemory(name=shm_name)
-            except FileNotFoundError:
-                raise RuntimeError(f"SHM block {shm_name} not found.")
+            except FileNotFoundError as exc:
+                raise RuntimeError(f"SHM block {shm_name} not found.") from exc
 
             try:
                 shm_array = np.ndarray((size,), dtype=np.uint8, buffer=existing_shm.buf)

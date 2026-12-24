@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package fakedsh stands in for the dsh runtime in tests: it speaks the
 // SDK protocol and the plugin's socket, and does what the
 // first word of a request names (Run). A test program runs it in TestMain
@@ -219,6 +221,11 @@ func (a *agent) next() {
 			return
 		}
 		a.say("off")
+	case first == "plugin":
+		id := fmt.Sprint("c", a.turns)
+		a.event("tool/call", map[string]any{"callId": id, "name": "plugin_manager", "arguments": rest})
+		a.send(map[string]any{"id": "p1", "method": "approval/request", "params": map[string]any{"sessionId": a.session, "callId": id, "toolName": "plugin_manager", "reason": "plugin_manager list_plugins"}})
+		return
 	case first == "permit":
 		if rest == "" {
 			a.tool()
