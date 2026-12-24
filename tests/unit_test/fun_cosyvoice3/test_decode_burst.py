@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
@@ -48,9 +49,17 @@ class TableModel:
         return self.by_token[tokens] + self.by_place[positions % 64]
 
 
-TARGET, DRAFT = (
-    (TableModel(1), TableModel(2)) if torch.cuda.is_available() else (None, None)
-)
+MODELS: dict[str, TableModel] = {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def table_models() -> Iterator[None]:
+    # note (XXXXRT): Every pytest process imports this module, so building the models
+    # at import would hold 700 MiB of GPU memory during other modules' tests.
+    MODELS.update(target=TableModel(1), draft=TableModel(2))
+    yield
+    MODELS.clear()
+    torch.cuda.empty_cache()
 
 
 def draw_drafts(
@@ -62,7 +71,7 @@ def draw_drafts(
     places = sequence_lengths.unsqueeze(1) + torch.arange(DRAFTS, device="cuda")
     markov = torch.zeros(TOTAL_VOCAB_SIZE, 1, device="cuda")
     return sample_draft_block(
-        DRAFT(last_tokens.unsqueeze(1).expand_as(places), places),
+        MODELS["draft"](last_tokens.unsqueeze(1).expand_as(places), places),
         last_tokens,
         noise,
         markov,
@@ -137,7 +146,7 @@ def make_burst(committed_places: torch.Tensor) -> DecodeBurstRunner:
         output = outputs[key]
         count = key.size * WIDTH
         output.next_token_logits.copy_(
-            TARGET(buffers.input_ids[:count], buffers.positions[:count])
+            MODELS["target"](buffers.input_ids[:count], buffers.positions[:count])
         )
 
     def write_draft_kv(
@@ -284,7 +293,7 @@ def host_round(request: SimpleNamespace, output_ids: list[int]) -> list[int]:
     )
     block = torch.cat([one(output_ids[-1], torch.int64), drafts[0]])
     accepted, next_token = exact_accept(
-        TARGET(block, length + torch.arange(WIDTH, device="cuda")),
+        MODELS["target"](block, length + torch.arange(WIDTH, device="cuda")),
         draft_logits,
         drafts,
         presence,
