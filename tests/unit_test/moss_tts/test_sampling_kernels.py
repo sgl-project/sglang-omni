@@ -516,7 +516,7 @@ def test_tied_two_token_head_agrees_across_sampling_paths() -> None:
     """The production stop head is vocab=2, where a nucleus cut keeps a single
     lane, so the tie order alone decides continue versus stop. All three paths
     that serve it must agree: the graphed fused kernel, the large-vocab
-    branchless fallback, and the eager `_sample_tokens` path taken when an audio
+    branchless fallback, and the eager _sample_tokens path taken when an audio
     repetition penalty is set or the batch outgrows the frame graph."""
     from sglang_omni.models.moss_tts.model_runner import MossTTSModelRunner
     from sglang_omni.models.moss_tts.sampling_kernels import (

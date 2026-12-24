@@ -101,8 +101,8 @@ func onMainSync(_ body: @MainActor @Sendable () -> Void) {
 
 /// The session: answers requests from stdin. Control requests each run in
 /// a task of their own, so an app slow to answer Accessibility does not
-/// hold up capture.stop; capture.start and speech.recognize are jobs that
-/// answer when they end.
+/// hold up capture.stop; capture.start, speech.recognize and screen.act
+/// are jobs that answer when they end.
 final class Server: @unchecked Sendable {
     let out: Writer
     let front: FrontApps
@@ -110,7 +110,10 @@ final class Server: @unchecked Sendable {
     let hotkeys: HotkeyTap
     let keyRecorder: HotkeyRecorder
     let textio: TextIO
+    let acts: ScreenAct
+    let screen: ScreenLook
     let output: Output
+    let mic: Mic
     let speech: SpeechJobs
     private let lock = NSLock()
     private var ready = false
@@ -125,7 +128,10 @@ final class Server: @unchecked Sendable {
         hotkeys = HotkeyTap(out: out, front: front)
         keyRecorder = HotkeyRecorder()
         textio = TextIO(front: front)
+        acts = ScreenAct(front: front)
+        screen = ScreenLook(front: front, acts: acts)
         output = Output(out: out)
+        mic = Mic(out: out)
         speech = SpeechJobs(out: out)
     }
 
@@ -158,10 +164,13 @@ final class Server: @unchecked Sendable {
         thread.start()
     }
 
-    /// Before any exit: a paste's clipboard restore still to come (at most
-    /// 500 ms), the output's mutes, the recordings.
+    /// Before any exit: the mouse button that a press holds, a paste's
+    /// clipboard restore still to come (at most 500 ms), the output's
+    /// mutes, the recordings, the browsers' pages.
     func exiting(_ why: String) {
+        acts.gate.close()
         beforeExit(textio.restores, cancelCaptures: { capture.cancelAll(); speech.cancelAll() }, undoOutput: { output.undo(why) })
+        front.releaseAllAccessibility()
     }
 
     func handle(id: String, method: String, _ msg: Incoming, clock: RequestClock) {
@@ -216,6 +225,28 @@ final class Server: @unchecked Sendable {
                 out.fail(id, rpcError(error))
             }
             return
+        case Method.screenWatch:
+            // Here, so that on and off keep their order.
+            do {
+                acts.watch.set(try msg.decodeParams(ScreenWatchParams.self)) { [out] error in
+                    if let error { out.fail(id, error) } else { out.result(id, Empty()) }
+                }
+            } catch {
+                out.fail(id, rpcError(error))
+            }
+            return
+        case Method.screenAct:
+            // Here, so that a job.cancel on the next line finds the job.
+            do {
+                try acts.start(job: id, try msg.decodeParams(ScreenActParams.self))
+            } catch {
+                out.fail(id, rpcError(error))
+            }
+            return
+        case Method.jobCancel:
+            if let p = try? msg.decodeParams(CancelParams.self), acts.gate.cancel(p.job) {
+                return out.result(id, CancelResult(cancelled: true))
+            }
         default:
             break
         }
@@ -270,6 +301,9 @@ final class Server: @unchecked Sendable {
             return try await textio.selection(try msg.decodeParams(SelectionParams.self))
         case Method.textPaste:
             return try await textio.paste(try msg.decodeParams(PasteParams.self))
+        case Method.textWaitForRestore:
+            await textio.clipboard.waitForRestore()
+            return Empty()
         case Method.textRead:
             return try await textio.read(try msg.decodeParams(ReadParams.self))
         case Method.appList:
@@ -278,8 +312,12 @@ final class Server: @unchecked Sendable {
             return try AppIcons.icons(try msg.decodeParams(AppIconsParams.self))
         case Method.screenWindow:
             return try await ScreenWindow.capture(try msg.decodeParams(ScreenWindowParams.self))
+        case Method.screenLook:
+            return try await screen.look(try msg.decodeParams(ScreenLookParams.self))
+        case Method.screenTarget:
+            return try await acts.target(try msg.decodeParams(ScreenTargetParams.self))
         case Method.clipboardImage:
-            return await ClipboardImage.read(try msg.decodeParams(ClipboardImageParams.self))
+            return await ClipboardImage.read(try msg.decodeParams(ClipboardImageParams.self), from: textio.clipboard)
         case Method.appConfigure:
             front.configure(try msg.decodeParams(AppConfigureParams.self))
             return Empty()
@@ -293,6 +331,10 @@ final class Server: @unchecked Sendable {
             return output.claims.release(try msg.decodeParams(OutputReleaseParams.self))
         case Method.outputRecover:
             return output.claims.recover(try msg.decodeParams(OutputRecoverParams.self))
+        case Method.micWatch:
+            return mic.watch(try msg.decodeParams(MicWatchParams.self))
+        case Method.outputPlaying:
+            return OutputPlayingResult(others: othersPlaying(ownPIDs: [getpid(), getppid()]))
         default:
             throw RPCError(Code.methodNotFound, "Unknown method \(method)")
         }

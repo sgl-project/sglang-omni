@@ -38,8 +38,18 @@ The vendored code is exempt from repository-specific naming and control-flow
 lint rules, so compatibility hooks retain their upstream shape.
 
 Regenerate this directory from the pinned upstream commit and reapply those
-compatibility changes and scope reductions when updating it. Remove the
-backport once the repository dependency moves to Transformers 5.13 or newer.
+compatibility changes and scope reductions when updating it. Keep the SDPA
+position-bias backport until upstream stops passing the additive bias through
+`attention_mask`; the dependency is already on Transformers 5.19, so the old
+5.13 removal rule no longer applies.
+
+The vendored encoder attention passes its relative-position bias to the
+attention interface as `position_bias` for SDPA, and as `attention_mask` for
+eager and the other backends. Transformers converts any non-bool
+`attention_mask` to bool when `torch_npu` is importable, which masks every
+position and returns a zero attention output (#4385). Keep the `position_bias`
+call when regenerating this directory, and drop it once upstream preserves the
+additive bias through `position_bias`.
 
 Mixed-progress batching is implemented outside this backport in
 [`../../models/nemotron3_5_asr/encoder.py`](../../models/nemotron3_5_asr/encoder.py)

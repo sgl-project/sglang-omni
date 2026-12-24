@@ -2,12 +2,13 @@
 
 import logging
 from types import MethodType
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn as nn
 from sglang.srt.configs.qwen3_omni import Qwen3OmniMoeAudioEncoderConfig
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
 from sglang.srt.managers.mm_utils import (
     MultiModalityDataPaddingPatternMultimodalTokens,
@@ -22,7 +23,6 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen3 import Qwen3Attention, Qwen3ForCausalLM
 from sglang.srt.models.qwen3_omni_moe import Qwen3OmniMoeAudioEncoder
-from sglang.srt.utils import add_prefix
 
 from sglang_omni.models.qwen3_asr.encoder_npu_graph import Qwen3ASREncoderNpuGraphRunner
 from sglang_omni.platforms import current_platform
@@ -46,11 +46,13 @@ def fused_asr_forward_prepare_native(
     attention: Qwen3Attention,
     positions: torch.Tensor,
     hidden_states: torch.Tensor,
+    forward_batch: ForwardBatch,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if hidden_states.dtype != torch.bfloat16 or fused_qk_norm_rope is None:
         return attention._asr_unfused_forward_prepare_native(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             positions,
             hidden_states,
+            forward_batch,
         )
     else:
         pass
@@ -129,7 +131,7 @@ class Qwen3ASRForConditionalGeneration(nn.Module):
     def __init__(
         self,
         config: Qwen3ASRConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -178,10 +180,10 @@ class Qwen3ASRForConditionalGeneration(nn.Module):
         runner.capture_all()
         self.encoder_graph_runner = runner
 
-    def pad_input_ids(self, input_ids: List[int], mm_inputs: MultimodalInputs):
+    def pad_input_ids(self, input_ids: list[int], mm_inputs: MultimodalInputs):
         return self.pattern.pad_input_tokens(input_ids, mm_inputs)
 
-    def get_audio_feature(self, items: List[MultimodalDataItem]) -> torch.Tensor:
+    def get_audio_feature(self, items: list[MultimodalDataItem]) -> torch.Tensor:
         device = next(self.audio_tower.parameters()).device
 
         planned = self.planned_audio_feature(items, device)
@@ -287,7 +289,7 @@ class Qwen3ASRForConditionalGeneration(nn.Module):
         return audio_outputs.last_hidden_state
 
     def planned_audio_feature(
-        self, items: List[MultimodalDataItem], device: torch.device
+        self, items: list[MultimodalDataItem], device: torch.device
     ) -> torch.Tensor | None:
         """Graph-runner encode whose layout is planned on the host.
 
@@ -393,7 +395,7 @@ class Qwen3ASRForConditionalGeneration(nn.Module):
         )
         return hidden_states
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]):
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]):
         llm_stacked_params = [
             ("qkv_proj", "q_proj", "q"),
             ("qkv_proj", "k_proj", "k"),

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
@@ -100,6 +101,14 @@ func (f Frame) Last() bool {
 	return f.Flags&FlagLast != 0 || (f.Flags&FlagSeq != 0 && f.Seq < 0)
 }
 
+// gzipWriterPool reuses gzip.Writer instances (and their ~800 KB internal
+// flate tables) across streaming audio frames.
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		return gzip.NewWriter(io.Discard)
+	},
+}
+
 // Encode builds the wire bytes of f, compressing its payload.
 func Encode(f Frame) ([]byte, error) {
 	payload := f.Payload
@@ -107,12 +116,18 @@ func Encode(f Frame) ([]byte, error) {
 	case CompNone:
 	case CompGzip:
 		var b bytes.Buffer
-		w := gzip.NewWriter(&b)
-		if _, err := w.Write(payload); err != nil {
-			return nil, err
+		b.Grow(len(payload)/2 + 64)
+		w := gzipWriterPool.Get().(*gzip.Writer)
+		w.Reset(&b)
+		_, writeErr := w.Write(payload)
+		closeErr := w.Close()
+		w.Reset(io.Discard)
+		gzipWriterPool.Put(w)
+		if writeErr != nil {
+			return nil, writeErr
 		}
-		if err := w.Close(); err != nil {
-			return nil, err
+		if closeErr != nil {
+			return nil, closeErr
 		}
 		payload = b.Bytes()
 	default:

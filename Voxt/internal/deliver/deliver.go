@@ -1,18 +1,16 @@
 // Package deliver puts a result where the user is typing when it is
 // ready: one insert transaction through the helper's text I/O. It reads
 // the app in front now and its focused element (textio.focus). When that
-// element takes text, the result is pasted there, whichever app it is
+// element takes text, the result normally goes there
 // (textio.paste with that app's pid: the clipboard is snapshotted,
 // written, ⌘V posted, keys pressed after it, the clipboard restored
 // unless someone wrote to it meanwhile). Otherwise nothing is typed and
 // the caller shows the answer card, which offers Insert and Copy.
 //
 // The start app (Request.Target, in front when the shortcut was pressed)
-// still matters in three ways: an element there is given the benefit of
-// the doubt (the user pressed the shortcut in it), a selection is
-// replaced only there, and its auto key is pressed only there. When
-// VoxtNew itself came to the front after the start (a click on its
-// window), the start app is activated again first (macx.Activate):
+// gets the benefit of the doubt. Task answers, selection replacements
+// and the app's auto key go only there. If a click brought VoxtNew to
+// the front, the start app is activated again first (macx.Activate):
 // nothing goes into VoxtNew's window unless the session started there,
 // and then only into an element it calls editable (a feature's rules
 // being edited, as Voxt 1.x). Nothing goes into a password field.
@@ -54,10 +52,9 @@ const (
 	ReasonNone Reason = ""
 	// ReasonEmpty: there was no text.
 	ReasonEmpty Reason = "empty"
-	// ReasonNoTarget: a selection is to be replaced, but the app it was
-	// selected in is not known.
+	// ReasonNoTarget: the caller requires a specific app but supplied none.
 	ReasonNoTarget Reason = "noTarget"
-	// ReasonNotFront: the selection's app is not in front any more, or
+	// ReasonNotFront: the required app is not in front any more, or
 	// VoxtNew is in front and the start app could not be brought back, or
 	// the front changed just before the paste.
 	ReasonNotFront Reason = "notFront"
@@ -96,6 +93,10 @@ type Request struct {
 	Text string
 	// Target is the app the session started in (hotkey.event's front).
 	Target proto.App
+	// TargetOnly keeps a task answer in its original app even if the
+	// user switched to another editor while the task ran.
+	TargetOnly bool
+	TaskField  string // Original field and selection, required for a task insert.
 	// Press are keys posted after the paste (app enhancement's auto
 	// key), PressDelayMS after it (0: the helper's 120). They are the
 	// start app's group's: pressed only when the text goes into Target.
@@ -247,7 +248,8 @@ func insert(ctx context.Context, io TextIO, r Request) Result {
 	}
 	p, err := io.Paste(ctx, proto.PasteParams{
 		Text: r.Text, KeepClipboard: r.KeepClipboard, RestoreDelayMS: r.RestoreDelayMS,
-		TargetPID: res.To.PID, Press: press, PressDelayMS: r.PressDelayMS, VerifyMS: r.VerifyMS,
+		TargetPID: res.To.PID, TargetOnly: r.TargetOnly, TaskField: r.TaskField,
+		Press: press, PressDelayMS: r.PressDelayMS, VerifyMS: r.VerifyMS,
 	})
 	if err != nil {
 		return failed(res, err)
@@ -285,7 +287,8 @@ func check(ctx context.Context, io TextIO, r Request) Result {
 		res.Reason = ReasonEmpty
 		return res
 	}
-	if r.Replace && r.Target.PID == 0 {
+	requireTarget := r.TargetOnly || r.Replace
+	if (requireTarget && r.Target.PID == 0) || (r.TargetOnly && r.TaskField == "") {
 		res.Reason = ReasonNoTarget
 		return res
 	}
@@ -306,7 +309,7 @@ func check(ctx context.Context, io TextIO, r Request) Result {
 	inTarget := r.Target.PID != 0 && focus.PID == r.Target.PID
 	var why Reason
 	switch {
-	case self && !inTarget, r.Replace && !inTarget:
+	case (self || requireTarget) && !inTarget:
 		why = ReasonNotFront
 	case Secure(focus):
 		why = ReasonSecure

@@ -50,6 +50,9 @@ def rotary_states_kernel(
     MODEL_DIMENSION: tl.constexpr,
     HEAD_DIMENSION: tl.constexpr,
     BLOCK_CHANNELS: tl.constexpr,
+    ring_frames_pointer=None,
+    ring_keys_pointer=None,
+    ring_values_pointer=None,
 ):
     """One (batch, frame) row of the query, key or value projection into its (B, H, state frames, head) states.
 
@@ -87,6 +90,23 @@ def rotary_states_kernel(
         ).to(states_pointer.dtype.element_ty)
     else:
         states = projection_values.to(states_pointer.dtype.element_ty)
+    if ring_frames_pointer is not None:
+        if projection_index == 0:
+            target = states_pointer + row.to(tl.int64) * MODEL_DIMENSION
+        else:
+            ring_frame = tl.load(ring_frames_pointer + row)
+            if ring_frame < 0:
+                return
+            else:
+                pass
+            if projection_index == 1:
+                target = ring_keys_pointer + ring_frame * MODEL_DIMENSION
+            else:
+                target = ring_values_pointer + ring_frame * MODEL_DIMENSION
+        tl.store(target + channels, states, mask=is_channel)
+        return
+    else:
+        pass
     head_rows = (
         projection_index * batch_size + batch_index
     ) * head_count + channels // HEAD_DIMENSION
@@ -98,6 +118,41 @@ def rotary_states_kernel(
         states,
         mask=is_channel,
     )
+
+
+def write_rotary_ring(
+    projection: torch.Tensor,
+    rotary_cos: torch.Tensor,
+    rotary_signed_sin: torch.Tensor,
+    ring_frames: torch.Tensor,
+    ring_keys: torch.Tensor,
+    ring_values: torch.Tensor,
+) -> torch.Tensor:
+    """Rotate queries and keys and append KV directly to the paged streaming cache."""
+    batch_size, frame_count, _ = projection.shape
+    head_count, head_dimension = ring_keys.shape[-2:]
+    model_dimension = head_count * head_dimension
+    query = projection.new_empty((batch_size, frame_count, head_count, head_dimension))
+    rotary_states_kernel[(batch_size * frame_count, 3)](
+        projection,
+        rotary_cos,
+        rotary_signed_sin,
+        query,
+        batch_size,
+        frame_count,
+        head_count,
+        frame_count,
+        0,
+        frame_count,
+        MODEL_DIMENSION=model_dimension,
+        HEAD_DIMENSION=head_dimension,
+        BLOCK_CHANNELS=triton.next_power_of_2(model_dimension),
+        ring_frames_pointer=ring_frames,
+        ring_keys_pointer=ring_keys,
+        ring_values_pointer=ring_values,
+        enable_fp_fusion=False,
+    )
+    return query
 
 
 def write_rotary_states(

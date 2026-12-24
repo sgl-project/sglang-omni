@@ -89,10 +89,10 @@ def load_seedtts_samples(
 ) -> list[SampleInput]:
     """Load SeedTTS evaluation samples.
 
-    *source* may be either a local ``meta.lst`` file in seed-tts-eval format or
+    *source* may be either a local meta.lst file in seed-tts-eval format or
     a HuggingFace dataset repo id (e.g.
-    ``zhaochenyang20/seed-tts-eval-50-arrow``). Arrow/Parquet datasets are
-    fetched via ``datasets.load_dataset`` and audio bytes are staged to a
+    zhaochenyang20/seed-tts-eval-50-arrow). Arrow/Parquet datasets are
+    fetched via datasets.load_dataset and audio bytes are staged to a
     temporary directory. With *unique_audio*, each reference clip is loaded
     once, as its first row, and *max_samples* counts clips.
     """

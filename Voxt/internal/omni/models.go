@@ -118,8 +118,12 @@ type ASRTuning struct {
 	// Hotwords sends the dictionary in MOSS's final-only prompt suffix.
 	Hotwords bool
 	// SpeechOnly: the model gets only the speech Silero finds (speech.go),
-	// as MOSS writes words for audio without any.
+	// as Whisper and MOSS invent words for audio without any.
 	SpeechOnly bool
+	// SkipSpeechFree: a request whose audio has no speech is not made
+	// (speechFree): told the language, Qwen3-ASR writes its context, or
+	// words of its own, for it.
+	SkipSpeechFree bool
 	// A live session longer than PiecesAfter is recognised in pieces while
 	// it records (pieces.go), so that Stop leaves only the tail: a piece
 	// is cut in a pause of at least PauseMin, PieceMin to PieceSeconds
@@ -164,8 +168,9 @@ func qwenTuning() *ASRTuning {
 		TokensPerSecond: 28, ExtraTokens: 64, MinTokens: 256, MaxTokens: 8192,
 		ChunkSeconds: 60, MinChunkSeconds: 1, CutSearch: 5 * time.Second, CutWindow: 100 * time.Millisecond,
 		ContextTerms: 500, ContextChars: 8000,
-		AudioLayout: "voxt_swift",
-		Realtime:    true, FirstDecode: 100 * time.Millisecond, DecodeInterval: time.Second, MaxSegment: 30 * time.Second,
+		SkipSpeechFree: true,
+		AudioLayout:    "voxt_swift",
+		Realtime:       true, FirstDecode: 100 * time.Millisecond, DecodeInterval: time.Second, MaxSegment: 30 * time.Second,
 		PiecesAfter: 60 * time.Second, PieceMin: 20 * time.Second, PieceSeconds: 30 * time.Second, PieceMax: 45 * time.Second,
 		PauseMin: 300 * time.Millisecond,
 		CacheMB:  512,
@@ -192,6 +197,14 @@ func batchTuning(chunk float64, maxTokens int) *ASRTuning {
 		PiecesAfter:    20 * time.Second, PieceMin: 8 * time.Second, PieceSeconds: 15 * time.Second, PieceMax: 25 * time.Second,
 		PauseMin: 300 * time.Millisecond,
 	}
+}
+
+// whisperTuning is batchTuning with Silero speech gating on: Whisper
+// fabricates text on silent pauses and background noise.
+func whisperTuning(chunk float64, maxTokens int) *ASRTuning {
+	t := batchTuning(chunk, maxTokens)
+	t.SpeechOnly = true
+	return t
 }
 
 // streamTuning is batchTuning for a model with a realtime API of its own
@@ -233,15 +246,15 @@ var specs = []Spec{
 	},
 	{
 		ID: ASRWhisperTurbo, Repo: "mlx-community/whisper-large-v3-turbo", Revision: "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRWhisperLarge, Repo: "mlx-community/whisper-large-v3-mlx", Revision: "49e6aa286ad60c14352c404340ded53710378a11",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRWhisperSmall, Repo: "mlx-community/whisper-small-mlx", Revision: "45f3915923c7a79a5a5b5a7d909d39aeb0e5630e",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRParakeet, Repo: "mlx-community/parakeet-tdt-0.6b-v3", Revision: "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
