@@ -46,90 +46,6 @@ int LayerBits(const std::string &name) {
   }
 }
 
-bool CanFuseQwen3Projections(const omni_common::WeightMap &weights,
-                             const std::string &prefix, int num_layers) {
-  for (int layer = 0; layer < num_layers; ++layer) {
-    const std::string lp = prefix + ".layers." + std::to_string(layer);
-    const std::string attn = lp + ".self_attn.";
-    const std::string mlp = lp + ".mlp.";
-    if (!weights.contains(attn + "q_proj.weight") ||
-        !weights.contains(attn + "k_proj.weight") ||
-        !weights.contains(attn + "v_proj.weight") ||
-        weights.contains(attn + "q_proj.bias") ||
-        weights.contains(attn + "k_proj.bias") ||
-        weights.contains(attn + "v_proj.bias") ||
-        !weights.contains(mlp + "gate_proj.weight") ||
-        !weights.contains(mlp + "up_proj.weight") ||
-        weights.contains(mlp + "gate_proj.bias") ||
-        weights.contains(mlp + "up_proj.bias")) {
-      return false;
-    } else {
-    }
-  }
-  return true;
-}
-
-void FuseQwen3Projections(omni_common::WeightMap &weights,
-                          const std::string &prefix, int num_layers) {
-  auto fuse_group = [&](const std::vector<std::string> &srcs,
-                        const std::string &dst) {
-    for (const char *suffix : {".weight", ".scales", ".biases"}) {
-      if (!weights.contains(srcs[0] + suffix)) {
-        continue;
-      } else {
-      }
-      std::vector<mx::array> parts;
-      parts.reserve(srcs.size());
-      for (const auto &s : srcs) {
-        parts.push_back(weights.at(s + suffix));
-      }
-      mx::array fused = mx::concatenate(parts, 0);
-      mx::eval(fused);
-      weights.insert_or_assign(dst + suffix, std::move(fused));
-      for (const auto &s : srcs) {
-        weights.erase(s + suffix);
-      }
-    }
-  };
-  for (int layer = 0; layer < num_layers; ++layer) {
-    const std::string lp = prefix + ".layers." + std::to_string(layer);
-    fuse_group({lp + ".self_attn.q_proj", lp + ".self_attn.k_proj",
-                lp + ".self_attn.v_proj"},
-               lp + ".self_attn.qkv_proj");
-    fuse_group({lp + ".mlp.gate_proj", lp + ".mlp.up_proj"},
-               lp + ".mlp.gate_up_proj");
-  }
-}
-
-omni_common::Checkpoint
-LoadFusedQwen3TtsCheckpoint(const std::filesystem::path &model_directory,
-                            const nlohmann::json &config) {
-  omni_common::WeightMap weights =
-      omni_common::LoadSafetensors(model_directory);
-  const int talker_layers =
-      config.at("talker_config").at("num_hidden_layers").get<int>();
-  const int cp_layers = config.at("talker_config")
-                            .at("code_predictor_config")
-                            .at("num_hidden_layers")
-                            .get<int>();
-  const bool pre_quantized =
-      config.contains("quantization") && !config.at("quantization").is_null();
-  if (!pre_quantized &&
-      CanFuseQwen3Projections(weights, kTalkerPrefix, talker_layers) &&
-      CanFuseQwen3Projections(weights, kCodePredictorPrefix, cp_layers)) {
-    FuseQwen3Projections(weights, kTalkerPrefix, talker_layers);
-    FuseQwen3Projections(weights, kCodePredictorPrefix, cp_layers);
-  } else {
-  }
-  return omni_common::QuantizedCheckpoint(std::move(weights), config,
-                                          kQuantizationGroupSize, LayerBits);
-}
-
-mx::array SwigluSplit(const mx::array &gate_up) {
-  const auto parts = mx::split(gate_up, 2, -1);
-  return omni_common::Swiglu(parts[0], parts[1]);
-}
-
 // Rows [start, stop) of x [1, length, hidden].
 mx::array Rows(const mx::array &x, int start, int stop) {
   return mx::slice(x, {0, start, 0}, {1, stop, x.shape(2)});
@@ -190,23 +106,20 @@ Qwen3TtsModel::Qwen3TtsModel(const std::filesystem::path &model_directory)
 
 Qwen3TtsModel::Qwen3TtsModel(const std::filesystem::path &model_directory,
                              const nlohmann::json &config)
-    : checkpoint_(LoadFusedQwen3TtsCheckpoint(model_directory, config)),
+    : checkpoint_(omni_common::QuantizedCheckpoint(
+          omni_common::LoadSafetensors(model_directory), config,
+          kQuantizationGroupSize, LayerBits)),
       tokenizer_(model_directory),
       speech_decoder_(model_directory / "speech_tokenizer"),
-      talker_config_(omni_common::Qwen3DecoderConfig::FromJson(
-          config.at("talker_config"))),
-      code_predictor_config_(omni_common::Qwen3DecoderConfig::FromJson(
-          config.at("talker_config").at("code_predictor_config"))),
       // Note (Jiaxin Deng): the talker's multimodal rotary positions are all
       // the text position for speech, which is plain rotary embedding.
-      talker_(checkpoint_, kTalkerPrefix, talker_config_),
-      code_predictor_(checkpoint_, kCodePredictorPrefix,
-                      code_predictor_config_),
-      fused_projections_(
-          checkpoint_.Has(std::string(kTalkerPrefix) +
-                          ".layers.0.self_attn.qkv_proj.weight") &&
-          checkpoint_.Has(std::string(kCodePredictorPrefix) +
-                          ".layers.0.self_attn.qkv_proj.weight")) {
+      talker_(checkpoint_, kTalkerPrefix,
+              omni_common::Qwen3DecoderConfig::FromJson(
+                  config.at("talker_config"))),
+      code_predictor_(
+          checkpoint_, kCodePredictorPrefix,
+          omni_common::Qwen3DecoderConfig::FromJson(
+              config.at("talker_config").at("code_predictor_config"))) {
   if (config.value("tts_model_type", std::string()) != "custom_voice") {
     throw std::runtime_error("only Qwen3-TTS CustomVoice checkpoints are "
                              "supported");
@@ -402,137 +315,11 @@ mx::array Qwen3TtsModel::EmbedCodec(const std::vector<int> &ids) const {
       std::string(kTalkerPrefix) + ".codec_embedding");
 }
 
-mx::array Qwen3TtsModel::ForwardTalkerFused(
-    const mx::array &embeddings,
-    std::vector<omni_common::KVCache> &caches) const {
-  if (!fused_projections_) {
-    return talker_.Forward(embeddings, caches);
-  } else {
-  }
-  const int b = embeddings.shape(0);
-  const int t = embeddings.shape(1);
-  const int h = talker_config_.num_attention_heads;
-  const int kv = talker_config_.num_key_value_heads;
-  const int d = talker_config_.head_dim;
-  const int q_dim = h * d;
-  const int kv_dim = kv * d;
-  const float scale =
-      static_cast<float>(std::pow(static_cast<double>(d), -0.5));
-  const std::string mask_mode = t > 1 ? "causal" : "";
-  mx::array x = embeddings;
-  for (int layer = 0; layer < talker_config_.num_hidden_layers; ++layer) {
-    const std::string lp =
-        std::string(kTalkerPrefix) + ".layers." + std::to_string(layer);
-    const mx::array normed = checkpoint_.RmsNorm(x, lp + ".input_layernorm",
-                                                 talker_config_.rms_norm_eps);
-    const mx::array qkv =
-        checkpoint_.Linear(normed, lp + ".self_attn.qkv_proj");
-    mx::array q =
-        mx::reshape(mx::slice(qkv, {0, 0, 0}, {b, t, q_dim}), {b, t, h, d});
-    mx::array k = mx::reshape(
-        mx::slice(qkv, {0, 0, q_dim}, {b, t, q_dim + kv_dim}), {b, t, kv, d});
-    const mx::array v =
-        mx::transpose(mx::reshape(mx::slice(qkv, {0, 0, q_dim + kv_dim},
-                                            {b, t, q_dim + 2 * kv_dim}),
-                                  {b, t, kv, d}),
-                      {0, 2, 1, 3});
-    q = checkpoint_.RmsNorm(q, lp + ".self_attn.q_norm",
-                            talker_config_.rms_norm_eps);
-    k = checkpoint_.RmsNorm(k, lp + ".self_attn.k_norm",
-                            talker_config_.rms_norm_eps);
-    const int offset = caches[layer].offset();
-    q = mx::fast::rope(mx::transpose(q, {0, 2, 1, 3}), d, false,
-                       talker_config_.rope_theta, 1.0f, offset);
-    k = mx::fast::rope(mx::transpose(k, {0, 2, 1, 3}), d, false,
-                       talker_config_.rope_theta, 1.0f, offset);
-    auto [k_all, v_all] = caches[layer].UpdateAndFetch(k, v);
-    const mx::array attn = mx::fast::scaled_dot_product_attention(
-        q, k_all, v_all, scale, -1, mask_mode);
-    const mx::array hidden = mx::add(
-        x, checkpoint_.Linear(
-               mx::reshape(mx::transpose(attn, {0, 2, 1, 3}), {b, t, q_dim}),
-               lp + ".self_attn.o_proj"));
-    const mx::array mlp_in = checkpoint_.RmsNorm(
-        hidden, lp + ".post_attention_layernorm", talker_config_.rms_norm_eps);
-    const mx::array gu = checkpoint_.Linear(mlp_in, lp + ".mlp.gate_up_proj");
-    x = mx::add(hidden,
-                checkpoint_.Linear(SwigluSplit(gu), lp + ".mlp.down_proj"));
-  }
-  return x;
-}
-
-mx::array Qwen3TtsModel::ForwardCodePredictorStep(
-    const mx::array &embeddings,
-    std::vector<std::optional<std::pair<mx::array, mx::array>>> &caches) const {
-  const int b = embeddings.shape(0);
-  const int t = embeddings.shape(1);
-  const int h = code_predictor_config_.num_attention_heads;
-  const int kv = code_predictor_config_.num_key_value_heads;
-  const int d = code_predictor_config_.head_dim;
-  const int q_dim = h * d;
-  const int kv_dim = kv * d;
-  const float scale =
-      static_cast<float>(std::pow(static_cast<double>(d), -0.5));
-  const std::string mask_mode = t > 1 ? "causal" : "";
-  mx::array x = embeddings;
-  for (int layer = 0; layer < code_predictor_config_.num_hidden_layers;
-       ++layer) {
-    const std::string lp =
-        std::string(kCodePredictorPrefix) + ".layers." + std::to_string(layer);
-    const mx::array normed = checkpoint_.RmsNorm(
-        x, lp + ".input_layernorm", code_predictor_config_.rms_norm_eps);
-    const mx::array qkv =
-        checkpoint_.Linear(normed, lp + ".self_attn.qkv_proj");
-    mx::array q =
-        mx::reshape(mx::slice(qkv, {0, 0, 0}, {b, t, q_dim}), {b, t, h, d});
-    mx::array k = mx::reshape(
-        mx::slice(qkv, {0, 0, q_dim}, {b, t, q_dim + kv_dim}), {b, t, kv, d});
-    const mx::array v =
-        mx::transpose(mx::reshape(mx::slice(qkv, {0, 0, q_dim + kv_dim},
-                                            {b, t, q_dim + 2 * kv_dim}),
-                                  {b, t, kv, d}),
-                      {0, 2, 1, 3});
-    q = checkpoint_.RmsNorm(q, lp + ".self_attn.q_norm",
-                            code_predictor_config_.rms_norm_eps);
-    k = checkpoint_.RmsNorm(k, lp + ".self_attn.k_norm",
-                            code_predictor_config_.rms_norm_eps);
-    const int offset =
-        caches[layer].has_value() ? caches[layer]->first.shape(2) : 0;
-    q = mx::fast::rope(mx::transpose(q, {0, 2, 1, 3}), d, false,
-                       code_predictor_config_.rope_theta, 1.0f, offset);
-    k = mx::fast::rope(mx::transpose(k, {0, 2, 1, 3}), d, false,
-                       code_predictor_config_.rope_theta, 1.0f, offset);
-    if (caches[layer].has_value()) {
-      caches[layer]->first = mx::concatenate({caches[layer]->first, k}, 2);
-      caches[layer]->second = mx::concatenate({caches[layer]->second, v}, 2);
-    } else {
-      caches[layer] = {k, v};
-    }
-    const mx::array attn = mx::fast::scaled_dot_product_attention(
-        q, caches[layer]->first, caches[layer]->second, scale, -1, mask_mode);
-    const mx::array hidden = mx::add(
-        x, checkpoint_.Linear(
-               mx::reshape(mx::transpose(attn, {0, 2, 1, 3}), {b, t, q_dim}),
-               lp + ".self_attn.o_proj"));
-    const mx::array mlp_in =
-        checkpoint_.RmsNorm(hidden, lp + ".post_attention_layernorm",
-                            code_predictor_config_.rms_norm_eps);
-    const mx::array gu = checkpoint_.Linear(mlp_in, lp + ".mlp.gate_up_proj");
-    x = mx::add(hidden,
-                checkpoint_.Linear(SwigluSplit(gu), lp + ".mlp.down_proj"));
-  }
-  return x;
-}
-
 mx::array Qwen3TtsModel::PredictCodes(const mx::array &hidden,
                                       const mx::array &first_code,
                                       const SamplerConfig &sampler,
                                       mx::random::KeySequence &keys) const {
-  std::vector<omni_common::KVCache> caches =
-      fused_projections_ ? std::vector<omni_common::KVCache>{}
-                         : code_predictor_.NewCaches();
-  std::vector<std::optional<std::pair<mx::array, mx::array>>> compact_caches(
-      fused_projections_ ? code_predictor_config_.num_hidden_layers : 0);
+  std::vector<omni_common::KVCache> caches = code_predictor_.NewCaches();
   const int vocabulary_size =
       checkpoint_.Weight("talker.code_predictor.lm_head.0.weight").shape(0);
   const mx::array noise = mx::random::gumbel(
@@ -549,12 +336,9 @@ mx::array Qwen3TtsModel::PredictCodes(const mx::array &hidden,
                             ".codec_embedding." + std::to_string(codebook - 2));
     } else {
     }
-    const mx::array step_out =
-        fused_projections_ ? ForwardCodePredictorStep(input, compact_caches)
-                           : code_predictor_.Forward(input, caches);
     const mx::array normed = checkpoint_.RmsNorm(
-        step_out, std::string(kCodePredictorPrefix) + ".norm",
-        code_predictor_norm_eps_);
+        code_predictor_.Forward(input, caches),
+        std::string(kCodePredictorPrefix) + ".norm", code_predictor_norm_eps_);
     const int length = normed.shape(1);
     const mx::array logits = checkpoint_.Linear(
         Rows(normed, length - 1, length),
@@ -583,9 +367,7 @@ mx::array Qwen3TtsModel::EmbedFrame(const mx::array &codes) const {
 omni_common::FinishReason Qwen3TtsModel::Generate(
     const SpeechPrompt &prompt, const SamplingConfig &sampling, int max_frames,
     const std::atomic<bool> &cancel,
-    const std::function<void(const mx::array &)> &on_frame,
-    const std::function<void(const std::function<void()> &)> &gpu_step_wrapper)
-    const {
+    const std::function<void(const mx::array &)> &on_frame) const {
   const mx::array text = EmbedText(prompt.text_ids);
   const mx::array special =
       EmbedText({tts_bos_token_id_, tts_eos_token_id_, tts_pad_token_id_});
@@ -667,7 +449,7 @@ omni_common::FinishReason Qwen3TtsModel::Generate(
   };
   const auto queue_frame = [&](const mx::array &frame_embeddings) {
     const mx::array hidden = checkpoint_.RmsNorm(
-        ForwardTalkerFused(frame_embeddings, caches),
+        talker_.Forward(frame_embeddings, caches),
         std::string(kTalkerPrefix) + ".norm", talker_norm_eps_);
     const int length = hidden.shape(1);
     const mx::array last_hidden = Rows(hidden, length - 1, length);
@@ -706,39 +488,6 @@ omni_common::FinishReason Qwen3TtsModel::Generate(
     mx::async_eval({first_code, codes});
     return QueuedFrame{first_code, codes};
   };
-  if (gpu_step_wrapper) {
-    // Cooperative deadline-gated mode: execute each talker+code_predictor GPU
-    // step synchronously inside `gpu_step_wrapper` with zero hidden lookahead
-    // so Thinker never faces an unscheduled Talker frame in the Metal queue!
-    mx::array step_input = embeddings;
-    for (int frame = 0; frame < max_frames; ++frame) {
-      if (cancel.load()) {
-        throw omni_common::GenerationCancelled();
-      }
-      int32_t first_code_val = -1;
-      mx::array frame_codes = mx::zeros({1}, mx::int32);
-      gpu_step_wrapper([&]() {
-        QueuedFrame q = queue_frame(step_input);
-        mx::eval({q.first_code, q.codes});
-        first_code_val = q.first_code.item<int32_t>();
-        frame_codes = mx::reshape(q.codes, {-1});
-        if (first_code_val != codec_eos_id_ && frame + 1 < max_frames) {
-          step_input =
-              mx::add(frame < trailing_length ? Rows(trailing, frame, frame + 1)
-                                              : tts_pad,
-                      EmbedFrame(q.codes));
-        }
-      });
-      if (cancel.load()) {
-        throw omni_common::GenerationCancelled();
-      }
-      if (first_code_val == codec_eos_id_) {
-        return omni_common::FinishReason::kStop;
-      }
-      on_frame(frame_codes);
-    }
-    return omni_common::FinishReason::kLength;
-  }
 
   QueuedFrame current = queue_frame(embeddings);
   for (int frame = 0; frame < max_frames; ++frame) {
@@ -802,7 +551,7 @@ Qwen3TtsModel::PrepareStreamingPrefix(const SpeechPrompt &prefix_prompt) const {
         {EmbedText(prefix_prompt.instruction_ids), conditioned}, 1);
   } else {
   }
-  (void)ForwardTalkerFused(conditioned, out.caches);
+  (void)talker_.Forward(conditioned, out.caches);
   out.control_codes = mx::logical_and(
       mx::greater_equal(mx::arange(codec_vocabulary_size_, mx::int32),
                         mx::array(codec_vocabulary_size_ - kControlCodeCount)),
@@ -862,7 +611,7 @@ omni_common::FinishReason Qwen3TtsModel::GenerateStreaming(
 
   const auto run_talker_step = [&](const mx::array &frame_embeddings) {
     const mx::array hidden = checkpoint_.RmsNorm(
-        ForwardTalkerFused(frame_embeddings, caches),
+        talker_.Forward(frame_embeddings, caches),
         std::string(kTalkerPrefix) + ".norm", talker_norm_eps_);
     const int length = hidden.shape(1);
     const mx::array last_hidden = Rows(hidden, length - 1, length);

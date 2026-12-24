@@ -309,67 +309,7 @@ const mx::fast::CustomKernelFunction &GetAttnOutputGateKernel() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. FusedQmvQ4G64: Low-register affine 4-bit (group_size=64) QMV for C=1 T=1
-//    R=4 rows/SIMD, V=8 weights/lane, 4 SIMDs/TG (128 threads, 16 rows/TG).
-//    Exploits sum_i x_i*(s*q_i + b) = s*sum(x_i*q_i) + b*sum(x_i) with
-//    compile-time K_DIM unrolling (requires K_DIM % 256 == 0).
-// ---------------------------------------------------------------------------
-const mx::fast::CustomKernelFunction &GetQmvQ4G64Kernel() {
-  static const auto kernel = mx::fast::metal_kernel(
-      "amphion_qmv_q4_g64_r4v8", {"x", "w", "scales", "biases"}, {"out"},
-      R"metal(
-        uint tg_row = threadgroup_position_in_grid.x * 16;
-        uint sg = simdgroup_index_in_threadgroup;
-        uint lane = thread_index_in_simdgroup;
-        uint row0 = tg_row + sg * 4;
-        if (row0 >= N_DIM) return;
-
-        constexpr uint kPackedK = K_DIM / 8;
-        constexpr uint kGroups = K_DIM / 64;
-        uint g_lane = lane >> 3;
-
-        float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        for (uint k = 0; k < K_DIM; k += 256) {
-          uint col = k + lane * 8;
-          uint pk = col >> 3;
-          uint g = (k >> 6) + g_lane;
-
-          float xv0 = float(x[col + 0]), xv1 = float(x[col + 1]);
-          float xv2 = float(x[col + 2]), xv3 = float(x[col + 3]);
-          float xv4 = float(x[col + 4]), xv5 = float(x[col + 5]);
-          float xv6 = float(x[col + 6]), xv7 = float(x[col + 7]);
-          float xsum = (xv0 + xv1) + (xv2 + xv3) + (xv4 + xv5) + (xv6 + xv7);
-
-          #pragma unroll
-          for (uint r = 0; r < 4; ++r) {
-            uint row = min(row0 + r, uint(N_DIM - 1));
-            uint q = w[row * kPackedK + pk];
-            float d = float(q & 0xFu) * xv0
-                    + float((q >> 4) & 0xFu) * xv1
-                    + float((q >> 8) & 0xFu) * xv2
-                    + float((q >> 12) & 0xFu) * xv3
-                    + float((q >> 16) & 0xFu) * xv4
-                    + float((q >> 20) & 0xFu) * xv5
-                    + float((q >> 24) & 0xFu) * xv6
-                    + float((q >> 28) & 0xFu) * xv7;
-            uint sg_idx = row * kGroups + g;
-            acc[r] = metal::fma(float(scales[sg_idx]), d,
-                                metal::fma(float(biases[sg_idx]), xsum, acc[r]));
-          }
-        }
-        #pragma unroll
-        for (uint r = 0; r < 4; ++r) {
-          float s = simd_sum(acc[r]);
-          if (lane == 0 && (row0 + r) < N_DIM) {
-            out[row0 + r] = T(s);
-          }
-        }
-      )metal");
-  return kernel;
-}
-
-// ---------------------------------------------------------------------------
-// 8. FusedQ4LmHeadArgmax: Stage 1 (R4V8 QMV + optional bias + TG argmax ->
+// 7. FusedQ4LmHeadArgmax: Stage 1 (R4V8 QMV + optional bias + TG argmax ->
 //    partial_vals[num_tg], partial_idxs[num_tg]) + Stage 2 (final argmax).
 //    Eliminates 1 MB float32 logits write+read AND put_along_axis scatter!
 // ---------------------------------------------------------------------------
@@ -437,7 +377,7 @@ const mx::fast::CustomKernelFunction &GetQ4LmHeadStage1Kernel() {
               // Match bf16->fp32 rounding of Checkpoint::Linear + bias
               float v = float(T(s));
               if (int(row) == b_idx) {
-                v += b_val;
+                v = (b_val == -INFINITY) ? -INFINITY : (v + b_val);
               }
               if (v > best_v || (v == best_v && int(row) < best_i)) {
                 best_v = v;
@@ -521,8 +461,16 @@ const mx::fast::CustomKernelFunction &GetArgmaxStage2Kernel() {
 } // namespace
 
 AddRmsNormOut FusedAddRmsNormT1(const mx::array &x, const mx::array &y,
-                                const mx::array &weight, float /*eps*/) {
+                                const mx::array &weight, float eps) {
+  if (std::abs(eps - 1e-6f) > 1e-12f) {
+    throw std::invalid_argument("FusedAddRmsNormT1 requires eps == 1e-6");
+  }
   const int hidden = x.shape(-1);
+  if (hidden <= 0 || static_cast<int>(x.size()) != hidden ||
+      static_cast<int>(y.size()) != hidden) {
+    throw std::invalid_argument(
+        "FusedAddRmsNormT1 expects single-token [1,1,H]");
+  }
   const mx::Dtype dt = x.dtype();
   const auto outs = GetAddRmsNormKernel()(
       {x, y, weight}, {x.shape(), x.shape()}, {dt, dt}, {256, 1, 1},
@@ -549,6 +497,10 @@ GdnPreStepOut FusedGdnPreStepT1(const mx::array &all,
                                 const mx::array &conv_w, const mx::array &a_log,
                                 const mx::array &dt_bias, int n_k, int n_v,
                                 int head_dim) {
+  if (head_dim <= 0 || head_dim > 256 || (head_dim % 32) != 0) {
+    throw std::invalid_argument(
+        "FusedGdnPreStepT1 requires head_dim in (0, 256] multiple of 32");
+  }
   const int key_dim = n_k * head_dim;
   const int value_dim = n_v * head_dim;
   const int conv_dim = 2 * key_dim + value_dim;
@@ -577,7 +529,14 @@ GdnPreStepOut FusedGdnPreStepT1(const mx::array &all,
 mx::array FusedGdnPostRmsSwigluT1(const mx::array &gdu_out,
                                   const mx::array &all, const mx::array &norm_w,
                                   int conv_dim, int n_v, int head_dim,
-                                  float /*eps*/) {
+                                  float eps) {
+  if (std::abs(eps - 1e-6f) > 1e-12f) {
+    throw std::invalid_argument("FusedGdnPostRmsSwigluT1 requires eps == 1e-6");
+  }
+  if (head_dim <= 0 || head_dim > 256 || (head_dim % 32) != 0) {
+    throw std::invalid_argument(
+        "FusedGdnPostRmsSwigluT1 requires head_dim in (0, 256] multiple of 32");
+  }
   const mx::Dtype dt = gdu_out.dtype();
   const auto outs = GetGdnPostKernel()(
       {gdu_out, all, norm_w}, {{1, 1, n_v * head_dim}}, {dt},
@@ -592,6 +551,10 @@ AttnPrepOut FusedAttnPrepT1(const mx::array &qkv_all, const mx::array &q_norm_w,
                             int n_kv_heads, int head_dim, int rotary_dims,
                             float rope_theta, int offset, float eps,
                             bool has_gate, bool add_one_to_norm) {
+  if (head_dim <= 0 || head_dim > 512 || (head_dim % 32) != 0) {
+    throw std::invalid_argument(
+        "FusedAttnPrepT1 requires head_dim in (0, 512] multiple of 32");
+  }
   const mx::Dtype dt = qkv_all.dtype();
   const float pvals[3] = {static_cast<float>(offset), std::log(rope_theta),
                           eps};
@@ -628,26 +591,16 @@ mx::array FusedAttnOutputGateT1(const mx::array &attended,
   return outs[0];
 }
 
-mx::array FusedQmvQ4G64(const mx::array &x, const mx::array &w,
-                        const mx::array &scales, const mx::array &biases) {
-  const int n_dim = w.shape(0);
-  const int k_dim = x.shape(-1);
-  mx::Shape out_shape = x.shape();
-  out_shape.back() = n_dim;
-  const mx::Dtype dt = x.dtype();
-  const int num_tgs = (n_dim + 15) / 16;
-  const auto outs = GetQmvQ4G64Kernel()(
-      {x, w, scales, biases}, {out_shape}, {dt}, {num_tgs * 128, 1, 1},
-      {128, 1, 1}, {{"T", dt}, {"N_DIM", n_dim}, {"K_DIM", k_dim}},
-      std::nullopt, false, {});
-  return outs[0];
-}
-
 mx::array FusedQ4LmHeadArgmax(const mx::array &x, const mx::array &w,
                               const mx::array &scales, const mx::array &biases,
                               int bias_idx, float bias_val) {
   const int n_dim = w.shape(0);
   const int k_dim = x.shape(-1);
+  if (n_dim <= 0 || k_dim <= 0 || (k_dim % 256) != 0 ||
+      static_cast<int>(x.size()) != k_dim) {
+    throw std::invalid_argument(
+        "FusedQ4LmHeadArgmax requires single-token K % 256 == 0");
+  }
   const mx::Dtype dt = x.dtype();
   const int num_tgs = (n_dim + 15) / 16;
   const float bparams[2] = {static_cast<float>(bias_idx), bias_val};

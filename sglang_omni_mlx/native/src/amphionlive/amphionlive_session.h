@@ -9,6 +9,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -18,7 +19,6 @@
 #include "amphionlive/amphionlive_heads.h"
 #include "amphionlive/amphionlive_perception.h"
 #include "amphionlive/amphionlive_thinker.h"
-#include "common/gpu_clock.h"
 #include "common/tokenizer.h"
 #include "mlx/mlx.h"
 
@@ -44,6 +44,7 @@ struct FrameResult {
   int frame_index = -1;
   bool has_frame = false;
   bool idle_paused = false;
+  bool context_exhausted = false;
 
   std::optional<int> reply_id;
   bool reply_started = false;
@@ -79,12 +80,6 @@ public:
   const omni_common::Tokenizer &tokenizer() const { return tokenizer_; }
   const std::vector<int> &header_ids() const { return header_ids_; }
   const std::vector<int> &header_tail() const { return header_tail_; }
-  const std::vector<int> &tool_delegate_prefix_ids() const {
-    return tool_delegate_prefix_ids_;
-  }
-  const std::vector<int> &tool_close_suffix_ids() const {
-    return tool_close_suffix_ids_;
-  }
   bool decision_with_word() const { return config_.header_frames == 0; }
   bool suppress_memory_calls() const {
     return config_.prompt_profile == "training";
@@ -97,7 +92,6 @@ public:
   std::vector<int> BuildMessageTokenIds(const std::string &role,
                                         const std::string &text) const;
 
-  void TouchGpuClock() const;
   // Pre-compile all Metal shader variants (1-token step, start_pad_bias
   // scatter, multi-token header burst, and open-frame yield readout) so live
   // sessions see zero mid-conversation Metal JIT spikes!
@@ -112,9 +106,6 @@ private:
   DuplexHeads heads_;
   std::vector<int> header_ids_;
   std::vector<int> header_tail_;
-  std::vector<int> tool_delegate_prefix_ids_;
-  std::vector<int> tool_close_suffix_ids_;
-  std::unique_ptr<omni_common::GpuClockHold> gpu_clock_hold_;
 };
 
 // Per-session mutable 80 ms full-duplex state machine.
@@ -182,6 +173,8 @@ private:
 
   FrameResult StepFrameCore(const PerceptionOutput &perc, bool eos,
                             std::chrono::steady_clock::time_point t_total);
+  bool IsTalkerSpeakingFor(int reply_id) const;
+  void ClearTalkerSpeaking();
   bool IsReplySpeaking() const;
   bool IsSpeechAt(int block_index, bool over_reply) const;
   bool IsBiasOpen(int frame_idx);
@@ -190,15 +183,12 @@ private:
   std::vector<mlx::core::array> CollectBargeFrames(int frame_idx) const;
   bool AdvanceYieldDecision(float yield_prob, bool speaking, bool consumed,
                             int user_run);
-  void AppendFusionHistory(const mlx::core::array &projected);
   std::pair<std::string, std::string>
   AdvanceReplyText(ActiveReply &reply) const;
   ActiveReply &OpenNewReply(FrameResult &res);
   void FinalizeFrameTransition(FrameResult &res, int final_token_id);
   void EmitFirstDecisionToken(FrameResult &res, int first_tok);
   void RunHeaderAndDecisionBurst(FrameResult &res);
-  bool TrySpeculativeToolDraft(const std::vector<int> &draft,
-                               std::vector<int> &tool_tokens, int &next_in);
   void RunToolBurst(FrameResult &res, int opening_token_id);
 
   const AmphionLiveEngine &engine_;
@@ -215,8 +205,6 @@ private:
   int reply_counter_ = 0;
   std::optional<ActiveReply> active_reply_;
 
-  std::optional<mlx::core::array> fusion_history_;      // [1, <=36, F]
-  std::optional<mlx::core::array> yield_audio_history_; // [1, <=36, D_y]
   BandedWindowCache fusion_kv_cache_;
   BandedWindowCache yield_kv_cache_;
 
@@ -234,9 +222,10 @@ private:
   std::vector<mlx::core::array> pending_barge_frames_;
   std::vector<mlx::core::array> pending_replay_users_;
 
-  bool is_idle_paused_ = false;
   int quiet_frames_since_reply_ = 0;
+  mutable std::mutex talker_state_mu_;
   bool talker_speaking_ = false;
+  int talker_speaking_reply_id_ = -1;
   std::set<int> yielded_reply_ids_;
   std::optional<SpecNextFrame> spec_next_;
 };

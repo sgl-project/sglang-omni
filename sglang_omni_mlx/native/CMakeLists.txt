@@ -686,8 +686,7 @@ install(FILES ../../LICENSE DESTINATION share/licenses/gpt_sovits RENAME Apache-
 
 # AmphionLive-1.0: native 80 ms full-duplex spoken dialogue on /v1/realtime
 # (Nemotron-3.5-ASR-0.6B perception, Qwen3.5 9B hybrid / Qwen3 1.7B-4B Thinker,
-# pluggable Qwen3-TTS 0.6B / HTTP / none Talker).
-find_package(CURL REQUIRED)
+# co-resident Qwen3-TTS 0.6B or text-only Talker).
 add_library(amphionlive STATIC
   src/amphionlive/amphionlive_config.cpp
   src/amphionlive/amphionlive_perception.cpp
@@ -697,18 +696,21 @@ add_library(amphionlive STATIC
   src/amphionlive/amphionlive_session.cpp
   src/amphionlive/amphionlive_talker.cpp
   src/amphionlive/amphionlive_realtime.cpp)
-target_link_libraries(amphionlive PUBLIC omni_service silero_vad qwen3_tts CURL::libcurl)
+target_link_libraries(amphionlive PUBLIC omni_service silero_vad qwen3_tts)
 target_compile_options(amphionlive PRIVATE -Wall -Wextra)
 add_executable(amphionlive_server src/amphionlive/amphionlive_server.cpp)
 target_link_libraries(amphionlive_server PRIVATE amphionlive asr_service)
 target_compile_options(amphionlive_server PRIVATE -Wall -Wextra)
-add_executable(amphionlive_probe tools/amphionlive_probe.cpp)
-target_link_libraries(amphionlive_probe PRIVATE amphionlive)
-target_compile_options(amphionlive_probe PRIVATE -Wall -Wextra)
-set_target_properties(amphionlive_server amphionlive_probe PROPERTIES
+set_target_properties(amphionlive_server PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
-install(TARGETS amphionlive_server amphionlive_probe RUNTIME DESTINATION bin)
+install(TARGETS amphionlive_server RUNTIME DESTINATION bin)
+
+add_executable(amphionlive_probe EXCLUDE_FROM_ALL tools/amphionlive_probe.cpp)
+target_link_libraries(amphionlive_probe PRIVATE amphionlive)
+target_compile_options(amphionlive_probe PRIVATE -Wall -Wextra)
+set_target_properties(amphionlive_probe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
 
 # The protocol tests' stand-in server (tests/stub_server.cpp); built only on
 # request and never installed.

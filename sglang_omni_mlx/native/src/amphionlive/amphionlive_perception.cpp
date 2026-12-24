@@ -17,7 +17,6 @@ namespace mx = mlx::core;
 namespace {
 
 constexpr int kMelOverlapFrames = 4;
-constexpr float kLogZeroGuard = 5.9604644775390625e-08f; // 2^-24
 constexpr float kLayerNormEps = 1e-5f;
 constexpr float kSpeechProbThreshold = 0.5f;
 constexpr float kListeningRmsThreshold = 0.01f;
@@ -56,13 +55,21 @@ mx::array FastGlu(const mx::array &x) {
   return compiled({halves[0], halves[1]})[0];
 }
 
+struct ScopedLoadTimeQuantization {
+  bool prev;
+  explicit ScopedLoadTimeQuantization(bool enable)
+      : prev(omni_common::LoadTimeQuantization()) {
+    omni_common::SetLoadTimeQuantization(enable);
+  }
+  ~ScopedLoadTimeQuantization() { omni_common::SetLoadTimeQuantization(prev); }
+};
+
 omni_common::Checkpoint
 LoadEncoderCheckpoint(const std::filesystem::path &encoder_dir,
-                      mx::Dtype compute_dtype, int encoder_bits, int group_size,
-                      bool fuse_qkv) {
+                      mx::Dtype compute_dtype, int encoder_bits,
+                      int group_size) {
   const auto cfg = omni_common::ReadJson(encoder_dir / "config.json");
-  auto [raw, meta] =
-      mx::load_safetensors((encoder_dir / "model.safetensors").string());
+  omni_common::WeightMap raw = omni_common::LoadSafetensors(encoder_dir);
 
   omni_common::WeightMap weights;
   std::vector<mx::array> to_eval;
@@ -93,7 +100,7 @@ LoadEncoderCheckpoint(const std::filesystem::path &encoder_dir,
   }
 
   // Fuse self_attn.{q_proj,k_proj,v_proj} -> self_attn.qkv_proj before quant!
-  if (fuse_qkv) {
+  {
     const auto &enc =
         cfg.contains("encoder_config") ? cfg.at("encoder_config") : cfg;
     const int num_layers = enc.value("num_hidden_layers", 24);
@@ -119,9 +126,8 @@ LoadEncoderCheckpoint(const std::filesystem::path &encoder_dir,
 
   nlohmann::json ckpt_cfg = nlohmann::json::object();
   if (encoder_bits > 0) {
-    const bool prev_quant = omni_common::LoadTimeQuantization();
-    omni_common::SetLoadTimeQuantization(true);
-    auto ckpt = omni_common::QuantizedCheckpoint(
+    ScopedLoadTimeQuantization guard(true);
+    return omni_common::QuantizedCheckpoint(
         std::move(weights), ckpt_cfg, group_size,
         [encoder_bits](const std::string &name) -> int {
           // Quantize 2D conformer projections (FFN, attention, pointwise conv)
@@ -136,8 +142,6 @@ LoadEncoderCheckpoint(const std::filesystem::path &encoder_dir,
           }
           return 0;
         });
-    omni_common::SetLoadTimeQuantization(prev_quant);
-    return ckpt;
   }
   return omni_common::Checkpoint(std::move(weights), ckpt_cfg);
 }
@@ -152,14 +156,12 @@ double ElapsedMs(std::chrono::steady_clock::time_point start) {
 
 PerceptionEngine::PerceptionEngine(const AmphionLiveConfig &config,
                                    const RuntimeOptions &options)
-    : config_(config), options_(options),
+    : config_(config),
       compute_dtype_(ResolveComputeDtype(options.encoder_dtype)),
-      mel_filters_(mx::zeros({1}, mx::float32)),
-      hann_window_(mx::zeros({1}, mx::float32)),
       steady_pos_emb_(mx::zeros({1}, mx::float32)),
-      checkpoint_(LoadEncoderCheckpoint(
-          config.encoder_dir, compute_dtype_, options.encoder_bits,
-          options.group_size, options.fuse_projections)) {
+      checkpoint_(LoadEncoderCheckpoint(config.encoder_dir, compute_dtype_,
+                                        options.encoder_bits,
+                                        options.group_size)) {
   const auto cfg = omni_common::ReadJson(config.encoder_dir / "config.json");
   const auto &enc =
       cfg.contains("encoder_config") ? cfg.at("encoder_config") : cfg;
@@ -199,15 +201,15 @@ PerceptionEngine::PerceptionEngine(const AmphionLiveConfig &config,
   first_mel_frames_ = 1 + subsampling_factor_ * num_lookahead_tokens_;
   subsequent_mel_frames_ = subsampling_factor_ * chunk_encoder_frames_;
 
-  // Build mel filter bank and centered Hann window matching PyTorch / NeMo
-  const std::vector<float> filters =
-      omni_common::NemoMelFilterBank(kInputSampleRate, n_fft_, num_mel_bins_);
-  const std::vector<float> window =
-      omni_common::CenteredWindow(win_length_, n_fft_);
-  mel_filters_ =
-      mx::array(filters.data(), {n_fft_ / 2 + 1, num_mel_bins_}, mx::float32);
-  hann_window_ =
-      mx::array(window.data(), {static_cast<int>(window.size())}, mx::float32);
+  // Reuse shared NeMo log-mel frontend (matches PyTorch / NeMo bit-for-bit).
+  omni_common::NemoProcessorConfig mel_cfg;
+  mel_cfg.feature_size = num_mel_bins_;
+  mel_cfg.sampling_rate = kInputSampleRate;
+  mel_cfg.hop_length = hop_length_;
+  mel_cfg.fft_size = n_fft_;
+  mel_cfg.window_length = win_length_;
+  mel_cfg.preemphasis = preemphasis_;
+  mel_extractor_ = std::make_unique<omni_common::NemoFeatureExtractor>(mel_cfg);
 
   // Precompute steady-state relative position table AND its projected
   // per-layer pos_k ([1, heads, head_dim, P]) once at load time!
@@ -217,8 +219,7 @@ PerceptionEngine::PerceptionEngine(const AmphionLiveConfig &config,
                      history_frames_ + chunk_encoder_frames_, hidden_size_),
                  compute_dtype_);
   steady_pos_k_.reserve(static_cast<size_t>(num_layers_));
-  std::vector<mx::array> init_eval = {mel_filters_, hann_window_,
-                                      steady_pos_emb_};
+  std::vector<mx::array> init_eval = {steady_pos_emb_};
   for (int layer = 0; layer < num_layers_; ++layer) {
     const std::string ap =
         "encoder.layers." + std::to_string(layer) + ".self_attn";
@@ -232,9 +233,12 @@ PerceptionEngine::PerceptionEngine(const AmphionLiveConfig &config,
   }
   mx::eval(init_eval);
 
-  // Optional Silero VAD v6
-  if (!config.vad_dir.empty() &&
-      std::filesystem::is_directory(config.vad_dir)) {
+  // Optional Silero VAD v6 (fail fast if explicitly configured path is missing)
+  if (!config.vad_dir.empty()) {
+    if (!std::filesystem::is_directory(config.vad_dir)) {
+      throw std::invalid_argument("--vad-path is not a directory: " +
+                                  config.vad_dir.string());
+    }
     vad_ = std::make_unique<silero_vad::SileroVAD>(config.vad_dir);
   }
 
@@ -249,30 +253,11 @@ int PerceptionEngine::RequiredChunkSamples(int end_mel_frame) const {
 
 mx::array PerceptionEngine::ExtractMel(const float *samples,
                                        int sample_count) const {
-  const mx::array waveform(samples, {sample_count}, mx::float32);
-  mx::array audio = waveform;
-  if (preemphasis_ != 0.0f && sample_count > 1) {
-    const mx::array first = mx::slice(waveform, {0}, {1});
-    const mx::array rest = mx::subtract(
-        mx::slice(waveform, {1}, {sample_count}),
-        mx::multiply(mx::array(preemphasis_, mx::float32),
-                     mx::slice(waveform, {0}, {sample_count - 1})));
-    audio = mx::concatenate({first, rest}, 0);
-  }
-  const int half_fft = n_fft_ / 2;
-  const mx::array padded =
-      mx::concatenate({mx::zeros({half_fft}, mx::float32), audio,
-                       mx::zeros({half_fft}, mx::float32)},
-                      0);
-  const int frame_count = 1 + (padded.shape(0) - n_fft_) / hop_length_;
-  const mx::array frames =
-      mx::as_strided(padded, {frame_count, n_fft_}, {hop_length_, 1}, 0);
-  const mx::array spectrum =
-      mx::fft::rfft(mx::multiply(frames, hann_window_), 1);
-  // Match StreamingMelExtractor: sqrt(re^2 + im^2)^2 == |spectrum|^2
-  const mx::array power = mx::square(mx::abs(spectrum));
-  const mx::array mel = mx::matmul(power, mel_filters_);
-  return mx::log(mx::add(mel, mx::array(kLogZeroGuard, mx::float32)));
+  std::vector<float> seg(samples, samples + sample_count);
+  // NemoFeatureExtractor returns [1, mel_bins, frames]; transpose to [frames,
+  // mel_bins].
+  const mx::array mel_1mf = (*mel_extractor_)(seg);
+  return mx::transpose(mx::squeeze(mel_1mf, 0), {1, 0});
 }
 
 EncoderCache PerceptionEngine::ZeroCache() const {
@@ -711,11 +696,7 @@ PerceptionEngine::FeedAudioSubBlock(PerceptionSessionState &state,
     const mx::array encoded =
         EncodeChunk(mel_slice, state.encoder_cache, is_first);
     const mx::array encoded_f32 = mx::astype(encoded, mx::float32);
-    if (!options_.async_eval_pipeline) {
-      mx::eval(encoded_f32);
-    } else {
-      mx::async_eval(encoded_f32);
-    }
+    mx::async_eval(encoded_f32);
     encoder_ms += ElapsedMs(t_enc);
 
     for (int f = 0; f < encoded_f32.shape(1); ++f) {

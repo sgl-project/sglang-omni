@@ -73,40 +73,24 @@ public:
                              std::vector<ThinkerLayerCache> &&gdn_checkpoint1,
                              int total_tokens) const;
 
-  // Run all layers over [1, T, H] and return ALL T final normed hidden states
-  // [1, T, H] (used for lossless XML structural speculative verification!).
-  mlx::core::array
-  ForwardAllHidden(const mlx::core::array &embeddings,
-                   std::vector<ThinkerLayerCache> &caches) const;
-
   // Project a single normed hidden state [1, H] to [vocab_size] float32 logits.
   mlx::core::array Logits(const mlx::core::array &normed_hidden) const;
 
   // Project a single normed hidden state [1, H] to greedy argmax token ID
   // (scalar int32), with optional single-token bias/mask. Uses fused custom
-  // 4-bit QMV+Argmax kernel when custom_qmv_q4 is enabled.
+  // 4-bit QMV+Argmax kernel when lm_head is 4-bit affine g=64.
   mlx::core::array ArgmaxLogits(const mlx::core::array &normed_hidden,
                                 int bias_idx = -1, float bias_val = 0.0f) const;
-
-  // Project [1, T, H] normed hidden states -> [T] int32 greedy argmax tokens.
-  mlx::core::array
-  ArgmaxLogitsBatch(const mlx::core::array &normed_hiddens) const;
 
   // Ultra-fast 3-row closed-slot control projection [pad, im_start, tool_open]
   // (~6 KB vs 572 MB full lm_head -> 0.005 ms vs 5.0 ms!). Returns [3] float32.
   mlx::core::array ControlLogits(const mlx::core::array &normed_hidden) const;
-
-  // Print detailed per-op microsecond breakdown for a C=1, T=1 decode step
-  // AND multi-token scaling (T=1, 2, 5, 6, 8, 250).
-  void ProfileSingleTokenStep(int kv_len = 256, int iters = 30) const;
 
   mlx::core::Dtype dtype() const { return dtype_; }
   const BackboneConfig &backbone_config() const { return config_.backbone; }
   bool is_hybrid() const { return config_.backbone.is_hybrid(); }
 
 private:
-  mlx::core::array LinearT1(const mlx::core::array &x,
-                            const std::string &prefix) const;
   mlx::core::array RmsNorm(const mlx::core::array &x,
                            const std::string &prefix) const;
   mlx::core::array Qwen35Norm(const mlx::core::array &x,
@@ -122,7 +106,6 @@ private:
                             const std::string &prefix) const;
 
   AmphionLiveConfig config_;
-  RuntimeOptions options_;
   omni_common::Checkpoint checkpoint_;
   mlx::core::Dtype dtype_ = mlx::core::bfloat16;
   int rotary_dims_ = 0;

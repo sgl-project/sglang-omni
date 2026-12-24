@@ -81,29 +81,27 @@ mx::array BuildBandedBiasMask(const mx::array &relative_bias, int seq_len,
   return bias;
 }
 
+struct ScopedLoadTimeQuantization {
+  bool prev;
+  explicit ScopedLoadTimeQuantization(bool enable)
+      : prev(omni_common::LoadTimeQuantization()) {
+    omni_common::SetLoadTimeQuantization(enable);
+  }
+  ~ScopedLoadTimeQuantization() { omni_common::SetLoadTimeQuantization(prev); }
+};
+
 omni_common::Checkpoint LoadDuplexHeadsCheckpoint(const AmphionLiveConfig &cfg,
                                                   const RuntimeOptions &options,
                                                   mx::Dtype target_dtype) {
   omni_common::WeightMap weights;
   const auto merged_path = cfg.model_dir / "duplex_heads.safetensors";
-  if (std::filesystem::is_regular_file(merged_path)) {
-    auto [loaded, meta] = mx::load_safetensors(merged_path.string());
-    for (auto &[k, v] : loaded) {
-      weights.insert_or_assign(k, v);
-    }
-  } else {
-    auto [h_loaded, h_meta] =
-        mx::load_safetensors((cfg.model_dir / "heads.safetensors").string());
-    for (auto &[k, v] : h_loaded) {
-      weights.insert_or_assign(k, v);
-    }
-    auto [p_loaded, p_meta] = mx::load_safetensors(
-        (cfg.model_dir / "audio_proj.safetensors").string());
-    for (auto &[k, v] : p_loaded) {
-      const std::string key =
-          k.starts_with("audio_proj.") ? k : "audio_proj." + k;
-      weights.insert_or_assign(key, v);
-    }
+  if (!std::filesystem::is_regular_file(merged_path)) {
+    throw std::runtime_error("Missing duplex_heads.safetensors in " +
+                             cfg.model_dir.string());
+  }
+  auto [loaded, meta] = mx::load_safetensors(merged_path.string());
+  for (auto &[k, v] : loaded) {
+    weights.insert_or_assign(k, v);
   }
 
   std::vector<mx::array> eval_list;
@@ -122,9 +120,8 @@ omni_common::Checkpoint LoadDuplexHeadsCheckpoint(const AmphionLiveConfig &cfg,
   nlohmann::json ckpt_cfg = nlohmann::json::object();
   if (options.heads_bits > 0) {
     const int bits = options.heads_bits;
-    const bool prev_quant = omni_common::LoadTimeQuantization();
-    omni_common::SetLoadTimeQuantization(true);
-    auto ckpt = omni_common::QuantizedCheckpoint(
+    ScopedLoadTimeQuantization guard(true);
+    return omni_common::QuantizedCheckpoint(
         std::move(weights), ckpt_cfg, options.group_size,
         [bits](const std::string &name) -> int {
           // Quantize large 2D linear layers in window transformers &
@@ -143,8 +140,6 @@ omni_common::Checkpoint LoadDuplexHeadsCheckpoint(const AmphionLiveConfig &cfg,
           }
           return 0;
         });
-    omni_common::SetLoadTimeQuantization(prev_quant);
-    return ckpt;
   }
   return omni_common::Checkpoint(std::move(weights), ckpt_cfg);
 }
@@ -154,27 +149,19 @@ omni_common::Checkpoint LoadDuplexHeadsCheckpoint(const AmphionLiveConfig &cfg,
 DuplexHeads::DuplexHeads(const AmphionLiveConfig &config,
                          const RuntimeOptions &options,
                          mx::Dtype backbone_dtype)
-    : config_(config), options_(options), dtype_(backbone_dtype),
+    : config_(config), dtype_(backbone_dtype),
       checkpoint_(LoadDuplexHeadsCheckpoint(config, options, backbone_dtype)) {
   fusion_lookbacks_ = DistributeLookbacks(
       std::max(0, config_.fusion_window_frames - 1), kFusionLayers);
 
-  // Precompute steady-state 1-token fusion masks (both stateless & cached)
-  const auto layer_lens = ComputeLayerOutputLengths(fusion_lookbacks_, 1);
-  int cur_len = config_.fusion_window_frames;
+  // Precompute steady-state 1-token fusion masks for O(1) cached steps.
   for (size_t i = 0; i < fusion_lookbacks_.size(); ++i) {
-    const int q_len = layer_lens[i];
-    const int k_start = std::max(0, (cur_len - q_len) - fusion_lookbacks_[i]);
     const std::string prefix = "fusion.window_transformer." + std::to_string(i);
     const mx::array &rb = checkpoint_.Weight(prefix + ".relative_bias");
-    mx::array mask = BuildBandedBiasMask(rb, cur_len, q_len, k_start,
-                                         fusion_lookbacks_[i], dtype_);
     mx::array step1 = BuildBandedBiasMask(rb, fusion_lookbacks_[i] + 1, 1, 0,
                                           fusion_lookbacks_[i], dtype_);
-    mx::eval({mask, step1});
-    steady_fusion_masks_.push_back(std::move(mask));
+    mx::eval(step1);
     cached_fusion_step1_masks_.push_back(std::move(step1));
-    cur_len = q_len;
   }
 
   if (config_.yield_audio.has_value()) {
@@ -182,23 +169,14 @@ DuplexHeads::DuplexHeads(const AmphionLiveConfig &config,
     yield_lookbacks_ =
         DistributeLookbacks(std::max(0, ya.window_frames - 1), ya.num_layers);
     if (ya.banded) {
-      const auto y_lens = ComputeLayerOutputLengths(yield_lookbacks_, 1);
-      int y_cur_len = ya.window_frames;
       for (size_t i = 0; i < yield_lookbacks_.size(); ++i) {
-        const int q_len = y_lens[i];
-        const int k_start =
-            std::max(0, (y_cur_len - q_len) - yield_lookbacks_[i]);
         const std::string prefix =
             "audio_yield_head.layers." + std::to_string(i);
         const mx::array &rb = checkpoint_.Weight(prefix + ".relative_bias");
-        mx::array mask = BuildBandedBiasMask(rb, y_cur_len, q_len, k_start,
-                                             yield_lookbacks_[i], dtype_);
         mx::array step1 = BuildBandedBiasMask(rb, yield_lookbacks_[i] + 1, 1, 0,
                                               yield_lookbacks_[i], dtype_);
-        mx::eval({mask, step1});
-        steady_yield_masks_.push_back(std::move(mask));
+        mx::eval(step1);
         cached_yield_step1_masks_.push_back(std::move(step1));
-        y_cur_len = q_len;
       }
     }
   }
@@ -235,64 +213,6 @@ mx::array DuplexHeads::ProjectUser(const mx::array &encoder_frames) const {
 mx::array DuplexHeads::ControlEmbedding(int slot) const {
   const mx::array idx = mx::array({slot}, {1, 1}, mx::int32);
   return mx::astype(checkpoint_.Embed(idx, "control_embedding"), dtype_);
-}
-
-mx::array DuplexHeads::RunBandedLayer(
-    const mx::array &x, const std::string &prefix, int num_heads, int lookback,
-    int output_tokens, const std::optional<mx::array> &precomputed_mask) const {
-  const int b = x.shape(0);
-  const int seq_len = x.shape(1);
-  const int dim = x.shape(2);
-  const int head_dim = dim / num_heads;
-
-  int q_len = seq_len;
-  int k_start = 0;
-  mx::array kv_in = x;
-  if (output_tokens > 0 && output_tokens < seq_len) {
-    q_len = output_tokens;
-    const int q_start = seq_len - q_len;
-    k_start = std::max(0, q_start - lookback);
-    kv_in = mx::slice(x, {0, k_start, 0}, {b, seq_len, dim});
-  }
-  const int k_len = kv_in.shape(1);
-
-  const mx::array normed =
-      checkpoint_.LayerNorm(kv_in, prefix + ".norm1", kLayerNormEps);
-  const mx::array qkv = mx::reshape(checkpoint_.Linear(normed, prefix + ".qkv"),
-                                    {b, k_len, 3, num_heads, head_dim});
-  const auto parts = mx::split(qkv, 3, 2); // each [b, k_len, 1, heads, hd]
-  mx::array q = mx::transpose(mx::squeeze(parts[0], 2),
-                              {0, 2, 1, 3}); // [b, H, k_len, hd]
-  if (q_len < k_len) {
-    q = mx::slice(q, {0, 0, k_len - q_len, 0}, {b, num_heads, k_len, head_dim});
-  }
-  const mx::array k = mx::transpose(mx::squeeze(parts[1], 2), {0, 2, 1, 3});
-  const mx::array v = mx::transpose(mx::squeeze(parts[2], 2), {0, 2, 1, 3});
-
-  const mx::array mask =
-      precomputed_mask.has_value()
-          ? *precomputed_mask
-          : BuildBandedBiasMask(checkpoint_.Weight(prefix + ".relative_bias"),
-                                seq_len, q_len, k_start, lookback, dtype_);
-
-  const float scale =
-      static_cast<float>(std::pow(static_cast<double>(head_dim), -0.5));
-  const mx::array attn = mx::fast::scaled_dot_product_attention(
-      q, k, v, scale, /*window_size=*/-1, "array", mask);
-  const mx::array attn_flat =
-      mx::reshape(mx::transpose(attn, {0, 2, 1, 3}), {b, q_len, dim});
-
-  const mx::array residual =
-      q_len < seq_len ? mx::slice(x, {0, seq_len - q_len, 0}, {b, seq_len, dim})
-                      : x;
-  const mx::array attended =
-      mx::add(residual, checkpoint_.Linear(attn_flat, prefix + ".out_proj"));
-  const mx::array ffn = checkpoint_.Linear(
-      omni_common::Gelu(checkpoint_.Linear(
-          checkpoint_.LayerNorm(attended, prefix + ".norm2", kLayerNormEps),
-          prefix + ".linear1")),
-      prefix + ".linear2");
-  return mx::add(attended, ffn);
 }
 
 mx::array DuplexHeads::RunBandedLayerCached(
@@ -396,81 +316,6 @@ mx::array DuplexHeads::RunFusionWindowCached(const mx::array &projected_frames,
   return states;
 }
 
-mx::array DuplexHeads::RunFusionWindow(const mx::array &projected_frames,
-                                       int output_tokens,
-                                       int left_pad_frames) const {
-  mx::array states = projected_frames;
-  if (left_pad_frames > 0) {
-    const mx::array pad = mx::broadcast_to(
-        mx::reshape(WindowPad(), {1, 1, config_.fusion_dim}),
-        {projected_frames.shape(0), left_pad_frames, config_.fusion_dim});
-    states = mx::concatenate({pad, projected_frames}, 1);
-  }
-  const bool use_steady =
-      (output_tokens == 1 && states.shape(1) == config_.fusion_window_frames);
-  const auto layer_lens =
-      ComputeLayerOutputLengths(fusion_lookbacks_, output_tokens);
-  for (size_t i = 0; i < fusion_lookbacks_.size(); ++i) {
-    const std::string prefix = "fusion.window_transformer." + std::to_string(i);
-    states = RunBandedLayer(
-        states, prefix, kFusionHeads, fusion_lookbacks_[i], layer_lens[i],
-        use_steady ? std::optional<mx::array>(steady_fusion_masks_[i])
-                   : std::nullopt);
-  }
-  return states;
-}
-
-std::pair<mx::array, mx::array>
-DuplexHeads::Fuse(const mx::array &text_embeddings,
-                  const mx::array &user_embeddings,
-                  const mx::array &is_closed_slot,
-                  const std::optional<mx::array> &history) const {
-  const mx::array closed_mask = mx::expand_dims(is_closed_slot, -1);
-  const mx::array carrier =
-      mx::where(closed_mask, user_embeddings, text_embeddings);
-  const mx::array projected =
-      mx::add(checkpoint_.Linear(carrier, "fusion.carrier_proj"),
-              checkpoint_.Linear(user_embeddings, "fusion.user_proj"));
-
-  const int steps = projected.shape(1);
-  const int max_lookback = fusion_history_frames();
-  mx::array window_out = projected;
-  if (!history.has_value() || max_lookback == 0) {
-    window_out = RunFusionWindow(projected, steps, max_lookback);
-  } else {
-    const int hist_len = std::min(history->shape(1), max_lookback);
-    const mx::array hist_tail = mx::astype(
-        mx::slice(*history, {0, history->shape(1) - hist_len, 0},
-                  {history->shape(0), history->shape(1), history->shape(2)}),
-        dtype_);
-    const mx::array combined = mx::concatenate({hist_tail, projected}, 1);
-    window_out =
-        RunFusionWindow(combined, steps, std::max(0, max_lookback - hist_len));
-  }
-
-  mx::array open_user =
-      mx::where(closed_mask, mx::zeros_like(user_embeddings), user_embeddings);
-  if (config_.open_user_norm) {
-    const mx::array ou_f32 = mx::astype(open_user, mx::float32);
-    const mx::array rms =
-        mx::sqrt(mx::add(mx::mean(mx::square(ou_f32), -1, true),
-                         mx::array(kOpenUserNormEps, mx::float32)));
-    const mx::array text_rms = checkpoint_.Weight("fusion.text_rms");
-    open_user =
-        mx::astype(mx::multiply(ou_f32, mx::divide(text_rms, rms)), dtype_);
-  }
-
-  const mx::array up = checkpoint_.Linear(
-      checkpoint_.LayerNorm(window_out, "fusion.norm", kLayerNormEps),
-      "fusion.up_proj");
-  const mx::array fused =
-      mx::add(mx::add(carrier,
-                      mx::multiply(checkpoint_.Weight("fusion.open_user_scale"),
-                                   open_user)),
-              mx::multiply(checkpoint_.Weight("fusion.residual_scale"), up));
-  return {fused, projected};
-}
-
 mx::array DuplexHeads::FuseCached(const mx::array &text_embeddings,
                                   const mx::array &user_embeddings,
                                   const mx::array &is_closed_slot,
@@ -516,47 +361,6 @@ mx::array DuplexHeads::FuseOpenTextCached(const mx::array &text_embeddings,
                  mx::multiply(checkpoint_.Weight("fusion.residual_scale"), up));
 }
 
-DuplexHeads::OpenTextFusion
-DuplexHeads::FuseOpenText(const mx::array &text_embeddings,
-                          const std::optional<mx::array> &history) const {
-  const int max_lookback = fusion_history_frames();
-  mx::array cur_hist =
-      history.has_value()
-          ? mx::astype(*history, dtype_)
-          : mx::broadcast_to(
-                mx::reshape(WindowPad(), {1, 1, config_.fusion_dim}),
-                {1, max_lookback, config_.fusion_dim});
-  if (cur_hist.shape(1) < max_lookback) {
-    const int missing = max_lookback - cur_hist.shape(1);
-    const mx::array pad =
-        mx::broadcast_to(mx::reshape(WindowPad(), {1, 1, config_.fusion_dim}),
-                         {1, missing, config_.fusion_dim});
-    cur_hist = mx::concatenate({pad, cur_hist}, 1);
-  } else if (cur_hist.shape(1) > max_lookback) {
-    cur_hist = mx::slice(cur_hist, {0, cur_hist.shape(1) - max_lookback, 0},
-                         {1, cur_hist.shape(1), config_.fusion_dim});
-  }
-
-  const int t = text_embeddings.shape(1);
-  // Batched projection for all open text rows at once, then window step.
-  const mx::array all_proj =
-      checkpoint_.Linear(text_embeddings, "fusion.carrier_proj");
-  const mx::array combined = mx::concatenate({cur_hist, all_proj}, 1);
-  const mx::array window_out = RunFusionWindow(combined, t, 0);
-  const mx::array up = checkpoint_.Linear(
-      checkpoint_.LayerNorm(window_out, "fusion.norm", kLayerNormEps),
-      "fusion.up_proj");
-  const mx::array fused =
-      mx::add(text_embeddings,
-              mx::multiply(checkpoint_.Weight("fusion.residual_scale"), up));
-  const mx::array next_hist =
-      max_lookback > 0
-          ? mx::slice(combined, {0, combined.shape(1) - max_lookback, 0},
-                      {1, combined.shape(1), config_.fusion_dim})
-          : mx::zeros({1, 0, config_.fusion_dim}, dtype_);
-  return {fused, all_proj, next_hist};
-}
-
 mx::array
 DuplexHeads::ScoreLegacyAndResidual(const mx::array &hidden_11h,
                                     const mx::array &audio_ctx_11d) const {
@@ -577,80 +381,6 @@ DuplexHeads::ScoreLegacyAndResidual(const mx::array &hidden_11h,
   const mx::array residual = mx::astype(
       checkpoint_.Linear(r1, "audio_yield_head.readout.3"), mx::float32);
   return mx::reshape(mx::add(legacy, residual), {});
-}
-
-std::pair<mx::array, std::optional<mx::array>> DuplexHeads::ReadoutYieldLogit(
-    const mx::array &hidden_state, const mx::array &encoder_frame,
-    const std::optional<mx::array> &audio_history, bool text_frame,
-    const std::string &readout) const {
-  const mx::array h_11h =
-      mx::reshape(mx::astype(hidden_state, dtype_), {1, 1, -1});
-  if (!config_.yield_audio.has_value()) {
-    const mx::array ctrl = checkpoint_.Linear(h_11h, "control_head");
-    const mx::array logit =
-        mx::reshape(mx::astype(mx::slice(ctrl, {0, 0, kYieldControlSlot},
-                                         {1, 1, kYieldControlSlot + 1}),
-                               mx::float32),
-                    {});
-    return {logit, std::nullopt};
-  }
-
-  const auto &ya = *config_.yield_audio;
-  const mx::array enc_11d =
-      mx::reshape(mx::astype(encoder_frame, dtype_), {1, 1, ya.audio_dim});
-  const mx::array proj_audio = checkpoint_.Linear(
-      checkpoint_.LayerNorm(enc_11d, "audio_yield_head.audio_proj.0",
-                            kLayerNormEps),
-      "audio_yield_head.audio_proj.1");
-
-  const int keep_frames = std::max(0, ya.window_frames - 1);
-  mx::array seq = proj_audio;
-  if (audio_history.has_value() && audio_history->shape(1) > 0 &&
-      keep_frames > 0) {
-    const int take = std::min(audio_history->shape(1), keep_frames);
-    const mx::array tail =
-        mx::slice(*audio_history, {0, audio_history->shape(1) - take, 0},
-                  {1, audio_history->shape(1), ya.dim});
-    seq = mx::concatenate({tail, proj_audio}, 1);
-  }
-
-  mx::array states = seq;
-  if (ya.banded) {
-    const bool use_steady = (seq.shape(1) == ya.window_frames);
-    const auto layer_lens = ComputeLayerOutputLengths(yield_lookbacks_, 1);
-    for (size_t i = 0; i < yield_lookbacks_.size(); ++i) {
-      const std::string prefix = "audio_yield_head.layers." + std::to_string(i);
-      states = RunBandedLayer(
-          states, prefix, ya.num_heads, yield_lookbacks_[i], layer_lens[i],
-          use_steady ? std::optional<mx::array>(steady_yield_masks_[i])
-                     : std::nullopt);
-    }
-  } else {
-    // Non-banded fallback (standard pre-norm TransformerEncoderLayer)
-    throw std::runtime_error(
-        "Non-banded CausalAudioYieldHead is not yet implemented");
-  }
-  const mx::array audio_ctx = mx::slice(states, {0, states.shape(1) - 1, 0},
-                                        {1, states.shape(1), ya.dim});
-
-  std::optional<mx::array> next_hist;
-  if (keep_frames > 0) {
-    const int retained = std::min(seq.shape(1), keep_frames);
-    next_hist = mx::slice(seq, {0, seq.shape(1) - retained, 0},
-                          {1, seq.shape(1), ya.dim});
-  }
-
-  const mx::array real_logit = ScoreLegacyAndResidual(h_11h, audio_ctx);
-  if (readout == "real" || !text_frame || !ya.null_hidden) {
-    return {real_logit, next_hist};
-  }
-  const mx::array null_h = mx::reshape(
-      checkpoint_.Weight("audio_yield_head.null_hidden"), {1, 1, -1});
-  const mx::array null_logit = ScoreLegacyAndResidual(null_h, audio_ctx);
-  if (readout == "null") {
-    return {null_logit, next_hist};
-  }
-  return {mx::maximum(real_logit, null_logit), next_hist};
 }
 
 mx::array

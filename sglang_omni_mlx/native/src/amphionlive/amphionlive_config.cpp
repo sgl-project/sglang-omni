@@ -6,7 +6,6 @@
 #include <string>
 
 #include "common/layers.h"
-#include "common/tokenizer.h"
 
 namespace amphionlive {
 
@@ -201,215 +200,56 @@ AmphionLiveConfig::Load(const std::filesystem::path &model_dir,
         nlohmann::ordered_json::parse(kDefaultFrontendContractV5_1);
   }
 
-  // Prefer amphionlive.json (exported bundle), else read duplex_config.json +
-  // infer head shapes from heads.safetensors / audio_proj.safetensors.
+  // Require exported or published MLX bundle manifest (amphionlive.json).
   const auto manifest_path = out.model_dir / "amphionlive.json";
-  if (std::filesystem::is_regular_file(manifest_path)) {
-    const nlohmann::json m = omni_common::ReadJson(manifest_path);
-    out.pad_token_id = m.at("pad_id").get<int>();
-    out.im_start_token_id = m.at("im_start_id").get<int>();
-    out.im_end_token_id = m.at("im_end_id").get<int>();
-    out.tool_open_token_id = m.at("tool_open_id").get<int>();
-    out.tool_close_token_id = m.at("tool_close_id").get<int>();
-    out.speech_delay_frames = m.value("speech_delay_frames", 1);
-    out.user_frame_lag = m.value("user_frame_lag", 1);
-    out.encoder_prime_frames = m.value("encoder_prime_frames", 76);
-    if (m.contains("att_context_size") && m.at("att_context_size").is_array() &&
-        m.at("att_context_size").size() == 2) {
-      out.att_left_context = m.at("att_context_size")[0].get<int>();
-      out.att_right_context = m.at("att_context_size")[1].get<int>();
-    }
-    out.encoder_dim = m.value("encoder_dim", 1024);
-    out.fusion_dim = m.value("fusion_dim", 1024);
-    out.fusion_window_frames = m.value("fusion_window_frames", 37);
-    out.open_user_norm = m.value("open_user_norm", false);
-    out.fused_call_after_reply = m.value("fused_call_after_reply", true);
-    out.header_frames = m.value("header_frames", 0);
-    if (m.contains("yield_audio_config") &&
-        m.at("yield_audio_config").is_object()) {
-      const auto &ya = m.at("yield_audio_config");
-      YieldAudioConfig yc;
-      yc.audio_dim = ya.value("audio_dim", out.encoder_dim);
-      yc.dim = ya.value("dim", 256);
-      yc.window_frames = ya.value("window_frames", 37);
-      yc.num_layers = ya.value("num_layers", 2);
-      yc.num_heads = ya.value("num_heads", 4);
-      yc.ffn_mult = ya.value("ffn_mult", 4);
-      yc.banded = m.value("yield_audio_banded", true);
-      yc.null_hidden = ya.value("null_hidden", true);
-      out.yield_audio = yc;
-    }
-    if (out.yield_audio && !out.yield_audio->null_hidden) {
-      out.decode_preset.yield_threshold = 0.25f;
-      out.decode_preset.min_user_speech_frames = 0;
-      out.decode_preset.yield_speech_grace_frames = 0;
-      out.decode_preset.bias_window_start_frames = 6;
-    }
-    if (m.contains("decode_preset") && m.at("decode_preset").is_object()) {
-      ApplyDecodePresetOverrides(out.decode_preset, m.at("decode_preset"));
-    }
-    return out;
-  }
-
-  // Raw HF checkpoint directory path: read duplex_config.json + tokenizer +
-  // inspect safetensors shapes for heads & audio_proj.
-  const auto duplex_cfg_path = out.model_dir / "duplex_config.json";
-  if (std::filesystem::is_regular_file(duplex_cfg_path)) {
-    const nlohmann::json dc = omni_common::ReadJson(duplex_cfg_path);
-    out.speech_delay_frames = dc.value("speech_delay_frames", 1);
-    out.header_frames = dc.value("header_frames", 0);
-    out.fused_call_after_reply = dc.value("fused_call_after_reply", true);
-    if (dc.contains("decode_preset") && dc.at("decode_preset").is_object()) {
-      ApplyDecodePresetOverrides(out.decode_preset, dc.at("decode_preset"));
-    }
-  }
-
-  // Resolve special token IDs from tokenizer.json / tokenizer_config.json
-  omni_common::Tokenizer tok(out.thinker_dir);
-  auto require_token = [&](const char *token_str) -> int {
-    int id = tok.AddedTokenId(token_str);
-    if (id < 0) {
-      auto enc = tok.Encode(token_str);
-      if (enc.size() == 1) {
-        id = enc[0];
-      }
-    }
-    if (id < 0) {
-      throw std::runtime_error(
-          std::string("AmphionLive tokenizer missing required token: ") +
-          token_str);
-    }
-    return id;
-  };
-  out.im_start_token_id = require_token("<|im_start|>");
-  out.im_end_token_id = require_token("<|im_end|>");
-  out.tool_open_token_id = require_token("<tool_call>");
-  out.tool_close_token_id = require_token("</tool_call>");
-
-  // pad_token_id: check tokenizer_config.json pad_token -> eos_token -> config
-  int pad_id = -1;
-  const auto tok_cfg_path = out.thinker_dir / "tokenizer_config.json";
-  if (std::filesystem::is_regular_file(tok_cfg_path)) {
-    const auto tc = omni_common::ReadJson(tok_cfg_path);
-    auto resolve_tok_field = [&](const char *key) -> int {
-      if (!tc.contains(key) || tc.at(key).is_null()) {
-        return -1;
-      }
-      if (tc.at(key).is_string()) {
-        return tok.AddedTokenId(tc.at(key).get<std::string>());
-      }
-      if (tc.at(key).is_object() && tc.at(key).contains("content")) {
-        return tok.AddedTokenId(tc.at(key).at("content").get<std::string>());
-      }
-      return -1;
-    };
-    pad_id = resolve_tok_field("pad_token");
-    if (pad_id < 0) {
-      pad_id = resolve_tok_field("eos_token");
-    }
-  }
-  if (pad_id < 0 && backbone_json.contains("eos_token_id") &&
-      backbone_json.at("eos_token_id").is_number_integer()) {
-    pad_id = backbone_json.at("eos_token_id").get<int>();
-  }
-  if (pad_id < 0) {
-    throw std::runtime_error("Could not resolve pad_token_id from "
-                             "tokenizer_config.json/config.json");
-  }
-  out.pad_token_id = pad_id;
-
-  // Infer DuplexHeads geometry by reading safetensors metadata headers.
-  auto inspect_heads = [&](const std::filesystem::path &heads_file,
-                           const std::filesystem::path &proj_file) {
-    auto [h_map, h_meta] = mlx::core::load_safetensors(heads_file.string());
-    if (!proj_file.empty() && std::filesystem::is_regular_file(proj_file)) {
-      auto [p_map, p_meta] = mlx::core::load_safetensors(proj_file.string());
-      for (const auto &[k, v] : p_map) {
-        const std::string key =
-            k.starts_with("audio_proj.") ? k : "audio_proj." + k;
-        h_map.insert_or_assign(key, v);
-      }
-    }
-    if (h_map.count("audio_proj.norm.weight")) {
-      out.encoder_dim = h_map.at("audio_proj.norm.weight").shape(0);
-    }
-    if (h_map.count("fusion.norm.weight")) {
-      out.fusion_dim = h_map.at("fusion.norm.weight").shape(0);
-    }
-    out.open_user_norm = h_map.count("fusion.text_rms") > 0;
-    int fusion_lookback_sum = 0;
-    int fusion_bias_count = 0;
-    for (const auto &[k, v] : h_map) {
-      if (k.starts_with("fusion.window_transformer.") &&
-          k.ends_with(".relative_bias")) {
-        fusion_lookback_sum += v.shape(1) - 1;
-        ++fusion_bias_count;
-      }
-    }
-    if (fusion_bias_count > 0) {
-      out.fusion_window_frames = 1 + fusion_lookback_sum;
-    }
-
-    int max_yield_layer = -1;
-    int yield_bias_sum = 0;
-    int yield_bias_count = 0;
-    int yield_heads = 4;
-    for (const auto &[k, v] : h_map) {
-      if (k.starts_with("audio_yield_head.layers.")) {
-        const size_t start = std::string("audio_yield_head.layers.").size();
-        const size_t dot = k.find('.', start);
-        if (dot != std::string::npos) {
-          const int idx = std::stoi(k.substr(start, dot - start));
-          max_yield_layer = std::max(max_yield_layer, idx);
-        }
-        if (k.ends_with(".relative_bias")) {
-          yield_heads = v.shape(0);
-          yield_bias_sum += v.shape(1) - 1;
-          ++yield_bias_count;
-        }
-      }
-    }
-    if (max_yield_layer >= 0) {
-      YieldAudioConfig yc;
-      yc.audio_dim = h_map.at("audio_yield_head.audio_proj.0.weight").shape(0);
-      yc.dim = h_map.at("audio_yield_head.audio_proj.1.weight").shape(0);
-      const int ffn_w =
-          h_map.at("audio_yield_head.layers.0.linear1.weight").shape(0);
-      yc.ffn_mult = std::max(1, ffn_w / yc.dim);
-      yc.num_layers = max_yield_layer + 1;
-      yc.banded = yield_bias_count > 0;
-      yc.num_heads = yield_heads;
-      yc.window_frames =
-          yc.banded ? (1 + yield_bias_sum) : out.fusion_window_frames;
-      yc.null_hidden = h_map.count("audio_yield_head.null_hidden") > 0;
-      out.yield_audio = yc;
-    }
-  };
-
-  if (std::filesystem::is_regular_file(out.model_dir /
-                                       "duplex_heads.safetensors")) {
-    inspect_heads(out.model_dir / "duplex_heads.safetensors", {});
-  } else if (std::filesystem::is_regular_file(out.model_dir /
-                                              "heads.safetensors")) {
-    inspect_heads(out.model_dir / "heads.safetensors",
-                  out.model_dir / "audio_proj.safetensors");
-  } else {
+  if (!std::filesystem::is_regular_file(manifest_path)) {
     throw std::runtime_error(
-        "Missing duplex_heads.safetensors or heads.safetensors in " +
-        out.model_dir.string());
+        "Missing amphionlive.json in " + out.model_dir.string() +
+        "; use an AmphionLive-1.0-*-MLX-4bit bundle or run "
+        "scripts/export_amphionlive.py");
   }
-
+  const nlohmann::json m = omni_common::ReadJson(manifest_path);
+  out.pad_token_id = m.at("pad_id").get<int>();
+  out.im_start_token_id = m.at("im_start_id").get<int>();
+  out.im_end_token_id = m.at("im_end_id").get<int>();
+  out.tool_open_token_id = m.at("tool_open_id").get<int>();
+  out.tool_close_token_id = m.at("tool_close_id").get<int>();
+  out.speech_delay_frames = m.value("speech_delay_frames", 1);
+  out.user_frame_lag = m.value("user_frame_lag", 1);
+  out.encoder_prime_frames = m.value("encoder_prime_frames", 76);
+  if (m.contains("att_context_size") && m.at("att_context_size").is_array() &&
+      m.at("att_context_size").size() == 2) {
+    out.att_left_context = m.at("att_context_size")[0].get<int>();
+    out.att_right_context = m.at("att_context_size")[1].get<int>();
+  }
+  out.encoder_dim = m.value("encoder_dim", 1024);
+  out.fusion_dim = m.value("fusion_dim", 1024);
+  out.fusion_window_frames = m.value("fusion_window_frames", 37);
+  out.open_user_norm = m.value("open_user_norm", false);
+  out.fused_call_after_reply = m.value("fused_call_after_reply", true);
+  out.header_frames = m.value("header_frames", 0);
+  if (m.contains("yield_audio_config") &&
+      m.at("yield_audio_config").is_object()) {
+    const auto &ya = m.at("yield_audio_config");
+    YieldAudioConfig yc;
+    yc.audio_dim = ya.value("audio_dim", out.encoder_dim);
+    yc.dim = ya.value("dim", 256);
+    yc.window_frames = ya.value("window_frames", 37);
+    yc.num_layers = ya.value("num_layers", 2);
+    yc.num_heads = ya.value("num_heads", 4);
+    yc.ffn_mult = ya.value("ffn_mult", 4);
+    yc.banded = m.value("yield_audio_banded", true);
+    yc.null_hidden = ya.value("null_hidden", true);
+    out.yield_audio = yc;
+  }
   if (out.yield_audio && !out.yield_audio->null_hidden) {
     out.decode_preset.yield_threshold = 0.25f;
     out.decode_preset.min_user_speech_frames = 0;
     out.decode_preset.yield_speech_grace_frames = 0;
     out.decode_preset.bias_window_start_frames = 6;
   }
-  if (std::filesystem::is_regular_file(duplex_cfg_path)) {
-    const nlohmann::json dc = omni_common::ReadJson(duplex_cfg_path);
-    if (dc.contains("decode_preset") && dc.at("decode_preset").is_object()) {
-      ApplyDecodePresetOverrides(out.decode_preset, dc.at("decode_preset"));
-    }
+  if (m.contains("decode_preset") && m.at("decode_preset").is_object()) {
+    ApplyDecodePresetOverrides(out.decode_preset, m.at("decode_preset"));
   }
   return out;
 }

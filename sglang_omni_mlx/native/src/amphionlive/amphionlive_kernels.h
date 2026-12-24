@@ -88,15 +88,6 @@ AttnPrepOut FusedAttnPrepT1(const mlx::core::array &qkv_all,
 mlx::core::array FusedAttnOutputGateT1(const mlx::core::array &attended,
                                        const mlx::core::array &gate);
 
-// Specialized low-register affine 4-bit (group_size=64) QMV for C=1, T=1
-// (R=4 rows/SIMD, V=8 weights/lane, 128 threads/TG -> 16 rows/TG, ~122.5 GB/s
-// on Apple M5 lm_head and +5% faster on down_proj vs generic MLX qmv_fast).
-// Requires K % 256 == 0, x shape [1, 1, K] or [1, K], w uint32 [N, K/8].
-mlx::core::array FusedQmvQ4G64(const mlx::core::array &x,
-                               const mlx::core::array &w,
-                               const mlx::core::array &scales,
-                               const mlx::core::array &biases);
-
 // Fused 4-bit (group_size=64) lm_head QMV + optional single-index bias/mask
 // + two-stage GPU argmax: avoids writing & re-reading the 1 MB float32 logits
 // buffer and eliminates put_along_axis scatter! Returns scalar int32 token id.

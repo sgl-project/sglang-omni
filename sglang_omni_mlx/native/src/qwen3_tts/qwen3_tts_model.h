@@ -107,16 +107,10 @@ public:
   // Generates up to max_frames frames, passing each frame's evaluated int32
   // codes [codebooks] to on_frame. Stops at the end-of-speech code; throws
   // GenerationCancelled once cancel is set.
-  // Optional `gpu_step_wrapper` (when non-null) wraps each synchronous GPU
-  // frame step (disabling 1-frame lookahead pipelining) so real-time
-  // full-duplex hosts can schedule Talker slices strictly inside Thinker's idle
-  // GPU slack.
   omni_common::FinishReason
   Generate(const SpeechPrompt &prompt, const SamplingConfig &sampling,
            int max_frames, const std::atomic<bool> &cancel,
-           const std::function<void(const mlx::core::array &)> &on_frame,
-           const std::function<void(const std::function<void()> &)>
-               &gpu_step_wrapper = nullptr) const;
+           const std::function<void(const mlx::core::array &)> &on_frame) const;
   // Pre-fills the static role/speaker/language prefix once for reuse across
   // GenerateStreaming calls.
   StreamingPrefix
@@ -150,22 +144,12 @@ private:
   mlx::core::array EmbedFrame(const mlx::core::array &codes) const;
   // The codec ids before the text: thinking, language, speaker, pad, start.
   std::vector<int> CodecPrefixIds(const SpeechPrompt &prompt) const;
-  mlx::core::array
-  ForwardTalkerFused(const mlx::core::array &embeddings,
-                     std::vector<omni_common::KVCache> &caches) const;
-  mlx::core::array ForwardCodePredictorStep(
-      const mlx::core::array &embeddings,
-      std::vector<std::optional<std::pair<mlx::core::array, mlx::core::array>>>
-          &caches) const;
 
   omni_common::Checkpoint checkpoint_;
   omni_common::Tokenizer tokenizer_;
   SpeechDecoder speech_decoder_;
-  omni_common::Qwen3DecoderConfig talker_config_;
-  omni_common::Qwen3DecoderConfig code_predictor_config_;
   omni_common::Qwen3Decoder talker_;
   omni_common::Qwen3Decoder code_predictor_;
-  bool fused_projections_ = false;
   float talker_norm_eps_;
   float code_predictor_norm_eps_;
   int codebook_count_;
