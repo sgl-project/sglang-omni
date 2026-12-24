@@ -93,6 +93,32 @@ def match_dictation_start(text: str) -> re.Match[str] | None:
     return DICTATION_ON.match(text.replace("\u00a0", " "))
 
 
+def needs_dictation_space(previous: str, text: str) -> bool:
+    """Separate spoken English words, leaving numbers and punctuation-led fragments alone."""
+    left = previous.rstrip("\"'”’)]").rsplit(maxsplit=1)
+    right = text.split(maxsplit=1)
+    if not left or not right:
+        return False
+    elif not re.search(r"[A-Za-z][.,!?;:]?$", left[-1]) or not re.match(
+        r"[A-Za-z]", right[0]
+    ):
+        return False
+    elif re.search(r"[/@_]|\w\.\w", left[-1]) or re.search(r"[/@_]", right[0]):
+        return False
+    elif left[-1].endswith("."):
+        # note (Ivan Wang): A pause can split a filename or initials at the dot.
+        return not (
+            re.fullmatch(r"[A-Za-z]\.", left[-1])
+            or (
+                len(right) == 1
+                and right[0].isalnum()
+                and (len(left) == 1 or right[0].islower())
+            )
+        )
+    else:
+        return True
+
+
 def only_vocabulary(text: str) -> bool:
     """True for a transcript that is only names from the vocabulary prompt, which the ASR model reads back for short noise."""
     terms = {term.strip().casefold() for term in VOCABULARY.split(",") if term.strip()}
