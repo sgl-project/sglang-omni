@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import sys
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
@@ -424,6 +425,10 @@ class GPTSoVITSPreprocessor:
             [segment for target in targets for segment in target.segments]
         )
         prompt_phone_count = len(prompt.phone_ids)
+        # issue #5560: the reference clip's semantic tokens per phone scales to
+        # each sentence as a duration-aware floor below which EOS cannot stop
+        # the row; the runner masks EOS until the floor is reached.
+        reference_tokens = reference.prompt_semantic_ids.numel()
         sentence_phone_lengths = [
             prompt_phone_count + len(target.phone_ids) for target in targets
         ]
@@ -474,6 +479,12 @@ class GPTSoVITSPreprocessor:
                 seed = (seed + sentence_index) % (1 << SEED_BITS)
             else:
                 pass
+            target_phone_count = len(targets[index].phone_ids)
+            min_semantic_tokens = (
+                math.ceil(target_phone_count * reference_tokens / prompt_phone_count)
+                if prompt_phone_count and reference_tokens
+                else 0
+            )
             sentences.append(
                 TextToSemanticState(
                     phone_ids=sentence_phone_tensors[index],
@@ -484,6 +495,7 @@ class GPTSoVITSPreprocessor:
                     temperature=request.temperature,
                     repetition_penalty=request.repetition_penalty,
                     seed=seed,
+                    min_semantic_tokens=min_semantic_tokens,
                 )
             )
         return sentences
