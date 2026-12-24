@@ -107,6 +107,15 @@ def test_done_answer_keeps_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
     run_script(monkeypatch, ["done first line\nsecond line\n"], check)
 
 
+def test_done_with_a_full_stop_keeps_the_answer_on_the_next_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "second line"
+
+    run_script(monkeypatch, ["done.\nsecond line\n"], check)
+
+
 NO_ACTION = "I will press the key now."
 
 
@@ -780,6 +789,38 @@ def test_key_with_the_full_stop_of_a_sentence(
 @pytest.mark.parametrize("key", [".", "Control+.", "Enter"])
 def test_key_that_is_a_full_stop_is_kept(key: str) -> None:
     assert executor_actions.parse_action(f"key {key}") == {"action": "key", "key": key}
+
+
+@pytest.mark.parametrize(
+    "line,action",
+    [
+        ("enter.", {"action": "enter"}),
+        ("wait.", {"action": "wait"}),
+        ("ignore.", {"action": "ignore"}),
+        ("scroll -300.", {"action": "scroll", "dy": -300}),
+        ("tab 2.", {"action": "tab", "index": 2}),
+        ("scroll -300。", {"action": "scroll", "dy": -300}),
+    ],
+)
+def test_a_command_with_the_full_stop_of_a_sentence(
+    line: str, action: dict[str, str | int]
+) -> None:
+    assert executor_actions.parse_action(line) == action
+
+
+@pytest.mark.parametrize("line", ["enter.", "done."])
+def test_a_command_word_with_a_full_stop_is_a_command(line: str) -> None:
+    assert executor_actions.is_command(line)
+
+
+def test_done_keeps_the_full_stop_of_its_answer() -> None:
+    assert executor_actions.parse_action("done Paris.")["answer"] == "Paris."
+
+
+@pytest.mark.parametrize("line", ["scroll 3,000", "tab two", "tab 2.5"])
+def test_a_command_with_an_unreadable_number_is_not_an_action(line: str) -> None:
+    with pytest.raises(ValueError):
+        executor_actions.parse_action(line)
 
 
 SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;left:20px;top:10px" id=clock>0</p>
