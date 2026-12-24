@@ -23,6 +23,7 @@ from gateway.executor.checks import PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import REQUEST, ModelCalls
 from gateway.executor.options import (
+    CLIENT,
     DESKTOP,
     DUMP_DIR,
     MACOS,
@@ -52,7 +53,6 @@ MAX_STEPS = settings.max_steps
 # How many steps in a row may be skipped because the screen changed under them, before the request is given up.
 SKIPS_IN_A_ROW = 3
 DUMP_COUNTER = itertools.count(1)
-IGNORED = "ignored"
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 
@@ -64,6 +64,13 @@ WAIT_INSTRUCTION = (
     "wait for a new observation and decide again. Do not use ignore or done just because no action is available."
 )
 logger = logging.getLogger(__name__)
+
+
+class Ignored:
+    """A first-step ignore is distinct from a completed answer containing the word "ignored"."""
+
+
+IGNORED = Ignored()
 
 
 @dataclass
@@ -221,8 +228,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             )
         return prompt
 
-    async def run(self, task: str) -> str | None:
+    async def run(self, task: str) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
+        if CLIENT:
+            raise PlaywrightError("Reading the client's screen is not supported yet")
         wait_pace = WaitPace() if self.adaptive_wait_enabled() else None
         if EVENT_DRIVEN and wait_pace is None:
             logger.warning(

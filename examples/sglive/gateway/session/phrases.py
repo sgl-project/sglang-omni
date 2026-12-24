@@ -60,7 +60,8 @@ DICTATION_ON = re.compile(
     rf"(?:(?:\s|{DICTATION_START_PUNCTUATION})*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?(?={DICTATION_SEPARATOR}*$))?"
     rf"(?:\s|{DICTATION_START_PUNCTUATION})*"
     rf"|(?:{DICTATION_LEAD_WORDS}{DICTATION_SEPARATOR}+)*"
-    rf"(?:(?:start|begin|enter|turn on){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:start|begin){DICTATION_SPACE}dictating)"
+    rf"(?:(?:start|begin|enter|turn on|enable){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:start|begin){DICTATION_SPACE}dictating"
+    rf"|dictation(?:{DICTATION_SPACE}mode)?{DICTATION_SPACE}on)"
     rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
     rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
     rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
@@ -77,8 +78,11 @@ DICTATION_OFF = re.compile(
     rf"(?:{DICTATION_PARTICLES})?"
     rf"(?:{DICTATION_SEPARATOR}*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?)?"
     r"""[^\w?？"'“”‘’「」『』]*$"""
-    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.){DICTATION_LEAD_WORDS}{DICTATION_PAUSE}){{0,3}}"
-    rf"(?:(?:stop|end|finish|exit|leave|turn off){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating)"
+    r"""|(?:^|(?<=[，,。.!！?？:：;；…\n])|(?<=[。.!！?？…]["'”’」』]))\s*"""
+    rf"(?:(?<!\.){DICTATION_LEAD_WORDS}{DICTATION_PAUSE}){{0,3}}"
+    rf"(?:(?:stop|end|finish|exit|leave|turn off|disable){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating"
+    rf"|dictation(?:{DICTATION_SPACE}mode)?{DICTATION_SPACE}off"
+    rf"|(?:i['’]m{DICTATION_SPACE}|i{DICTATION_SPACE}am{DICTATION_SPACE})?done{DICTATION_SPACE}(?:dictating|with{DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation))"
     rf"""(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？"'“”‘’「」『』]*$""",
     re.IGNORECASE,
 )

@@ -60,7 +60,7 @@ class Desktop:
     actions: list[str] = field(default_factory=list)
     monitor: Mock = field(default_factory=lambda: Mock(generation=0))
 
-    def presses_checkout(self, hit) -> bool:
+    def presses_checkout(self, hit, enter: bool = False) -> bool:
         return False
 
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
@@ -1281,6 +1281,63 @@ def test_windows_keyboard_press_supports_plus_shortcuts(
     assert events == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+@pytest.mark.parametrize(
+    "combo", ["Insert", "PrintScreen", "Shift+F13", "ContextMenu", "Menu"]
+)
+def test_windows_keyboard_press_accepts_more_playwright_key_names(
+    monkeypatch: pytest.MonkeyPatch, combo: str
+) -> None:
+    events: list[tuple[str, object]] = []
+    sleeps: list[float] = []
+
+    class RecordingController:
+        def press(self, key: object) -> None:
+            events.append(("press", key))
+
+        def release(self, key: object) -> None:
+            events.append(("release", key))
+
+    async def record_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    expected = {
+        "Insert": [windows_desktop.keyboard.Key.insert],
+        "PrintScreen": [windows_desktop.keyboard.Key.print_screen],
+        "Shift+F13": [
+            windows_desktop.keyboard.Key.shift,
+            windows_desktop.keyboard.Key.f13,
+        ],
+        "ContextMenu": [windows_desktop.keyboard.Key.menu],
+        "Menu": [windows_desktop.keyboard.Key.menu],
+    }[combo]
+    expected_sleep = 0.12 if combo == "Insert" else windows_desktop.SETTLE_S
+    monkeypatch.setattr(
+        windows_desktop.keyboard, "Controller", lambda: RecordingController()
+    )
+    monkeypatch.setattr(windows_desktop.asyncio, "sleep", record_sleep)
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    asyncio.run(desktop_keyboard.press(combo))
+    assert events == [
+        *[("press", key) for key in expected],
+        *[("release", key) for key in reversed(expected)],
+    ]
+    assert sleeps == [expected_sleep]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+def test_windows_keyboard_press_rejects_an_unknown_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = Mock()
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", lambda: controller)
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    with pytest.raises(PlaywrightError, match="unknown key"):
+        asyncio.run(desktop_keyboard.press("NotAKey"))
+    controller.press.assert_not_called()
+    controller.release.assert_not_called()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
 @pytest.mark.parametrize(
     "failure, expect_free",
@@ -1476,6 +1533,55 @@ def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
 
     assert monitor.callback.call_count == stops
     assert monitor.generation == 1, "the page moved, so a planned click looks again"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
+@pytest.mark.parametrize(
+    "mark,key,stops,generation",
+    [
+        ("voxt", "v", 0, 1),
+        ("voxt", "return", 0, 1),
+        ("voxt", "escape", 1, 1),
+        ("voxt", "click", 1, 1),
+        ("voxt", "v in the bar", 0, 0),
+        ("gateway", "v", 0, 0),
+        ("none", "v", 1, 1),
+        ("none", "escape", 1, 1),
+        ("other", "v", 1, 1),
+    ],
+)
+def test_a_voxt_paste_makes_the_task_look_again_and_does_not_stop_it(
+    mark: str, key: str, stops: int, generation: int
+) -> None:
+    """A dictation that Voxt pasted with Command+V stopped the running task. A key of the user, or of another app, still stops it."""
+    q = macos_input.Q
+    marks = {
+        "voxt": 0x564F5854,
+        "gateway": macos_input.MARKER,
+        "none": 0,
+        "other": 0x41555241,
+    }
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.callback = Mock()
+    monitor.generation = 0
+    monitor.ignored_process_id = monitor.client_process_id = None
+    if key == "click":
+        kind = q.kCGEventLeftMouseDown
+        event = q.CGEventCreateMouseEvent(None, kind, (5, 5), q.kCGMouseButtonLeft)
+    else:
+        if key == "v in the bar":
+            key, monitor.ignored_process_id, monitor.composing = "v", 42, True
+        kind = q.kCGEventKeyDown
+        event = q.CGEventCreateKeyboardEvent(None, macos_input.KEYS[key], True)
+        q.CGEventSetFlags(event, q.kCGEventFlagMaskCommand if key == "v" else 0)
+    q.CGEventSetIntegerValueField(event, q.kCGEventSourceUserData, marks[mark])
+
+    monitor.receive(None, kind, event, None)
+
+    # Input to the bar reaches the callback too, and stops nothing.
+    stopping = [call for call in monitor.callback.call_args_list if not call.args[1]]
+    assert len(stopping) == stops
+    assert monitor.generation == generation
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
@@ -3093,6 +3199,14 @@ def test_text_that_does_not_appear_may_still_be_typed(
     [
         (True, {"AXRole": "AXWebArea"}, False, False),
         (True, {"AXRole": "AXButton"}, False, False),
+        (True, {"AXRole": "AXStaticText"}, False, False),
+        (False, {"AXRole": "AXOutline"}, False, False),
+        # A spreadsheet selection can accept paste without an editable attribute.
+        (True, {"AXRole": "AXCell", "AXSelected": True}, False, True),
+        (False, {"AXRole": "AXCell"}, False, True),
+        (True, {"AXRole": "AXRow"}, False, True),
+        (False, {"AXRole": "AXTable"}, False, True),
+        (True, {"AXRole": "AXCell", "AXEditable": True}, False, True),
         (False, {"AXRole": "AXList"}, False, False),
         (True, {"AXRole": "AXTextField"}, False, False),
         (False, {"AXRole": "AXTextField", "AXEditable": False}, False, False),
@@ -3422,6 +3536,8 @@ def test_a_button_of_a_checkout_page_asks_first(
     asks: bool,
     kind: str,
 ) -> None:
+    # Enter in a field submits it; a click only puts the cursor there.
+    asks = asks or (point == "field" and kind == "enter")
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", True)
     page, target, _ = quartz_page
@@ -3443,7 +3559,8 @@ def test_a_button_of_a_checkout_page_asks_first(
     assert confirm.await_count == asks
     if asks:
         question = confirm.await_args.args[0]
-        assert (question["target"], question["checkout"]) == ("Start", True)
+        name = "Email" if point == "field" else "Start"
+        assert (question["target"], question["checkout"]) == (name, True)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
@@ -5707,6 +5824,9 @@ def test_background_guard_uses_display_relative_control_bounds(
         ("A- button", "A\u2212", "A+"),
         ("C# button", "C#", "C++"),
         ("+5 button", "+5", "-5"),
+        ("Add #3 button", "+ Add #3", "+ Add #4"),
+        ("+ Add #3 button", "+ Add #3", "- Add #3"),
+        ("+ C+ button", "+ C+", "+ C++ >"),
     ],
 )
 def test_named_click_tells_names_with_the_same_letters_apart(
@@ -5758,6 +5878,11 @@ def test_named_click_tells_names_with_the_same_letters_apart(
         ("Sign in button", "Sign-in"),
         ("the Green button.", "Green"),
         ("\uff0b button", "+"),
+        ("Add #3 button", "+ Add #3"),
+        ("+ Add #3", "Add #3"),
+        ("Page #2", "Page #2 >"),
+        ("Word", "Word\u2122"),
+        ("Word\u2122 button", "Word"),
     ],
 )
 def test_named_click_ignores_symbols_that_only_one_name_has(

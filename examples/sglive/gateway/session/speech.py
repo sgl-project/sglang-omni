@@ -13,7 +13,7 @@ from pathlib import Path
 
 from gateway.config import settings
 from gateway.executor.executor import ScreenPrefill
-from gateway.executor.options import DESKTOP, MACOS, STYLE
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import is_own_server
 from gateway.session.listen_ahead import LISTEN_AHEAD
 from gateway.session.options import (
@@ -74,13 +74,17 @@ class Speech:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
             # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
             # Speech meant for one window must not be typed into another.
-            moved = DESKTOP and self.tabs.page.foreground() != self.input_target
+            moved = (
+                DESKTOP
+                and not CLIENT
+                and self.tabs.page.foreground() != self.input_target
+            )
             keep = not moved and len(self.pending_audio) <= MAX_CARRIED_BYTES
             self.carried = self.pending_audio if keep else b""
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
-        if DESKTOP:
+        if DESKTOP and not CLIENT:
             self.input_target = self.tabs.page.foreground()
             self.input_focus = (
                 self.tabs.page.focus(self.input_target) if MACOS else None
@@ -89,13 +93,17 @@ class Speech:
             self.executor.may_act.clear()
 
     def release(self) -> None:
-        if (
-            self.executor
-            and not self.composing
-            and not self.speech
-            and not self.pending
-        ):
+        if self.speech or self.pending:
+            return
+        elif self.partials:
+            # note (XinhhD): When speech ends without a route, a late partial "stop" could hold the task again.
+            self.partials.reset()
+        else:
+            pass
+        if self.executor and not self.composing:
             self.executor.may_act.set()
+        else:
+            pass
 
     def open_screen(self) -> None:
         if (
@@ -111,7 +119,11 @@ class Speech:
             # Note (Jiaxin Deng): the same capture as step 0's, since only a frame equal to the byte is reused.
             camera = self.make_executor(True, self.on_executor_event)
             self.screen = ScreenPrefill(
-                camera.base_url, self.http, camera.key_variable, camera=camera
+                camera.base_url,
+                self.http,
+                camera.emit,
+                camera.key_variable,
+                camera=camera,
             )
 
     def pause_screen(self) -> None:

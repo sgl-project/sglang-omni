@@ -49,7 +49,9 @@ PRESSED_ROLES = (
 )
 # Listed roles that do the same wherever they are clicked; in a field the point places the caret.
 SAME_ANYWHERE = ("button", "link", "menu", "checkbox", "radio")
-TEXT_ROLES = ("AXTextField", "AXTextArea", "AXSearchField", "AXComboBox")
+# Fields of one line, where Enter submits.
+LINE_ROLES = ("AXTextField", "AXSearchField", "AXComboBox")
+TEXT_ROLES = (*LINE_ROLES, "AXTextArea")
 EDITABLE_ATTRIBUTES = (AX.kAXIsEditableAttribute, "AXEditable")
 OPTIONAL_ATTRIBUTE_ERRORS = (
     AX.kAXErrorAttributeUnsupported,

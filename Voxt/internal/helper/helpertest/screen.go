@@ -13,6 +13,7 @@ func (f *fake) screenLook(m proto.Message) {
 	trusted, allowed := f.trusted, f.screen
 	f.looks++
 	look := f.looks
+	f.press.target = "" // a new look drops it
 	f.mu.Unlock()
 	if !trusted {
 		f.failData(m.ID, proto.CodePermissionDenied, map[string]string{"permission": proto.PermissionAccessibility}, "Voxt may not use Accessibility")
@@ -26,11 +27,98 @@ func (f *fake) screenLook(m proto.Message) {
 	f.result(m.ID, proto.ScreenLookResult{
 		View: fmt.Sprintf("view-%d", look), Window: fmt.Sprintf("window-%d", app.PID), App: app.Name, Title: "Form",
 		Size: [2]float64{1440, 900}, ImageSize: [2]int{1280, 800},
-		Controls: []proto.ScreenControl{
-			{Role: "field", Name: "Note", Rect: [4]float64{100, 100, 500, 130}},
-			{Role: "checkbox", Name: "Remember", State: "unchecked", Rect: [4]float64{100, 150, 120, 170}},
-			{Role: "button", Name: "Send", Rect: [4]float64{100, 200, 180, 230}},
-		},
-		JPEG: Shot(app.PID),
+		Controls: screenControls,
+		JPEG:     Shot(app.PID),
 	})
+}
+
+var screenControls = []proto.ScreenControl{
+	{Role: "field", Name: "Note", Rect: [4]float64{100, 100, 500, 130}},
+	{Role: "checkbox", Name: "Remember", State: "unchecked", Rect: [4]float64{100, 150, 120, 170}},
+	{Role: "button", Name: "Send", Rect: [4]float64{100, 200, 180, 230}},
+}
+
+// fakePress is what the fake keeps for a press, under fake.mu.
+type fakePress struct {
+	watching, input bool
+	targets         int
+	target          string // the one that screen.act may press
+	job             string // the act that hangs (screen-act=hang)
+}
+
+// screenPress answers screen.watch, screen.target and screen.act. As in the
+// helper, only the newest view and target count, a target works once, and
+// nothing is pressed without a watch or after the user's input.
+func (f *fake) screenPress(m proto.Message) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := &f.press
+	switch m.Method {
+	case proto.MethodScreenWatch:
+		var p proto.ScreenWatchParams
+		m.DecodeParams(&p)
+		s.watching, s.input = p.On, false
+		f.result(m.ID, nil)
+	case proto.MethodScreenTarget:
+		var p proto.ScreenTargetParams
+		m.DecodeParams(&p)
+		s.target = ""
+		switch {
+		case p.View != fmt.Sprintf("view-%d", f.looks):
+			f.result(m.ID, proto.ScreenTargetResult{Result: proto.ScreenViewChanged, Message: "Another window is in front, or the window moved"})
+		case p.Action != proto.ScreenClick:
+			f.fail(m.ID, proto.CodeBadRequest, "Unknown action")
+		case p.Control < 1 || p.Control > len(screenControls):
+			f.fail(m.ID, proto.CodeBadRequest, "No such control in this view")
+		default:
+			s.targets++
+			s.target = fmt.Sprintf("target-%d", s.targets)
+			f.result(m.ID, proto.ScreenTargetResult{Target: s.target, Labels: []string{screenControls[p.Control-1].Name}})
+		}
+	case proto.MethodScreenAct:
+		f.screenAct(m)
+	}
+}
+
+// screenAct runs under fake.mu.
+func (f *fake) screenAct(m proto.Message) {
+	var p proto.ScreenActParams
+	m.DecodeParams(&p)
+	s := &f.press
+	if !s.watching {
+		f.fail(m.ID, proto.CodeBadRequest, "screen.act needs screen.watch on")
+		return
+	}
+	if s.job != "" {
+		f.fail(m.ID, proto.CodeBusy, "Another screen.act runs already")
+		return
+	}
+	known := p.Target != "" && p.Target == s.target
+	s.target = ""
+	if known && f.opts["screen-act"] == proto.ScreenUserInput && !s.input {
+		s.input = true
+		f.notify(proto.MethodScreenUserInput, proto.Empty{})
+	}
+	switch {
+	case s.input:
+		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenRefused, Reason: proto.ScreenUserInput})
+	case !known:
+		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenViewChanged, Message: "Another window is in front, or the window moved"})
+	case f.opts["screen-act"] == "hang":
+		s.job = m.ID
+	default:
+		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax"})
+	}
+}
+
+// cancelAct ends the act that hangs; false when job is not it.
+func (f *fake) cancelAct(job string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if job == "" || job != f.press.job {
+		return false
+	}
+	f.press.job = ""
+	f.result(job, proto.ScreenActResult{Result: proto.ScreenRefused, Reason: proto.ScreenCancelled})
+	return true
 }

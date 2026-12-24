@@ -46,6 +46,10 @@
   #end { background: transparent; }
   .hint { font-size: 12px; color: #a3b2c4; line-height: 1.5; }
   .mic-info { min-height: 18px; margin: 8px 1px 0; }
+  #silentMicrophone { margin-top: 8px; font-size: 13px; line-height: 1.55; background: #352c20; border-color: #846539; overflow-wrap: anywhere; }
+  #devices { display: grid; gap: 6px; margin-top: 8px; }
+  #devices label { display: flex; gap: 8px; align-items: center; white-space: nowrap; font-size: 12px; color: #a3b2c4; }
+  #devices select { font: inherit; flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #3b4450; border-radius: 8px; color: #f0f2f4; background: #11171d; }
   #textform { display: flex; gap: 8px; }
   #send { flex-shrink: 0; white-space: nowrap; min-width: 56px; }
   input { border-radius: 8px; border: 1px solid #3b4450; padding: 10px 12px; width: 100%; min-width: 0; color: #f0f2f4; background: #11171d; }
@@ -96,6 +100,8 @@
       <button id="end" disabled>结束会话</button>
     </div>
     <p id="micStatus" class="hint mic-info" role="status">麦克风已关闭</p>
+    <div id="silentMicrophone" class="card" role="status" hidden></div>
+    <div id="devices" hidden><label>麦克风 <select id="microphone"></select></label><label id="speakerRow">扬声器 <select id="speaker"></select></label></div>
   </div>
   <form id="textform"><input id="text" aria-label="文字指令" placeholder="输入文字指令" autocomplete="off" disabled><button id="send" type="submit" disabled>发送</button></form>
   <section class="card" aria-label="语音识别">
@@ -124,6 +130,9 @@ let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, t
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let draftQuestionId = null, draftBound = false;
 let nativeControls = false;
+// note (Haoling Pu): a working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
+const SILENT_AFTER_SECONDS = 3;
+let wantedMicrophoneId = localStorage.microphone;
 const actionRows = new Map();
 const phaseLabels = { recognizing: "正在识别语音…", routing: "正在理解指令…", observing: "正在观察屏幕…", verifying: "正在检查结果…" };
 const statusLabels = { pending: "即将执行", waiting: "等待确认", succeeded: "已执行", failed: "失败", uncertain: "结果待确认", skipped: "已跳过", no_effect: "无明显变化", cancelled: "已取消" };
@@ -418,6 +427,7 @@ function playPcm(b64, sampleRate = 24000, channels = 1, kind = "front") {
   if (!playCtx) {
     playCtx = new AudioContext({ sampleRate });
     playSampleRate = sampleRate;
+    useSpeaker();
   }
   const raw = atob(b64);
   const bytes = new Uint8Array(raw.length);
@@ -455,7 +465,7 @@ function showMetrics(summary) {
 }
 function refreshControls() {
   const online = connected();
-  $("mic").disabled = !online || micOpening;
+  $("mic").disabled = $("microphone").disabled = !online || micOpening;
   $("mic").textContent = micOpening ? "正在打开麦克风…" : mic ? "🎤 暂停监听" : "🎤 开始对话";
   $("mic").dataset.listening = mic && !micOpening ? "true" : "false";
   for (const id of ["stop", "end", "text", "send", "preview"]) $(id).disabled = !online;
@@ -467,11 +477,10 @@ function reportMicState(message = "") {
   if (nativeControls) showDesktopMicState(event);
   send(event);
 }
-function releaseMic(message = "") {
-  micRequest++;
-  micOpening = false;
+function closeMic() {
   const active = mic;
   mic = null;
+  $("silentMicrophone").hidden = true;
   if (active) {
     if (active.node) active.node.port.onmessage = null;
     active.stream.getTracks().forEach(track => track.stop());
@@ -479,6 +488,11 @@ function releaseMic(message = "") {
     if (active.node) active.node.disconnect();
     if (active.context && active.context.state !== "closed") active.context.close();
   }
+}
+function releaseMic(message = "") {
+  micRequest++;
+  micOpening = false;
+  closeMic();
   $("micStatus").textContent = message || "麦克风已关闭 · 可以继续输入文字";
   refreshControls();
   reportMicState(message);
@@ -735,7 +749,31 @@ addEventListener("pagehide", () => {
   ws.close();
 });
 
-async function setMicActive(active) {
+function useSpeaker() {
+  if (localStorage.speaker) playCtx?.setSinkId(localStorage.speaker).catch((error) => log("扬声器打不开：" + error.message, "err"));
+}
+
+async function listDevices() {
+  // note (Haoling Pu): a page opened over plain http from another machine has no mediaDevices.
+  const devices = await navigator.mediaDevices?.enumerateDevices() ?? [];
+  const show = (select, kind, selectedDeviceId) => {
+    select.replaceChildren(...devices.filter((device) => device.kind === kind).map((device) => new Option(device.label, device.deviceId)));
+    select.value = selectedDeviceId;
+  };
+  show($("microphone"), "audioinput", mic?.stream.getTracks()[0].getSettings().deviceId ?? wantedMicrophoneId ?? "default");
+  show($("speaker"), "audiooutput", localStorage.speaker ?? "default");
+  $("speakerRow").hidden = !("setSinkId" in AudioContext.prototype);
+  // note (Haoling Pu): without the microphone permission the browser hides the names.
+  $("devices").hidden = !devices.some((device) => device.label);
+}
+
+function openMicrophone() {
+  const open = (deviceId) => navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  // note (Haoling Pu): OverconstrainedError means the wanted microphone is unplugged, so the browser picks one.
+  return open(wantedMicrophoneId).catch((error) => error.name === "OverconstrainedError" ? open() : Promise.reject(error));
+}
+
+async function setMicActive(active, openedStream) {
   if (!connected()) return;
   if (!active) {
     releaseMic();
@@ -751,7 +789,7 @@ async function setMicActive(active) {
   refreshControls();
   reportMicState();
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+    const stream = openedStream ?? await openMicrophone();
     if (!connected() || request !== micRequest) {
       stream.getTracks().forEach(track => track.stop());
       return;
@@ -772,12 +810,13 @@ async function setMicActive(active) {
     }
     // Collect fixed PCM frames on the audio thread so a busy page cannot drop spoken words.
     const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
-      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; }
+      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; this.silentSamples = 0; }
       process(inputs) {
         const f = inputs[0][0];
         if (f) for (let i = 0; i < f.length; i++) {
           this.buffer[this.filled++] = Math.max(-1, Math.min(1, f[i])) * 32767;
-          if (this.filled === this.buffer.length) { this.port.postMessage(this.buffer.buffer, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
+          this.silentSamples = f[i] === 0 ? this.silentSamples + 1 : 0;
+          if (this.filled === this.buffer.length) { this.port.postMessage({ pcm: this.buffer.buffer, silentSeconds: this.silentSamples / sampleRate }, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
         }
         return true;
       }
@@ -793,8 +832,13 @@ async function setMicActive(active) {
     mic.node = node;
     const source = context.createMediaStreamSource(stream);
     mic.source = source;
+    const [track] = stream.getTracks();
+    $("silentMicrophone").textContent = `「${track.label}」没有声音，现在说话是听不到的。请在下面换一个麦克风，或检查它是不是被静音了。`;
     node.port.onmessage = (e) => {
-      if (connected() && mic && mic.node === node && !micOpening) ws.send(e.data);
+      if (connected() && mic && mic.node === node && !micOpening) {
+        ws.send(e.data.pcm);
+        $("silentMicrophone").hidden = e.data.silentSeconds < SILENT_AFTER_SECONDS;
+      }
     };
     source.connect(node); node.connect(context.destination);
     for (const track of stream.getTracks()) {
@@ -805,6 +849,9 @@ async function setMicActive(active) {
       });
     }
     micOpening = false;
+    // note (Haoling Pu): a microphone that did not open, for example because another program uses it, must not be asked for first on the next visit.
+    if (wantedMicrophoneId) localStorage.microphone = wantedMicrophoneId;
+    navigator.mediaDevices.ondevicechange = listDevices;
     $("micStatus").textContent = "麦克风已开启 · 可以随时暂停监听";
     refreshControls();
     reportMicState();
@@ -814,8 +861,34 @@ async function setMicActive(active) {
     releaseMic(message);
     log(String(error.message || error), "err");
   }
+  await listDevices();
 }
 $("mic").onclick = () => setMicActive(!mic && !micOpening);
-
+$("microphone").onchange = async () => {
+  const previousMicrophoneId = wantedMicrophoneId;
+  wantedMicrophoneId = $("microphone").value;
+  // note (Haoling Pu): while listening is paused, the choice waits for the next start.
+  if (!mic) return;
+  const request = micRequest;
+  $("microphone").disabled = true;
+  let stream;
+  try {
+    stream = await openMicrophone();
+  } catch (error) {
+    wantedMicrophoneId = previousMicrophoneId;
+    log(String(error.message || error), "err");
+    if (request === micRequest) $("micStatus").textContent = "新选的麦克风打不开，还在用原来的麦克风。";
+    refreshControls();
+    return listDevices();
+  }
+  if (!connected() || request !== micRequest) {
+    stream.getTracks().forEach(track => track.stop());
+    return;
+  }
+  // note (Haoling Pu): releaseMic would report a pause, which makes the gateway drop the current utterance and end a dictation.
+  closeMic();
+  await setMicActive(true, stream);
+};
+$("speaker").onchange = () => { localStorage.speaker = $("speaker").value; useSpeaker(); };
 </script>
 </html>

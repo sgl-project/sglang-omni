@@ -20,6 +20,7 @@ import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gateway import router
+from gateway.executor.actions import TOOL_CALL
 from gateway.executor.browser import normalize_shortcut
 from gateway.tool_calls import tool_parameters
 
@@ -539,11 +540,17 @@ def fallback_reason(reply: dict | None) -> str | None:
         return None
     calls = message.get("tool_calls")
     if calls is None or calls == []:
-        try:
-            parsed = router.parse_tool_call(message.get("content") or "")
-        except (AttributeError, ValueError):
+        content = message.get("content") or ""
+        if not isinstance(content, str):
             return "missing_tool_call"
-        return None if parsed.get("action") == "look" else "missing_tool_call"
+        else:
+            xml_calls = TOOL_CALL.findall(content.split("</think>")[-1])
+        if len(xml_calls) > 1:
+            return "multiple_tool_calls"
+        elif len(xml_calls) != 1:
+            return "missing_tool_call"
+        else:
+            return None if xml_calls[0][0] == "look" else "missing_tool_call"
     if isinstance(calls, list):
         if len(calls) != 1:
             return "multiple_tool_calls"

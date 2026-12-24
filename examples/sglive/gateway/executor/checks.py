@@ -13,9 +13,10 @@ from gateway.executor.actions import (
     is_checkout,
     is_line_delete_key,
     is_risky_key,
+    presses_enter,
     presses_focused,
 )
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.page_scripts import (
     BUTTONS,
     DESCRIBE_JS,
@@ -153,14 +154,20 @@ class PageChecks:
         return risky or checkout
 
     async def presses_checkout(self, action: dict, activates: bool) -> bool:
-        """Whether the action presses a button of a checkout page, or of one in a frame."""
+        """Whether the action presses a button of a checkout page, or Enter in a field of one, also in a frame."""
         # The addresses are known here, so any other page costs no read.
         if action["action"] == "drag" or not any(
             is_checkout(frame.url) for frame in self.page.frames
         ):
             return False
         element = await self.innermost(*(() if activates else self.pixel(action)))
-        if element is None or not await element.evaluate(PRESSES_BUTTON_JS):
+        if element is None:
+            return False
+        # A script can submit on Enter without a form, so any one-line field counts.
+        submits = presses_enter(action) and await element.evaluate(
+            f"e=>e.matches('{TEXT_INPUTS}')"
+        )
+        if not submits and not await element.evaluate(PRESSES_BUTTON_JS):
             return False
         frame = await element.owner_frame()
         while frame is not None and not is_checkout(frame.url):
@@ -230,8 +237,7 @@ class PageChecks:
             )
         else:
             # Enter or Space presses a focused button; Enter in a text input also submits its form, through its submit button.
-            key = str(action.get("key", "enter")).lower()
-            enter = "enter" in key or "return" in key
+            enter = presses_enter(action)
             return await self.read_pressed(
                 f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
                 f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
@@ -250,6 +256,9 @@ class PageChecks:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
+        if CLIENT:
+            # Note (Jiaxin Deng): the client judges the risk, asks the user and checks the target.
+            return True
         hits = await self.page.action_hits(target, action) if MACOS else ()
         risky_hit = next(
             (entry for entry in hits if entry and RISKY.search(entry[1])), None
@@ -264,8 +273,9 @@ class PageChecks:
                 listed = [(entry["element"], entry["name"])]
             else:
                 listed = []
+            enter = presses_enter(action)
             for item in (*hits, *listed):
-                if item and self.page.presses_checkout(item):
+                if item and self.page.presses_checkout(item, enter):
                     action["checkout"] = True
                     # The question names the button, not the group around it.
                     hit = item
@@ -382,7 +392,7 @@ class PageChecks:
         return await self.held(LAYOUT_JS)
 
     async def place(
-        self, layout: JSHandle | None, points: list, eased: bool
+        self, layout: JSHandle | None, points: list, again: bool, acted: bool
     ) -> bool | None:
         """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
         of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
@@ -391,7 +401,7 @@ class PageChecks:
             return None
         try:
             return await self.answered(
-                self.page.evaluate(IN_PLACE_JS, [layout, points, eased])
+                self.page.evaluate(IN_PLACE_JS, [layout, points, again or acted, again])
             )
         except PlaywrightError:
             # The layout went away with its page.
@@ -439,7 +449,7 @@ class PageChecks:
                     place = self.listed_place(action, target)
                 else:
                     place = await self.place(
-                        layout, list(zip([aim, *points[1:]], points)), again or acted
+                        layout, list(zip([aim, *points[1:]], points)), again, acted
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.

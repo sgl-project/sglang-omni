@@ -5,11 +5,17 @@ from __future__ import annotations
 import asyncio
 import collections
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 import httpx
 from gateway.config import settings
-from gateway.executor.requests import executor_headers, request_key, sse_payload
+from gateway.executor.requests import (
+    executor_headers,
+    request_key,
+    screen_upload,
+    sse_payload,
+)
 
 # Send a screenshot taken while a click settles. A step that would send the same request then uses the finished reply, and one with the same screenshot only decodes.
 DRAFT_STEPS = settings.draft_steps
@@ -51,6 +57,7 @@ class FramePrefill:
 
     base_url: str
     client: httpx.AsyncClient
+    emit: Callable[[dict], Awaitable[None]]
     key_variable: str = "EXECUTOR_API_KEY"
     inflight: dict[bytes, asyncio.Task] = field(default_factory=dict)
     warmed: collections.deque = field(
@@ -88,12 +95,15 @@ class FramePrefill:
                 return
             self.sent += 1
             # Streamed, so closing the connection aborts a cancelled prefill on the server.
-            async with self.client.stream(
-                "POST",
-                f"{self.base_url}/chat/completions",
-                json=body if self.drafts else {**body, "max_tokens": 1},
-                headers=executor_headers(self.key_variable),
-            ) as reply:
+            async with (
+                screen_upload(self.emit),
+                self.client.stream(
+                    "POST",
+                    f"{self.base_url}/chat/completions",
+                    json=body if self.drafts else {**body, "max_tokens": 1},
+                    headers=executor_headers(self.key_variable),
+                ) as reply,
+            ):
                 reply.raise_for_status()
                 async for raw in reply.aiter_lines():
                     lines.append(raw)

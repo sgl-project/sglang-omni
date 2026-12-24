@@ -54,6 +54,23 @@ final class BrowserActivationTests: XCTestCase {
         XCTAssertTrue(front.manual.claim(pid: 42, .activation), "the next use must be able to activate it again")
     }
 
+    func testAnExitReleasesTheEnhancedTree() {
+        let front = FrontApps(out: Writer(handle: FileHandle.nullDevice))
+        front.manual.configure(["com.google.Chrome"])
+        front.setManualAccessibility(pid: 42, bundleId: "com.google.Chrome", why: "in front", set: { _, name, _ in
+            name as String == "AXManualAccessibility" ? .attributeUnsupported : .success
+        }, read: { _, _, value in
+            value.pointee = kCFBooleanFalse
+            return .success
+        })
+        var released: [Bool?] = []
+        front.releaseAllAccessibility(set: { _, _, value in
+            released.append(value as? Bool)
+            return .success
+        })
+        XCTAssertEqual(released, [false])
+    }
+
     func testEnhancedTreeAlreadyOnOrUnreadableIsNotDisabled() {
         for prior: Bool? in [true, nil] {
             let front = FrontApps(out: Writer(handle: FileHandle.nullDevice))

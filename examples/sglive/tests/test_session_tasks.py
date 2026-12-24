@@ -267,6 +267,83 @@ def test_background_talk_starts_nothing(monkeypatch: pytest.MonkeyPatch) -> None
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("speculate", "talk", "response"),
+    [
+        (True, "Thanks, Bob.", "ignore"),
+        (False, "Thanks, Bob.", "progress Checking the page\nignore"),
+        (True, "What are we having for dinner? " * 10, "ignore"),
+    ],
+)
+def test_ignored_screen_request_keeps_the_previous_task(
+    monkeypatch: pytest.MonkeyPatch, speculate: bool, talk: str, response: str
+) -> None:
+    """A correction referred to background talk even after the executor ignored it."""
+    monkeypatch.setattr(routing, "SPECULATE", speculate)
+
+    async def reply(prompt: str, step: int) -> str:
+        return response
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            gateway.memory = SessionMemory(recent_events=2, budget_characters=120)
+            gateway.memory.record(EventKind.INSTRUCTION, "Search for SGLang")
+            gateway.memory.record(EventKind.RESULT, "Found it")
+            before = gateway.memory.lines()
+            await ask(gateway, talk)
+            assert client.of("ignored")[-1]["terminal"]
+            assert gateway.memory.recent_lines() == before
+            assert gateway.memory.lines() == before
+            assert (
+                'revise an earlier request ("Search for SGLang")'
+                in gateway.look_task("Actually, search for vLLM")
+            )
+
+    asyncio.run(run())
+
+
+def test_ignored_screen_request_does_not_restore_cleared_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last browser client can leave while the executor is deciding."""
+    monkeypatch.setattr(routing, "SPECULATE", False)
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            gateway.memory.record(EventKind.INSTRUCTION, "Search for SGLang")
+
+            async def reply(prompt: str, step: int) -> str:
+                gateway.memory.reset()
+                return "ignore"
+
+            script_models(monkeypatch, reply)
+            await ask(gateway, "Thanks, Bob.")
+            assert client.of("ignored")
+            assert not gateway.memory.lines()
+
+    asyncio.run(run())
+
+
+def test_literal_ignored_answer_stays_in_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reading the word ignored from the screen completed the task and then reported it ignored."""
+
+    async def reply(prompt: str, step: int) -> str:
+        return "done ignored"
+
+    async def run() -> None:
+        async with session("<p>Status: ignored</p>") as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            await ask(gateway, "Read the status in one word")
+            assert client.of("done")[-1]["answer"] == "ignored"
+            assert not client.of("ignored")
+            assert gateway.memory.lines()[-1] == "  you: done ignored"
+
+    asyncio.run(run())
+
+
 @BOTH
 def test_a_correction_late_in_a_long_session_keeps_the_rest_of_the_request(
     monkeypatch: pytest.MonkeyPatch, is_wrong: bool
@@ -570,6 +647,10 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
         ("How do I start dictation?", None),
         ("Open the page about how to start dictation.", None),
         ("Restart dictation", None),
+        ("Dictation on.", ""),
+        ("Okay, dictation mode on. Buy milk.", "Buy milk."),
+        ("Enable dictation, please.", ""),
+        ("Dictation on Monday is free.", None),
     ],
 )
 def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
@@ -656,10 +737,25 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("The teacher said “Hello. Stop dictation.”", None),
         ('She wrote "Hello. Stop dictation, thanks."', None),
         ("He said “Hello.” Then left. Stop dictation.", "He said “Hello.” Then left."),
+        ("She said “Hello.” Stop dictation.", "She said “Hello.”"),
+        ('She asked "Ready?" Stop dictation.', 'She asked "Ready?"'),
+        ("He said “Done!” Please stop dictating.", "He said “Done!”"),
+        ("她说：「再见。」 Stop dictation.", "她说：「再见。」"),
+        ("He left… Stop dictation.", "He left…"),
+        ("Don't let “please” stop dictation.", None),
+        ("She said “Hello.” Stop dictation?", None),
         ("When you finish dictating, save.", None),
         ("Did you finish dictating?", None),
         ("Press the button to end dictating.", None),
         ("Finish dictating is the last step.", None),
+        ("Buy milk. Dictation off.", "Buy milk."),
+        ("Dictation mode off, thanks.", ""),
+        ("Meeting at three. Disable dictation.", "Meeting at three."),
+        ("Okay, I am done dictating.", ""),
+        ("Buy milk. I’m done dictating.", "Buy milk."),
+        ("That is all. Done with dictation.", "That is all."),
+        ("Dictation off is the default.", None),
+        ("I'm done dictating when the light turns green.", None),
     ],
 )
 def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
@@ -675,6 +771,7 @@ def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
         ("Start dictation.", "Stop dictation."),
         ("Hey, start dictation.", "Stop dictation, thank\tyou."),
         ("Can you start dictation.", "Let's stop dictation, please."),
+        ("Dictation on.", "I'm done dictating."),
     ],
 )
 def test_english_dictation_types_what_comes_between_the_two_phrases(
@@ -826,6 +923,21 @@ def test_dictation_keeps_mode_heading_on_the_next_line() -> None:
             await ask(gateway, "Start dictation\nMode: review")
             assert gateway.dictating
             assert await page.locator("textarea").input_value() == "Mode: review"
+
+    asyncio.run(run())
+
+
+def test_english_dictation_stops_after_a_quoted_sentence() -> None:
+    """The gateway typed the stop command after a closing quote and kept listening."""
+
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Start dictation.")
+            await ask(gateway, "She said “Hello.” Stop dictation.")
+            assert await page.locator("input").input_value() == "She said “Hello.”"
+            assert not gateway.dictating
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
 
     asyncio.run(run())
 

@@ -1,4 +1,4 @@
-"""Regression tests for SGLive client playback, task status and microphone cleanup."""
+"""Regression tests for SGLive client playback, task status, microphone cleanup and the choice of devices."""
 
 import json
 import re
@@ -46,6 +46,7 @@ const makeElement = (id) => ({
   },
   prepend(child) { this.children.unshift(child); },
   appendChild(child) { this.children.push(child); },
+  replaceChildren(...children) { this.children = children; },
   get firstChild() {
     const arr = this.children;
     return arr.length ? { remove() { arr.shift(); } } : null;
@@ -159,6 +160,7 @@ const sandbox = {
     createElement: (tag) => makeElement(tag),
   },
   location: { host: "localhost:8000" },
+  localStorage: {},
   WebSocket: FakeWebSocket,
   AudioContext: FakeAudioContext,
   AudioWorkletNode: FakeAudioWorkletNode,
@@ -389,7 +391,7 @@ const status = index => row(index).children[1].dataset.status;
 const taskState = () => getElement("taskState").dataset.state;
 const tracks = [];
 function makeTrack() {
-  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
+  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
   tracks.push(track);
   return track;
 }
@@ -459,7 +461,7 @@ async function run() {
   emit({ type: "stopped", reason: "button" });
   assert.equal(taskState(), "completed");
 
-  sandbox.navigator = { mediaDevices: { getUserMedia: async () => makeStream() } };
+  sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
   await getElement("mic").onclick();
   assert.equal(tracks[0].stopped, 0);
   assert.equal(getElement("mic").dataset.listening, "true");
@@ -491,7 +493,7 @@ const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
 const lastState = () => sent.filter(event => event.type === "mic_state").at(-1);
 const tracks = [];
 function makeStream() {
-  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
+  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
   tracks.push(track);
   return { getTracks: () => [track] };
 }
@@ -511,7 +513,7 @@ async function run() {
   emit({ type: "mic_state", active: true, pending: false });
   assert.equal(getElement("desktopMicPrompt").hidden, true);
   assert.equal(getElement("desktopSummary").textContent, "桌面模式 · 正在监听");
-  sandbox.navigator = { mediaDevices: { getUserMedia: async () => makeStream() } };
+  sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
   const start = emit({ type: "mic_control", active: true });
   assert.deepEqual(lastState(), { type: "mic_state", active: false, pending: true });
   await start;
@@ -579,14 +581,14 @@ const assert = require("assert").strict;
 const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
 const tracks = [];
 function makeStream() {
-  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
+  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
   tracks.push(track);
   return { getTracks: () => [track] };
 }
 async function run() {
   activeWs.onopen();
   emit({ type: "session_state", connected: true, native_controls: true });
-  sandbox.navigator = { mediaDevices: { getUserMedia: async () => makeStream() } };
+  sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
   await emit({ type: "mic_control", active: true });
   const eventCount = sent.length;
   emit({ type: "session_state", connected: true, native_controls: false });
@@ -614,8 +616,8 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
 LATE_WORKLET_SCENARIO_JS = r"""
 const assert = require("assert").strict;
 const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
-const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
-sandbox.navigator = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } };
+const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
+sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => ({ getTracks: () => [track] }) } };
 let finishModule, reachedModule;
 const modulePending = new Promise(resolve => { reachedModule = resolve; });
 sandbox.AudioContext = class extends FakeAudioContext {
@@ -688,15 +690,15 @@ console.log(JSON.stringify({ passed: true }));
 
 DUPLICATE_PAGE_SCENARIO_JS = r"""
 const assert = require("assert").strict;
-const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
-sandbox.navigator = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } };
+const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
+sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => ({ getTracks: () => [track] }) } };
 async function run() {
   activeWs.onopen();
   await getElement("mic").onclick();
   assert.equal(workletNodes.length, 1);
   const worklet = workletNodes[0];
   const deliverAudio = worklet.port.onmessage;
-  deliverAudio({ data: new Int16Array(2048).buffer });
+  deliverAudio({ data: { pcm: new Int16Array(2048).buffer, silentSeconds: 0 } });
   assert.equal(sentPcm.length, 1);
   activeWs.close(4001);
   assert.equal(track.stopped, 1);
@@ -705,7 +707,7 @@ async function run() {
   assert.equal(worklet.port.onmessage, null);
   assert.equal(getElement("mic").disabled, true);
   assert.match(getElement("status").textContent, /另一个 SGLive 页面正在使用/);
-  deliverAudio({ data: new Int16Array(2048).buffer });
+  deliverAudio({ data: { pcm: new Int16Array(2048).buffer, silentSeconds: 0 } });
   assert.equal(sentPcm.length, 1);
   console.log(JSON.stringify({ passed: true }));
 }
@@ -1044,6 +1046,115 @@ console.log(JSON.stringify({passed: true}));
 """
 
 
+DEVICES_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const plugged = ["default", "usb", "busy"];
+const requested = [];
+const tracks = [];
+const states = () => sent.splice(0).filter((event) => event.type === "mic_state").map((event) => event.active ? "listening" : event.pending ? "opening" : "paused");
+let allowed = false;
+sandbox.Blob = class { constructor(parts) { this.source = parts.join(""); } };
+sandbox.URL = { createObjectURL: (blob) => blob.source, revokeObjectURL() {} };
+sandbox.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
+sandbox.AudioContext = class extends FakeAudioContext {
+  constructor(options) {
+    super(options);
+    this.sinks = [];
+    this.audioWorklet.addModule = async (source) => vm.runInNewContext(source, {
+      sampleRate: this.sampleRate,
+      AudioWorkletProcessor: class {},
+      registerProcessor: (name, Processor) => { this.processor = new Processor(); },
+    });
+  }
+  async setSinkId(id) { this.sinks.push(id); }
+};
+sandbox.navigator = { mediaDevices: {
+  enumerateDevices: async () => plugged.flatMap((deviceId) => ["audioinput", "audiooutput"].map((kind) => ({ kind, deviceId, label: deviceId }))),
+  async getUserMedia({ audio }) {
+    const wanted = audio.deviceId.exact;
+    if (!allowed) throw Object.assign(new Error(""), { name: "NotAllowedError" });
+    requested.push(wanted ?? null);
+    if (wanted === "busy") throw Object.assign(new Error(""), { name: "NotReadableError" });
+    if (wanted && !plugged.includes(wanted)) throw Object.assign(new Error(""), { name: "OverconstrainedError" });
+    const track = { label: wanted ?? "default", stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({ deviceId: track.label }) };
+    tracks.push(track);
+    return { getTracks: () => [track] };
+  },
+} };
+const hear = (sample, seconds) => {
+  const node = workletNodes.at(-1);
+  node.context.processor.port = { postMessage: (data) => node.port.onmessage({ data }) };
+  for (let heard = 0; heard < seconds; heard += 0.128) node.context.processor.process([[new Float32Array(2048).fill(sample)]]);
+  return getElement("silentMicrophone").hidden ? null : getElement("silentMicrophone").textContent;
+};
+const choose = (id, deviceId) => { getElement(id).value = deviceId; return getElement(id).onchange(); };
+const start = () => getElement("mic").onclick();
+
+async function run() {
+  activeWs.onopen();
+  const { navigator } = sandbox;
+  sandbox.navigator = {};
+  await start();
+  assert.match(getElement("micStatus").textContent, /无法打开麦克风/);
+  assert.equal(getElement("mic").disabled, false);
+  sandbox.navigator = navigator;
+
+  allowed = true;
+  await start();
+  assert.match(getElement("micStatus").textContent, /麦克风已开启/);
+  assert.equal(hear(1 / 32768, 10), null);
+  assert.equal(hear(0, 2), null);
+  assert.equal(hear(0.1, 0.1), null);
+  assert.equal(hear(0, 2), null);
+  assert.match(hear(0, 4), /「default」没有声音/);
+  assert.deepEqual(sandbox.localStorage, {});
+
+  states();
+  await choose("microphone", "usb");
+  assert.deepEqual(states(), ["opening", "listening"]);
+  assert.equal(getElement("silentMicrophone").hidden, true);
+  assert.equal(hear(0.1, 1), null);
+  assert.deepEqual(tracks.map((track) => track.stopped), [1, 0]);
+
+  await choose("microphone", "busy");
+  assert.deepEqual(states(), []);
+  assert.match(getElement("micStatus").textContent, /新选的麦克风打不开/);
+  assert.deepEqual([getElement("microphone").value, getElement("microphone").disabled, sandbox.localStorage.microphone, tracks[1].stopped], ["usb", false, "usb", 0]);
+
+  await start();
+  await start();
+  assert.equal(requested.at(-1), "usb");
+  states();
+
+  const switching = choose("microphone", "default");
+  await start();
+  await switching;
+  assert.deepEqual(states(), ["paused"]);
+  assert.deepEqual(tracks.map((track) => track.stopped), [1, 1, 1, 1]);
+  assert.equal(sandbox.localStorage.microphone, "usb");
+  await choose("microphone", "usb");
+  assert.deepEqual([states(), tracks.length], [[], 4]);
+
+  sendAudio(0.1);
+  await choose("speaker", "usb");
+  getElement("stop").onclick();
+  sendAudio(0.1);
+  assert.deepEqual(contexts.filter((context) => context.sampleRate === 24000).map((context) => context.sinks), [["usb"], ["usb"]]);
+
+  plugged.splice(1);
+  requested.length = 0;
+  await start();
+  assert.deepEqual(requested, ["usb", null]);
+  assert.deepEqual([getElement("microphone").value, sandbox.localStorage.microphone], ["default", "usb"]);
+  hear(0, 4);
+  activeWs.close();
+  assert.deepEqual([tracks.at(-1).stopped, getElement("microphone").disabled, getElement("silentMicrophone").hidden], [1, true, true]);
+  console.log(JSON.stringify({ passed: true }));
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 @unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
     def run_client_harness(self, scenario: str = PLAYBACK_SCENARIO_JS) -> dict:
@@ -1053,7 +1164,7 @@ class ClientPlaybackClockTest(unittest.TestCase):
             ["node", "-e", HARNESS_SETUP_JS + scenario, str(CLIENT_HTML)],
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         )
         return json.loads(proc.stdout)
 
@@ -1232,6 +1343,13 @@ console.log(JSON.stringify({ passed: true }));
                     ),
                     {"passed": True},
                 )
+
+    def test_a_dead_microphone_is_named_and_can_be_replaced(self) -> None:
+        """A virtual default microphone delivered only zeros while the page kept saying it was listening."""
+        self.assertEqual(
+            self.run_client_harness(PLAYBACK_SCENARIO_JS + DEVICES_SCENARIO_JS),
+            {"passed": True},
+        )
 
     def test_duplicate_page_close_releases_capture_and_explains_the_close(self) -> None:
         """A duplicate page must stop audio and retain the specific close reason."""

@@ -160,7 +160,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             raise httpx.ConnectError("refused")
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-            prefill = FramePrefill("https://example.org/v1", client)
+            prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
             prefill.warm(body(10))
             self.assertFalse(await prefill.claim(body(10)))
             self.assertEqual(prefill.sent, 0)
@@ -177,7 +177,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         server = await asyncio.start_server(silent, "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         async with server, httpx.AsyncClient(timeout=60) as client:
-            prefill = FramePrefill(f"http://127.0.0.1:{port}/v1", client)
+            prefill = FramePrefill(f"http://127.0.0.1:{port}/v1", client, AsyncMock())
             prefill.warm(body(10))
             async with asyncio.timeout(5):
                 self.assertFalse(await prefill.claim(body(10)))
@@ -191,7 +191,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-            prefill = FramePrefill("https://example.org/v1", client)
+            prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
             prefill.warm(body(10))
             task = next(iter(prefill.inflight.values()))
             await asyncio.sleep(0.01)
@@ -209,7 +209,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             return reply("x")
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-            prefill = FramePrefill("https://example.org/v1", client)
+            prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
             prefill.warm(body(10))
             task = next(iter(prefill.inflight.values()))
             await asyncio.sleep(0.01)

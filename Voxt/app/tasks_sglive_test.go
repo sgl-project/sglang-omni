@@ -36,10 +36,10 @@ func sgliveEndpoint(t *testing.T, recording string) string {
 }
 
 // speakToSGLive presses the task shortcut, says words, and sends the draft.
-func speakToSGLive(t *testing.T, endpoint, words string) (*sessionApp, *taskItem) {
+func speakToSGLive(t *testing.T, endpoint, words string, options ...string) (*sessionApp, *taskItem) {
 	t.Helper()
 	_, keys, _ := fileSetup(t, words, &fakeChat{text: words})
-	a := newSessionApp(t, helpertest.Opt("selection", "please stop here")+","+script(t, hotkeyLine(0, hotkey.Task, proto.PhaseTrigger)), func(s *settings.Settings) {
+	a := newSessionApp(t, strings.Join(append(options, helpertest.Opt("selection", "please stop here"), script(t, hotkeyLine(0, hotkey.Task, proto.PhaseTrigger))), ","), func(s *settings.Settings) {
 		s.Audio.Sounds = false
 		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
 		s.Features.TasksOn, s.Features.TaskTold = true, true
@@ -326,6 +326,15 @@ func TestSGLiveQuestion(t *testing.T) {
 		a.tasksUI.draft, a.tasks.to = "Friday", item.id
 		a.sendTask()
 		booked(t, a, item)
+	})
+	t.Run("answered with another task", func(t *testing.T) {
+		a, item, ask := ask(t, sgliveEndpoint(t, "question_replaced"))
+		const words = "new task: open the form"
+		a.chooseTaskOption(item.id, ask.ID, ask.Questions[0].ID, words)
+		a.pump("the end", func() bool { return !item.snap.State.Busy() })
+		if snap := item.snap; len(a.tasks.items) != 1 || snap.State != harness.Waiting || snap.Result != "The form is open." || !slices.Equal(snap.Words, []string{"book the workshop", words}) {
+			t.Fatalf("%d cards, state %s, result %q, words %q", len(a.tasks.items), snap.State, snap.Result, snap.Words)
+		}
 	})
 	t.Run("not answered", func(t *testing.T) {
 		a, item, ask := ask(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"book the workshop","id":"a"}`,

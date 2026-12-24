@@ -51,11 +51,14 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 ## Voice
 
+* The included macOS microphone component enables Apple voice processing to reduce speaker echo. Other audio uses the minimum ducking level with speech-dependent ducking, rather than fixed attenuation while the microphone is open. Pass `--no-native-mic-voice-processing` to use raw microphone capture with headphones or an incompatible input/output device. A failure to enable voice processing stops microphone startup and leaves text input available; it does not silently switch to raw capture. This setting does not configure an external `--native-capture-helper`, whose processing depends on that helper.
+
 * `--vad-rms` (500): how loud a microphone chunk must be to count as speech. When the microphone has gone 12 s without a 0.6 s pause below it, usually because people talk nearby, speech must also be 8 times as loud as the quietest moments of those 12 s to start and 3 times to continue, so that the talkers do not hold the agent. One loud voice next to you, such as a video, and loud typing still count as your speech.
 
 ## Screen, logs and the rest
 
 * Pass `--desktop` to operate the Mac or Windows desktop. See [Desktop setup](../README.md#desktop-setup) for permissions and additional dependencies.
+* Pass `--client-screen` to let the connected [Voxt](../../../Voxt/docs/sglive.md) app act on its Mac in place of this process, which then needs no permissions, browser or status bar (an experiment, off by default). It can only type dictated text so far. Tasks that need the screen and single keys end with an error.
 
 * `--asr-base-url`, `--asr-model`, `--front-ws` (off by default), `--start-url`, `--vocabulary` (names the recognizer tends to
   mangle), `--headed` to watch the browser window (with the status bar of [Desktop setup](../README.md#desktop-setup)), `--dump-dir` to keep every screenshot and, in `log.txt`, what the model was told at each step, how much the screen had changed and what was done (in desktop mode the session log goes there too; it all shows your screen and your words), `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode),

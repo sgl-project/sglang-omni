@@ -139,6 +139,40 @@ def test_dictation_check_accepts_only_the_listed_actions(
     assert asyncio.run(dictation_route_run.main()) == wrong
 
 
+@pytest.mark.parametrize(
+    ("text", "function_name", "arguments", "exit_code"),
+    [
+        ("切换到 Chrome", "open_app", {"name": " Google CHROME "}, 0),
+        ("切换到 Chrome", "open_app", {"name": "notepad"}, 1),
+        ("切换到 Chrome", "open_app", {"name": "edge"}, 1),
+        ("启动浏览器", "open_app", {"name": "edge"}, 0),
+        ("启动浏览器", "open_app", {"name": "notepad"}, 1),
+        ("写作业。", "dictate", {"skip": ""}, 0),
+        ("写作业。", "dictate", {"skip": "写"}, 1),
+    ],
+)
+def test_dictation_check_scores_the_app_and_typed_text(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    function_name: str,
+    arguments: dict[str, str],
+    exit_code: int,
+) -> None:
+    """The check counted both opening the wrong app and dropping a word as correct."""
+    case = next(case for case in dictation_route_run.CASES if case[1] == text)
+    monkeypatch.setattr(dictation_route_run, "CASES", [case])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        call = {"function": {"name": function_name, "arguments": arguments}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    assert asyncio.run(dictation_route_run.main()) == exit_code
+
+
 def test_matches_expected_checks_action_and_key_arguments() -> None:
     open_case = route_run.RouteCase(
         (), "Active window: Claude", "launch Slack", "open_app", {"name": ("Slack",)}
@@ -329,7 +363,7 @@ def test_malformed_reply_fails_one_case_and_keeps_summary(
             json.dumps(
                 {"choices": [{"message": {"content": "<function=key></function>"}}]}
             ).encode(),
-            "KeyError: 'key'",
+            "ValueError: Invalid function call for key",
             id="key-call-without-its-argument",
         ),
     ],
@@ -722,6 +756,21 @@ def test_request_error_keeps_previous_set_summary(
             False,
             1,
         ),
+        (
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": "<function=look></function><function=ignore></function>",
+                            "tool_calls": [],
+                        },
+                    }
+                ]
+            },
+            False,
+            1,
+        ),
     ],
 )
 def test_fallback_look_fails_look_cases_and_reports_count(
@@ -881,6 +930,71 @@ def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
 
 
 @pytest.mark.parametrize(
+    ("xml_content", "expected_error"),
+    [
+        pytest.param(
+            "<function=switch_tab><parameter=index>2</parameter><parameter=action>look</parameter></function>",
+            "Unexpected or missing arguments for switch_tab",
+            id="injected-action",
+        ),
+        pytest.param(
+            "<function=switch_tab></function>",
+            "Unexpected or missing arguments for switch_tab",
+            id="missing-argument",
+        ),
+        pytest.param(
+            "<function=open_app><parameter=name>Safari</parameter></function>",
+            "Invalid function call for open_app",
+            id="wrong-platform-tool",
+        ),
+    ],
+)
+def test_invalid_xml_route_fails_one_case_and_keeps_summary(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    xml_content: str,
+    expected_error: str,
+) -> None:
+    """Malformed XML routes must fail their case rather than passing look or crashing."""
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    monkeypatch.setattr(route_run, "CASE_SETS", {"browser": [case, case]})
+    replies = iter(
+        [
+            {"choices": [{"message": {"content": xml_content, "tool_calls": []}}]},
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "<function=look></function>",
+                            "tool_calls": [],
+                        }
+                    }
+                ]
+            },
+        ]
+    )
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json=next(replies))
+        )
+    )
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+
+    assert route_run.main(["browser"]) == 1
+    output = capsys.readouterr().out
+    assert output.index("[FAIL]") < output.index("[PASS]")
+    assert expected_error in output
+    assert "Summary [browser]: 1/2 passed" in output
+    assert "Total: 1/2 passed" in output
+
+
+@pytest.mark.parametrize(
     ("choice", "expected"),
     [
         ({"finish_reason": "length", "message": None}, "length"),
@@ -892,6 +1006,15 @@ def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
         (
             {"message": {"tool_calls": [{"function": {"name": "ignore"}}]}},
             "missing_tool_call",
+        ),
+        (
+            {
+                "message": {
+                    "content": "<function=look></function><function=ignore></function>",
+                    "tool_calls": [],
+                }
+            },
+            "multiple_tool_calls",
         ),
         ({"message": {"tool_calls": [{"function": {"name": "look"}}]}}, None),
     ],
@@ -969,8 +1092,9 @@ def test_explicit_click_count_is_not_a_fallback(monkeypatch) -> None:
 
 def test_invalid_xml_argument_in_fallback_reason() -> None:
     content = "<function=switch_tab><parameter=index>invalid</parameter></function>"
+    browser_parameters = router.tool_parameters(router.router_tools(False, False))
     with pytest.raises(ValueError, match="Invalid integer"):
-        router.parse_tool_call(content)
+        router.parse_tool_call(content, browser_parameters)
     assert route_run.fallback_reason(
         {"choices": [{"message": {"content": content}}]}
     ) == ("missing_tool_call")

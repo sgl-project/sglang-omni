@@ -96,6 +96,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.screen: ScreenPrefill | None = None
         self.screen_task: asyncio.Task | None = None
         self.input_target = self.input_focus = None
+        # Where the request being routed and the last dictated sentence are typed.
+        self.request_target = self.typed_target = None
         self.confirmation_id = 0
         self.client_process_id: int | None = None
         self.fast_action_id = 0
@@ -175,7 +177,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
     async def broadcast(self, event: dict[str, object]) -> None:
         request_id = REQUEST_ID.get()
         # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
-        if request_id is not None and event["type"] != "stopped":
+        # A cancelled prefill can end after its request's "ended", which must stay the request's last event.
+        if request_id is not None and event["type"] not in ("stopped", "screen_upload"):
             event = {"request": request_id, **event}
         else:
             pass
@@ -307,7 +310,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if reason == "superseded":
             pending = None
         else:
-            self.dictating = False
+            self.dictating, self.typed_target = False, None
             pending, self.pending = self.pending, None
             self.pending_text = None
             self.utterance_final = None
@@ -333,6 +336,11 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         ]
         for task in interrupted:
             task.cancel()
+        if active in interrupted:
+            # note (XinhhD): A new request can start during cleanup and would inherit the old task's interruption.
+            self.memory.record(EventKind.INTERRUPTION, reason)
+        else:
+            pass
         if self.tts is not None:
             await self.tts.cancel(
                 reason,
@@ -351,7 +359,6 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 "interrupt_to_stop_ms",
                 (time.perf_counter() - (since or started)) * 1000,
             )
-            self.memory.record(EventKind.INTERRUPTION, reason)
         if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:

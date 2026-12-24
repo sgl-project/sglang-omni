@@ -8,16 +8,18 @@ import json
 import sys
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Protocol
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
-from gateway.executor.options import DESKTOP, MACOS, VIEWPORT
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
+from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.gateway import HTTP_LIMITS, Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCABULARY
 from gateway.warmup import warm_up
@@ -26,6 +28,8 @@ from playwright.async_api import async_playwright
 if MACOS:
     from gateway.desktop.macos import DesktopPage
     from gateway.desktop.macos_input import InputMonitor
+elif CLIENT:
+    pass
 elif DESKTOP and sys.platform == "win32":
     from gateway.desktop.windows import DesktopPage, on_physical_input
 elif DESKTOP:
@@ -44,6 +48,46 @@ BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
 gateway = Gateway()
 
 
+class Listener(Protocol):
+    def stop(self) -> None: ...
+
+
+class ShutdownHandler(Protocol):
+    def __call__(self, failed: bool = False, /) -> None: ...
+
+
+shutdown_server: ShutdownHandler | None = None
+
+
+def request_shutdown(failed: bool = False) -> None:
+    """Ask the hosting ASGI server to stop after a native-only session ends."""
+    if shutdown_server is not None:
+        shutdown_server(failed)
+    else:
+        pass
+
+
+def watch_native_client(task: asyncio.Task[None]) -> asyncio.Task[None]:
+    """Stop the gateway server if the sole native client ends or fails."""
+
+    def on_done(finished: asyncio.Task[None]) -> None:
+        if finished.cancelled():
+            return
+        exc = finished.exception()
+        if exc is not None:
+            print(f"Native desktop session ended: {exc}", file=sys.stderr)
+        request_shutdown(failed=exc is not None)
+
+    task.add_done_callback(on_done)
+    return task
+
+
+async def cancel_task(task: asyncio.Task[None] | None) -> None:
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if NATIVE_CLIENT and TTS_BASE_URL:
@@ -60,128 +104,126 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     else:
         pass
     gateway.ready_models = ()
-    warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
-    if DESKTOP:
-        loop = asyncio.get_running_loop()
+    warming: asyncio.Task[None] | None = None
+    listeners: tuple[Listener, ...] = ()
+    frames: asyncio.Task[None] | None = None
+    native_client: asyncio.Task[None] | None = None
+    playwright = None
+    context = None
+    started = False
+    try:
+        warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
+        if CLIENT:
+            gateway.tabs = Tabs([ClientScreen(gateway.broadcast)])
+        elif DESKTOP:
+            loop = asyncio.get_running_loop()
 
-        def notify(is_escape: bool, is_bar_input: bool = False) -> None:
-            loop.call_soon_threadsafe(gateway.on_input, is_escape, is_bar_input)
+            def notify(is_escape: bool, is_bar_input: bool = False) -> None:
+                loop.call_soon_threadsafe(gateway.on_input, is_escape, is_bar_input)
 
-        if STATUS_BAR:
-            try:
-                gateway.start_bar()
-            except OSError as exc:
-                print(f"Optional status bar unavailable: {exc}", file=sys.stderr)
-        if MACOS:
-            try:
+            if STATUS_BAR:
+                try:
+                    gateway.start_bar()
+                except OSError as exc:
+                    print(f"Optional status bar unavailable: {exc}", file=sys.stderr)
+            if MACOS:
                 monitor = InputMonitor(notify)
+                listeners = (monitor,)
                 monitor.ignored_process_id = (
                     gateway.bar.process.pid if gateway.bar else None
                 )
-            except RuntimeError:
-                await gateway.close_bar()
-                raise
-            try:
                 page = DesktopPage(
                     monitor, gateway.bar.process.pid if gateway.bar else None
                 )
                 page.pointer_bar = gateway.bar
                 gateway.tabs = Tabs([page])
-            except RuntimeError:
-                monitor.stop()
-                await gateway.close_bar()
-                raise
-            listeners = (monitor,)
+            else:
+                gateway.tabs = Tabs([DesktopPage()])
+                listeners = on_physical_input(notify)
+            frames = (
+                asyncio.create_task(gateway.frame_loop())
+                if not NATIVE_CLIENT or FRONT_WS
+                else None
+            )
+            native_client = (
+                watch_native_client(
+                    asyncio.create_task(
+                        NativeDesktopClient(settings.native_client_url).run()
+                    )
+                )
+                if NATIVE_CLIENT
+                else None
+            )
         else:
-            gateway.tabs = Tabs([DesktopPage()])
-            listeners = on_physical_input(notify)
-        frames = (
-            asyncio.create_task(gateway.frame_loop())
-            if not NATIVE_CLIENT or FRONT_WS
-            else None
-        )
-        native_client = (
-            asyncio.create_task(NativeDesktopClient(settings.native_client_url).run())
-            if NATIVE_CLIENT
-            else None
-        )
-        try:
-            yield
-        finally:
-            for listener in listeners:
-                listener.stop()
-            warming.cancel()
-            await asyncio.gather(warming, return_exceptions=True)
-            gateway.ready_models = ()
-            if native_client is not None:
-                native_client.cancel()
-                await asyncio.gather(native_client, return_exceptions=True)
-            await gateway.stop("shutdown")
-            await gateway.close_bar()
-            if frames is not None:
-                frames.cancel()
-                await asyncio.gather(frames, return_exceptions=True)
-            await gateway.close_front()
-            await gateway.http.aclose()
-        return
-    playwright = await async_playwright().start()
-    # The gateway's own Chromium: nothing of the user's own browser or desktop is reachable.
-    # Note (Jiaxin Deng): --cdp-port lets a demo recorder attach to this same page to capture it; off by default.
-    debug = (
-        [f"--remote-debugging-port={settings.cdp_port}"] if settings.cdp_port else []
-    )
-    if BROWSER_PROFILE:
-        # Playwright's headless shell does not find the sign-ins that --headed saved on macOS, so both use the full browser.
-        context = await playwright.chromium.launch_persistent_context(
-            BROWSER_PROFILE,
-            channel="chromium",
-            headless=not HEADED,
-            args=debug,
-            viewport=VIEWPORT,
-        )
-    else:
-        browser = await playwright.chromium.launch(headless=not HEADED, args=debug)
-        context = await browser.new_context(viewport=VIEWPORT)
-    # A browser with a profile opens with a blank tab.
-    blank = list(context.pages)
-    pages = []
-    for url in START_URL.split(","):
-        pages.append(blank.pop() if blank else await context.new_page())
-        await pages[-1].goto(url)
-    gateway.tabs = Tabs(pages)
-    gateway.tabs.watch(context)
-    await pages[0].bring_to_front()
-    # Note (Yanchuan Tang): the page's own screenshots hold no other window, so the model does not see the bar here either.
-    if (
-        HEADED
-        and STATUS_BAR
-        and sys.platform in BAR_PACKAGES
-        and all(
-            importlib.util.find_spec(package) for package in BAR_PACKAGES[sys.platform]
-        )
-    ):
-        try:
-            gateway.start_bar()
-        except OSError as exc:
-            print(f"Optional status bar unavailable: {exc}", file=sys.stderr)
-    frames = asyncio.create_task(gateway.frame_loop())
-    try:
+            playwright = await async_playwright().start()
+            # The gateway's own Chromium: nothing of the user's own browser or desktop is reachable.
+            # Note (Jiaxin Deng): --cdp-port lets a demo recorder attach to this same page to capture it; off by default.
+            debug = (
+                [f"--remote-debugging-port={settings.cdp_port}"]
+                if settings.cdp_port
+                else []
+            )
+            if BROWSER_PROFILE:
+                # Playwright's headless shell does not find the sign-ins that --headed saved on macOS, so both use the full browser.
+                context = await playwright.chromium.launch_persistent_context(
+                    BROWSER_PROFILE,
+                    channel="chromium",
+                    headless=not HEADED,
+                    args=debug,
+                    viewport=VIEWPORT,
+                )
+            else:
+                browser = await playwright.chromium.launch(
+                    headless=not HEADED, args=debug
+                )
+                context = await browser.new_context(viewport=VIEWPORT)
+            # A browser with a profile opens with a blank tab.
+            blank = list(context.pages)
+            pages = []
+            for url in START_URL.split(","):
+                pages.append(blank.pop() if blank else await context.new_page())
+                await pages[-1].goto(url)
+            gateway.tabs = Tabs(pages)
+            gateway.tabs.watch(context)
+            await pages[0].bring_to_front()
+            # Note (Yanchuan Tang): the page's own screenshots hold no other window, so the model does not see the bar here either.
+            if (
+                HEADED
+                and STATUS_BAR
+                and sys.platform in BAR_PACKAGES
+                and all(
+                    importlib.util.find_spec(package)
+                    for package in BAR_PACKAGES[sys.platform]
+                )
+            ):
+                try:
+                    gateway.start_bar()
+                except OSError as exc:
+                    print(f"Optional status bar unavailable: {exc}", file=sys.stderr)
+            frames = asyncio.create_task(gateway.frame_loop())
+        started = True
         yield
     finally:
-        try:
-            warming.cancel()
-            await asyncio.gather(warming, return_exceptions=True)
-            gateway.ready_models = ()
-            await gateway.stop("shutdown")
-            await gateway.close_bar()
-            frames.cancel()
-            await asyncio.gather(frames, return_exceptions=True)
-            await gateway.close_front()
-            # Closing the context writes the cookies of a profile to disk.
-            await context.close()
-            await playwright.stop()
-        finally:
-            await gateway.http.aclose()
+        # Runs in reverse: whatever started, even partway through a failed start, is stopped in the usual order, and one failing step does not skip the rest.
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(gateway.http.aclose)
+            cleanup.callback(setattr, gateway, "tabs", None)
+            if playwright is not None:
+                cleanup.push_async_callback(playwright.stop)
+            if context is not None:
+                # Closing the context writes the cookies of a profile to disk.
+                cleanup.push_async_callback(context.close)
+            cleanup.push_async_callback(gateway.close_front)
+            cleanup.push_async_callback(cancel_task, frames)
+            if not CLIENT:
+                cleanup.push_async_callback(gateway.close_bar)
+            if started:
+                cleanup.push_async_callback(gateway.stop, "shutdown")
+            cleanup.push_async_callback(cancel_task, native_client)
+            cleanup.callback(setattr, gateway, "ready_models", ())
+            cleanup.push_async_callback(cancel_task, warming)
+            for listener in reversed(listeners):
+                cleanup.callback(listener.stop)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -245,7 +287,8 @@ async def client_socket(socket: WebSocket) -> None:
     sender = None
     try:
         await socket.accept()
-        ready = {"type": "ready", "screen": "desktop" if DESKTOP else "browser"}
+        screen = "client" if CLIENT else "desktop" if DESKTOP else "browser"
+        ready = {"type": "ready", "screen": screen}
         await socket.send_text(json.dumps(ready))
         sent_models: tuple[str, ...] = ()
         while gateway.ready_models and gateway.ready_models != sent_models:
@@ -302,8 +345,16 @@ async def client_socket(socket: WebSocket) -> None:
                 ):
                     gateway.pending_confirm.set_result(event.get("ok") is True)
                 elif event["type"] == "question_response":
-                    await gateway.answer_question(event.get("id"), event.get("text"))
+                    await gateway.answer_question(
+                        event.get("id"),
+                        event.get("text"),
+                        request_id=event.get("request"),
+                    )
                 elif event["type"] == "text":
+                    if CLIENT:
+                        gateway.tabs.page.app = str(event.get("app") or "")[
+                            :MAX_APP_CHARACTERS
+                        ]
                     gateway.start_text(event["text"], received, event.get("id"))
                 elif event["type"] == "composing":
                     if event.get("on") is True:
@@ -323,6 +374,10 @@ async def client_socket(socket: WebSocket) -> None:
                             pass
                     elif event.get("frames") is True:
                         gateway.without_frames.discard(socket)
+                    if CLIENT:
+                        gateway.tabs.page.ready = event.get("screen") is True
+                elif event["type"] == "call_result" and CLIENT:
+                    gateway.tabs.page.answer(event.get("call_id"), event.get("output"))
                 elif event["type"] == "goto" and not DESKTOP:
                     await gateway.tabs.page.goto(event["url"])
     except WebSocketDisconnect:
@@ -351,6 +406,8 @@ async def client_socket(socket: WebSocket) -> None:
             )
             await gateway.broadcast({"type": "session_state", "connected": False})
             gateway.set_composing(False)
+            if CLIENT:
+                gateway.tabs.page.ready = False
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.

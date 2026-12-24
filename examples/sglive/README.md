@@ -62,6 +62,8 @@ What each setting does: [docs/settings.md](docs/settings.md)
 
 To run speech recognition and the router on an Apple-silicon Mac, see [docs/local-mac.md](docs/local-mac.md).
 
+Once the microphone is on, the page lists the microphones and speakers and remembers your choice. If the chosen microphone delivers no sound at all for 3 s, for example because the browser's default is a virtual device, the page says so and names it. The speaker applies to spoken replies (`--front-ws` or `--tts-base-url`); its list is hidden in a browser that cannot choose one.
+
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with `CDP_PORT` set to the gateway's `--cdp-port`, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
 
@@ -99,7 +101,7 @@ python -m gateway --desktop
 
 In System Settings → Privacy & Security, give the terminal or app that launches the gateway access to Accessibility, Screen & System Audio Recording, and Input Monitoring. Restart that app after granting access. The browser requests microphone permission separately.
 
-For a native-only macOS session, also pass `--native-client`. The floating capsule connects through a local background client, so no browser window is needed and the preview page is not served. Microphone capture starts only when its icon is clicked; text input works while it is muted. If the floating controls exit unexpectedly, the native client stops microphone capture and disconnects. The included microphone component uses system AVFoundation and is built with `swiftc` on first use. An existing compatible capture helper can instead be selected with `--native-capture-helper`. Keep `--front-ws` off in native-only mode; realtime audio playback requires the browser client.
+For a native-only macOS session, also pass `--native-client`. The floating capsule connects through a local background client, so no browser window is needed and the preview page is not served. Microphone capture starts only when its icon is clicked; text input works while it is muted. If the floating controls exit unexpectedly, the native client stops microphone capture and disconnects. The included microphone component uses system AVFoundation voice processing to reduce speaker echo and is built with `swiftc` on first use. Pass `--no-native-mic-voice-processing` for raw capture with headphones or an incompatible device. An existing compatible capture helper can instead be selected with `--native-capture-helper`; its echo processing is independent of this option. Keep `--front-ws` off in native-only mode; realtime audio playback requires the browser client.
 
 On Windows, use PowerShell.
 
@@ -136,6 +138,7 @@ The code is in `gateway/`:
 * `session/`: what one session does. Speech, spoken phrases, routing, questions, the status bar's buttons, the realtime voice, memory and listen-ahead each have a file.
 * `executor/`: what one task does. Prompts, action parsing, screenshot comparison, page scripts, model calls, checks before an action, and clicking and typing each have a file. `executor.py` has the loop.
 * `desktop/` and `bar/`: the parts for macOS and Windows.
+* `remote.py`: the screen of a connected Voxt app, with `--client-screen`.
 
 
 * **Router** (`gateway/router.py`): each utterance goes to ASR, then one text-only call decides: stop, chat, a fast
@@ -154,7 +157,7 @@ The code is in `gateway/`:
 * **Session memory** (`gateway/session/memory.py`): what was said and done in the session so far. The newest 16 events stay word for word, and the router reads only those, as before. The executor reads all of it: an older request folds to its instruction, in full, and one line for its outcome, and consecutive dictation folds to one line. Over the size limit of 2000 characters the memory gives up interrupted requests first, then dictation, then the detail of outcomes (a finished request keeps a `you: done` line), and the oldest instructions last. No model is called for this. The memory is cleared when the last client disconnects.
 * **Status bar** (`gateway/bar/`): in desktop mode the page with the captions is behind the application being operated, so a small process of its own draws them above every window. The gateway sends it the events it sends the client. A browser started with `--headed` gets the same bar.
 * **Emergency stop**: the STOP button, Esc, a physical key, click or scroll on the desktop, or saying "停" / "等等" / "stop".
-* **Confirmation** pauses actions recognized as send, post, submit, order, transfer, delete or pay. On a checkout or payment page, known by its address in the browser mode and on a Mac, it also pauses any button except one that leaves the page, such as Back or Cancel. Only a plain yes ("确认", "好的", "yes", "OK") approves; any
+* **Confirmation** pauses actions recognized as send, post, submit, order, transfer, delete or pay. On a checkout or payment page, known by its address in the browser mode and on a Mac, it also pauses any button except one that leaves the page, such as Back or Cancel, and Enter in a one-line field. Only a plain yes ("确认", "好的", "yes", "OK") approves; any
   other reply declines and is not taken as a new request. The browser mode also accepts a button click.
 * **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that
   page must be opened as `localhost`, `127.0.0.1` or `::1`, so a local reverse proxy with another host name is refused.
