@@ -103,8 +103,13 @@ extension SessionProblem {
 extension SessionProblem {
     /// H4: its message already says what was kept.
     var isCleanupSkip: Bool { if case .cleanupSkipped = self { true } else { false } }
-    /// The line under a finished result.
-    var resultNote: String { isCleanupSkip ? message : L("Kept as recognised: %@", message) }
+    /// The notice under a result that is not the language model's.
+    var keptMessage: String { isCleanupSkip ? message : L("Kept as recognised: %@", message) }
+}
+
+extension HistoryEntry {
+    /// H4: the reason in place of the core's raw warning ("piece 1 of 1 …"); nil when the result is the full one.
+    var keptMessage: String? { cleanupSkip?.message ?? (warning.isEmpty ? nil : VoxtErrorDisplay.message(for: warning)) }
 }
 
 extension CleanupSkip {

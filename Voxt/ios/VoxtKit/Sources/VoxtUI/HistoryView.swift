@@ -1580,9 +1580,9 @@ struct HistoryDetail: View {
                 }
             }
 
-            if !entry.warning.isEmpty {
+            if let kept = entry.keptMessage {
                 Section {
-                    VoxtNotice(tone: .warning, message: VoxtErrorDisplay.message(for: entry.warning))
+                    VoxtNotice(tone: .warning, message: kept)
                         .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
