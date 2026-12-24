@@ -27,6 +27,7 @@ except ImportError:
     rms_norm = RMSNorm
 
 from sglang_omni.models.weight_loader import default_weight_loader
+from sglang_omni.sampling.flow_ode import integrate_flow
 
 logger = logging.getLogger(__name__)
 
@@ -433,25 +434,19 @@ class FlowMatchingAudioTransformer(nn.Module):
         timesteps = self.timesteps.to(dtype=llm_hidden.dtype)
         llm_hidden_zero = torch.zeros_like(llm_hidden)
 
-        sampled = x_0
-        for i in range(len(timesteps) - 1):
-            t = timesteps[i]
-            dt = timesteps[i + 1] - timesteps[i]
+        llm_batched = torch.cat([llm_hidden, llm_hidden_zero], dim=0)
 
+        def guided_velocity(t: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
             t_emb = self.time_embedding(t.view(-1, 1).repeat(B, 1)).to(llm_hidden.dtype)
-
-            x_batched = torch.cat([sampled, sampled], dim=0)
-            llm_batched = torch.cat([llm_hidden, llm_hidden_zero], dim=0)
-            t_emb_batched = torch.cat([t_emb, t_emb], dim=0)
-
             v_all = self.predict_velocity(
-                x_t=x_batched, llm_output=llm_batched, t_emb=t_emb_batched
+                x_t=torch.cat([x, x], dim=0),
+                llm_output=llm_batched,
+                t_emb=torch.cat([t_emb, t_emb], dim=0),
             )
             v_t, uncond_v_t = v_all[:B], v_all[B:]
-            v_t = self.cfg_alpha * v_t + (1 - self.cfg_alpha) * uncond_v_t
+            return self.cfg_alpha * v_t + (1 - self.cfg_alpha) * uncond_v_t
 
-            sampled = sampled + v_t * dt
-
+        sampled = integrate_flow(guided_velocity, x_0, timesteps)
         sampled = torch.clamp(sampled, -1, 1)
         # Scale from [-1, 1] to [0, levels-1] for quantization
         quantized_levels = ((sampled + 1) / 2) * (self.acoustic_embeddings_levels - 1)
