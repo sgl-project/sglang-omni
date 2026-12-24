@@ -505,7 +505,7 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         await self.finish_stream()
         assert self.events[-1]["type"] == "tts_done"
 
-    async def test_stream_failure_stops_audio_already_queued_in_the_browser(
+    async def test_stream_failure_keeps_queued_audio_interruptible(
         self,
     ) -> None:
         """A broken stream left the browser playing the old reply after a new one started."""
@@ -517,6 +517,8 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         self.response = httpx.Response(200, content=interrupted_stream())
         await self.synthesizer.speak("First reply", "done")
         await self.finish_stream()
+        assert [event["type"] for event in self.events] == ["tts_audio"]
+
         self.response = httpx.Response(200, content=bytes(2400))
         await self.synthesizer.speak("Next reply", "done")
         await self.finish_stream()
