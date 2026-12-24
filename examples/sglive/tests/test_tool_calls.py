@@ -1766,6 +1766,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             "claude-sonnet-5-5",
             "deepseek-flash",
             "deepseek-ai/DeepSeek-V4",
+            "kimi-k3.1-pro",
+            "moonshotai/Kimi-K3",
         ):
             self.assertTrue(prompts.uses_pixel_coordinates(model))
         for model in ("Qwen/Qwen3.8-27B", "Hcompany/Holo4-27B", "test"):
