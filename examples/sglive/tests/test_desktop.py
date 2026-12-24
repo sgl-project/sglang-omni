@@ -1578,10 +1578,9 @@ def test_a_voxt_paste_makes_the_task_look_again_and_does_not_stop_it(
 
     monitor.receive(None, kind, event, None)
 
+    # Input to the bar reaches the callback too, and stops nothing.
     stopping = [call for call in monitor.callback.call_args_list if not call.args[1]]
-    assert (
-        len(stopping) == stops
-    ), "input to the bar reaches the callback and stops nothing"
+    assert len(stopping) == stops
     assert monitor.generation == generation
 
 
