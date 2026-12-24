@@ -119,10 +119,11 @@ A card can have several requests: its first one and the follow-ups sent while it
 | `ended` | The last event of the request. If it had no outcome, it was stopped or replaced. | No | all |
 | `frame` | A screen preview from an older gateway or already in flight before `hello`. The client keeps its large read limit and discards these frames. None with `client`. | No | The client drops it. |
 | `models_ready` | Startup warm-up received a reply from one or more local models (`router`, `executor`, `asr`). `models` lists the models that have answered so far. Sent as models finish warm-up, and right after `ready` on a new connection if any model has answered. | No | None |
+| `screen_upload` | `state` is `start` right before a model request that carries a screenshot, and `end` when that request finishes, fails, or is cancelled. Requests can overlap, so a screenshot is on its way while any `id` has a `start` and no `end`. It never has `request`: the gateway can send a screenshot while the user still speaks, and a cancelled one can end after `ended`. The pictures for the voice front are announced too, one every few seconds even without a task. | No | None |
 
 A request that is ignored or cannot be routed does not stop the task before it. A follow-up then leaves the card working, with its open confirmation, and the card says why the words did not start. If the task ended in the meantime, its card still shows that answer or error (`TestSGLiveTaskEndsBeforeItsRefusedFollowUp`). For words of another card, the app sends `stop` first, because the first card already says that it stopped (`TestSGLiveRequestThatDoesNotStart`).
 
-The client ignores the `speech_started`, `speech_stopped`, and `front_*` events. They belong to audio that it does not send. It also ignores `session_state`, `action_started`, and the other `action_feedback`, which the page uses to draw the pointer. It ignores `mic_state` and `mic_control`, which are for the microphone of the gateway. It also ignores `models_ready` until the client tracks startup warm-up.
+The client ignores the `speech_started`, `speech_stopped`, and `front_*` events. They belong to audio that it does not send. It also ignores `session_state`, `action_started`, and the other `action_feedback`, which the page uses to draw the pointer. It ignores `mic_state` and `mic_control`, which are for the microphone of the gateway. It also ignores `models_ready` until the client tracks startup warm-up. It ignores `screen_upload` until the card shows it.
 
 ## Gaps in the protocol
 
