@@ -16,7 +16,7 @@ While you speak or write to a task, SGLive does nothing, and the card says **Pau
 
 Selected text stays in Voxt: the gateway sees the screen itself, and a stop word in the text would stop it. All tasks share one connection, so the words of a second task stop the first one (`TestSGLiveSecondTask`). A task goes on only with what began it: after you change the variable, start a new task (`TestSGLiveTaskKeepsItsBackend`).
 
-The gateway can also leave the screen to Voxt: start it with `--client-screen`. It then needs no permission of its own. So far such a gateway asks Voxt only to type. Voxt can also look at the screen and click, for a later gateway ([below](#looks-and-clicks)). Put the cursor in a text field, press the task shortcut, and say "Start dictation. The meeting is at three." Voxt types the text there, and nowhere else: if you moved to another field or changed the selection, it types nothing and the card says why (`TestSGLiveDictatesHere`). Any other task ends with an error.
+The gateway can also leave the screen to Voxt: start it with `--client-screen`. It then needs no permission of its own. So far such a gateway asks Voxt to type, and to look at the screen and click ([below](#looks-and-clicks)). Put the cursor in a text field, press the task shortcut, and say "Start dictation. The meeting is at three." Voxt types the text there, and nowhere else: if you moved to another field or changed the selection, it types nothing and the card says why (`TestSGLiveDictatesHere`). A task can click only the controls that Voxt lists. Its other actions fail, and the model is told so.
 
 Dictation mode stays on after that, for every card: the gateway types whatever you say next. The phrase may begin each dictation, and it is not typed. To leave the mode, say "Stop dictation", or select **Stop** while a task runs. If nothing was typed, **Try again** and **Resume task** send your last words again as you said them. Once the text may be in the field, the card offers neither (`TestSGLiveDictatesAgain`).
 
@@ -92,10 +92,18 @@ Voxt does one act at a time, only for a request that goes on, and none while the
 
 ### Looks and clicks
 
-The gateway does not send these calls yet. The recordings do not have them, and the tests in `app/tasks_sglive_press_test.go` play lines written by hand.
+The gateway sends these calls for a task that works from the screen. The recordings do not have them: the tests in `app/tasks_sglive_press_test.go` play lines written by hand, and `examples/sglive/tests/test_client_screen.py` has a real gateway look and click with a scripted model.
 
 - `look` takes no arguments. `output` has the fields of the helper's `screen.look` ([helper-protocol.md](helper-protocol.md)) without `jpeg`, or `{"error":…}` with one sentence. If the user ended the look, `reason` is `stopped` or `user_input` as for an act. Words of the user do not end a look.
-- `act` with `{"action":"click","view":…,"control":…,"element":…}` presses control number `control`, from 1, of the look `view`. `element` is what the model aims at, in its words. Voxt uses it only to decide whether to ask.
+- `act` with `{"action":"click","view":…,"control":…,"element":…}` presses control number `control`, from 1, of the look `view`. `element` is what the model aims at, in its words. Voxt uses it only to decide whether to ask. A click that the model aims by position goes to the smallest listed control there, if the name that the model gave is its whole name.
+
+The gateway waits at most 10 seconds for a look, and with no limit for a click, because the card may ask. It does not look while the user speaks or writes. A look that failed ends the task with an `error`, or without another event if it has a `reason`. For a task, the results mean more than in the table above:
+
+- `view_changed`: the gateway drops the rest of the model's reply, tells the model the `message`, and looks again. After three in a row, with no click done in between, the task ends with an `error`.
+- `refused` with `user_spoke`: it looks again too, once the user has finished. This does not count toward the three.
+- `failed`, `unsure`, and `refused` without a reason: it drops the rest of the reply, tells the model, and looks again.
+- `declined` ends the task with `declined`. `stopped` and `user_input` end it without another event.
+- `done` with `confirmed`: the model is told that the act cannot be undone.
 
 For a click, Voxt asks the helper what it would press, and judges the names that are really on the screen (`internal/sglive/risk.go`). The words that need a yes are the gateway's own, and one table holds both to them (`TestRisk`, `examples/sglive/tests/test_client_risk.py`). Then the card asks, with no time limit, and shows the name of the control. A yes counts for one click. If nobody knows whether an allowed click worked, Voxt does not do it again in the same request (`TestHandRepeatsNoUnsureClick`).
 

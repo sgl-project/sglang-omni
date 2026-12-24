@@ -43,6 +43,12 @@ def test_defaults_leave_the_front_off_and_vision_on_the_executor() -> None:
     assert config.from_command_line(["--vision-model", "v"]).vision_model == "v"
 
 
+def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--client-screen", "--executor-style", "tools"])
+    assert "--client-screen requires --executor-style line" in capsys.readouterr().err
+
+
 def test_tts_options_and_command_line_overrides(tmp_path: Path) -> None:
     file = tmp_path / "sglive.yaml"
     file.write_text(

@@ -189,6 +189,14 @@ class Settings(BaseModel):
             return self
 
     @model_validator(mode="after")
+    def validate_client_screen(self) -> Settings:
+        if self.client_screen and self.executor_style == "tools":
+            # Tool calls neither get the list of controls nor can name one of its numbers.
+            raise ValueError("--client-screen requires --executor-style line")
+        else:
+            return self
+
+    @model_validator(mode="after")
     def validate_native_client(self) -> Settings:
         if not self.native_client:
             return self
