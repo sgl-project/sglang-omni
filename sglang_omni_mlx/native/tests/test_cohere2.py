@@ -11,17 +11,14 @@ language or mode its prompt named and the budget its chunks had.
 
 from __future__ import annotations
 
-import io
 import json
 import math
-import struct
-import wave
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from checkpoint_files import write_safetensors
-from native_server import VOXT_SAMPLE_RATE, SupervisedServer, sse_payloads
+from native_server import SupervisedServer, sse_payloads, tone_pcm, tone_wav
 from test_realtime_protocol import append_event, receive_event
 from websockets.sync.client import connect
 
@@ -201,23 +198,6 @@ def cohere2_server(
     )
     yield server
     server.stop()
-
-
-def tone_pcm(seconds: int) -> bytes:
-    return b"".join(
-        struct.pack("<h", round(3276 * math.sin(0.05 * index)))
-        for index in range(seconds * VOXT_SAMPLE_RATE)
-    )
-
-
-def tone_wav(seconds: int) -> bytes:
-    output = io.BytesIO()
-    with wave.open(output, "wb") as writer:
-        writer.setnchannels(1)
-        writer.setsampwidth(2)
-        writer.setframerate(VOXT_SAMPLE_RATE)
-        writer.writeframes(tone_pcm(seconds))
-    return output.getvalue()
 
 
 def test_long_audio_is_transcribed_to_its_end_by_default(

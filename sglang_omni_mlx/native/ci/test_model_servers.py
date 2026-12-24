@@ -376,13 +376,27 @@ def test_cohere_voice_activity_needs_every_setting(cohere_server: ModelServer) -
     assert "vad_threshold" in json.loads(body)["detail"]
 
 
-def test_cohere_reports_the_language_it_decoded(cohere_server: ModelServer) -> None:
+def test_cohere_transcribes_all_of_long_audio_by_default(
+    cohere_server: ModelServer,
+) -> None:
+    status, body = cohere_server.post_form({"language": "en"}, clip("0344_en_long"))
+    assert status == 200
+    text = json.loads(body)["text"]
+    assert text.startswith("In every way they sought to undermine the authority")
+    # Decoded whole, the minute loses the sentences in its middle.
+    assert "Paul takes pride in his ministry" in text
+    assert text.endswith("neither by men nor by man.")
+
+
+def test_cohere_decodes_a_language_with_a_region(cohere_server: ModelServer) -> None:
     status, body = cohere_server.post_form(
-        {"language": "fr-FR", "stream": "true", "include_generation_metadata": "true"},
-        clip("0006_en_short"),
+        {"language": "zh-CN", "stream": "true", "include_generation_metadata": "true"},
+        clip("0152_zh_short"),
     )
     assert status == 200
-    assert sse_events(body)[0]["generation_metadata"]["language"] == "en"
+    done = sse_events(body)[0]
+    assert done["text"] == "互联网结合了大众传播和人际传播的要素。"
+    assert done["generation_metadata"]["language"] == "zh"
 
 
 @pytest.mark.parametrize("temperature", ["nan", "-1"])

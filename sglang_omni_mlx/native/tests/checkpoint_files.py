@@ -33,6 +33,16 @@ def write_safetensors(
     path.write_bytes(struct.pack("<Q", len(encoded)) + encoded + bytes(data))
 
 
+def write_sentencepiece_model(path: Path, pieces: list[str]) -> None:
+    """A tokenizer.model whose ids are the places of pieces, each under 126 bytes."""
+    model = bytearray()
+    for piece in pieces:
+        encoded = piece.encode()
+        entry = b"\x0a" + bytes([len(encoded)]) + encoded
+        model += b"\x0a" + bytes([len(entry)]) + entry
+    path.write_bytes(bytes(model))
+
+
 def byte_level_vocabulary() -> dict[str, int]:
     """Token ids 0 to 255 as the byte-level BPE spells each byte."""
     printable = set(range(ord("!"), ord("~") + 1))
