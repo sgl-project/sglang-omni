@@ -100,6 +100,18 @@ def test_malformed_line_is_a_failed_step(
     run_script(monkeypatch, [line + "\n", "done fixed"], check)
 
 
+def test_an_open_line_in_the_browser_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The browser prompt has no open, yet the line was accepted, and the error it ran into ended the task."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "fixed"
+        assert "open Gmail   FAILED: there is no open in the browser" in texts[1]
+
+    run_script(monkeypatch, ["open Gmail\n", "done fixed"], check)
+
+
 def test_done_answer_keeps_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert answer == "first line\nsecond line"

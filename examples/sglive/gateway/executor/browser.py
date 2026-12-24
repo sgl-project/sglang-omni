@@ -372,6 +372,11 @@ class BrowserActions:
             await self.enter_text(action["text"])
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
+        elif kind == "select" and DESKTOP:
+            # The desktop has no page to read a dropdown's options from; as a failed step the model sees it and rewrites the line.
+            raise PlaywrightError(
+                "there is no select on the desktop; click the dropdown and choose with the keyboard"
+            )
         elif kind == "select":
             x, y = self.pixel(action)
             element = await self.innermost(x, y)
@@ -437,6 +442,11 @@ class BrowserActions:
             await self.hold(shortcut.split("+"), action["ms"])
         elif kind == "wait":
             await self.wait_still()
+        elif kind == "open_app" and not DESKTOP:
+            # A browser page has nothing to open but URLs; as a failed step the model sees it and rewrites the line.
+            raise PlaywrightError(
+                "there is no open in the browser; use goto URL or tab N"
+            )
         elif kind == "open_app":
             await self.page.open_app(action["name"])
         elif kind == "tab":
