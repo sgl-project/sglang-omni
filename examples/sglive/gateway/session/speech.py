@@ -14,6 +14,7 @@ from pathlib import Path
 from gateway.config import settings
 from gateway.executor.executor import ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
+from gateway.executor.requests import is_own_server
 from gateway.session.listen_ahead import LISTEN_AHEAD
 from gateway.session.options import (
     ASR_MODEL,
@@ -23,7 +24,6 @@ from gateway.session.options import (
     VOCABULARY,
 )
 from gateway.session.phrases import is_stop, only_vocabulary
-from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
 
 MIC_RATE = 16000

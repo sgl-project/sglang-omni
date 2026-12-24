@@ -642,7 +642,7 @@ ws.onmessage = (message) => {
     confirmationId = e.id;
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
-    $("confirmText").textContent = `${e.action.again ? "这一步之前已经执行过。再次执行可能造成重复操作。" : ""}确认${describe(e.action)}？${e.desktop ? " 保持目标窗口在前台，说「确认」或「取消」。" : ""}`;
+    $("confirmText").textContent = `${e.action.again ? "这一步之前已经执行过。再次执行可能造成重复操作。" : ""}确认${describe(e.action)}${e.action.checkout ? "（结账页面）" : ""}？${e.desktop ? " 保持目标窗口在前台，说「确认」或「取消」。" : ""}`;
     if (pendingAction) setActionStatus(pendingAction, "waiting");
     setTaskState("working", "等待你的确认");
   }

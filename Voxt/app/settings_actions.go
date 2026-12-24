@@ -108,6 +108,7 @@ type settingsExperimentalActions interface {
 	setSessionKeys(slot int, keys string)
 	setSessionsOn(on bool)
 	setTasksOn(on bool)
+	privacyActions
 	powerSavingActions
 }
 

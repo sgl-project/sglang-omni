@@ -241,6 +241,15 @@ async def drag(
         post(up_event)
 
 
+async def hover(x: float, y: float) -> None:
+    post(
+        Q.CGEventCreateMouseEvent(
+            None, Q.kCGEventMouseMoved, (x, y), Q.kCGMouseButtonLeft
+        )
+    )
+    await asyncio.sleep(HOVER_S)
+
+
 def scroll(pixels: int) -> None:
     event = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels)
     # Mos, an app that smooths the mouse wheel, takes an event without this count for the wheel, and nothing scrolled.
@@ -383,6 +392,12 @@ class InputMonitor:
                 is_bar_input = process == self.client_process_id
             if not is_bar_input:
                 self.generation += 1
+            # After a trackpad flick macOS scrolls on by itself. The page still moves, so a planned click must look again,
+            # but no finger is on the trackpad, so the task goes on.
+            if kind == Q.kCGEventScrollWheel and Q.CGEventGetIntegerValueField(
+                event, Q.kCGScrollWheelEventMomentumPhase
+            ):
+                return
             self.callback(is_escape, is_bar_input)
 
     def run(self) -> None:

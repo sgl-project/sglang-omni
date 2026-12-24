@@ -32,6 +32,18 @@ def test_confirmation_names_the_action_before_reply_instructions(
 
 
 @pytest.mark.parametrize(
+    "chinese,question",
+    [(True, "点击 Start（结账页面）"), (False, "click Start on a checkout page")],
+)
+def test_the_question_says_that_it_is_a_checkout_page(
+    chinese: bool, question: str
+) -> None:
+    action = {"action": "click", "target": "Start", "checkout": True}
+    view = Bar(chinese=chinese).apply({"type": "confirm_request", "action": action})
+    assert view.confirmation_action == question
+
+
+@pytest.mark.parametrize(
     "target",
     [
         "发送这封邮件给所有审批人，包含附件和本月完整财务报表。" * 12 + "最终收件人",
