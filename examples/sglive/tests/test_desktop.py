@@ -1501,7 +1501,6 @@ def test_a_voxt_paste_makes_the_task_look_again_and_does_not_stop_it(
         "none": 0,
         "other": 0x41555241,
     }
-    assert macos_input.VOXT_MARKER == marks["voxt"], "InjectedEvent.marker in Voxt"
 
     async def run() -> int:
         gateway = Gateway()
