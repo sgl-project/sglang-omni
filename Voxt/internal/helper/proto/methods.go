@@ -314,5 +314,5 @@ var (
 
 // IsJob reports whether method is a long-running, cancellable job.
 func IsJob(method string) bool {
-	return method == MethodCaptureStart || method == MethodCaptureSystem || method == MethodSpeechRecognize
+	return method == MethodCaptureStart || method == MethodCaptureSystem || method == MethodSpeechRecognize || method == MethodScreenAct
 }
