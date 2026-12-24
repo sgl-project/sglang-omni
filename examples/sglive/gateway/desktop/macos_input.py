@@ -238,7 +238,10 @@ async def drag(
 
 
 def scroll(pixels: int) -> None:
-    post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels))
+    event = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels)
+    # Mos, an app that smooths the mouse wheel, takes an event without this count for the wheel, and nothing scrolled.
+    Q.CGEventSetIntegerValueField(event, Q.kCGScrollWheelEventScrollCount, 1)
+    post(event)
 
 
 def window_frames(

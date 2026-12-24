@@ -1610,6 +1610,28 @@ def test_clipboard_managers_are_told_to_skip_pasted_text(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("pixels", [400, -400])
+def test_a_scroll_does_not_look_like_a_mouse_wheel(
+    monkeypatch: pytest.MonkeyPatch, pixels: int
+) -> None:
+    """Apps that smooth the mouse wheel took the whole scroll, and the step still reported success."""
+    quartz = macos_input.Q
+    sent = []
+    monkeypatch.setattr(quartz, "CGEventPost", lambda tap, event: sent.append(event))
+    macos_input.scroll(pixels)
+    fields = [
+        quartz.kCGScrollWheelEventPointDeltaAxis1,
+        quartz.kCGScrollWheelEventIsContinuous,
+        quartz.kCGScrollWheelEventScrollCount,
+        quartz.kCGEventSourceUserData,
+    ]
+    assert [
+        [quartz.CGEventGetIntegerValueField(event, field) for field in fields]
+        for event in sent
+    ] == [[-pixels, 1, 1, macos_input.MARKER]]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_shortcut_is_tagged_and_balanced(monkeypatch: pytest.MonkeyPatch) -> None:
     """Short names such as Left must send the same keystroke as ArrowLeft."""
     quartz = macos_input.Q
