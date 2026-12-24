@@ -75,7 +75,7 @@ void PrintUsage() {
          "  --encoder-bits N           Encoder linear quant bits: 0 or 8 "
          "(default 8)\n"
          "  --heads-bits N             DuplexHeads linear quant bits: 0 or 8 "
-         "(default 8)\n"
+         "(default 0)\n"
          "  --full-precision           Run encoder/heads in fp32 without "
          "quantization\n"
          "  --idle-pause               Enable idle pause after 37 silent "

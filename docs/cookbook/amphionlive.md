@@ -170,7 +170,7 @@ hf download Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice --local-dir models/qwen3-tts-0.
 The native server differs from the CUDA server in that:
 
 - Speech synthesis is text-decoupled and skips `dots.tts`. `--talker-backend` selects `qwen3_tts` (reuses native `Qwen3-TTS-12Hz-0.6B-CustomVoice` on the same GPU with incremental dual-track streaming, cached static speaker/language prefix KV, an O(1) stateful causal vocoder, and deadline-aware scheduling) or `none` (transcripts and tool calls only). Output defaults to 24 kHz PCM16 (pass `--output-sample-rate 48000` for 48 kHz parity).
-- The Nemotron FastConformer encoder runs in float16 with 8-bit linear layers and precomputed steady-state relative position keys, and `DuplexHeads` uses an O(1) causal banded KV cache with 8-bit linear weights. Pass `--full-precision` to keep the encoder and heads in float32 without quantization.
+- The Nemotron FastConformer encoder runs in float16 with 8-bit linear layers and precomputed steady-state relative position keys, and `DuplexHeads` uses an O(1) causal banded KV cache in unquantized precision (`heads_bits=0`). Pass `--full-precision` to keep the encoder in float32 without quantization as well.
 - By default the Thinker enables fused projections, custom Metal decode kernels (`FusedQ4LmHeadArgmax`, fused GDN pre/post and attention prep), two-stage exact closed-slot 3-row control `lm_head` pruning, T=6 speculative header co-prefill, and T=2 dual-frame closed-slot lookahead.
 - Clients that stream 20 ms PCM sub-blocks trigger Nemotron perception as soon as the 256-sample lookahead boundary arrives, hiding encoder compute behind the idle window before the 80 ms Thinker tick.
 - Pass `--idle-pause 1` to pause the Thinker after ~3 s of silence while keeping Silero VAD and Nemotron perception warm for immediate wake-up on speech or tool results (cuts 9B silent-listening GPU+RAM power on M5 from 5.08 W to 0.83 W).
@@ -181,7 +181,7 @@ Measured on an Apple M5 (10-core GPU, 32 GiB unified memory) with the pinned MLX
 | Model and mode | Mean (ms) | p50 (ms) | p99 (ms) | Max (ms) | Miss >80 ms | Prefill (ms) | Peak MLX memory |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 9B-MLX-4bit baseline (FP32 enc, uncached) | 59.32 | 69.19 | 95.85 | 122.36 | 3/163 (1.84%) | — | 7.29 GiB |
-| 9B-MLX-4bit + Qwen3-TTS-0.6B `barge_in_en` (paced, 20 ms) | 31.37 | 39.07 | 52.06 | 56.10 | 0/158 (0.00%) | 150.1 | 7.08 GiB |
+| 9B-MLX-4bit + Qwen3-TTS-0.6B `barge_in_en` (paced, 20 ms) | 32.26 | 40.08 | 51.93 | 54.22 | 0/158 (0.00%) | 144.5 | 7.18 GiB |
 | 9B-MLX-4bit + Qwen3-TTS-0.6B `qa_en` (paced, 20 ms) | 32.81 | 40.39 | 50.35 | 55.21 | 0/69 (0.00%) | 144.9 | 7.08 GiB |
 | 9B-MLX-4bit + Qwen3-TTS-0.6B `delegation_en` (paced, 20 ms) | 47.30 | 41.57 | 353.74 | 1083.48 | 1/72 (tool burst) | 976.3 | 7.13 GiB |
 | 1.7B-MLX-4bit + Qwen3-TTS-0.6B `barge_in_en` (paced, 20 ms) | 10.69 | 11.48 | 25.76 | 26.79 | 0/158 (0.00%) | 32.8 | 3.24 GiB |

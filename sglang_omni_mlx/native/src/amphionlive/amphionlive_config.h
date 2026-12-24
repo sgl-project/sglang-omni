@@ -90,10 +90,11 @@ struct RuntimeOptions {
   int group_size = 64;
 
   // Perception encoder precision: "fp32", "fp16", or "bf16", plus optional
-  // 8-bit quantization on encoder FFN/attention linears and DuplexHeads.
+  // 8-bit quantization on encoder FFN/attention linears; DuplexHeads defaults
+  // to unquantized precision (heads_bits = 0) to preserve boundary tool calls.
   std::string encoder_dtype = "fp16";
   int encoder_bits = 8;
-  int heads_bits = 8;
+  int heads_bits = 0;
 
   // Runtime behavior:
   bool idle_pause = false;
