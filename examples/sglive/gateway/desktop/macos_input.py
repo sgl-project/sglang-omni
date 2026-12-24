@@ -402,7 +402,7 @@ class InputMonitor:
                 event, Q.kCGScrollWheelEventMomentumPhase
             ):
                 return
-            # A key that Voxt posts itself, such as the Command+V of a dictation, changes the screen, so a planned action must look again, but the user did not take over, so the task goes on.
+            # A key Voxt posts, such as the Command+V of a dictation, changes the screen, but the user did not take over.
             if mark == VOXT_MARKER and kind == Q.kCGEventKeyDown and not is_escape:
                 return
             self.callback(is_escape, is_bar_input)

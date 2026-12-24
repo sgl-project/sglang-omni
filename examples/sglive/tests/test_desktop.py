@@ -1543,6 +1543,7 @@ def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
         ("voxt", "return", 0, 1),
         ("voxt", "escape", 1, 1),
         ("voxt", "click", 1, 1),
+        ("voxt", "v in the bar", 0, 0),
         ("gateway", "v", 0, 0),
         ("none", "v", 1, 1),
         ("none", "escape", 1, 1),
@@ -1568,6 +1569,8 @@ def test_a_voxt_paste_makes_the_task_look_again_and_does_not_stop_it(
         kind = q.kCGEventLeftMouseDown
         event = q.CGEventCreateMouseEvent(None, kind, (5, 5), q.kCGMouseButtonLeft)
     else:
+        if key == "v in the bar":
+            key, monitor.ignored_process_id, monitor.composing = "v", 42, True
         kind = q.kCGEventKeyDown
         event = q.CGEventCreateKeyboardEvent(None, macos_input.KEYS[key], True)
         q.CGEventSetFlags(event, q.kCGEventFlagMaskCommand if key == "v" else 0)
