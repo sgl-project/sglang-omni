@@ -412,7 +412,7 @@ window.runMermaid = runMermaid;</script>
     <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
     <script src="../_static/js/sidebar_company_toggle.js?v=a607c0d6"></script>
     <script src="../_static/js/qwen3_omni_server_generator.js?v=d7738e8a"></script>
-    <script src="../_static/js/ming_omni_server_generator.js?v=7979a72f"></script>
+    <script src="../_static/js/ming_omni_server_generator.js?v=faabc35a"></script>
     <script src="../_static/js/voxt_anim.js?v=29b2ca9c"></script>
     <link rel="icon" href="../_static/logo.ico"/>
     <link rel="index" title="Index" href="../genindex.html" />
@@ -422,7 +422,7 @@ window.runMermaid = runMermaid;</script>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 24, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -430,7 +430,7 @@ window.runMermaid = runMermaid;</script>
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit 6555d830003a. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit 08c54776ca2d. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -689,6 +689,7 @@ window.runMermaid = runMermaid;</script>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/openmoss.html">OpenMOSS</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -1067,7 +1068,7 @@ window.runMermaid = runMermaid;</script>
 </pre></div>
 </div>
 <p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#ming-omni-omni-chat-and-speech-one-or-two-xpus"><span class="std std-ref">Ming-Omni XPU recipe</span></a>.</p>
-<p>The speech path expects the checkpoint to include the <code class="docutils literal notranslate"><span class="pre">talker/</span></code> assets, including <code class="docutils literal notranslate"><span class="pre">talker/data/voice_name.json</span></code> and <code class="docutils literal notranslate"><span class="pre">talker/vae/</span></code>. The default voice in the current Ming speech pipeline is <code class="docutils literal notranslate"><span class="pre">DB30</span></code>. <code class="docutils literal notranslate"><span class="pre">campplus.onnx</span></code> and <code class="docutils literal notranslate"><span class="pre">talker_tn</span></code> are optional runtime helpers: missing <code class="docutils literal notranslate"><span class="pre">campplus.onnx</span></code> disables speaker embedding extraction, and missing <code class="docutils literal notranslate"><span class="pre">talker_tn</span></code> falls back to identity text normalization.</p>
+<p>The speech path loads the talker from the checkpoint’s <code class="docutils literal notranslate"><span class="pre">talker/</span></code> directory, including <code class="docutils literal notranslate"><span class="pre">talker/vae/</span></code>. Voice presets come from <code class="docutils literal notranslate"><span class="pre">talker/data/voice_name.json</span></code> when the checkpoint has one; prompt-wav paths in it are relative to <code class="docutils literal notranslate"><span class="pre">talker/</span></code>. The published checkpoint has no such manifest, so SGLang-Omni falls back to its bundled copy of the default voice <code class="docutils literal notranslate"><span class="pre">DB30</span></code> and logs which manifest it used. To use other upstream presets (for example <code class="docutils literal notranslate"><span class="pre">lingguang</span></code>), copy <code class="docutils literal notranslate"><span class="pre">data/voice_name.json</span></code> and the wav files it references from the <a class="reference external" href="https://github.com/inclusionAI/Ming">Ming GitHub repository</a> into <code class="docutils literal notranslate"><span class="pre">talker/data/</span></code>, keeping their <code class="docutils literal notranslate"><span class="pre">data/...</span></code> relative paths under <code class="docutils literal notranslate"><span class="pre">talker/</span></code>. Voice setup is validated when the server starts, so a missing preset or wav fails the launch instead of every speech request. <code class="docutils literal notranslate"><span class="pre">campplus.onnx</span></code> and <code class="docutils literal notranslate"><span class="pre">talker_tn</span></code> are optional runtime helpers: missing <code class="docutils literal notranslate"><span class="pre">campplus.onnx</span></code> disables speaker embedding extraction, and missing <code class="docutils literal notranslate"><span class="pre">talker_tn</span></code> falls back to identity text normalization.</p>
 <p><code class="docutils literal notranslate"><span class="pre">Ming-flash-omni-2.0</span></code> on HF does not ship top-level thinker tokenizer files. <code class="docutils literal notranslate"><span class="pre">load_ming_tokenizer</span></code> falls back to <code class="docutils literal notranslate"><span class="pre">inclusionAI/Ming-flash-omni-Preview</span></code> (~12 MB) to copy <code class="docutils literal notranslate"><span class="pre">tokenizer.json</span></code>, <code class="docutils literal notranslate"><span class="pre">tokenizer_config.json</span></code>, and <code class="docutils literal notranslate"><span class="pre">special_tokens_map.json</span></code>. In offline environments, download those files too:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>hf<span class="w"> </span>download<span class="w"> </span>inclusionAI/Ming-flash-omni-Preview<span class="w"> </span>tokenizer.json<span class="w"> </span>tokenizer_config.json<span class="w"> </span>special_tokens_map.json
 </pre></div>
@@ -1146,7 +1147,7 @@ window.runMermaid = runMermaid;</script>
 </tbody>
 </table>
 </div>
-<p>Other large-memory parts (e.g. H20-3e 144 GB) behave like H200 — start at <code class="docutils literal notranslate"><span class="pre">0.9</span></code>. If your machine cannot fit the thinker without CPU offload, remove <code class="docutils literal notranslate"><span class="pre">--cpu-offload-gb</span> <span class="pre">0</span></code> and let the launcher use its default offload setting (improves fit, reduces throughput).</p>
+<p>Other large-memory parts (e.g. H20-3e 144 GB) behave like H200 — start at <code class="docutils literal notranslate"><span class="pre">0.9</span></code>. The generated commands do not offload thinker weights to CPU. If your machine cannot fit the thinker, add <code class="docutils literal notranslate"><span class="pre">--thinker.engine.cpu_offload_gb</span> <span class="pre">&lt;GB&gt;</span></code> (improves fit, reduces throughput).</p>
 <p>For a smaller smoke run that uses OmniServe’s default placement:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>inclusionAI/Ming-flash-omni-2.0<span class="w"> </span><span class="se">\</span>
@@ -1755,7 +1756,7 @@ window.runMermaid = runMermaid;</script>
 </section>
 <section id="seedtts-english-speech-results">
 <h3>SeedTTS English Speech Results<a class="headerlink" href="#seedtts-english-speech-results" title="Link to this heading">#</a></h3>
-<p>Results for the full 1,088-sample English SeedTTS split on 3× H200 (Thinker TP=2 and a dedicated Talker GPU), at concurrency 4 with voice <code class="docutils literal notranslate"><span class="pre">DB30</span></code>, temperature 0.7, seed 42, and <code class="docutils literal notranslate"><span class="pre">max_new_tokens=256</span></code>. AudioVAE uses FlashAttention-2. WER is corpus WER from Qwen3-ASR-1.7B. Each mode was measured once after four warmup requests.</p>
+<p>Results for the full 1,088-sample English SeedTTS split on 3× H200 (Thinker TP=2 and a dedicated Talker GPU), at concurrency 4 with voice <code class="docutils literal notranslate"><span class="pre">DB30</span></code>, temperature 0.7, seed 42, and <code class="docutils literal notranslate"><span class="pre">max_new_tokens=256</span></code>. These numbers were measured with the AudioVAE on FlashAttention-2. SGLang-Omni now always runs the AudioVAE on SDPA, which matched FlashAttention-2’s accuracy against an fp32 reference and decoded about 20% faster on H100, with unchanged end-to-end talker latency. WER is corpus WER from Qwen3-ASR-1.7B. Each mode was measured once after four warmup requests.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Mode</p></th>
@@ -1928,7 +1929,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 22, 2026.
+  Last updated on Dec 24, 2026.
   <br/>
 </p>
   </div>
