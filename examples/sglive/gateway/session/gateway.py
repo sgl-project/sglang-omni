@@ -155,6 +155,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.tts: SpeechSynthesizer | None = self.build_tts()
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
+        # Speech accumulated in this utterance with barge-in enabled, and whether it already interrupted TTS.
+        self.tts_barge_in_speech_seconds = 0.0
+        self.is_tts_interrupted_by_voice = False
         self.ready_models: tuple[str, ...] = ()
         self.utterance_final: asyncio.Event | None = None
         self.last_action_t: float | None = None
