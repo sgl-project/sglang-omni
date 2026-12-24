@@ -55,7 +55,8 @@ class Zonos3PreprocessingFactoryArgs(FactoryArgs):
     # Codec-silence frames that open every audio stream (0.2 s at 15 frames per second) and are not emitted.
     silence_prefill_frames: int = Field(default=3, ge=0)
     # note (zhaochenyang20): Reference loading and encoding of four requests overlap; one serial worker capped SeedTTS EN throughput on one H200. With the 20 s encoder lanes all four were busy 5% of the time and a request waited under 0.1 ms for a worker (streaming SeedTTS EN, one H100).
-    max_concurrency: int = Field(default=4, ge=1)
+    max_concurrency: int = Field(default=8, ge=1)
+    max_encode_batch: int = Field(default=4, ge=1)
 
 
 class Zonos3PreprocessingStageConfig(StageConfig):

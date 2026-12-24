@@ -19,11 +19,15 @@ def attention_key_block(
     running_sum,
     accumulator,
     scaling,
+    weighted_start,
+    key_log_weight,
 ):
-    """One key block of the online softmax; position_bias is the block's unscaled bias, or its per-query column."""
+    """One key block of the online softmax; position_bias is the block's unscaled bias, or its per-query column. Keys from weighted_start on count exp(key_log_weight) times."""
     is_key = key_positions < frame_count
     key = tl.load(key_pointers, mask=is_key[None, :], other=0.0)
-    scores = (tl.dot(query, key) + position_bias) * scaling
+    scores = (tl.dot(query, key) + position_bias) * scaling + tl.where(
+        key_positions >= weighted_start, key_log_weight, 0.0
+    )[None, :]
     scores = tl.where(is_key[None, :], scores, float("-inf"))
     block_max = tl.maximum(running_max, tl.max(scores, axis=1))
     probabilities = tl.exp(scores - block_max[:, None])
@@ -47,6 +51,9 @@ def relative_key_attention_kernel(
     output_batch_stride,
     output_frame_stride,
     scaling,
+    weighted_start,
+    weighted_stride,
+    key_log_weight,
     HEAD_COUNT: tl.constexpr,
     HEAD_SIZE: tl.constexpr,
     LEFT_DISTANCES: tl.constexpr,
@@ -57,7 +64,7 @@ def relative_key_attention_kernel(
 ):
     """Softmax((q k^T + bias) * scaling) v for one (batch, head, query block) of fused (frames, 3 * hidden) projections.
 
-    The bias of query i and key j is the query's bfloat16 dot product with the distance embedding at clamp(j - i, -LEFT, RIGHT); key blocks wholly past either clamp add the query's edge logit, and only the band's blocks gather.
+    The bias of query i and key j is the query's bfloat16 dot product with the distance embedding at clamp(j - i, -LEFT, RIGHT); key blocks wholly past either clamp add the query's edge logit, and only the band's blocks gather. Keys from weighted_start on each stand for exp(key_log_weight) equal frames.
     """
     query_block = tl.program_id(0)
     batch_head_index = tl.program_id(1)
@@ -103,6 +110,10 @@ def relative_key_attention_kernel(
         ),
         axis=1,
     )
+    # The lane positions of the queries: from weighted_start on, frames are weighted_stride apart.
+    query_lane_positions = query_positions + tl.maximum(
+        query_positions - weighted_start, 0
+    ) * (weighted_stride - 1)
     key_pointers = (
         query_key_value_pointer
         + head_offset
@@ -141,13 +152,19 @@ def relative_key_attention_kernel(
             running_sum,
             accumulator,
             scaling,
+            weighted_start,
+            key_log_weight,
         )
     for key_start in range(band_start, band_end, BLOCK_KEYS):
         key_positions = key_start + block_keys
+        key_lane_positions = key_positions + tl.maximum(
+            key_positions - weighted_start, 0
+        ) * (weighted_stride - 1)
         distance_indices = (
             tl.minimum(
                 tl.maximum(
-                    key_positions[None, :] - query_positions[:, None], -LEFT_DISTANCES
+                    key_lane_positions[None, :] - query_lane_positions[:, None],
+                    -LEFT_DISTANCES,
                 ),
                 RIGHT_DISTANCES,
             )
@@ -164,6 +181,8 @@ def relative_key_attention_kernel(
             running_sum,
             accumulator,
             scaling,
+            weighted_start,
+            key_log_weight,
         )
     for key_start in range(band_end, frame_count, BLOCK_KEYS):
         running_max, running_sum, accumulator = attention_key_block(
@@ -177,6 +196,8 @@ def relative_key_attention_kernel(
             running_sum,
             accumulator,
             scaling,
+            weighted_start,
+            key_log_weight,
         )
     output = accumulator / running_sum[:, None]
     tl.store(

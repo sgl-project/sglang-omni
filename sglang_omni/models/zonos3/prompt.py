@@ -6,6 +6,7 @@ from __future__ import annotations
 import bisect
 import math
 import threading
+from collections import deque
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from sglang_omni.models.zonos3.components.codec import (
 from sglang_omni.models.zonos3.components.codec_encoder import (
     ReferenceLane,
     Zonos3CodecEncoder,
+    stitch_lane_codes,
 )
 from sglang_omni.models.zonos3.components.codec_layers import sinc_resample
 from sglang_omni.models.zonos3.hf_config import Zonos3Config
@@ -223,6 +225,17 @@ class WorkerLaneStream(threading.local):
         self.stream: torch.cuda.Stream | None = None
 
 
+@dataclass(kw_only=True)
+class PendingReferenceEncode:
+    """One reference's lanes, prepared on lane_stream, waiting for a batched encode; host codes or an error once is_done."""
+
+    lanes: list[ReferenceLane]
+    lane_stream: torch.cuda.Stream
+    codes: torch.Tensor | None = None
+    error: Exception | None = None
+    is_done: bool = False
+
+
 class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
     """Encode codec lanes for audio spans and legacy voice references."""
 
@@ -235,6 +248,9 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
         super().__init__()
         self.encoder = encoder
         self.worker_lane_stream = WorkerLaneStream()
+        self.encode_condition: threading.Condition = threading.Condition()
+        self.pending_encodes: deque[PendingReferenceEncode] = deque()
+        self.is_encoding: bool = False
 
     def reference_lanes(
         self, reference: ReferenceAudio, device: torch.device
@@ -247,14 +263,17 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
         )
 
     def encode_one(self, reference: ReferenceAudio) -> torch.Tensor:
-        """Host codes. On CUDA the lanes are prepared on the worker's stream outside the lock and encoded on the encoder's own; neither is the engine's stream, which is never synchronized. Other devices prepare them on the host."""
+        """Host codes. On CUDA the lanes are prepared on the worker's stream and encoded on the encoder's own, neither of which is the engine's stream, which is never synchronized. Other devices prepare them on the host.
+
+        On CUDA the references whose workers wait while one batch encodes form the next one: whichever waiting worker finds the encoder idle encodes the queued references that fit, in arrival order, so a lone reference encodes at once.
+        """
         device = self.encoder.input_conv.weight.device
         if device.type != "cuda":
             lanes = self.reference_lanes(reference, torch.device("cpu"))
             return self.encoder.encode_lanes(lanes).cpu()
         else:
             pass
-        # note (XXXXRT666): the CPU resampling (to 44.1 kHz, then each 20 s lane to the teacher's 16 kHz) took about a fifth of the four preprocessing workers' time at concurrency 64 on one H200; on the GPU it is a few float32 matmuls, kept out of the lock: inside it they took SeedTTS EN concurrency 64 from 87 to 73 requests/s.
+        # note (XXXXRT666): the CPU resampling (to 44.1 kHz, then each 20 s lane to the teacher's 16 kHz) took about a fifth of the four preprocessing workers' time at concurrency 64 on one H200; on the GPU it is a few float32 matmuls, kept out of the serial encode: inside it they took SeedTTS EN concurrency 64 from 87 to 73 requests/s.
         worker_stream = self.worker_lane_stream.stream
         if worker_stream is None:
             worker_stream = torch.cuda.Stream(device=device)
@@ -264,10 +283,72 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
             pass
         with torch.cuda.stream(worker_stream):
             lanes = self.reference_lanes(reference, device)
-        with self.encoding_stream(device):
-            torch.cuda.current_stream(device).wait_stream(worker_stream)
-            # The host copy waits for the encode, so the lanes outlive every read of them.
-            return self.encoder.encode_lanes(lanes).cpu()
+        pending = PendingReferenceEncode(lanes=lanes, lane_stream=worker_stream)
+        with self.encode_condition:
+            self.pending_encodes.append(pending)
+        while True:
+            with self.encode_condition:
+                self.encode_condition.wait_for(
+                    lambda: pending.is_done or not self.is_encoding
+                )
+                if pending.is_done:
+                    break
+                else:
+                    self.is_encoding = True
+                    batch = self.next_batch()
+            try:
+                self.encode_batch_on_device(batch, device)
+            finally:
+                with self.encode_condition:
+                    for encoded in batch:
+                        encoded.is_done = True
+                    self.is_encoding = False
+                    self.encode_condition.notify_all()
+        if pending.codes is None:
+            raise RuntimeError("batched reference encode failed") from pending.error
+        else:
+            return pending.codes
+
+    def next_batch(self) -> list[PendingReferenceEncode]:
+        """Take the oldest queued reference and those after it while their lanes fit one replay."""
+        batch = [self.pending_encodes.popleft()]
+        lane_count = len(batch[0].lanes)
+        while (
+            self.pending_encodes
+            and lane_count + len(self.pending_encodes[0].lanes)
+            <= self.encoder.max_encode_rows
+        ):
+            batch.append(self.pending_encodes.popleft())
+            lane_count += len(batch[-1].lanes)
+        return batch
+
+    def encode_batch_on_device(
+        self, batch: list[PendingReferenceEncode], device: torch.device
+    ) -> None:
+        """Encode the batch's lanes in replays of at most max_encode_rows and give each reference its host codes, or every reference the error."""
+        lanes = [lane for pending in batch for lane in pending.lanes]
+        try:
+            with self.encoding_stream(device):
+                encode_stream = torch.cuda.current_stream(device)
+                for pending in batch:
+                    encode_stream.wait_stream(pending.lane_stream)
+                # Each host copy waits for its replay, so the lanes outlive every read of them.
+                lane_codes = [
+                    codes
+                    for start in range(0, len(lanes), self.encoder.max_encode_rows)
+                    for codes in self.encoder.encode_lane_batch(
+                        lanes[start : start + self.encoder.max_encode_rows]
+                    ).cpu()
+                ]
+        except Exception as error:
+            for pending in batch:
+                pending.error = error
+            return
+        for pending in batch:
+            pending.codes = stitch_lane_codes(
+                pending.lanes, lane_codes[: len(pending.lanes)]
+            )
+            del lane_codes[: len(pending.lanes)]
 
 
 class Zonos3ReferenceLatentHook(Zonos3ReferenceHook):

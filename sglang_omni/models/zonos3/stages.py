@@ -46,6 +46,7 @@ def create_preprocessing_executor(
     max_input_seconds: float,
     silence_prefill_frames: int,
     max_concurrency: int,
+    max_encode_batch: int,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     """Build the prompt preprocessor with the encoders required by the checkpoint."""
     snapshot_directory = serving_checkpoint(model_path)
@@ -61,7 +62,13 @@ def create_preprocessing_executor(
         snapshot_directory, encoder_device
     )
     if reference_encoder.input_conv.weight.is_cuda:
-        reference_encoder.capture_encode_graphs()
+        # The references of concurrent workers encode together, padded to a power of two rows.
+        reference_encoder.capture_encode_graphs(
+            tuple(
+                2**exponent
+                for exponent in range((max_encode_batch - 1).bit_length() + 1)
+            )
+        )
     else:
         pass
     if config.chat_format is not None:

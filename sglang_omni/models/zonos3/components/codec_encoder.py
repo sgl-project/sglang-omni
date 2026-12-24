@@ -62,6 +62,8 @@ LANE_FRAMES = 300
 LANE_CONTEXT_FRAMES = 150
 # note (zhaochenyang20): Only the teacher sees the whole zero-padded lane; the acoustic encoder and the semantic modules are causal, so they run on the lane's real frames padded to a multiple of this many, one CUDA graph per length; on one H100 a 7.7 s reference encodes in 43 ms instead of the whole lane's 65 ms.
 ENCODE_GRAPH_BUCKET_FRAMES = 8
+# note (XXXXRT666): Lanes of concurrent references share one replay; a batch pads its lanes to this coarser bucket so each row count adds 19 graphs, not 38. On one H200 a 4.8 s reference's lane took 9.4 ms of replay alone.
+BATCHED_ENCODE_GRAPH_BUCKET_FRAMES = 16
 TEACHER_LANE_SAMPLES = math.ceil(
     LANE_FRAMES * EXTERNAL_SAMPLES_PER_FRAME * TEACHER_SAMPLE_RATE_HZ / SAMPLE_RATE_HZ
 )
@@ -115,7 +117,7 @@ class ReferenceLane:
 
 @dataclass(kw_only=True)
 class ReferenceEncodeGraph:
-    """A captured lane length bucket: replay reads the lane's waveforms and writes its codes in place."""
+    """A captured (row count, lane length bucket): replay reads the rows' waveforms and writes their codes in place."""
 
     graph: ReplayableGraph
     internal_waveform: torch.Tensor
@@ -156,7 +158,9 @@ class Zonos3CodecEncoder(nn.Module):
         )
         self.quantizer = SemanticResidualQuantizer()
         self.semantic_features = semantic_features
-        self.encode_graphs: dict[int, ReferenceEncodeGraph] = {}
+        self.encode_graphs: dict[tuple[int, int], ReferenceEncodeGraph] = {}
+        # The largest captured row count; batches of more lanes than this replay in parts.
+        self.max_encode_rows: int = 1
         # Plain attributes, set on the encoder's device after loading: RoPE tables of the longest lane's first stage, which every stage slices.
         self.rotary_cos: torch.Tensor | None = None
         self.rotary_signed_sin: torch.Tensor | None = None
@@ -267,7 +271,7 @@ class Zonos3CodecEncoder(nn.Module):
     def lane_codes(
         self, internal_waveform: torch.Tensor, teacher_waveform: torch.Tensor
     ) -> torch.Tensor:
-        """(10, bucket frames) codes of one lane's device waveforms; the teacher waveform always spans the whole lane."""
+        """(B, 10, bucket frames) codes of B lanes' device waveforms; each teacher waveform always spans the whole lane."""
         device_type = internal_waveform.device.type
         assert self.rotary_cos is not None and self.rotary_signed_sin is not None
         with torch.autocast(device_type, dtype=torch.bfloat16, cache_enabled=False):
@@ -296,9 +300,9 @@ class Zonos3CodecEncoder(nn.Module):
                     self.uses_fused_encoder,
                     uses_flash_attention=self.uses_flash_attention,
                 )
-        semantic_states = self.semantic_features(teacher_waveform, LANE_FRAMES)[
-            ..., : hidden_states.shape[-1]
-        ]
+        semantic_states = self.semantic_features(
+            teacher_waveform, LANE_FRAMES, hidden_states.shape[-1]
+        )
         with torch.autocast(device_type, dtype=torch.bfloat16, cache_enabled=False):
             semantic_states = self.semantic_encoder(semantic_states)
         semantic_codes, semantic_quantized = self.quantizer.semantic_quantizer.encode(
@@ -309,11 +313,11 @@ class Zonos3CodecEncoder(nn.Module):
         residual_codes = self.quantizer.encode_residual(
             hidden_states, semantic_prediction
         )
-        return torch.cat([semantic_codes[:, None], residual_codes], dim=1)[0]
+        return torch.cat([semantic_codes[:, None], residual_codes], dim=1)
 
     @torch.inference_mode()
-    def capture_encode_graphs(self) -> None:
-        """Capture every lane length bucket before serving, so no capture overlaps the vocoder's."""
+    def capture_encode_graphs(self, row_counts: tuple[int, ...] = (1,)) -> None:
+        """Capture every lane length bucket of each row count before serving, so no capture overlaps the vocoder's."""
         device = self.input_conv.weight.device
         graph_backend = current_platform.get_device_graph_backend(device)
         if graph_backend is None:
@@ -326,34 +330,31 @@ class Zonos3CodecEncoder(nn.Module):
             graph_pool = graph_backend.graph_pool_handle()
             graph_stream = device_module.Stream(device=device)
             # note (zhaochenyang20): the graphs share one pool, so longest first each shorter bucket reuses blocks the longer ones freed; on one H100 the reference encoder reserved 8.8 GiB shortest first and 5.3 GiB longest first.
-            for bucket_frames in reversed(
-                (
-                    *range(
-                        ENCODE_GRAPH_BUCKET_FRAMES,
-                        LANE_FRAMES,
-                        ENCODE_GRAPH_BUCKET_FRAMES,
-                    ),
-                    LANE_FRAMES,
-                )
-            ):
-                internal_waveform = torch.zeros(
-                    1, bucket_frames * INTERNAL_SAMPLES_PER_FRAME, device=device
-                )
-                teacher_waveform = torch.zeros(1, TEACHER_LANE_SAMPLES, device=device)
-                graph_stream.wait_stream(current_stream)
-                with device_module.stream(graph_stream):
-                    self.lane_codes(internal_waveform, teacher_waveform)
-                current_stream.wait_stream(graph_stream)
-                with graph_backend.capture(
-                    pool=graph_pool, stream=graph_stream, thread_local_errors=True
-                ) as graph:
-                    codes = self.lane_codes(internal_waveform, teacher_waveform)
-                self.encode_graphs[bucket_frames] = ReferenceEncodeGraph(
-                    graph=graph,
-                    internal_waveform=internal_waveform,
-                    teacher_waveform=teacher_waveform,
-                    codes=codes,
-                )
+            for row_count in sorted(row_counts, reverse=True):
+                for bucket_frames in reversed(encode_graph_buckets(row_count)):
+                    internal_waveform = torch.zeros(
+                        row_count,
+                        bucket_frames * INTERNAL_SAMPLES_PER_FRAME,
+                        device=device,
+                    )
+                    teacher_waveform = torch.zeros(
+                        row_count, TEACHER_LANE_SAMPLES, device=device
+                    )
+                    graph_stream.wait_stream(current_stream)
+                    with device_module.stream(graph_stream):
+                        self.lane_codes(internal_waveform, teacher_waveform)
+                    current_stream.wait_stream(graph_stream)
+                    with graph_backend.capture(
+                        pool=graph_pool, stream=graph_stream, thread_local_errors=True
+                    ) as graph:
+                        codes = self.lane_codes(internal_waveform, teacher_waveform)
+                    self.encode_graphs[row_count, bucket_frames] = ReferenceEncodeGraph(
+                        graph=graph,
+                        internal_waveform=internal_waveform,
+                        teacher_waveform=teacher_waveform,
+                        codes=codes,
+                    )
+            self.max_encode_rows = max(row_counts)
 
     def reference_lanes(self, waveform: torch.Tensor) -> list[ReferenceLane]:
         """Cut a (1, samples) 44.1 kHz waveform into lanes on its device, where both resamplers run."""
@@ -379,11 +380,7 @@ class Zonos3CodecEncoder(nn.Module):
             source_frame = max(output_start_frame - LANE_CONTEXT_FRAMES, 0)
             output_end_frame = min(frame_count, source_frame + LANE_FRAMES)
             lane_frames = output_end_frame - source_frame
-            bucket_frames = min(
-                math.ceil(lane_frames / ENCODE_GRAPH_BUCKET_FRAMES)
-                * ENCODE_GRAPH_BUCKET_FRAMES,
-                LANE_FRAMES,
-            )
+            bucket_frames = lane_bucket_frames(lane_frames, 1)
             lanes.append(
                 ReferenceLane(
                     internal_waveform=F.pad(
@@ -419,32 +416,85 @@ class Zonos3CodecEncoder(nn.Module):
         return lanes
 
     @torch.inference_mode()
-    def encode_lanes(self, lanes: list[ReferenceLane]) -> torch.Tensor:
-        """(10, frames) device codes of a clip's lanes, one graph replay of the lane's bucket (or an eager pass) each."""
+    def encode_lane_batch(self, lanes: list[ReferenceLane]) -> torch.Tensor:
+        """(lanes, 10, bucket frames) device codes of lanes encoded together, a view the next replay overwrites.
+
+        One replay of the smallest captured power of two rows that holds them, or an eager pass. Rows never mix, so the rows past the lanes keep whatever an earlier replay left.
+        """
         device = self.input_conv.weight.device
-        codes = torch.empty(
-            (CODEBOOK_COUNT, lanes[-1].output_end_frame),
-            dtype=torch.int64,
-            device=device,
+        lane_count = len(lanes)
+        row_count = 1 << (lane_count - 1).bit_length()
+        bucket_frames = lane_bucket_frames(
+            max(lane.internal_waveform.shape[1] for lane in lanes)
+            // INTERNAL_SAMPLES_PER_FRAME,
+            row_count,
         )
-        for lane in lanes:
-            encode_graph = self.encode_graphs.get(
-                lane.internal_waveform.shape[1] // INTERNAL_SAMPLES_PER_FRAME
+        encode_graph = self.encode_graphs.get((row_count, bucket_frames))
+        if encode_graph is None:
+            internal_waveform = torch.zeros(
+                lane_count, bucket_frames * INTERNAL_SAMPLES_PER_FRAME, device=device
             )
-            if encode_graph is None:
-                lane_codes = self.lane_codes(
-                    lane.internal_waveform.to(device),
-                    lane.teacher_waveform.to(device),
-                )
+            teacher_waveform = torch.zeros(
+                lane_count, TEACHER_LANE_SAMPLES, device=device
+            )
+        else:
+            internal_waveform = encode_graph.internal_waveform
+            teacher_waveform = encode_graph.teacher_waveform
+        for row, lane in enumerate(lanes):
+            sample_count = lane.internal_waveform.shape[1]
+            internal_waveform[row, :sample_count].copy_(lane.internal_waveform[0])
+            if sample_count < internal_waveform.shape[1]:
+                internal_waveform[row, sample_count:].zero_()
             else:
-                encode_graph.internal_waveform.copy_(lane.internal_waveform)
-                encode_graph.teacher_waveform.copy_(lane.teacher_waveform)
-                encode_graph.graph.replay()
-                lane_codes = encode_graph.codes
-            codes[:, lane.output_start_frame : lane.output_end_frame] = lane_codes[
-                :,
-                lane.output_start_frame
-                - lane.source_frame : lane.output_end_frame
-                - lane.source_frame,
-            ]
-        return codes
+                pass
+            teacher_waveform[row].copy_(lane.teacher_waveform[0])
+        if encode_graph is None:
+            return self.lane_codes(internal_waveform, teacher_waveform)
+        else:
+            encode_graph.graph.replay()
+            return encode_graph.codes[:lane_count]
+
+    @torch.inference_mode()
+    def encode_lanes(self, lanes: list[ReferenceLane]) -> torch.Tensor:
+        """(10, frames) device codes of a clip's lanes, each encoded alone."""
+        return stitch_lane_codes(
+            lanes, [self.encode_lane_batch([lane])[0].clone() for lane in lanes]
+        )
+
+
+def encode_graph_buckets(row_count: int) -> tuple[int, ...]:
+    """Captured lane lengths in frames of a row count, finer for a lane alone."""
+    bucket_frames = (
+        ENCODE_GRAPH_BUCKET_FRAMES
+        if row_count == 1
+        else BATCHED_ENCODE_GRAPH_BUCKET_FRAMES
+    )
+    return (*range(bucket_frames, LANE_FRAMES, bucket_frames), LANE_FRAMES)
+
+
+def lane_bucket_frames(lane_frames: int, row_count: int) -> int:
+    """The captured lane length of a row count that holds lane_frames frames."""
+    return next(
+        bucket_frames
+        for bucket_frames in encode_graph_buckets(row_count)
+        if bucket_frames >= lane_frames
+    )
+
+
+def stitch_lane_codes(
+    lanes: list[ReferenceLane], lane_codes: list[torch.Tensor]
+) -> torch.Tensor:
+    """(10, frames) codes of a clip from its lanes' (10, bucket frames) codes, on their device."""
+    codes = torch.empty(
+        (CODEBOOK_COUNT, lanes[-1].output_end_frame),
+        dtype=lane_codes[0].dtype,
+        device=lane_codes[0].device,
+    )
+    for lane, codes_of_lane in zip(lanes, lane_codes, strict=True):
+        codes[:, lane.output_start_frame : lane.output_end_frame] = codes_of_lane[
+            :,
+            lane.output_start_frame
+            - lane.source_frame : lane.output_end_frame
+            - lane.source_frame,
+        ]
+    return codes
