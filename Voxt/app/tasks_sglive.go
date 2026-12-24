@@ -59,13 +59,15 @@ type sgliveState struct {
 	sgliveTypes func() bool
 	// sgliveSends reports whether a screenshot is on its way to a model, for the
 	// card of the task that spoke last; nil without a gateway.
-	sgliveSends func(taskRun) bool
+	sgliveSends      func(taskRun) bool
+	sgliveWatchState // tasks_sglive_press.go
 }
 
 func (a *app) useSGLive(endpoint string) {
 	link := &sgliveLink{endpoint: endpoint, turned: func(snap harness.Snapshot) {
 		a.post(func() { a.speakAnswer(snap) })
 	}}
+	a.watchForSGLive(link)
 	a.onSession = append(a.onSession, a.silenceForRecording)
 	a.afterSession = append(a.afterSession, func(_, _ session.Snapshot) { a.syncTaskComposing() })
 	a.tasks.sglive, a.tellComposing, a.sgliveTypes, a.sgliveSends = true, link.compose, link.typesHere, link.sends
@@ -75,10 +77,13 @@ func (a *app) useSGLive(endpoint string) {
 	}
 }
 
-// taskComposing reports whether the user speaks or writes to a task: from the
+// taskComposing reports whether the user speaks, or writes to a task: from the
 // start of the recording until the draft is sent, thrown away or left alone.
+//
+// Note (Jiaxin Deng): a dictation counts too. A click meanwhile could move the
+// field that its text goes to.
 func (a *app) taskComposing() bool {
-	return a.sess.Task && a.sess.State.Live() ||
+	return a.sess.State.Live() ||
 		strings.TrimSpace(a.tasksUI.draft) != "" && a.now().Sub(a.draftChanged) < sgliveDraftHold
 }
 
@@ -125,7 +130,9 @@ type sgliveLink struct {
 	uploads   map[int]bool // the screenshots on their way to a model, by id
 	uploading time.Time    // when the last of them started
 
-	hand sglive.Hand // acts here for a gateway that has no screen of its own
+	hand    sglive.Hand // acts here for a gateway that has no screen of its own
+	watch   sgliveWatch
+	presses int // the clicks that asked the user so far
 }
 
 // sgliveRun is one task's view of the gateway: a taskRun.
@@ -135,6 +142,8 @@ type sgliveRun struct {
 	snap    harness.Snapshot
 	turn    sglive.Turn
 	screen  sgliveScreen // where the next words were said
+	press   *sglivePress // the click that waits for the user's yes
+	replied sgliveScreen // where the user was at the last answer; needs link.mu
 }
 
 func (r *sgliveRun) Start()                               {}
@@ -160,7 +169,7 @@ func (r *sgliveRun) SayWithBackup(words, _, _ string) error {
 		return harness.ErrStopping
 	}
 	other := l.run
-	if other != nil && other.snap.State == harness.Asking && other.turn.Ask.Confirms() {
+	if other != nil && other.snap.State == harness.Asking && (other.press.open() || other.turn.Ask.Confirms()) {
 		return errSGLiveConfirming
 	}
 	replaces := other != nil && other != r && other.snap.State.Busy()
@@ -177,6 +186,7 @@ func (r *sgliveRun) SayWithBackup(words, _, _ string) error {
 	id := rand.Text()
 	r.turn.Sent(id)
 	screen := r.screen
+	screen.run, screen.request = r, id
 	l.hand.Begin(id, &screen)
 	l.run = r
 	l.queued++
@@ -200,6 +210,7 @@ func (l *sgliveLink) send(r *sgliveRun, id, words, app string, replaces bool) {
 	}
 	l.mu.Unlock()
 	if err != nil {
+		l.hand.Ended(id) // no gateway will say so
 		return
 	}
 	if replaces {
@@ -368,14 +379,17 @@ func (l *sgliveLink) drop(client *sglive.Client, reason harness.Reason, err erro
 	}
 }
 
-func (r *sgliveRun) Stop() {
+func (r *sgliveRun) Stop() { r.stop((*sglive.Hand).Stop) }
+
+// stop ends the task. acts says to the Hand why.
+func (r *sgliveRun) stop(acts func(*sglive.Hand)) {
 	l := r.link
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.run != r || !r.snap.State.Busy() || r.snap.State == harness.Stopping {
 		return
 	}
-	l.hand.Stop()
+	acts(&l.hand)
 	if l.client == nil { // nothing was sent
 		r.finish(harness.Stopped)
 		return
@@ -408,6 +422,13 @@ func (r *sgliveRun) Allow(ask string, yes bool) error {
 	l := r.link
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if r.asks(ask) && r.press.open() {
+		r.press.answer <- yes
+		r.press = nil
+		r.showAsk()
+		r.touch()
+		return nil
+	}
 	if !r.asks(ask) || !r.turn.Ask.Confirms() {
 		return harness.ErrNoAsk
 	}
@@ -434,7 +455,12 @@ func (r *sgliveRun) Answer(ask string, answers map[string]string) error {
 			return harness.ErrNoAsk
 		}
 	}
-	go l.reply(l.client, func(client *sglive.Client) error { return client.Answer(context.Background(), id, text) })
+	request := rand.Text()
+	r.turn.Answered(request)
+	r.replied = r.screen
+	go l.reply(l.client, func(client *sglive.Client) error {
+		return client.Answer(context.Background(), id, request, text)
+	})
 	return nil
 }
 

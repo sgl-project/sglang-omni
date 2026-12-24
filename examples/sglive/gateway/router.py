@@ -28,19 +28,32 @@ SWITCH_TAB_RULE = (
 )
 
 
+INTRO = (
+    "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
+    "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool."
+)
+SKIP_RULE = (
+    "The transcript itself is typed; "
+    "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
+    "copied exactly, or an empty string.\n"
+)
+PRESS_KEY_RULE = (
+    "press_key: only when one key press is the whole request and nothing has to be selected or found first: a "
+    "new line, undo, save, or a key the user names. Deleting or changing existing text is not a key press.\n"
+)
+
+
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
 # three times faster than a screenshot step; it also cannot be distracted by what is on the screen.
 def router_prompt(desktop: bool, macos: bool) -> str:
     return (
-        "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
-        "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool.\n"
+        INTRO
+        + "\n"
         + (OPEN_APP_RULE if desktop else SWITCH_TAB_RULE)
-        + "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
-        "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
-        "copied exactly, or an empty string.\n"
-        "press_key: only when one key press is the whole request and nothing has to be selected or found first: a "
-        "new line, undo, save, or a key the user names. Deleting or changing existing text is not a key press.\n"
-        "look: "
+        + "dictate: the user dictates text and it belongs where the cursor already is. "
+        + SKIP_RULE
+        + PRESS_KEY_RULE
+        + "look: "
         + (
             ""
             if desktop and not macos
@@ -61,6 +74,33 @@ def router_prompt(desktop: bool, macos: bool) -> str:
         "It stops being dictation only when the words tell the computer to do something (open or switch to an "
         "app, click or find something, change or delete what is already written, save, send, play) or are plainly "
         "meant for someone in the room."
+    )
+
+
+# Note (Yihao Quan): several rules of router_prompt claim the same words. For a dictated question Qwen3.8-27B followed look, and for thanks DeepSeek followed dictate. This prompt describes each tool once.
+def dictation_prompt(desktop: bool) -> str:
+    return (
+        INTRO
+        + " The user is dictating a text: the last entries of the session are what they said and what was typed. "
+        "See whom the next words are for: the text, you, or someone who is with the user now.\n"
+        "dictate: the next words of the text. This is the usual case, in the same language or another, however short or "
+        "odd: a list marker (第一条), a heading (Chapter three), a fragment, a statement (the key is under the mat, 雨停了), "
+        "a to-do (call the bank, 交电费), a question about people, plans or things but not about you or this text (who "
+        "called, 几点见面, how is your new job, 我们送他什么: written down, not answered), a remark, a message or greetings to "
+        "pass on to someone who is not there (give my love to Grandma, 替我问候外婆), a sentence that merely mentions an app "
+        "or a key, a contrast (not today, tomorrow; 不是今天，是明天). "
+        + SKIP_RULE
+        + (OPEN_APP_RULE if desktop else SWITCH_TAB_RULE)
+        + PRESS_KEY_RULE
+        + "look (it takes no arguments): the words tell you to do anything else with the computer: click or find "
+        "something, scroll, change, format or delete what is already written (make that Friday, 把三点改成四点), print it, "
+        "send or mail it to someone (发给老板), play music or a game, change the volume (放首歌, 声音大一点); or they ask you "
+        "what you can do, what you heard or what was typed (你听清了吗, can you spell that, how long is it now, did you get "
+        "that down).\n"
+        "ignore: thanks or praise for you, a filler such as 那个 or 嗯, or words to someone who is with the user now, who "
+        "can hear and answer: a greeting, a reply such as yes or no, an offer, what they want to eat or drink, asking "
+        "them to do or stop something here, telling them what the user does right now (come in and sit down, 我马上过来, "
+        "leave it over there, 不要辣的)."
     )
 
 
@@ -357,6 +397,25 @@ def instant(text: str) -> dict[str, str | int] | None:
         return None
 
 
+def is_dictating(log: list[str]) -> bool:
+    """Whether the last request had its own words typed. Spoken new lines after it do not end the dictation."""
+    enter = {"action": "press_key", "key": "Enter"}
+    while (
+        len(log) > 1
+        and log[-1].startswith("  you: press_key Enter")
+        # In a search box or a chat this one submits the words.
+        and "回车" not in log[-2]
+        and instant(log[-2][len('User: "') : -1]) == enter
+    ):
+        log = log[:-2]
+    return (
+        len(log) > 1
+        and log[-2].startswith('User: "')
+        # Only the router logs type_text, and only for the user's own words. The agent that sees the screen logs type.
+        and log[-1].startswith("  you: type_text ")
+    )
+
+
 async def route_request(
     http: httpx.AsyncClient,
     base_url: str,
@@ -366,6 +425,7 @@ async def route_request(
     screen: str,
     vocabulary: str,
     reasoning: str | None = None,
+    is_same_window: bool = True,
 ) -> dict:
     if (route := instant(text)) is not None:
         return route
@@ -374,6 +434,10 @@ async def route_request(
         ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
     )
     session = "\n".join(log) or "(nothing yet)"
+    if is_same_window and is_dictating(log):
+        prompt = dictation_prompt(DESKTOP)
+    else:
+        prompt = router_prompt(DESKTOP, MACOS or CLIENT)
     body = {
         "model": model,
         "max_tokens": 300,
@@ -388,7 +452,7 @@ async def route_request(
         "messages": [
             {
                 "role": "system",
-                "content": router_prompt(DESKTOP, MACOS or CLIENT).format(
+                "content": prompt.format(
                     target=target,
                     page="the screen" if DESKTOP else "a page",
                     vocabulary=vocabulary,

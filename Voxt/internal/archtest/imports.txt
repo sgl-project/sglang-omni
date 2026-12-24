@@ -82,6 +82,7 @@ session settings
 session snippet
 session store
 session vad
+sglive helper/proto
 snippet lang
 store/sqlitestore core
 store/sqlitestore store
