@@ -150,3 +150,4 @@ report	fix	symptom	level	check
 #5274	#5653	Adding Return when recording starts drops the held shortcut's release	M	testLongPressReleaseAfterBindingsChange
 #4893	#5979	The overlay shows the microphone as started while a Bluetooth headset delivers only digital silence at the start	L	TestWaitingThroughDigitalSilence
 #6168	#6229	Editing separate clauses around an English word suggests both clauses as one dictionary term	L	TestEditToSuggestion
+#5336	#5933	Meetings capture silence on the system track when the default output exposes input streams (such as BoomAudio)	M	testTapPCMBufferReadsTrailingTapBufferPastSilentSubdeviceInput
