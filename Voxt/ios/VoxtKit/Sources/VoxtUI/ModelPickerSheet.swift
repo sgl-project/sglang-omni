@@ -439,7 +439,6 @@ struct ActiveSpeechPickerSheet: View {
                                 localRow(
                                     title: L("Qwen3-ASR 1.7B"),
                                     subtitle: L("Offline multilingual"),
-                                    choice: LocalEngines.available ? .qwen3_17B : nil,
                                     engine: .localANE,
                                     selected: isQwenActive
                                 )

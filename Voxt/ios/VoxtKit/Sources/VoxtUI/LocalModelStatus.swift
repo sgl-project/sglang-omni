@@ -87,19 +87,34 @@ struct LocalModelsSection: View {
     }
 }
 
-/// One local model in the same words and scale everywhere: quality, speed and size out of three, then what they mean.
+/// One local model in the same words everywhere: what it is good at, who it suits and its download.
 struct LocalFactsText: View {
+    @Environment(\.voxtTheme) private var theme
     var name: String?
     let facts: LocalModelFacts
     let note: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: VoxtSpacing.sp1) {
             if let name { Text(verbatim: name).bold() }
-            Text(LocalModelStatus.scale(facts)).accessibilityLabel(LocalModelStatus.spokenScale(facts))
+            ViewThatFits(in: .horizontal) {  // large text: one tag below the other
+                HStack(spacing: VoxtSpacing.sp1) { tags }
+                VStack(alignment: .leading, spacing: VoxtSpacing.sp1) { tags }
+            }
             Text(note)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var tags: some View {
+        ForEach(facts.tags, id: \.self) {
+            Text(LocalModelStatus.label($0))
+                .fontWeight(.medium)
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(theme.colors.textPrimary.color.opacity(0.1)))  // cards and page alike, light and dark
+        }
     }
 }
 
@@ -140,31 +155,26 @@ enum LocalModelStatus {
         }
     }
 
-    static func scale(_ facts: LocalModelFacts) -> String {
-        levels(facts).map { $0 + " " + String(repeating: "\u{25CF}", count: $1.rawValue) + String(repeating: "\u{25CB}", count: 3 - $1.rawValue) }
-            .joined(separator: "   ")
-    }
-    static func spokenScale(_ facts: LocalModelFacts) -> String {
-        levels(facts).map { L("%@: %d of 3", $0, $1.rawValue) }.joined(separator: ", ")
-    }
-    private static func levels(_ facts: LocalModelFacts) -> [(String, LocalModelFacts.Level)] {
-        [(L("Quality"), facts.quality), (L("Speed"), facts.speed), (L("Size"), facts.size)]
+    static func label(_ tag: LocalModelFacts.Tag) -> String {
+        switch tag {
+        case .fast: L("Fast")
+        case .compact: L("Space-saving")
+        case .mostAccurate: L("Most accurate")
+        case .mostThorough: L("Most thorough")
+        }
     }
     static func note(_ choice: LocalRecognitionChoice) -> String {
-        (choice == .qwen3_17B ? L("About 3.9% of words wrong in our tests.") : L("About 4.3% of words wrong in our tests.")) + "\n" + room(choice.facts, choice.compileSpace)
+        (choice == .qwen3_17B ? L("Catches more of your words, for text that matters.") : L("Light and quick, for everyday dictation."))
+            + "\n" + download(choice.facts)
     }
     static func note(_ choice: LocalCleanupChoice) -> String {
-        (choice == .qwen3_4B ? L("Follows most corrections you make while speaking.") : L("Removes some filler words. Rarely follows a correction you make while speaking."))
-            + "\n" + room(choice.facts, choice.compileSpace)
+        (choice == .qwen3_4B ? L("Detailed cleanup that follows your corrections as you speak.") : L("Quick, light cleanup for everyday messages."))
+            + "\n" + download(choice.facts)
     }
-    private static func room(_ facts: LocalModelFacts, _ space: Int64) -> String {
-        L("Download %@, memory %@, free space to prepare it %@.", rounded(facts.downloadBytes), rounded(facts.memoryBytes), rounded(space))
-    }
+    private static func download(_ facts: LocalModelFacts) -> String { L("Download: %@", rounded(facts.downloadBytes)) }
     /// One decimal from 1 GB on: these are guides.
     static func rounded(_ n: Int64) -> String { LocalSetup.bytes(n < 1_000_000_000 ? n : (n + 50_000_000) / 100_000_000 * 100_000_000) }
-    static var preparation: String {
-        L("Preparing a model for the first time takes about a minute. When memory is short, Voxt recommends loading recognition and Qwen3-4B in turns.")
-    }
+    static var preparation: String { L("The first setup takes about a minute per model.") }
 
     static func name(_ mode: LocalMemoryMode) -> String { mode == .together ? L("Keep both loaded") : L("Load in turns") }
     /// The choice in the picker: keeping both stays selectable where iOS gives too little memory, and says so.

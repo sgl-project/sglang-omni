@@ -34,29 +34,19 @@ public enum LocalRecognitionChoice: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// What a user reads about a local model before choosing it. The levels compare the models of this app with each other.
-/// The numbers are measurements: an iPhone for speed and memory, a Mac for quality.
+/// What a user reads about a local model before choosing it, with one line of text from VoxtUI: what it is good at, never
+/// what it is not.
 public struct LocalModelFacts: Equatable, Sendable {
-    public enum Level: Int, CaseIterable, Sendable { case low = 1, medium, high }
-    /// Recognition: words right in 917 recordings. Cleanup: spoken corrections followed.
-    public var quality: Level
-    /// From the end of a recording to the text.
-    public var speed: Level
-    /// Download and memory together.
-    public var size: Level
+    public enum Tag: CaseIterable, Sendable { case fast, compact, mostAccurate, mostThorough }
+    public var tags: [Tag]
     public var downloadBytes: Int64
-    /// The app's memory with only this model loaded.
-    public var memoryBytes: Int64
-    /// Battery use. nil: not measured, and not shown.
-    public var battery: Level?
 }
 
 extension LocalRecognitionChoice {
     public var facts: LocalModelFacts {
         switch self {
-        case .qwen3_06B: LocalModelFacts(quality: .medium, speed: .high, size: .low, downloadBytes: 860_000_000, memoryBytes: 1_200_000_000)
-        case .qwen3_17B: LocalModelFacts(quality: .high, speed: .medium, size: .medium, downloadBytes: Qwen3ASRANEModelStore.totalBytes,
-                                         memoryBytes: 2_500_000_000)
+        case .qwen3_06B: LocalModelFacts(tags: [.fast, .compact], downloadBytes: 860_000_000)
+        case .qwen3_17B: LocalModelFacts(tags: [.mostAccurate], downloadBytes: Qwen3ASRANEModelStore.totalBytes)
         }
     }
 }
@@ -64,8 +54,8 @@ extension LocalRecognitionChoice {
 extension LocalCleanupChoice {
     public var facts: LocalModelFacts {
         switch self {
-        case .qwen35_08B: LocalModelFacts(quality: .low, speed: .high, size: .low, downloadBytes: 904_000_000, memoryBytes: 700_000_000)
-        case .qwen3_4B: LocalModelFacts(quality: .high, speed: .low, size: .high, downloadBytes: 3_260_000_000, memoryBytes: 3_000_000_000)
+        case .qwen35_08B: LocalModelFacts(tags: [.fast, .compact], downloadBytes: 904_000_000)
+        case .qwen3_4B: LocalModelFacts(tags: [.mostThorough], downloadBytes: 3_260_000_000)
         }
     }
 }
