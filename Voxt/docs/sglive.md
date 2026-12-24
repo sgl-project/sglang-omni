@@ -10,7 +10,7 @@ Set `VOXTNEW_SGLIVE` to the address of a running gateway when you start Voxt. Qu
 open --env VOXTNEW_SGLIVE=ws://127.0.0.1:8900/ws build/darwin-arm64/Voxt.app
 ```
 
-Every task then goes to that gateway instead of DeepSeek Harness. Turn on Tasks in Settings, press the task shortcut, say what to do, and select **Send**. The card shows each action, asks before the gateway sends, submits, deletes, or pays, and has the **Stop** button. Selected text stays in Voxt: the gateway sees the screen itself, and a stop word in the text would stop it. All tasks share one connection, so the words of a second task stop the first one. A task goes on only with what began it: after you change the variable, start a new task (`TestSGLiveTaskKeepsItsBackend`).
+Every task then goes to that gateway instead of DeepSeek Harness. Turn on Tasks in Settings. The first time, Voxt says that the gateway can send pictures of the whole screen to its model, and Cancel leaves Tasks off. Then press the task shortcut, say what to do, and select **Send**. The card shows each action, asks before the gateway sends, submits, deletes, or pays, and has the **Stop** button. Selected text stays in Voxt: the gateway sees the screen itself, and a stop word in the text would stop it. All tasks share one connection, so the words of a second task stop the first one. A task goes on only with what began it: after you change the variable, start a new task (`TestSGLiveTaskKeepsItsBackend`).
 
 To hear the answers, also set `VOXTNEW_SGLIVE_SPEAK` to `1`:
 

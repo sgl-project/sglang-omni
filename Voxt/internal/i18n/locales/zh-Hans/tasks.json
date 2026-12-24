@@ -228,6 +228,7 @@
   "It wants to run a command": "要运行一条命令",
   "It wants to do this on the screen": "要在屏幕上做这一步",
   "SGLive asks before it sends, submits, deletes or pays.": "发送、提交、删除或付款之前，SGLive 会先问你。",
+  "During a task, the SGLive gateway can take pictures of your whole screen. It sends them, your request and the names of buttons and windows to the model set in the gateway. Voxt does not know which model that is. If the model runs elsewhere, this data leaves your Mac.\nClose anything you do not want to share. The gateway can also click and type in your apps.": "执行任务时，SGLive 网关可能会截取整个屏幕，并把截图、你的要求以及按钮和窗口的名称发给网关里设置的模型。Voxt 不知道那是哪个模型。如果模型不在这台 Mac 上运行，这些数据会离开这台 Mac。\n请先关闭不想分享的内容。网关还可以在你的 App 里点击和输入。",
   "SGLive did not take this as a request.": "SGLive 没有把这句话当成请求。",
   "Look at the screen and do only what is left of this request:": "看一下屏幕，只做这条请求里还没做完的部分：",
   "SGLive could not do this request.": "SGLive 没能完成这条请求。",

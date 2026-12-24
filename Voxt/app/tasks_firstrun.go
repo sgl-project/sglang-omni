@@ -60,7 +60,7 @@ func (a *app) fixTask(id, action string) {
 		a.openProviderDialog(local.LLM, taskKeyProvider)
 		a.provDlg.taskKeyOnly = true
 	case taskFixTold:
-		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = true })
+		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold, s.Features.TaskToldSGLive = true, a.tasks.sglive })
 	case taskFixFolder:
 		a.tasks.problem = nil
 		a.chooseTasksFolder()

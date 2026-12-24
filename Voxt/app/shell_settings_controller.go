@@ -267,7 +267,11 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 	}
 	state := a.dialogCache.state
 	if !state.Open {
+		a.tasks.askSGLive = false // closing Settings leaves tasks off
 		return state
+	}
+	if a.tasks.askSGLive {
+		state.SGLiveAsk = sgliveNotice(i18n.CurrentTranslator())
 	}
 	switch strings.TrimPrefix(state.Path, "/") {
 	case "general":
