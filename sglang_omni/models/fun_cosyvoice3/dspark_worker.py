@@ -9,7 +9,7 @@ this worker feeds every verify row's history to dspark_sampling.exact_accept.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from threading import Lock
 
@@ -27,7 +27,7 @@ from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
 from sglang.srt.models.dspark import BaseDSparkMarkovHead
-from sglang.srt.runtime_context import get_exec, get_parallel
+from sglang.srt.runtime_context import get_exec, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
@@ -48,6 +48,10 @@ from sglang.srt.speculative.ragged_verify import (
 from sglang.srt.speculative.spec_tp_sync import SpecTpSync
 from sglang.srt.utils import DynamicGradMode
 
+from sglang_omni.models.fun_cosyvoice3.decode_burst import (
+    DecodeBurstRunner,
+    reserve_burst_kv,
+)
 from sglang_omni.models.fun_cosyvoice3.dspark_draft import (
     FunCosyVoice3DSparkDraftModel,
     MirroredMarkovHead,
@@ -59,6 +63,7 @@ from sglang_omni.models.fun_cosyvoice3.dspark_sampling import (
     DraftSamplingState,
     ExactAccept,
     exact_accept,
+    recent_token_window,
     sample_draft_block,
 )
 from sglang_omni.models.fun_cosyvoice3.exact_draft_graph import ExactDraftGraphSampler
@@ -73,11 +78,6 @@ if current_platform.is_cuda():
     from sglang.srt.layers.attention.flashattention_backend import FlashAttentionBackend
 else:
     pass
-
-
-def recent_token_window(output_ids: Sequence[int]) -> list[int]:
-    tokens = list(output_ids[-COSYVOICE3_RAS_WINDOW_SIZE:])
-    return [EMPTY_HISTORY_TOKEN] * (COSYVOICE3_RAS_WINDOW_SIZE - len(tokens)) + tokens
 
 
 @dataclass(kw_only=True)
@@ -409,6 +409,7 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
     """DSpark worker that mirrors the stage's sampling in drafting and verification."""
 
     request_histories: RequestHistories
+    decode_burst: DecodeBurstRunner | None = None
     single_output_ids: Sequence[int] | None = None
     single_output_length: int = 0
 
@@ -421,6 +422,10 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
         target_worker: SpeculativeTargetWorker,
     ) -> None:
         install_mirrored_draft_sampling()
+        if current_platform.is_cuda():
+            reserve_burst_kv()
+        else:
+            pass
         # note (wilsonzheng0327): the draft draw and the acceptance noise are local,
         # so tensor-parallel ranks would disagree on the committed tokens.
         if get_parallel().tp_size != 1:
@@ -517,6 +522,62 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
             device=self.device,
         )
 
+    @DynamicGradMode()
+    def capture_decode_bursts(self) -> None:
+        """Capture the graphs that chain a round's draft, verify and commit. Without
+        static FA3 graphs for every batch size a round keeps its host steps."""
+        backend = current_platform.get_device_graph_backend(torch.device(self.device))
+        draft_sampler = (
+            self._draft_sampler
+        )  # noqa: leading-underscore  # inherited sampler
+        runners = [
+            runner.decode_cuda_graph_runner
+            for runner in (self.target_worker.model_runner, self.draft_model_runner)
+        ]
+        schedule = get_schedule()
+        if (
+            backend is not None
+            and draft_sampler is not None
+            and all(
+                isinstance(runner, StaticFA3VerifyGraphRunner) for runner in runners
+            )
+            and max(runners[0].capture_bs) >= schedule.max_running_requests
+        ):
+            pass
+        elif schedule.disable_overlap_schedule:
+            return
+        else:
+            raise RuntimeError(
+                "Fun-CosyVoice3 async decode needs FA3 decode graphs for every batch "
+                "size; set enable_async_decode to false"
+            )
+
+        def write_draft_kv(
+            *,
+            target_hidden: torch.Tensor,
+            positions: torch.Tensor,
+            cache_loc_2d: torch.Tensor,
+            commit_lens: torch.Tensor,
+        ) -> None:
+            self._kv_injector.inject_target_hidden(  # noqa: leading-underscore  # inherited injector
+                target_hidden=target_hidden,
+                cache_loc=cache_loc_2d.reshape(-1),
+                cache_loc_2d=cache_loc_2d,
+                positions=positions,
+                commit_lens=commit_lens,
+            )
+
+        self.decode_burst = DecodeBurstRunner(
+            target_runner=runners[0],
+            draft_runner=runners[1],
+            draft_sampler=draft_sampler,
+            accept=self.exact_verify_executor.accept_function,
+            write_draft_kv=write_draft_kv,
+            req_to_token=self.model_runner.req_to_token_pool.req_to_token,
+            backend=backend,
+        )
+        self.decode_burst.capture()
+
     # note (wilsonzheng0327): compiled graphs guard on grad mode, so the warm-up runs
     # under the scheduler loop's mode.
     @DynamicGradMode()
@@ -591,6 +652,14 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
                     is_top_k_bounded,
                 )
 
+    def on_verify_complete_cpu(
+        self, num_correct_drafts_per_req: list[int], batch_size: int = 0
+    ) -> None:
+        if self.decode_burst is None:
+            pass
+        else:
+            self.decode_burst.count_rounds(num_correct_drafts_per_req)
+
     def _maybe_build_draft_sampler(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         self,
     ) -> ExactDraftGraphSampler:
@@ -607,7 +676,7 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
     def forward_batch_generation(
         self,
         batch: ScheduleBatch,
-        on_publish: None = None,
+        on_publish: Callable[[torch.Tensor], None] | None = None,
         grammar_barrier: None = None,
         *,
         pp_proxy_tensors: PPProxyTensors | None = None,
@@ -630,6 +699,15 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
                 or sampling_info.has_custom_logit_processor
                 or batch.return_logprob
             )
+            if self.decode_burst is not None:
+                result = self.decode_burst.run(batch)
+                if on_publish is not None:
+                    on_publish(result.new_seq_lens)
+                else:
+                    pass
+                return result
+            else:
+                pass
             draft_sampler = (
                 self._draft_sampler
             )  # noqa: leading-underscore  # inherited sampler
@@ -676,6 +754,10 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
             self.single_output_length = output_length
         else:
             self.single_output_ids = None
+            if self.decode_burst is not None:
+                self.decode_burst.note_prefill(batch.reqs)
+            else:
+                pass
         return super().forward_batch_generation(
             batch,
             on_publish,
