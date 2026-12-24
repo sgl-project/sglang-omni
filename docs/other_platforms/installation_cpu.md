@@ -143,6 +143,44 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 
 The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the [Qwen3-TTS cookbook](../cookbook/qwen3_tts.md) for request examples and other checkpoints.
 
+### Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)
+
+Audar-TTS-V1 Turbo has been validated on an Intel Xeon CPU: its GGUF backbone runs on the llama.cpp CPU backend and its NeuCodec codec on CPU torch. The `audar-tts` extra exists only in the CUDA `pyproject.toml`, so `pip install -e '.[audar-tts]'` can replace your CPU torch build. Install the same pins into the CPU environment instead:
+
+```bash
+pip install llama-cpp-python==0.3.34 neucodec==0.0.6 torchao==0.13.0
+```
+
+PyPI ships `llama-cpp-python` as source only, so pip builds llama.cpp with a C++17 compiler and CMake. Without `CMAKE_ARGS` the build has only the CPU backend and is tuned to the build host's CPU, so build it on the machine that serves. `neuphonic/neucodec` is gated on Hugging Face: accept its terms and export `HF_TOKEN` before the first start. The first start also downloads `facebook/w2v-bert-2.0` and the 1.07 GB GGUF; pass `--model-path` with a local directory that holds the GGUF to skip that download.
+
+Run inside the CPU environment installed above:
+
+```bash
+OMP_THREAD_LIMIT=16 SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --config examples/configs/audar_tts_turbo.yaml \
+  --allowed-local-media-path /path/to/references \
+  --port 8000
+```
+
+`OMP_THREAD_LIMIT` caps every OpenMP team in the server. Without it llama.cpp starts one decode thread per two logical CPUs and one prompt thread per logical CPU, and `OMP_NUM_THREADS` does not limit llama.cpp. On a two-socket Xeon 6980P with 512 logical CPUs, a warm request for a 4.6 s English clip took about 210 s without the cap and about 7 s with 16 threads; 32 threads gave the same latency on twice the cores, and 8 threads took about 10 s.
+
+Send one 5-15 second reference clip and its transcript:
+
+```bash
+curl http://localhost:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "audarai/Audar-TTS-V1-Turbo",
+    "input": "مرحبا، أهلا وسهلا بكم.",
+    "ref_audio": "file:///path/to/references/voice.wav",
+    "ref_text": "النص المطابق للمقطع المرجعي.",
+    "response_format": "wav"
+  }' \
+  --output audar.wav
+```
+
+The response is 24 kHz mono audio. A request with `stream: true` is accepted, but the audio arrives in one piece after generation finishes.
+
 <a id="numa"></a>
 
 ## NUMA placement
