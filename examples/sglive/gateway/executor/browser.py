@@ -70,10 +70,11 @@ def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
     if desktop:
         return shortcut
     else:
-        return "+".join(
-            BROWSER_KEYS.get(key_name.lower(), key_name)
-            for key_name in shortcut.split("+")
-        )
+        *prefix, key = shortcut.split("+")
+        names = [part.strip() for part in prefix]
+        # A final space can itself be the key, as in "Shift+ ".
+        names.append(key.strip() or key)
+        return "+".join(BROWSER_KEYS.get(name.lower(), name) for name in names)
 
 
 async def press_shortcut(page: Page, shortcut: str) -> None:
