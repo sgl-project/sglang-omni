@@ -160,7 +160,8 @@ private final class WatchTap: @unchecked Sendable {
         guard gate.waiting,
               PressRules.counts(type, userData: event.getIntegerValueField(.eventSourceUserData),
                                 keyCode: UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)),
-                                targetPid: Int(event.getIntegerValueField(.eventTargetUnixProcessID)), ignore: ignore,
+                                targetPid: Int(event.getIntegerValueField(.eventTargetUnixProcessID)),
+                                momentum: event.getIntegerValueField(.scrollWheelEventMomentumPhase), ignore: ignore,
                                 owner: { WindowAt.pid(event.location) }) else { return }
         userInput()
     }
