@@ -96,22 +96,50 @@ class VoxCPMModelRunner(ModelRunner):
             )
             for _ in range(AUDIO_RING_SLOT_COUNT)
         ]
-        self.ring_latents_host = [
-            torch.empty_like(
-                self.model.model.state_pool.latents,
+        pool = self.model.model.state_pool
+        num_rows, patch_size, feat_dim = pool.latents.shape
+        self.ring_latents_bct_host = [
+            torch.empty(
+                (num_rows, feat_dim, patch_size),
+                dtype=pool.latents.dtype,
                 device="cpu",
                 pin_memory=use_pin_memory,
             )
             for _ in range(AUDIO_RING_SLOT_COUNT)
         ]
-        self.ring_stopped_host = [
-            torch.empty(capacity, dtype=torch.bool, pin_memory=use_pin_memory)
+        self.ring_latents_host = [
+            buf.transpose(1, 2) for buf in self.ring_latents_bct_host
+        ]
+        self.ring_flags_host = [
+            torch.empty((capacity, 2), dtype=torch.bool, pin_memory=use_pin_memory)
             for _ in range(AUDIO_RING_SLOT_COUNT)
         ]
-        self.ring_reached_limit_host = [
-            torch.empty(capacity, dtype=torch.bool, pin_memory=use_pin_memory)
-            for _ in range(AUDIO_RING_SLOT_COUNT)
+        self.ring_stopped_host = [buf[:, 0] for buf in self.ring_flags_host]
+        self.ring_reached_limit_host = [buf[:, 1] for buf in self.ring_flags_host]
+        # Flat 1D contiguous pinned staging buffers keep HtoD coalesced as
+        # pure Pinned->Device DMAs; double-buffering host slots avoids
+        # overwriting in-flight async copies on back-to-back prefills.
+        self.cfg_capacity = capacity
+        self.cfg_slot_index = 0
+        self.cfg_float_host = [
+            torch.empty(
+                2 * capacity, dtype=pool.temperature.dtype, pin_memory=use_pin_memory
+            )
+            for _ in range(2)
         ]
+        self.cfg_float_dev = torch.empty(
+            2 * capacity, dtype=pool.temperature.dtype, device=device
+        )
+        self.cfg_long_host = [
+            torch.empty(6 * capacity, dtype=torch.long, pin_memory=use_pin_memory)
+            for _ in range(2)
+        ]
+        self.cfg_long_dev = torch.empty(6 * capacity, dtype=torch.long, device=device)
+        self.cfg_h2d_events: list[torch.Event] | None = (
+            [torch.get_device_module(device).Event() for _ in range(2)]
+            if device.type != "cpu"
+            else None
+        )
         self.ring_host_free = [threading.Event() for _ in range(AUDIO_RING_SLOT_COUNT)]
         for host_free_event in self.ring_host_free:
             host_free_event.set()
@@ -165,8 +193,9 @@ class VoxCPMModelRunner(ModelRunner):
                 slot_index = queued_item.ring_slot_index
                 count = queued_item.request_count
                 audio_matrix = self.ring_audio_host[slot_index][:count].numpy()
-                stopped_flags = self.ring_stopped_host[slot_index][:count].tolist()
-                limit_flags = self.ring_reached_limit_host[slot_index][:count].tolist()
+                flags_rows = self.ring_flags_host[slot_index][:count].tolist()
+                stopped_flags = [row[0] for row in flags_rows]
+                limit_flags = [row[1] for row in flags_rows]
                 for index, entry in enumerate(queued_item.request_entries):
                     if entry.request_data.audio_error is not None:
                         continue
@@ -288,33 +317,79 @@ class VoxCPMModelRunner(ModelRunner):
             )
         if rows:
             pool = self.model.model.state_pool
-            device = pool.feedback.device
-            pool.configure(
-                rows,
-                temperature=torch.tensor(
-                    temperatures, device=device, dtype=pool.temperature.dtype
-                ),
-                cfg_value=torch.tensor(
-                    cfg_values, device=device, dtype=pool.cfg_value.dtype
-                ),
-                min_lengths=torch.tensor(
-                    min_lengths, device=device, dtype=pool.min_lengths.dtype
-                ),
-                max_new_tokens=torch.tensor(
-                    max_new_tokens, device=device, dtype=pool.max_new_tokens.dtype
-                ),
-                continue_token_ids=torch.tensor(
-                    continue_token_ids,
-                    device=device,
-                    dtype=pool.continue_token_ids.dtype,
-                ),
-                stop_token_ids=torch.tensor(
-                    stop_token_ids, device=device, dtype=pool.stop_token_ids.dtype
-                ),
-                steps=torch.tensor(
-                    initial_steps, device=device, dtype=pool.steps.dtype
-                ),
-            )
+            count = len(rows)
+            if (
+                count <= self.cfg_capacity
+                and pool.feedback.device == self.cfg_float_dev.device
+                and pool.temperature.dtype == self.cfg_float_dev.dtype
+                and pool.cfg_value.dtype == self.cfg_float_dev.dtype
+            ):
+                cfg_slot = self.cfg_slot_index
+                self.cfg_slot_index = cfg_slot ^ 1
+                if self.cfg_h2d_events is not None:
+                    self.cfg_h2d_events[cfg_slot].synchronize()
+                else:
+                    pass
+                float_host = self.cfg_float_host[cfg_slot]
+                long_host = self.cfg_long_host[cfg_slot]
+                for i in range(count):
+                    float_host[i] = temperatures[i]
+                    float_host[count + i] = cfg_values[i]
+                    long_host[i] = rows[i]
+                    long_host[count + i] = min_lengths[i]
+                    long_host[2 * count + i] = max_new_tokens[i]
+                    long_host[3 * count + i] = continue_token_ids[i]
+                    long_host[4 * count + i] = stop_token_ids[i]
+                    long_host[5 * count + i] = initial_steps[i]
+                nb = pool.feedback.device.type == "cuda"
+                self.cfg_float_dev[: 2 * count].copy_(
+                    float_host[: 2 * count], non_blocking=nb
+                )
+                self.cfg_long_dev[: 6 * count].copy_(
+                    long_host[: 6 * count], non_blocking=nb
+                )
+                if self.cfg_h2d_events is not None:
+                    self.cfg_h2d_events[cfg_slot].record()
+                else:
+                    pass
+                pool.configure(
+                    self.cfg_long_dev[:count],
+                    temperature=self.cfg_float_dev[:count],
+                    cfg_value=self.cfg_float_dev[count : 2 * count],
+                    min_lengths=self.cfg_long_dev[count : 2 * count],
+                    max_new_tokens=self.cfg_long_dev[2 * count : 3 * count],
+                    continue_token_ids=self.cfg_long_dev[3 * count : 4 * count],
+                    stop_token_ids=self.cfg_long_dev[4 * count : 5 * count],
+                    steps=self.cfg_long_dev[5 * count : 6 * count],
+                )
+            else:
+                device = pool.feedback.device
+                pool.configure(
+                    rows,
+                    temperature=torch.tensor(
+                        temperatures, device=device, dtype=pool.temperature.dtype
+                    ),
+                    cfg_value=torch.tensor(
+                        cfg_values, device=device, dtype=pool.cfg_value.dtype
+                    ),
+                    min_lengths=torch.tensor(
+                        min_lengths, device=device, dtype=pool.min_lengths.dtype
+                    ),
+                    max_new_tokens=torch.tensor(
+                        max_new_tokens, device=device, dtype=pool.max_new_tokens.dtype
+                    ),
+                    continue_token_ids=torch.tensor(
+                        continue_token_ids,
+                        device=device,
+                        dtype=pool.continue_token_ids.dtype,
+                    ),
+                    stop_token_ids=torch.tensor(
+                        stop_token_ids, device=device, dtype=pool.stop_token_ids.dtype
+                    ),
+                    steps=torch.tensor(
+                        initial_steps, device=device, dtype=pool.steps.dtype
+                    ),
+                )
         else:
             pass
 
@@ -587,16 +662,21 @@ class VoxCPMModelRunner(ModelRunner):
             vae_graphs.stream.wait_event(self.diff_done_event)
             vae_entry.latents_bct.copy_(diff_entry.latents_bct)
             vae_entry.slot_indices.copy_(diff_entry.rows)
-            self.ring_latents_host[slot_index][:request_count].copy_(
-                diff_entry.latents_bct[:request_count].transpose(1, 2),
+            self.ring_latents_bct_host[slot_index][:request_count].copy_(
+                diff_entry.latents_bct[:request_count],
                 non_blocking=True,
             )
-            self.ring_stopped_host[slot_index][:request_count].copy_(
-                diff_entry.stopped[:request_count], non_blocking=True
-            )
-            self.ring_reached_limit_host[slot_index][:request_count].copy_(
-                diff_entry.reached_limit[:request_count], non_blocking=True
-            )
+            if diff_entry.flags is not None:
+                self.ring_flags_host[slot_index][:request_count].copy_(
+                    diff_entry.flags[:request_count], non_blocking=True
+                )
+            else:
+                self.ring_stopped_host[slot_index][:request_count].copy_(
+                    diff_entry.stopped[:request_count], non_blocking=True
+                )
+                self.ring_reached_limit_host[slot_index][:request_count].copy_(
+                    diff_entry.reached_limit[:request_count], non_blocking=True
+                )
             self.vae_inputs_copied_event.record(vae_graphs.stream)
             vae_entry.graph.replay()
             self.ring_audio_host[slot_index][:request_count].copy_(

@@ -1658,3 +1658,176 @@ def test_reference_latent_cache_reuses_entries_and_isolates_padding_modes(
     assert not torch.equal(
         first_right, first_left
     ), "distinct padding modes must not share cached reference latents"
+
+
+def test_ring_flags_and_latents_share_coalesced_storage(
+    runner: VoxCPMModelRunner,
+) -> None:
+    for slot in range(len(runner.ring_flags_host)):
+        flags = runner.ring_flags_host[slot]
+        assert flags.shape == (runner.model.model.state_pool.capacity, 2)
+        assert runner.ring_stopped_host[slot].data_ptr() == flags[:, 0].data_ptr()
+        assert runner.ring_reached_limit_host[slot].data_ptr() == flags[:, 1].data_ptr()
+        assert runner.ring_stopped_host[slot].untyped_storage().data_ptr() == (
+            flags.untyped_storage().data_ptr()
+        )
+        latents_bct = runner.ring_latents_bct_host[slot]
+        latents_btc = runner.ring_latents_host[slot]
+        assert latents_bct.is_contiguous()
+        assert latents_btc.untyped_storage().data_ptr() == (
+            latents_bct.untyped_storage().data_ptr()
+        )
+        sample = torch.arange(latents_bct[0].numel(), dtype=latents_bct.dtype).reshape(
+            latents_bct[0].shape
+        )
+        latents_bct[0].copy_(sample)
+        torch.testing.assert_close(latents_btc[0], sample.transpose(0, 1))
+
+
+def test_emit_audio_loop_reads_coalesced_flags_and_transposed_latents(
+    runner: VoxCPMModelRunner,
+) -> None:
+    from sglang_omni.models.voxcpm_common.model_runner import (
+        PendingAudioBatch,
+        PendingRequestEmit,
+    )
+
+    stop_data = SimpleNamespace(
+        audio_error=None,
+        generated_latents=[],
+        generated_pcm16=[],
+        step_count_done=0,
+        stop_step=None,
+        finish_kind=None,
+    )
+    limit_data = SimpleNamespace(
+        audio_error=None,
+        generated_latents=[],
+        generated_pcm16=[],
+        step_count_done=0,
+        stop_step=None,
+        finish_kind=None,
+    )
+    pool = runner.model.model.state_pool
+    runner.ring_audio_host[0][0].fill_(15)
+    runner.ring_audio_host[0][1].fill_(25)
+    runner.ring_latents_bct_host[0][0].fill_(3.0)
+    runner.ring_latents_bct_host[0][1].fill_(4.0)
+    runner.ring_flags_host[0][0].copy_(torch.tensor([True, False]))
+    runner.ring_flags_host[0][1].copy_(torch.tensor([False, True]))
+    runner.ring_host_free[0].clear()
+
+    item = PendingAudioBatch(
+        ring_slot_index=0,
+        request_count=2,
+        vae_done_event=Mock(),
+        request_entries=[
+            PendingRequestEmit(
+                request_id="req-stop",
+                request_data=stop_data,
+                step_count=5,
+                is_streaming=False,
+            ),
+            PendingRequestEmit(
+                request_id="req-limit",
+                request_data=limit_data,
+                step_count=8,
+                is_streaming=False,
+            ),
+        ],
+        sample_rate=16000,
+    )
+    runner.emit_queue.put(item)
+    runner.flush_audio_queue()
+
+    assert runner.ring_host_free[0].is_set()
+    assert stop_data.finish_kind == "stop"
+    assert stop_data.stop_step == 4
+    assert stop_data.step_count_done == 5
+    assert stop_data.generated_latents[0].shape == pool.latents.shape[1:]
+    assert torch.all(stop_data.generated_latents[0] == 3.0)
+    assert len(stop_data.generated_pcm16) == 1
+    assert limit_data.finish_kind == "length"
+    assert limit_data.stop_step is None
+    assert limit_data.step_count_done == 8
+    assert torch.all(limit_data.generated_latents[0] == 4.0)
+    assert len(limit_data.generated_pcm16) == 1
+
+
+def test_before_prefill_uses_flat_1d_staging_and_alternates_slots(
+    runner: VoxCPMModelRunner,
+) -> None:
+    pool = runner.model.model.state_pool
+    assert len(runner.cfg_float_host) == 2
+    assert len(runner.cfg_long_host) == 2
+    assert runner.cfg_float_host[0].ndim == 1
+    assert runner.cfg_long_host[0].ndim == 1
+    assert runner.cfg_float_dev.ndim == 1
+    assert runner.cfg_long_dev.ndim == 1
+
+    def make_req(rid: str, temp: float, cfg: float, min_len: int, max_tok: int):
+        return SimpleNamespace(
+            request_id=rid,
+            data=SimpleNamespace(
+                decoder_history=None,
+                generation_steps=0,
+                step_count_done=0,
+                stop_token_id=2,
+                continue_token_id=101,
+                state=SimpleNamespace(
+                    generation_kwargs={
+                        "temperature": temp,
+                        "cfg_value": cfg,
+                        "min_len": min_len,
+                        "max_new_tokens": max_tok,
+                    }
+                ),
+            ),
+        )
+
+    runner.model.acquire_row = pool.acquire
+    req0 = make_req("r0", 0.7, 2.0, 3, 12)
+    req1 = make_req("r1", 0.9, 1.5, 4, 20)
+    runner.before_prefill(Mock(), Mock(), [req0, req1])
+    assert runner.cfg_slot_index == 1
+    row0 = runner.request_states["r0"].row
+    row1 = runner.request_states["r1"].row
+    assert pool.temperature[row0].item() == pytest.approx(0.7)
+    assert pool.temperature[row1].item() == pytest.approx(0.9)
+    assert pool.cfg_value[row0].item() == pytest.approx(2.0)
+    assert pool.cfg_value[row1].item() == pytest.approx(1.5)
+    assert pool.min_lengths[row0].item() == 3
+    assert pool.min_lengths[row1].item() == 4
+    assert pool.max_new_tokens[row0].item() == 12
+    assert pool.max_new_tokens[row1].item() == 20
+
+    req2 = make_req("r2", 0.5, 3.0, 1, 9)
+    runner.before_prefill(Mock(), Mock(), [req2])
+    assert runner.cfg_slot_index == 0
+    row2 = runner.request_states["r2"].row
+    assert pool.temperature[row2].item() == pytest.approx(0.5)
+    assert pool.cfg_value[row2].item() == pytest.approx(3.0)
+    assert pool.max_new_tokens[row2].item() == 9
+
+
+def test_state_pool_reuses_preallocatedrow_indices() -> None:
+    pool = VoxCPMRequestStatePool(
+        3, 4, 2, 2, device=torch.device("cpu"), dtype=torch.float32
+    )
+    index_ptr = pool.row_indices.data_ptr()
+    zero_calls: list[int] = []
+    orig_zero_rows = pool.zero_rows
+
+    def tracked_zero_rows(rows: torch.Tensor) -> None:
+        assert (
+            rows.untyped_storage().data_ptr()
+            == pool.row_indices.untyped_storage().data_ptr()
+        )
+        zero_calls.append(int(rows.item()))
+        orig_zero_rows(rows)
+
+    pool.zero_rows = tracked_zero_rows
+    row = pool.acquire("req-a")
+    pool.reset("req-a")
+    assert pool.row_indices.data_ptr() == index_ptr
+    assert zero_calls == [row, row]

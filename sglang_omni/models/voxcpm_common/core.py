@@ -1172,6 +1172,7 @@ class DiffusionGraphEntry:
     next_token_ids: torch.Tensor
     stopped: torch.Tensor
     reached_limit: torch.Tensor
+    flags: torch.Tensor | None = None
 
 
 class VoxCPMCore(nn.Module):
@@ -1668,8 +1669,9 @@ class VoxCPMCore(nn.Module):
                 out_next_token_ids = torch.empty(
                     bucket, device=device, dtype=torch.long
                 )
-                out_stopped = torch.empty(bucket, device=device, dtype=torch.bool)
-                out_reached_limit = torch.empty(bucket, device=device, dtype=torch.bool)
+                out_flags = torch.empty((bucket, 2), device=device, dtype=torch.bool)
+                out_stopped = out_flags[:, 0]
+                out_reached_limit = out_flags[:, 1]
 
                 def run_step(
                     hidden_in: torch.Tensor = hidden_buffer,
@@ -1725,6 +1727,7 @@ class VoxCPMCore(nn.Module):
                     next_token_ids=out_next_token_ids,
                     stopped=out_stopped,
                     reached_limit=out_reached_limit,
+                    flags=out_flags,
                 )
             else:
                 inputs = {
